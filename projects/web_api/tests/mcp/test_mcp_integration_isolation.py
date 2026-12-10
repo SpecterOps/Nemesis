@@ -156,18 +156,24 @@ def test_the_active_project_narrows_a_manager(pg):
 
 
 def test_the_active_project_never_widens(pg):
-    """An operator naming a project they are not in, and a token naming one its owner is not in: nothing at all."""
+    """A project the caller does not reach named as the active project is refused outright; a token naming a
+    project its owner is not in offers no tools; a caller in an empty project sees nothing of the others."""
     w = pg.world
-    for who, active in (("a", w.b.name), ("a_token_b", None), ("out", None), ("out", w.a.name)):
-        assert pg.ok(who, "search_files", active_project=active).total == 0, who
-        assert pg.ok(who, "search_findings", active_project=active).total == 0, who
-        assert pg.ok(who, "get_overview", active_project=active).meta["files"] == "0", who
-        assert pg.ok(who, "browse", active_project=active).total == 0, who
-        for kind in ("browser_logins", "browser_cookies", "browser_history", "browser_downloads", "file_listings"):
-            assert pg.ok(who, "search_extracted_data", kind=kind, active_project=active).total == 0, who
-        assert pg.ok(who, "search_content", query="commonword", active_project=active).rows == [], who
-        out = pg.call(who, "get_file", object_id=w.a.oid("notes"), active_project=active)
-        assert out.error and out.text.startswith("File not found"), who
+    for who, active in (("a", w.b.name), ("out", w.a.name), ("a", f"no-such-{w.tag}")):
+        assert pg.refused(who, "search_files", active_project=active) == (403, '{"detail":"project_access_ended"}')
+    for tool in ("search_files", "get_overview", "browse"):
+        out = pg.call("a_token_b", tool)
+        assert out.error and "Unknown tool" in out.text
+    who = "out"
+    assert pg.ok(who, "search_files").total == 0, who
+    assert pg.ok(who, "search_findings").total == 0, who
+    assert pg.ok(who, "get_overview").meta["files"] == "0", who
+    assert pg.ok(who, "browse").total == 0, who
+    for kind in ("browser_logins", "browser_cookies", "browser_history", "browser_downloads", "file_listings"):
+        assert pg.ok(who, "search_extracted_data", kind=kind).total == 0, who
+    assert pg.ok(who, "search_content", query="commonword").rows == [], who
+    out = pg.call(who, "get_file", object_id=w.a.oid("notes"))
+    assert out.error and out.text.startswith("File not found"), who
     # The operator's own project as the active project changes nothing for them
     assert pg.ok("a", "search_files", active_project=w.a.name).total == len(w.a.files)
 

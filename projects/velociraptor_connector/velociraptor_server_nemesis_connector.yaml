@@ -84,8 +84,7 @@ sources:
                 source=SourceFor(ClientId=ClientId),
                 path=UploadName,
                 project=Project,
-                timestamp=timestamp(epoch=now()),
-                expiration=timestamp(epoch=now() + 365 * 86400)
+                timestamp=timestamp(epoch=now())
               )
             )
           )

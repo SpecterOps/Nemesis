@@ -36,13 +36,10 @@ class PhoenixSettings(ServiceSettings):
 
 
 class ChatbotSettings(ServiceSettings):
-    mcp_startup_timeout: Annotated[float, Field(gt=0)] = 30
     mcp_max_results: PositiveInt = 100
-    chatbot_db_password: str = ""  # required by the chatbot (its read-only database user)
-    postgres_host: str = "postgres"
-    postgres_port: PositiveInt = 5432
-    postgres_db: str = "enrichment"
-    postgres_parameters: str = "sslmode=disable"
+    # Of nemesis_api, the database role the chatbot's data tools read as (only what the asking user may read).
+    # Required by the chatbot.
+    nemesis_api_db_password: str = ""
 
 
 class ConnectorSettings(ServiceSettings):

@@ -8,6 +8,7 @@ from enum import StrEnum
 from typing import Any
 from uuid import UUID
 
+from common.log_safety import is_sensitive_field
 from common.logger import get_logger
 from pydantic import ValidationError
 
@@ -30,8 +31,10 @@ def log_data_issue(kind: DataIssueKind, *, field: str, object_id: UUID | None = 
         kind: What happened to the data.
         field: The field or column affected (e.g. ``files_enriched.extension``).
         object_id: The file the data belongs to; None only for rejections that happen before a file exists.
-        detail: Context such as the original length or counts of removed characters.
+        detail: Context such as the original length or counts of removed characters: counts and codes written by
+            Nemesis, never values from the data (a field whose name says it holds data is left out).
     """
+    detail = {key: value for key, value in detail.items() if not is_sensitive_field(key)}
     logger.warning(
         "data_issue",
         kind=kind.value,
@@ -48,7 +51,6 @@ def log_rejected_validation(error: ValidationError, *, where: str, **detail: Any
         log_data_issue(
             DataIssueKind.REJECTED_INPUT,
             field=f"{where}.{loc}" if loc else where,
-            reason=item["msg"],
             error_type=item["type"],
             **detail,
         )

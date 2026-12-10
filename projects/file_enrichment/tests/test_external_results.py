@@ -121,7 +121,9 @@ class TestDotNetContract:
         assert "### Serialization Gadget Calls" in finding.data[0].metadata["summary"]
 
     def test_no_analysis_stores_empty_results(self):
-        stored = DotNetEnrichmentResult(object_id=OBJECT_ID, module_name="dotnet_service").to_enrichment_result()
+        stored = DotNetEnrichmentResult(
+            object_id=OBJECT_ID, project="p", module_name="dotnet_service"
+        ).to_enrichment_result()
         assert stored.results == {} and stored.findings == [] and stored.transforms == []
 
     @pytest.mark.parametrize("suffix", ["", "a/b.zip", "..\\x"])
@@ -186,7 +188,6 @@ def env(monkeypatch):
         source="host://x",
         project="p",
         timestamp="2026-01-01T00:00:00Z",
-        expiration="2027-01-01T00:00:00Z",
         path="/c/GadgetLib.dll",
         nesting_level=0,
     )
@@ -307,6 +308,7 @@ def _decompiler_result(status="completed"):
     }
     return {
         "object_id": str(OBJECT_ID),
+        "project": "p",
         "module_name": "decompiler",
         "decompiler": "kuna",
         "status": status,
@@ -359,3 +361,40 @@ async def test_decompilation_zip_is_not_submitted_at_the_nesting_limit(env, monk
     data = _decompiler_result() | {"derived_files": [{"object_id": str(OBJECT_ID), "path_suffix": "a.zip"}]}
     assert await external.external_result_subscription_handler(event(data, "decompile_output")) == external.SUCCESS
     env.dapr.publish_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_result_for_a_closed_project_is_acknowledged_and_discarded(env, monkeypatch):
+    """The database refuses writes for a project whose data is being deleted: nothing to retry."""
+
+    class ClosedProject(Exception):
+        sqlstate = "NM001"
+
+    monkeypatch.setattr(external, "store_external_result", AsyncMock(side_effect=ClosedProject()))
+    status = await external.external_result_subscription_handler(event(fixture("titus_result.json")))
+    assert status == external.SUCCESS
+    env.alerts.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_refused_upload_for_a_closed_project_is_acknowledged(env, monkeypatch):
+    """Storage refuses a closed project's upload with the database's closed-project code: dropped the same way."""
+    from common.object_keys import ProjectClosedError
+
+    monkeypatch.setattr(external, "store_external_result", AsyncMock(side_effect=ProjectClosedError("closed")))
+    assert await external.external_result_subscription_handler(event(fixture("titus_result.json"))) == external.SUCCESS
+
+
+@pytest.mark.asyncio
+async def test_a_result_for_a_project_whose_key_is_gone_is_acknowledged(env, monkeypatch):
+    from common.object_keys import NoObjectKeyError
+
+    monkeypatch.setattr(external, "store_external_result", AsyncMock(side_effect=NoObjectKeyError("gone")))
+    assert await external.external_result_subscription_handler(event(fixture("titus_result.json"))) == external.SUCCESS
+
+
+@pytest.mark.asyncio
+async def test_other_failures_still_ask_for_redelivery(env, monkeypatch):
+    monkeypatch.setattr(external, "store_external_result", AsyncMock(side_effect=RuntimeError("db down")))
+    with pytest.raises(RuntimeError):
+        await external.external_result_subscription_handler(event(fixture("titus_result.json")))

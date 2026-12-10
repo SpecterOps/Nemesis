@@ -1,44 +1,12 @@
 # src/workflow/queue_monitor.py
-import base64
 from datetime import UTC, datetime
 from typing import Any, ClassVar
 
 import aiohttp
 from common.logger import get_logger
-from dapr.aio.clients import DaprClient
+from common.rabbitmq import MANAGEMENT_URL, get_rabbitmq_auth_header
 
 logger = get_logger(__name__)
-
-# The RabbitMQ management credentials are fetched from the Dapr secret store once per process and reused by every
-# WorkflowQueueMonitor. Two first calls at once may both fetch them, which is harmless.
-_auth_header: str | None = None
-
-
-async def _fetch_rabbitmq_auth_header() -> str:
-    """Build the Basic auth header from the Dapr secret store."""
-    async with DaprClient() as client:
-        secret = await client.get_secret(store_name="nemesis-secret-store", key="RABBITMQ_USER")
-        rabbitmq_user = secret.secret["RABBITMQ_USER"]
-        secret = await client.get_secret(store_name="nemesis-secret-store", key="RABBITMQ_PASSWORD")
-        rabbitmq_password = secret.secret["RABBITMQ_PASSWORD"]
-
-    credentials = f"{rabbitmq_user}:{rabbitmq_password}"
-    encoded_credentials = base64.b64encode(credentials.encode()).decode()
-    return f"Basic {encoded_credentials}"
-
-
-async def get_rabbitmq_auth_header() -> str:
-    """Return the cached RabbitMQ auth header, fetching it on first use."""
-    global _auth_header
-    if _auth_header is None:
-        _auth_header = await _fetch_rabbitmq_auth_header()
-    return _auth_header
-
-
-def clear_rabbitmq_auth_cache() -> None:
-    """Forget the cached credentials (e.g. after a password rotation)."""
-    global _auth_header
-    _auth_header = None
 
 
 class WorkflowQueueMonitor:
@@ -62,9 +30,9 @@ class WorkflowQueueMonitor:
         return self.TOPIC_TO_QUEUE_MAPPING.get(topic, topic)
 
     def __init__(self):
-        self.management_url = "http://rabbitmq:15672/rabbitmq"
+        self.management_url = MANAGEMENT_URL
         self._session = None
-        self.auth_header: str | None = _auth_header
+        self.auth_header: str | None = None
 
     async def __aenter__(self):
         """Async context manager for connection pooling"""
@@ -172,7 +140,7 @@ class WorkflowQueueMonitor:
                     "error": "Timeout",
                 }
             except Exception as e:
-                logger.exception(f"Exception getting queue {topic}: {e}")
+                logger.exception(f"Exception getting queue {topic}: {type(e).__name__}")
                 queue_metrics[topic] = {
                     "total_messages": 0,
                     "ready_messages": 0,
@@ -349,7 +317,7 @@ class WorkflowQueueMonitor:
                 logger.exception(f"Timeout purging queue for topic {topic}")
             except Exception as e:
                 purge_results[topic] = {"success": False, "messages_purged": 0, "error": str(e)}
-                logger.exception(f"Exception purging queue for topic {topic}: {e}")
+                logger.exception(f"Exception purging queue for topic {topic}: {type(e).__name__}")
 
         successful_purges = sum(1 for result in purge_results.values() if result["success"])
 

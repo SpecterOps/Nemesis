@@ -20,7 +20,7 @@ async def check_nemesis_availability(
     # Dry runs must never reach Nemesis; fail locally if a preview backend is passed in by mistake.
     if isinstance(client, PreviewNemesisClient):
         raise RuntimeError("Preview uploads have no Nemesis health endpoint")
-    logger.info("Checking Nemesis availability at %s", client.cfg.url)
+    logger.info("Checking Nemesis availability")
     health = await client.get_health(timeout=timeout)
     if isinstance(health, ErrorResponse):
         raise PreflightError(f"Nemesis preflight check failed for {client.cfg.url}: {health.detail}")

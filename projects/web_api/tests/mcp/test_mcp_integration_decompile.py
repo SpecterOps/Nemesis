@@ -27,7 +27,7 @@ import web_api.main as main
 from auth_helpers import signed_in_as
 from common.auth.permissions import Permission
 from common.auth.tokens import TokenKind, new_token
-from common.models import DecompileRequest, decompilation_placeholder_id
+from common.models import DecompileStart, decompilation_placeholder_id
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp_helpers import call, headers, rpc, text_of, tool_names
 from mcp_pg import NASTY, OWNER_URL, needs_postgres
@@ -96,9 +96,7 @@ def pg():
             seeded = auth_deps.resolve_token
             principal = mcp_pg.principals(h.world)["a"]
             token = new_token(TokenKind.API)
-            EXTRA_TOKENS[token] = replace(
-                principal, permissions=principal.permissions - {Permission.ENRICHMENTS_RUN.value}
-            )
+            EXTRA_TOKENS[token] = mcp_pg.without(principal, Permission.FILES_RUN_ENRICHMENT)
 
             def resolve_token(conn, token, audience=None):
                 return EXTRA_TOKENS.get(token) or seeded(conn, token, audience)
@@ -196,13 +194,19 @@ def test_auto_starts_the_run_and_get_action_follows_its_transform_to_the_zip(pg,
     assert out.meta["status"] == "executed"
     action_id = int(out.meta["action_id"])
     assert PUBLISHED == [
-        {"object_id": oid, "decompiler": "kuna", "resolve_symbols": True, "options": {"language": "rust"}}
+        {
+            "object_id": oid,
+            "decompiler": "kuna",
+            "resolve_symbols": True,
+            "options": {"language": "rust"},
+            "project": pg.world.a.name,
+        }
     ]
     r = action_row(action_id)
     assert r["status"] == "executed" and r["policy"] == "auto" and r["project"] == pg.world.a.name
     assert r["downstream_ref"] == {"object_id": oid, "decompiler": "kuna"}
     assert r["summary"] == "Decompile one file with kuna, with symbols from the symbol stores"
-    assert EVENTS == [{"action_id": action_id, "status": "executed", "agent_run_id": None}]
+    assert EVENTS == [{"action_id": action_id, "project": pg.world.a.name, "status": "executed", "agent_run_id": None}]
     # The route's own placeholder, written as the caller
     (run,) = runs(oid)
     assert run["transform_object_id"] == placeholder(oid) and run["module_name"] == "decompiler:kuna"
@@ -313,7 +317,7 @@ def test_by_default_it_waits_and_approval_over_rest_starts_it_as_the_caller(pg, 
     r = action_row(action_id)
     assert r["user_id"] == pg.world.users["a"] and r["decided_by"] == f"mcpit-mgr-{pg.world.tag}"
     assert r["downstream_ref"] == {"object_id": oid, "decompiler": "kuna"}
-    assert EVENTS == [{"action_id": action_id, "status": "executed", "agent_run_id": None}]
+    assert EVENTS == [{"action_id": action_id, "project": pg.world.a.name, "status": "executed", "agent_run_id": None}]
     assert downstream(pg, action_id)["transform_status"] == "queued"
 
 
@@ -329,7 +333,7 @@ def test_a_run_started_before_approval_fails_the_action(pg):
     oid = pg.world.a.oid("exe")
     action_id = queued(pg.call("a", "start_decompile", **args(pg)))
     with auth_deps.bound_caller(who(pg, "a")):
-        request, info = asyncio.run(main.check_decompilation(DecompileRequest(object_id=oid, decompiler="kuna")))
+        request, info = asyncio.run(main.check_decompilation(DecompileStart(object_id=oid, decompiler="kuna")))
         asyncio.run(main.queue_decompilation(request, info))
     PUBLISHED.clear()
     done = decide(action_id, who(pg, "mgr"))
@@ -339,29 +343,16 @@ def test_a_run_started_before_approval_fails_the_action(pg):
 
 def test_a_user_who_lost_the_permission_before_approval_fails_and_nothing_starts(pg):
     action_id = queued(pg.call("a", "start_decompile", **args(pg)))
-    with owner() as conn:
-        role = conn.execute("SELECT role_id FROM auth.users WHERE id = %s", (pg.world.users["a"],)).fetchone()[0]
-        conn.execute("UPDATE auth.users SET role_id = NULL WHERE id = %s", (pg.world.users["a"],))
-    try:
+    with mcp_pg.regranted(pg.world, "a", "Files Viewer"):  # a role without the tool's permission
         done = decide(action_id, who(pg, "mgr"))
-    finally:
-        with owner() as conn:
-            conn.execute("UPDATE auth.users SET role_id = %s WHERE id = %s", (role, pg.world.users["a"]))
-    assert done.status == "failed" and "enrichments:Run" in done.error
+    assert done.status == "failed" and "files:RunEnrichment" in done.error
     assert PUBLISHED == [] and runs(pg.world.a.oid("exe")) == []
 
 
 def test_a_user_who_lost_the_project_before_approval_fails_and_nothing_starts(pg):
     action_id = queued(pg.call("a", "start_decompile", **args(pg)))
-    with owner() as conn:
-        conn.execute("DELETE FROM auth.project_members WHERE project = %s AND user_id = %s",
-                     (pg.world.a.name, pg.world.users["a"]))  # fmt: skip
-    try:
+    with mcp_pg.regranted(pg.world, "a", None):  # no grant in the project any more
         done = decide(action_id, who(pg, "mgr"))
-    finally:
-        with owner() as conn:
-            conn.execute("INSERT INTO auth.project_members (project, user_id) VALUES (%s, %s)",
-                         (pg.world.a.name, pg.world.users["a"]))  # fmt: skip
     assert done.status == "failed" and "project" in done.error
     assert PUBLISHED == [] and runs(pg.world.a.oid("exe")) == []
 
@@ -382,7 +373,7 @@ def test_refusals_are_immediate_and_record_nothing(pg):
         before = conn.execute("SELECT count(*) FROM mcp_actions").fetchone()[0]
     for who_, arguments, message in (
         ("a", args(pg, object_id=pg.world.b.oid("exe")), "Unknown object_id"),  # another project's file
-        ("a_token_b", args(pg), "Unknown object_id"),  # a's own file, token for B
+        ("a_token_b", args(pg), "Unknown tool"),  # token for B, a project a lacks
         ("a", args(pg, object_id=pg.world.a.oid("notes")), "Only PE, ELF and Mach-O"),
         ("a", args(pg, decompiler="ida"), "is not installed"),
         ("a", args(pg, decompiler="ghidra"), "not found"),

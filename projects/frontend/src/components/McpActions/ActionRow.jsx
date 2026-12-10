@@ -102,10 +102,11 @@ const Touches = ({ args }) => {
 };
 
 /**
- * @param {{ action: McpAction, selected: boolean, onSelect: (id: number, selected: boolean) => void,
+ * CANDECIDE: whether the signed-in user can approve or reject it (mcp:ApproveActions, and the server's `can_decide`).
+ * @param {{ action: McpAction, canDecide: boolean, selected: boolean, onSelect: (id: number, selected: boolean) => void,
  *   onDecide: (action: McpAction, approve: boolean) => void, busy: boolean }} props
  */
-const ActionRow = ({ action, selected, onSelect, onDecide, busy }) => {
+const ActionRow = ({ action, canDecide, selected, onSelect, onDecide, busy }) => {
   const [open, setOpen] = useState(false);
   const status = statusOf(action);
   const summary = oneLine(action.summary || '(no summary)');
@@ -117,7 +118,7 @@ const ActionRow = ({ action, selected, onSelect, onDecide, busy }) => {
     <li className="border-b border-gray-200 dark:border-gray-700 last:border-b-0" data-testid={`action-${action.id}`}>
       <div className="flex items-start gap-3 p-3">
         <div className="w-5 pt-1 shrink-0">
-          {action.can_decide && (
+          {canDecide && (
             <input
               type="checkbox"
               checked={selected}
@@ -168,7 +169,7 @@ const ActionRow = ({ action, selected, onSelect, onDecide, busy }) => {
           </button>
         </div>
 
-        {action.can_decide && (
+        {canDecide && (
           <div className="flex shrink-0 gap-2">
             <Button size="sm" kind="primary" icon={Check} disabled={busy} onClick={() => onDecide(action, true)} aria-label={`Approve action ${action.id}`}>
               Approve

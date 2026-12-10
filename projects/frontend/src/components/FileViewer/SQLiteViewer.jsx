@@ -34,8 +34,11 @@ const escapeSQLIdentifier = (identifier) => {
     return `"${identifier.replace(/"/g, '""')}"`;
 };
 
-/** @param {{fileBuffer: ArrayBuffer | null, fileName?: string}} props */
-const SQLiteViewer = ({ fileBuffer, fileName }) => {
+/**
+ * @param {{fileBuffer: ArrayBuffer | null, fileName?: string, canDownload?: boolean}} props
+ *   canDownload: the user may save the file (files:Download)
+ */
+const SQLiteViewer = ({ fileBuffer, fileName, canDownload = false }) => {
     const [db, setDb] = useState(/** @type {SqlDatabase | null} */ (null));
     const [tables, setTables] = useState(/** @type {string[]} */ ([]));
     const [views, setViews] = useState(/** @type {string[]} */ ([]));
@@ -319,7 +322,7 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
                 {renderFileAnalysis()}
 
                 {/* Add options to download and try another tool */}
-                <div className="flex space-x-4 mt-4">
+                {canDownload && <div className="flex space-x-4 mt-4">
                     <button
                         onClick={() => {
                             // Both are set whenever FileViewer renders this viewer (after the file loaded)
@@ -331,7 +334,7 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
                         <Download className="w-4 h-4 mr-2" />
                         Download Raw File
                     </button>
-                </div>
+                </div>}
             </div>
         );
     }

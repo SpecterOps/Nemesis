@@ -382,8 +382,8 @@ class TestSubmitMain:
             False, args["paths"], "h:1", False, 1, "nem_t", "proj", "agent", args["file_path"], False, source="s"
         )
 
-    def test_refusal_is_one_error_line_and_exit_1(self, tmp_path):
-        refusal = submit_module.SubmissionRefused("Project 'proj' is archived and takes no new data.")
+    def test_refusal_is_one_error_line_and_exit_1(self, tmp_path, capsys):
+        refusal = submit_module.SubmissionRefused("Project 'proj' has ended and takes no new data.")
         with (
             patch.object(submit_module, "submit_files", side_effect=refusal),
             patch.object(submit_module, "logger") as logger,
@@ -391,7 +391,8 @@ class TestSubmitMain:
         ):
             self._run(tmp_path)
         assert exited.value.code == 1
-        logger.error.assert_called_once_with("Project 'proj' is archived and takes no new data.")
+        logger.error.assert_not_called()
+        assert capsys.readouterr().err == "Project 'proj' has ended and takes no new data.\n"
 
     def test_file_option_alone_is_enough(self, tmp_path):
         target = tmp_path / "one.bin"

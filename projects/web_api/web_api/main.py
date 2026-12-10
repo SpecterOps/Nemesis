@@ -7,7 +7,6 @@ import os
 import re
 import shutil
 import time
-import urllib.parse
 import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -19,16 +18,25 @@ from uuid import UUID
 
 import httpx
 import psycopg
-from common.auth.deps import any_project, any_project_routes, bind_caller, caller, internal, public, require
+from common.auth.access import tool_off_in
+from common.auth.deps import (
+    any_project,
+    any_project_routes,
+    bind_caller,
+    caller,
+    internal,
+    public,
+    require,
+    require_any,
+)
 from common.auth.permissions import Permission
+from common.auth.principal import Principal
 from common.auth.store import mint_delegated_token
 from common.auth.tokens import AGENTS_AUDIENCE
 from common.dapr_auth import dapr_api_headers
 from common.data_issues import DataIssueKind, log_data_issue, log_rejected_validation
-from common.db import get_postgres_connection_str
 from common.env_hints import warn_unknown_env
 from common.helpers import as_uuid, binary_format, get_drive_from_path
-from common.log_safety import mask
 from common.logger import get_logger
 from common.models import (
     DECOMPILATION_QUEUED_STALE_SECONDS,
@@ -37,6 +45,7 @@ from common.models import (
     CloudEvent,
     DecompileRequest,
     DecompilerTransform,
+    DecompileStart,
     decompilation_placeholder,
     resolve_decompiler_options,
 )
@@ -46,10 +55,17 @@ from common.models2.api import (
     ErrorResponse,
     FileMetadata,
     FileWithMetadataResponse,
-    YaraReloadResponse,
 )
 from common.models2.dpapi import DpapiCredentialRequest
 from common.models2.enrichments import EnrichmentRequest
+from common.object_keys import (
+    KEY_SERVICE_METHOD,
+    DatabaseKeyring,
+    NoObjectKeyError,
+    ProjectClosedError,
+    key_response,
+)
+from common.project_expunge import expunge_router
 from common.queues import (
     DECOMPILE_REQUEST_TOPIC,
     DECOMPILER_PUBSUB,
@@ -60,13 +76,14 @@ from common.queues import (
     WORKFLOW_MONITOR_PUBSUB,
 )
 from common.settings import StorageSettings, load_settings
-from common.storage import StorageS3
+from common.storage import StorageS3, set_default_keyring
 from common.tracing import setup_tracing
+from common.workspaces import ASSISTANTS, CONNECTORS
 from dapr.aio.clients import DaprClient
 from dapr.ext.fastapi import DaprApp
 from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Path, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 from starlette.concurrency import run_in_threadpool
 from web_api import image_preview
 from web_api.auth import service as auth_service
@@ -76,7 +93,7 @@ from web_api.auth.routes import check_sso_at_startup
 from web_api.auth.routes import router as auth_router
 from web_api.connectors.routes import connections_for
 from web_api.connectors.routes import router as connectors_router
-from web_api.container_monitor import get_monitor, start_monitor, stop_monitor
+from web_api.container_monitor import get_monitor, remove_project_containers, start_monitor, stop_monitor
 from web_api.cross_site import CrossSiteRequestBlocker
 from web_api.db import get_db_pool, user_db, user_db_any_project
 from web_api.errors import ServiceError, add_service_error_handler
@@ -89,7 +106,7 @@ from web_api.large_containers import (
 from web_api.mcp.expiry import periodic_expiry
 from web_api.mcp.routes import router as mcp_actions_router
 from web_api.mcp.server import create_mcp
-from web_api.models.requests import ChatbotRequest, CleanupRequest
+from web_api.models.requests import ChatbotRequest
 from web_api.models.responses import (
     ContainerStatusResponse,
     ContainerSubmissionResponse,
@@ -157,7 +174,7 @@ async def lifespan(app: FastAPI):
             lock_file.close()
             lock_file = None
     except Exception as e:
-        logger.exception(f"Error starting container monitor: {e}")
+        logger.exception(f"Error starting container monitor: {type(e).__name__}")
         if lock_file:
             lock_file.close()
             lock_file = None
@@ -175,7 +192,7 @@ async def lifespan(app: FastAPI):
         if lock_file:
             lock_file.close()
     except Exception as e:
-        logger.exception(f"Error stopping container monitor: {e}")
+        logger.exception(f"Error stopping container monitor: {type(e).__name__}")
         if lock_file:
             try:
                 lock_file.close()
@@ -275,9 +292,12 @@ async def timeout_middleware(request: Request, call_next):
         return JSONResponse(status_code=504, content={"detail": "Request timeout"})
 
 
-storage = StorageS3()
+# web-api holds NEMESIS_SECRETS_KEY: it unwraps the projects' object keys itself (and hands them to the other services
+# through /internal/object-keys)
+object_keyring = DatabaseKeyring(lambda: get_db_pool().connection(), lambda: get_settings().nemesis_secrets_key)
+set_default_keyring(object_keyring)
+storage = StorageS3(keyring=object_keyring)
 DOWNLOAD_SIZE_LIMIT_MB = 500
-default_expiration_days = get_settings().default_expiration_days
 
 # Initialize container processor
 container_processor = LargeContainerProcessor()
@@ -298,6 +318,27 @@ def require_llm() -> None:
     without them, before anything is sent to the agents service."""
     if not llm_enabled():
         raise HTTPException(status_code=404, detail=LLM_DISABLED)
+
+
+# Answer of the routes that would send a project's data to the LLM while the AI assistants are off there
+ASSISTANTS_OFF = "assistants_off"
+
+
+def _assistants_off_in(projects: list[str]) -> list[str]:
+    with get_db_pool().connection() as conn:
+        return tool_off_in(conn, ASSISTANTS.name, projects)
+
+
+async def require_assistants_on(project: str | None = None) -> None:
+    """For work that sends project data to the LLM without an assistants permission of its own (report synthesis):
+    409 assistants_off unless the AI assistants are on, for the deployment and in every project the request reads
+    (the active project, or each one the caller reaches; only PROJECT when the request narrows to it). The same
+    condition as automated triage. Routes gated on an assistants permission need no more: those permissions only
+    count where the tool is on."""
+    principal = caller()
+    projects = sorted(p for p in principal.project_permissions if principal.reaches(p) and project in (None, p))
+    if await asyncio.to_thread(_assistants_off_in, projects):
+        raise HTTPException(status_code=409, detail=ASSISTANTS_OFF)
 
 
 # Accounts, projects, the operations sign-in and connectors hold no project's data: the web interface may call them
@@ -322,11 +363,12 @@ app.router.routes.append(nemesis_mcp.route())
 # database, as the caller, whether they can see it. The queries carry no project condition of their own: the
 # connection only returns rows of the caller's projects (web_api/db.py).
 
-# An object is a submitted file, or something derived from one (a transform)
+# An object is a submitted file, or something derived from one (a transform). Its project names the object's key.
 _OBJECT_VISIBLE = """
-    SELECT EXISTS (SELECT 1 FROM files_enriched WHERE object_id = %(id)s)
-        OR EXISTS (SELECT 1 FROM files WHERE object_id = %(id)s)
-        OR EXISTS (SELECT 1 FROM transforms WHERE transform_object_id = %(id)s)
+    SELECT project FROM files_enriched WHERE object_id = %(id)s
+    UNION ALL SELECT project FROM files WHERE object_id = %(id)s
+    UNION ALL SELECT project FROM transforms WHERE transform_object_id = %(id)s
+    LIMIT 1
 """
 
 
@@ -337,20 +379,34 @@ def _visible(sql: str, params: dict[str, Any]) -> bool:
         return bool(row and row[0])
 
 
-async def require_object(object_id: UUID) -> None:
-    """404 unless OBJECT_ID is a file (or a file's transform) in one of the caller's projects. The same answer as
-    for an object that doesn't exist: an ID from another project tells the caller nothing."""
-    if not await asyncio.to_thread(_visible, _OBJECT_VISIBLE, {"id": object_id}):
+def _object_project(object_id: UUID) -> str | None:
+    with user_db().connection() as conn, conn.cursor() as cur:
+        cur.execute(_OBJECT_VISIBLE, {"id": object_id})
+        row = cur.fetchone()
+        return row[0] if row else None
+
+
+async def require_object(object_id: UUID, *permissions: Permission) -> str:
+    """The project of OBJECT_ID; 404 unless it is a file (or a file's transform) the caller can see. The same answer
+    as for an object that doesn't exist: an ID from another project tells the caller nothing. Then 403 unless the
+    caller holds PERMISSIONS in the object's own project (a read that spans projects checks each object's)."""
+    project = await asyncio.to_thread(_object_project, object_id)
+    if project is None:
         raise HTTPException(status_code=404, detail=f"File {object_id} not found")
+    principal = caller()
+    missing = [p.value for p in permissions if not principal.has_in(project, p)]
+    if missing:
+        raise HTTPException(status_code=403, detail=f"Missing permission: {', '.join(missing)}")
+    return project
 
 
-async def require_request_object(request: dict) -> None:
+async def require_request_object(request: dict, *permissions: Permission) -> None:
     """require_object for a request body that names its file in `object_id` (422 when it doesn't)."""
     try:
         object_id = as_uuid(request.get("object_id"))
     except (TypeError, ValueError, AttributeError) as e:
         raise HTTPException(status_code=422, detail="object_id must be a file's ID") from e
-    await require_object(object_id)
+    await require_object(object_id, *permissions)
 
 
 async def require_container(container_id: UUID) -> None:
@@ -360,26 +416,31 @@ async def require_container(container_id: UUID) -> None:
         raise HTTPException(status_code=404, detail="Container not found")
 
 
-def _project_state(project: str) -> bool | None:
-    """Whether the project is archived; None when it doesn't exist or isn't one of the caller's."""
+def _project_phase(project: str) -> str | None:
+    """The project's phase (see the project_lifecycle view); None when it doesn't exist or isn't one of the
+    caller's."""
     with user_db().connection() as conn, conn.cursor() as cur:
-        cur.execute("SELECT archived FROM projects WHERE name = %s", (project,))
+        cur.execute("SELECT phase FROM project_lifecycle WHERE name = %s", (project,))
         row = cur.fetchone()
         return row[0] if row else None
 
 
-async def require_project(project: str) -> None:
-    """Refuse a submission to a project that doesn't exist, that the caller isn't assigned to (403, one answer for
-    both), or that is archived (409). Projects are created before data is submitted to them."""
-    archived = await asyncio.to_thread(_project_state, project)
-    if archived is None:
+async def require_project(project: str, permission: Permission) -> None:
+    """Refuse a write to a project that doesn't exist or that the caller has no access to (403, one answer for
+    both), where the caller doesn't hold PERMISSION (403), or that has ended (409). Writes name one project, and
+    projects are created before data is submitted to them."""
+    principal = caller()
+    phase = await asyncio.to_thread(_project_phase, project) if principal.reaches(project) else None
+    if phase is None:
         raise HTTPException(
             status_code=403,
-            detail=f"Project '{project}' does not exist or you are not assigned to it. A manager creates projects "
-            "and assigns people to them.",
+            detail=f"Project '{project}' does not exist or you have no access to it. A project manager creates "
+            "projects and gives people access to them.",
         )
-    if archived:
-        raise HTTPException(status_code=409, detail=f"Project '{project}' is archived and takes no new data")
+    if not principal.has_in(project, permission):
+        raise HTTPException(status_code=403, detail=f"Missing permission in project '{project}': {permission.value}")
+    if phase != "active":
+        raise HTTPException(status_code=409, detail=f"Project '{project}' has ended and takes no new data")
 
 
 # Upstream HTTP calls (Dapr service invocation, Traefik) use httpx.AsyncClient so a slow or hung
@@ -454,7 +515,7 @@ def validate_enrichment_name(enrichment_name: str) -> None:
 
 # Metadata length limits not covered by the FileMetadata model types (agent_id, project and source limits live on
 # the model; see common.models2.api), matching the columns in infra/postgres/01-schema.sql.
-MAX_FILENAME_LENGTH = 255  # files_enriched.file_name, workflows.filename, container_processing.original_filename
+MAX_FILENAME_LENGTH = 255  # files_enriched.file_name, container_processing.original_filename
 MAX_PATH_LENGTH = 32767  # path is TEXT; cap at the Windows extended-length path maximum
 
 
@@ -479,39 +540,6 @@ def validate_file_metadata(file_metadata: FileMetadata, upload_filename: str | N
                 status_code=400,
                 detail=f"Metadata field '{field}' is too long ({len(value)} characters, maximum is {max_len})",
             )
-
-    if file_metadata.expiration is not None and file_metadata.expiration <= datetime.now(UTC):
-        log_data_issue(
-            DataIssueKind.REJECTED_INPUT,
-            field="metadata.expiration",
-            reason="not in the future",
-            agent_id=file_metadata.agent_id,
-        )
-        raise HTTPException(status_code=400, detail="Metadata 'expiration' must be in the future")
-
-
-async def send_postgres_notify(channel: str, payload: str = ""):
-    """
-    Send PostgreSQL NOTIFY command to a specific channel.
-
-    Used so we can signal _all_ UVICORN workers in one or more replicas.
-    """
-    try:
-        postgres_connection_string = get_postgres_connection_str()
-
-        # Send NOTIFY using async connection
-        async with await psycopg.AsyncConnection.connect(postgres_connection_string) as conn:
-            # Use psycopg.sql for type-safe query construction
-            from psycopg import sql
-
-            notify_cmd = sql.SQL("NOTIFY {}, {}").format(sql.Identifier(channel), sql.Literal(payload))
-            logger.debug(f"PostgreSQL NOTIFY: {channel} with payload: {payload}")
-            await conn.execute(notify_cmd)
-            logger.info(f"Sent PostgreSQL NOTIFY: {channel} with payload: {payload}")
-
-    except Exception as e:
-        logger.exception(f"Error sending PostgreSQL NOTIFY to {channel}", error=str(e))
-        raise
 
 
 async def reset_workflows() -> int:
@@ -576,8 +604,11 @@ def normalize_path(path: str) -> str:
     Upload a file using multipart/form-data with metadata.
     Returns an object_id for the uploaded file and submission_id for the metadata submission.
 
-    `timestamp` and `expiration` must be ISO 8601 datetimes with a timezone (`Z` or an offset such as
-    `+02:00`); times without one are rejected with 400. They are stored in UTC.
+    `timestamp` must be an ISO 8601 datetime with a timezone (`Z` or an offset such as `+02:00`); a time
+    without one is rejected with 400. It is stored in UTC.
+
+    The file is kept as long as its project keeps data: a file has no expiration of its own. A project that has
+    ended takes no new files (409).
 
     Optional fields describe the file on its original system: `creation_time`, `access_time` and
     `modification_time` (timezone-aware like the above) and `security_info`
@@ -586,7 +617,7 @@ def normalize_path(path: str) -> str:
     Example:
     ```
     curl -k -H "Authorization: Bearer $NEMESIS_API_TOKEN" -F "file=@example.txt" \
-         -F 'metadata={"agent_id":"agent123","project":"proj1","timestamp":"2024-01-29T12:00:00Z","expiration":"2024-02-29T12:00:00Z","path":"/tmp/example.txt"}' \
+         -F 'metadata={"agent_id":"agent123","project":"proj1","timestamp":"2024-01-29T12:00:00Z","path":"/tmp/example.txt"}' \
          https://nemesis:7443/api/files
     ```
 
@@ -626,22 +657,14 @@ async def upload_file(
 
         # Validate before anything is written to storage
         validate_file_metadata(file_metadata)
-        await require_project(file_metadata.project)
+        await require_project(file_metadata.project, Permission.FILES_UPLOAD)
 
         logger.debug("Received file upload request")
 
-        # Handle expiration - use timestamp + default_expiration_days if not provided
-        if file_metadata.expiration is None:
-            timestamp_dt = file_metadata.timestamp
-            if timestamp_dt is None:
-                timestamp_dt = datetime.now(UTC)
-
-            expiration_dt = timestamp_dt + timedelta(days=default_expiration_days)
-            file_metadata.expiration = expiration_dt
-            logger.debug("Set default expiration", expiration=file_metadata.expiration.isoformat())
-
         try:
-            object_id = await storage.upload_uploadfile(file)
+            object_id = await storage.upload_uploadfile(file, project=file_metadata.project)
+        except ProjectClosedError as e:
+            raise HTTPException(status_code=409, detail=f"Project '{file_metadata.project}' takes no new data") from e
         except Exception as e:
             # The object store refused the write or can't be reached (down, out of space): say so, not "error"
             logger.exception("The uploaded file could not be written to the object store")
@@ -653,7 +676,7 @@ async def upload_file(
             submission_id = await submit_file(file_model)
         except BaseException:
             # Publishing failed, so nothing will ever reference the uploaded object: remove it (best effort)
-            await _delete_orphaned_object(object_id)
+            await _delete_orphaned_object(object_id, file_metadata.project)
             raise
 
         logger.info("File metadata submitted", submission_id=str(submission_id), object_id=object_id)
@@ -674,10 +697,10 @@ async def upload_file(
 STORAGE_UNAVAILABLE = "File storage is unavailable or full; check the storage service"
 
 
-async def _delete_orphaned_object(object_id: UUID) -> None:
+async def _delete_orphaned_object(object_id: UUID, project: str) -> None:
     """Best-effort removal of an uploaded object whose submission failed."""
     try:
-        await storage.delete_object(object_id)
+        await storage.delete_object(object_id, project=project)
         logger.info("Deleted orphaned object after failed submission", object_id=object_id)
     except Exception:
         logger.exception("Failed to delete orphaned object", object_id=object_id)
@@ -694,7 +717,7 @@ _OBJECT_PROJECT = """
 
 @app.get(
     "/files/{object_id}/project",
-    dependencies=[Depends(require(Permission.FILES_READ))],
+    dependencies=[Depends(require(Permission.FILES_LIST))],
     tags=["files"],
     responses={404: {"model": ErrorResponse}},
     summary="Which project a file is in",
@@ -718,25 +741,35 @@ async def get_file_project(object_id: UUID = Path(..., description="The file's o
 
 @app.get(
     "/files/{object_id}",
-    dependencies=[Depends(require(Permission.FILES_READ))],
+    dependencies=[Depends(require(Permission.FILES_VIEW))],
     tags=["files"],
-    responses={404: {"model": ErrorResponse}, 400: {"model": ErrorResponse}, 500: {"model": ErrorResponse}},
-    summary="Download a file",
-    description="Download a file by its object ID with optional raw format and custom filename",
+    responses={
+        404: {"model": ErrorResponse},
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        500: {"model": ErrorResponse},
+    },
+    summary="Read or download a file",
+    description="A file's (or a transform's) content by its object ID, for viewing: files:View in the file's project. "
+    "With download=true it is served for saving as an attachment (named after its object ID: the client names the "
+    "saved file, so no file name travels in the URL), which needs files:Download there too.",
 )
 async def download_file(
-    object_id: UUID = Path(..., description="Unique identifier of the file to download"),
-    raw: bool = Query(False, description="Whether to return the file in raw format"),
-    name: str = Query("", description="Custom filename for the downloaded file"),
+    object_id: UUID = Path(..., description="Unique identifier of the file to read"),
+    raw: bool = Query(False, description="Show the file inline as plain text (for viewing)"),
+    download: bool = Query(False, description="Serve the file as an attachment to save (needs files:Download)"),
     offset: int = Query(0, ge=0, description="Byte offset to start reading from"),
     length: int = Query(0, ge=0, description="Number of bytes to read (0 = entire file)"),
 ):
     try:
-        await require_object(object_id)
-        if not await storage.check_file_exists(object_id):
+        saving = download
+        # Viewing content needs files:View; saving it out of Nemesis needs files:Download as well
+        needed = (Permission.FILES_VIEW, Permission.FILES_DOWNLOAD) if saving else (Permission.FILES_VIEW,)
+        project = await require_object(object_id, *needed)
+        if not await storage.check_file_exists(object_id, project=project):
             raise HTTPException(status_code=404, detail=f"File {object_id} not found")
 
-        file_data = await storage.get_object_stats(object_id)
+        file_data = await storage.get_object_stats(object_id, project=project)
 
         if not file_data:
             raise HTTPException(status_code=404, detail=f"File data for {object_id} not retrieved")
@@ -762,23 +795,20 @@ async def download_file(
 
         headers = {"Content-Type": "text/plain" if raw else "application/octet-stream"}
 
-        if raw:
-            # For raw view, display inline in browser instead of downloading
+        if download:
+            headers["Content-Disposition"] = f'attachment; filename="{object_id}"'
+        else:
+            # For viewing: shown in the browser (as text with raw), never run
             headers["Content-Disposition"] = "inline"
             headers["X-Content-Type-Options"] = "nosniff"
-        elif name:
-            filename = urllib.parse.quote(name)
-            headers["Content-Disposition"] = f'attachment; filename="{filename}"'
-        else:
-            headers["Content-Disposition"] = f'attachment; filename="{object_id}"'
 
         if is_range_request:
-            data = await storage.download_bytes(object_id, offset, length)
+            data = await storage.download_bytes(object_id, offset, length, project=project)
             headers["Content-Length"] = str(len(data))
             return Response(content=data, headers=headers, media_type=headers["Content-Type"])
 
         return StreamingResponse(
-            storage.download_stream(object_id), headers=headers, media_type=headers["Content-Type"]
+            storage.download_stream(object_id, project=project), headers=headers, media_type=headers["Content-Type"]
         )
 
     except HTTPException:
@@ -790,7 +820,7 @@ async def download_file(
 
 @app.get(
     "/files/{object_id}/image",
-    dependencies=[Depends(require(Permission.FILES_READ))],
+    dependencies=[Depends(require(Permission.FILES_VIEW))],
     tags=["files"],
     responses={404: {"model": ErrorResponse}, 400: {"model": ErrorResponse}, 500: {"model": ErrorResponse}},
     summary="Show a file as an image",
@@ -805,10 +835,10 @@ async def view_file_as_image(
     object_id: UUID = Path(..., description="Unique identifier of the file to show"),
 ):
     try:
-        await require_object(object_id)
-        if not await storage.check_file_exists(object_id):
+        project = await require_object(object_id, Permission.FILES_VIEW)
+        if not await storage.check_file_exists(object_id, project=project):
             raise HTTPException(status_code=404, detail=f"File {object_id} not found")
-        file_data = await storage.get_object_stats(object_id)
+        file_data = await storage.get_object_stats(object_id, project=project)
         if not file_data or not file_data.size:
             raise HTTPException(status_code=404, detail=f"File data for {object_id} not retrieved")
         if file_data.size > DOWNLOAD_SIZE_LIMIT_MB * 1024 * 1024:
@@ -817,10 +847,14 @@ async def view_file_as_image(
                 detail=f"File too large to show. Maximum size is {DOWNLOAD_SIZE_LIMIT_MB}MB.",
             )
 
-        head = await storage.download_bytes(object_id, 0, min(image_preview.SNIFF_BYTES, file_data.size))
+        head = await storage.download_bytes(
+            object_id, 0, min(image_preview.SNIFF_BYTES, file_data.size), project=project
+        )
         content_type = image_preview.preview_content_type(head, request.headers.get("sec-fetch-dest"))
         headers = {**image_preview.PREVIEW_HEADERS, "Content-Type": content_type}
-        return StreamingResponse(storage.download_stream(object_id), headers=headers, media_type=content_type)
+        return StreamingResponse(
+            storage.download_stream(object_id, project=project), headers=headers, media_type=content_type
+        )
 
     except HTTPException:
         raise
@@ -860,11 +894,10 @@ async def submit_container(
         # (e.g. C:\Users\x\a.zip -> /C:/Users/x/a.zip) and match file_listings / file_linkings paths.
         file_metadata.path = normalize_container_path(file_metadata.path)
         validate_file_metadata(file_metadata, upload_filename=file.filename)
-        await require_project(file_metadata.project)
+        await require_project(file_metadata.project, Permission.FILES_UPLOAD)
 
         logger.info(
             "Received container submission request",
-            filename=file.filename,
             content_type=file.content_type,
             size=file.size,
             has_filters=file_metadata.file_filters is not None,
@@ -905,7 +938,11 @@ async def submit_container(
                 container_id, PathLib(temp_file_path), processing_metadata
             )
 
-            logger.info("Container extraction + file submission completed", container_id=container_id, result=result)
+            logger.info(
+                "Container extraction + file submission completed",
+                container_id=container_id,
+                success=result.get("success", True),
+            )
 
             # Older processors didn't report success; treat a missing key as success
             success = result.get("success", True)
@@ -946,20 +983,20 @@ async def submit_container(
             except FileNotFoundError:
                 pass
             except Exception as cleanup_error:
-                logger.warning(f"Error cleaning up temporary file {temp_file_path}: {cleanup_error}")
+                logger.warning(f"Error cleaning up a temporary container file: {type(cleanup_error).__name__}")
 
     except HTTPException:
         raise
     except ValidationError as e:
-        logger.exception("Validation error in container metadata", errors=e.errors())
+        logger.exception("Validation error in container metadata", error_count=e.error_count())
         raise HTTPException(status_code=400, detail=e.errors(include_url=False, include_context=False)) from e
     except json.JSONDecodeError as e:
         raise HTTPException(status_code=400, detail=f"Metadata is not valid JSON: {e}") from e
     except ContainerMetadataError as e:
-        logger.warning("Invalid container metadata", error=str(e))
+        logger.warning("Invalid container metadata", error=type(e).__name__)
         raise HTTPException(status_code=400, detail=str(e)) from e
     except ContainerExtractionError as e:
-        logger.warning("Container could not be extracted", error=str(e))
+        logger.warning("Container could not be extracted", error=type(e).__name__)
         raise HTTPException(status_code=422, detail=f"Container could not be extracted: {e}") from e
     except Exception as e:
         logger.exception(message="Error processing container submission")
@@ -995,7 +1032,7 @@ def _evict_stale_container_progress(max_age: timedelta = CONTAINER_PROGRESS_MAX_
 
 @app.get(
     "/containers/{container_id}/status",
-    dependencies=[Depends(require(Permission.FILES_READ))],
+    dependencies=[Depends(require(Permission.FILES_LIST))],
     response_model=ContainerStatusResponse,
     tags=["files"],
     responses={404: {"model": ErrorResponse}, 500: {"model": ErrorResponse}},
@@ -1065,7 +1102,7 @@ async def get_container_status(
 
 @app.get(
     "/workflows/status",
-    dependencies=[Depends(require(Permission.FILES_READ))],
+    dependencies=[Depends(require(Permission.FILES_LIST))],
     response_model=WorkflowStatusResponse,
     tags=["workflows"],
     responses={500: {"model": ErrorResponse}},
@@ -1093,20 +1130,18 @@ async def get_status():
                             status,
                             EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - start_time)) as runtime_seconds,
                             enrichments_success,
-                            enrichments_failure,
-                            filename
+                            enrichments_failure
                         FROM workflows
                         WHERE status = 'RUNNING'
                     """)
                     active_workflows_db = []
                     for row in cur.fetchall():
-                        wf_id, object_id, status, runtime_seconds, success_modules, failure_modules, filename = row
+                        wf_id, object_id, status, runtime_seconds, success_modules, failure_modules = row
                         active_workflows_db.append(
                             {
                                 "id": wf_id,
                                 "status": status,
                                 "runtime_seconds": runtime_seconds,
-                                "filename": filename,
                                 "object_id": str(object_id) if object_id else None,
                                 "success_modules": success_modules,
                                 "failure_modules": failure_modules,
@@ -1145,7 +1180,7 @@ async def get_status():
 
 @app.get(
     "/workflows/failed",
-    dependencies=[Depends(require(Permission.FILES_READ))],
+    dependencies=[Depends(require(Permission.FILES_LIST))],
     response_model=FailedWorkflowsResponse,
     tags=["workflows"],
     responses={500: {"model": ErrorResponse}},
@@ -1167,8 +1202,7 @@ async def get_failed():
                             status,
                             runtime_seconds,
                             start_time,
-                            enrichments_failure,
-                            filename
+                            enrichments_failure
                         FROM workflows
                         WHERE status IN ('FAILED', 'ERROR', 'TIMEOUT')
                         ORDER BY start_time DESC
@@ -1218,7 +1252,7 @@ async def get_failed():
 
 @app.get(
     "/enrichments",
-    dependencies=[Depends(require(Permission.FILES_READ))],
+    dependencies=[Depends(require(Permission.FILES_LIST))],
     response_model=EnrichmentsListResponse,
     tags=["enrichments"],
     responses={500: {"model": ErrorResponse}},
@@ -1260,14 +1294,14 @@ async def _decompilers() -> DecompilersResponse:
         raise ServiceError(503, unreachable, repr(e)) from e
     if response.status_code != 200:
         body = response.text[:2000]
-        logger.error("The decompiler service did not list its decompilers", status=response.status_code, body=body)
+        logger.error("The decompiler service did not list its decompilers", status=response.status_code)
         raise ServiceError(503, unreachable, f"HTTP {response.status_code}: {body}")
     return DecompilersResponse.model_validate(response.json())
 
 
 @app.get(
     "/decompilers",
-    dependencies=[Depends(require(Permission.FILES_READ))],
+    dependencies=[Depends(require(Permission.FILES_LIST))],
     response_model=DecompilersResponse,
     tags=["decompilation"],
     responses={503: {"model": ErrorResponse}},
@@ -1281,7 +1315,7 @@ async def list_decompilers() -> DecompilersResponse:
 
 @app.post(
     "/decompile",
-    dependencies=[Depends(require(Permission.ENRICHMENTS_RUN))],
+    dependencies=[Depends(require(Permission.FILES_RUN_ENRICHMENT))],
     response_model=DecompileResponse,
     status_code=202,
     tags=["decompilation"],
@@ -1298,8 +1332,8 @@ async def list_decompilers() -> DecompilersResponse:
     "the same decompiler is queued or running for the file. `options` are the decompiler's settings (GET /decompilers "
     "lists them); left out ones take their default, and an unknown option or value is a 400.",
 )
-async def start_decompilation(request: DecompileRequest = Body(...)) -> DecompileResponse:
-    request, info = await check_decompilation(request)
+async def start_decompilation(start: DecompileStart = Body(...)) -> DecompileResponse:
+    request, info = await check_decompilation(start)
     return await queue_decompilation(request, info)
 
 
@@ -1308,21 +1342,25 @@ async def start_decompilation(request: DecompileRequest = Body(...)) -> Decompil
 # HTTPException / ServiceError (the tool turns them into its own errors).
 
 
-async def check_decompilation(request: DecompileRequest) -> tuple[DecompileRequest, DecompilerInfo]:
-    """Validate REQUEST as the caller (user_db: a file in a project the caller can't see is not found): a PE, ELF or
-    Mach-O file; a decompiler the service offers, installed, that loads the format; valid options. Returns the request
-    with every option of the decompiler filled in (defaults for the left-out ones) and the decompiler. Changes
-    nothing."""
+async def check_decompilation(start: DecompileStart) -> tuple[DecompileRequest, DecompilerInfo]:
+    """Validate START as the caller (user_db: a file in a project the caller can't see is not found; files:RunEnrichment
+    in the file's project): a PE, ELF or Mach-O file; a decompiler the service offers, installed, that loads the
+    format; valid options. Returns the request (with the file's project, and every option of the decompiler filled
+    in: defaults for the left-out ones) and the decompiler. Changes nothing."""
 
-    def magic_type() -> tuple[str | None] | None:
+    def magic_type() -> tuple[str | None, str] | None:
         with user_db().connection() as conn:
             with conn.cursor() as cur:
-                cur.execute("SELECT magic_type FROM files_enriched WHERE object_id = %s", (request.object_id,))
+                cur.execute("SELECT magic_type, project FROM files_enriched WHERE object_id = %s", (start.object_id,))
                 return cur.fetchone()
 
     row = await asyncio.to_thread(magic_type)
     if row is None:
-        raise HTTPException(status_code=404, detail=f"File {request.object_id} not found")
+        raise HTTPException(status_code=404, detail=f"File {start.object_id} not found")
+    if not caller().has_in(row[1], Permission.FILES_RUN_ENRICHMENT):
+        # The file is visible, but this caller doesn't run enrichments in its project
+        raise HTTPException(status_code=403, detail=f"Missing permission: {Permission.FILES_RUN_ENRICHMENT.value}")
+    request = DecompileRequest(**start.model_dump(), project=row[1])
     fmt = binary_format(row[0])
     if fmt is None:
         raise HTTPException(status_code=400, detail="Only PE, ELF and Mach-O files can be decompiled")
@@ -1435,7 +1473,9 @@ def _remove_decompilation_placeholder(transform_object_id: UUID, request: Decomp
                     (request.object_id, transform_object_id),
                 )
     except Exception as e:
-        logger.warning("Could not remove a decompilation placeholder", object_id=request.object_id, error=str(e))
+        logger.warning(
+            "Could not remove a decompilation placeholder", object_id=request.object_id, error=type(e).__name__
+        )
 
 
 def _upstream_detail(response, default: str) -> str:
@@ -1449,7 +1489,7 @@ def _upstream_detail(response, default: str) -> str:
 
 @app.post(
     "/enrichments/{enrichment_name}",
-    dependencies=[Depends(require(Permission.ENRICHMENTS_RUN))],
+    dependencies=[Depends(require(Permission.FILES_RUN_ENRICHMENT))],
     response_model=EnrichmentResponse,
     tags=["enrichments"],
     responses={404: {"model": ErrorResponse}, 500: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
@@ -1470,9 +1510,9 @@ async def start_enrichment(enrichment_name: str, request: EnrichmentRequest) -> 
     file-enrichment's answer (its instance_id is the workflow's); HTTPException for a refusal or failure."""
     validate_enrichment_name(enrichment_name)
     try:
-        await require_object(request.object_id)
+        project = await require_object(request.object_id, Permission.FILES_RUN_ENRICHMENT)
         # First verify the file exists in our storage
-        if not await storage.check_file_exists(request.object_id):
+        if not await storage.check_file_exists(request.object_id, project=project):
             raise HTTPException(status_code=404, detail=f"File {request.object_id} not found")
 
         # Forward the request to the enrichment service
@@ -1512,7 +1552,7 @@ async def start_enrichment(enrichment_name: str, request: EnrichmentRequest) -> 
 
 @app.post(
     "/enrichments/{enrichment_name}/bulk",
-    dependencies=[Depends(require(Permission.ENRICHMENTS_RUN, Permission.PROJECTS_ACCESS_ALL))],
+    dependencies=[Depends(require(Permission.FILES_RUN_ENRICHMENT, Permission.SYSTEM_OPERATE))],
     tags=["enrichments"],
     responses={404: {"model": ErrorResponse}, 500: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
     summary="Start bulk enrichment",
@@ -1537,13 +1577,13 @@ async def run_bulk_enrichment(
         if enrichment_name not in available_modules:
             raise HTTPException(status_code=404, detail=f"Enrichment module '{enrichment_name}' not found")
 
-        # Get all object_ids from files_enriched table
+        # Get all object_ids (and their projects) from files_enriched table
         def get_all_object_ids():
             pool = user_db()
             with pool.connection() as conn:
                 with conn.cursor() as cur:
-                    cur.execute("SELECT object_id FROM files_enriched ORDER BY created_at")
-                    return [row[0] for row in cur.fetchall()]
+                    cur.execute("SELECT object_id, project FROM files_enriched ORDER BY created_at")
+                    return [(row[0], row[1]) for row in cur.fetchall()]
 
         object_ids = await asyncio.to_thread(get_all_object_ids)
 
@@ -1557,9 +1597,9 @@ async def run_bulk_enrichment(
 
         # Publish individual enrichment tasks to pub/sub
         async with DaprClient() as client:
-            for object_id in object_ids:
+            for object_id, project in object_ids:
                 # Create strongly-typed task model
-                task = BulkEnrichmentEvent(enrichment_name=enrichment_name, object_id=object_id)
+                task = BulkEnrichmentEvent(enrichment_name=enrichment_name, object_id=object_id, project=project)
 
                 await client.publish_event(
                     pubsub_name=FILES_PUBSUB,
@@ -1587,7 +1627,7 @@ async def run_bulk_enrichment(
 
 @app.get(
     "/enrichments/{enrichment_name}/bulk/status",
-    dependencies=[Depends(require(Permission.ENRICHMENTS_RUN, Permission.PROJECTS_ACCESS_ALL))],
+    dependencies=[Depends(require(Permission.FILES_RUN_ENRICHMENT, Permission.SYSTEM_OPERATE))],
     tags=["enrichments"],
     summary="Get bulk enrichment status",
     description="Bulk enrichment status tracking has been simplified",
@@ -1597,7 +1637,7 @@ async def get_bulk_enrichment_status(
 ):
     """Bulk enrichment status is now tracked through the general workflow status."""
     return {
-        "message": f"Bulk enrichment status for '{enrichment_name}' is not tracked individually. Use /workflows/status to see active single enrichment workflows with filename pattern 'bulk:{enrichment_name}'",
+        "message": f"Bulk enrichment status for '{enrichment_name}' is not tracked individually. Use /workflows/status to see active single enrichment workflows",
         "enrichment_name": enrichment_name,
         "status_endpoint": "/workflows/status",
     }
@@ -1605,7 +1645,7 @@ async def get_bulk_enrichment_status(
 
 @app.post(
     "/enrichments/{enrichment_name}/bulk/stop",
-    dependencies=[Depends(require(Permission.ENRICHMENTS_RUN, Permission.PROJECTS_ACCESS_ALL))],
+    dependencies=[Depends(require(Permission.FILES_RUN_ENRICHMENT, Permission.SYSTEM_OPERATE))],
     tags=["enrichments"],
     summary="Stop bulk enrichment",
     description="Bulk enrichment cannot be stopped once tasks are published",
@@ -1630,7 +1670,7 @@ async def stop_bulk_enrichment(
 
 @app.post(
     "/dpapi/credentials",
-    dependencies=[Depends(require(Permission.CREDENTIALS_SUBMIT))],
+    dependencies=[Depends(require(Permission.CREDENTIALS_SUBMIT_DPAPI))],
     tags=["dpapi"],
     responses={400: {"model": ErrorResponse}, 500: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
     summary="Submit DPAPI credential for masterkey decryption",
@@ -1650,7 +1690,7 @@ async def forward_dpapi_credential(request: DpapiCredentialRequest) -> Any:
     failure."""
     try:
         # Key material decrypts only the data of its own project
-        await require_project(request.project)
+        await require_project(request.project, Permission.CREDENTIALS_SUBMIT_DPAPI)
         # Forward the request to the enrichment service
         url = f"http://localhost:{DAPR_PORT}/v1.0/invoke/file-enrichment/method/dpapi/credentials"
 
@@ -1741,29 +1781,8 @@ async def get_single_queue_metrics(queue_name: str = Path(..., description="Name
 
 
 @app.post(
-    "/system/yara/reload",
-    dependencies=[Depends(require(Permission.YARA_MANAGE))],
-    response_model=YaraReloadResponse,
-    tags=["system"],
-    responses={500: {"model": ErrorResponse}},
-    summary="Reload Yara rules",
-    description="Trigger a reload of all Yara rules in the backend across all workers/replicas",
-)
-@any_project
-async def reload_yara_rules():
-    try:
-        # Send PostgreSQL NOTIFY to trigger yara reload on all workers/replicas
-        await send_postgres_notify("nemesis_yara_reload", "reload")
-        logger.info("Sent PostgreSQL NOTIFY for Yara rules reload")
-        return {"message": "Yara rules reload triggered across all workers"}
-    except Exception as e:
-        logger.exception(message="Error triggering Yara rules reload")
-        raise HTTPException(status_code=500, detail=str(e)) from e
-
-
-@app.post(
     "/system/cleanup",
-    dependencies=[Depends(require(Permission.SYSTEM_CLEANUP))],
+    dependencies=[Depends(require(Permission.SYSTEM_RESET))],
     tags=["system"],
     responses={
         500: {"model": ErrorResponse},
@@ -1771,29 +1790,25 @@ async def reload_yara_rules():
         503: {"model": ErrorResponse, "description": "Housekeeping service unreachable; nothing was purged"},
         504: {"model": ErrorResponse, "description": "Housekeeping service timed out; nothing was purged"},
     },
-    summary="Trigger database and datalake cleanup",
-    description="Trigger the housekeeping service to clean up expired files and database entries. "
-    "Optionally specify an ISO datetime with a timezone, or 'all' to remove all files. Only 'all' also purges the "
-    "RabbitMQ queues and resets the workflow manager state, and only once housekeeping accepted the request. "
-    "If housekeeping reports an error the request fails with 502 (504 on timeout, 503 if unreachable) and "
-    "nothing is purged.",
+    summary="Delete the data of every project",
+    description="Wipe the deployment: the housekeeping service deletes every file and database entry of every "
+    "project, then the RabbitMQ queues are purged and the workflow manager state is reset. To delete the data of "
+    "one project, use POST /projects/{name}/expunge. If housekeeping reports an error the request fails with 502 "
+    "(504 on timeout, 503 if unreachable) and nothing is purged.",
 )
 @any_project
-async def trigger_cleanup(request: CleanupRequest = Body(default=None, description="Optional cleanup parameters")):
+async def trigger_cleanup():
     """
-    Forward a cleanup request to the housekeeping service through Dapr service invocation. A full wipe
-    (expiration "all") then purges the RabbitMQ queues and resets the workflows; a dated cleanup leaves in-flight
-    work alone.
+    Forward a full wipe to the housekeeping service through Dapr service invocation, then purge the RabbitMQ
+    queues and reset the workflows.
     """
     try:
-        # Create request payload (default to empty dict if no request body provided)
-        payload = {} if request is None else request.model_dump(exclude_unset=True)
-        full_wipe = request is not None and request.is_full_wipe
+        payload = {"all": True}
         results = {}
 
         # 1. Call housekeeping service
         housekeeping_url = f"http://localhost:{DAPR_PORT}/v1.0/invoke/housekeeping/method/trigger-cleanup"
-        logger.info("Forwarding cleanup request to housekeeping service", expiration=payload.get("expiration"))
+        logger.info("Forwarding a full wipe to the housekeeping service")
 
         housekeeping_response = await _dapr_request("POST", housekeeping_url, json_body=payload, timeout=30)
 
@@ -1801,7 +1816,6 @@ async def trigger_cleanup(request: CleanupRequest = Body(default=None, descripti
             logger.warning(
                 "Error from housekeeping service",
                 status_code=housekeeping_response.status_code,
-                response=mask(housekeeping_response.text),
             )
             raise HTTPException(
                 status_code=502,
@@ -1819,21 +1833,20 @@ async def trigger_cleanup(request: CleanupRequest = Body(default=None, descripti
                 detail=f"Housekeeping service failed: {reason}; nothing was cleaned up or purged",
             )
 
-        # 2. A full wipe also drops in-flight work: purge every RabbitMQ queue and reset the workflows. Never for a
-        # dated cleanup (that would drop the enrichment of files that are kept). Housekeeping succeeded to get here.
-        if full_wipe:
-            async with WorkflowQueueMonitor() as monitor:
-                results["queues"] = await monitor.purge_all_rabbitmq_queues()
+        # 2. The wipe also drops in-flight work: purge every RabbitMQ queue and reset the workflows. Housekeeping
+        # succeeded to get here.
+        async with WorkflowQueueMonitor() as monitor:
+            results["queues"] = await monitor.purge_all_rabbitmq_queues()
 
-            try:
-                deleted = await reset_workflows()
-                results["workflows"] = {"status": "success", "message": f"Deleted {deleted} workflow rows"}
-            except Exception as reset_error:
-                logger.exception("Error resetting workflows", error=str(reset_error))
-                results["workflows"] = {
-                    "status": "error",
-                    "message": f"Error resetting workflows: {str(reset_error)}",
-                }
+        try:
+            deleted = await reset_workflows()
+            results["workflows"] = {"status": "success", "message": f"Deleted {deleted} workflow rows"}
+        except Exception as reset_error:
+            logger.exception("Error resetting workflows", error=type(reset_error).__name__)
+            results["workflows"] = {
+                "status": "error",
+                "message": f"Error resetting workflows: {str(reset_error)}",
+            }
 
         # Return combined results
         return {"status": "completed", "services": results, "timestamp": datetime.now(UTC).isoformat()}
@@ -1898,7 +1911,7 @@ async def _run_health_check(name: str, check: Callable[[], Awaitable[object]]) -
         logger.warning("Health check timed out", dependency=name)
         return "timeout"
     except Exception as e:
-        logger.warning("Health check failed", dependency=name, error=str(e))
+        logger.warning("Health check failed", dependency=name, error=type(e).__name__)
         return "error"
 
 
@@ -2030,16 +2043,20 @@ async def _scan_agent_metadata():
         logger.warning("Timeout getting agent metadata (agents service may be busy)")
         return []
     except UPSTREAM_ERRORS as e:
-        logger.warning(f"Could not connect to agents service for metadata: {e}")
+        logger.warning(f"Could not connect to agents service for metadata: {type(e).__name__}")
         return []
 
 
 @app.get(
     "/agents",
-    dependencies=[Depends(require(Permission.AGENTS_RUN)), Depends(require_llm)],
+    dependencies=[
+        Depends(require_any(Permission.ASSISTANTS_RUN_ANALYSIS, Permission.SETTINGS_MANAGE)),
+        Depends(require_llm),
+    ],
     tags=["system"],
     summary="Get available agents",
-    description="Get a list of available AI agents with their metadata and capabilities",
+    description="Get a list of available AI agents with their metadata and capabilities: for those who run them "
+    "(assistants:RunAnalysis) and those who edit their prompts (settings:Manage)",
 )
 @any_project
 async def get_available_agents():
@@ -2098,7 +2115,7 @@ async def get_agents_spend_data():
             }
 
     except UPSTREAM_ERRORS as e:
-        logger.warning(f"Could not connect to agents service for spend data: {e}")
+        logger.warning(f"Could not connect to agents service for spend data: {type(e).__name__}")
         # Return default values if service is unavailable
         return {
             "total_spend": 0.0,
@@ -2127,7 +2144,7 @@ async def _start_agent_job(agent: str, request: dict) -> dict:
     """Ask the agents service to start AGENT's background job on the request's file. A failure is logged with the
     agents service's answer and raised as a ServiceError: what went wrong in plain words, that answer as its details."""
     job = AGENT_JOBS[agent]
-    await require_request_object(request)
+    await require_request_object(request, Permission.ASSISTANTS_RUN_ANALYSIS, Permission.FILES_VIEW)
     object_id = request.get("object_id")
     try:
         response = await _agents_request("POST", agent, json_body=request, timeout=10)  # returns once queued
@@ -2146,16 +2163,14 @@ async def _start_agent_job(agent: str, request: dict) -> dict:
         try:
             answer = response.json()
         except json.JSONDecodeError as e:
-            logger.exception(
-                "The agents service answered with something other than JSON", agent=agent, body=response.text[:2000]
-            )
+            logger.exception("The agents service answered with something other than JSON", agent=agent)
             raise ServiceError(
                 502, f"The AI service gave an unreadable answer; the {job} may not have started.", response.text[:2000]
             ) from e
         # The agents service answers 200 with {success: false, error} when it could not start the job
         if isinstance(answer, dict) and answer.get("success") is False:
             reason = str(answer.get("error") or "no reason given")
-            logger.error("The agents service did not start the job", agent=agent, object_id=object_id, error=reason)
+            logger.error("The agents service did not start the job", agent=agent, object_id=object_id)
             raise ServiceError(502, f"The AI service could not start the {job}.", reason)
         return answer
 
@@ -2167,7 +2182,6 @@ async def _start_agent_job(agent: str, request: dict) -> dict:
             agent=agent,
             object_id=object_id,
             status=response.status_code,
-            body=body,
         )
         raise ServiceError(503, _agents_unreachable(job), body)
     if response.status_code < 500:
@@ -2176,7 +2190,6 @@ async def _start_agent_job(agent: str, request: dict) -> dict:
             agent=agent,
             object_id=object_id,
             status=response.status_code,
-            body=body,
         )
         raise ServiceError(response.status_code, f"The AI service refused to start the {job}.", body)
     logger.error(
@@ -2184,7 +2197,6 @@ async def _start_agent_job(agent: str, request: dict) -> dict:
         agent=agent,
         object_id=object_id,
         status=response.status_code,
-        body=body,
     )
     raise ServiceError(
         502,
@@ -2199,7 +2211,7 @@ def _agents_unreachable(job: str) -> str:
 
 @app.post(
     "/agents/text_summarizer",
-    dependencies=[Depends(require(Permission.AGENTS_RUN)), Depends(require_llm)],
+    dependencies=[Depends(require(Permission.ASSISTANTS_RUN_ANALYSIS)), Depends(require_llm)],
     tags=["system"],
     summary="Run text summarization",
     description="Trigger text summarization in background (non-blocking)",
@@ -2211,7 +2223,7 @@ async def run_text_summarizer(request: dict = Body(..., description="Request con
 
 @app.post(
     "/agents/llm_credential_analysis",
-    dependencies=[Depends(require(Permission.AGENTS_RUN)), Depends(require_llm)],
+    dependencies=[Depends(require(Permission.ASSISTANTS_RUN_ANALYSIS)), Depends(require_llm)],
     tags=["system"],
     summary="Run credential analysis",
     description="Trigger credential analysis in background (non-blocking)",
@@ -2223,7 +2235,7 @@ async def run_llm_credential_analysis(request: dict = Body(..., description="Req
 
 @app.post(
     "/agents/dotnet_analysis",
-    dependencies=[Depends(require(Permission.AGENTS_RUN)), Depends(require_llm)],
+    dependencies=[Depends(require(Permission.ASSISTANTS_RUN_ANALYSIS)), Depends(require_llm)],
     tags=["system"],
     summary="Run .NET assembly analysis",
     description="Trigger .NET assembly analysis in background (non-blocking)",
@@ -2235,7 +2247,7 @@ async def run_dotnet_analysis(request: dict = Body(..., description="Request con
 
 @app.post(
     "/agents/translate",
-    dependencies=[Depends(require(Permission.AGENTS_RUN)), Depends(require_llm)],
+    dependencies=[Depends(require(Permission.ASSISTANTS_RUN_ANALYSIS)), Depends(require_llm)],
     tags=["system"],
     summary="Run text translation",
     description="Trigger text translation in background (non-blocking)",
@@ -2247,9 +2259,23 @@ async def run_translation(
     return await _start_agent_job("translate", request)
 
 
+def _chat_connections(principal: Principal) -> list[dict[str, str]]:
+    """The caller's connectors for this chat, when every project the chatbot reads (the active project, or each one
+    where the caller may chat) has its connectors switched on (common.workspaces.CONNECTORS): what is asked, and
+    what the data tools read, reaches the outside MCP servers. None otherwise: the chatbot answers from Nemesis
+    alone."""
+    projects = list(principal.projects_with(Permission.ASSISTANTS_CHAT))
+    if not projects:
+        return []
+    with get_db_pool().connection() as conn:
+        if tool_off_in(conn, CONNECTORS.name, projects):
+            return []
+    return connections_for(principal)
+
+
 @app.post(
     "/chatbot/stream",
-    dependencies=[Depends(require(Permission.CHATBOT_USE)), Depends(require_llm)],
+    dependencies=[Depends(require(Permission.ASSISTANTS_CHAT)), Depends(require_llm)],
     tags=["chatbot"],
     summary="Stream chatbot responses",
     description="Stream interactive chatbot responses for querying Nemesis data",
@@ -2261,16 +2287,14 @@ async def chatbot_stream(
     Stream chatbot responses via Dapr to agents service.
     Uses HTTP streaming to provide real-time token-by-token responses.
     """
-    # The chatbot's tools read every project: its permission is only held together with projects:AccessAll, and a
-    # token limited to some projects must not reach past them through it
-    if caller().token_projects is not None:
-        raise HTTPException(status_code=403, detail="A token limited to projects can't use the chatbot")
+    # The chatbot's tools read as the caller (the delegated token carries this request's project limit), so each
+    # answer is built only from data the caller may read, per project and tool
     try:
         url = f"{AGENTS_URL}/chatbot/stream"
         # Minted before the response starts: the generator below runs after this handler has returned
         agents_headers = await asyncio.to_thread(_agents_headers)
         # The caller's own connections to other systems (renewing tokens that ran out): never taken from the request
-        body = {**request.model_dump(), "connections": await asyncio.to_thread(connections_for, caller())}
+        body = {**request.model_dump(), "connections": await asyncio.to_thread(_chat_connections, caller())}
         # The Nemesis data tools answer from the active project only (all of the user's data without one)
         body["project"] = caller().active_project
 
@@ -2343,7 +2367,7 @@ async def get_container_monitor_status():
         status = monitor.get_status()
         return status
     except Exception as e:
-        logger.exception(f"Error getting container monitor status: {e}")
+        logger.exception(f"Error getting container monitor status: {type(e).__name__}")
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
@@ -2353,7 +2377,7 @@ async def submit_file(file_data: FileModel) -> uuid.UUID:
     Returns a submission ID.
     """
     try:
-        if not await storage.check_file_exists(file_data.object_id):
+        if not await storage.check_file_exists(file_data.object_id, project=file_data.project):
             logger.error("File doesn't exist", object_id=file_data.object_id)
             raise HTTPException(status_code=400, detail=f"File {file_data.object_id} doesn't exist")
 
@@ -2383,6 +2407,44 @@ async def submit_file(file_data: FileModel) -> uuid.UUID:
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
+class ObjectKeyRequest(BaseModel):
+    project: str
+    write: bool = False
+
+
+@app.post(f"/{KEY_SERVICE_METHOD}", include_in_schema=False)
+@internal
+async def get_object_key(request: ObjectKeyRequest) -> dict[str, Any]:
+    """A project's object key, for the services that store or read its objects (common/object_keys.py DaprKeyring;
+    each service's Dapr configuration lets it call only this route on web-api). 404: the project doesn't exist or has
+    no key (never stored an object, or its key was destroyed with its data); 409: it takes no new data (write)."""
+    try:
+        key = await asyncio.to_thread(object_keyring.lookup, request.project, request.write)
+    except NoObjectKeyError as e:
+        raise HTTPException(status_code=404, detail="No object key") from e
+    except ProjectClosedError as e:
+        raise HTTPException(status_code=409, detail="The project takes no new data") from e
+    if request.write and not key.active:
+        raise HTTPException(status_code=409, detail="The project takes no new data")
+    return key_response(key)
+
+
+def _project_state(project: str) -> tuple[UUID, str] | None:
+    with get_db_pool().connection() as conn:
+        row = conn.execute("SELECT id, state FROM projects WHERE name = %s", (project,)).fetchone()
+    return None if row is None else (row[0], row[1])
+
+
+async def _remove_project_containers(project: str, project_id: UUID) -> bool:
+    return await asyncio.to_thread(remove_project_containers, project_id)
+
+
+# Housekeeping's expunge: web-api's scratch files and the project's processed containers (/mounted-containers)
+app.include_router(
+    expunge_router(lambda project: asyncio.to_thread(_project_state, project), remove_other=_remove_project_containers)
+)
+
+
 @dapr_app.subscribe(pubsub=WORKFLOW_MONITOR_PUBSUB, topic=WORKFLOW_MONITOR_COMPLETED_TOPIC)
 @internal
 async def process_workflow_completion(event: CloudEvent):
@@ -2399,7 +2461,7 @@ async def process_workflow_completion(event: CloudEvent):
         )
 
         if not object_id or not originating_container_id:
-            logger.warning("Workflow completion event missing required fields", data=data)
+            logger.warning("Workflow completion event missing required fields", object_id=object_id)
             return
         originating_container_id = as_uuid(originating_container_id)
 
@@ -2437,7 +2499,7 @@ async def process_workflow_completion(event: CloudEvent):
 
 @app.get(
     "/reports/sources",
-    dependencies=[Depends(require(Permission.REPORTS_READ))],
+    dependencies=[Depends(require(Permission.REPORTS_VIEW))],
     tags=["reports"],
     summary="List all sources",
     description="Get a list of all sources with summary statistics",
@@ -2462,7 +2524,7 @@ async def list_sources(
 
 @app.get(
     "/file-browser/sources",
-    dependencies=[Depends(require(Permission.FILES_READ))],
+    dependencies=[Depends(require(Permission.FILES_LIST))],
     tags=["file-browser"],
     summary="List file listing sources",
     description="Each project's sources in file_listings with their total and per-status listing counts.",
@@ -2479,7 +2541,7 @@ async def file_browser_sources():
 
 @app.get(
     "/file-browser/children",
-    dependencies=[Depends(require(Permission.FILES_READ))],
+    dependencies=[Depends(require(Permission.FILES_LIST))],
     tags=["file-browser"],
     summary="List one folder level of a source's file listings",
     description="Immediate sub-folders (first page only) and a keyset-paged list of files directly in `path`.",
@@ -2497,13 +2559,13 @@ async def file_browser_children(
 
         return await asyncio.to_thread(list_children, user_db(), project, source, path, cursor, limit, search)
     except Exception as e:
-        logger.exception(message="Error listing file browser folder", source=source)
+        logger.exception(message="Error listing file browser folder")
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @app.get(
     "/file-browser/collection",
-    dependencies=[Depends(require(Permission.FILES_READ))],
+    dependencies=[Depends(require(Permission.FILES_LIST))],
     tags=["file-browser"],
     summary="List paths that still need collection",
     description="Paged list of a source's needs_to_be_collected paths with the linkings that require them.",
@@ -2520,13 +2582,14 @@ async def file_browser_collection(
 
         return await asyncio.to_thread(list_collection_paths, user_db(), project, source, offset, limit, search)
     except Exception as e:
-        logger.exception(message="Error listing collection paths", source=source)
+        logger.exception(message="Error listing collection paths")
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @app.get(
     "/reports/dashboard-stats",
-    dependencies=[Depends(require(Permission.FILES_READ))],
+    # Either half of the dashboard: each count covers only the rows the caller may read (row-level security)
+    dependencies=[Depends(require_any(Permission.FILES_LIST, Permission.FINDINGS_LIST))],
     tags=["reports"],
     summary="Dashboard file and triage counts",
     description="File counts (total, submitted, derived, containers, unviewed) and findings counts by latest "
@@ -2545,7 +2608,7 @@ async def get_dashboard_stats():
 
 @app.get(
     "/reports/source",
-    dependencies=[Depends(require(Permission.REPORTS_READ))],
+    dependencies=[Depends(require(Permission.REPORTS_VIEW))],
     tags=["reports"],
     summary="Get source report",
     description="Get detailed report for a specific source. Use query parameter to support sources with special characters (e.g., URLs)",
@@ -2571,13 +2634,13 @@ async def get_source_report(
         return report
 
     except Exception as e:
-        logger.exception(message="Error generating source report", source=source)
+        logger.exception(message="Error generating source report")
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @app.get(
     "/reports/system",
-    dependencies=[Depends(require(Permission.REPORTS_READ))],
+    dependencies=[Depends(require(Permission.REPORTS_VIEW))],
     tags=["reports"],
     summary="Get system-wide report",
     description="Get system-wide statistics and findings across all sources",
@@ -2607,10 +2670,11 @@ async def get_system_report(
 
 @app.post(
     "/reports/source/synthesize",
-    dependencies=[Depends(require(Permission.REPORTS_READ)), Depends(require_llm)],
+    dependencies=[Depends(require(Permission.REPORTS_GENERATE)), Depends(require_llm)],
     tags=["reports"],
     summary="Generate LLM synthesis for source report",
-    description="Generate AI-based risk assessment synthesis for a specific source. NOT CACHED - regenerated each time.",
+    description="Generate AI-based risk assessment synthesis for a specific source. NOT CACHED - regenerated each time. "
+    "409 assistants_off unless the AI assistants are on for the deployment and in each project the report reads.",
     response_model=LLMSynthesisResponse,
 )
 async def synthesize_source_report(
@@ -2628,6 +2692,7 @@ async def synthesize_source_report(
     WARNING: This endpoint regenerates the report each time (NOT CACHED).
     Token limit: 150k tokens maximum.
     """
+    await require_assistants_on()
     try:
         # First get the source report data
         from web_api.reporting_routes import get_source_report_data
@@ -2649,14 +2714,14 @@ async def synthesize_source_report(
         response = await _agents_request("POST", "report_generator", json_body=request_data, timeout=120)
 
         if response.status_code != 200:
-            logger.error("Error calling agents service", status_code=response.status_code, response=mask(response.text))
+            logger.error("Error calling agents service", status_code=response.status_code)
             raise HTTPException(status_code=503, detail="Agents service unavailable")
 
         result = response.json()
 
         if not result.get("success"):
             error_msg = result.get("error", "Unknown error")
-            logger.error("Report synthesis failed", error=mask(error_msg))
+            logger.error("Report synthesis failed")
             return LLMSynthesisResponse(
                 success=False,
                 error=error_msg,
@@ -2682,16 +2747,17 @@ async def synthesize_source_report(
     except HTTPException:
         raise
     except Exception as e:
-        logger.exception(message="Error generating source synthesis", source=source)
+        logger.exception(message="Error generating source synthesis")
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @app.post(
     "/reports/system/synthesize",
-    dependencies=[Depends(require(Permission.REPORTS_READ)), Depends(require_llm)],
+    dependencies=[Depends(require(Permission.REPORTS_GENERATE)), Depends(require_llm)],
     tags=["reports"],
     summary="Generate LLM synthesis for system report",
-    description="Generate AI-based risk assessment synthesis for the entire system. NOT CACHED - regenerated each time.",
+    description="Generate AI-based risk assessment synthesis for the entire system. NOT CACHED - regenerated each time. "
+    "409 assistants_off unless the AI assistants are on for the deployment and in each project the report reads.",
     response_model=LLMSynthesisResponse,
 )
 async def synthesize_system_report(
@@ -2706,6 +2772,7 @@ async def synthesize_system_report(
     WARNING: This endpoint regenerates the report each time (NOT CACHED).
     Token limit: 150k tokens maximum.
     """
+    await require_assistants_on(project)
     try:
         # First get the system report data
         from web_api.reporting_routes import get_system_report_data
@@ -2726,14 +2793,14 @@ async def synthesize_system_report(
         response = await _agents_request("POST", "report_generator", json_body=request_data, timeout=120)
 
         if response.status_code != 200:
-            logger.error("Error calling agents service", status_code=response.status_code, response=mask(response.text))
+            logger.error("Error calling agents service", status_code=response.status_code)
             raise HTTPException(status_code=503, detail="Agents service unavailable")
 
         result = response.json()
 
         if not result.get("success"):
             error_msg = result.get("error", "Unknown error")
-            logger.error("Report synthesis failed", error=mask(error_msg))
+            logger.error("Report synthesis failed")
             return LLMSynthesisResponse(
                 success=False,
                 error=error_msg,
@@ -2765,7 +2832,7 @@ async def synthesize_system_report(
 
 @app.post(
     "/reports/source/pdf",
-    dependencies=[Depends(require(Permission.REPORTS_READ))],
+    dependencies=[Depends(require(Permission.REPORTS_GENERATE))],
     tags=["reports"],
     summary="Download source report as PDF",
     description="Generate and download a PDF report for a specific source. POST allows including pre-generated AI synthesis.",
@@ -2799,7 +2866,7 @@ async def download_source_report_pdf(
         report_data = report.model_dump()
 
         # Debug logging
-        logger.debug(f"Received ai_synthesis: {ai_synthesis}")
+        logger.debug("Received an AI synthesis", present=ai_synthesis is not None)
 
         # Add AI synthesis to report data if provided
         # The body comes as {"ai_synthesis": {...}}, so extract the inner dict
@@ -2831,13 +2898,13 @@ async def download_source_report_pdf(
     except HTTPException:
         raise
     except Exception as e:
-        logger.exception(message="Error generating source PDF", source=source)
+        logger.exception(message="Error generating source PDF")
         raise HTTPException(status_code=500, detail=f"Failed to generate PDF: {str(e)}") from e
 
 
 @app.get(
     "/reports/system/pdf",
-    dependencies=[Depends(require(Permission.REPORTS_READ))],
+    dependencies=[Depends(require(Permission.REPORTS_GENERATE))],
     tags=["reports"],
     summary="Download system-wide report as PDF",
     description="Generate and download a PDF report for the entire system",

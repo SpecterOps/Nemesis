@@ -41,7 +41,9 @@ const originalSystemRows = (fileData) => {
 const FileDetailsSection = ({ fileData, setFileData }) => {
   const navigate = useNavigate();
   const { isDark } = useTheme();
-  const { username } = useUser();
+  const { username, can } = useUser();
+  // Tags and feedback are changed with files:Tag; without it the tags are only shown
+  const canTag = can('files:Tag');
   const editorRef = useRef(/** @type {import('monaco-editor').editor.IStandaloneCodeEditor | null} */ (null));
   const [feedback, setFeedback] = useState({
     missing_parser: false,
@@ -480,10 +482,6 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
                       <td className="py-0.5 font-mono text-sm text-gray-900 dark:text-gray-100 whitespace-nowrap">{new Date(fileData?.timestamp).toLocaleString()}</td>
                     </tr>
                     <tr>
-                      <td className="py-0.5 pr-4 text-gray-500 dark:text-gray-400 whitespace-nowrap w-40">Expiration</td>
-                      <td className="py-0.5 font-mono text-sm text-gray-900 dark:text-gray-100 whitespace-nowrap">{new Date(fileData?.expiration).toLocaleString()}</td>
-                    </tr>
-                    <tr>
                       <td className="py-0.5 pr-4 text-gray-500 dark:text-gray-400 whitespace-nowrap w-40">MD5</td>
                       <td className="py-0.5 font-mono text-sm text-gray-900 dark:text-gray-100 whitespace-nowrap overflow-hidden text-ellipsis">{fileData?.hashes?.md5}</td>
                     </tr>
@@ -541,7 +539,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
                   <Tag className="w-4 h-4 mr-2" />
                   File Tags
                 </h3>
-                <div className="relative" ref={tagDropdownRef}>
+                {canTag && <div className="relative" ref={tagDropdownRef}>
                   <button
                     onClick={() => setIsTagDropdownOpen(!isTagDropdownOpen)}
                     className="flex items-center gap-1 px-3 h-8 bg-blue-600 dark:bg-blue-500 text-white text-sm rounded hover:bg-blue-700 dark:hover:bg-blue-600"
@@ -596,7 +594,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
                       </div>
                     </div>
                   )}
-                </div>
+                </div>}
               </div>
               <div className="flex flex-wrap gap-2">
                 {fileTags && fileTags.length > 0 ? (
@@ -626,12 +624,13 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
                         className={`flex items-center ${colorClass.bg} ${colorClass.text} px-3 py-1 rounded-full text-sm`}
                       >
                         <span>{tag}</span>
-                        <button
+                        {canTag && <button
                           onClick={() => void handleRemoveTag(tag)}
                           className={`ml-1 ${colorClass.hover}`}
+                          aria-label={`Remove the tag ${tag}`}
                         >
                           <X className="w-3 h-3" />
-                        </button>
+                        </button>}
                       </div>
                     );
                   })
@@ -641,7 +640,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
               </div>
             </div>
 
-            <div className="bg-gray-100 dark:bg-gray-800 p-4 rounded-lg">
+            {canTag && <div className="bg-gray-100 dark:bg-gray-800 p-4 rounded-lg">
               <div className="flex flex-col space-y-4">
 
                 <div className="grid grid-cols-3 gap-3">
@@ -730,7 +729,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
                   Submit Feedback
                 </button>
               </div>
-            </div>
+            </div>}
 
           </div>
         </div>

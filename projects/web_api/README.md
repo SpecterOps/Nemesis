@@ -27,7 +27,6 @@ This service serves as the main entry point for external interactions with the N
 
 ### System Operations
 - **Health monitoring**: Comprehensive health checks for service status
-- **YARA management**: Reload YARA rules across the platform
 - **Cleanup operations**: Data retention and cleanup functionality
 - **API documentation**: Auto-generated OpenAPI/Swagger documentation
 
@@ -48,13 +47,12 @@ This service serves as the main entry point for external interactions with the N
 
 ### System (`/system`)
 - `GET /healthz`: Service health check
-- `POST /yara/reload`: Reload YARA rules
 - `POST /cleanup`: Trigger data cleanup operations
 
 ## Configuration
 
 - `DOWNLOAD_SIZE_LIMIT_MB`: Maximum file download size (default: 500MB)
-- `DEFAULT_EXPIRATION_DAYS`: Default file expiration period (default: 100 days)
+- `DEFAULT_RAW_RETENTION_DAYS`, `DEFAULT_RETAINED_RETENTION_DAYS`: Days a new project keeps its data, and its retained data, after its end date (default: 90 and 365)
 - `DAPR_HTTP_PORT`: Dapr sidecar port for service communication (default: 3500)
 
 ## Integration

@@ -1,6 +1,7 @@
 """Connectors: MCP servers the chatbot can use as the user who is asking.
 
-An administrator (connectors:Manage) adds a connector. Each user then connects their own account on that server:
+An administrator (settings:Manage) adds a connector. Each user (connectors:Manage) then connects their own account on
+that server:
 by approving access there (`mcp_oauth`), or by storing a token of theirs (`static_bearer`). When that user talks to
 the chatbot, it gets the server's tools with that user's credential, so the server applies that user's access.
 """
@@ -36,8 +37,9 @@ STATE_COOKIE = "nemesis_connector_state"
 HTTP_TIMEOUT_SECONDS = 10.0
 
 _ANY_USER = [Depends(require())]
-_MANAGE = [Depends(require(Permission.CONNECTORS_MANAGE))]
-_CHATBOT = [Depends(require(Permission.CHATBOT_USE))]
+_MANAGE = [Depends(require(Permission.SETTINGS_MANAGE))]
+# A connection is the user's own credential, used by the chatbot as them
+_CONNECT = [Depends(require(Permission.CONNECTORS_MANAGE))]
 
 
 def http_client() -> httpx.Client:
@@ -79,7 +81,7 @@ def _cookie_scope() -> tuple[str, bool]:
 def list_connectors(principal: CurrentPrincipal) -> list[dict]:
     with get_db_pool().connection() as conn:
         return service.list_connectors(
-            conn, principal.user_id, include_disabled=principal.has(Permission.CONNECTORS_MANAGE)
+            conn, principal.user_id, include_disabled=principal.has(Permission.SETTINGS_MANAGE)
         )
 
 
@@ -136,7 +138,7 @@ def delete_connector(connector_id: UUID, principal: CurrentPrincipal) -> Respons
     description="For a `static_bearer` connector, send your token. For an `mcp_oauth` connector, send nothing and "
     "open the returned `authorization_url` in the same browser.",
     response_model=ConnectResponse,
-    dependencies=_CHATBOT,  # the chatbot is what uses a connection: nobody else's credentials are kept
+    dependencies=_CONNECT,
 )
 def connect(connector_id: UUID, body: ConnectRequest, principal: CurrentPrincipal, response: Response) -> dict:
     _interactive(principal)
@@ -213,7 +215,7 @@ def oauth_callback(
             nemesis_url=get_settings().nemesis_url,
         )
     except service.ConnectFailed as e:
-        logger.warning("A connection was not completed", reason=e.reason, detail=str(e))
+        logger.warning("A connection was not completed", reason=e.reason, detail=type(e).__name__)
         return finish(f"connector_error={e.reason}")
     return finish(f"connector={quote(name, safe='')}")
 

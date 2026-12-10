@@ -174,3 +174,20 @@ def test_event_rejects_missing_blank_or_oversized_project(event_cls, fields, pro
 
     with pytest.raises(ValidationError):
         event_cls(**fields, project=project)
+
+
+@pytest.mark.parametrize("event_class", sorted(DPAPI_EVENT_CLASSES.values(), key=lambda c: c.__name__))
+def test_every_event_requires_its_project(event_class):
+    """An expunge removes a project's queued messages by the project they name (common.rabbitmq.message_project)."""
+    field = event_class.model_fields.get("project")
+    assert field is not None and field.is_required()
+
+
+def test_the_project_is_read_back_from_a_published_event():
+    import json
+
+    from common.rabbitmq import message_project
+
+    event = NewDomainBackupKeyEvent(project="proj-a", backup_key_guid=uuid4())
+    published = TypedDpapiEvent(type_name=type(event).__name__, evnt=event).model_dump_json()
+    assert message_project(json.dumps({"data": json.loads(published)})) == "proj-a"

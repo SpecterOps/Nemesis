@@ -334,7 +334,6 @@ class TestBasicAnalysisBenchmarks:
             "source": "test-source",
             "project": "test-project",
             "timestamp": datetime.now(UTC).isoformat(),
-            "expiration": datetime.now(UTC).isoformat(),
             "originating_object_id": str(uuid4()),
             "originating_container_id": str(uuid4()),
             "nesting_level": 0,

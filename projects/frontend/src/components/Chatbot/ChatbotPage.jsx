@@ -1,4 +1,6 @@
+import AssistantsWarning from '@/components/shared/AssistantsWarning';
 import ErrorNotice from '@/components/shared/ErrorNotice';
+import { useUser } from '@/contexts/UserContext';
 import { apiFetch, readError } from '@/utils/api';
 import { reportFailure } from '@/utils/failure';
 import { AlertCircle, Bot, Send, Settings as SettingsIcon, Trash2, X } from 'lucide-react';
@@ -19,6 +21,10 @@ const estimateTokens = (text) => {
 };
 
 const ChatbotPage = () => {
+  const { activeProject, canSystem } = useUser();
+  // The chatbot's system prompt is changed with settings:Manage; what the LLM cost is read with system:Read
+  const canEditPrompt = canSystem('settings:Manage');
+  const canReadSpend = canSystem('system:Read');
   const [messages, setMessages] = useState(/** @returns {ChatMessage[]} */ () => {
     // Load messages from localStorage on mount
     try {
@@ -129,7 +135,7 @@ const ChatbotPage = () => {
 
   // Fetch system prompt when settings are opened
   useEffect(() => {
-    if (showSettings && !systemPrompt) {
+    if (showSettings && canEditPrompt && !systemPrompt) {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- async fetch; state is set after the request resolves
       void fetchSystemPrompt();
     }
@@ -138,9 +144,10 @@ const ChatbotPage = () => {
 
   // Fetch spend data on mount
   useEffect(() => {
+    if (!canReadSpend) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- async fetch; state is set after the request resolves
     void fetchSpendData();
-  }, []);
+  }, [canReadSpend]);
 
   // Token usage estimate; the warning shows once it passes the threshold until dismissed
   const estimatedTokens = useMemo(
@@ -414,7 +421,7 @@ const ChatbotPage = () => {
             </div>
 
             {/* System Prompt Editor */}
-            <div className="pt-4 border-t border-gray-200 dark:border-gray-700">
+            {canEditPrompt && <div className="pt-4 border-t border-gray-200 dark:border-gray-700">
               <h4 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-2">System Prompt</h4>
 
               {promptError && <ErrorNotice className="mb-3" message={promptError.message} details={promptError.details} />}
@@ -442,13 +449,16 @@ const ChatbotPage = () => {
                   Cancel
                 </button>
               </div>
-            </div>
+            </div>}
           </div>
         </div>
       )}
 
       {/* Scrollable Content Area */}
       <div className="flex-1 overflow-y-auto space-y-4 min-h-0">
+        {/* What the chatbot leaves out: it reads only what the user may read in the project */}
+        <AssistantsWarning missing={activeProject?.assistants_missing ?? []} what="The chatbot" />
+
         {/* Error Display */}
         {error && <ErrorNotice message={error.message} details={error.details} />}
 

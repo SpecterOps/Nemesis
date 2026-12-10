@@ -104,7 +104,7 @@ async def load_stores(pool: asyncpg.Pool) -> list[StoreEntry]:
                 name=row["name"], url=row["url"], enabled=True, priority=row["priority"], auth_type=row["auth_type"]
             )
         except ValidationError as e:
-            logger.warning("Skipping an invalid symbol store row", store=row["name"], error=str(e))
+            logger.warning("Skipping an invalid symbol store row", store=row["name"], error=type(e).__name__)
             continue
         entries.append(StoreEntry(store, row["auth_secret"] or None))
     return entries
@@ -119,7 +119,7 @@ async def record_status(pool: asyncpg.Pool, name: str, result: FetchResult) -> N
             result.error,
         )
     except Exception as e:
-        logger.warning("Could not record symbol store status", store=name, error=str(e))
+        logger.warning("Could not record symbol store status", store=name, error=type(e).__name__)
 
 
 # Seeded when SYMBOL_STORES is unset or empty: Microsoft's public store, enabled (its downloads redirect to Azure blob
@@ -135,7 +135,7 @@ async def seed_stores(pool: asyncpg.Pool, configured: str | None = None) -> int:
     try:
         stores = TypeAdapter(list[SymbolStoreConfig]).validate_json(raw)
     except ValidationError as e:
-        logger.exception("SYMBOL_STORES is not a valid list of symbol stores; nothing seeded", error=str(e))
+        logger.exception("SYMBOL_STORES is not a valid list of symbol stores; nothing seeded", error=type(e).__name__)
         return 0
     added = 0
     for store in stores:
@@ -292,7 +292,7 @@ async def resolve(
             store_dir.mkdir(parents=True, exist_ok=True)
             result, path = await fetch_from_store(client, entry, codeview, store_dir, limit)
             await record_status(pool, entry.store.name, result)
-            logger.info("Queried symbol store", store=entry.store.name, status=result.status, pdb=codeview.pdb_name)
+            logger.info("Queried symbol store", store=entry.store.name, status=result.status)
             if result.status == "found" and path is not None:
                 return ResolvedPdb(entry.store.name, path)
             unresolved.tried.append((entry.store.name, result.status, result.error))

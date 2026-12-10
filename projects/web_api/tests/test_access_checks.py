@@ -6,18 +6,23 @@ database side.
 """
 
 import json
+from dataclasses import replace
 from unittest.mock import AsyncMock
 from uuid import UUID
 
 import pytest
 import web_api.main as main
 from auth_helpers import make_principal, signed_in_as
-from common.auth.permissions import BUILTIN_ROLES, OPERATOR
+from common.auth import roles
 from fake_db import FakePool
 from web_api import db
 
 OID = "00000000-0000-0000-0000-0000000000ab"
-OPERATOR_USER = make_principal(*next(r.permissions for r in BUILTIN_ROLES if r.name == OPERATOR), role=OPERATOR)
+# An Operator in two projects (system role Member): the default one and beta
+OPERATOR_USER_PERMISSIONS = next(
+    r.permissions for r in roles.SEEDED_ROLES if r.name == roles.OPERATOR and r.kind == roles.PROJECT
+)
+OPERATOR_USER = make_principal(*OPERATOR_USER_PERMISSIONS, role=roles.MEMBER, projects=("default", "beta"))
 METADATA = {"agent_id": "a", "project": "beta", "path": "/tmp/x.txt", "source": "host://h"}
 
 
@@ -34,8 +39,9 @@ def answers(monkeypatch, *results):
     return pool
 
 
-NOT_VISIBLE, VISIBLE = [(False,)], [(True,)]
-NO_SUCH_PROJECT, OPEN_PROJECT, ARCHIVED_PROJECT = [], [(False,)], [(True,)]
+# A file lookup answers the file's project, or nothing when the caller can't see it
+NOT_VISIBLE, VISIBLE = [], [("default",)]
+NO_SUCH_PROJECT, OPEN_PROJECT, ENDED_PROJECT = [], [("active",)], [("retention",)]
 
 
 # --- downloads -----------------------------------------------------------------------------------------------
@@ -71,7 +77,7 @@ def test_a_visible_file_is_served(as_operator, mock_storage, monkeypatch):
 @pytest.mark.parametrize("route", ["/files", "/containers"])
 @pytest.mark.parametrize(
     ("project_row", "status", "message"),
-    [(NO_SUCH_PROJECT, 403, "does not exist or you are not assigned"), (ARCHIVED_PROJECT, 409, "archived")],
+    [(NO_SUCH_PROJECT, 403, "does not exist or you have no access"), (ENDED_PROJECT, 409, "has ended")],
 )
 def test_a_submission_to_a_project_the_caller_cannot_write_is_refused_before_anything_is_stored(
     as_operator, mock_storage, monkeypatch, route, project_row, status, message
@@ -84,7 +90,7 @@ def test_a_submission_to_a_project_the_caller_cannot_write_is_refused_before_any
 
     assert response.status_code == status
     assert message in response.json()["detail"]
-    assert pool.executed == [("SELECT archived FROM projects WHERE name = %s", ("beta",))]
+    assert pool.executed == [("SELECT phase FROM project_lifecycle WHERE name = %s", ("beta",))]
     assert mock_storage.method_calls == []
     process.assert_not_called()
 
@@ -142,6 +148,79 @@ def test_agent_routes_need_a_file_id(as_operator, monkeypatch, body):
     forward.assert_not_called()
 
 
+@pytest.mark.parametrize("route", ["/files", "/containers"])
+def test_a_submission_to_a_project_the_caller_has_no_grant_in_is_refused_without_asking_the_database(
+    as_operator, mock_storage, monkeypatch, route
+):
+    pool = answers(monkeypatch)
+    metadata = {**METADATA, "project": "gamma"}
+    response = as_operator.post(route, files={"file": ("x.zip", b"data")}, data={"metadata": json.dumps(metadata)})
+    assert response.status_code == 403 and "does not exist or you have no access" in response.json()["detail"]
+    assert pool.executed == [] and mock_storage.method_calls == []
+
+
+def test_a_submission_needs_files_upload_in_that_project(test_client, mock_storage, monkeypatch):
+    """Uploading somewhere (default) doesn't make the caller an uploader in beta, where they only view files."""
+    held = {"default": frozenset({"files:Upload"}), "beta": frozenset({"files:List", "files:View"})}
+    answers(monkeypatch, OPEN_PROJECT)
+    with signed_in_as(make_principal(project_permissions=held)):
+        response = test_client.post(
+            "/files", files={"file": ("x.zip", b"data")}, data={"metadata": json.dumps(METADATA)}
+        )
+    assert response.status_code == 403 and "files:Upload" in response.json()["detail"]
+    assert mock_storage.method_calls == []
+
+
+def test_reading_a_files_content_needs_files_view_in_its_project(test_client, mock_storage, monkeypatch):
+    """The caller lists the file (files:List in its project) but reads content only where they hold files:View: a
+    Files Viewer elsewhere doesn't make them one here."""
+    answers(monkeypatch, [("beta",)])
+    held = {"default": frozenset({"files:List", "files:View"}), "beta": frozenset({"files:List"})}
+    with signed_in_as(make_principal(project_permissions=held)):
+        response = test_client.get(f"/files/{OID}")
+    assert response.status_code == 403 and "files:View" in response.json()["detail"]
+    assert mock_storage.method_calls == []
+
+
+def test_a_viewer_reads_content_without_files_download(test_client, mock_storage, monkeypatch):
+    """The file viewer's reads (whole, a range, raw text): files:View is enough, served for showing, not saving."""
+    answers(monkeypatch, [("beta",)], [("beta",)], [("beta",)])
+    viewer = make_principal(project_permissions={"beta": frozenset({"files:List", "files:View"})})
+    with signed_in_as(viewer):
+        whole = test_client.get(f"/files/{OID}")
+        ranged = test_client.get(f"/files/{OID}?length=100")
+        raw = test_client.get(f"/files/{OID}?raw=true")
+    assert whole.status_code == ranged.status_code == raw.status_code == 200
+    assert whole.headers["content-disposition"] == "inline"
+    assert whole.headers["x-content-type-options"] == "nosniff"
+    assert raw.headers["content-type"].startswith("text/plain")
+
+
+@pytest.mark.parametrize("query", ["download=true"])
+def test_saving_a_file_needs_files_download_in_its_project(test_client, mock_storage, monkeypatch, query):
+    """Saving the raw file out of Nemesis (an attachment) needs files:Download there too: holding it in another
+    project doesn't count."""
+    answers(monkeypatch, [("beta",)], [("beta",)])
+    held = {"default": frozenset({"files:View", "files:Download"}), "beta": frozenset({"files:List", "files:View"})}
+    with signed_in_as(make_principal(project_permissions=held)):
+        response = test_client.get(f"/files/{OID}?{query}")
+    assert response.status_code == 403 and "files:Download" in response.json()["detail"]
+    assert mock_storage.method_calls == []
+    held["beta"] = frozenset({"files:View", "files:Download"})
+    with signed_in_as(make_principal(project_permissions=held)):
+        response = test_client.get(f"/files/{OID}?{query}")
+    assert response.status_code == 200
+    assert response.headers["content-disposition"] == f'attachment; filename="{OID}"'
+
+
+def test_a_file_name_never_travels_in_the_url(test_client, mock_storage, monkeypatch):
+    """No name= any more (URLs reach access logs): an old client's name is ignored, and is no download by itself."""
+    answers(monkeypatch, [("default",)], [("default",)])
+    with signed_in_as(make_principal(project_permissions={"default": frozenset({"files:View"})})):
+        response = test_client.get(f"/files/{OID}?name=report.docx")
+    assert response.status_code == 200 and response.headers["content-disposition"] == "inline"
+
+
 def test_container_status_of_another_project_is_not_found(as_operator, monkeypatch):
     pool = answers(monkeypatch, NOT_VISIBLE)
     status = AsyncMock()
@@ -187,4 +266,83 @@ def test_the_callers_identity_reaches_the_worker_thread_of_its_own_request_only(
     assert seen == ["alice", "bob"]
 
 
-OPERATOR_USER_PERMISSIONS = next(r.permissions for r in BUILTIN_ROLES if r.name == OPERATOR)
+# --- data sent to the LLM ------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def synthesis(monkeypatch):
+    """Report synthesis with the LLM services on: the report and the agents service are recorded, not called."""
+    import web_api.reporting_routes as reporting_routes
+
+    monkeypatch.setattr(main, "llm_enabled", lambda: True)
+    report = AsyncMock()
+    report.model_dump = lambda **_kwargs: {}
+    monkeypatch.setattr(reporting_routes, "get_source_report_data", lambda *_args: report)
+    monkeypatch.setattr(reporting_routes, "get_system_report_data", lambda *_args: report)
+    monkeypatch.setattr(main, "user_db", lambda: "pool")
+    agents = AsyncMock()
+    monkeypatch.setattr(main, "_agents_request", agents)
+    return agents
+
+
+REPORTER = make_principal(
+    project_permissions={
+        "alpha": frozenset({"reports:View", "reports:Generate"}),
+        "beta": frozenset({"reports:View", "reports:Generate", "files:List"}),
+    }
+)
+SYNTHESIS = ["/reports/source/synthesize?source=host://a", "/reports/system/synthesize"]
+
+
+@pytest.mark.parametrize("url", SYNTHESIS)
+def test_report_synthesis_is_refused_while_the_assistants_are_off_in_a_project_it_reads(
+    test_client, synthesis, monkeypatch, url
+):
+    """reports:Generate is a reports permission: it counts with the AI assistants off. The synthesis sends the report
+    to the LLM, so it needs the assistants on (deployment and project) in every project the report reads."""
+    asked = []
+
+    def off_in(projects):
+        asked.append(projects)
+        return ["beta"]
+
+    monkeypatch.setattr(main, "_assistants_off_in", off_in)
+    with signed_in_as(REPORTER):
+        response = test_client.post(url)
+    assert response.status_code == 409 and response.json()["detail"] == main.ASSISTANTS_OFF
+    assert asked == [["alpha", "beta"]]
+    synthesis.assert_not_called()
+
+
+@pytest.mark.parametrize("url", SYNTHESIS)
+def test_report_synthesis_runs_where_the_assistants_are_on(test_client, synthesis, monkeypatch, url):
+    asked = []
+    monkeypatch.setattr(main, "_assistants_off_in", lambda projects: asked.append(projects) or [])
+    synthesis.return_value = AsyncMock(status_code=200, json=lambda: {"success": True})
+    with signed_in_as(replace(REPORTER, active_project="alpha")):
+        response = test_client.post(url)
+    assert response.status_code == 200
+    # Only the active project is read, so only it is asked about
+    assert asked == [["alpha"]]
+    synthesis.assert_awaited_once()
+
+
+def test_system_synthesis_for_one_project_asks_about_that_project_only(test_client, synthesis, monkeypatch):
+    asked = []
+    monkeypatch.setattr(main, "_assistants_off_in", lambda projects: asked.append(projects) or [])
+    synthesis.return_value = AsyncMock(status_code=200, json=lambda: {"success": True})
+    with signed_in_as(REPORTER):
+        assert test_client.post("/reports/system/synthesize?project=beta").status_code == 200
+    assert asked == [["beta"]]
+
+
+def test_the_assistants_switch_is_read_for_the_deployment_and_each_project():
+    from common.auth.access import tool_off_in
+
+    pool = FakePool([[("beta",)]])
+    with pool.connection() as conn:
+        assert tool_off_in(conn, "assistants", ["alpha", "beta"]) == ["beta"]
+        assert tool_off_in(conn, "assistants", []) == []  # nothing to ask
+    ((sql, params),) = pool.executed
+    assert "auth.tool_settings" in sql and "auth.project_tools" in sql and "FALSE" in sql  # a missing row is off
+    assert params == {"projects": ["alpha", "beta"], "tool": "assistants"}

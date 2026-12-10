@@ -157,7 +157,7 @@ async def run_agent_job(agent: str, object_id: UUID, run_id: str, job: Awaitable
             return
         message = str(result.get("error") or f"The {AGENT_JOBS.get(agent, 'AI job')} failed.")
         details = result.get("details")
-        logger.error("AI job failed", agent=agent, object_id=object_id, run_id=run_id, error=message, details=details)
+        logger.error("AI job failed", agent=agent, object_id=object_id, run_id=run_id)
         await record_run(object_id, agent, run_id, "failed", message=message, details=str(details) if details else None)
     except Exception:
         logger.exception("Could not record how an AI job ended", agent=agent, object_id=object_id, run_id=run_id)

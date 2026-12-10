@@ -92,7 +92,7 @@ async def process_chromium_local_state(
 
     # Extract username and browser from file path
     username, browser = parse_chromium_file_path(file_enriched.path or "")
-    logger.debug("[process_chromium_local_state()]", username=username, browser=browser)
+    logger.debug("[process_chromium_local_state()]", object_id=object_id, browser=browser)
 
     # Get file content
     # Blocking reads are fine: this runs in the chromium_localstate enrichment module, on a module_runner worker loop
@@ -102,7 +102,7 @@ async def process_chromium_local_state(
             content = f.read()
     else:
         storage = StorageMinio()
-        async with storage.download(file_enriched.object_id) as temp_file:
+        async with storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
             with open(temp_file.name, encoding="utf-8") as f:  # noqa: ASYNC230
                 content = f.read()
 
@@ -144,7 +144,7 @@ def _parse_app_bound_key(app_bound_key_b64: str) -> tuple[bytes, str | None]:
         return app_bound_key_bytes, None
 
     except Exception as e:
-        logger.warning("Failed to parse app-bound key", error=str(e))
+        logger.warning("Failed to parse app-bound key", error=type(e).__name__)
         return base64.b64decode(app_bound_key_b64), None
 
 
@@ -208,7 +208,7 @@ async def _get_chromekeys_from_source(source: str, asyncpg_pool: asyncpg.Pool, *
             )
             return [row["key_bytes_dec"] for row in rows if row["key_bytes_dec"]]
     except Exception as e:
-        logger.warning("Failed to lookup chrome key from source", error=str(e))
+        logger.warning("Failed to lookup chrome key from source", error=type(e).__name__)
         return []
 
 
@@ -282,7 +282,9 @@ async def _insert_state_keys(
                 await _add_user_masterkey_link(file_enriched, username, dpapi_blob.masterkey_guid, asyncpg_pool)
 
             except Exception as e:
-                logger.warning(f"Unable to decrypt state key DPAPI blob: {dpapi_blob.masterkey_guid}", error=str(e))
+                logger.warning(
+                    f"Unable to decrypt state key DPAPI blob: {dpapi_blob.masterkey_guid}", error=type(e).__name__
+                )
 
         # Get app_bound_encrypted_key (post v127)
         app_bound_key_b64 = os_crypt.get("app_bound_encrypted_key")
@@ -375,10 +377,10 @@ async def _insert_state_keys(
                         await _add_user_masterkey_link(file_enriched, username, user_blob.masterkey_guid, asyncpg_pool)
 
                     except Exception as e:
-                        logger.warning(f"Unable to decrypt/process final app bound key blob: {e}")
+                        logger.warning(f"Unable to decrypt/process final app bound key blob: {type(e).__name__}")
 
             except Exception as e:
-                logger.warning(f"Unable to decrypt intermediate/outer app bound key blob: {e}")
+                logger.warning(f"Unable to decrypt intermediate/outer app bound key blob: {type(e).__name__}")
 
         # Skip if no keys are present
         if not key_bytes_enc and not app_bound_key_enc:
@@ -519,15 +521,17 @@ async def _insert_state_keys(
                         file_enriched.source, username, browser, asyncpg_pool, project=state_key_project
                     )
         except Exception as e:
-            logger.warning("Failed to retry state key stored undecrypted", state_key_id=state_key_id, error=str(e))
+            logger.warning(
+                "Failed to retry state key stored undecrypted", state_key_id=state_key_id, error=type(e).__name__
+            )
 
         return serializable_data
 
     except json.JSONDecodeError as e:
-        logger.exception("Failed to parse Local State JSON", error=str(e))
+        logger.exception("Failed to parse Local State JSON", error=type(e).__name__)
         raise
     except Exception as e:
-        logger.exception("Error processing Local State", error=str(e))
+        logger.exception("Error processing Local State", error=type(e).__name__)
         raise
 
 
@@ -637,10 +641,10 @@ async def retry_decrypt_state_key(state_key_id: int, dpapi_manager: DpapiManager
                     # Masterkey still not available, skip silently
                     pass
                 except Exception as e:
-                    logger.warning("Error decrypting v1 state key", state_key_id=state_key_id, error=str(e))
+                    logger.warning("Error decrypting v1 state key", state_key_id=state_key_id, error=type(e).__name__)
 
         except Exception as e:
-            logger.warning("Error processing v1 state key", state_key_id=state_key_id, error=str(e))
+            logger.warning("Error processing v1 state key", state_key_id=state_key_id, error=type(e).__name__)
 
     # Try to decrypt post-v127 app_bound_encrypted_key
     if app_bound_key_enc and len(app_bound_key_enc) > 0:
@@ -689,10 +693,12 @@ async def retry_decrypt_state_key(state_key_id: int, dpapi_manager: DpapiManager
                         # SYSTEM masterkey still not available
                         pass
                     except Exception as e:
-                        logger.warning("Error decrypting ABE stage 1", state_key_id=state_key_id, error=str(e))
+                        logger.warning(
+                            "Error decrypting ABE stage 1", state_key_id=state_key_id, error=type(e).__name__
+                        )
 
             except Exception as e:
-                logger.warning("Error processing ABE stage 1", state_key_id=state_key_id, error=str(e))
+                logger.warning("Error processing ABE stage 1", state_key_id=state_key_id, error=type(e).__name__)
 
         # Stage 2: Decrypt inner layer with USER masterkey and derive final key
         if len(app_bound_key_system_dec) > 0 and not app_bound_key_is_decrypted:
@@ -760,7 +766,6 @@ async def retry_decrypt_state_key(state_key_id: int, dpapi_manager: DpapiManager
                                 logger.warning(
                                     "ABE parsing failed, likely v3 waiting for Chrome key",
                                     state_key_id=state_key_id,
-                                    source=source,
                                 )
                             else:
                                 logger.warning("Failed to parse ABE blob", state_key_id=state_key_id)
@@ -783,10 +788,10 @@ async def retry_decrypt_state_key(state_key_id: int, dpapi_manager: DpapiManager
                     # USER masterkey still not available
                     pass
                 except Exception as e:
-                    logger.warning("Error decrypting ABE stage 2", state_key_id=state_key_id, error=str(e))
+                    logger.warning("Error decrypting ABE stage 2", state_key_id=state_key_id, error=type(e).__name__)
 
             except Exception as e:
-                logger.warning("Error processing ABE stage 2", state_key_id=state_key_id, error=str(e))
+                logger.warning("Error processing ABE stage 2", state_key_id=state_key_id, error=type(e).__name__)
 
     # If we made any progress, update linked logins and cookies
     if result["decrypted_v1"] or result["decrypted_abe_stage2"]:
@@ -831,7 +836,9 @@ async def retry_decrypt_state_key(state_key_id: int, dpapi_manager: DpapiManager
                     )
 
         except Exception as e:
-            logger.warning("Error linking logins/cookies to state key", state_key_id=state_key_id, error=str(e))
+            logger.warning(
+                "Error linking logins/cookies to state key", state_key_id=state_key_id, error=type(e).__name__
+            )
 
     return result
 
@@ -922,7 +929,7 @@ async def retry_decrypt_state_keys_for_masterkey(
 
             except Exception as e:
                 error_msg = f"Error processing state_key {state_key_id}: {str(e)}"
-                logger.warning("Failed to retry decrypt state key", state_key_id=state_key_id, error=str(e))
+                logger.warning("Failed to retry decrypt state key", state_key_id=state_key_id, error=type(e).__name__)
                 result["errors"].append(error_msg)
 
         logger.info(
@@ -935,7 +942,9 @@ async def retry_decrypt_state_keys_for_masterkey(
 
     except Exception as e:
         error_msg = f"Database error during retroactive decryption: {str(e)}"
-        logger.exception("Error in retry_decrypt_state_keys_for_masterkey", masterkey_guid=masterkey_guid, error=str(e))
+        logger.exception(
+            "Error in retry_decrypt_state_keys_for_masterkey", masterkey_guid=masterkey_guid, error=type(e).__name__
+        )
         result["errors"].append(error_msg)
 
     return result
@@ -983,7 +992,6 @@ async def retry_decrypt_state_keys_for_chromekey(
 
         logger.debug(
             "Found state keys waiting for chromekey",
-            source=source,
             count=len(state_keys),
         )
 
@@ -1070,8 +1078,6 @@ async def retry_decrypt_state_keys_for_chromekey(
                         logger.debug(
                             "Successfully decrypted ABE v3 with chromekey",
                             state_key_id=state_key_id,
-                            source=source_val,
-                            username=username,
                             browser=browser,
                             abe_version=abe_parsed.get("version"),
                             logins_updated=logins_updated,
@@ -1081,13 +1087,11 @@ async def retry_decrypt_state_keys_for_chromekey(
                         logger.warning(
                             "Failed to derive ABE key with chromekey",
                             state_key_id=state_key_id,
-                            source=source_val,
                         )
                 else:
                     logger.warning(
                         "Failed to parse ABE blob with chromekey",
                         state_key_id=state_key_id,
-                        source=source_val,
                     )
 
             except Exception as e:
@@ -1095,13 +1099,12 @@ async def retry_decrypt_state_keys_for_chromekey(
                 logger.warning(
                     "Failed to decrypt state key with chromekey",
                     state_key_id=state_key_id,
-                    error=str(e),
+                    error=type(e).__name__,
                 )
                 result["errors"].append(error_msg)
 
         logger.info(
             "Completed retroactive state_key decryption for chromekey",
-            source=source,
             attempted=result["state_keys_attempted"],
             decrypted=result["state_keys_decrypted"],
             errors=len(result["errors"]),
@@ -1109,7 +1112,7 @@ async def retry_decrypt_state_keys_for_chromekey(
 
     except Exception as e:
         error_msg = f"Database error during retroactive chromekey decryption: {str(e)}"
-        logger.exception("Error in retry_decrypt_state_keys_for_chromekey", source=source, error=str(e))
+        logger.exception("Error in retry_decrypt_state_keys_for_chromekey", error=type(e).__name__)
         result["errors"].append(error_msg)
 
     return result

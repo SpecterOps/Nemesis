@@ -91,7 +91,7 @@ def extract_bootkey(registry: OfflineRegistry) -> str | None:
                 )
         return None
     except Exception as e:
-        logger.exception(f"Failed to extract bootkey: {e}")
+        logger.exception(f"Failed to extract bootkey: {type(e).__name__}")
         return None
 
 
@@ -130,7 +130,7 @@ def verify_lsa_key(security_file: str, bootkey: bytes) -> bool | None:
     try:
         data = _read_hive_value(security_file, "Policy\\PolEKList\\default")
     except Exception as e:
-        logger.warning(f"Could not read PolEKList to verify the LSA key: {e}")
+        logger.warning(f"Could not read PolEKList to verify the LSA key: {type(e).__name__}")
         return None
     if data is None:
         return None
@@ -173,7 +173,7 @@ def verify_sam_key(sam_file: str, bootkey: bytes) -> bool | None:
             return None
         key = DOMAIN_ACCOUNT_F.from_bytes(f_value).key_0
     except Exception as e:
-        logger.warning(f"Could not read the SAM key to verify the bootkey: {e}")
+        logger.warning(f"Could not read the SAM key to verify the bootkey: {type(e).__name__}")
         return None
 
     if isinstance(key, SAM_KEY_DATA_AES):
@@ -257,7 +257,7 @@ def extract_machine_sid(sam_file: str) -> str | None:
             sub_auths.append(sa)
         return f"S-{revision}-{authority}-" + "-".join(str(sa) for sa in sub_auths)
     except Exception as e:
-        logger.debug(f"Could not extract machine SID: {e}")
+        logger.debug(f"Could not extract machine SID: {type(e).__name__}")
     return None
 
 
@@ -287,7 +287,7 @@ def get_sam_user_metadata(sam_file: str) -> dict[int, dict]:
                         max_pw_age = struct.unpack_from("<q", f_raw, 0x18)[0]
                     break
         except Exception as e:
-            logger.debug(f"Could not read domain F value for password policy: {e}")
+            logger.debug(f"Could not read domain F value for password policy: {type(e).__name__}")
 
         # Enumerate per-user subkeys
         try:
@@ -344,10 +344,10 @@ def get_sam_user_metadata(sam_file: str) -> dict[int, dict]:
                 metadata[rid] = user_meta
 
         except Exception as e:
-            logger.debug(f"Could not enumerate SAM users via regipy: {e}")
+            logger.debug(f"Could not enumerate SAM users via regipy: {type(e).__name__}")
 
     except Exception as e:
-        logger.debug(f"Could not open SAM hive with regipy for metadata: {e}")
+        logger.debug(f"Could not open SAM hive with regipy for metadata: {type(e).__name__}")
 
     return metadata
 
@@ -429,7 +429,7 @@ def process_sam_hive(sam_file: str, system_file: str | None) -> dict:
                     results["accounts"].append(user_info)
 
     except Exception as e:
-        logger.exception(f"Failed to process SAM hive with pypykatz: {e}")
+        logger.exception(f"Failed to process SAM hive with pypykatz: {type(e).__name__}")
         # Return empty results on error
         results["accounts"] = []
         results["error"] = "Could not parse SAM hive"
@@ -574,7 +574,7 @@ def process_security_hive(security_file: str, system_file: str | None) -> dict:
             # Try to get secrets as dictionary
             try:
                 security_dict = security_obj.to_dict()
-                logger.debug(f"Security dict keys: {list(security_dict.keys()) if security_dict else 'None'}")
+                logger.debug(f"Security dict keys: {len(security_dict) if security_dict else 0}")
 
                 # Extract LSA secrets - they're in 'cached_secrets', not 'lsa_secrets'!
                 if security_dict and "cached_secrets" in security_dict:
@@ -686,7 +686,7 @@ def process_security_hive(security_file: str, system_file: str | None) -> dict:
                         results["cached_credentials"].append(cred_info)
 
             except Exception as e:
-                logger.exception(f"Failed to extract security dictionary: {e}")
+                logger.exception(f"Failed to extract security dictionary: {type(e).__name__}")
                 # Try string representation as fallback
                 try:
                     security_str = str(security_obj)
@@ -701,7 +701,7 @@ def process_security_hive(security_file: str, system_file: str | None) -> dict:
                         }
                         results["lsa_secrets"].append(secret_info)
                 except Exception as e2:
-                    logger.exception(f"Failed to get security string representation: {e2}")
+                    logger.exception(f"Failed to get security string representation: {type(e2).__name__}")
 
             # Also check for cached credentials via attribute access
             if hasattr(security_obj, "cached_creds"):
@@ -717,12 +717,12 @@ def process_security_hive(security_file: str, system_file: str | None) -> dict:
                             }
                             results["cached_credentials"].append(cred_info)
                     except Exception as e:
-                        logger.exception(f"Failed to extract cached credentials: {e}")
+                        logger.exception(f"Failed to extract cached credentials: {type(e).__name__}")
         else:
             logger.warning("No security object found in registry after parsing")
 
     except Exception as e:
-        logger.exception(f"Failed to process SECURITY hive with pypykatz: {e}")
+        logger.exception(f"Failed to process SECURITY hive with pypykatz: {type(e).__name__}")
         # Return empty results on error
         results["lsa_secrets"] = []
         results["error"] = "Could not parse SECURITY hive"
@@ -734,7 +734,7 @@ def process_security_hive(security_file: str, system_file: str | None) -> dict:
                 try:
                     os.unlink(temp_path)
                 except Exception as e:
-                    logger.warning(f"Failed to clean up temporary file {temp_path}: {e}")
+                    logger.warning(f"Failed to clean up a temporary file: {type(e).__name__}")
 
     return results
 
@@ -753,7 +753,7 @@ def _current_control_set(hive: RegistryHive) -> str:
         if isinstance(current, int) and 0 < current < 1000:
             return f"ControlSet{current:03d}"
     except Exception as e:
-        logger.debug(f"Could not read Select\\Current: {e}")
+        logger.debug(f"Could not read Select\\Current: {type(e).__name__}")
     return "ControlSet001"
 
 
@@ -767,7 +767,7 @@ def get_installed_services(system_file: str, service_names) -> list[dict]:
     try:
         hive = RegistryHive(system_file)
     except Exception as e:
-        logger.warning(f"Could not open SYSTEM hive to enumerate services: {e}")
+        logger.warning(f"Could not open SYSTEM hive to enumerate services: {type(e).__name__}")
         return services
 
     control_set = _current_control_set(hive)

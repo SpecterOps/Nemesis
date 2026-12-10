@@ -96,7 +96,7 @@ describe('a failed run', () => {
         },
       }],
     };
-    const view = render(<DecompilePanel fileData={failed} />);
+    const view = render(<DecompilePanel fileData={failed} canDownload />);
 
     const alert = await screen.findByRole('alert');
     assert.match(alert.textContent ?? '', /Decompiling with Kuna failed\./);
@@ -112,5 +112,21 @@ describe('a failed run', () => {
     render(<DecompilePanel fileData={failed} />);
     await screen.findByRole('button', { name: 'Decompile again…' });
     assert.equal(screen.queryByRole('alert'), null);
+  });
+
+  it('offers no log download without files:Download', async () => {
+    vi.mocked(apiFetch).mockImplementation(async () => json(200, { decompilers: [KUNA] }));
+    const failed = {
+      ...FILE,
+      transforms: [{
+        type: 'decompilation',
+        transform_object_id: '44444444-4444-4444-4444-444444444444',
+        metadata: { decompiler: 'kuna', status: 'failed', display_title: 'Decompilation failed (kuna)', error: 'out of memory' },
+      }],
+    };
+    render(<DecompilePanel fileData={/** @type {any} any: a partial file record */ (failed)} onShowTab={() => {}} />);
+    const alert = await screen.findByRole('alert');
+    within(alert).getByRole('button', { name: 'View log' });
+    assert.equal(within(alert).queryByRole('button', { name: 'Download log' }), null);
   });
 });

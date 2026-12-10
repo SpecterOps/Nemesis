@@ -27,6 +27,8 @@ from uuid import UUID
 
 from common.logger import get_logger
 from common.models import Transform
+from common.object_keys import ProjectClosedError
+from common.project_gate import is_closed_project_error
 from common.transforms_store import delete_unused_transform_files_psycopg, replace_module_transforms_psycopg
 from web_api.db import user_db
 from web_api.image_preview import SNIFF_BYTES, raster_type
@@ -171,6 +173,7 @@ INSERT_FAILED = (
     "The transform could not be recorded (the file may be gone, or no longer in a project you can reach). Nothing "
     "was attached."
 )
+PROJECT_CLOSED = "The file's project has ended and takes no new data. Nothing was attached."
 STORAGE_FAILED = "Object storage could not be written just now. Nothing was attached; try again shortly."
 
 
@@ -181,10 +184,12 @@ class Attached:
     replaced: int  # this namespace's earlier transforms of the file that this one replaced
 
 
-def _file_visible(object_id: UUID) -> bool:
+def _file_project(object_id: UUID) -> str | None:
+    """The project of the file OBJECT_ID as the bound caller sees it (None: not visible)."""
     with user_db().connection() as conn, conn.cursor() as cur:
-        cur.execute("SELECT 1 FROM files_enriched WHERE object_id = %s", (object_id,))
-        return cur.fetchone() is not None
+        cur.execute("SELECT project FROM files_enriched WHERE object_id = %s", (object_id,))
+        row = cur.fetchone()
+        return row[0] if row is not None else None
 
 
 def _insert(object_id: UUID, transform: Transform, module: str) -> tuple[int, list[UUID]]:
@@ -202,10 +207,10 @@ def _insert(object_id: UUID, transform: Transform, module: str) -> tuple[int, li
         return int(row[0]), replaced
 
 
-async def _delete_object(storage: Any, stored: UUID) -> None:
+async def _delete_object(storage: Any, stored: UUID, project: str) -> None:
     """Best effort, as POST /files does for an upload whose submission failed."""
     try:
-        await storage.delete_object(stored)
+        await storage.delete_object(stored, project=project)
     except Exception:
         logger.warning("Could not delete a transform object whose row was not written", transform_object_id=stored)
 
@@ -226,13 +231,21 @@ async def attach_transform(
     earlier ones on the file: common.transforms_store) with the metadata the file viewer reads. If the row can't be
     written the stored object is deleted (best effort). Replaced objects nothing refers to any more are deleted after.
     ToolError for an unknown file or a storage failure."""
-    if not await asyncio.to_thread(_file_visible, object_id):
+    project = await asyncio.to_thread(_file_project, object_id)
+    if project is None:
         raise ToolError(UNKNOWN_FILE)
-    storage = await asyncio.to_thread(content.get_storage)
+    storage = content.get_storage()
     try:
-        stored = await (storage.upload_file(str(data)) if isinstance(data, Path) else storage.upload(data))
-    except Exception:
-        logger.warning("add_transform could not write object storage", action_id=action_id, exc_info=True)
+        # Stored under the file's project, encrypted with its key (refused once the project is closed)
+        stored = await (
+            storage.upload_file(str(data), project=project)
+            if isinstance(data, Path)
+            else storage.upload(data, project=project)
+        )
+    except ProjectClosedError:
+        raise ToolError(PROJECT_CLOSED) from None
+    except Exception as e:
+        logger.warning("add_transform could not write object storage", action_id=action_id, error=e.__class__.__name__)
         raise ToolError(STORAGE_FAILED) from None
     transform = Transform(
         type=type,
@@ -247,14 +260,19 @@ async def attach_transform(
     try:
         transform_id, replaced = await asyncio.to_thread(_insert, object_id, transform, module_name)
     except BaseException as e:
-        await _delete_object(storage, stored)
+        await _delete_object(storage, stored, project)
+        if is_closed_project_error(e):
+            raise ToolError(PROJECT_CLOSED) from None
         if isinstance(e, Exception):
-            # Most likely the file went away or out of the caller's projects meanwhile (foreign key, row-level check)
-            logger.warning("add_transform could not write the transform row", action_id=action_id, exc_info=True)
+            # Most likely the file went away or out of the caller's projects meanwhile (foreign key, row-level check).
+            # The type only: a database error's text can carry the values it was handed
+            logger.warning(
+                "add_transform could not write the transform row", action_id=action_id, error=e.__class__.__name__
+            )
             raise ToolError(INSERT_FAILED) from None
         raise
     if replaced:
-        await delete_unused_transform_files_psycopg(user_db().connection, storage, replaced)
+        await delete_unused_transform_files_psycopg(user_db().connection, storage, replaced, project)
     logger.info(
         "mcp_transform_attached",
         action_id=action_id,

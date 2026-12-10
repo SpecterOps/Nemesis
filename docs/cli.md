@@ -52,10 +52,12 @@ uv run python -m nemesis_cli <command>
 
 ## Timestamps
 
-Times sent to Nemesis (file `timestamp`/`expiration` metadata, container metadata, and the cleanup `expiration`)
-must be ISO 8601 datetimes with a timezone, for example `2026-01-01T12:00:00Z` or `2026-01-01T14:00:00+02:00`.
-Times without a timezone are rejected; Nemesis stores everything in UTC. The CLI and connectors already send
-timezone-aware times.
+Times sent to Nemesis (file `timestamp` metadata and container metadata) must be ISO 8601 datetimes with a
+timezone, for example `2026-01-01T12:00:00Z` or `2026-01-01T14:00:00+02:00`. Times without a timezone are rejected;
+Nemesis stores everything in UTC. The CLI and connectors already send timezone-aware times.
+
+Uploads carry no deletion date. How long data is kept is set on the project in Nemesis (its end date and retention
+periods), and a project that has ended takes no new data.
 
 ## HTTPS Certificate Verification
 
@@ -148,7 +150,7 @@ does this for you through `NEMESIS_CA_FILE` and `MYTHIC_CA_FILE`, which override
 
 The project given with `--project` (or in a connector's config) must already exist in Nemesis, and the token must
 reach it. `submit` and `monitor` check this once before uploading anything (a token limited to some projects sees
-only those) and stop with one message if the project is missing, out of reach or archived; if Nemesis still refuses an
+only those) and stop with one message if the project is missing, out of reach or has ended; if Nemesis still refuses an
 upload partway through, the run stops there and reports the server's reason. A token is shown once when it is
 created; revoke it on the same page.
 
@@ -373,7 +375,6 @@ nemesis:
   credential:
     # A Nemesis API token (see "Authentication" above); limit it to this connector's project
     token: "nem_..."
-  expiration_days: 100  # File retention period
   max_file_size: 1000000000  # 1GB limit
   # ca_file: "~/nemesis-ca.pem"  # Optional: trust only these CAs for Nemesis (default: system trust store)
 
@@ -398,7 +399,7 @@ uploaded again (see [Connector state in Docker](#connector-state-in-docker)).
 
 It syncs agent downloads and screenshots from every operation the Mythic user belongs to. Screenshots and
 downloads that Mythic stores without a full remote path are uploaded under their file name alone.
-Collection time comes from Mythic, and files expire `nemesis.expiration_days` later.
+Collection time comes from Mythic.
 Mythic restarts and proxy errors are retried with backoff; rejected credentials or permissions stop the
 connector.
 
@@ -463,7 +464,6 @@ nemesis:
   credential:
     # A Nemesis API token (see "Authentication" above); limit it to this connector's project
     token: "nem_..."
-  expiration_days: 100
   max_file_size: 1000000000
   # ca_file: "~/nemesis-ca.pem"  # Optional: trust only these CAs for Nemesis (default: system trust store)
 
@@ -520,7 +520,6 @@ nemesis:
   credential:
     # A Nemesis API token (see "Authentication" above); limit it to this connector's project
     token: "nem_..."
-  expiration_days: 100
   max_file_size: 1000000000
   # ca_file: "~/nemesis-ca.pem"  # Optional: trust only these CAs for Nemesis (default: system trust store)
 

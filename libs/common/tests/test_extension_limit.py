@@ -42,8 +42,7 @@ def test_long_suffix_is_dropped_and_logged(issues):
             "object_id": str(object_id),
             "length": len(suffix) + 1,
             "limit": MAX_EXTENSION_LENGTH,
-            "prefix": ("." + suffix)[:20],
-        }
+        }  # no part of the suffix: it comes from the file name
     ]
 
 
@@ -54,7 +53,6 @@ def enriched(extension):
         "source": "host://ws01",
         "project": "p",
         "timestamp": "2026-01-01T00:00:00Z",
-        "expiration": "2027-01-01T00:00:00Z",
         "path": "/x",
         "file_name": "x",
         "extension": extension,

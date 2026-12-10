@@ -32,14 +32,18 @@ async def process_chromium_history(
 
     # Extract username and browser from file path
     username, browser = parse_chromium_file_path(file_enriched.path or "")
-    logger.debug("[process_chromium_history]", username=username, browser=browser)
+    logger.debug("[process_chromium_history]", object_id=object_id, browser=browser)
 
     # Get database file. A download must stay open until parsing is done: the temp file is deleted on close.
     async with AsyncExitStack() as stack:
         if file_path:
             db_path = file_path
         else:
-            db_path = (await stack.enter_async_context(StorageMinio().download(file_enriched.object_id))).name
+            db_path = (
+                await stack.enter_async_context(
+                    StorageMinio().download(file_enriched.object_id, project=file_enriched.project)
+                )
+            ).name
 
         # Process both tables
         assert asyncpg_pool is not None, "asyncpg_pool is required for history processing"
@@ -108,7 +112,7 @@ async def _insert_history_urls(
         logger.info("Inserted URLs into database", count=len(urls_data))
 
     except Exception as e:
-        logger.exception("Error processing History URLs", error=str(e))
+        logger.exception("Error processing History URLs", error=type(e).__name__)
         raise
 
 
@@ -130,7 +134,7 @@ def _read_download_rows(conn: sqlite3.Connection) -> list[tuple]:
         require_tables(conn, "downloads_url_chains")
     except UnexpectedSqliteSchema as e:
         # Missing (very old profile) or not a plain table: fall back to the tab URL
-        logger.debug("Not using downloads_url_chains", reason=str(e))
+        logger.debug("Not using downloads_url_chains", reason=type(e).__name__)
         return conn.execute(DOWNLOADS_QUERY).fetchall()
     return conn.execute(DOWNLOADS_WITH_CHAIN_QUERY).fetchall()
 
@@ -185,5 +189,5 @@ async def _insert_history_downloads(
         logger.info("Inserted downloads into database", count=len(downloads_data))
 
     except Exception as e:
-        logger.exception("Error processing History downloads", error=str(e))
+        logger.exception("Error processing History downloads", error=type(e).__name__)
         raise

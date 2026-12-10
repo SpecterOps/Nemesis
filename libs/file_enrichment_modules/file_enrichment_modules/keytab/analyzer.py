@@ -80,7 +80,9 @@ rule Keytab_File
         else:
             # Fallback to downloading the file itself
             num_bytes = file_enriched.size if file_enriched.size < self.size_limit else self.size_limit
-            file_bytes = await self.storage.download_bytes(file_enriched.object_id, length=num_bytes)
+            file_bytes = await self.storage.download_bytes(
+                file_enriched.object_id, length=num_bytes, project=file_enriched.project
+            )
 
         should_run = len(self.yara_rule.scan(file_bytes).matching_rules) > 0
         return should_run
@@ -185,7 +187,7 @@ rule Keytab_File
             }
 
         except Exception as e:
-            logger.exception(f"Error parsing keytab entry: {e}")
+            logger.exception(f"Error parsing keytab entry: {type(e).__name__}")
             return None
 
     def _parse_keytab_manual(self, file_data):
@@ -229,7 +231,7 @@ rule Keytab_File
                     entries.append(entry)
 
             except Exception as e:
-                logger.exception(f"Error parsing keytab entry at offset {offset}: {e}")
+                logger.exception(f"Error parsing keytab entry at offset {offset}: {type(e).__name__}")
                 break
 
         return entries
@@ -314,7 +316,7 @@ rule Keytab_File
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as tmp_report:
                 tmp_report.write("\n".join(report_lines))
                 tmp_report.flush()
-                report_id = await self.storage.upload_file(tmp_report.name)
+                report_id = await self.storage.upload_file(tmp_report.name, project=file_enriched.project)
 
                 transforms.append(
                     Transform(
@@ -378,7 +380,7 @@ rule Keytab_File
             return enrichment_result
 
         except Exception as e:
-            logger.exception(message=f"Error processing keytab file: {file_enriched.file_name}")
+            logger.exception("Error processing keytab file", object_id=file_enriched.object_id)
 
             # Create an error report with more detailed information
             error_report = [
@@ -399,7 +401,7 @@ rule Keytab_File
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as tmp_error:
                 tmp_error.write("\n".join(error_report))
                 tmp_error.flush()
-                error_id = await self.storage.upload_file(tmp_error.name)
+                error_id = await self.storage.upload_file(tmp_error.name, project=file_enriched.project)
 
                 transforms.append(
                     Transform(
@@ -434,7 +436,7 @@ rule Keytab_File
             if file_path:
                 return await self._analyze_keytab_file(file_path, file_enriched)
             else:
-                async with self.storage.download(file_enriched.object_id) as temp_file:
+                async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
                     return await self._analyze_keytab_file(temp_file.name, file_enriched)
 
         except Exception:

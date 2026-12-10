@@ -10,7 +10,9 @@ class TestDownloadNoRangeParams:
     def test_returns_streaming_response(self, client, mock_storage):
         response = client.get("/files/00000000-0000-0000-0000-0000000000ab")
         assert response.status_code == 200
-        mock_storage.download_stream.assert_called_once_with(UUID("00000000-0000-0000-0000-0000000000ab"))
+        mock_storage.download_stream.assert_called_once_with(
+            UUID("00000000-0000-0000-0000-0000000000ab"), project="assessment-1"
+        )
         mock_storage.download_bytes.assert_not_called()
 
 
@@ -21,7 +23,9 @@ class TestDownloadWithLength:
         mock_storage.download_bytes.return_value = b"\xde\xad" * 50
         response = client.get("/files/00000000-0000-0000-0000-0000000000ab?length=1048576")
         assert response.status_code == 200
-        mock_storage.download_bytes.assert_called_once_with(UUID("00000000-0000-0000-0000-0000000000ab"), 0, 1048576)
+        mock_storage.download_bytes.assert_called_once_with(
+            UUID("00000000-0000-0000-0000-0000000000ab"), 0, 1048576, project="assessment-1"
+        )
         assert response.headers["content-length"] == str(100)  # len(b"\xde\xad" * 50)
         assert response.content == b"\xde\xad" * 50
 
@@ -37,7 +41,9 @@ class TestDownloadWithOffsetAndLength:
         mock_storage.download_bytes.return_value = b"partial-data"
         response = client.get("/files/00000000-0000-0000-0000-0000000000ab?offset=100&length=50")
         assert response.status_code == 200
-        mock_storage.download_bytes.assert_called_once_with(UUID("00000000-0000-0000-0000-0000000000ab"), 100, 50)
+        mock_storage.download_bytes.assert_called_once_with(
+            UUID("00000000-0000-0000-0000-0000000000ab"), 100, 50, project="assessment-1"
+        )
         assert response.content == b"partial-data"
 
 

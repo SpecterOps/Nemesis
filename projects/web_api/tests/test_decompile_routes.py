@@ -59,7 +59,8 @@ def wired(monkeypatch):
 
     def use_db(magic, placeholder_added=True, extra=()):
         # 1: the file's magic type, 2: the placeholder upsert (RETURNING a row unless a live run exists), 3+: extra
-        pool = FakePool([[(magic,)] if magic is not None else [], [(OID,)] if placeholder_added else [], *extra])
+        found = [(magic, "default")] if magic is not None else []
+        pool = FakePool([found, [(OID,)] if placeholder_added else [], *extra])
         pools[:] = [pool]
         monkeypatch.setattr(main, "user_db", lambda: pool)
         return pool
@@ -90,7 +91,7 @@ def test_decompile_queues_the_request(client, wired):
     kwargs = publisher.publish_event.await_args.kwargs
     assert (kwargs["pubsub_name"], kwargs["topic_name"]) == ("decompiler", "decompile_request")
     assert json.loads(kwargs["data"]) == {
-        "object_id": OID, "decompiler": "kuna", "resolve_symbols": False, "options": DEFAULTS,
+        "object_id": OID, "decompiler": "kuna", "resolve_symbols": False, "options": DEFAULTS, "project": "default",
     }  # fmt: skip
 
 

@@ -34,7 +34,6 @@ def event(**file_overrides):
         "source": "host://ws01",
         "project": "proj",
         "timestamp": "2026-01-01T00:00:00Z",
-        "expiration": "2027-01-01T00:00:00Z",
         "path": "/loot/a.txt",
         **file_overrides,
     }
@@ -332,3 +331,60 @@ async def test_transient_error_pauses_before_retry(env, monkeypatch):
     env.manager.run_workflow.side_effect = RuntimeError("db down")
     assert await sub.file_subscription_handler(event()) == sub.RETRY
     assert 7 in slept
+
+
+# --- a project whose data is being deleted takes no more work ---
+
+
+class _ClosedProject(asyncpg.PostgresError):
+    """What asyncpg raises for the reject_closed_project trigger."""
+
+    sqlstate = "NM001"
+
+
+class _Pool:
+    def __init__(self, state):
+        self.state = state
+
+    def acquire(self):
+        pool = self
+
+        class Ctx:
+            async def __aenter__(self):
+                return pool
+
+            async def __aexit__(self, *exc):
+                return False
+
+        return Ctx()
+
+    async def fetchval(self, sql, project):
+        return self.state
+
+
+@pytest.mark.asyncio
+async def test_a_file_for_a_closed_project_is_acknowledged_without_work(env, monkeypatch):
+    monkeypatch.setattr(global_vars, "asyncpg_pool", _Pool("expunging_raw"))
+    monkeypatch.setattr(sub, "_project_gate", None)
+    # SUCCESS, not DROP: a dead-lettered copy of the message would outlive the project's data
+    assert await sub.file_subscription_handler(event()) == sub.SUCCESS
+    sub.save_file_message.assert_not_awaited()
+    env.manager.run_workflow.assert_not_awaited()
+    assert free_slots() == 2
+
+
+@pytest.mark.asyncio
+async def test_a_file_for_an_open_project_is_processed(env, monkeypatch):
+    monkeypatch.setattr(global_vars, "asyncpg_pool", _Pool("active"))
+    monkeypatch.setattr(sub, "_project_gate", None)
+    assert await sub.file_subscription_handler(event()) == sub.SUCCESS
+    env.manager.run_workflow.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_project_closed_between_the_check_and_the_write_is_acknowledged(env, monkeypatch):
+    wrapped = RuntimeError("could not register the workflow")
+    wrapped.__cause__ = _ClosedProject("the project is closed")
+    env.manager.run_workflow.side_effect = wrapped
+    assert await sub.file_subscription_handler(event()) == sub.SUCCESS
+    assert free_slots() == 2

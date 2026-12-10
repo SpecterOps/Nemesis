@@ -18,7 +18,7 @@ spec:
       labels:
         {{- include "nemesis.selectorLabels" (dict "name" "agents" "context" .) | nindent 8 }}
       annotations:
-        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.llm.agents.dapr.appId "appPort" (toString .Values.llm.agents.appPort) "config" .Values.llm.agents.dapr.config "sidecarImage" .Values.dapr.sidecarImage) | nindent 8 }}
+        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.llm.agents.dapr.appId "appPort" (toString .Values.llm.agents.appPort) "config" .Values.llm.agents.dapr.config "sidecarImage" .Values.dapr.sidecarImage "appTokenSecret" "nemesis-agents-app-token") | nindent 8 }}
     spec:
       {{- include "nemesis.podDns" $ | nindent 6 }}
       serviceAccountName: agents
@@ -38,6 +38,12 @@ spec:
             - name: DAPR_GRPC_PORT
               value: "50001"
             {{- include "nemesis.daprApiTokenEnv" . | nindent 12 }}
+            # What the sidecar presents on the calls it makes to this app (dapr.io/app-token-secret)
+            - name: APP_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: nemesis-agents-app-token
+                  key: token
             - name: DAPR_HTTP_PORT
               value: "3500"
             - name: LOG_LEVEL
@@ -71,11 +77,12 @@ spec:
                   name: nemesis-egress-proxy
                   key: connectors-url
             {{- end }}
-            - name: CHATBOT_DB_PASSWORD
+            # Of nemesis_api: the chatbot's data tools read as the asking user (only that user's data)
+            - name: NEMESIS_API_DB_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: nemesis-secrets
-                  key: CHATBOT_DB_PASSWORD
+                  key: NEMESIS_API_DB_PASSWORD
             - name: PHOENIX_ENABLED
               value: {{ .Values.llm.agents.env.phoenixEnabled | quote }}
             - name: PHOENIX_ENDPOINT

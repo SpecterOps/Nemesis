@@ -22,13 +22,13 @@ class MockStorageS3:
         # Register a local file to be downloadable by object_id
         storage.register_file("uuid-1234", "/path/to/local/file.bin")
 
-        # Download yields a temp file handle, deleted on exit
-        async with storage.download("uuid-1234") as f:
+        # Download yields a temp file handle, deleted on exit (every call names the project, as with StorageS3)
+        async with storage.download("uuid-1234", project="p") as f:
             content = f.read()
 
         # Upload returns a UUID
-        new_id = await storage.upload(b"some bytes")
-        new_id = await storage.upload_file("/path/to/file")
+        new_id = await storage.upload(b"some bytes", project="p")
+        new_id = await storage.upload_file("/path/to/file", project="p")
     """
 
     def __init__(self, data_download_dir: str | None = None):
@@ -43,6 +43,15 @@ class MockStorageS3:
         self._upload_paths: dict[str, str] = {}  # object_id -> original_path
         self.data_download_dir = data_download_dir or tempfile.gettempdir()
         self.bucket_name = "test-files"
+        # Like StorageS3, every call names its project: the projects named, and each upload's project
+        self.projects_used: set[str] = set()
+        self.object_projects: dict[str, str] = {}
+
+    def _note(self, project: str) -> None:
+        """StorageS3 keys and encrypts every object by its project: a call must name a real one."""
+        if not isinstance(project, str) or not project.strip():
+            raise ValueError("a storage call must name its project")
+        self.projects_used.add(project)
 
     def register_file(self, object_id: str, local_path: str) -> None:
         """Register a local file to be accessible via object_id.
@@ -56,16 +65,20 @@ class MockStorageS3:
         self._registered_files[label_key(object_id)] = local_path
 
     @asynccontextmanager
-    async def download(self, file_uuid: str) -> AsyncGenerator[tempfile._TemporaryFileWrapper]:
+    async def download(self, file_uuid: str, *, project: str) -> AsyncGenerator[tempfile._TemporaryFileWrapper]:
         """The file in a temporary file for the duration of the `async with` block, like StorageS3.download."""
+        self._note(project)
         temp_file = self._download(file_uuid, delete=True)
         try:
             yield temp_file
         finally:
             temp_file.close()
 
-    async def download_tempfile(self, file_uuid: str, delete: bool = True) -> tempfile._TemporaryFileWrapper:
+    async def download_tempfile(
+        self, file_uuid: str, delete: bool = True, *, project: str
+    ) -> tempfile._TemporaryFileWrapper:
         """A temporary file the caller owns, like StorageS3.download_tempfile."""
+        self._note(project)
         return self._download(file_uuid, delete)
 
     def _download(self, file_uuid: str, delete: bool = True) -> tempfile._TemporaryFileWrapper:
@@ -104,7 +117,7 @@ class MockStorageS3:
         shutil.copyfile(source_path, temp_file.name)
         return temp_file
 
-    async def download_bytes(self, file_uuid: str, offset: int = 0, length: int = 0) -> bytes:
+    async def download_bytes(self, file_uuid: str, offset: int = 0, length: int = 0, *, project: str) -> bytes:
         """Download raw bytes from a file.
 
         Args:
@@ -115,6 +128,7 @@ class MockStorageS3:
         Returns:
             The requested bytes from the file
         """
+        self._note(project)
         # Check uploaded bytes first
         if label_key(file_uuid) in self._uploaded_files:
             data = self._uploaded_files[label_key(file_uuid)]
@@ -137,7 +151,9 @@ class MockStorageS3:
                 return f.read(length)
             return f.read()
 
-    async def download_stream(self, file_uuid: str, chunk_size: int = 1024 * 1024) -> AsyncIterator[bytes]:
+    async def download_stream(
+        self, file_uuid: str, chunk_size: int = 1024 * 1024, *, project: str
+    ) -> AsyncIterator[bytes]:
         """Stream a file in chunks.
 
         Args:
@@ -147,6 +163,7 @@ class MockStorageS3:
         Yields:
             Chunks of file data
         """
+        self._note(project)
         if label_key(file_uuid) in self._uploaded_files:
             data = self._uploaded_files[label_key(file_uuid)]
             for i in range(0, len(data), chunk_size):
@@ -167,7 +184,7 @@ class MockStorageS3:
                     break
                 yield chunk
 
-    async def upload_file(self, file_path: str) -> uuid.UUID:
+    async def upload_file(self, file_path: str, *, project: str) -> uuid.UUID:
         """Upload a file and return its UUID.
 
         Args:
@@ -176,11 +193,13 @@ class MockStorageS3:
         Returns:
             UUID assigned to the uploaded file
         """
+        self._note(project)
         file_uuid = uuid.uuid4()
+        self.object_projects[str(file_uuid)] = project
         self._upload_paths[str(file_uuid)] = file_path
         return file_uuid
 
-    async def upload(self, data: bytes) -> uuid.UUID:
+    async def upload(self, data: bytes, *, project: str) -> uuid.UUID:
         """Upload raw bytes and return their UUID.
 
         Args:
@@ -189,11 +208,13 @@ class MockStorageS3:
         Returns:
             UUID assigned to the uploaded data
         """
+        self._note(project)
         file_uuid = uuid.uuid4()
+        self.object_projects[str(file_uuid)] = project
         self._uploaded_files[str(file_uuid)] = data
         return file_uuid
 
-    async def check_file_exists(self, object_name: str) -> bool:
+    async def check_file_exists(self, object_name: str, *, project: str) -> bool:
         """Check if a file exists in storage.
 
         Args:
@@ -202,13 +223,14 @@ class MockStorageS3:
         Returns:
             True if the file exists, False otherwise
         """
+        self._note(project)
         return (
             label_key(object_name) in self._registered_files
             or label_key(object_name) in self._uploaded_files
             or label_key(object_name) in self._upload_paths
         )
 
-    async def get_object_stats(self, object_name: str) -> dict:
+    async def get_object_stats(self, object_name: str, *, project: str) -> dict:
         """Get stats about an object (mock implementation).
 
         Args:
@@ -217,6 +239,7 @@ class MockStorageS3:
         Returns:
             Dict with basic stats (size)
         """
+        self._note(project)
         if label_key(object_name) in self._uploaded_files:
             return {"size": len(self._uploaded_files[label_key(object_name)])}
 
@@ -229,7 +252,7 @@ class MockStorageS3:
 
         return {"size": os.path.getsize(path)}
 
-    async def delete_object(self, object_id: str) -> bool:
+    async def delete_object(self, object_id: str, *, project: str) -> bool:
         """Delete an object from mock storage.
 
         Args:
@@ -238,6 +261,7 @@ class MockStorageS3:
         Returns:
             True if deleted, False if not found
         """
+        self._note(project)
         deleted = False
         if label_key(object_id) in self._registered_files:
             del self._registered_files[label_key(object_id)]

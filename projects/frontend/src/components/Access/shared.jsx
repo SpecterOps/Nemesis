@@ -121,18 +121,23 @@ export function useConfirm() {
 export const formatDate = (value) => (value ? new Date(value).toLocaleString() : 'Never');
 
 /**
- * Load a list from the REST API, and reload it on demand.
- * @param {string} path
+ * Load a list from the REST API, and reload it on demand. A null PATH loads nothing (the caller may not read it).
+ * @param {string | null} path
  * @param {string} context what failed, if it fails, in plain words ("Couldn't load the users")
  * @returns {{ rows: any[], loading: boolean, error: Failure | null, reload: () => Promise<void> }}
  */
 export function useRows(path, context) {
   // any: each caller's API returns its own row shape
   const [rows, setRows] = useState(/** @type {any[]} */ ([]));
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(path !== null);
   const [error, setError] = useState(/** @type {Failure | null} */ (null));
 
   const reload = useCallback(async () => {
+    if (path === null) {
+      setRows([]);
+      setLoading(false);
+      return;
+    }
     try {
       setRows(await apiJson(path));
       setError(null);
@@ -175,3 +180,41 @@ export function useAction() {
   }, []);
   return { error, busy, run, clear: () => setError(null) };
 }
+
+const BADGE_TONES = {
+  gray: 'bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300',
+  blue: 'bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300',
+  green: 'bg-green-100 dark:bg-green-900/40 text-green-700 dark:text-green-300',
+  amber: 'bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-200',
+};
+
+/**
+ * A small label beside a name: a phase, a status. TITLE explains it on hover.
+ * @param {{ tone?: keyof typeof BADGE_TONES, title?: string, children: import('react').ReactNode }} props
+ */
+export const Badge = ({ tone = 'gray', title, children }) => (
+  <span title={title} className={`ml-2 text-xs font-normal px-2 py-0.5 rounded-full whitespace-nowrap ${BADGE_TONES[tone]}`}>{children}</span>
+);
+
+/**
+ * Tabs over parts of one item (a project's access, tools, settings, history), in the look of the app's other tabs.
+ * @param {{ label: string, tabs: { id: string, label: string }[], current: string, onChange: (id: string) => void }} props
+ */
+export const TabBar = ({ label, tabs, current, onChange }) => (
+  <div role="tablist" aria-label={label} className="flex gap-6 border-b dark:border-gray-700 overflow-x-auto">
+    {tabs.map((tab) => (
+      <button
+        key={tab.id}
+        type="button"
+        role="tab"
+        aria-selected={tab.id === current}
+        onClick={() => onChange(tab.id)}
+        className={`-mb-px py-2 px-1 border-b-2 text-sm font-medium whitespace-nowrap transition-colors ${tab.id === current
+          ? 'border-blue-500 text-blue-600 dark:text-blue-400'
+          : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300 dark:text-gray-400 dark:hover:text-gray-200'}`}
+      >
+        {tab.label}
+      </button>
+    ))}
+  </div>
+);

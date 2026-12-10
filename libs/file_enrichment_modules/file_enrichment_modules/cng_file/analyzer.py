@@ -115,7 +115,7 @@ class CngFileAnalyzer(EnrichmentModule):
             with open(file_path, "rb") as f:
                 file_bytes = f.read()
         else:
-            file_bytes = await self.storage.download_bytes(file_enriched.object_id)
+            file_bytes = await self.storage.download_bytes(file_enriched.object_id, project=file_enriched.project)
 
         should_run = len(self.yara_rule.scan(file_bytes).matching_rules) > 0
         return should_run
@@ -132,23 +132,23 @@ class CngFileAnalyzer(EnrichmentModule):
             file_enriched = await get_file_enriched_async(object_id, self.asyncpg_pool)
             enrichment_result = EnrichmentResult(module_name=self.name)
 
-            logger.info(f"Processing CNG file: {file_enriched.path} ({file_enriched.object_id})")
+            logger.info("Processing CNG file", object_id=file_enriched.object_id)
 
             # Parse the CNG file
             if file_path:
                 with open(file_path, "rb") as f:
                     cng_file = parse_cng_stream(f)
             else:
-                async with self.storage.download(file_enriched.object_id) as temp_file:
+                async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
                     with open(temp_file.name, "rb") as f:
                         cng_file = parse_cng_stream(f)
 
             if not cng_file:
-                logger.error(f"Failed to parse CNG file: {file_enriched.path}")
+                logger.error("Failed to parse CNG file", object_id=file_enriched.object_id)
                 return None
 
             logger.info(
-                f"Parsed CNG file '{cng_file.name}': "
+                "Parsed CNG file: "
                 f"version={cng_file.version}, type={cng_file.type}, "
                 f"has_public_key={cng_file.public_key is not None}, "
                 f"has_private_key={cng_file.private_key is not None}, "
@@ -158,8 +158,6 @@ class CngFileAnalyzer(EnrichmentModule):
             # Display public properties
             if cng_file.public_properties:
                 logger.info(f"Found {len(cng_file.public_properties)} public properties:")
-                for prop in cng_file.public_properties:
-                    logger.info(f"  - {prop.name}: {len(prop.data)} bytes")
 
             # Attempt to decrypt private properties (DPAPI blob)
             if cng_file.private_properties:
@@ -192,7 +190,7 @@ class CngFileAnalyzer(EnrichmentModule):
             return enrichment_result
 
         except Exception:
-            logger.exception(message="Error in CNG file processing")
+            logger.exception("Error in CNG file processing", object_id=object_id)
             return None
 
     async def _decrypt_private_properties(self, private_props_blob: bytes, project: str) -> None:
@@ -233,10 +231,12 @@ class CngFileAnalyzer(EnrichmentModule):
                     reason=type(e).__name__,
                 )
             except BlobDecryptionError as e:
-                logger.warning(f"Failed to decrypt private properties blob: {e}", masterkey_guid=blob.masterkey_guid)
+                logger.warning(
+                    f"Failed to decrypt private properties blob: {type(e).__name__}", masterkey_guid=blob.masterkey_guid
+                )
 
         except Exception as e:
-            logger.warning(f"Error processing private properties as DPAPI blob: {e}")
+            logger.warning(f"Error processing private properties as DPAPI blob: {type(e).__name__}")
 
     async def _store_chrome_key(
         self, file_enriched, masterkey_guid: UUID, encrypted_bytes: bytes, decrypted_bytes: bytes | None = None
@@ -268,8 +268,10 @@ class CngFileAnalyzer(EnrichmentModule):
                 )
 
             logger.info(
-                f"Stored Chrome key for source {file_enriched.source}, "
-                f"masterkey {masterkey_guid}, decrypted={decrypted_bytes is not None}"
+                "Stored Chrome key",
+                object_id=file_enriched.object_id,
+                masterkey_guid=str(masterkey_guid),
+                decrypted=decrypted_bytes is not None,
             )
 
             # If we successfully decrypted the chromekey, try to decrypt any waiting state_keys
@@ -283,19 +285,20 @@ class CngFileAnalyzer(EnrichmentModule):
                     )
                     logger.info(
                         "Completed retroactive state_key decryption for newly decrypted chromekey",
-                        source=file_enriched.source,
-                        masterkey_guid=masterkey_guid,
-                        state_keys_result=state_keys_result,
+                        object_id=file_enriched.object_id,
+                        masterkey_guid=str(masterkey_guid),
+                        attempted=state_keys_result.get("state_keys_attempted"),
+                        decrypted=state_keys_result.get("state_keys_decrypted"),
                     )
                 except Exception as e:
                     logger.warning(
                         "Error retrying state_keys after chromekey decryption in CNG analyzer",
-                        source=file_enriched.source,
-                        error=str(e),
+                        object_id=file_enriched.object_id,
+                        error=type(e).__name__,
                     )
 
         except Exception as e:
-            logger.exception(f"Failed to store Chrome key: {e}")
+            logger.exception(f"Failed to store Chrome key: {type(e).__name__}")
 
     async def _decrypt_private_key(
         self, file_enriched, private_key_data: bytes, cng_file_name: str = ""
@@ -319,9 +322,6 @@ class CngFileAnalyzer(EnrichmentModule):
             try:
                 blob = Blob.from_bytes(private_key_data)
                 logger.debug(f"Private key is DPAPI encrypted with masterkey: {blob.masterkey_guid}")
-                import base64
-
-                logger.debug(f"blob: {base64.b64encode(blob.encrypted_data).decode('utf-8')}")
 
                 # Attempt decryption
                 decrypted_key = None
@@ -346,7 +346,9 @@ class CngFileAnalyzer(EnrichmentModule):
                         reason=type(e).__name__,
                     )
                 except BlobDecryptionError as e:
-                    logger.warning(f"Failed to decrypt private key blob: {e}", masterkey_guid=blob.masterkey_guid)
+                    logger.warning(
+                        f"Failed to decrypt private key blob: {type(e).__name__}", masterkey_guid=blob.masterkey_guid
+                    )
 
                 # Store in database only if this is Google Chromekey1
                 if cng_file_name == "Google Chromekey1":
@@ -366,7 +368,7 @@ class CngFileAnalyzer(EnrichmentModule):
 
             except Exception as e:
                 # If direct parsing fails, try extracting from property wrapper
-                logger.debug(f"Direct DPAPI parsing failed ({e}), trying property extraction...")
+                logger.debug(f"Direct DPAPI parsing failed ({type(e).__name__}), trying property extraction...")
                 dpapi_blob_data = extract_dpapi_blob_from_cng_property(private_key_data)
 
                 if dpapi_blob_data and dpapi_blob_data != private_key_data:
@@ -392,7 +394,7 @@ class CngFileAnalyzer(EnrichmentModule):
                                     logger.info("Extracted final 32-byte key material for database storage")
 
                         except Exception as decrypt_error:
-                            logger.warning(f"Failed to decrypt extracted blob: {decrypt_error}")
+                            logger.warning(f"Failed to decrypt extracted blob: {type(decrypt_error).__name__}")
 
                         # Store in database only if this is Google Chromekey1
                         if cng_file_name == "Google Chromekey1":
@@ -414,10 +416,10 @@ class CngFileAnalyzer(EnrichmentModule):
                         return result
 
                     except Exception as e2:
-                        logger.warning(f"Failed to process extracted blob: {e2}")
+                        logger.warning(f"Failed to process extracted blob: {type(e2).__name__}")
 
         except Exception as e:
-            logger.warning(f"Error processing private key: {e}")
+            logger.warning(f"Error processing private key: {type(e).__name__}")
 
         return None
 

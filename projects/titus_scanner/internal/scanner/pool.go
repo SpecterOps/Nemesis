@@ -55,10 +55,10 @@ func (p *Pool) Release(s *Scanner) {
 }
 
 // ScanFile acquires a scanner, scans the file, and releases it.
-func (p *Pool) ScanFile(ctx context.Context, filePath string, originalPath string) (*models.ScanResult, error) {
+func (p *Pool) ScanFile(ctx context.Context, filePath string, originalPath string, validate bool) (*models.ScanResult, error) {
 	sc := p.Acquire()
 	defer p.Release(sc)
-	return sc.ScanFile(ctx, filePath, originalPath)
+	return sc.ScanFile(ctx, filePath, originalPath, validate)
 }
 
 // RuleCount returns the number of rules loaded (same across all instances).

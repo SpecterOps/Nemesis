@@ -35,10 +35,11 @@ async def pool(monkeypatch):
 async def object_id(pool):
     oid = uuid.uuid4()
     async with pool.acquire() as conn:
+        await conn.execute("INSERT INTO projects (name) VALUES ('dedup-test') ON CONFLICT DO NOTHING")
         await conn.execute(
-            "INSERT INTO files_enriched (object_id, agent_id, source, project, timestamp, expiration, path, file_name,"
+            "INSERT INTO files_enriched (object_id, agent_id, source, project, timestamp, path, file_name,"
             " size, magic_type, mime_type, is_plaintext, is_container, hashes)"
-            " VALUES ($1, 'a', 'host://x', 'dedup-test', now(), now() + interval '1 day', '/x/a.txt', 'a.txt', 1,"
+            " VALUES ($1, 'a', 'host://x', 'dedup-test', now(), '/x/a.txt', 'a.txt', 1,"
             " 'text', 'text/plain', true, false, $2)",
             oid,
             '{"md5": "0", "sha1": "0", "sha256": "0"}',
@@ -72,16 +73,16 @@ async def counts(pool, object_id):
 
 @pytest.mark.asyncio
 async def test_replayed_results_are_stored_once(pool, object_id):
-    await enrichment_modules.store_enrichment_results(object_id, "test_module", result(object_id))
-    await enrichment_modules.store_enrichment_results(object_id, "test_module", result(object_id))
+    await enrichment_modules.store_enrichment_results(object_id, "test_module", result(object_id), "dedup-test")
+    await enrichment_modules.store_enrichment_results(object_id, "test_module", result(object_id), "dedup-test")
     assert await counts(pool, object_id) == (1, 1)
 
 
 @pytest.mark.asyncio
 async def test_rerun_replaces_the_enrichment_and_adds_only_new_findings(pool, object_id):
-    await enrichment_modules.store_enrichment_results(object_id, "test_module", result(object_id))
+    await enrichment_modules.store_enrichment_results(object_id, "test_module", result(object_id), "dedup-test")
     await enrichment_modules.store_enrichment_results(
-        object_id, "test_module", result(object_id, secret="other", summary="two")
+        object_id, "test_module", result(object_id, secret="other", summary="two"), "dedup-test"
     )
     assert await counts(pool, object_id) == (1, 2)
     async with pool.acquire() as conn:
@@ -98,19 +99,21 @@ def alert_env(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_each_finding_is_alerted_once(pool, object_id, alert_env):
-    await enrichment_modules.store_enrichment_results(object_id, "test_module", result(object_id))
+    await enrichment_modules.store_enrichment_results(object_id, "test_module", result(object_id), "dedup-test")
     await publish_findings.publish_alerts_for_findings(object_id)
     await publish_findings.publish_alerts_for_findings(object_id)  # replay / redelivery
     assert alert_env.publish_event.await_count == 1
     # A new finding for the same file is still alerted
-    await enrichment_modules.store_enrichment_results(object_id, "test_module", result(object_id, secret="new"))
+    await enrichment_modules.store_enrichment_results(
+        object_id, "test_module", result(object_id, secret="new"), "dedup-test"
+    )
     await publish_findings.publish_alerts_for_findings(object_id)
     assert alert_env.publish_event.await_count == 2
 
 
 @pytest.mark.asyncio
 async def test_a_failed_publish_is_alerted_on_retry(pool, object_id, alert_env):
-    await enrichment_modules.store_enrichment_results(object_id, "test_module", result(object_id))
+    await enrichment_modules.store_enrichment_results(object_id, "test_module", result(object_id), "dedup-test")
     alert_env.publish_event.side_effect = [RuntimeError("dapr down"), None]
     with pytest.raises(RuntimeError):
         await publish_findings.publish_alerts_for_findings(object_id)

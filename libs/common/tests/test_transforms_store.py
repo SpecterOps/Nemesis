@@ -18,6 +18,7 @@ from common.models import Transform
 from common.transforms_store import (
     delete_unused_transform_files,
     delete_unused_transform_files_psycopg,
+    file_project,
     replace_module_transforms,
     replace_module_transforms_psycopg,
 )
@@ -31,9 +32,9 @@ def add_file(object_id: uuid.UUID) -> None:
     with psycopg.connect(URL, autocommit=True) as conn:
         conn.execute("INSERT INTO projects (name) VALUES (%s) ON CONFLICT DO NOTHING", (PROJECT,))
         conn.execute(
-            "INSERT INTO files_enriched (object_id, agent_id, source, project, timestamp, expiration, path, file_name,"
+            "INSERT INTO files_enriched (object_id, agent_id, source, project, timestamp, path, file_name,"
             " size, magic_type, mime_type, is_plaintext, is_container, hashes)"
-            " VALUES (%s, 'a', 'host://x', %s, now(), now() + interval '1 day', '/x/a', 'a', 1,"
+            " VALUES (%s, 'a', 'host://x', %s, now(), '/x/a', 'a', 1,"
             " 'text', 'text/plain', true, false, %s)",
             (object_id, PROJECT, '{"md5": "0", "sha1": "0", "sha256": "0"}'),
         )
@@ -74,7 +75,7 @@ async def _asyncpg_store(object_id, module, items):
 async def _asyncpg_cleanup(storage, ids):
     pool = await asyncpg.create_pool(URL, min_size=1, max_size=2)
     try:
-        await delete_unused_transform_files(pool, storage, ids)
+        await delete_unused_transform_files(pool, storage, ids, PROJECT)
     finally:
         await pool.close()
 
@@ -88,7 +89,7 @@ async def _psycopg_store(object_id, module, items):
 
 
 async def _psycopg_cleanup(storage, ids):
-    await delete_unused_transform_files_psycopg(lambda: psycopg.connect(URL), storage, ids)
+    await delete_unused_transform_files_psycopg(lambda: psycopg.connect(URL), storage, ids, PROJECT)
 
 
 TWINS = [
@@ -124,7 +125,8 @@ def test_rerun_replaces_the_modules_transforms_and_deletes_the_old_file(env):
     assert store("mod_a", first) == []
     assert store("mod_a", second) == [first]  # replay / re-run
     assert transform_ids(object_id) == {second}
-    storage.delete_object.assert_awaited_once_with(first)
+    # From the file's project: objects are stored under it
+    storage.delete_object.assert_awaited_once_with(first, project=PROJECT)
 
 
 def test_other_modules_transforms_are_untouched(env):
@@ -175,3 +177,18 @@ def test_metadata_is_stored_as_json(env):
             "SELECT metadata, module_name, type FROM transforms WHERE transform_object_id = %s", (first,)
         ).fetchone()
     assert row == ({"file_name": "x.md"}, "mod_a", "displayable_parsed")
+
+
+def test_file_project_reads_the_files_project(env):
+    _store, _storage, object_id = env
+
+    async def lookup(oid):
+        pool = await asyncpg.create_pool(URL, min_size=1, max_size=1)
+        try:
+            return await file_project(pool, oid)
+        finally:
+            await pool.close()
+
+    assert asyncio.run(lookup(object_id)) == PROJECT
+    with pytest.raises(LookupError):
+        asyncio.run(lookup(uuid.uuid4()))

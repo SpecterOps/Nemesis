@@ -315,7 +315,7 @@ def start_oauth(
     try:
         new = _new_client(http, connector["url"], callback, read)
     except oauth.OAuthError as e:
-        logger.warning("A connector's server could not be used", connector=connector["name"], detail=str(e))
+        logger.warning("A connector's server could not be used", connector=connector["name"], detail=type(e).__name__)
         raise HTTPException(status_code=502, detail=f"The connector's server could not be used: {e}") from e
     with connect() as conn, conn.cursor() as cur:
         server, client_id = _keep_client(cur, connector_id, callback, read, new)
@@ -508,7 +508,9 @@ def _read_or_claim(cur: Any, user_id: UUID, connector_id: UUID) -> dict[str, str
             sealed=sealed,
         )
     except (SealError, KeyError, TypeError) as e:
-        logger.warning("A connection can't be used right now", connector=name, user_id=str(user_id), detail=str(e))
+        logger.warning(
+            "A connection can't be used right now", connector=name, user_id=str(user_id), detail=type(e).__name__
+        )
         return None
     if claimed:
         return _BUSY
@@ -548,13 +550,15 @@ def usable_connection(
         tokens = oauth.refresh(http, found.server, found.client_id, found.refresh_token, found.client_secret)
         sealed = seal(_tokens_secret(tokens))
     except oauth.ReauthorizationRequired as e:
-        logger.warning("A connection must be made again", connector=found.name, user_id=str(user_id), detail=str(e))
+        logger.warning(
+            "A connection must be made again", connector=found.name, user_id=str(user_id), detail=type(e).__name__
+        )
         with connect() as conn, conn.cursor() as cur:
             _drop(cur, user_id, connector_id, found.sealed)
         return None
     except (oauth.OAuthError, SealError) as e:
         logger.warning(
-            "A connection can't be used right now", connector=found.name, user_id=str(user_id), detail=str(e)
+            "A connection can't be used right now", connector=found.name, user_id=str(user_id), detail=type(e).__name__
         )
         with connect() as conn, conn.cursor() as cur:
             # Let the next request try again

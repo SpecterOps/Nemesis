@@ -55,7 +55,7 @@ def external_identity(token: str) -> ExternalIdentity | None:
         claims = provider.verify_access_token(token, settings.oidc_api_audience.strip())
     except OidcError as e:
         # The reason is for the operator; the caller only learns that the token was not accepted
-        logger.warning("An identity provider access token was not accepted", reason=str(e))
+        logger.warning("An identity provider access token was not accepted", reason=type(e).__name__)
         return None
     groups = groups_of(claims, settings.oidc_groups_claim)
     if settings.oidc_required_group and settings.oidc_required_group not in groups:

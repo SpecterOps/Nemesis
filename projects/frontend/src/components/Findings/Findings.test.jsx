@@ -4,13 +4,23 @@
 import assert from 'node:assert/strict';
 import { render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { describe, it, vi } from 'vitest';
+import { beforeEach, describe, it, vi } from 'vitest';
 
 import FindingModal from './FindingModal';
 import { TableRow } from './Table';
 import TriageSourceLabel from './TriageSourceLabel';
 
 vi.mock('./navigation', () => ({ useFileNavigation: () => () => {} }));
+
+// What the signed-in user holds in the active project: who approves MCP actions, unless a test says otherwise
+const me = vi.hoisted(() => ({ held: /** @type {string[]} */ ([]) }));
+vi.mock('@/contexts/UserContext', () => ({
+  useUser: () => ({ username: 'analyst', can: (/** @type {string[]} */ ...names) => names.every((n) => me.held.includes(n)) }),
+}));
+
+beforeEach(() => {
+  me.held = ['findings:List', 'findings:View', 'mcp:ApproveActions'];
+});
 
 // The built-in agent's bot icon, by its colour (lucide drops its own class name when given one)
 const BOT = 'svg.text-blue-500';
@@ -43,6 +53,13 @@ describe('TriageSourceLabel', () => {
     assert.equal(screen.queryByText('(Automated)'), null);
   });
 
+  it('shows the badge without a link to who cannot open the MCP Actions page', () => {
+    me.held = ['findings:List', 'findings:View', 'findings:Triage'];
+    inRouter(<TriageSourceLabel entry={MCP} />);
+    screen.getByText(/via MCP \(action #3\)/);
+    assert.equal(screen.queryByRole('link'), null);
+  });
+
   it("shows the built-in agent's entry as (Automated), as before", () => {
     const { container } = inRouter(<TriageSourceLabel entry={AGENT} />);
     assert.equal(container.textContent, '(Automated)');
@@ -57,7 +74,7 @@ describe('TriageSourceLabel', () => {
 
 describe('FindingModal', () => {
   /** @param {ReturnType<typeof finding>} f */
-  const open = (f) => inRouter(<FindingModal isOpen onClose={() => {}} finding={f} />);
+  const open = (f) => inRouter(<FindingModal isOpen onClose={() => {}} finding={f} canOpenFile />);
 
   it('shows an MCP triage with the username and a via-MCP link; its explanation as plain text', () => {
     open(finding(MCP));
@@ -96,7 +113,7 @@ describe('the findings table row', () => {
   /** @param {ReturnType<typeof finding>} f */
   const row = (f) => inRouter(
     <TableRow finding={f} index={0} height={40} isTriageMode={false} isSelected={false} isChecked={false}
-      onRowClick={() => {}} onTriage={() => {}} />,
+      onRowClick={() => {}} onTriage={() => {}} canOpenFile />,
   );
 
   it('marks an MCP triage with its own named icon', () => {

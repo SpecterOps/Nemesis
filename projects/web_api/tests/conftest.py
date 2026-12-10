@@ -103,7 +103,16 @@ def test_client(mock_storage):
         app.router.lifespan_context = original_router_lifespan
 
 
-ACCESS_CHECKS = ("require_object", "require_request_object", "require_container", "require_project")
+# The project every object belongs to under the `client` fixture
+TEST_PROJECT = "assessment-1"
+
+ACCESS_CHECKS = (
+    "require_object",
+    "require_request_object",
+    "require_container",
+    "require_project",
+    "require_assistants_on",
+)
 
 
 @pytest.fixture
@@ -119,11 +128,27 @@ def client(test_client, monkeypatch):
     async def allowed(*_args, **_kwargs):
         return None
 
+    async def object_project(*_args, **_kwargs):
+        return TEST_PROJECT  # require_object answers with the object's project
+
     for check in ACCESS_CHECKS:
-        monkeypatch.setattr(main, check, allowed)
+        monkeypatch.setattr(main, check, object_project if check == "require_object" else allowed)
     # Calls to the agents service carry a token minted for the caller (a database write): a fixed one here.
     # tests/test_agents_delegation.py covers the real thing.
     monkeypatch.setattr(main, "_agents_headers", lambda: {"Authorization": "Bearer nmd_test"})
     monkeypatch.setattr(main, "connections_for", lambda principal: [])
     with signed_in_as(ADMIN):
         yield test_client
+
+
+@pytest.fixture(autouse=True)
+def scratch_root(tmp_path, monkeypatch):
+    """Container members are written to the project's scratch directory: here under tmp_path, not /tmp/nemesis."""
+    from common.scratch import project_scratch_dir
+    from web_api import large_containers
+
+    root = tmp_path / "scratch"
+    monkeypatch.setattr(
+        large_containers, "project_scratch_dir", lambda project_id: project_scratch_dir(project_id, root)
+    )
+    return root

@@ -1,6 +1,7 @@
 // Who is signed in. The app renders its pages only inside a signed-in AuthContext; otherwise the sign-in page.
 //
-// The server decides everything: `can()` only hides what the user couldn't use anyway.
+// The server decides everything: `canSystem()` (and UserContext's `can()` for the active project) only hide what the
+// user couldn't use anyway.
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 
 import { apiFetch, apiJson, errorDetail } from '@/utils/api';
@@ -8,9 +9,13 @@ import { clearSession, getSession, onSessionChange, setSession } from '@/utils/s
 import { takeReturnPath } from '@/utils/returnPath';
 import { ssoOutcome } from '@/utils/ssoOutcome';
 
+/** @typedef {import('@/utils/permissions').MyProject} MyProject */
 /**
- * The signed-in user, as GET /api/auth/me returns it
- * @typedef {{ id: string, username: string, display_name: string, role: string | null, permissions: string[], has_password: boolean, sso: boolean, active_project?: string | null }} CurrentUser
+ * The signed-in user, as GET /api/auth/me returns it: `permissions` are the system permissions of their system role;
+ * what they may do in each project is in `projects`
+ * @typedef {{ id: string, username: string, kind?: string, display_name: string, role: string | null,
+ *   permissions: string[], has_password: boolean, sso: boolean, active_project?: string | null,
+ *   projects: MyProject[] }} CurrentUser
  */
 /** @typedef {{ local_login: boolean, sso: boolean, sso_name: string }} AuthConfig */
 /** @typedef {'loading' | 'signedIn' | 'signedOut'} AuthStatus */
@@ -23,7 +28,10 @@ import { ssoOutcome } from '@/utils/ssoOutcome';
  * @property {(username: string, password: string) => Promise<void>} login
  * @property {() => Promise<void>} logout
  * @property {() => Promise<void>} reload
- * @property {(...names: string[]) => boolean} can whether the signed-in user holds every permission named
+ * @property {() => Promise<void>} refresh load the signed-in user again (their projects and permissions), keeping
+ *   the current answer when it fails
+ * @property {(...names: string[]) => boolean} canSystem whether the signed-in user's system role holds every system
+ *   permission named (project and tool permissions: UserContext's `can`)
  */
 
 const AuthContext = createContext(/** @type {AuthContextValue | null} */ (null));
@@ -45,7 +53,8 @@ export const AuthProvider = ({ children }) => {
     try {
       const response = await apiFetch('/api/auth/me');
       if (response.ok) {
-        setUser(await response.json());
+        const me = await response.json();
+        setUser({ ...me, projects: Array.isArray(me?.projects) ? me.projects : [] });
         setError('');
         setStatus('signedIn');
       } else if (response.status !== 401) {
@@ -99,6 +108,19 @@ export const AuthProvider = ({ children }) => {
     };
   }, [loadUser]);
 
+  const refresh = useCallback(async () => {
+    if (!getSession()) return;
+    try {
+      const me = await apiJson('/api/auth/me');
+      const next = { ...me, projects: Array.isArray(me?.projects) ? me.projects : [] };
+      // Looked at again every minute: the pages re-render only when something changed
+      setUser((current) => (current && JSON.stringify(current) === JSON.stringify(next) ? current : next));
+    } catch (e) {
+      // A 401 ends the session in apiFetch; anything else keeps what was loaded, and the next check tries again
+      console.error('Could not reload the signed-in user:', e);
+    }
+  }, []);
+
   const login = useCallback(async (/** @type {string} */ username, /** @type {string} */ password) => {
     setError('');
     setSession(await apiJson('/api/auth/login', { method: 'POST', body: { username, password } }));
@@ -123,10 +145,11 @@ export const AuthProvider = ({ children }) => {
       login,
       logout,
       reload: loadUser,
-      /** Whether the signed-in user holds every permission named. */
-      can: (...names) => names.every((name) => permissions.has(name)),
+      refresh,
+      /** Whether the signed-in user's system role holds every system permission named. */
+      canSystem: (...names) => names.every((name) => permissions.has(name)),
     };
-  }, [status, user, config, error, login, logout, loadUser]);
+  }, [status, user, config, error, login, logout, loadUser, refresh]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 };

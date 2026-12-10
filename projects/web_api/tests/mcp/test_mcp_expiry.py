@@ -61,17 +61,6 @@ def test_a_pass_publishes_what_it_ended(calls, logged):
     assert ended == [first, second] and found.published == [first, second]
 
 
-def test_a_missing_table_is_logged_once_and_never_raises(calls, logged):
-    calls(*[psycopg.errors.UndefinedTable("relation mcp_actions does not exist")] * 3, [])
-    state: dict = {}
-    for _ in range(3):
-        assert asyncio.run(expiry.expire_once(state)) == []
-    warnings = [m for level, m in logged.records if level == "warning"]
-    assert len(warnings) == 1 and "does not exist" in warnings[0]
-    asyncio.run(expiry.expire_once(state))  # the table is there now
-    assert any("working again" in m for _level, m in logged.records)
-
-
 def test_other_failures_are_logged_once_per_streak(calls, logged):
     calls(psycopg.OperationalError("down"), RuntimeError("boom"), [], psycopg.OperationalError("down"))
     state: dict = {}

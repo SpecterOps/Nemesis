@@ -101,7 +101,6 @@ def reject_password_credential(value: object) -> object:
 class NemesisConfig(BaseConfig):
     url: StrictHttpUrl
     credential: Annotated[TokenCredential, BeforeValidator(reject_password_credential)]
-    expiration_days: Annotated[int, Field(gt=0, description="Days until uploaded files are deleted")] = 100
     max_file_size: Annotated[int, Field(gt=0, description="Maximum file size in bytes")] = 1_000_000_000
     ca_file: CaFile = None
 

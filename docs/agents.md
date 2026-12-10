@@ -90,7 +90,7 @@ The Report Generator agent used in the [Reporting](./reporting.md) interface to 
 
 ### Chatbot
 
-The Chatbot agent powers the "Chatbot" icon in the left navigation panel. This allows operators to chat over Nemesis data, powered by a Postgres MCP server and [custom query functions](https://github.com/SpecterOps/Nemesis/blob/main/projects/agents/agents/mcp/tools.yaml).
+The Chatbot agent powers the "Chatbot" icon in the left navigation panel. This allows operators to chat over Nemesis data, powered by [query tools that run as the asking user](https://github.com/SpecterOps/Nemesis/blob/main/projects/agents/agents/mcp/tools.yaml).
 
 ![Nemesis Chatbot](images/nemesis_chatbot.png)
 

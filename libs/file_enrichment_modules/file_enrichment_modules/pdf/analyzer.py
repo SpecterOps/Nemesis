@@ -56,7 +56,7 @@ class PDFAnalyzer(EnrichmentModule):
                 memory_limit=PDF_PARSE_MEMORY_LIMIT_BYTES,
             )
         except (TimeoutError, IsolatedCallError) as e:
-            logger.warning("PDF parsing failed or timed out", file_name=file_enriched.file_name, error=str(e)[:300])
+            logger.warning("PDF parsing failed or timed out", object_id=file_enriched.object_id, error=type(e).__name__)
             return None
 
         try:
@@ -97,7 +97,7 @@ The document is encrypted. Attempt to crack it using the following hash:
             return enrichment_result
 
         except Exception:
-            logger.exception(message=f"Error analyzing PDF file for {file_enriched.file_name}")
+            logger.exception("Error analyzing PDF file", object_id=file_enriched.object_id)
             return None
 
     async def process(self, object_id: UUID, file_path: str | None = None) -> EnrichmentResult | None:
@@ -118,7 +118,7 @@ The document is encrypted. Attempt to crack it using the following hash:
             if file_path:
                 return await self._analyze_pdf(file_path, file_enriched)
             else:
-                async with self.storage.download(file_enriched.object_id) as file:
+                async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as file:
                     return await self._analyze_pdf(file.name, file_enriched)
 
         except Exception:

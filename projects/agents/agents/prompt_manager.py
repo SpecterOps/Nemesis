@@ -78,7 +78,7 @@ class PromptManager:
                         return None
 
         except Exception as e:
-            logger.warning("Failed to get prompt from database", agent_name=agent_name, error=str(e))
+            logger.warning("Failed to get prompt from database", agent_name=agent_name, error=type(e).__name__)
             return None
 
     def save_prompt(self, agent_name: str, prompt: str, description: str | None = None) -> bool:
@@ -115,5 +115,5 @@ class PromptManager:
             return True
 
         except Exception as e:
-            logger.exception("Failed to save prompt to database", agent_name=agent_name, error=str(e))
+            logger.exception("Failed to save prompt to database", agent_name=agent_name, error=type(e).__name__)
             return False

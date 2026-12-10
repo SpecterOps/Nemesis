@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID
 
 import pytest
+from common.object_keys import StaticKeyring
 from web_api.large_containers import (
     ContainerExtractionError,
     ContainerProgress,
@@ -111,9 +112,10 @@ def build_mbr_image(partitions: list[dict[str, bytes] | None], start_lba: int = 
 @pytest.fixture
 def storage():
     s = MagicMock()
+    s.keyring = StaticKeyring()
     uploaded = []
 
-    def _upload(path):
+    def _upload(path, *, project):
         with open(path, "rb") as f:
             uploaded.append((path, f.read()))
         return UUID(int=len(uploaded))
@@ -287,7 +289,7 @@ def test_upload_failure_cleans_temp_file_and_counts_error(tmp_path, storage, dap
     img.write_bytes(build_fat12({"hello.txt": b"hello"}))
     temp_paths = []
 
-    def failing_upload(path):
+    def failing_upload(path, *, project):
         temp_paths.append(path)
         raise ConnectionError("seaweedfs down")
 

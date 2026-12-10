@@ -24,6 +24,7 @@ LINKS = (
 def finding(**over) -> FindingAlert:
     fields = {
         "finding_id": 1,
+        "project": "assessment-1",
         "finding_name": "titus_secret",
         "category": "credential",
         "severity": 7,
@@ -125,6 +126,16 @@ class TestHandleFindingAlert:
         monkeypatch.setattr(alerting_main, "send_alert_with_retries", self.send)
         monkeypatch.setattr(alerting_main, "nemesis_url", URL)
         monkeypatch.setattr(alerting_main, "settings_loaded", _loaded())
+        self.alerts_on = AsyncMock(return_value=True)
+        monkeypatch.setattr(alerting_main, "alerts_on", self.alerts_on)
+
+    @pytest.mark.asyncio
+    async def test_nothing_is_sent_while_alerts_are_off_in_the_project(self, monkeypatch):
+        self.alerts_on.return_value = False
+        monkeypatch.setattr(alerting_main, "left_to_llm_triage", AsyncMock(return_value=False))
+        assert await alerting_main.handle_finding_alert(_event(finding())) == {}
+        self.alerts_on.assert_awaited_once_with("assessment-1")
+        self.send.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_sends_the_built_alert(self, monkeypatch):

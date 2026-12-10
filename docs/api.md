@@ -1,6 +1,6 @@
 # Enrichment API
 
-**Version:** 0.1.0
+**Version:** 2.2.3
 
 API for file enrichment services
 
@@ -9,6 +9,20 @@ This documentation is automatically generated from the OpenAPI specification.
 ---
 
 ## Auth
+
+### `GET /auth/cli/authorize`
+
+Whether a command-line sign-in was allowed already
+
+The /cli-login page asks before offering to allow: a challenge is allowed once, so a reloaded page says so instead.
+
+**Parameters:**
+
+- `code_challenge` (string, **required**):
+
+**Returns:** 200 on success
+
+---
 
 ### `POST /auth/cli/authorize`
 
@@ -96,6 +110,8 @@ End the current session
 
 The signed-in user
 
+With every project the caller has access to now: its phase and dates, when the caller's access ends, the project and tool permissions they hold there (the web interface shows only what they allow), and the read permissions the AI assistants would lack for them there.
+
 **Returns:** 200 on success
 
 ---
@@ -177,7 +193,9 @@ The sign-in page calls this after the identity provider sent the browser back. T
 
 ### `GET /permissions`
 
-The permissions a role can hold
+The permission catalogue
+
+Every permission, in its group: system permissions (system roles), project permissions and tool permissions (project roles), each tool permission with its tool and workspace.
 
 **Returns:** 200 on success
 
@@ -298,6 +316,20 @@ Change a user
 - `user_id` (string, **required**):
 
 **Request Body:** `UpdateUserRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /users/{user_id}/projects`
+
+List the projects an account reaches
+
+The projects the account reaches now and its permissions there (the choices for its tokens' projects), as far as you reach them too.
+
+**Parameters:**
+
+- `user_id` (string, **required**):
 
 **Returns:** 200 on success
 
@@ -465,7 +497,7 @@ Decompile a file
 
 Start decompiling a PE, ELF or Mach-O file. With resolve_symbols (the default), the PDB of a PE is fetched from the enabled symbol stores first. The run shows as the file's `decompilation` transform with status queued, then running (with progress), and its output replaces it as the file's transforms. 409 while a run with the same decompiler is queued or running for the file. `options` are the decompiler's settings (GET /decompilers lists them); left out ones take their default, and an unknown option or value is a 400.
 
-**Request Body:** `DecompileRequest` (JSON)
+**Request Body:** `DecompileStart` (JSON)
 
 **Returns:** 202 on success
 
@@ -653,8 +685,11 @@ Upload file with metadata
 Upload a file using multipart/form-data with metadata.
     Returns an object_id for the uploaded file and submission_id for the metadata submission.
 
-    `timestamp` and `expiration` must be ISO 8601 datetimes with a timezone (`Z` or an offset such as
-    `+02:00`); times without one are rejected with 400. They are stored in UTC.
+    `timestamp` must be an ISO 8601 datetime with a timezone (`Z` or an offset such as `+02:00`); a time
+    without one is rejected with 400. It is stored in UTC.
+
+    The file is kept as long as its project keeps data: a file has no expiration of its own. A project that has
+    ended takes no new files (409).
 
     Optional fields describe the file on its original system: `creation_time`, `access_time` and
     `modification_time` (timezone-aware like the above) and `security_info`
@@ -662,7 +697,7 @@ Upload a file using multipart/form-data with metadata.
 
     Example:
     ```
-    curl -k -H "Authorization: Bearer $NEMESIS_API_TOKEN" -F "file=@example.txt"          -F 'metadata={"agent_id":"agent123","project":"proj1","timestamp":"2024-01-29T12:00:00Z","expiration":"2024-02-29T12:00:00Z","path":"/tmp/example.txt"}'          https://nemesis:7443/api/files
+    curl -k -H "Authorization: Bearer $NEMESIS_API_TOKEN" -F "file=@example.txt"          -F 'metadata={"agent_id":"agent123","project":"proj1","timestamp":"2024-01-29T12:00:00Z","path":"/tmp/example.txt"}'          https://nemesis:7443/api/files
     ```
 
     Example:
@@ -683,15 +718,15 @@ Upload a file using multipart/form-data with metadata.
 
 ### `GET /files/{object_id}`
 
-Download a file
+Read or download a file
 
-Download a file by its object ID with optional raw format and custom filename
+A file's (or a transform's) content by its object ID, for viewing: files:View in the file's project. With download=true it is served for saving as an attachment (named after its object ID: the client names the saved file, so no file name travels in the URL), which needs files:Download there too.
 
 **Parameters:**
 
-- `object_id` (string, **required**): Unique identifier of the file to download
-- `raw` (boolean, optional): Whether to return the file in raw format
-- `name` (string, optional): Custom filename for the downloaded file
+- `object_id` (string, **required**): Unique identifier of the file to read
+- `raw` (boolean, optional): Show the file inline as plain text (for viewing)
+- `download` (boolean, optional): Serve the file as an attachment to save (needs files:Download)
 - `offset` (integer, optional): Byte offset to start reading from
 - `length` (integer, optional): Number of bytes to read (0 = entire file)
 
@@ -728,13 +763,206 @@ The project of a file (or a file's transform) in any of the caller's projects, w
 ---
 
 
+## Groups
+
+### `GET /groups`
+
+List groups
+
+**Returns:** 200 on success
+
+---
+
+### `POST /groups`
+
+Create a group
+
+With `oidc_group`, its members follow that identity provider group at each single sign-on.
+
+**Request Body:** `CreateGroupRequest` (JSON)
+
+**Returns:** 201 on success
+
+---
+
+### `DELETE /groups/{group_id}`
+
+Delete a group
+
+Its grants go with it (their history stays).
+
+**Parameters:**
+
+- `group_id` (string, **required**):
+
+**Returns:** 204 on success
+
+---
+
+### `PATCH /groups/{group_id}`
+
+Change a group
+
+**Parameters:**
+
+- `group_id` (string, **required**):
+
+**Request Body:** `UpdateGroupRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /groups/{group_id}/members`
+
+List a group's members
+
+**Parameters:**
+
+- `group_id` (string, **required**):
+
+**Returns:** 200 on success
+
+---
+
+### `DELETE /groups/{group_id}/members/{user_id}`
+
+Remove an account from a group
+
+Takes effect on their next request. 409 for a group that follows the identity provider.
+
+**Parameters:**
+
+- `group_id` (string, **required**):
+- `user_id` (string, **required**):
+
+**Returns:** 204 on success
+
+---
+
+### `PUT /groups/{group_id}/members/{user_id}`
+
+Add an account to a group
+
+409 for a group that follows the identity provider.
+
+**Parameters:**
+
+- `group_id` (string, **required**):
+- `user_id` (string, **required**):
+
+**Returns:** 204 on success
+
+---
+
+
+## Mcp
+
+### `GET /mcp-actions`
+
+List MCP writes: your own, and everyone's in the projects where you hold mcp:ApproveActions
+
+**Parameters:**
+
+- `status` (unknown, optional):
+- `user` (unknown, optional): A user id or username
+- `agent` (unknown, optional):
+- `tool` (unknown, optional):
+- `limit` (integer, optional):
+- `before` (unknown, optional): Only actions with a smaller id (paging)
+
+**Returns:** 200 on success
+
+---
+
+### `POST /mcp-actions/approve`
+
+Approve several queued MCP writes (each on its own: one that can't be approved doesn't stop the rest)
+
+**Request Body:** `BulkDecisionRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `POST /mcp-actions/reject`
+
+Reject several queued MCP writes (each on its own)
+
+**Request Body:** `BulkDecisionRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /mcp-actions/{action_id}`
+
+One MCP write you may see
+
+**Parameters:**
+
+- `action_id` (integer, **required**):
+
+**Returns:** 200 on success
+
+---
+
+### `POST /mcp-actions/{action_id}/approve`
+
+Approve a queued MCP write: it runs now, as the caller who asked
+
+**Parameters:**
+
+- `action_id` (integer, **required**):
+
+**Request Body:** See OpenAPI spec for details
+
+**Returns:** 200 on success
+
+---
+
+### `POST /mcp-actions/{action_id}/reject`
+
+Reject a queued MCP write
+
+**Parameters:**
+
+- `action_id` (integer, **required**):
+
+**Request Body:** See OpenAPI spec for details
+
+**Returns:** 200 on success
+
+---
+
+### `PUT /transform-uploads/{token}`
+
+Send the content of an MCP add_transform call made with upload=true (the URL it returned; no sign-in)
+
+**Parameters:**
+
+- `token` (string, **required**):
+
+**Returns:** 200 on success
+
+---
+
+
 ## Projects
 
 ### `GET /people`
 
-List who can be assigned to projects
+List the accounts grants can be given to
 
-Names and roles only, for those who assign people to projects without managing accounts.
+Names and system roles only, for those who give grants (a project's people, standing grants, a new project's Lead) without managing accounts.
+
+**Returns:** 200 on success
+
+---
+
+### `GET /people/groups`
+
+List the groups grants can be given to
 
 **Returns:** 200 on success
 
@@ -742,7 +970,9 @@ Names and roles only, for those who assign people to projects without managing a
 
 ### `GET /projects`
 
-List the projects you can reach
+List the projects you have access to
+
+Each with the project and tool permissions you hold there now and when your access ends.
 
 **Returns:** 200 on success
 
@@ -752,7 +982,7 @@ List the projects you can reach
 
 Create a project
 
-Data can only be submitted to a project that exists. Needs projects:AccessAll too (which every role holding projects:Manage has).
+Data can only be submitted to a project that exists. A project is worked on until its end date, kept for its retention, and then its data is deleted. Creating a project gives no access to it: `lead` makes someone its first Lead, and standing grants reach it at once.
 
 **Request Body:** `CreateProjectRequest` (JSON)
 
@@ -760,21 +990,23 @@ Data can only be submitted to a project that exists. Needs projects:AccessAll to
 
 ---
 
-### `DELETE /projects/{name}`
+### `GET /projects/{name}`
 
-Delete a project that holds no data
+A project
 
 **Parameters:**
 
 - `name` (string, **required**):
 
-**Returns:** 204 on success
+**Returns:** 200 on success
 
 ---
 
 ### `PATCH /projects/{name}`
 
-Describe, archive or reopen a project
+Describe a project, move its end date and retention
+
+Needs project:ManageLifecycle in the project. Everything the project holds follows its dates, and so do grants without an end date of their own: there is nothing to update on the data. Dates that are already past delete the data at the next cleanup, which takes confirm_name. 409 once the data is being deleted.
 
 **Parameters:**
 
@@ -786,9 +1018,102 @@ Describe, archive or reopen a project
 
 ---
 
-### `GET /projects/{name}/members`
+### `POST /projects/{name}/expunge`
 
-List the people assigned to a project
+Delete a project's data now
+
+Hands the project to the housekeeping service, which deletes its data at its next run (CLEANUP_SCHEDULE), whatever the project's dates say. This can't be undone. The project itself stays, with its dates, grants and their history.
+
+**Parameters:**
+
+- `name` (string, **required**):
+
+**Request Body:** `ExpungeProjectRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /projects/{name}/grants`
+
+Who has access to a project
+
+The project's grants, then the standing grants, which reach every project.
+
+**Parameters:**
+
+- `name` (string, **required**):
+- `include_revoked` (boolean, optional): Revoked grants too
+
+**Returns:** 200 on success
+
+---
+
+### `POST /projects/{name}/grants`
+
+Give an account or a group a project role in a project
+
+Any project role can be given, including ones you don't hold. Your own access (or a group's you belong to) only changes if you already hold a tool permission in the project. 409 once the project's data is being deleted.
+
+**Parameters:**
+
+- `name` (string, **required**):
+
+**Request Body:** `CreateGrantRequest` (JSON)
+
+**Returns:** 201 on success
+
+---
+
+### `DELETE /projects/{name}/grants/{grant_id}`
+
+Revoke a grant
+
+Takes effect on the holder's next request, including queries and subscriptions that are already open. The grant stays in the history.
+
+**Parameters:**
+
+- `name` (string, **required**):
+- `grant_id` (string, **required**):
+
+**Returns:** 204 on success
+
+---
+
+### `PATCH /projects/{name}/grants/{grant_id}`
+
+Change a grant
+
+**Parameters:**
+
+- `name` (string, **required**):
+- `grant_id` (string, **required**):
+
+**Request Body:** `UpdateGrantRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /projects/{name}/history`
+
+A project's access history
+
+Every grant given, changed, revoked or removed in the project, newest first, with the names as they were then. Kept after the project's data is deleted.
+
+**Parameters:**
+
+- `name` (string, **required**):
+- `limit` (integer, optional): At most this many entries, newest first
+- `before` (unknown, optional): Entries older than this id (the last one of a page)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /projects/{name}/tools`
+
+The tools switched on in a project
 
 **Parameters:**
 
@@ -798,31 +1123,119 @@ List the people assigned to a project
 
 ---
 
-### `DELETE /projects/{name}/members/{user_id}`
+### `PUT /projects/{name}/tools/{tool}`
 
-Remove someone from a project
+Switch a tool on or off in a project
 
-Takes effect on their next request, including queries and subscriptions that are already open.
+Off, the tool's data is hidden from everyone in the project at once, through every API (it is kept, and processing goes on); on again, it is back.
 
 **Parameters:**
 
 - `name` (string, **required**):
-- `user_id` (string, **required**):
+- `tool` (string, **required**):
+
+**Request Body:** `SetToolRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /standing-grants`
+
+List standing grants
+
+Grants in every project, including projects created later.
+
+**Parameters:**
+
+- `include_revoked` (boolean, optional): Revoked grants too
+
+**Returns:** 200 on success
+
+---
+
+### `POST /standing-grants`
+
+Give a standing grant
+
+**Request Body:** `CreateGrantRequest` (JSON)
+
+**Returns:** 201 on success
+
+---
+
+### `GET /standing-grants/history`
+
+The standing grants' history
+
+**Parameters:**
+
+- `limit` (integer, optional): At most this many entries, newest first
+- `before` (unknown, optional): Entries older than this id (the last one of a page)
+
+**Returns:** 200 on success
+
+---
+
+### `DELETE /standing-grants/{grant_id}`
+
+Revoke a standing grant
+
+**Parameters:**
+
+- `grant_id` (string, **required**):
 
 **Returns:** 204 on success
 
 ---
 
-### `PUT /projects/{name}/members/{user_id}`
+### `PATCH /standing-grants/{grant_id}`
 
-Assign someone to a project
+Change a standing grant
 
 **Parameters:**
 
-- `name` (string, **required**):
-- `user_id` (string, **required**):
+- `grant_id` (string, **required**):
 
-**Returns:** 204 on success
+**Request Body:** `UpdateGrantRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /system/project-expunges`
+
+Expunges that need attention
+
+Projects whose data is more than a day past its deletion date, or whose deletion has failed many times in a row: the data is still stored. Each names the stage (raw or retained data), when it was due, how many runs failed and the kind of the last failure. Empty when all is well. Needs system:Read.
+
+**Returns:** 200 on success
+
+---
+
+### `PUT /tools/{tool}`
+
+Switch a tool on or off for the deployment
+
+Off, the tool's data is hidden from every user in every project (it is kept, and processing goes on).
+
+**Parameters:**
+
+- `tool` (string, **required**):
+
+**Request Body:** `SetToolRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /workspaces`
+
+The workspaces and their tools
+
+Each tool with its permissions and whether it is switched on for the deployment.
+
+**Returns:** 200 on success
 
 ---
 
@@ -904,7 +1317,7 @@ Generate and download a PDF report for a specific source. POST allows including 
 
 Generate LLM synthesis for source report
 
-Generate AI-based risk assessment synthesis for a specific source. NOT CACHED - regenerated each time.
+Generate AI-based risk assessment synthesis for a specific source. NOT CACHED - regenerated each time. 409 assistants_off unless the AI assistants are on for the deployment and in each project the report reads.
 
 **Parameters:**
 
@@ -971,7 +1384,7 @@ Generate and download a PDF report for the entire system
 
 Generate LLM synthesis for system report
 
-Generate AI-based risk assessment synthesis for the entire system. NOT CACHED - regenerated each time.
+Generate AI-based risk assessment synthesis for the entire system. NOT CACHED - regenerated each time. 409 assistants_off unless the AI assistants are on for the deployment and in each project the report reads.
 
 **Parameters:**
 
@@ -991,7 +1404,7 @@ Generate AI-based risk assessment synthesis for the entire system. NOT CACHED - 
 
 Get available agents
 
-Get a list of available AI agents with their metadata and capabilities
+Get a list of available AI agents with their metadata and capabilities: for those who run them (assistants:RunAnalysis) and those who edit their prompts (settings:Manage)
 
 **Returns:** 200 on success
 
@@ -1067,11 +1480,9 @@ Get information about configured alert channels (currently Slack only)
 
 ### `POST /system/cleanup`
 
-Trigger database and datalake cleanup
+Delete the data of every project
 
-Trigger the housekeeping service to clean up expired files and database entries. Optionally specify an ISO datetime with a timezone, or 'all' to remove all files. Only 'all' also purges the RabbitMQ queues and resets the workflow manager state, and only once housekeeping accepted the request. If housekeeping reports an error the request fails with 502 (504 on timeout, 503 if unreachable) and nothing is purged.
-
-**Request Body:** `CleanupRequest` (JSON)
+Wipe the deployment: the housekeeping service deletes every file and database entry of every project, then the RabbitMQ queues are purged and the workflow manager state is reset. To delete the data of one project, use POST /projects/{name}/expunge. If housekeeping reports an error the request fails with 502 (504 on timeout, 503 if unreachable) and nothing is purged.
 
 **Returns:** 200 on success
 
@@ -1130,16 +1541,6 @@ Free space on each SeaweedFS data disk (from its Prometheus metrics, cached for 
 ### `GET /system/upload-health`
 
 Check upload readiness
-
-**Returns:** 200 on success
-
----
-
-### `POST /system/yara/reload`
-
-Reload Yara rules
-
-Trigger a reload of all Yara rules in the backend across all workers/replicas
 
 **Returns:** 200 on success
 

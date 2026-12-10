@@ -44,8 +44,8 @@ def _titus_details(raw_data: Any) -> tuple[str | None, str | None, ValidationSta
     return (str(rule_name) if rule_name is not None else None), (str(rule_id) if rule_id else None), status
 
 
-def finding_alert(row: Any, object_id: UUID, file_path: str) -> FindingAlert:
-    """The FindingAlert for a claimed findings row."""
+def finding_alert(row: Any, object_id: UUID, project: str, file_path: str) -> FindingAlert:
+    """The FindingAlert for a claimed findings row of a file in PROJECT."""
     rule_name = rule_id = validation_status = None
     if row["finding_name"].startswith("titus_"):
         rule_name, rule_id, validation_status = _titus_details(row["raw_data"])
@@ -56,6 +56,7 @@ def finding_alert(row: Any, object_id: UUID, file_path: str) -> FindingAlert:
         severity=row["severity"],
         origin_name=row["origin_name"],
         object_id=object_id,
+        project=project,
         file_path=file_path,
         rule_name=rule_name,
         rule_id=rule_id,
@@ -110,7 +111,7 @@ async def publish_alerts_for_findings(
     client = global_vars.get_dapr_client()
     file_path = file_enriched.path or "UNKNOWN"
     for row in findings:
-        alert = finding_alert(row, file_enriched.object_id, file_path)
+        alert = finding_alert(row, file_enriched.object_id, file_enriched.project, file_path)
         try:
             await client.publish_event(
                 pubsub_name=ALERTING_PUBSUB,
@@ -123,7 +124,7 @@ async def publish_alerts_for_findings(
             async with global_vars.asyncpg_pool.acquire() as conn:
                 await conn.execute("UPDATE findings SET alerted_at = NULL WHERE finding_id = $1", row["finding_id"])
             raise
-        logger.debug("Published finding alert", finding_id=alert.finding_id, finding_name=alert.finding_name)
+        logger.debug("Published finding alert", finding_id=alert.finding_id)
 
 
 @workflow_activity

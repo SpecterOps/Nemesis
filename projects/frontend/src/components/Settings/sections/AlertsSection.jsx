@@ -12,9 +12,9 @@ import { reportFailure } from '@/utils/failure';
 
 // Which findings are sent as alerts (settings:Manage), and the channels they go to (system:Read)
 const AlertsSection = () => {
-  const { can } = useAuth();
-  const manage = can('settings:Manage');
-  const canReadSystem = can('system:Read');
+  const { canSystem } = useAuth();
+  const manage = canSystem('settings:Manage');
+  const canReadSystem = canSystem('system:Read');
 
   // Alert information state
   // The alerting service's Slack channels (apprise-info); null until there is at least one

@@ -52,7 +52,7 @@ def dump_all_stacks(sig=None, frame=None):
                 coro = task.get_coro()
                 if isinstance(coro, types.CoroutineType) and coro.cr_frame:
                     logger.warning(f"  Coroutine: {coro.__name__}")
-                    logger.warning(f"  File: {coro.cr_frame.f_code.co_filename}:{coro.cr_frame.f_lineno}")
+                    logger.warning(f"  Line: {coro.cr_frame.f_code.co_qualname}:{coro.cr_frame.f_lineno}")
                     logger.warning(f"  Function: {coro.cr_frame.f_code.co_name}")
 
                     # Print the stack of the coroutine
@@ -61,7 +61,7 @@ def dump_all_stacks(sig=None, frame=None):
                     for line in stack:
                         logger.warning(f"    {line.strip()}")
             except Exception as e:
-                logger.warning(f"  Error getting coroutine info: {e}")
+                logger.warning(f"  Error getting coroutine info: {type(e).__name__}")
 
     except RuntimeError:
         logger.warning("No asyncio event loop running")
@@ -86,7 +86,7 @@ def dump_blocking_threads():
                 # Look for common blocking patterns
                 code = frame.f_code
                 if "wait" in code.co_name or "lock" in code.co_name or "result" in code.co_name:
-                    logger.warning(f"  ⚠️  POTENTIALLY BLOCKING: {code.co_filename}:{frame.f_lineno} in {code.co_name}")
+                    logger.warning(f"  ⚠️  POTENTIALLY BLOCKING: {code.co_qualname}:{frame.f_lineno}")
 
 
 def setup_debug_signals():

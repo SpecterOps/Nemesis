@@ -6,7 +6,6 @@ import document_conversion.global_vars as global_vars
 import httpx
 from common.dapr_auth import dapr_api_headers
 from common.helpers import as_uuid, can_convert_to_pdf
-from common.log_safety import mask
 from common.logger import get_logger
 from common.models import Transform
 from common.state_helpers import get_file_enriched_async
@@ -47,7 +46,7 @@ async def convert_to_pdf(ctx: WorkflowActivityContext, file_input: dict) -> dict
             ".xlw",
         ]
 
-        async with storage.download(file_enriched.object_id) as temp_file:
+        async with storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
             # Gotenberg picks the converter by the file name's extension (`extension` includes the dot)
             filename = f"{os.path.basename(temp_file.name)}{file_enriched.extension or ''}"
             form_headers, body = await multipart_file_upload(
@@ -61,7 +60,7 @@ async def convert_to_pdf(ctx: WorkflowActivityContext, file_input: dict) -> dict
                 )
 
         if response.status_code == 200:
-            object_id = await storage.upload(response.content)
+            object_id = await storage.upload(response.content, project=file_enriched.project)
 
             transform = Transform(
                 type="converted_pdf",
@@ -84,11 +83,7 @@ async def convert_to_pdf(ctx: WorkflowActivityContext, file_input: dict) -> dict
             result = transform.model_dump()
             return result
         else:
-            logger.error(
-                "Error calling Gotenberg",
-                status_code=response.status_code,
-                response_text=mask(response.text),
-            )
+            logger.error("Error calling Gotenberg", object_id=file_enriched.object_id, status_code=response.status_code)
 
             # Record failure in database due to Gotenberg error
             await global_vars.tracking_service.update_enrichment_results(
@@ -108,6 +103,6 @@ async def convert_to_pdf(ctx: WorkflowActivityContext, file_input: dict) -> dict
                 failure_list=[f"convert_to_pdf:{str(e)[:100]}"],
             )
         except Exception as db_error:
-            logger.exception(f"Failed to update convert_to_pdf failure in database: {str(db_error)}")
+            logger.exception(f"Failed to update convert_to_pdf failure in database: {type(db_error).__name__}")
 
         raise

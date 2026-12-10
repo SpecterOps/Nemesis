@@ -1,7 +1,7 @@
 """Factory methods for creating test data matching the files_enriched schema."""
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
 
@@ -78,7 +78,6 @@ class FileEnrichedFactory:
             "source": "test-source",
             "project": "test-project",
             "timestamp": now,
-            "expiration": now + timedelta(days=30),
             "path": f"/test/path/{file_name}",
             "file_name": file_name,
             "extension": extension,

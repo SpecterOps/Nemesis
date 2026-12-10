@@ -19,7 +19,7 @@ spec:
       increasedCardinality: false
   {{- if .Values.monitoring.enabled }}
   tracing:
-    expandParams: true
+    expandParams: false
     samplingRate: "1"
     otel:
       protocol: grpc
@@ -36,7 +36,8 @@ metadata:
   labels:
     {{- include "nemesis.labels" . | nindent 4 }}
 spec:
-  {{- include "nemesis.daprSecretsApiScopes" (list "HASURA_ADMIN_SECRET") | nindent 2 }}
+  {{- /* The database: whether a project's alerts are switched on (alerting/project_switch.py) */}}
+  {{- include "nemesis.daprSecretsApiScopes" (concat (include "nemesis.daprDbSecrets" . | fromJsonArray) (list "HASURA_ADMIN_SECRET")) | nindent 2 }}
   {{- include "nemesis.daprAccessControl" (dict "context" . "apps" (list "alerting")) | nindent 2 }}
   metric:
     enabled: true
@@ -44,7 +45,7 @@ spec:
       increasedCardinality: false
   {{- if .Values.monitoring.enabled }}
   tracing:
-    expandParams: true
+    expandParams: false
     samplingRate: "1"
     otel:
       protocol: grpc
@@ -61,7 +62,8 @@ metadata:
   labels:
     {{- include "nemesis.labels" . | nindent 4 }}
 spec:
-  {{- include "nemesis.daprSecretsApiScopes" (include "nemesis.daprDbSecrets" . | fromJsonArray) | nindent 2 }}
+  {{- /* and the queues' management API, to remove an expunged project's messages (common/rabbitmq.py) */}}
+  {{- include "nemesis.daprSecretsApiScopes" (concat (include "nemesis.daprDbSecrets" . | fromJsonArray) (list "RABBITMQ_USER" "RABBITMQ_PASSWORD")) | nindent 2 }}
   {{- include "nemesis.daprAccessControl" (dict "context" . "apps" (list "housekeeping")) | nindent 2 }}
   metric:
     enabled: true
@@ -69,7 +71,7 @@ spec:
       increasedCardinality: false
   {{- if .Values.monitoring.enabled }}
   tracing:
-    expandParams: true
+    expandParams: false
     samplingRate: "1"
     otel:
       protocol: grpc
@@ -94,7 +96,7 @@ spec:
       increasedCardinality: false
   {{- if .Values.monitoring.enabled }}
   tracing:
-    expandParams: true
+    expandParams: false
     samplingRate: "1"
     otel:
       protocol: grpc

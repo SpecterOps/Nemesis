@@ -11,19 +11,51 @@ from unittest.mock import MagicMock
 from uuid import UUID
 
 import pytest
+from common.object_keys import NoObjectKeyError, ObjectKey, ObjectKeyring, ProjectClosedError, StaticKeyring
+from common.project_gate import is_closed_project_error
 from common.storage import StorageS3
 from minio.deleteobjects import DeleteError
 from minio.error import S3Error
+from minio.sse import SseCustomerKey
 
 
 def s3_error(code: str) -> S3Error:
     return S3Error(MagicMock(), code, "message", "resource", "request-id", "host-id")
 
 
+P = "alpha"
+
+
 @pytest.fixture
-def storage(tmp_path, monkeypatch):
+def keyring():
+    return StaticKeyring()
+
+
+@pytest.fixture
+def storage(tmp_path, monkeypatch, keyring):
     monkeypatch.setenv("S3_BUCKET", "files")
-    return StorageS3(data_download_dir=str(tmp_path), minio_client=MagicMock())
+    return StorageS3(data_download_dir=str(tmp_path), minio_client=MagicMock(), keyring=keyring)
+
+
+async def pid(storage) -> UUID:
+    return (await storage.keyring.get(P)).project_id
+
+
+async def key(storage, object_id) -> str:
+    return f"{await pid(storage)}/{object_id}"
+
+
+def ssec_of(call) -> bytes:
+    """The SSE-C key a minio call was made with."""
+    sse = call.kwargs.get("ssec") or call.kwargs.get("sse")
+    assert isinstance(sse, SseCustomerKey)
+    return sse.headers()["X-Amz-Server-Side-Encryption-Customer-Key"].encode()
+
+
+async def expected_ssec(storage) -> bytes:
+    import base64
+
+    return base64.b64encode((await storage.keyring.get(P)).key)
 
 
 A = UUID("00000000-0000-0000-0000-00000000000a")
@@ -37,28 +69,28 @@ GONE = UUID("00000000-0000-0000-0000-000000000003")
 
 @pytest.mark.asyncio
 async def test_delete_object_success(storage):
-    assert await storage.delete_object(A) is True
-    storage.minio_client.remove_object.assert_called_once_with("files", str(A))
+    assert await storage.delete_object(A, project=P) is True
+    storage.minio_client.remove_object.assert_called_once_with("files", await key(storage, A))
 
 
 @pytest.mark.asyncio
 async def test_delete_object_rejects_str_ids(storage):
     with pytest.raises(TypeError, match=r"uuid\.UUID"):
-        await storage.delete_object("00000000-0000-0000-0000-00000000000a")  # ty: ignore[invalid-argument-type]
+        await storage.delete_object("00000000-0000-0000-0000-00000000000a", project=P)  # ty: ignore[invalid-argument-type]
     storage.minio_client.remove_object.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_delete_object_already_absent_counts_as_deleted(storage):
     storage.minio_client.remove_object.side_effect = s3_error("NoSuchKey")
-    assert await storage.delete_object(A) is True
+    assert await storage.delete_object(A, project=P) is True
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("error", [s3_error("AccessDenied"), s3_error("NoSuchBucket"), ConnectionError("down")])
 async def test_delete_object_failure(storage, error):
     storage.minio_client.remove_object.side_effect = error
-    assert await storage.delete_object(A) is False
+    assert await storage.delete_object(A, project=P) is False
 
 
 def _remove_objects_failing(failures: dict[str, str]):
@@ -75,11 +107,12 @@ def _remove_objects_failing(failures: dict[str, str]):
 
 @pytest.mark.asyncio
 async def test_delete_objects_with_status_reports_each_object(storage):
-    remove_objects, requests = _remove_objects_failing({str(BAD): "AccessDenied", str(GONE): "NoSuchKey"})
+    ok, bad, gone = [await key(storage, i) for i in (OK, BAD, GONE)]
+    remove_objects, requests = _remove_objects_failing({bad: "AccessDenied", gone: "NoSuchKey"})
     storage.minio_client.remove_objects.side_effect = remove_objects
-    assert await storage.delete_objects_with_status([OK, BAD, GONE, OK]) == {OK, GONE}
-    assert requests == [[str(OK), str(BAD), str(GONE)]]  # one request, duplicates once
-    assert await storage.delete_objects([OK, BAD, GONE]) == 2
+    assert await storage.delete_objects_with_status([OK, BAD, GONE, OK], project=P) == {OK, GONE}
+    assert requests == [[ok, bad, gone]]  # one request, duplicates once
+    assert await storage.delete_objects([OK, BAD, GONE], project=P) == 2
     storage.minio_client.remove_object.assert_not_called()
 
 
@@ -88,14 +121,14 @@ async def test_delete_objects_with_status_batches_requests(storage):
     ids = [UUID(int=i) for i in range(2500)]
     remove_objects, requests = _remove_objects_failing({})
     storage.minio_client.remove_objects.side_effect = remove_objects
-    assert await storage.delete_objects_with_status(ids) == set(ids)
+    assert await storage.delete_objects_with_status(ids, project=P) == set(ids)
     assert [len(r) for r in requests] == [1000, 1000, 500]
 
 
 @pytest.mark.asyncio
 async def test_a_failed_delete_request_deletes_nothing(storage):
     storage.minio_client.remove_objects.side_effect = ConnectionError("down")
-    assert await storage.delete_objects_with_status([OK, BAD]) == set()
+    assert await storage.delete_objects_with_status([OK, BAD], project=P) == set()
 
 
 @pytest.mark.asyncio
@@ -114,7 +147,7 @@ async def test_delete_objects_modified_before_skips_new_objects(storage):
     storage.minio_client.remove_objects.side_effect = remove_objects
     assert await storage.delete_objects_modified_before(cutoff) == (1, 1)
     assert requests == [["old", "failing"]]
-    storage.minio_client.list_objects.assert_called_once_with("files", recursive=True)
+    storage.minio_client.list_objects.assert_called_once_with("files", prefix=None, recursive=True)
 
 
 @pytest.mark.asyncio
@@ -144,7 +177,7 @@ async def test_calls_run_on_the_storage_pool_with_the_callers_context(storage):
         seen["var"] = var.get(None)
 
     storage.minio_client.remove_object.side_effect = remove
-    await storage.delete_object(A)
+    await storage.delete_object(A, project=P)
     assert seen["thread"].startswith("storage")
     assert seen["var"] == "req-1"
 
@@ -163,11 +196,13 @@ def _object(*chunks: bytes) -> MagicMock:
 async def test_download_yields_the_file_and_deletes_it_after(storage, tmp_path):
     response = _object(b"pay", b"load")
     storage.minio_client.get_object.return_value = response
-    async with storage.download(A) as temp_file:
+    async with storage.download(A, project=P) as temp_file:
         assert Path(temp_file.name).read_bytes() == b"payload"
         path = temp_file.name
     assert not os.path.exists(path)
-    storage.minio_client.get_object.assert_called_once_with("files", str(A))
+    call = storage.minio_client.get_object.call_args
+    assert call.args == ("files", await key(storage, A))
+    assert ssec_of(call) == await expected_ssec(storage)
     response.release_conn.assert_called_once()
 
 
@@ -175,7 +210,7 @@ async def test_download_yields_the_file_and_deletes_it_after(storage, tmp_path):
 async def test_the_yielded_handle_reads_the_object_from_the_start(storage):
     """The handle itself is usable (fget_object used to replace the file behind it, so it read as empty)."""
     storage.minio_client.get_object.return_value = _object(b"pay", b"load")
-    async with storage.download(A) as temp_file:
+    async with storage.download(A, project=P) as temp_file:
         assert temp_file.read() == b"payload"
 
 
@@ -183,7 +218,7 @@ async def test_the_yielded_handle_reads_the_object_from_the_start(storage):
 async def test_download_deletes_the_file_when_the_block_raises(storage):
     storage.minio_client.get_object.return_value = _object(b"payload")
     with pytest.raises(RuntimeError):
-        async with storage.download(A) as temp_file:
+        async with storage.download(A, project=P) as temp_file:
             path = temp_file.name
             raise RuntimeError("caller failed")
     assert not os.path.exists(path)
@@ -193,7 +228,7 @@ async def test_download_deletes_the_file_when_the_block_raises(storage):
 async def test_failed_download_raises_and_leaves_no_temp_file(storage, tmp_path):
     storage.minio_client.get_object.side_effect = s3_error("NoSuchKey")
     with pytest.raises(S3Error):
-        async with storage.download(A):
+        async with storage.download(A, project=P):
             pass
     assert list(tmp_path.iterdir()) == []
 
@@ -208,7 +243,7 @@ async def test_a_download_cut_off_mid_body_raises_frees_the_connection_and_leave
     response.stream.side_effect = broken_stream
     storage.minio_client.get_object.return_value = response
     with pytest.raises(ConnectionError):
-        async with storage.download(A):
+        async with storage.download(A, project=P):
             pass
     response.release_conn.assert_called_once()
     assert list(tmp_path.iterdir()) == []
@@ -217,7 +252,7 @@ async def test_a_download_cut_off_mid_body_raises_frees_the_connection_and_leave
 @pytest.mark.asyncio
 async def test_download_tempfile_is_owned_by_the_caller(storage):
     storage.minio_client.get_object.return_value = _object(b"keep")
-    temp_file = await storage.download_tempfile(A, delete=False)
+    temp_file = await storage.download_tempfile(A, delete=False, project=P)
     temp_file.close()
     try:
         assert Path(temp_file.name).read_bytes() == b"keep"
@@ -242,7 +277,7 @@ async def test_a_cancelled_download_leaves_no_file_behind(storage, tmp_path, del
     response = MagicMock()
     response.stream.side_effect = slow_stream
     storage.minio_client.get_object.return_value = response
-    task = asyncio.create_task(storage.download_tempfile(A, delete=delete))
+    task = asyncio.create_task(storage.download_tempfile(A, delete=delete, project=P))
     await asyncio.to_thread(started.wait, 5)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -260,8 +295,10 @@ async def test_download_bytes_reads_a_range_and_frees_the_connection(storage):
     response = MagicMock()
     response.read.return_value = b"head"
     storage.minio_client.get_object.return_value = response
-    assert await storage.download_bytes(A, length=4) == b"head"
-    storage.minio_client.get_object.assert_called_once_with("files", str(A), 0, 4)
+    assert await storage.download_bytes(A, length=4, project=P) == b"head"
+    call = storage.minio_client.get_object.call_args
+    assert call.args == ("files", await key(storage, A), 0, 4)
+    assert ssec_of(call) == await expected_ssec(storage)
     response.release_conn.assert_called_once()
 
 
@@ -270,7 +307,7 @@ async def test_download_stream_yields_all_chunks(storage):
     response = MagicMock()
     response.read.side_effect = [b"a" * 4, b"b" * 4, b"c" * 2, b""]
     storage.minio_client.get_object.return_value = response
-    assert [chunk async for chunk in storage.download_stream(A, chunk_size=4)] == [b"aaaa", b"bbbb", b"cc"]
+    assert [chunk async for chunk in storage.download_stream(A, chunk_size=4, project=P)] == [b"aaaa", b"bbbb", b"cc"]
     response.close.assert_called_once()
     response.release_conn.assert_called_once()
 
@@ -282,7 +319,7 @@ async def test_download_stream_frees_the_connection_when_stopped_early(storage):
     response = MagicMock()
     response.read.side_effect = [b"a" * 4, b"b" * 4, b"c" * 4, b""]
     storage.minio_client.get_object.return_value = response
-    stream = storage.download_stream(A, chunk_size=4)
+    stream = storage.download_stream(A, chunk_size=4, project=P)
     assert await anext(stream) == b"aaaa"
     await stream.aclose()  # the consumer stops
     response.read.assert_called_once_with(4)
@@ -292,12 +329,12 @@ async def test_download_stream_frees_the_connection_when_stopped_early(storage):
 
 @pytest.mark.asyncio
 async def test_check_file_exists(storage):
-    assert await storage.check_file_exists(A) is True
+    assert await storage.check_file_exists(A, project=P) is True
     storage.minio_client.stat_object.side_effect = s3_error("NoSuchKey")
-    assert await storage.check_file_exists(A) is False
+    assert await storage.check_file_exists(A, project=P) is False
     storage.minio_client.stat_object.side_effect = s3_error("AccessDenied")
     with pytest.raises(S3Error):
-        await storage.check_file_exists(A)
+        await storage.check_file_exists(A, project=P)
 
 
 # --- uploads ---
@@ -305,17 +342,21 @@ async def test_check_file_exists(storage):
 
 @pytest.mark.asyncio
 async def test_upload_bytes_and_files_get_new_ids(storage, tmp_path):
-    first = await storage.upload(b"abc")
+    first = await storage.upload(b"abc", project=P)
     put = storage.minio_client.put_object.call_args.kwargs
-    assert put["object_name"] == str(first) and put["length"] == 3 and put["data"].read() == b"abc"
+    assert put["object_name"] == await key(storage, first) and put["length"] == 3 and put["data"].read() == b"abc"
+    assert ssec_of(storage.minio_client.put_object.call_args) == await expected_ssec(storage)
 
     path = tmp_path / "f.bin"
     path.write_bytes(b"x")
-    second = await storage.upload_file(str(path))
+    second = await storage.upload_file(str(path), project=P)
     assert second != first
-    assert storage.minio_client.fput_object.call_args.kwargs == {
+    fput = dict(storage.minio_client.fput_object.call_args.kwargs)
+    assert ssec_of(storage.minio_client.fput_object.call_args) == await expected_ssec(storage)
+    del fput["sse"]
+    assert fput == {
         "bucket_name": "files",
-        "object_name": str(second),
+        "object_name": await key(storage, second),
         "file_path": str(path),
         "num_parallel_uploads": 3,
     }
@@ -326,10 +367,13 @@ async def test_upload_bytes_and_files_get_new_ids(storage, tmp_path):
 async def test_upload_uploadfile_sends_the_whole_spooled_file(storage):
     spooled = BytesIO(b"posted body")
     spooled.seek(4)  # wherever the request handler left it
-    object_id = await storage.upload_uploadfile(SimpleNamespace(filename="a.txt", file=spooled))  # ty: ignore[invalid-argument-type]
-    bucket, key, data = storage.minio_client.put_object.call_args.args
-    assert (bucket, key) == ("files", str(object_id))
-    assert storage.minio_client.put_object.call_args.kwargs == {"length": 11, "num_parallel_uploads": 3}
+    object_id = await storage.upload_uploadfile(SimpleNamespace(filename="a.txt", file=spooled), project=P)  # ty: ignore[invalid-argument-type]
+    bucket, name, data = storage.minio_client.put_object.call_args.args
+    assert (bucket, name) == ("files", await key(storage, object_id))
+    kwargs = dict(storage.minio_client.put_object.call_args.kwargs)
+    assert ssec_of(storage.minio_client.put_object.call_args) == await expected_ssec(storage)
+    del kwargs["sse"]
+    assert kwargs == {"length": 11, "num_parallel_uploads": 3}
     assert data.read() == b"posted body"
 
 
@@ -343,3 +387,97 @@ def test_the_http_client_retries_post_and_put_too():
     assert retries.allowed_methods is None
     assert retries.is_retry("POST", 500) is False  # status codes are minio's business; only connection errors
     assert retries._is_method_retryable("POST") and retries._is_method_retryable("PUT")
+
+
+# --- projects: prefix, key, closed projects ---
+
+
+@pytest.mark.asyncio
+async def test_each_project_has_its_own_prefix_and_key(storage):
+    storage.minio_client.get_object.return_value = _object(b"x")
+    async with storage.download(A, project="alpha"):
+        pass
+    async with storage.download(A, project="beta"):
+        pass
+    first, second = storage.minio_client.get_object.call_args_list
+    assert first.args[1] != second.args[1] and first.args[1].endswith(str(A)) and second.args[1].endswith(str(A))
+    assert ssec_of(first) != ssec_of(second)
+
+
+@pytest.mark.asyncio
+async def test_downloads_land_in_the_projects_scratch_directory(tmp_path, monkeypatch, keyring):
+    import common.storage as storage_module
+
+    monkeypatch.setenv("S3_BUCKET", "files")
+    monkeypatch.setattr(storage_module, "project_scratch_dir", lambda project_id: _mkdir(tmp_path / str(project_id)))
+    store = StorageS3(minio_client=MagicMock(), keyring=keyring)
+    store.minio_client.get_object.return_value = _object(b"x")
+    async with store.download(A, project=P) as temp_file:
+        assert Path(temp_file.name).parent == tmp_path / str(await pid(store))
+
+
+def _mkdir(path: Path) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+@pytest.mark.asyncio
+async def test_an_upload_to_a_closed_project_is_refused_before_anything_is_sent(storage, keyring):
+    keyring.closed.add(P)
+    with pytest.raises(ProjectClosedError) as refused:
+        await storage.upload(b"abc", project=P)
+    assert is_closed_project_error(refused.value)  # handlers drop the work like a fenced database write
+    storage.minio_client.put_object.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_closed_project_can_still_be_read(storage, keyring):
+    keyring.closed.add(P)
+    storage.minio_client.get_object.return_value = _object(b"x")
+    async with storage.download(A, project=P) as temp_file:
+        assert temp_file.read() == b"x"
+
+
+class _NoKeys(ObjectKeyring):
+    async def _fetch(self, project: str, write: bool) -> ObjectKey:
+        raise NoObjectKeyError("gone")
+
+
+@pytest.mark.asyncio
+async def test_a_project_without_a_key_has_no_objects(tmp_path, monkeypatch):
+    monkeypatch.setenv("S3_BUCKET", "files")
+    store = StorageS3(data_download_dir=str(tmp_path), minio_client=MagicMock(), keyring=_NoKeys())
+    assert await store.check_file_exists(A, project=P) is False
+    assert await store.delete_object(A, project=P) is True
+    assert await store.delete_objects_with_status([A], project=P) == {A}
+    with pytest.raises(NoObjectKeyError):
+        await store.download_bytes(A, project=P)
+    store.minio_client.stat_object.assert_not_called()
+    store.minio_client.remove_object.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_delete_project_objects_lists_the_prefix_and_deletes_orphans_too(storage):
+    project_id = UUID("11111111-1111-1111-1111-111111111111")
+    storage.minio_client.list_objects.return_value = iter(
+        [
+            SimpleNamespace(object_name=f"{project_id}/{OK}", is_dir=False, last_modified=None),
+            SimpleNamespace(object_name=f"{project_id}/not-a-uuid", is_dir=False, last_modified=None),
+        ]
+    )
+    remove_objects, requests = _remove_objects_failing({})
+    storage.minio_client.remove_objects.side_effect = remove_objects
+    assert await storage.delete_project_objects(project_id) == (2, 0)
+    storage.minio_client.list_objects.assert_called_once_with("files", prefix=f"{project_id}/", recursive=True)
+    assert requests == [[f"{project_id}/{OK}", f"{project_id}/not-a-uuid"]]
+
+
+@pytest.mark.asyncio
+async def test_project_has_objects(storage):
+    project_id = UUID("11111111-1111-1111-1111-111111111111")
+    storage.minio_client.list_objects.return_value = iter([])
+    assert await storage.project_has_objects(project_id) is False
+    storage.minio_client.list_objects.return_value = iter(
+        [SimpleNamespace(object_name=f"{project_id}/{OK}", is_dir=False, last_modified=None)]
+    )
+    assert await storage.project_has_objects(project_id) is True

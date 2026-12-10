@@ -71,10 +71,11 @@ async def test_long_file_name_inserts_into_postgres():
     conn = await asyncpg.connect(os.environ["NEMESIS_TEST_POSTGRES_DSN"])
     try:
         object_id = uuid4()
+        await conn.execute("INSERT INTO projects (name) VALUES ('long-names') ON CONFLICT DO NOTHING")
         await conn.execute(
-            "INSERT INTO files_enriched (object_id, agent_id, source, project, timestamp, expiration, path, file_name,"
+            "INSERT INTO files_enriched (object_id, agent_id, source, project, timestamp, path, file_name,"
             " size, magic_type, mime_type, is_plaintext, is_container, hashes)"
-            " VALUES ($1, 'a', 'host://x', 'long-names', now(), now(), $2, $3, 1, 'text', 'text/plain', true, false,"
+            " VALUES ($1, 'a', 'host://x', 'long-names', now(), $2, $3, 1, 'text', 'text/plain', true, false,"
             " '{}')",
             object_id,
             "/zip/" + LONG_NAME,
@@ -99,7 +100,8 @@ def activity_env(monkeypatch, tmp_path):
     env = SimpleNamespace(downloads=[], closed=[], analysis_threads=[], fail_download=False)
 
     @asynccontextmanager
-    async def download(object_id):
+    async def download(object_id, *, project):
+        assert project == "p"  # the file's project: its object is stored and encrypted under it
         env.downloads.append(object_id)
         if env.fail_download:
             raise ConnectionError("s3 down")
@@ -119,7 +121,9 @@ def activity_env(monkeypatch, tmp_path):
     async def run(object_id):
         monkeypatch.setattr(wf_setup, "workflow_loop", asyncio.get_running_loop())
         ctx = SimpleNamespace(workflow_id="wf-basic")
-        return await basic_analysis.get_basic_analysis()(ctx, {"object_id": str(object_id), "path": "/loot/a.txt"})
+        return await basic_analysis.get_basic_analysis()(
+            ctx, {"object_id": str(object_id), "project": "p", "path": "/loot/a.txt"}
+        )
 
     env.run = run
     return env

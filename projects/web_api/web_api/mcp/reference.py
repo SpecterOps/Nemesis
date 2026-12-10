@@ -150,7 +150,7 @@ EXTRACTED_DATA_KINDS: dict[str, ExtractedKind] = {
         filters=("decrypted_only: only logins whose password was decrypted (is_decrypted true)",),
         group_by=("source", "project", "browser", "username", "encryption_type", "is_decrypted"),
         sort=("date_last_used", "times_used", "date_created"),
-        needs=Permission.CREDENTIALS_READ,
+        needs=Permission.CREDENTIALS_VIEW_CHROMIUM,
         time="date_created",
     ),
     "browser_cookies": ExtractedKind(
@@ -168,7 +168,7 @@ EXTRACTED_DATA_KINDS: dict[str, ExtractedKind] = {
         ),
         group_by=("source", "project", "browser", "username", "host_key", "encryption_type", "is_decrypted"),
         sort=("last_access_utc", "expires_utc", "creation_utc"),
-        needs=Permission.CREDENTIALS_READ,
+        needs=Permission.CREDENTIALS_VIEW_CHROMIUM,
         time="creation_utc",
     ),
     "browser_history": ExtractedKind(
@@ -180,6 +180,7 @@ EXTRACTED_DATA_KINDS: dict[str, ExtractedKind] = {
         group_by=("source", "project", "browser", "username", "host"),
         sort=("last_visit_time", "visit_count"),
         shared="project, source, agent_id, start_time, end_time, username, browser, url_or_host",
+        needs=Permission.CREDENTIALS_VIEW_CHROMIUM,
         time="last_visit_time",
     ),
     "browser_downloads": ExtractedKind(
@@ -191,6 +192,7 @@ EXTRACTED_DATA_KINDS: dict[str, ExtractedKind] = {
         group_by=("source", "project", "browser", "username", "host"),
         sort=("start_time", "end_time", "total_bytes"),
         shared="project, source, agent_id, start_time, end_time, path, username, browser, url_or_host",
+        needs=Permission.CREDENTIALS_VIEW_CHROMIUM,
         time="start_time",
     ),
     "file_listings": ExtractedKind(

@@ -186,7 +186,7 @@ PROJECT_REFUSAL = "Project 'other' does not exist or you are not assigned to it.
     [
         ((403, {"detail": PROJECT_REFUSAL}), PROJECT_REFUSAL),
         ((403, {"detail": "Missing permission: files:Upload"}), "Missing permission: files:Upload"),
-        ((409, {"detail": "Project 'old' is archived and takes no new data"}), "is archived"),
+        ((409, {"detail": "Project 'old' has ended and takes no new data"}), "has ended"),
         ((401, {"detail": "Authentication required"}), "the token was not accepted (wrong, expired or revoked)"),
     ],
 )
@@ -435,9 +435,11 @@ def test_validate_auth_explains_a_refused_token():
 PROJECTS = (
     200,
     [
-        {"name": "proj", "archived": False, "description": "", "members": 1},
-        {"name": "beta", "archived": False, "description": "", "members": 1},
-        {"name": "old", "archived": True, "description": "", "members": 1},
+        {"name": "proj", "phase": "active", "description": "", "members": 1, "permissions": ["files:Upload"]},
+        {"name": "beta", "phase": "active", "description": "", "members": 1, "permissions": ["files:Upload"]},
+        {"name": "old", "phase": "retention", "description": "", "members": 1, "permissions": ["files:Upload"]},
+        # Listed (the account works in it) but no upload there
+        {"name": "seen", "phase": "active", "description": "", "members": 1, "permissions": ["files:List"]},
     ],
 )
 
@@ -458,7 +460,7 @@ def test_validate_project_refuses_a_project_out_of_reach_and_lists_the_active_on
         validate_project(client, HOST, "nem_abc_secret", "Proj")  # names are exact
     message = str(refused.value)
     assert "Project 'Proj' does not exist or this token can't reach it" in message
-    assert "beta, proj" in message and "old" not in message
+    assert "beta, proj" in message and "old" not in message and "seen" not in message
     assert "Settings > Projects" in message
 
 
@@ -470,12 +472,33 @@ def test_validate_project_without_any_active_project():
         validate_project(client, HOST, "nem_abc_secret", "proj")
 
 
-def test_validate_project_refuses_an_archived_project():
+@pytest.mark.parametrize(
+    "phase", ["retention", "expunging_raw", "raw_expunged", "expunging_retained", "expunged", None]
+)
+def test_validate_project_refuses_a_project_that_is_not_active(phase):
+    projects = (200, [{"name": "old", "phase": phase, "description": "", "members": 1}])
     with (
-        create_http_client(transport=RecordingTransport([PROJECTS])) as client,
-        pytest.raises(SubmissionRefused, match="'old' is archived"),
+        create_http_client(transport=RecordingTransport([projects])) as client,
+        pytest.raises(SubmissionRefused, match="'old' has ended and takes no new data") as refused,
     ):
         validate_project(client, HOST, "nem_abc_secret", "old")
+    assert "Settings > Projects" in str(refused.value)
+
+
+def test_validate_project_lists_only_active_projects_as_reachable():
+    with (
+        create_http_client(transport=RecordingTransport([(200, [PROJECTS[1][2]])])) as client,
+        pytest.raises(SubmissionRefused, match="reaches no active project"),
+    ):
+        validate_project(client, HOST, "nem_abc_secret", "proj")
+
+
+def test_validate_project_refuses_a_project_the_token_may_not_upload_to():
+    with (
+        create_http_client(transport=RecordingTransport([PROJECTS])) as client,
+        pytest.raises(SubmissionRefused, match="needs files:Upload there"),
+    ):
+        validate_project(client, HOST, "nem_abc_secret", "seen")
 
 
 def test_validate_project_refused_token():
@@ -541,7 +564,7 @@ def test_submit_files_returns_false_when_the_project_check_gets_no_answer(tmp_pa
 @pytest.mark.parametrize(
     ("refusal", "expected"),
     [
-        ((409, {"detail": "Project 'proj' is archived and takes no new data"}), "is archived"),
+        ((409, {"detail": "Project 'proj' has ended and takes no new data"}), "has ended"),
         ((403, {"detail": "Project 'proj' does not exist or you are not assigned to it."}), "not assigned"),
         (401, "token was not accepted"),
     ],

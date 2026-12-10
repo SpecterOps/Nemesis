@@ -27,9 +27,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - DPAPI masterkeys are verified; conflicting keys become findings
 - UI: server-side paging for Files, Findings, Chromium and DPAPI; shared data table; low-storage warning; queue health on the dashboard
 - `YARA_MAX_MATCHES_PER_PATTERN` (default 10000)
+- The Yara page marks rules that don't compile, with the error, and filters them
 - Helm: NetworkPolicies, a ServiceAccount per app, `fileEnrichment.extraEnv`
-- User accounts with sign-in, roles and permissions: built-in Operator, Manager and Admin roles plus custom roles ([docs](docs/authentication.md))
-- Projects with assigned members; a user sees only their projects' data, in the UI, the API and GraphQL
+- User accounts with sign-in; a system role per account (Admin, Project Creator, Member) and project roles held through grants (Project Manager, Lead, Operator, Op Support, a Viewer and an Operator per tool), plus custom roles of both kinds ([docs](docs/authentication.md))
+- Projects with grants: an account or group holds a project role in a project, or in every project (standing grants), from a start to an end date and optionally into retention; a user sees only the data their grants give, in the UI, the API and GraphQL
+- A project's access history: every grant given, changed, revoked or removed, kept after its data is deleted
+- Groups, optionally following identity provider groups at sign-in
+- Tools switched on or off for the deployment and per project (File Triage: files, findings, credentials, reports, AI assistants); the AI assistants start off in new projects
+- File content needs `files:View`; saving a file (`download=true`) also `files:Download`
+- AI report synthesis is refused (`409 assistants_off`) while the AI assistants are off in a project the report reads
+- A file's findings count shows in GraphQL only to those who may list the project's findings
+- `GET /users/{user_id}/projects` lists the projects an account reaches, for its tokens' project choices
+- Projects have an end date and retention periods (`DEFAULT_RAW_RETENTION_DAYS`, `DEFAULT_RETAINED_RETENTION_DAYS`); a project's data is deleted when its retention ends, or at once with **Delete project data now** ([docs](docs/housekeeping.md))
+- Banners warn before the active project ends and before its data is deleted
+- Once a project's data is being deleted the database refuses new data for it, and its queued files are acknowledged without processing
+- A project's deletion also reaches its queued messages, running workflows and scratch files, resumes where a failed run stopped, and is recorded only when no table or store holds anything of the project
 - A `default` project in a new deployment; the web interface works in one active project at a time (chosen on the Dashboard), and every page, the chatbot included, shows only its data; a link to a file in another project offers to switch
 - The web interface fits phones and tablets: a slide-out menu, tables that scroll sideways and wrapping toolbars
 - Single sign-on with any OpenID Connect provider, with optional group-to-role mapping; a development Keycloak in `infra/keycloak`
@@ -40,17 +52,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Grafana searches traces (Explore, Tempo data source); **Help > Grafana Dashboard > Traces**
 - Docker Compose: the Dapr sidecars and Scheduler use mTLS, each sidecar with a certificate for its own app ID only (Sentry, per-deployment CA and tokens in `infra/dapr/pki`); no app may operate on another app's workflows (Compose and Helm); each app may be invoked only by its callers; web-api's sidecar token is its own secret, `DAPR_APP_API_TOKEN` ([docs](docs/network.md#dapr-sidecar-identities))
 - Each service has its own S3 identity in the bundled SeaweedFS, allowed only what it does on the bucket; SeaweedFS serves only S3 and metrics on the network ([docs](docs/network.md#object-store-identities))
-- MCP server at `/api/mcp` for outside AI clients: read tools over files, content, findings and extracted browser data; same tokens, roles and projects as the API; content search hits give the match's offset for `read_file`; `read_file` also reads raw bytes (`hex`, `base64`, `strings`); browser history, downloads and not-yet-collected file listings are searchable; DPAPI key counts, a decompilers reference topic and three prompts (`triage_untriaged_findings`, `investigate_source`, `find_credentials`) ([docs](docs/mcp.md))
-- MCP approval queue, for the MCP write tools (all off while `MCP_ENABLE_WRITE_TOOLS` is off): every write is recorded as an action (`mcp_actions` table; `findings_triage_history.action_id`) and runs at once, waits for a person or is refused per `MCP_EXTERNAL_WRITE_POLICY`; `MCP_ACTION_TTL_HOURS` and `MCP_MAX_PENDING_ACTIONS` (uploads waiting for their bytes count too); undecided actions expire on a timer inside web-api; the `get_action` tool; `/api/mcp-actions` routes to list, approve and reject (browser sign-in only); permissions `findings:Create`, `transforms:Create` (Operator and up) and `actions:Approve` (Manager and up); the MCP Actions page in the web interface lists, approves and rejects them; an `mcp_action_decided` event on the new `mcp` pub/sub component ([docs](docs/mcp.md#write-tools-and-approval))
-- MCP write tools (with `MCP_ENABLE_WRITE_TOOLS` on): `triage_finding` (`findings:Triage`) and `create_finding` (`findings:Create`) wait for approval by default; `tag_file` (`files:Annotate`) runs at once when it only adds tags and waits for approval when it removes any; `add_transform` (`transforms:Create`) runs at once; `run_enrichment` and `start_decompile` (`enrichments:Run`) and `submit_dpapi_credential` (`credentials:Submit`; the secret is masked and cleared once decided) wait for approval, and `get_action` follows the work they start. `read_file` lists and reads the members of a zip (`member`), bounded by `MCP_MAX_ZIP_BYTES`. MCP triage is recorded as automated with its action id and never counts toward the triage agent's consensus shortcut. `add_transform` takes text inline or by upload with one `PUT /api/transform-uploads/{token}`; settings `MCP_INLINE_TEXT_CHARS`, `MCP_MAX_TRANSFORM_BYTES` and `MCP_UPLOAD_TTL_SECONDS` ([docs](docs/mcp.md#write-tools))
+- Outbound features, switched like tools and off in new projects: alert notifications, secret validation and connectors; each sends a project's data out only while on for the deployment and in the project ([docs](docs/data_lifecycle.md#what-leaves-nemesis))
+- Holders of `system:Read` see a banner when a project's data deletion keeps failing or is a day overdue (`GET /system/project-expunges`)
+- [Data Lifecycle](docs/data_lifecycle.md) docs: what is deleted, when and from where, what logs may hold, backups, and what leaves Nemesis
+- MCP server at `/api/mcp` for outside AI clients, under the caller's grants, permissions and tool switches: read tools over files, content, findings and extracted browser data; `read_file` also reads raw bytes (`hex`, `base64`, `strings`) and zip members (`MCP_MAX_ZIP_BYTES`); DPAPI key counts, a decompilers reference topic and three prompts ([docs](docs/mcp.md))
+- MCP write tools (with `MCP_ENABLE_WRITE_TOOLS` on), each acting in one project and needing its permission there: `triage_finding` (`findings:Triage`), `create_finding` (`findings:Create`), `tag_file` (`files:Tag`), `add_transform` (`files:AddTransform`; text inline or by one upload to `PUT /api/transform-uploads/{token}`), `run_enrichment` and `start_decompile` (`files:RunEnrichment`), `submit_dpapi_credential` (`credentials:SubmitDpapi`); `get_action` follows the work they start ([docs](docs/mcp.md#write-tools))
+- MCP approval queue: each write is recorded as an action (`mcp_actions`, deleted with its project) that runs at once, waits for approval or is refused per `MCP_EXTERNAL_WRITE_POLICY`; `MCP_ACTION_TTL_HOURS`, `MCP_MAX_PENDING_ACTIONS`; `/api/mcp-actions` routes and an MCP Actions page to approve and reject (`mcp:ApproveActions` in the action's project; browser sign-in only); an `mcp_action_decided` event on the `mcp` pub/sub component ([docs](docs/mcp.md#write-tools-and-approval))
+- New `mcp` tool in File Triage with `mcp:ApproveActions` (Lead); `findings:Create` and `files:AddTransform` for Lead and Operator
 
 ### Changed
 
+- The Dashboard is every user's landing page: it always shows the active project's phase and dates, and each other part (files, findings, workflows, queues, MCP actions waiting) only with its permission; `GET /api/reports/dashboard-stats` answers with `files:List` or `findings:List`
 - The web interface explains errors in plain words, with the underlying error under **Details**, and logs them to the browser console; web-api logs failed AI and decompiler requests. A failed download, AI action or decompilation can be dismissed
 - UI: the logo opens the dashboard (no Dashboard link); Files leads the sidebar; Containers is now **Container Upload**, a tab of **File Upload**, which shows a badge while containers are being processed
 - The low-storage warning stays hidden when storage can't be checked
 - File Upload: uploaded files link to their page; files added after an upload start a new list (**Upload More Files**)
-- Smaller service images (up to 350 MB less): locked `uv sync` installs, no pip, pytest or Rust; stripped genai-toolbox, .NET runtime only
+- Saved Yara rule changes are in use within seconds on every file-enrichment worker, Kubernetes included, and a restarted worker catches up (`YARA_RULESET_CHECK_SECONDS`, default 5)
+- Smaller service images (up to 350 MB less): locked `uv sync` installs, no pip, pytest or Rust; .NET runtime only
 - OCR languages are a runtime setting: English is built in, others come from the `ocr-languages` image (pulled only for them); no rebuild
 - PII detection's spaCy model is a separate `pii-model` image, pulled only with PII detection on (file-enrichment is ~350 MB smaller)
 - Prod containers run as a non-root user; base images are pinned by digest (Dependabot keeps them current)
@@ -85,19 +103,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `NEMESIS_USER`/`NEMESIS_PASSWORD` is the first administrator account
 - The operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix, Hasura's console) need a Nemesis user with `system:Operate` instead of a separate basic-auth login ([docs](docs/authentication.md#the-operations-tools)); RabbitMQ's UI then asks for its own account and keeps an encrypted token (`RABBITMQ_UI_TOKEN_KEY`) in the browser, not the password
 - Grafana has no accounts: its default `admin`/`admin` login, login form and basic auth are gone; everyone is its anonymous Editor, so Explore works
-- AI agents act with the access of the user who started them; automatic triage is recorded as `triage-agent`
+- AI agents act with the access of the user who started them; the chatbot reads as the user, within their grants and tool switches; automatic triage is recorded as `triage-agent` and runs only where the AI assistants are on
 - GraphQL clients send a session or API token; `username` fields are set by the server
+- Logs and traces hold ids only: no file names, paths, host or user names, project names (a project is logged by its id), content or secrets; tracebacks leave out exception messages; spans leave out URLs, SQL, exception text and LLM prompts and responses (Phoenix keeps models, timings and token counts); LiteLLM stores no prompts and no failed requests
+- Traefik's access log leaves out the request path; the frontend has no access log; Hasura logs only `startup` and `webhook-log`; PostgreSQL logs errors without their detail or statement
+- Titus validates found secrets only for projects with secret validation on (`validate_secrets` in its input message)
 
 ### Removed
 
+- Per-file expiration: the `expiration` upload field and column, `DEFAULT_EXPIRATION_DAYS`, the connectors' `expiration_days` and the UI's data expiration setting; data now lives as long as its project
+- Dated cleanup: `POST /system/cleanup` takes no body and always wipes every project
 - Default `n:n` login, shipped TLS key and default passwords
 - `tools/tests` scripts, `/llm_enrichments` route, `file_enriched` topic, unused env vars, unrouted Agents and Titus pages
 - The old external `/mcp` endpoint and `tools/mcp_bridge.py` (replaced by the MCP server at `/api/mcp`)
+- `CHATBOT_DB_PASSWORD`, the `chatbot_readonly` database role and genai-toolbox: the chatbot's data tools run in the agents service as the asking user
 - Self-declared username and free-text project prompt in the UI
 - HTTP basic auth at the proxy, with `BASIC_AUTH_USERS` and Helm's `credentials.basicAuthUsers`
 - Jupyter (the `jupyter` profile, `JUPYTER_PASSWORD`, its egress-proxy role); see [Scripting](docs/scripting.md) instead
 - The `/prometheus` and `/jaeger` routes; Grafana shows the metrics and traces
 - `tools/jaeger_perf_stats.sh`; `tools/trace_perf_stats.sh` reads the same span durations from Tempo with an API token
+- `name` on file downloads (`GET /files/{object_id}?name=`): the client names the saved file, so no file name travels in a URL
+- `filename` of workflows: the column, and the field in `/workflows/status` and `/workflows/failed`; a workflow is identified by its id and object id
+- `POST /system/yara/reload` and the Yara page's **Reload Yara Engine** button: saved rules apply on their own
 
 ### Fixed
 
@@ -137,6 +164,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Debug ports bind to localhost; `.env` stays out of the frontend; SVG previews open as text
 - Every API route requires a signed-in user and a permission; Hasura no longer serves unauthenticated requests
 - Project access is enforced in the database (row-level security) for the API and by the same rule in Hasura
+- Stored files are encrypted with a key per project (S3 SSE-C), kept wrapped by `NEMESIS_SECRETS_KEY` and destroyed when the project's data is deleted; an external object store must support SSE-C
+- Internal routes of agents, file-enrichment, document-conversion and decompiler-service require each service's own sidecar token: `AGENTS_APP_API_TOKEN`, `FILE_ENRICHMENT_APP_API_TOKEN`, `DOCUMENT_CONVERSION_APP_API_TOKEN`, `DECOMPILER_APP_API_TOKEN` (generated; Helm `credentials.<service>AppApiToken`)
+- Dead-lettered queue messages are dropped after 7 days
 - Other audit and Dependabot fixes
 
 ### Development
@@ -148,7 +178,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `start dev` rebuilds a service when its dependencies or Dockerfile change; alerting reloads code in dev
 - Dev images keep their dependency layers across code edits; the venv lives at `/venv`
 - Opt-in smoke test suite (`tests/smoke`)
+- The opt-in database tests cover grants, groups, standing grants, tool switches and project dates per seeded role
+- Tests check that every pub/sub payload names its project and that the Dapr access lists match the services' calls
 - `tools/nemesis-ctl.sh` reads its settings from `--env-file PATH` or `NEMESIS_ENV_FILE` instead of `.env`
+- A test fails the build when a log call or span attribute names sensitive data, formats an exception's text or dumps a whole object (Python; titus-scanner has its own)
+- Opt-in log canary (`tests/canary`): files and failures carrying marker strings, then a search of container logs, Loki, Tempo and the LiteLLM and Phoenix databases
 - web_api's tests run in CI (`web-api-tests.yml`), with a PostgreSQL service for the row-level security and MCP tests
 - Replacing a file's transforms by module is shared code, `common.transforms_store`, used by enrichment and by the MCP `add_transform`
 - Services call Dapr (secrets, state, publishing, workflows) through its async clients, not blocking calls on worker threads

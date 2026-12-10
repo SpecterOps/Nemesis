@@ -106,5 +106,11 @@ def test_dict_keys_are_cleaned(issues):
 
 
 def test_context_is_included_in_log(issues):
-    jsonb_dumps({"s": "\x00"}, column="findings.data", finding_name="x")
-    assert issues[0][1]["finding_name"] == "x"
+    jsonb_dumps({"s": "\x00"}, column="findings.data", finding_id=7)
+    assert issues[0][1]["finding_id"] == 7
+
+
+def test_context_that_holds_data_is_left_out_of_the_log(issues):
+    """Names, paths and sources from the data never reach the log (common.log_safety)."""
+    jsonb_dumps({"s": "\x00"}, column="findings.data", finding_name="x", path="/C:/secret.txt", source="host://pc")
+    assert not {"finding_name", "path", "source"} & set(issues[0][1])

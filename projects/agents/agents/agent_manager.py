@@ -52,7 +52,7 @@ class AgentManager:
                 logger.warning(
                     "Failed to load agent module",
                     module=module_name,
-                    error=str(e),
+                    error=type(e).__name__,
                 )
 
         return discovered_agents
@@ -98,7 +98,7 @@ class AgentManager:
                 logger.warning(
                     "Failed to get metadata for agent",
                     agent_key=agent_key,
-                    error=str(e),
+                    error=type(e).__name__,
                 )
                 # Add basic metadata even if instance creation fails
                 metadata.append(
@@ -157,7 +157,7 @@ class AgentManager:
                 logger.warning(
                     "Failed to initialize prompt for agent",
                     agent_key=agent_key,
-                    error=str(e),
+                    error=type(e).__name__,
                 )
 
 

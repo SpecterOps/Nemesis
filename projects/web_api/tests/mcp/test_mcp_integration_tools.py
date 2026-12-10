@@ -78,7 +78,7 @@ def test_overview_counts_what_was_seeded(pg, A):
     assert out.meta["enrichment_modules"] == "2"
     projects = json.loads(out.sections["projects"])["rows"]
     first, last = min(f.ts for f in A.files.values()), max(f.ts for f in A.files.values())
-    assert [p[:3] for p in projects] == [[A.name, False, len(A.files)]]
+    assert [p[:3] for p in projects] == [[A.name, "active", len(A.files)]]
     assert projects[0][3:] == [first.isoformat(), last.isoformat()]
     sources = {(r[0], r[1]): r[2] for r in json.loads(out.sections["top_sources"])["rows"]}
     assert sources == {(A.name, s): n for s, n in Counter(f.source for f in A.files.values()).items()}
@@ -87,7 +87,7 @@ def test_overview_counts_what_was_seeded(pg, A):
 def test_overview_without_findings_read_leaves_findings_out(pg, A):
     out = pg.ok("a_nofindings", "get_overview")
     assert "findings" not in out.meta and "findings_by_category" not in out.sections
-    assert any("findings:Read" in n for n in out.notes)
+    assert any("findings:List" in n for n in out.notes)
     assert out.meta["files"] == str(len(A.files))
 
 
@@ -131,7 +131,7 @@ def test_browse_sources_page_through_every_source_once(pg):
 
 def test_browse_sources_without_findings_read(pg):
     out = pg.ok("a_nofindings", "browse")
-    assert "findings" not in out.table["columns"] and any("findings:Read" in n for n in out.notes)
+    assert "findings" not in out.table["columns"] and any("findings:List" in n for n in out.notes)
 
 
 def browse_rows(pg, who, **args):
@@ -664,7 +664,7 @@ def test_get_file_without_findings_read(pg, A):
     out = pg.ok("a_nofindings", "get_file", object_id=A.oid("notes"), include=["findings"])
     r = record(out)
     assert "findings" not in r and "findings_count" not in r and "findings" not in out.sections
-    assert any("findings:Read" in n for n in out.notes)
+    assert any("findings:List" in n for n in out.notes)
 
 
 def test_get_file_rejects_bad_input(pg, A):
@@ -1002,7 +1002,7 @@ def test_extracted_group_by_agrees_with_the_rows(pg, A):
 def test_extracted_needs_credentials_read_and_checks_its_filters(pg):
     for kind in ("browser_logins", "browser_cookies"):
         out = pg.call("a_nocreds", "search_extracted_data", kind=kind)
-        assert out.error and "credentials:Read" in out.text
+        assert out.error and "credentials:ViewChromium" in out.text
     for args, text in (
         ({"kind": "browser_cookies_x"}, "Unknown kind"),
         ({"kind": "browser_logins", "name": "x"}, "applies only to browser_cookies"),
@@ -1183,11 +1183,13 @@ def test_new_kinds_group_by_agrees_with_the_rows(pg, A):
     assert groups == {(s, src): n for (s, src), n in Counter((r[2], r[0]) for r in A.listings).items()}
 
 
-def test_new_kinds_check_their_filters_and_need_no_credentials(pg):
-    for kind in ("browser_history", "browser_downloads", "file_listings"):
-        out = pg.ok("a_nocreds", "search_extracted_data", kind=kind)  # files:Read is enough
-        assert out.total is not None
-        assert pg.ok("a_nocreds", "search_extracted_data", kind=kind, group_by=["source"]).table
+def test_new_kinds_check_their_filters_and_browser_kinds_need_view_chromium(pg):
+    out = pg.ok("a_nocreds", "search_extracted_data", kind="file_listings")  # files:List is enough
+    assert out.total is not None
+    assert pg.ok("a_nocreds", "search_extracted_data", kind="file_listings", group_by=["source"]).table
+    for kind in ("browser_history", "browser_downloads"):
+        out = pg.call("a_nocreds", "search_extracted_data", kind=kind)
+        assert out.error and "credentials:ViewChromium" in out.text
     for args, text in (
         ({"kind": "file_listings", "username": "x"}, "username applies only to browser_logins"),
         ({"kind": "file_listings", "browser": "x"}, "browser applies only to browser_logins"),
@@ -1311,12 +1313,15 @@ def test_a_small_output_budget_pages_every_row_exactly_once(pg, monkeypatch, bud
 
 def test_overview_of_a_project_the_caller_cannot_see_reads_like_one_that_does_not_exist(pg):
     hidden = pg.world.b.name  # exists, but operator a is not in it
-    for kwargs in ({"project": hidden}, {"active_project": hidden}):
-        seen = pg.call("a", "get_overview", **kwargs)
-        missing = pg.call("a", "get_overview", **dict.fromkeys(kwargs, f"no-such-{pg.world.tag}"))
-        assert not seen.error and not missing.error
-        assert seen.notes == missing.notes and seen.meta == missing.meta
-        assert any(n.startswith("No project you can see has the name given") for n in seen.notes)
-        assert hidden not in seen.text and "no-such" not in missing.text
+    seen = pg.call("a", "get_overview", project=hidden)
+    missing = pg.call("a", "get_overview", project=f"no-such-{pg.world.tag}")
+    assert not seen.error and not missing.error
+    assert seen.notes == missing.notes and seen.meta == missing.meta
+    assert any(n.startswith("No project you can see has the name given") for n in seen.notes)
+    assert hidden not in seen.text and "no-such" not in missing.text
+    # As the active project, both are refused alike
+    assert pg.refused("a", "get_overview", active_project=hidden) == pg.refused(
+        "a", "get_overview", active_project=f"no-such-{pg.world.tag}"
+    )
     visible = pg.ok("a", "get_overview", project=pg.world.a.name)
     assert not any("No project you can see" in n for n in visible.notes)

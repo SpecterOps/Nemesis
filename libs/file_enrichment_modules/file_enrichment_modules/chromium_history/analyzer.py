@@ -75,7 +75,7 @@ class ChromeHistoryParser(EnrichmentModule):
         if file_path:
             schema = await read_schema_objects_async(file_path)
         else:
-            async with self.storage.download(file_enriched.object_id) as temp_file:
+            async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
                 schema = await read_schema_objects_async(temp_file.name)
 
         return all(schema.get(name) == kind for name, kind in self.required_schema.items())
@@ -111,7 +111,7 @@ class ChromeHistoryParser(EnrichmentModule):
                     file_path, _read_report_data, detect_types=sqlite3.PARSE_DECLTYPES
                 )
             else:
-                async with self.storage.download(file_enriched.object_id) as temp_file:
+                async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
                     data = await read_untrusted_sqlite_async(
                         temp_file.name, _read_report_data, detect_types=sqlite3.PARSE_DECLTYPES
                     )
@@ -148,7 +148,7 @@ class ChromeHistoryParser(EnrichmentModule):
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as tmp_report:
                 tmp_report.write("\n".join(report_lines))
                 tmp_report.flush()
-                report_object_id = await self.storage.upload_file(tmp_report.name)
+                report_object_id = await self.storage.upload_file(tmp_report.name, project=file_enriched.project)
 
                 transforms.append(
                     Transform(
@@ -169,7 +169,7 @@ class ChromeHistoryParser(EnrichmentModule):
                 for row in data["urls"]:
                     writer.writerow([row[0], row[1], row[2], convert_chromium_timestamp(row[3], True)])
                 tmp_urls.flush()
-                urls_object_id = await self.storage.upload_file(tmp_urls.name)
+                urls_object_id = await self.storage.upload_file(tmp_urls.name, project=file_enriched.project)
 
                 transforms.append(
                     Transform(
@@ -189,7 +189,7 @@ class ChromeHistoryParser(EnrichmentModule):
                 for row in data["downloads"]:
                     writer.writerow([row[0], row[1], convert_chromium_timestamp(row[2], True), row[3], row[4]])
                 tmp_downloads.flush()
-                downloads_object_id = await self.storage.upload_file(tmp_downloads.name)
+                downloads_object_id = await self.storage.upload_file(tmp_downloads.name, project=file_enriched.project)
 
                 transforms.append(
                     Transform(

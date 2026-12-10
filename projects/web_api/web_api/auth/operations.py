@@ -148,5 +148,5 @@ def open_operations(principal: CurrentPrincipal) -> Response:
         response.set_cookie(
             COOKIE, token, expires=expires_at, path=path, secure=secure, httponly=True, samesite="strict"
         )
-    logger.info("Operations tools opened", user=principal.username)
+    logger.info("Operations tools opened", user_id=str(principal.user_id))
     return response

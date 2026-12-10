@@ -10,11 +10,17 @@ from mcp_helpers import BASE_URL, Tokens, build_app, headers, result, rpc
 from web_api.mcp import reference, resources
 from web_api.mcp.policy import may_call
 
-READER = make_principal(Permission.FILES_READ, username="reader")
+READER = make_principal(Permission.FILES_LIST, Permission.FILES_VIEW, username="reader")
 NOBODY = make_principal(username="nobody")
-# The built-in Operator role's kind of caller: may read files and findings, may not run SQL
+# The built-in Operator role's kind of caller: may read files, findings and credentials, may not approve MCP writes
 OPERATOR = make_principal(
-    Permission.FILES_READ, Permission.FINDINGS_READ, Permission.CREDENTIALS_READ, username="operator"
+    Permission.FILES_LIST,
+    Permission.FILES_VIEW,
+    Permission.FINDINGS_LIST,
+    Permission.FINDINGS_VIEW,
+    Permission.CREDENTIALS_VIEW_DPAPI,
+    Permission.CREDENTIALS_VIEW_CHROMIUM,
+    username="operator",
 )
 EVERYTHING = make_principal(*Permission, username="admin")
 
@@ -107,15 +113,15 @@ def test_an_unknown_resource_is_refused(client, tokens, uri):
 
 
 @pytest.fixture
-def guide_for_managers_only(monkeypatch):
-    """The guide topic made readable only with projects:AccessAll, as a topic gated per caller would be."""
+def guide_for_leads_only(monkeypatch):
+    """The guide topic made readable only with mcp:ApproveActions (a Lead's), as a topic gated per caller would be."""
     gated = replace(
-        reference.TOPICS["guide"], available=lambda principal: principal.has(Permission.PROJECTS_ACCESS_ALL)
+        reference.TOPICS["guide"], available=lambda principal: principal.has(Permission.MCP_APPROVE_ACTIONS)
     )
     monkeypatch.setitem(reference.TOPICS, "guide", gated)
 
 
-def test_a_resource_the_caller_may_not_read_is_refused_like_an_unknown_one(client, tokens, guide_for_managers_only):
+def test_a_resource_the_caller_may_not_read_is_refused_like_an_unknown_one(client, tokens, guide_for_leads_only):
     denied = post(client, tokens, READER, "resources/read", {"uri": "nemesis://guide"}).json()
     unknown = post(client, tokens, READER, "resources/read", {"uri": "nemesis://nope"}).json()
     assert denied["error"]["message"] == unknown["error"]["message"] == "Unknown resource"
@@ -143,7 +149,7 @@ def test_a_caller_without_get_reference_reads_no_resource_and_is_told_it_is_unkn
 
 @pytest.mark.parametrize(("principal", "readable"), [(OPERATOR, False), (EVERYTHING, True)], ids=["operator", "admin"])
 def test_a_gated_resource_is_listed_and_read_only_by_callers_its_topic_allows(
-    client, tokens, guide_for_managers_only, principal, readable
+    client, tokens, guide_for_leads_only, principal, readable
 ):
     body = post(client, tokens, principal, "resources/read", {"uri": "nemesis://guide"}).json()
     assert (resources.topic_uri("guide") in listed(client, tokens, principal)) is readable

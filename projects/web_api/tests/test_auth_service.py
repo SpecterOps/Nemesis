@@ -6,8 +6,11 @@ from uuid import UUID
 
 import pytest
 from auth_helpers import ADMIN, make_principal
-from common.auth.permissions import BUILTIN_ROLES, Permission
+from common.auth.permissions import Permission
+from common.auth.roles import ADMIN as ADMIN_ROLE
+from common.auth.roles import SEEDED_ROLES
 from common.auth.tokens import TokenKind, token_hash, token_kind
+from common.workspaces import SWITCHES
 from fake_db import FakePool
 from fastapi import HTTPException
 from psycopg.errors import ForeignKeyViolation, RestrictViolation
@@ -32,12 +35,12 @@ def sql_of(pool):
     return [" ".join(sql.split()) for sql, _ in pool.executed]
 
 
-def user_row(user_id=UID, username="bob", kind="user", role="Operator", permissions=("files:Read",), disabled=False):
+def user_row(user_id=UID, username="bob", kind="user", role="Member", permissions=("tokens:Manage",), disabled=False):
     return (user_id, username, kind, username, None, role, disabled, True, False, False, None, NOW, list(permissions))
 
 
-def role_row(name="Custom", builtin=False, permissions=("files:Read",), users=0):
-    return (RID, name, "", builtin, list(permissions), users)
+def role_row(name="Custom", builtin=False, permissions=("tokens:Manage",), users=0, kind="system", grants=0):
+    return (RID, name, kind, "", builtin, list(permissions), users, grants)
 
 
 # --- passwords -----------------------------------------------------------------------------------------------
@@ -159,24 +162,57 @@ def test_change_own_password_signs_out_the_other_sessions():
 # --- startup -------------------------------------------------------------------------------------------------
 
 
-def test_sync_builtin_roles_writes_each_role_with_exactly_its_permissions():
+def test_sync_builtin_roles_writes_the_missing_roles_with_their_permissions_and_every_tool_switch():
     results = [[]]
-    for role in BUILTIN_ROLES:
+    for role in SEEDED_ROLES:
         results += [[(RID,)], [], *[[] for _ in role.permissions]]
+    results += [[]] * (2 * len(SWITCHES))
     conn, pool = conn_for(results)
 
     service.sync_builtin_roles(conn)
 
     assert "pg_advisory_xact_lock" in pool.executed[0][0]
-    upserts = [params for sql, params in pool.executed if "INSERT INTO auth.roles" in sql]
-    assert [name for name, _ in upserts] == [role.name for role in BUILTIN_ROLES]
+    created = [params for sql, params in pool.executed if "INSERT INTO auth.roles" in sql]
+    assert [(name, kind) for name, kind, _ in created] == [(role.name, role.kind) for role in SEEDED_ROLES]
     granted = [params[1] for sql, params in pool.executed if "INSERT INTO auth.role_permissions" in sql]
-    assert len(granted) == sum(len(role.permissions) for role in BUILTIN_ROLES)
+    assert len(granted) == sum(len(role.permissions) for role in SEEDED_ROLES)
     assert set(granted) == {p.value for p in Permission}
+    switched = [params[0] for sql, params in pool.executed if "INSERT INTO auth.tool_settings" in sql]
+    assert switched == list(SWITCHES)  # the outbound features too
+    per_project = [params for sql, params in pool.executed if "INSERT INTO auth.project_tools" in sql]
+    assert per_project == [(name, tool.default_in_project) for name, tool in SWITCHES.items()]
+
+
+def test_sync_builtin_roles_leaves_existing_roles_alone_except_the_system_role_admin():
+    """Seeded roles can be edited: a restart must not undo that. Admin always holds every system permission."""
+    results = [[]]
+    for role in SEEDED_ROLES:
+        results.append([])  # already there
+        if role.name == ADMIN_ROLE:
+            results += [[(RID,)], [], *[[] for _ in role.permissions]]
+    results += [[]] * (2 * len(SWITCHES))
+    conn, pool = conn_for(results)
+
+    service.sync_builtin_roles(conn)
+
+    rewritten = {params[0] for sql, params in pool.executed if "DELETE FROM auth.role_permissions" in sql}
+    assert rewritten == {RID}
+    assert any(sql.startswith("UPDATE auth.roles") for sql, _ in pool.executed)
+
+
+def test_the_bootstrap_admin_gets_a_standing_lead_grant_once():
+    conn, pool = conn_for([[], [], [], []])
+    service.ensure_bootstrap_admin(conn, "nemesis", PASSWORD)
+    sql, params = pool.executed[3]
+    statement = " ".join(sql.split())
+    assert statement.startswith("INSERT INTO auth.grants (project, user_id, role_id, retention_access, changed_by)")
+    assert "SELECT NULL, u.id, r.id, TRUE" in statement
+    assert "NOT EXISTS (SELECT 1 FROM auth.grants g WHERE g.user_id = u.id AND g.project IS NULL)" in statement
+    assert params == {"user": "nemesis", "role": "Lead", "kind": "project"}
 
 
 def test_bootstrap_admin_is_created_as_an_enabled_admin():
-    conn, pool = conn_for([[], [], []])
+    conn, pool = conn_for([[], [], [], []])
 
     service.ensure_bootstrap_admin(conn, "nemesis", PASSWORD)
 
@@ -189,11 +225,11 @@ def test_bootstrap_admin_is_created_as_an_enabled_admin():
 
 
 def test_bootstrap_admin_keeps_a_hash_that_still_matches_and_replaces_one_that_does_not():
-    conn, pool = conn_for([[], [(HASH, "user", False)], []])
+    conn, pool = conn_for([[], [(HASH, "user", False)], [], []])
     service.ensure_bootstrap_admin(conn, "nemesis", PASSWORD)
     assert pool.executed[2][1][2] == HASH
 
-    conn, pool = conn_for([[], [(HASH, "user", False)], []])
+    conn, pool = conn_for([[], [(HASH, "user", False)], [], []])
     service.ensure_bootstrap_admin(conn, "nemesis", "a different password")
     replaced = pool.executed[2][1][2]
     assert replaced != HASH and verify_password(replaced, "a different password")
@@ -215,7 +251,7 @@ def test_bootstrap_admin_leaves_an_account_that_is_not_a_local_user_alone(monkey
 
 
 def test_bootstrap_admin_upsert_never_takes_over_such_an_account_found_later():
-    conn, pool = conn_for([[], [], []])
+    conn, pool = conn_for([[], [], [], []])
     service.ensure_bootstrap_admin(conn, "nemesis", PASSWORD)
     statement = " ".join(pool.executed[2][0].split())
     assert "WHERE auth.users.kind = 'user' AND auth.users.oidc_issuer IS NULL" in statement
@@ -226,64 +262,95 @@ def test_bootstrap_admin_upsert_never_takes_over_such_an_account_found_later():
 
 
 def test_create_role_stores_the_permissions():
-    conn, pool = conn_for([[(RID,)], [], [], [], [role_row(permissions=("files:Read", "findings:Read"))]])
+    row = role_row(kind="project", permissions=("files:List", "findings:List"))
+    conn, pool = conn_for([[(RID,)], [], [], [], [row]])
 
-    role = service.create_role(conn, ADMIN, " Reviewer ", "reads", ["findings:Read", "files:Read"])
+    role = service.create_role(conn, ADMIN, " Reviewer ", "project", "reads", ["findings:List", "files:List"])
 
-    assert pool.executed[0][1] == ("Reviewer", "reads")
+    assert pool.executed[0][1] == ("Reviewer", "project", "reads")
     assert [p[1] for sql, p in pool.executed if "INSERT INTO auth.role_permissions" in sql] == [
-        "files:Read",
-        "findings:Read",
+        "files:List",
+        "findings:List",
     ]
-    assert role["permissions"] == ["files:Read", "findings:Read"]
+    assert role["permissions"] == ["files:List", "findings:List"] and role["kind"] == "project"
 
 
-def test_create_role_refuses_permissions_the_caller_does_not_hold():
-    caller = make_principal(Permission.ROLES_MANAGE, Permission.FILES_READ)
+def test_create_system_role_refuses_permissions_the_caller_does_not_hold():
+    caller = make_principal(Permission.ROLES_MANAGE, Permission.TOKENS_MANAGE)
     conn, pool = conn_for([])
     with pytest.raises(HTTPException) as e:
-        service.create_role(conn, caller, "Escalated", "", ["files:Read", "settings:Manage"])
+        service.create_role(conn, caller, "Escalated", "system", "", ["tokens:Manage", "settings:Manage"])
     assert e.value.status_code == 403 and "settings:Manage" in e.value.detail
     assert pool.executed == []
 
 
+def test_project_roles_need_only_roles_manage():
+    """A project role gives nothing until a grant gives it, and grants are checked where they are given."""
+    caller = make_principal(Permission.ROLES_MANAGE, projects=())
+    conn, _ = conn_for([[(RID,)], [], [], [role_row(kind="project", permissions=("files:List",))]])
+    assert service.create_role(conn, caller, "Lister", "project", "", ["files:List"])["kind"] == "project"
+
+
 @pytest.mark.parametrize(
-    "permissions",
+    ("kind", "permissions"),
     [
-        ["files:Nope"],
-        ["chatbot:Use"],
-        # The chatbot's tools read files, findings and credentials: it needs all three
-        ["chatbot:Use", "projects:AccessAll", "files:Read", "findings:Read"],
-        # Reach every project, so only with projects:AccessAll
-        ["system:Cleanup"],
-        ["users:Manage"],
+        ("project", ["files:Nope"]),
+        ("system", ["files:List"]),  # a system role holds no project or tool permission
+        ("project", ["users:Manage"]),  # ... and a project role no system one
     ],
 )
-def test_create_role_refuses_invalid_permission_sets(permissions):
+def test_create_role_refuses_invalid_permission_sets(kind, permissions):
     conn, pool = conn_for([])
     with pytest.raises(HTTPException) as e:
-        service.create_role(conn, ADMIN, "Bad", "", permissions)
+        service.create_role(conn, ADMIN, "Bad", kind, "", permissions)
     assert e.value.status_code == 422
     assert pool.executed == []
 
 
-@pytest.mark.parametrize("change", [service.update_role, service.delete_role])
-def test_builtin_roles_cannot_be_changed_or_deleted(change):
+def test_the_system_role_admin_cannot_be_changed():
     conn, pool = conn_for([[role_row(name="Admin", builtin=True)]])
     with pytest.raises(HTTPException) as e:
-        if change is service.update_role:
-            change(conn, ADMIN, RID, None, ["files:Read"])
-        else:
-            change(conn, ADMIN, RID)
+        service.update_role(conn, ADMIN, RID, None, ["tokens:Manage"])
     assert e.value.status_code == 409
     assert len(pool.executed) == 1
 
 
-def test_a_role_holding_more_than_the_caller_cannot_be_edited_by_them():
-    caller = make_principal(Permission.ROLES_MANAGE, Permission.FILES_READ)
-    conn, _ = conn_for([[role_row(permissions=("files:Read", "settings:Manage"))]])
+def test_other_seeded_roles_can_be_changed():
+    row = role_row(name="Operator", builtin=True, kind="project", permissions=("files:List",))
+    conn, pool = conn_for([[row], [], [], [], [row]])
+    service.update_role(conn, ADMIN, RID, None, ["files:List", "files:View"])
+    assert [p[1] for sql, p in pool.executed if "INSERT INTO auth.role_permissions" in sql] == [
+        "files:List",
+        "files:View",
+    ]
+
+
+def test_seeded_roles_cannot_be_deleted():
+    conn, pool = conn_for([[role_row(name="Lead", builtin=True, kind="project")]])
     with pytest.raises(HTTPException) as e:
-        service.update_role(conn, caller, RID, None, ["files:Read"])
+        service.delete_role(conn, ADMIN, RID)
+    assert e.value.status_code == 409
+    assert len(pool.executed) == 1
+
+
+def test_a_project_role_held_through_grants_cannot_be_deleted():
+    conn, _ = conn_for([[role_row(kind="project", permissions=("files:List",), grants=1)]])
+    with pytest.raises(HTTPException) as e:
+        service.delete_role(conn, ADMIN, RID)
+    assert e.value.status_code == 409 and "grants" in e.value.detail
+
+
+def test_deleting_a_project_role_removes_its_revoked_grants():
+    conn, pool = conn_for([[role_row(kind="project", permissions=("files:List",))], [], []])
+    service.delete_role(conn, ADMIN, RID)
+    assert sql_of(pool)[1] == "DELETE FROM auth.grants WHERE role_id = %s AND revoked_at IS NOT NULL"
+
+
+def test_a_role_holding_more_than_the_caller_cannot_be_edited_by_them():
+    caller = make_principal(Permission.ROLES_MANAGE, Permission.TOKENS_MANAGE)
+    conn, _ = conn_for([[role_row(permissions=("tokens:Manage", "settings:Manage"))]])
+    with pytest.raises(HTTPException) as e:
+        service.update_role(conn, caller, RID, None, ["tokens:Manage"])
     assert e.value.status_code == 403
 
 
@@ -298,10 +365,10 @@ def test_unknown_role_is_404():
 
 
 def test_create_user_hashes_the_password_and_assigns_the_role():
-    conn, pool = conn_for([[(RID, ["files:Read"])], [(UID,)], [user_row()]])
+    conn, pool = conn_for([[(RID, ["tokens:Manage"])], [(UID,)], [user_row()]])
 
     user = service.create_user(
-        conn, ADMIN, username=" bob ", kind="user", display_name="", email=None, role="Operator", password=PASSWORD
+        conn, ADMIN, username=" bob ", kind="user", display_name="", email=None, role="Member", password=PASSWORD
     )
 
     params = pool.executed[1][1]
@@ -311,8 +378,8 @@ def test_create_user_hashes_the_password_and_assigns_the_role():
 
 
 def test_create_user_refuses_a_role_beyond_the_callers_permissions():
-    caller = make_principal(Permission.USERS_MANAGE, Permission.FILES_READ)
-    conn, pool = conn_for([[(RID, ["files:Read", "roles:Manage"])]])
+    caller = make_principal(Permission.USERS_MANAGE, Permission.TOKENS_MANAGE)
+    conn, pool = conn_for([[(RID, ["tokens:Manage", "roles:Manage"])]])
     with pytest.raises(HTTPException) as e:
         service.create_user(
             conn, caller, username="eve", kind="user", display_name="", email=None, role="Admin", password=PASSWORD
@@ -349,7 +416,7 @@ def test_update_user_cannot_touch_an_account_with_more_access_than_the_caller():
     assert len(pool.executed) == 1
 
 
-@pytest.mark.parametrize("changes", [{"disabled": True}, {"role": "Operator"}, {"role": None}])
+@pytest.mark.parametrize("changes", [{"disabled": True}, {"role": "Member"}, {"role": None}])
 def test_update_user_refuses_disabling_or_re_roling_yourself(changes):
     conn, pool = conn_for([[user_row(user_id=ADMIN.user_id, permissions=())]])
     with pytest.raises(HTTPException) as e:
@@ -444,7 +511,7 @@ def test_create_token_rejects_a_project_its_owner_is_not_assigned_to():
         service.create_token(conn, UID, "ci", ["alpha", "beta", "typo"], None)
     assert e.value.status_code == 422 and "beta, typo" in e.value.detail
     assert len(pool.executed) == 1  # nothing was stored
-    # Checked against the owner's projects (auth.project_access: every project for holders of projects:AccessAll)
+    # Checked against the owner's projects (auth.project_access: where their grants give them access now)
     sql, params = pool.executed[0]
     assert "FROM auth.project_access WHERE user_id = %s" in sql and params == (UID, ["alpha", "beta", "typo"])
 
@@ -507,12 +574,25 @@ def test_a_role_assigned_to_users_cannot_be_deleted(error):
 
 
 def test_get_me_names_the_active_project_only_while_the_user_reaches_it():
-    conn, pool = conn_for([[user_row()], [("alpha",)]])
-    assert service.get_me(conn, UID)["active_project"] == "alpha"
-    assert "JOIN auth.project_access pa ON pa.user_id = u.id AND pa.project = u.active_project" in sql_of(pool)[1]
-    # Removed from the project, or a role without projects:AccessAll: no row, so the web interface asks again
-    conn, _ = conn_for([[user_row()], []])
-    assert service.get_me(conn, UID)["active_project"] is None
+    ends = NOW + timedelta(days=30)
+    mine = [("alpha", RID, "active", ends, ends, ends, ["files:List", "assistants:Chat"])]
+    conn, pool = conn_for([[user_row()], mine, [("alpha",)]])
+    me = service.get_me(conn, make_principal())
+    assert me["active_project"] == "alpha"
+    (alpha,) = me["projects"]
+    assert (alpha["name"], alpha["phase"], alpha["access_ends_at"]) == ("alpha", "active", ends)
+    # The chatbot reads what the caller may read: it says which reads they miss there
+    assert "files:List" not in alpha["assistants_missing"] and "findings:List" in alpha["assistants_missing"]
+    assert "auth.project_access" in sql_of(pool)[1]
+    # Their grant ended, or was revoked: not among their projects, so the web interface asks again
+    conn, _ = conn_for([[user_row()], [], [("alpha",)]])
+    assert service.get_me(conn, make_principal())["active_project"] is None
+
+
+def test_get_me_keeps_to_the_tokens_projects():
+    conn, pool = conn_for([[user_row()], [], [(None,)]])
+    service.get_me(conn, make_principal(credential=TokenKind.API, token_projects=("alpha",)))
+    assert pool.executed[1][1]["limit"] == ["alpha"]
 
 
 def test_set_active_project_checks_all_of_the_users_projects_not_the_requests():
@@ -539,3 +619,13 @@ def test_set_active_project_none_forgets_the_choice():
     conn, pool = conn_for([[]])
     service.set_active_project(conn, caller, None)
     assert pool.executed[0][1] == (None, caller.user_id)
+
+
+def test_an_accounts_projects_are_those_the_caller_reaches_too():
+    """The choices for a token's projects: an account's projects the caller also reaches (a token for it can't reach
+    more than its creator does)."""
+    rows = [("alpha", ["files:List"]), ("secret", ["files:List", "files:View"])]
+    caller = make_principal(Permission.USERS_MANAGE, Permission.FILES_LIST, projects=("alpha",))
+    conn, pool = conn_for([rows])
+    assert service.account_projects(conn, UID, caller) == [{"name": "alpha", "permissions": ["files:List"]}]
+    assert "auth.project_access" in sql_of(pool)[0]

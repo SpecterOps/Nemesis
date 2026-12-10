@@ -178,7 +178,8 @@ test('files where: filters map to server conditions', () => {
 });
 
 test('files order_by: every sortable column, stable tie-breaker', () => {
-  assert.deepEqual(buildFilesOrderBy('findings', 'desc'), [{ findings_count: 'desc' }, { object_id: 'desc' }]);
+  assert.deepEqual(buildFilesOrderBy('findings', 'desc'), [{ findings_count: 'desc_nulls_last' }, { object_id: 'desc' }]);
+  assert.deepEqual(buildFilesOrderBy('findings', 'asc'), [{ findings_count: 'asc_nulls_last' }, { object_id: 'asc' }]);
   assert.deepEqual(buildFilesOrderBy('path', 'asc'), [{ path: 'asc' }, { object_id: 'asc' }]);
   assert.deepEqual(buildFilesOrderBy(undefined, undefined), [{ timestamp: 'desc' }, { object_id: 'desc' }]);
 });

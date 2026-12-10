@@ -1,20 +1,10 @@
-# genai-toolbox configuration for Nemesis Chatbot
-# Database source definition
-sources:
-  chatbot-db:
-    kind: postgres
-    host: ${POSTGRES_HOST:postgres}
-    port: ${POSTGRES_PORT:5432}
-    database: ${POSTGRES_DB:enrichment}
-    user: chatbot_readonly
-    password: ${CHATBOT_DB_PASSWORD}
-
+# The chatbot's Nemesis data tools (agents/tasks/chatbot_tools.py): each statement runs as the asking user, as the
+# database role nemesis_api in a read-only transaction, so row-level security limits it to what that user may read.
+# $1, $2, ... are the parameters in the order they are listed. Every tool takes active_project, which Nemesis sets.
 # Custom SQL tools for querying Nemesis data
 tools:
   # FILES_ENRICHED queries
   count-files:
-    kind: postgres-sql
-    source: chatbot-db
     description: Count total files, optionally filtered by project, agent, source, or extension
     parameters:
       - name: project
@@ -47,8 +37,6 @@ tools:
         AND ($5::text IS NULL OR project = $5)
 
   search-files:
-    kind: postgres-sql
-    source: chatbot-db
     description: Search for files by name, path, or extension with optional filters
     parameters:
       - name: filename_pattern
@@ -93,8 +81,6 @@ tools:
       LIMIT LEAST(COALESCE($6, 100), 1000)
 
   get-file-details:
-    kind: postgres-sql
-    source: chatbot-db
     description: Get detailed information about a specific file by object_id
     parameters:
       - name: object_id
@@ -113,8 +99,6 @@ tools:
 
   # ENRICHMENTS queries
   list-enrichment-modules:
-    kind: postgres-sql
-    source: chatbot-db
     description: List all unique enrichment module names with their usage counts
     parameters:
       - name: active_project
@@ -130,8 +114,6 @@ tools:
       ORDER BY usage_count DESC
 
   get-file-enrichments:
-    kind: postgres-sql
-    source: chatbot-db
     description: Get all enrichment results for a specific file
     parameters:
       - name: object_id
@@ -151,8 +133,6 @@ tools:
       ORDER BY e.created_at DESC
 
   search-enrichments-by-module:
-    kind: postgres-sql
-    source: chatbot-db
     description: Search enrichment results from a specific module
     parameters:
       - name: module_name
@@ -178,8 +158,6 @@ tools:
 
   # FINDINGS queries
   get-unique-findings-categories:
-    kind: postgres-sql
-    source: chatbot-db
     description: List all unique finding categories with their counts and severity statistics
     parameters:
       - name: active_project
@@ -197,8 +175,6 @@ tools:
       ORDER BY count DESC
 
   count-findings:
-    kind: postgres-sql
-    source: chatbot-db
     description: Count findings, optionally filtered by severity, category, or source
     parameters:
       - name: min_severity
@@ -227,8 +203,6 @@ tools:
         AND ($4::text IS NULL OR fe.project = $4)
 
   search-findings:
-    kind: postgres-sql
-    source: chatbot-db
     description: Search findings with filters for severity, category, and source
     parameters:
       - name: min_severity
@@ -265,8 +239,6 @@ tools:
       LIMIT LEAST(COALESCE($4, 100), 1000)
 
   get-file-findings:
-    kind: postgres-sql
-    source: chatbot-db
     description: Get all findings for a specific file by object_id
     parameters:
       - name: object_id
@@ -287,8 +259,6 @@ tools:
       ORDER BY f.severity DESC, f.created_at DESC
 
   get-findings-by-category:
-    kind: postgres-sql
-    source: chatbot-db
     description: Get aggregated count of findings grouped by category
     parameters:
       - name: source
@@ -311,8 +281,6 @@ tools:
       ORDER BY count DESC
 
   get-triaged-findings:
-    kind: postgres-sql
-    source: chatbot-db
     description: Get findings with triage status (true positive, false positive, etc)
     parameters:
       - name: triage_value
@@ -345,8 +313,6 @@ tools:
       LIMIT LEAST(COALESCE($3, 100), 1000)
 
   search-credential-findings-by-host:
-    kind: postgres-sql
-    source: chatbot-db
     description: Search for credential findings related to a specific hostname or system. Use this to find credentials that may provide access to a target system.
     parameters:
       - name: hostname
@@ -378,8 +344,6 @@ tools:
       LIMIT LEAST(COALESCE($3, 100), 1000)
 
   search-logins-by-host:
-    kind: postgres-sql
-    source: chatbot-db
     description: Search for decrypted browser credentials related to a specific hostname or URL. Use this to find saved browser passwords for accessing a target system.
     parameters:
       - name: hostname
@@ -412,8 +376,6 @@ tools:
 
   # CHROMIUM.COOKIES queries
   count-cookies:
-    kind: postgres-sql
-    source: chatbot-db
     description: Count browser cookies, optionally filtered by host or source
     parameters:
       - name: host_pattern
@@ -436,8 +398,6 @@ tools:
         AND ($3::text IS NULL OR project = $3)
 
   search-cookies:
-    kind: postgres-sql
-    source: chatbot-db
     description: Search browser cookies by host, name, or source
     parameters:
       - name: host_pattern
@@ -478,8 +438,6 @@ tools:
 
   # CHROMIUM.LOGINS queries
   count-logins:
-    kind: postgres-sql
-    source: chatbot-db
     description: Count saved browser credentials, optionally filtered by URL or source
     parameters:
       - name: url_pattern
@@ -507,8 +465,6 @@ tools:
         AND ($4::text IS NULL OR project = $4)
 
   search-logins:
-    kind: postgres-sql
-    source: chatbot-db
     description: Search browser saved credentials by URL, username, or source
     parameters:
       - name: url_pattern
@@ -550,8 +506,6 @@ tools:
 
   # PLAINTEXT CONTENT searches
   search-document-content:
-    kind: postgres-sql
-    source: chatbot-db
     description: Full-text search through plaintext content chunks of files. Returns the first matching chunk from each file.
     parameters:
       - name: search_query

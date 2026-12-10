@@ -5,6 +5,7 @@ The MCP endpoint is an ASGI app attached as a plain route, not a FastAPI route: 
 same Authenticator, so the MCP route accepts exactly the credentials the REST API does:
 
 - no valid bearer token: 401 with `WWW-Authenticate: Bearer`, before the MCP SDK sees the request;
+- an active project (X-Nemesis-Project) the caller no longer reaches: 403 `project_access_ended`, as the REST API;
 - otherwise the principal is bound for the request (common.auth.deps.caller(), so web_api.db.user_db() works in
   tool handlers and their worker threads), stored on `request.state.principal`, and the request's Caller is
   available through current_caller().
@@ -20,7 +21,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from uuid import UUID
 
-from common.auth.deps import bound_caller
+from common.auth.deps import PROJECT_ACCESS_ENDED, bound_caller
 from common.auth.principal import Principal
 from fastapi import HTTPException
 from starlette.requests import Request
@@ -38,6 +39,8 @@ class Caller:
 
     principal: Principal
     client_label: str | None = None
+    # The active project's id (projects.id), for log lines, which never carry its name
+    project_id: str | None = None
     # Phase 4: set for an agent run, from the delegated token's run. Always None for external callers.
     agent_name: str | None = None
     agent_run_id: UUID | None = None
@@ -77,9 +80,15 @@ class McpAuth:
     with the caller bound. RESOLVE is blocking (a database lookup) and runs in a worker thread; it raises an
     HTTPException (401) for a request without a valid credential."""
 
-    def __init__(self, app: ASGIApp, resolve: Callable[[Request], Principal]):
+    def __init__(
+        self,
+        app: ASGIApp,
+        resolve: Callable[[Request], Principal],
+        project_id: Callable[[str], str | None] = lambda _project: None,
+    ):
         self.app = app
         self._resolve = resolve
+        self._project_id = project_id
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -93,7 +102,18 @@ class McpAuth:
             response = JSONResponse({"detail": e.detail}, status_code=e.status_code, headers=e.headers)
             await response(scope, receive, send)
             return
-        found = Caller(principal=principal, client_label=client_label(request.headers.get(CLIENT_LABEL_HEADER)))
+        project = principal.active_project
+        if project is not None and not principal.reaches(project):
+            # As the REST API answers it (common.auth.deps.Authenticator): the active project is no longer theirs
+            response = JSONResponse({"detail": PROJECT_ACCESS_ENDED}, status_code=403)
+            await response(scope, receive, send)
+            return
+        project_id = await asyncio.to_thread(self._project_id, project) if project is not None else None
+        found = Caller(
+            principal=principal,
+            client_label=client_label(request.headers.get(CLIENT_LABEL_HEADER)),
+            project_id=project_id,
+        )
         # The request's state is the scope's: the SDK's own Request for this scope (ctx.request) sees both
         request.state.principal = principal
         request.state.mcp_caller = found

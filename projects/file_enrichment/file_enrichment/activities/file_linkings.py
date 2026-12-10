@@ -31,6 +31,6 @@ async def check_file_linkings(ctx: WorkflowActivityContext, activity_input):
         return {"linkings_created": linkings_created}
 
     except Exception as e:
-        logger.exception("Error in file linking check", object_id=object_id, error=str(e))
+        logger.exception("Error in file linking check", object_id=object_id, error=type(e).__name__)
         # Don't raise to ensure workflow can complete
         return {"linkings_created": 0, "error": str(e)}

@@ -17,7 +17,16 @@ from uuid import UUID
 from common.auth.permissions import Permission
 from pydantic import Field
 from web_api.mcp.caller import current_caller
-from web_api.mcp.db import Order, SortKey, clamp_limit, count_rows, fetch_page, group_counts, read_connection
+from web_api.mcp.db import (
+    Order,
+    SortKey,
+    clamp_limit,
+    count_rows,
+    fetch_page,
+    findings_count,
+    group_counts,
+    read_connection,
+)
 from web_api.mcp.filters import (
     DEFAULT_LIMIT,
     FILES,
@@ -53,17 +62,16 @@ ORDER = Order(
     {
         "timestamp": SortKey("fe.timestamp", "timestamp"),
         "size": SortKey("fe.size", "int"),
-        "findings_count": SortKey("fe.findings_count", "int"),
+        "findings_count": SortKey(f"COALESCE({findings_count()}, -1)", "int"),
         "created_at": SortKey("COALESCE(fe.created_at, 'epoch'::timestamptz)", "timestamp"),
     },
     default="timestamp",
     tiebreak=SortKey("fe.object_id", "uuid"),
 )
 COLUMNS = ["object_id", "path", "source", "project", "size", "mime_type", "findings_count", "tags", "timestamp"]
-SELECT = (
-    "SELECT fe.object_id, fe.path, fe.source, fe.project, fe.size, fe.mime_type, fe.findings_count, fe.file_tags, "
-    "fe.timestamp FROM files_enriched fe"
-)
+# findings_count() is constant text
+SELECT = f"""SELECT fe.object_id, fe.path, fe.source, fe.project, fe.size, fe.mime_type, {findings_count()},
+    fe.file_tags, fe.timestamp FROM files_enriched fe"""  # noqa: S608
 FROM = "FROM files_enriched fe"
 # What each group_by name groups on. A file has several tags and several enrichments, so those two groupings join
 # (one row per file and tag, per file and module) instead of using a plain column.
@@ -162,7 +170,7 @@ async def search_files(
         if tag:
             where.add("{} = ANY(fe.file_tags)", tag)
         if has_findings is not None:
-            where.add("fe.findings_count > 0" if has_findings else "fe.findings_count = 0")
+            where.add(f"{findings_count()} > 0" if has_findings else f"{findings_count()} = 0")
         if is_container is not None:
             where.equals("fe.is_container", is_container)
         if enrichment_module and joined_enrichment:
@@ -240,9 +248,9 @@ ENRICHMENT_CAP = 100  # modules listed in the enrichments section
 FILE_COLUMNS = (
     "object_id, path, file_name, source, project, agent_id, extension, size, mime_type, magic_type, is_plaintext, "
     "is_container, originating_object_id, nesting_level, timestamp, file_creation_time, file_access_time, "
-    "file_modification_time, hashes, file_tags, findings_count, created_at"
+    f"file_modification_time, hashes, file_tags, {findings_count('')} AS findings_count, created_at"
 )
-_FILE_FIELDS = [c.strip() for c in FILE_COLUMNS.split(",")]
+_FILE_FIELDS = [c.strip().split(" AS ")[-1] if " AS " in c else c.strip() for c in FILE_COLUMNS.split(",")]
 UNTRIAGED = "CASE WHEN triage_value IS NULL OR triage_value = 'not_triaged' THEN 'untriaged' ELSE triage_value END"
 
 
@@ -277,7 +285,7 @@ async def get_file(
     oid = parse_object_id(object_id)
     sections_wanted = choose(include, INCLUDE, "include")
     detail = choose_one(detail, DETAILS, "detail", "summary")
-    can_read_findings = current_caller().principal.has(Permission.FINDINGS_READ)
+    can_read_findings = current_caller().principal.has(Permission.FINDINGS_LIST)
 
     def work() -> str:
         notes: list[str] = []
@@ -310,7 +318,7 @@ async def get_file(
                 record.pop("findings_count", None)
                 if "findings" in sections_wanted:
                     sections_wanted.remove("findings")
-                notes.append("Findings are left out: they need the findings:Read permission.")
+                notes.append("Findings are left out: they need the findings:List permission.")
             sections.append(Section("file", _json(record)))
 
             for name in sections_wanted:

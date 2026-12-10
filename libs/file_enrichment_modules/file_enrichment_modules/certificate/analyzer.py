@@ -198,7 +198,7 @@ class CertificateAnalyzer(EnrichmentModule):
     async def _analyze_certificate(self, file_path: str, file_enriched) -> EnrichmentResult | None:
         """Analyze certificate file and generate enrichment result."""
         if os.path.getsize(file_path) > parsing.CERTIFICATE_MAX_FILE_SIZE:
-            logger.warning("Skipping certificate analysis of oversized file", file_name=file_enriched.file_name)
+            logger.warning("Skipping certificate analysis of oversized file", object_id=file_enriched.object_id)
             return None
 
         # Get file extension from the original filename, not the temp file path
@@ -214,7 +214,7 @@ class CertificateAnalyzer(EnrichmentModule):
             )
         except (TimeoutError, IsolatedCallError) as e:
             logger.warning(
-                "Certificate parsing failed or timed out", file_name=file_enriched.file_name, error=str(e)[:300]
+                "Certificate parsing failed or timed out", object_id=file_enriched.object_id, error=type(e).__name__
             )
             return None
         if analysis_result is None:
@@ -234,7 +234,7 @@ class CertificateAnalyzer(EnrichmentModule):
                 tmp_file.write(report)
                 tmp_file.flush()
 
-                object_id = await self.storage.upload_file(tmp_file.name)
+                object_id = await self.storage.upload_file(tmp_file.name, project=file_enriched.project)
 
                 displayable_parsed = Transform(
                     type="displayable_parsed",
@@ -251,7 +251,7 @@ class CertificateAnalyzer(EnrichmentModule):
             return enrichment_result
 
         except Exception:
-            logger.exception(message=f"Error analyzing certificate file for {file_enriched.file_name}")
+            logger.exception("Error analyzing certificate file", object_id=file_enriched.object_id)
             return None
 
     def _build_findings(self, analysis_result: dict, file_enriched) -> list[Finding]:
@@ -361,7 +361,7 @@ class CertificateAnalyzer(EnrichmentModule):
             if file_path:
                 return await self._analyze_certificate(file_path, file_enriched)
             else:
-                async with self.storage.download(file_enriched.object_id) as temp_file:
+                async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
                     return await self._analyze_certificate(temp_file.name, file_enriched)
 
         except Exception:

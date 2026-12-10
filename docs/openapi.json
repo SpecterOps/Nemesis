@@ -3,7 +3,7 @@
   "info": {
     "title": "Enrichment API",
     "description": "API for file enrichment services",
-    "version": "0.1.0"
+    "version": "2.2.3"
   },
   "paths": {
     "/auth/config": {
@@ -182,6 +182,7 @@
           "auth"
         ],
         "summary": "The signed-in user",
+        "description": "With every project the caller has access to now: its phase and dates, when the caller's access ends, the project and tool permissions they hold there (the web interface shows only what they allow), and the read permissions the AI assistants would lack for them there.",
         "operationId": "me_auth_me_get",
         "responses": {
           "200": {
@@ -293,6 +294,47 @@
       }
     },
     "/auth/cli/authorize": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Whether a command-line sign-in was allowed already",
+        "description": "The /cli-login page asks before offering to allow: a challenge is allowed once, so a reloaded page says so instead.",
+        "operationId": "cli_challenge_status_auth_cli_authorize_get",
+        "parameters": [
+          {
+            "name": "code_challenge",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Code Challenge"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CliChallengeStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
       "post": {
         "tags": [
           "auth"
@@ -301,14 +343,14 @@
         "description": "The web interface's /cli-login page calls it when the signed-in user allows the CLI. The code goes to the CLI (by its loopback redirect URI, or pasted), which exchanges it at POST /auth/cli/token.",
         "operationId": "cli_authorize_auth_cli_authorize_post",
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/CliAuthorizeRequest"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -443,7 +485,8 @@
         "tags": [
           "auth"
         ],
-        "summary": "The permissions a role can hold",
+        "summary": "The permission catalogue",
+        "description": "Every permission, in its group: system permissions (system roles), project permissions and tool permissions (project roles), each tool permission with its tool and workspace.",
         "operationId": "list_permissions_permissions_get",
         "responses": {
           "200": {
@@ -866,6 +909,54 @@
         }
       }
     },
+    "/users/{user_id}/projects": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "List the projects an account reaches",
+        "description": "The projects the account reaches now and its permissions there (the choices for its tokens' projects), as far as you reach them too.",
+        "operationId": "list_user_projects_users__user_id__projects_get",
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "User Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AccountProjectResponse"
+                  },
+                  "title": "Response List User Projects Users  User Id  Projects Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/users/{user_id}/tokens": {
       "get": {
         "tags": [
@@ -1015,7 +1106,8 @@
         "tags": [
           "projects"
         ],
-        "summary": "List the projects you can reach",
+        "summary": "List the projects you have access to",
+        "description": "Each with the project and tool permissions you hold there now and when your access ends.",
         "operationId": "list_projects_projects_get",
         "responses": {
           "200": {
@@ -1039,7 +1131,7 @@
           "projects"
         ],
         "summary": "Create a project",
-        "description": "Data can only be submitted to a project that exists. Needs projects:AccessAll too (which every role holding projects:Manage has).",
+        "description": "Data can only be submitted to a project that exists. A project is worked on until its end date, kept for its retention, and then its data is deleted. Creating a project gives no access to it: `lead` makes someone its first Lead, and standing grants reach it at once.",
         "operationId": "create_project_projects_post",
         "requestBody": {
           "content": {
@@ -1075,12 +1167,82 @@
         }
       }
     },
+    "/system/project-expunges": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Expunges that need attention",
+        "description": "Projects whose data is more than a day past its deletion date, or whose deletion has failed many times in a row: the data is still stored. Each names the stage (raw or retained data), when it was due, how many runs failed and the kind of the last failure. Empty when all is well. Needs system:Read.",
+        "operationId": "list_expunge_problems_system_project_expunges_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ExpungeProblemResponse"
+                  },
+                  "type": "array",
+                  "title": "Response List Expunge Problems System Project Expunges Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/projects/{name}": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "A project",
+        "operationId": "get_project_projects__name__get",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[^\\s/]([^/]*[^\\s/])?$",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
       "patch": {
         "tags": [
           "projects"
         ],
-        "summary": "Describe, archive or reopen a project",
+        "summary": "Describe a project, move its end date and retention",
+        "description": "Needs project:ManageLifecycle in the project. Everything the project holds follows its dates, and so do grants without an end date of their own: there is nothing to update on the data. Dates that are already past delete the data at the next cleanup, which takes confirm_name. 409 once the data is being deleted.",
         "operationId": "update_project_projects__name__patch",
         "parameters": [
           {
@@ -1128,13 +1290,16 @@
             }
           }
         }
-      },
-      "delete": {
+      }
+    },
+    "/projects/{name}/expunge": {
+      "post": {
         "tags": [
           "projects"
         ],
-        "summary": "Delete a project that holds no data",
-        "operationId": "delete_project_projects__name__delete",
+        "summary": "Delete a project's data now",
+        "description": "Hands the project to the housekeeping service, which deletes its data at its next run (CLEANUP_SCHEDULE), whatever the project's dates say. This can't be undone. The project itself stays, with its dates, grants and their history.",
+        "operationId": "expunge_project_projects__name__expunge_post",
         "parameters": [
           {
             "name": "name",
@@ -1149,9 +1314,26 @@
             }
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExpungeProjectRequest"
+              }
+            }
+          }
+        },
         "responses": {
-          "204": {
-            "description": "Successful Response"
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectResponse"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -1166,13 +1348,13 @@
         }
       }
     },
-    "/projects/{name}/members": {
+    "/projects/{name}/tools": {
       "get": {
         "tags": [
           "projects"
         ],
-        "summary": "List the people assigned to a project",
-        "operationId": "list_project_members_projects__name__members_get",
+        "summary": "The tools switched on in a project",
+        "operationId": "list_project_tools_projects__name__tools_get",
         "parameters": [
           {
             "name": "name",
@@ -1195,9 +1377,9 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/MemberResponse"
+                    "$ref": "#/components/schemas/ProjectToolResponse"
                   },
-                  "title": "Response List Project Members Projects  Name  Members Get"
+                  "title": "Response List Project Tools Projects  Name  Tools Get"
                 }
               }
             }
@@ -1215,13 +1397,14 @@
         }
       }
     },
-    "/projects/{name}/members/{user_id}": {
+    "/projects/{name}/tools/{tool}": {
       "put": {
         "tags": [
           "projects"
         ],
-        "summary": "Assign someone to a project",
-        "operationId": "add_project_member_projects__name__members__user_id__put",
+        "summary": "Switch a tool on or off in a project",
+        "description": "Off, the tool's data is hidden from everyone in the project at once, through every API (it is kept, and processing goes on); on again, it is back.",
+        "operationId": "set_project_tool_projects__name__tools__tool__put",
         "parameters": [
           {
             "name": "name",
@@ -1236,13 +1419,261 @@
             }
           },
           {
-            "name": "user_id",
+            "name": "tool",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Tool"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetToolRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProjectToolResponse"
+                  },
+                  "title": "Response Set Project Tool Projects  Name  Tools  Tool  Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/projects/{name}/grants": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Who has access to a project",
+        "description": "The project's grants, then the standing grants, which reach every project.",
+        "operationId": "list_project_grants_projects__name__grants_get",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[^\\s/]([^/]*[^\\s/])?$",
+              "title": "Name"
+            }
+          },
+          {
+            "name": "include_revoked",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Revoked grants too",
+              "default": false,
+              "title": "Include Revoked"
+            },
+            "description": "Revoked grants too"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/GrantResponse"
+                  },
+                  "title": "Response List Project Grants Projects  Name  Grants Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Give an account or a group a project role in a project",
+        "description": "Any project role can be given, including ones you don't hold. Your own access (or a group's you belong to) only changes if you already hold a tool permission in the project. 409 once the project's data is being deleted.",
+        "operationId": "create_project_grant_projects__name__grants_post",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[^\\s/]([^/]*[^\\s/])?$",
+              "title": "Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateGrantRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GrantResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/projects/{name}/grants/{grant_id}": {
+      "patch": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Change a grant",
+        "operationId": "update_project_grant_projects__name__grants__grant_id__patch",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[^\\s/]([^/]*[^\\s/])?$",
+              "title": "Name"
+            }
+          },
+          {
+            "name": "grant_id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string",
               "format": "uuid",
-              "title": "User Id"
+              "title": "Grant Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateGrantRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GrantResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Revoke a grant",
+        "description": "Takes effect on the holder's next request, including queries and subscriptions that are already open. The grant stays in the history.",
+        "operationId": "revoke_project_grant_projects__name__grants__grant_id__delete",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[^\\s/]([^/]*[^\\s/])?$",
+              "title": "Name"
+            }
+          },
+          {
+            "name": "grant_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Grant Id"
             }
           }
         ],
@@ -1261,14 +1692,16 @@
             }
           }
         }
-      },
-      "delete": {
+      }
+    },
+    "/projects/{name}/history": {
+      "get": {
         "tags": [
           "projects"
         ],
-        "summary": "Remove someone from a project",
-        "description": "Takes effect on their next request, including queries and subscriptions that are already open.",
-        "operationId": "remove_project_member_projects__name__members__user_id__delete",
+        "summary": "A project's access history",
+        "description": "Every grant given, changed, revoked or removed in the project, newest first, with the names as they were then. Kept after the project's data is deleted.",
+        "operationId": "project_history_projects__name__history_get",
         "parameters": [
           {
             "name": "name",
@@ -1283,19 +1716,297 @@
             }
           },
           {
-            "name": "user_id",
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 1,
+              "description": "At most this many entries, newest first",
+              "default": 200,
+              "title": "Limit"
+            },
+            "description": "At most this many entries, newest first"
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Entries older than this id (the last one of a page)",
+              "title": "Before"
+            },
+            "description": "Entries older than this id (the last one of a page)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/GrantEventResponse"
+                  },
+                  "title": "Response Project History Projects  Name  History Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/standing-grants": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "List standing grants",
+        "description": "Grants in every project, including projects created later.",
+        "operationId": "list_standing_grants_standing_grants_get",
+        "parameters": [
+          {
+            "name": "include_revoked",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Revoked grants too",
+              "default": false,
+              "title": "Include Revoked"
+            },
+            "description": "Revoked grants too"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/GrantResponse"
+                  },
+                  "title": "Response List Standing Grants Standing Grants Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Give a standing grant",
+        "operationId": "create_standing_grant_standing_grants_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateGrantRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GrantResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/standing-grants/{grant_id}": {
+      "patch": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Change a standing grant",
+        "operationId": "update_standing_grant_standing_grants__grant_id__patch",
+        "parameters": [
+          {
+            "name": "grant_id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string",
               "format": "uuid",
-              "title": "User Id"
+              "title": "Grant Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateGrantRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GrantResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Revoke a standing grant",
+        "operationId": "revoke_standing_grant_standing_grants__grant_id__delete",
+        "parameters": [
+          {
+            "name": "grant_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Grant Id"
             }
           }
         ],
         "responses": {
           "204": {
             "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/standing-grants/history": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "The standing grants' history",
+        "operationId": "standing_history_standing_grants_history_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 1,
+              "description": "At most this many entries, newest first",
+              "default": 200,
+              "title": "Limit"
+            },
+            "description": "At most this many entries, newest first"
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Entries older than this id (the last one of a page)",
+              "title": "Before"
+            },
+            "description": "Entries older than this id (the last one of a page)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/GrantEventResponse"
+                  },
+                  "title": "Response Standing History Standing Grants History Get"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -1315,8 +2026,8 @@
         "tags": [
           "projects"
         ],
-        "summary": "List who can be assigned to projects",
-        "description": "Names and roles only, for those who assign people to projects without managing accounts.",
+        "summary": "List the accounts grants can be given to",
+        "description": "Names and system roles only, for those who give grants (a project's people, standing grants, a new project's Lead) without managing accounts.",
         "operationId": "list_people_people_get",
         "responses": {
           "200": {
@@ -1329,6 +2040,406 @@
                   },
                   "type": "array",
                   "title": "Response List People People Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/people/groups": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "List the groups grants can be given to",
+        "operationId": "list_people_groups_people_groups_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/GroupSummary"
+                  },
+                  "type": "array",
+                  "title": "Response List People Groups People Groups Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/groups": {
+      "get": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "List groups",
+        "operationId": "list_groups_groups_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/GroupResponse"
+                  },
+                  "type": "array",
+                  "title": "Response List Groups Groups Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "Create a group",
+        "description": "With `oidc_group`, its members follow that identity provider group at each single sign-on.",
+        "operationId": "create_group_groups_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateGroupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/groups/{group_id}": {
+      "patch": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "Change a group",
+        "operationId": "update_group_groups__group_id__patch",
+        "parameters": [
+          {
+            "name": "group_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Group Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateGroupRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "Delete a group",
+        "description": "Its grants go with it (their history stays).",
+        "operationId": "delete_group_groups__group_id__delete",
+        "parameters": [
+          {
+            "name": "group_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Group Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/groups/{group_id}/members": {
+      "get": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "List a group's members",
+        "operationId": "list_group_members_groups__group_id__members_get",
+        "parameters": [
+          {
+            "name": "group_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Group Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/GroupMemberResponse"
+                  },
+                  "title": "Response List Group Members Groups  Group Id  Members Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/groups/{group_id}/members/{user_id}": {
+      "put": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "Add an account to a group",
+        "description": "409 for a group that follows the identity provider.",
+        "operationId": "add_group_member_groups__group_id__members__user_id__put",
+        "parameters": [
+          {
+            "name": "group_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Group Id"
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "User Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "Remove an account from a group",
+        "description": "Takes effect on their next request. 409 for a group that follows the identity provider.",
+        "operationId": "remove_group_member_groups__group_id__members__user_id__delete",
+        "parameters": [
+          {
+            "name": "group_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Group Id"
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "User Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/workspaces": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "The workspaces and their tools",
+        "description": "Each tool with its permissions and whether it is switched on for the deployment.",
+        "operationId": "list_workspaces_workspaces_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/WorkspaceResponse"
+                  },
+                  "type": "array",
+                  "title": "Response List Workspaces Workspaces Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/tools/{tool}": {
+      "put": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Switch a tool on or off for the deployment",
+        "description": "Off, the tool's data is hidden from every user in every project (it is kept, and processing goes on).",
+        "operationId": "set_tool_tools__tool__put",
+        "parameters": [
+          {
+            "name": "tool",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Tool"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetToolRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/WorkspaceResponse"
+                  },
+                  "title": "Response Set Tool Tools  Tool  Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -1692,13 +2803,442 @@
         }
       }
     },
+    "/mcp-actions": {
+      "get": {
+        "tags": [
+          "mcp"
+        ],
+        "summary": "List MCP writes: your own, and everyone's in the projects where you hold mcp:ApproveActions",
+        "operationId": "list_mcp_actions_mcp_actions_get",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "pending",
+                    "awaiting_upload",
+                    "executed",
+                    "failed",
+                    "rejected",
+                    "expired",
+                    "denied"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "user",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 255
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A user id or username",
+              "title": "User"
+            },
+            "description": "A user id or username"
+          },
+          {
+            "name": "agent",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 255
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Agent"
+            }
+          },
+          {
+            "name": "tool",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tool"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only actions with a smaller id (paging)",
+              "title": "Before"
+            },
+            "description": "Only actions with a smaller id (paging)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/mcp-actions/{action_id}": {
+      "get": {
+        "tags": [
+          "mcp"
+        ],
+        "summary": "One MCP write you may see",
+        "operationId": "get_mcp_action_mcp_actions__action_id__get",
+        "parameters": [
+          {
+            "name": "action_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "title": "Action Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/mcp-actions/{action_id}/approve": {
+      "post": {
+        "tags": [
+          "mcp"
+        ],
+        "summary": "Approve a queued MCP write: it runs now, as the caller who asked",
+        "operationId": "approve_mcp_action_mcp_actions__action_id__approve_post",
+        "parameters": [
+          {
+            "name": "action_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "title": "Action Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/DecisionRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/mcp-actions/{action_id}/reject": {
+      "post": {
+        "tags": [
+          "mcp"
+        ],
+        "summary": "Reject a queued MCP write",
+        "operationId": "reject_mcp_action_mcp_actions__action_id__reject_post",
+        "parameters": [
+          {
+            "name": "action_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "title": "Action Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/DecisionRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/mcp-actions/approve": {
+      "post": {
+        "tags": [
+          "mcp"
+        ],
+        "summary": "Approve several queued MCP writes (each on its own: one that can't be approved doesn't stop the rest)",
+        "operationId": "approve_mcp_actions_mcp_actions_approve_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkDecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkDecisionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/mcp-actions/reject": {
+      "post": {
+        "tags": [
+          "mcp"
+        ],
+        "summary": "Reject several queued MCP writes (each on its own)",
+        "operationId": "reject_mcp_actions_mcp_actions_reject_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkDecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkDecisionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/transform-uploads/{token}": {
+      "put": {
+        "tags": [
+          "mcp"
+        ],
+        "summary": "Send the content of an MCP add_transform call made with upload=true (the URL it returned; no sign-in)",
+        "operationId": "upload_transform_transform_uploads__token__put",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransformUploadResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/files": {
       "post": {
         "tags": [
           "files"
         ],
         "summary": "Upload file with metadata",
-        "description": "Upload a file using multipart/form-data with metadata.\n    Returns an object_id for the uploaded file and submission_id for the metadata submission.\n\n    `timestamp` and `expiration` must be ISO 8601 datetimes with a timezone (`Z` or an offset such as\n    `+02:00`); times without one are rejected with 400. They are stored in UTC.\n\n    Optional fields describe the file on its original system: `creation_time`, `access_time` and\n    `modification_time` (timezone-aware like the above) and `security_info`\n    (`{\"owner\": ..., \"group\": ..., \"mode\": <st_mode int>, \"extra\": {...}}`).\n\n    Example:\n    ```\n    curl -k -H \"Authorization: Bearer $NEMESIS_API_TOKEN\" -F \"file=@example.txt\"          -F 'metadata={\"agent_id\":\"agent123\",\"project\":\"proj1\",\"timestamp\":\"2024-01-29T12:00:00Z\",\"expiration\":\"2024-02-29T12:00:00Z\",\"path\":\"/tmp/example.txt\"}'          https://nemesis:7443/api/files\n    ```\n\n    Example:\n    ```\n    curl -k -H \"Authorization: Bearer $NEMESIS_API_TOKEN\" -F \"file=@example.txt\"          -F 'metadata={\"agent_id\":\"agent123\",\"project\":\"proj1\",\"path\":\"/tmp/example.txt\"}'          https://nemesis:7443/api/files\n    ```\n\n    Example with original file times and ownership:\n    ```\n    curl -k -H \"Authorization: Bearer $NEMESIS_API_TOKEN\" -F \"file=@example.txt\"          -F 'metadata={\"agent_id\":\"agent123\",\"project\":\"proj1\",\"path\":\"/tmp/example.txt\",\"modification_time\":\"2024-01-28T09:15:00Z\",\"security_info\":{\"owner\":\"alice\",\"group\":\"staff\",\"mode\":33188}}'          https://nemesis:7443/api/files\n    ```",
+        "description": "Upload a file using multipart/form-data with metadata.\n    Returns an object_id for the uploaded file and submission_id for the metadata submission.\n\n    `timestamp` must be an ISO 8601 datetime with a timezone (`Z` or an offset such as `+02:00`); a time\n    without one is rejected with 400. It is stored in UTC.\n\n    The file is kept as long as its project keeps data: a file has no expiration of its own. A project that has\n    ended takes no new files (409).\n\n    Optional fields describe the file on its original system: `creation_time`, `access_time` and\n    `modification_time` (timezone-aware like the above) and `security_info`\n    (`{\"owner\": ..., \"group\": ..., \"mode\": <st_mode int>, \"extra\": {...}}`).\n\n    Example:\n    ```\n    curl -k -H \"Authorization: Bearer $NEMESIS_API_TOKEN\" -F \"file=@example.txt\"          -F 'metadata={\"agent_id\":\"agent123\",\"project\":\"proj1\",\"timestamp\":\"2024-01-29T12:00:00Z\",\"path\":\"/tmp/example.txt\"}'          https://nemesis:7443/api/files\n    ```\n\n    Example:\n    ```\n    curl -k -H \"Authorization: Bearer $NEMESIS_API_TOKEN\" -F \"file=@example.txt\"          -F 'metadata={\"agent_id\":\"agent123\",\"project\":\"proj1\",\"path\":\"/tmp/example.txt\"}'          https://nemesis:7443/api/files\n    ```\n\n    Example with original file times and ownership:\n    ```\n    curl -k -H \"Authorization: Bearer $NEMESIS_API_TOKEN\" -F \"file=@example.txt\"          -F 'metadata={\"agent_id\":\"agent123\",\"project\":\"proj1\",\"path\":\"/tmp/example.txt\",\"modification_time\":\"2024-01-28T09:15:00Z\",\"security_info\":{\"owner\":\"alice\",\"group\":\"staff\",\"mode\":33188}}'          https://nemesis:7443/api/files\n    ```",
         "operationId": "upload_file_files_post",
         "requestBody": {
           "content": {
@@ -1799,8 +3339,8 @@
         "tags": [
           "files"
         ],
-        "summary": "Download a file",
-        "description": "Download a file by its object ID with optional raw format and custom filename",
+        "summary": "Read or download a file",
+        "description": "A file's (or a transform's) content by its object ID, for viewing: files:View in the file's project. With download=true it is served for saving as an attachment (named after its object ID: the client names the saved file, so no file name travels in the URL), which needs files:Download there too.",
         "operationId": "download_file_files__object_id__get",
         "parameters": [
           {
@@ -1810,10 +3350,10 @@
             "schema": {
               "type": "string",
               "format": "uuid",
-              "description": "Unique identifier of the file to download",
+              "description": "Unique identifier of the file to read",
               "title": "Object Id"
             },
-            "description": "Unique identifier of the file to download"
+            "description": "Unique identifier of the file to read"
           },
           {
             "name": "raw",
@@ -1821,23 +3361,23 @@
             "required": false,
             "schema": {
               "type": "boolean",
-              "description": "Whether to return the file in raw format",
+              "description": "Show the file inline as plain text (for viewing)",
               "default": false,
               "title": "Raw"
             },
-            "description": "Whether to return the file in raw format"
+            "description": "Show the file inline as plain text (for viewing)"
           },
           {
-            "name": "name",
+            "name": "download",
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string",
-              "description": "Custom filename for the downloaded file",
-              "default": "",
-              "title": "Name"
+              "type": "boolean",
+              "description": "Serve the file as an attachment to save (needs files:Download)",
+              "default": false,
+              "title": "Download"
             },
-            "description": "Custom filename for the downloaded file"
+            "description": "Serve the file as an attachment to save (needs files:Download)"
           },
           {
             "name": "offset",
@@ -1894,6 +3434,16 @@
               }
             },
             "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
           },
           "500": {
             "content": {
@@ -2240,7 +3790,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/DecompileRequest"
+                "$ref": "#/components/schemas/DecompileStart"
               }
             }
           },
@@ -2739,56 +4289,14 @@
         }
       }
     },
-    "/system/yara/reload": {
-      "post": {
-        "tags": [
-          "system"
-        ],
-        "summary": "Reload Yara rules",
-        "description": "Trigger a reload of all Yara rules in the backend across all workers/replicas",
-        "operationId": "reload_yara_rules_system_yara_reload_post",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/YaraReloadResponse"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Internal Server Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/system/cleanup": {
       "post": {
         "tags": [
           "system"
         ],
-        "summary": "Trigger database and datalake cleanup",
-        "description": "Trigger the housekeeping service to clean up expired files and database entries. Optionally specify an ISO datetime with a timezone, or 'all' to remove all files. Only 'all' also purges the RabbitMQ queues and resets the workflow manager state, and only once housekeeping accepted the request. If housekeeping reports an error the request fails with 502 (504 on timeout, 503 if unreachable) and nothing is purged.",
+        "summary": "Delete the data of every project",
+        "description": "Wipe the deployment: the housekeeping service deletes every file and database entry of every project, then the RabbitMQ queues are purged and the workflow manager state is reset. To delete the data of one project, use POST /projects/{name}/expunge. If housekeeping reports an error the request fails with 502 (504 on timeout, 503 if unreachable) and nothing is purged.",
         "operationId": "trigger_cleanup_system_cleanup_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CleanupRequest",
-                "description": "Optional cleanup parameters"
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -2834,16 +4342,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -2968,7 +4466,7 @@
           "system"
         ],
         "summary": "Get available agents",
-        "description": "Get a list of available AI agents with their metadata and capabilities",
+        "description": "Get a list of available AI agents with their metadata and capabilities: for those who run them (assistants:RunAnalysis) and those who edit their prompts (settings:Manage)",
         "operationId": "get_available_agents_agents_get",
         "responses": {
           "200": {
@@ -3792,7 +5290,7 @@
           "reports"
         ],
         "summary": "Generate LLM synthesis for source report",
-        "description": "Generate AI-based risk assessment synthesis for a specific source. NOT CACHED - regenerated each time.",
+        "description": "Generate AI-based risk assessment synthesis for a specific source. NOT CACHED - regenerated each time. 409 assistants_off unless the AI assistants are on for the deployment and in each project the report reads.",
         "operationId": "synthesize_source_report_reports_source_synthesize_post",
         "parameters": [
           {
@@ -3899,7 +5397,7 @@
           "reports"
         ],
         "summary": "Generate LLM synthesis for system report",
-        "description": "Generate AI-based risk assessment synthesis for the entire system. NOT CACHED - regenerated each time.",
+        "description": "Generate AI-based risk assessment synthesis for the entire system. NOT CACHED - regenerated each time. 409 assistants_off unless the AI assistants are on for the deployment and in each project the report reads.",
         "operationId": "synthesize_system_report_reports_system_synthesize_post",
         "parameters": [
           {
@@ -4197,6 +5695,291 @@
         "title": "APIInfo",
         "description": "Model representing API information"
       },
+      "AccountProjectResponse": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "permissions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Permissions",
+            "description": "The project and tool permissions the account holds there now"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "permissions"
+        ],
+        "title": "AccountProjectResponse",
+        "description": "A project an account reaches now."
+      },
+      "ActionListResponse": {
+        "properties": {
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/ActionResponse"
+            },
+            "type": "array",
+            "title": "Actions"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "next_before": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Before"
+          }
+        },
+        "type": "object",
+        "required": [
+          "actions",
+          "total",
+          "next_before"
+        ],
+        "title": "ActionListResponse"
+      },
+      "ActionResponse": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "tool_name": {
+            "type": "string",
+            "title": "Tool Name"
+          },
+          "arguments": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Arguments"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "User Id"
+          },
+          "username": {
+            "type": "string",
+            "title": "Username"
+          },
+          "principal_kind": {
+            "type": "string",
+            "title": "Principal Kind"
+          },
+          "credential_kind": {
+            "type": "string",
+            "title": "Credential Kind"
+          },
+          "token_projects": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token Projects"
+          },
+          "client_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Label"
+          },
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Name"
+          },
+          "agent_run_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Run Id"
+          },
+          "project": {
+            "type": "string",
+            "title": "Project"
+          },
+          "policy": {
+            "type": "string",
+            "title": "Policy"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "running": {
+            "type": "boolean",
+            "title": "Running"
+          },
+          "decided_by_user_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided By User Id"
+          },
+          "decided_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided By"
+          },
+          "decided_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided At"
+          },
+          "decision_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision Note"
+          },
+          "executed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Executed At"
+          },
+          "result": {
+            "title": "Result"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "downstream_ref": {
+            "title": "Downstream Ref"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "can_decide": {
+            "type": "boolean",
+            "title": "Can Decide"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "created_at",
+          "tool_name",
+          "arguments",
+          "summary",
+          "user_id",
+          "username",
+          "principal_kind",
+          "credential_kind",
+          "token_projects",
+          "client_label",
+          "agent_name",
+          "agent_run_id",
+          "project",
+          "policy",
+          "status",
+          "running",
+          "decided_by_user_id",
+          "decided_by",
+          "decided_at",
+          "decision_note",
+          "executed_at",
+          "result",
+          "error",
+          "downstream_ref",
+          "expires_at",
+          "can_decide"
+        ],
+        "title": "ActionResponse"
+      },
       "ActiveWorkflowDetail": {
         "properties": {
           "id": {
@@ -4206,17 +5989,6 @@
           "status": {
             "type": "string",
             "title": "Status"
-          },
-          "filename": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Filename"
           },
           "object_id": {
             "anyOf": [
@@ -4338,6 +6110,97 @@
           "metadata"
         ],
         "title": "Body_upload_file_files_post"
+      },
+      "BulkDecisionRequest": {
+        "properties": {
+          "ids": {
+            "items": {
+              "type": "integer",
+              "minimum": 1.0
+            },
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Ids"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ids"
+        ],
+        "title": "BulkDecisionRequest"
+      },
+      "BulkDecisionResponse": {
+        "properties": {
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/BulkOutcome"
+            },
+            "type": "array",
+            "title": "Results"
+          }
+        },
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "title": "BulkDecisionResponse"
+      },
+      "BulkOutcome": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "status_code": {
+            "type": "integer",
+            "title": "Status Code"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "action": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ActionResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "ok",
+          "status_code"
+        ],
+        "title": "BulkOutcome"
       },
       "ChangePasswordRequest": {
         "properties": {
@@ -4463,24 +6326,6 @@
         "title": "ChromiumAppBoundKeyCredential",
         "description": "Chromium App-Bound-Encryption key credential."
       },
-      "CleanupRequest": {
-        "properties": {
-          "expiration": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Expiration"
-          }
-        },
-        "type": "object",
-        "title": "CleanupRequest",
-        "description": "Cleanup parameters: delete files that expired before ``expiration`` (an ISO datetime with a timezone),\neverything (``\"all\"``), or, when omitted, files that have expired as of now."
-      },
       "CliAuthorizeRequest": {
         "properties": {
           "code_challenge": {
@@ -4536,6 +6381,20 @@
           "code"
         ],
         "title": "CliAuthorizeResponse"
+      },
+      "CliChallengeStatus": {
+        "properties": {
+          "allowed": {
+            "type": "boolean",
+            "title": "Allowed",
+            "description": "Whether this challenge was allowed already: it can't be again"
+          }
+        },
+        "type": "object",
+        "required": [
+          "allowed"
+        ],
+        "title": "CliChallengeStatus"
       },
       "CliLoginResponse": {
         "properties": {
@@ -5062,6 +6921,116 @@
         ],
         "title": "CreateConnectorRequest"
       },
+      "CreateGrantRequest": {
+        "properties": {
+          "user_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Id",
+            "description": "The account to give the grant to (or group_id)"
+          },
+          "group_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group Id",
+            "description": "The group to give the grant to (or user_id)"
+          },
+          "role_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Role Id",
+            "description": "A project role"
+          },
+          "starts_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Starts At",
+            "description": "Omitted: now"
+          },
+          "ends_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ends At",
+            "description": "Omitted: until the project ends"
+          },
+          "retention_access": {
+            "type": "boolean",
+            "title": "Retention Access",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "role_id"
+        ],
+        "title": "CreateGrantRequest"
+      },
+      "CreateGroupRequest": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1,
+            "pattern": "^\\S(.*\\S)?$",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 1000,
+            "title": "Description",
+            "default": ""
+          },
+          "oidc_group": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Oidc Group",
+            "description": "The identity provider's group whose members this group follows at each single sign-on"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "CreateGroupRequest"
+      },
       "CreateProjectRequest": {
         "properties": {
           "name": {
@@ -5076,12 +7045,75 @@
             "maxLength": 2000,
             "title": "Description",
             "default": ""
+          },
+          "ends_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Ends At",
+            "description": "ISO 8601 with a timezone. Must be in the future."
+          },
+          "raw_retention_days": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 36500.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw Retention Days",
+            "description": "Omitted: DEFAULT_RAW_RETENTION_DAYS"
+          },
+          "retained_retention_days": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 36500.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retained Retention Days",
+            "description": "Omitted: DEFAULT_RETAINED_RETENTION_DAYS. At least raw_retention_days."
+          },
+          "lead": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lead",
+            "description": "An account to make the project's first Lead (a grant of the role Lead, until the end)"
+          },
+          "tools": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "boolean"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tools",
+            "description": "Tools switched on or off in the project (GET /workspaces lists them). Tools left out take their default: on, unless the tool sends data outside Nemesis."
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "name"
+          "name",
+          "ends_at"
         ],
         "title": "CreateProjectRequest"
       },
@@ -5093,6 +7125,14 @@
             "minLength": 1,
             "pattern": "^\\S(.*\\S)?$",
             "title": "Name"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "system",
+              "project"
+            ],
+            "title": "Kind"
           },
           "description": {
             "type": "string",
@@ -5111,7 +7151,8 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "name"
+          "name",
+          "kind"
         ],
         "title": "CreateRoleRequest"
       },
@@ -5312,43 +7353,23 @@
         ],
         "title": "CreatedTokenResponse"
       },
-      "DecompileRequest": {
+      "DecisionRequest": {
         "properties": {
-          "object_id": {
-            "type": "string",
-            "format": "uuid",
-            "title": "Object Id"
-          },
-          "decompiler": {
-            "type": "string",
-            "pattern": "^[a-z][a-z0-9_]{0,31}$",
-            "title": "Decompiler"
-          },
-          "resolve_symbols": {
-            "type": "boolean",
-            "title": "Resolve Symbols",
-            "default": true
-          },
-          "options": {
-            "patternProperties": {
-              "^[a-z][a-z0-9_]{0,31}$": {
+          "note": {
+            "anyOf": [
+              {
                 "type": "string",
-                "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$"
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
               }
-            },
-            "type": "object",
-            "maxProperties": 16,
-            "title": "Options",
-            "default": {}
+            ],
+            "title": "Note"
           }
         },
         "type": "object",
-        "required": [
-          "object_id",
-          "decompiler"
-        ],
-        "title": "DecompileRequest",
-        "description": "web_api -> decompiler_service (decompiler/decompile_request)."
+        "title": "DecisionRequest"
       },
       "DecompileResponse": {
         "properties": {
@@ -5387,6 +7408,43 @@
           "resolve_symbols"
         ],
         "title": "DecompileResponse"
+      },
+      "DecompileStart": {
+        "properties": {
+          "object_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Object Id"
+          },
+          "decompiler": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,31}$",
+            "title": "Decompiler"
+          },
+          "resolve_symbols": {
+            "type": "boolean",
+            "title": "Resolve Symbols",
+            "default": true
+          },
+          "options": {
+            "patternProperties": {
+              "^[a-z][a-z0-9_]{0,31}$": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$"
+              }
+            },
+            "type": "object",
+            "maxProperties": 16,
+            "title": "Options"
+          }
+        },
+        "type": "object",
+        "required": [
+          "object_id",
+          "decompiler"
+        ],
+        "title": "DecompileStart",
+        "description": "A user's request to decompile a file (POST /decompilations)."
       },
       "DecompilerInfo": {
         "properties": {
@@ -5684,6 +7742,88 @@
         ],
         "title": "ErrorResponse"
       },
+      "ExpungeProblemResponse": {
+        "properties": {
+          "project": {
+            "type": "string",
+            "title": "Project"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Project Id"
+          },
+          "stage": {
+            "type": "string",
+            "enum": [
+              "raw",
+              "retained"
+            ],
+            "title": "Stage",
+            "description": "The data due to be deleted: raw, then retained"
+          },
+          "due_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Due At",
+            "description": "When it was due"
+          },
+          "attempts": {
+            "type": "integer",
+            "title": "Attempts",
+            "description": "Runs that failed so far"
+          },
+          "last_error_class": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error Class",
+            "description": "The kind of the last failure (no message is kept)"
+          },
+          "overdue": {
+            "type": "boolean",
+            "title": "Overdue",
+            "description": "More than a day past due"
+          },
+          "failing": {
+            "type": "boolean",
+            "title": "Failing",
+            "description": "Failed often enough to need a look"
+          }
+        },
+        "type": "object",
+        "required": [
+          "project",
+          "project_id",
+          "stage",
+          "due_at",
+          "attempts",
+          "last_error_class",
+          "overdue",
+          "failing"
+        ],
+        "title": "ExpungeProblemResponse"
+      },
+      "ExpungeProjectRequest": {
+        "properties": {
+          "confirm_name": {
+            "type": "string",
+            "title": "Confirm Name",
+            "description": "The project's name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "confirm_name"
+        ],
+        "title": "ExpungeProjectRequest"
+      },
       "FailedWorkflowsResponse": {
         "properties": {
           "failed_count": {
@@ -5732,6 +7872,432 @@
         ],
         "title": "FileWithMetadataResponse",
         "description": "Response for combined file and metadata uploads"
+      },
+      "GrantEventResponse": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "grant_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Grant Id"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project"
+          },
+          "event": {
+            "type": "string",
+            "enum": [
+              "granted",
+              "changed",
+              "revoked",
+              "removed"
+            ],
+            "title": "Event"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "At"
+          },
+          "actor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor",
+            "description": "Username of who did it, as it was then (null: removed with an account)"
+          },
+          "subject_kind": {
+            "type": "string",
+            "enum": [
+              "user",
+              "group"
+            ],
+            "title": "Subject Kind"
+          },
+          "subject_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Subject Id"
+          },
+          "subject_name": {
+            "type": "string",
+            "title": "Subject Name"
+          },
+          "role_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Role Id"
+          },
+          "role_name": {
+            "type": "string",
+            "title": "Role Name"
+          },
+          "starts_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Starts At"
+          },
+          "ends_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ends At"
+          },
+          "retention_access": {
+            "type": "boolean",
+            "title": "Retention Access"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "grant_id",
+          "project",
+          "event",
+          "at",
+          "actor",
+          "subject_kind",
+          "subject_id",
+          "subject_name",
+          "role_id",
+          "role_name",
+          "starts_at",
+          "ends_at",
+          "retention_access"
+        ],
+        "title": "GrantEventResponse"
+      },
+      "GrantResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project",
+            "description": "null: a standing grant, in every project"
+          },
+          "standing": {
+            "type": "boolean",
+            "title": "Standing"
+          },
+          "subject": {
+            "$ref": "#/components/schemas/GrantSubject"
+          },
+          "role": {
+            "$ref": "#/components/schemas/GrantRole"
+          },
+          "starts_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Starts At"
+          },
+          "ends_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ends At",
+            "description": "null: until the project ends"
+          },
+          "retention_access": {
+            "type": "boolean",
+            "title": "Retention Access",
+            "description": "Also holds during the project's retention, until its data is deleted"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "current",
+              "scheduled",
+              "ended",
+              "revoked"
+            ],
+            "title": "Status",
+            "description": "By the grant's own dates: scheduled before starts_at, ended after ends_at. A current grant still gives nothing in a project that has ended (unless retention_access) or whose data is gone."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "changed_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Changed At"
+          },
+          "changed_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Changed By",
+            "description": "Username of who made the grant or its last change"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "project",
+          "standing",
+          "subject",
+          "role",
+          "starts_at",
+          "ends_at",
+          "retention_access",
+          "status",
+          "created_at",
+          "changed_at",
+          "changed_by",
+          "revoked_at"
+        ],
+        "title": "GrantResponse"
+      },
+      "GrantRole": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "GrantRole"
+      },
+      "GrantSubject": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "user",
+              "group"
+            ],
+            "title": "Kind"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "The account's username or the group's name"
+          },
+          "display_name": {
+            "type": "string",
+            "title": "Display Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "id",
+          "name",
+          "display_name"
+        ],
+        "title": "GrantSubject"
+      },
+      "GroupMemberResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "username": {
+            "type": "string",
+            "title": "Username"
+          },
+          "display_name": {
+            "type": "string",
+            "title": "Display Name"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "user",
+              "service"
+            ],
+            "title": "Kind"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role",
+            "description": "Their system role"
+          },
+          "disabled": {
+            "type": "boolean",
+            "title": "Disabled"
+          },
+          "added_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Added At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "username",
+          "display_name",
+          "kind",
+          "role",
+          "disabled",
+          "added_at"
+        ],
+        "title": "GroupMemberResponse"
+      },
+      "GroupResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "oidc_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Oidc Group"
+          },
+          "members": {
+            "type": "integer",
+            "title": "Members"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "description",
+          "oidc_group",
+          "members",
+          "created_at"
+        ],
+        "title": "GroupResponse"
+      },
+      "GroupSummary": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "oidc_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Oidc Group"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "description",
+          "oidc_group"
+        ],
+        "title": "GroupSummary",
+        "description": "A group a grant can be given to."
       },
       "HTTPValidationError": {
         "properties": {
@@ -5941,7 +8507,8 @@
                 "type": "null"
               }
             ],
-            "title": "Role"
+            "title": "Role",
+            "description": "The account's system role"
           },
           "disabled": {
             "type": "boolean",
@@ -5981,7 +8548,8 @@
               "type": "string"
             },
             "type": "array",
-            "title": "Permissions"
+            "title": "Permissions",
+            "description": "The system permissions of the account's system role"
           },
           "active_project": {
             "anyOf": [
@@ -5994,6 +8562,14 @@
             ],
             "title": "Active Project",
             "description": "The project the web interface last worked in, while the user can still reach it (null: none chosen)"
+          },
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/MyProjectResponse"
+            },
+            "type": "array",
+            "title": "Projects",
+            "description": "Every project the caller has access to now (within an API token's project limit)"
           }
         },
         "type": "object",
@@ -6011,71 +8587,82 @@
           "last_login_at",
           "created_at",
           "permissions",
-          "active_project"
+          "active_project",
+          "projects"
         ],
         "title": "MeResponse"
       },
-      "MemberResponse": {
+      "MyProjectResponse": {
         "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
           "id": {
             "type": "string",
             "format": "uuid",
             "title": "Id"
           },
-          "username": {
-            "type": "string",
-            "title": "Username"
-          },
-          "display_name": {
-            "type": "string",
-            "title": "Display Name"
-          },
-          "kind": {
+          "phase": {
             "type": "string",
             "enum": [
-              "user",
-              "service"
+              "active",
+              "retention",
+              "expunging_raw",
+              "raw_expunged",
+              "expunging_retained",
+              "expunged"
             ],
-            "title": "Kind"
+            "title": "Phase"
           },
-          "role": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Role"
-          },
-          "disabled": {
-            "type": "boolean",
-            "title": "Disabled"
-          },
-          "all_projects": {
-            "type": "boolean",
-            "title": "All Projects",
-            "description": "Their role reaches every project without being assigned"
-          },
-          "added_at": {
+          "ends_at": {
             "type": "string",
             "format": "date-time",
-            "title": "Added At"
+            "title": "Ends At",
+            "description": "When work on the project ends"
+          },
+          "raw_expunge_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Raw Expunge At",
+            "description": "When the project's data is deleted"
+          },
+          "access_ends_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Access Ends At",
+            "description": "When the caller's access ends unless a grant changes: the latest end of their grants in force"
+          },
+          "permissions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Permissions",
+            "description": "The project and tool permissions the caller holds there now"
+          },
+          "assistants_missing": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Assistants Missing",
+            "description": "Read permissions the AI assistants use that the caller lacks there: their answers leave that data out"
           }
         },
         "type": "object",
         "required": [
+          "name",
           "id",
-          "username",
-          "display_name",
-          "kind",
-          "role",
-          "disabled",
-          "all_projects",
-          "added_at"
+          "phase",
+          "ends_at",
+          "raw_expunge_at",
+          "access_ends_at",
+          "permissions",
+          "assistants_missing"
         ],
-        "title": "MemberResponse"
+        "title": "MyProjectResponse",
+        "description": "A project the caller has access to now, with what they may do there."
       },
       "NtlmHashCredentialKey": {
         "properties": {
@@ -6185,18 +8772,52 @@
             "type": "string",
             "title": "Name"
           },
-          "requires": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Requires"
+          "group": {
+            "type": "string",
+            "enum": [
+              "system",
+              "project",
+              "tool"
+            ],
+            "title": "Group"
+          },
+          "tool": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool",
+            "description": "The tool it is an action of (tool permissions)"
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace",
+            "description": "The workspace of that tool"
+          },
+          "read": {
+            "type": "boolean",
+            "title": "Read",
+            "description": "A tool action that only reads"
           }
         },
         "type": "object",
         "required": [
           "name",
-          "requires"
+          "group",
+          "tool",
+          "workspace",
+          "read"
         ],
         "title": "PermissionResponse"
       },
@@ -6232,16 +8853,12 @@
                 "type": "null"
               }
             ],
-            "title": "Role"
+            "title": "Role",
+            "description": "Their system role"
           },
           "disabled": {
             "type": "boolean",
             "title": "Disabled"
-          },
-          "all_projects": {
-            "type": "boolean",
-            "title": "All Projects",
-            "description": "Their role reaches every project without being assigned"
           }
         },
         "type": "object",
@@ -6251,11 +8868,10 @@
           "display_name",
           "kind",
           "role",
-          "disabled",
-          "all_projects"
+          "disabled"
         ],
         "title": "PersonResponse",
-        "description": "Someone a project can be assigned to."
+        "description": "Someone a grant can be given to."
       },
       "ProjectResponse": {
         "properties": {
@@ -6263,13 +8879,61 @@
             "type": "string",
             "title": "Name"
           },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id",
+            "description": "Stands for the project where its name must not appear, such as logs"
+          },
           "description": {
             "type": "string",
             "title": "Description"
           },
-          "archived": {
-            "type": "boolean",
-            "title": "Archived"
+          "starts_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Starts At"
+          },
+          "ends_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Ends At",
+            "description": "When work on the project ends: it takes no new data after this"
+          },
+          "raw_retention_days": {
+            "type": "integer",
+            "title": "Raw Retention Days",
+            "description": "Days after ends_at that the project's data is kept"
+          },
+          "retained_retention_days": {
+            "type": "integer",
+            "title": "Retained Retention Days",
+            "description": "Days after ends_at that anonymized and metadata-only data is kept"
+          },
+          "raw_expunge_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Raw Expunge At",
+            "description": "When the project's data is deleted"
+          },
+          "retained_expunge_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Retained Expunge At",
+            "description": "When what was retained after that is deleted too"
+          },
+          "phase": {
+            "type": "string",
+            "enum": [
+              "active",
+              "retention",
+              "expunging_raw",
+              "raw_expunged",
+              "expunging_retained",
+              "expunged"
+            ],
+            "title": "Phase",
+            "description": "active until ends_at, then retention until the data is deleted, then where the deletion stands"
           },
           "created_at": {
             "type": "string",
@@ -6278,18 +8942,89 @@
           },
           "members": {
             "type": "integer",
-            "title": "Members"
+            "title": "Members",
+            "description": "Grants in this project that are not revoked (standing grants not counted)"
+          },
+          "permissions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Permissions",
+            "description": "The project and tool permissions the caller holds there now"
+          },
+          "access_ends_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Access Ends At",
+            "description": "When the caller's access ends (null: they have none now)"
           }
         },
         "type": "object",
         "required": [
           "name",
+          "id",
           "description",
-          "archived",
+          "starts_at",
+          "ends_at",
+          "raw_retention_days",
+          "retained_retention_days",
+          "raw_expunge_at",
+          "retained_expunge_at",
+          "phase",
           "created_at",
-          "members"
+          "members",
+          "permissions",
+          "access_ends_at"
         ],
         "title": "ProjectResponse"
+      },
+      "ProjectToolResponse": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "workspace": {
+            "type": "string",
+            "title": "Workspace"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "description": "Switched on in this project"
+          },
+          "enabled_globally": {
+            "type": "boolean",
+            "title": "Enabled Globally",
+            "description": "Switched on for the deployment: usable only when both are on"
+          },
+          "sends_data_out": {
+            "type": "boolean",
+            "title": "Sends Data Out"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "title",
+          "workspace",
+          "enabled",
+          "enabled_globally",
+          "sends_data_out"
+        ],
+        "title": "ProjectToolResponse"
       },
       "QueueMetrics": {
         "properties": {
@@ -6465,13 +9200,28 @@
             "type": "string",
             "title": "Name"
           },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "system",
+              "project"
+            ],
+            "title": "Kind",
+            "description": "system: one per account; project: held through grants"
+          },
           "description": {
             "type": "string",
             "title": "Description"
           },
           "builtin": {
             "type": "boolean",
-            "title": "Builtin"
+            "title": "Builtin",
+            "description": "One of the roles every deployment starts with"
+          },
+          "editable": {
+            "type": "boolean",
+            "title": "Editable",
+            "description": "Whether its permissions can be changed (not the system role Admin)"
           },
           "permissions": {
             "items": {
@@ -6482,17 +9232,32 @@
           },
           "users": {
             "type": "integer",
-            "title": "Users"
+            "title": "Users",
+            "description": "Accounts holding it (system roles)"
+          },
+          "grants": {
+            "type": "integer",
+            "title": "Grants",
+            "description": "Grants not revoked that give it (project roles)"
+          },
+          "retention_access_default": {
+            "type": "boolean",
+            "title": "Retention Access Default",
+            "description": "Grants of it keep access during the project's retention unless the granter says otherwise (the grant dialog's initial value; each grant stores its own)"
           }
         },
         "type": "object",
         "required": [
           "id",
           "name",
+          "kind",
           "description",
           "builtin",
+          "editable",
           "permissions",
-          "users"
+          "users",
+          "grants",
+          "retention_access_default"
         ],
         "title": "RoleResponse"
       },
@@ -6539,6 +9304,20 @@
           "project"
         ],
         "title": "SetActiveProjectRequest"
+      },
+      "SetToolRequest": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "title": "SetToolRequest"
       },
       "Sha1CredentialKey": {
         "properties": {
@@ -6934,6 +9713,68 @@
         ],
         "title": "TokenResponse"
       },
+      "ToolResponse": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "workspace": {
+            "type": "string",
+            "title": "Workspace"
+          },
+          "sends_data_out": {
+            "type": "boolean",
+            "title": "Sends Data Out",
+            "description": "Sends project data outside Nemesis: starts off in new projects"
+          },
+          "default_in_project": {
+            "type": "boolean",
+            "title": "Default In Project",
+            "description": "Whether it starts switched on in a new project"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "description": "Switched on for the deployment"
+          },
+          "permissions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Permissions"
+          },
+          "read_permissions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Read Permissions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "title",
+          "description",
+          "workspace",
+          "sends_data_out",
+          "default_in_project",
+          "enabled",
+          "permissions",
+          "read_permissions"
+        ],
+        "title": "ToolResponse"
+      },
       "TopFinding": {
         "properties": {
           "finding_id": {
@@ -6990,6 +9831,28 @@
         ],
         "title": "TopFinding"
       },
+      "TransformUploadResponse": {
+        "properties": {
+          "action_id": {
+            "type": "integer",
+            "title": "Action Id"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "result": {
+            "title": "Result"
+          }
+        },
+        "type": "object",
+        "required": [
+          "action_id",
+          "status",
+          "result"
+        ],
+        "title": "TransformUploadResponse"
+      },
       "UpdateConnectorRequest": {
         "properties": {
           "description": {
@@ -7020,6 +9883,108 @@
         "type": "object",
         "title": "UpdateConnectorRequest"
       },
+      "UpdateGrantRequest": {
+        "properties": {
+          "role_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role Id"
+          },
+          "starts_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Starts At"
+          },
+          "ends_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ends At"
+          },
+          "retention_access": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retention Access"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "UpdateGrantRequest",
+        "description": "Only the fields sent change. `ends_at: null` makes the grant last until the project ends."
+      },
+      "UpdateGroupRequest": {
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255,
+                "minLength": 1,
+                "pattern": "^\\S(.*\\S)?$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "oidc_group": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Oidc Group"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "UpdateGroupRequest",
+        "description": "Only the fields sent change; `oidc_group: null` stops following the identity provider."
+      },
       "UpdateProjectRequest": {
         "properties": {
           "description": {
@@ -7034,17 +9999,56 @@
             ],
             "title": "Description"
           },
-          "archived": {
+          "ends_at": {
             "anyOf": [
               {
-                "type": "boolean"
+                "type": "string",
+                "format": "date-time"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Archived",
-            "description": "An archived project stays readable but takes no new data"
+            "title": "Ends At",
+            "description": "ISO 8601 with a timezone"
+          },
+          "raw_retention_days": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 36500.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw Retention Days"
+          },
+          "retained_retention_days": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 36500.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retained Retention Days"
+          },
+          "confirm_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirm Name",
+            "description": "The project's name, required when the new dates would delete its data now"
           }
         },
         "additionalProperties": false,
@@ -7194,7 +10198,8 @@
                 "type": "null"
               }
             ],
-            "title": "Role"
+            "title": "Role",
+            "description": "The account's system role"
           },
           "disabled": {
             "type": "boolean",
@@ -7234,7 +10239,8 @@
               "type": "string"
             },
             "type": "array",
-            "title": "Permissions"
+            "title": "Permissions",
+            "description": "The system permissions of the account's system role"
           }
         },
         "type": "object",
@@ -7488,20 +10494,31 @@
         ],
         "title": "WorkflowStatusResponse"
       },
-      "YaraReloadResponse": {
+      "WorkspaceResponse": {
         "properties": {
-          "message": {
+          "name": {
             "type": "string",
-            "title": "Message",
-            "description": "Status message for Yara rules reload"
+            "title": "Name"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "tools": {
+            "items": {
+              "$ref": "#/components/schemas/ToolResponse"
+            },
+            "type": "array",
+            "title": "Tools"
           }
         },
         "type": "object",
         "required": [
-          "message"
+          "name",
+          "title",
+          "tools"
         ],
-        "title": "YaraReloadResponse",
-        "description": "Model representing Yara rules reload response"
+        "title": "WorkspaceResponse"
       }
     }
   },

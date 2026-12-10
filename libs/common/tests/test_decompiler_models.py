@@ -55,18 +55,19 @@ class TestSymbolStore:
 
 class TestDecompileRequest:
     def test_defaults_to_resolving_symbols(self):
-        assert DecompileRequest(object_id=UUID(OID), decompiler="kuna").resolve_symbols is True
+        assert DecompileRequest(object_id=UUID(OID), project="p", decompiler="kuna").resolve_symbols is True
 
     @pytest.mark.parametrize("name", ["Kuna", "../kuna", "", "a" * 33, "ida pro"])
     def test_bad_decompiler_names_are_rejected(self, name):
         with pytest.raises(ValidationError):
-            DecompileRequest(object_id=UUID(OID), decompiler=name)
+            DecompileRequest(object_id=UUID(OID), project="p", decompiler=name)
 
 
 def _result(**over):
     meta = {"decompiler": "kuna", "status": "completed", "file_name": "a.zip", "display_title": "Decompilation"}
     data = {
         "object_id": OID,
+        "project": "p",
         "module_name": "decompiler",
         "decompiler": "kuna",
         "status": "completed",
@@ -119,7 +120,7 @@ class TestRunInProgress:
     def test_placeholder_is_a_queued_decompilation_without_a_file(self):
         requested = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
         placeholder = decompilation_placeholder(
-            DecompileRequest(object_id=UUID(OID), decompiler="kuna", resolve_symbols=False), requested
+            DecompileRequest(object_id=UUID(OID), project="p", decompiler="kuna", resolve_symbols=False), requested
         )
         assert placeholder.type == "decompilation"
         assert placeholder.object_id == decompilation_placeholder_id(UUID(OID), "kuna")
@@ -226,20 +227,22 @@ class TestDecompilerOptions:
     )
     def test_request_options_are_names_and_plain_values(self, options):
         with pytest.raises(ValidationError):
-            DecompileRequest(object_id=UUID(OID), decompiler="kuna", options=options)
+            DecompileRequest(object_id=UUID(OID), project="p", decompiler="kuna", options=options)
 
     def test_request_options_default_to_none(self):
-        request = DecompileRequest(object_id=UUID(OID), decompiler="kuna", options={"mode": "fast", "language": "rust"})
+        request = DecompileRequest(
+            object_id=UUID(OID), project="p", decompiler="kuna", options={"mode": "fast", "language": "rust"}
+        )
         assert request.options == {"mode": "fast", "language": "rust"}
-        assert DecompileRequest(object_id=UUID(OID), decompiler="kuna").options == {}
+        assert DecompileRequest(object_id=UUID(OID), project="p", decompiler="kuna").options == {}
 
     def test_the_placeholder_records_the_requested_options(self):
-        request = DecompileRequest(object_id=UUID(OID), decompiler="kuna", options={"mode": "fast"})
+        request = DecompileRequest(object_id=UUID(OID), project="p", decompiler="kuna", options={"mode": "fast"})
         metadata = decompilation_placeholder(request, datetime(2026, 12, 1, tzinfo=UTC)).metadata
         assert metadata.options == {"mode": "fast"}
         assert (
             decompilation_placeholder(
-                DecompileRequest(object_id=UUID(OID), decompiler="kuna"), datetime(2026, 12, 1, tzinfo=UTC)
+                DecompileRequest(object_id=UUID(OID), project="p", decompiler="kuna"), datetime(2026, 12, 1, tzinfo=UTC)
             ).metadata.options
             is None
         )

@@ -28,6 +28,7 @@ from common.models import (
     DECOMPILATION_RUNNING_STALE_SECONDS,
     DECOMPILER_NAME_PATTERN,
     DecompileRequest,
+    DecompileStart,
     decompilation_placeholder_id,
 )
 from fastapi import HTTPException
@@ -48,13 +49,6 @@ _REFERENCE = "get_reference(topic='decompilers') lists the decompilers, the form
 def _module(decompiler: str) -> str:
     """The module name a decompiler's transforms are stored under (placeholder and result alike)."""
     return f"decompiler:{decompiler}"
-
-
-def _file_project(object_id: UUID) -> str | None:
-    """The project of the file OBJECT_ID as the caller sees it (blocking); None when unknown or not visible."""
-    with read_connection() as conn:
-        row = conn.execute("SELECT project FROM files_enriched WHERE object_id = %s", (object_id,)).fetchone()
-    return row[0] if row is not None else None
 
 
 def _live_run(request: DecompileRequest) -> bool:
@@ -94,18 +88,18 @@ def _refused(error: HTTPException) -> ToolError:
     return ToolError(detail)
 
 
-async def _check(request: DecompileRequest) -> tuple[DecompileRequest, Any]:
+async def _check(start: DecompileStart) -> tuple[DecompileRequest, Any]:
     from web_api import main  # noqa: PLC0415  (imported late: main imports this package)
 
     try:
-        return await main.check_decompilation(request)
+        return await main.check_decompilation(start)
     except HTTPException as e:
         raise _refused(e) from None
 
 
 def _request(
     object_id: str, decompiler: str, resolve_symbols: bool, options: Mapping[str, Any] | None
-) -> DecompileRequest:
+) -> DecompileStart:
     try:
         oid = UUID(str(object_id).strip())
     except ValueError:
@@ -113,7 +107,7 @@ def _request(
     if not isinstance(decompiler, str) or not _DECOMPILER_NAME.fullmatch(decompiler):
         raise ToolError(f"decompiler must be a decompiler's name: {_REFERENCE}.")
     try:
-        return DecompileRequest(
+        return DecompileStart(
             object_id=oid, decompiler=decompiler, resolve_symbols=resolve_symbols, options=dict(options or {})
         )
     except ValidationError:
@@ -132,11 +126,8 @@ async def prepare(
         dict[str, str] | None, Field(description="The decompiler's options; left out ones take their default.")
     ] = None,
 ) -> Prepared:
-    request = _request(object_id, decompiler, resolve_symbols, options)
-    project = await asyncio.to_thread(_file_project, request.object_id)
-    if project is None:
-        raise ToolError("Unknown object_id: no such file, or not one of yours (search_files lists them).")
-    request, _info = await _check(request)
+    start = _request(object_id, decompiler, resolve_symbols, options)
+    request, _info = await _check(start)
     if await asyncio.to_thread(_live_run, request):
         raise ToolError(
             f"A decompilation with {request.decompiler} is already queued or running for this file: "
@@ -149,7 +140,7 @@ async def prepare(
         "options": dict(request.options),
     }
     symbols = ", with symbols from the symbol stores" if request.resolve_symbols else ""
-    return Prepared(arguments, project, f"Decompile one file with {request.decompiler}{symbols}")
+    return Prepared(arguments, request.project, f"Decompile one file with {request.decompiler}{symbols}")
 
 
 async def perform(execution: Execution, arguments: dict[str, Any]) -> Performed:
@@ -157,10 +148,10 @@ async def perform(execution: Execution, arguments: dict[str, Any]) -> Performed:
     and the request on the queue. A run of this decompiler started meanwhile is refused by the placeholder's upsert."""
     from web_api import main  # noqa: PLC0415  (imported late: main imports this package)
 
-    request = _request(
+    start = _request(
         arguments["object_id"], arguments["decompiler"], bool(arguments["resolve_symbols"]), arguments.get("options")
     )
-    request, info = await _check(request)
+    request, info = await _check(start)
     try:
         started = await main.queue_decompilation(request, info)
     except HTTPException as e:

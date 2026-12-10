@@ -30,8 +30,6 @@ spec:
           env:
             - name: APP_ID
               value: {{ .Values.housekeeping.dapr.appId | quote }}
-            - name: DEFAULT_EXPIRATION_DAYS
-              value: {{ .Values.nemesis.defaultExpirationDays | quote }}
             - name: DAPR_GRPC_PORT
               value: "50001"
             {{- include "nemesis.daprApiTokenEnv" . | nindent 12 }}
@@ -41,6 +39,9 @@ spec:
               value: {{ .Values.nemesis.logLevel | quote }}
             - name: CLEANUP_SCHEDULE
               value: {{ .Values.housekeeping.env.cleanupSchedule | quote }}
+            # Whether the agents service is deployed: an expunge asks it too to drop the project's workflows
+            - name: NEMESIS_LLM
+              value: {{ ternary "enabled" "disabled" .Values.llm.enabled | quote }}
             {{- include "nemesis.postgresEnv" . | nindent 12 }}
             {{- include "nemesis.s3Env" (dict "context" . "service" "housekeeping") | nindent 12 }}
           resources:

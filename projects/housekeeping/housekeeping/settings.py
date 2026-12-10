@@ -5,8 +5,8 @@ from apscheduler.triggers.cron import CronTrigger
 from common.settings import (
     DaprSettings,
     DbPoolSettings,
+    LlmSettings,
     LoggingSettings,
-    PositiveInt,
     StorageSettings,
     TracingSettings,
     cached_settings,
@@ -14,9 +14,7 @@ from common.settings import (
 from pydantic import field_validator
 
 
-class Settings(LoggingSettings, TracingSettings, DaprSettings, DbPoolSettings, StorageSettings):
-    # Files are deleted this long after submission; a project with no files is kept this long after its last update
-    default_expiration_days: PositiveInt = 100
+class Settings(LoggingSettings, TracingSettings, DaprSettings, DbPoolSettings, StorageSettings, LlmSettings):
     cleanup_schedule: str = "*/5 * * * *"  # crontab: when the cleanup runs
 
     @field_validator("cleanup_schedule")

@@ -1,6 +1,6 @@
 # Users, Roles and Access
 
-Every request to Nemesis is made as a user. A user signs in with a password or through single sign-on, has one role, and reaches the data of the projects they are assigned to. This page describes how that works and how to set it up.
+Every request to Nemesis is made as a user. A user signs in with a password or through single sign-on, has one system role, and reaches the data of projects through grants of project roles. This page describes how that works and how to set it up.
 
 - [Signing in](#signing-in)
 - [Roles and permissions](#roles-and-permissions)
@@ -25,86 +25,141 @@ Open Nemesis (`NEMESIS_URL`, by default `https://localhost:7443/`) and sign in w
 
 **Password sign-in can be turned off.** With single sign-on configured, set `NEMESIS_LOCAL_LOGIN=false` and the server refuses every password sign-in.
 
-A user's role, projects and disabled state are read from the database on every request. A change applies to requests already signed in, including open GraphQL subscriptions. Signing out, a password change or a revoked API token ends REST access at once; an open GraphQL subscription connection is checked only when it opens, and closes within 5 minutes (the web interface reconnects by itself with its current token).
+A user's roles, grants, groups and disabled state, and the tool switches, are read from the database on every request. A change applies to requests already signed in, including open GraphQL subscriptions. Signing out, a password change or a revoked API token ends REST access at once; an open GraphQL subscription connection is checked only when it opens, and closes within 5 minutes (the web interface reconnects by itself with its current token).
 
 ## Roles and permissions
 
-A user has one role. A role is a named set of permissions.
+Access has two levels.
+
+- **A system role**, one per account, holds Nemesis-wide permissions: managing accounts, roles, standing grants and tool switches, creating projects, settings, the operations tools.
+- **Project roles** are held through [grants](#grants), each in one project (or, for a standing grant, in every project). They hold the permissions to work in a project and on its data. A person's grants add up: two roles in the same project give the permissions of both.
+
+Every role is an explicit list of permissions; nothing is given by rule.
+
+### System permissions
 
 | Permission | Allows |
 |---|---|
-| `files:Read` | View and download files, their enrichments and transforms |
-| `files:Upload` | Submit files and containers |
-| `files:Annotate` | Tag files, leave feedback, dismiss a suggested collection |
-| `findings:Read` | View findings |
-| `findings:Triage` | Triage findings |
-| `credentials:Read` | View browser logins and cookies, and DPAPI key material |
-| `credentials:Submit` | Submit DPAPI credentials (passwords, hashes, keys) |
-| `enrichments:Run` | Run an enrichment on a file again |
-| `agents:Run` | Run the AI agents on a file (summaries, credential analysis, translation, ...) |
-| `reports:Read` | View and generate reports |
-| `chatbot:Use` | Use the chatbot, and connect to [connectors](#connectors) |
-| `yara:Manage` | Add, change and delete YARA rules |
-| `settings:Manage` | Alert settings, agent prompts, symbol stores |
-| `system:Read` | Queues, workflows, storage and service status |
-| `system:Cleanup` | Delete data |
-| `system:Operate` | Open the [operations tools](#the-operations-tools) (Grafana, RabbitMQ, LiteLLM, Phoenix; Hasura's console in development). Requires `projects:AccessAll`: they show every project's data |
-| `projects:Manage` | Create projects and assign people to them. Requires `projects:AccessAll` |
-| `projects:AccessAll` | Reach every project without being assigned to it |
 | `users:Manage` | Create, change, disable and delete accounts |
+| `groups:Manage` | Create groups and set their members |
 | `roles:Manage` | Create, change and delete roles |
+| `grants:ManageStanding` | Give, change and revoke standing grants (every project) |
+| `projects:Create` | Create projects |
+| `tools:ManageGlobal` | Switch a tool on or off for the whole deployment |
+| `settings:Manage` | Alert settings, agent prompts (and the list of agents), symbol stores, and setting up [connectors](#connectors) |
+| `yara:Manage` | List, add, change and delete YARA rules |
+| `system:Read` | Queues, workflows, storage and service status, AI spend |
+| `system:Operate` | Open the [operations tools](#the-operations-tools); run bulk enrichments over every project |
+| `system:Reset` | Delete all data |
 | `tokens:Manage` | Create and revoke your own API tokens |
-| `connectors:Manage` | Add, switch off and delete connectors |
-| `findings:Create` | Raise a finding on a file through the MCP server's write tools |
-| `transforms:Create` | Attach a document (a translation, a summary) to a file through the MCP server's write tools |
-| `actions:Approve` | Approve or reject other users' queued [MCP writes](mcp.md#write-tools-and-approval), in the projects you can see (approving your own needs only the tool's permission) |
+| `connectors:Manage` | Connect your own account to connectors |
 
-The last three are for the MCP server's write tools only: nothing uses them while `MCP_ENABLE_WRITE_TOOLS` is off, and no write tool exists yet.
+### Project permissions
 
-Three roles are built in. They are written to the database at every start and can't be edited.
-
-| Role | Permissions |
+| Permission | Allows |
 |---|---|
-| **Operator** | `files:Read`, `files:Upload`, `files:Annotate`, `findings:Read`, `findings:Triage`, `credentials:Read`, `credentials:Submit`, `enrichments:Run`, `agents:Run`, `tokens:Manage`, `findings:Create`, `transforms:Create`. Only in the projects they are assigned to. |
-| **Manager** | Everything an Operator has, plus `projects:AccessAll`, `projects:Manage`, `reports:Read`, `chatbot:Use`, `yara:Manage`, `system:Read`, `actions:Approve`. |
-| **Admin** | Every permission. |
+| `project:View` | See the project's grants, tools and access history |
+| `project:ManageMembers` | Give, change and revoke grants in the project |
+| `project:ManageTools` | Switch tools on or off in the project |
+| `project:ManageLifecycle` | Change the project's description, end date and retention; delete its data now |
 
-**Custom roles.** Holders of `roles:Manage` create further roles under **Settings > Roles** from the permissions above.
+### Tool permissions
 
-Three rules limit what a role can be and who can hand it out:
+Tools are grouped in workspaces. The **File Triage** workspace has these tools and actions (the read actions are marked):
 
-- A user can only hand out permissions they hold themselves, whether by assigning a role or by creating or editing one.
-- A user can only change an account whose role is within their own permissions.
-- Some permissions reach every project whatever the user's assignments, so a role can only hold them together with `projects:AccessAll`, and an API token limited to some projects can't use them: `chatbot:Use` and `system:Operate` (they read data without a project filter), `system:Cleanup` (it deletes data of every project), `users:Manage` (it sets passwords and issues service-account tokens for accounts in any project), and `projects:Manage` (project names are unique across all projects, so creating one would reveal the names of projects the creator can't see).
-- `chatbot:Use` also needs `files:Read`, `findings:Read` and `credentials:Read`: the chatbot's tools read files, findings and decrypted credentials.
+| Tool | Permissions |
+|---|---|
+| Files (`files`) | `files:List` (read), `files:View` (read), `files:Download` (read), `files:Upload`, `files:MarkViewed`, `files:Tag`, `files:RunEnrichment`, `files:Link`, `files:AddTransform` |
+| Findings (`findings`) | `findings:List` (read), `findings:View` (read), `findings:Triage`, `findings:Create` |
+| Credentials (`credentials`) | `credentials:ViewDpapi` (read), `credentials:SubmitDpapi`, `credentials:ViewChromium` (read) |
+| Reports (`reports`) | `reports:View` (read), `reports:Generate` |
+| AI assistants (`assistants`) | `assistants:Chat` (read), `assistants:RunAnalysis`, `assistants:RunTriage` |
+| MCP server (`mcp`) | `mcp:ApproveActions` |
 
-A user without a role can sign in and do nothing.
+What each permission shows in the database: `files:List` the files, their workflows, listings, links, feedback and view history; `files:View` their content in the file viewer, enrichments, transforms and text content (and document search); `files:Download` saving a file out of Nemesis (`GET /api/files/{object_id}?download=true`; reading content without it needs only `files:View`); `findings:List` findings and their triage history; `credentials:ViewChromium` browser logins, cookies, history, downloads and keys; `credentials:ViewDpapi` DPAPI key material. `GET /api/workspaces` lists the workspaces, tools and permissions; `GET /api/permissions` the whole catalogue.
+
+The [MCP server](mcp.md) uses the same permissions: its read tools those of the data they read, its write tools those of the matching action (`findings:Triage`, `files:Tag`, `findings:Create`, `files:AddTransform`, `files:RunEnrichment`, `credentials:SubmitDpapi`). `findings:Create` and `files:AddTransform` are used only by the MCP server's write tools. `mcp:ApproveActions` allows approving or rejecting other users' queued [MCP writes](mcp.md#write-tools-and-approval) in the project (deciding your own needs only the tool's permission).
+
+### The roles a deployment starts with
+
+They are written when missing at every start. They can be edited afterwards, except the system role **Admin**, which is rewritten at every start with every system permission. They can't be deleted.
+
+| System role | Permissions |
+|---|---|
+| **Admin** | Every system permission |
+| **Project Creator** | `projects:Create`, `tokens:Manage`, `connectors:Manage` |
+| **Member** | `tokens:Manage`, `connectors:Manage` |
+
+| Project role | Permissions |
+|---|---|
+| **Project Manager** | `project:View`, `project:ManageMembers`, `project:ManageLifecycle`: runs the project without access to its data |
+| **Lead** | Every project and tool permission |
+| **Operator** | `project:View` and every tool permission except the MCP server's (`mcp:ApproveActions`) |
+| **Op Support** | `project:View`, `project:ManageTools`, `project:ManageLifecycle` and the read permissions; its grants keep access through the project's retention by default |
+| **`<Tool>` Viewer** | The tool's read permissions (for example **Files Viewer**); none for the MCP server, which has no read permission |
+| **`<Tool>` Operator** | All of the tool's permissions (for example **Findings Operator**) |
+
+The first administrator (`NEMESIS_USER`) is an Admin with a standing grant of Lead that keeps access through retention, given once at the first start.
+
+**Custom roles.** Holders of `roles:Manage` create further roles under **Settings > Roles**, of either kind. A system role can only hold system permissions, a project role only project and tool permissions. A user can only create, edit or assign a system role whose permissions they hold, and can only change an account whose system role is within their own permissions. A project role gives nothing until a grant gives it, so `roles:Manage` is enough to define one.
+
+A user without a system role can sign in, and works in the projects their grants give them.
 
 ## Projects
 
-All collected data belongs to a project. A new deployment starts with one project, `default`. Further projects are created before data is sent to them, under **Settings > Projects** (`projects:Manage`), and people are assigned to it there.
+All collected data belongs to a project. A new deployment starts with one project, `default`. Further projects are created before data is sent to them, under **Settings > Projects** (`projects:Create`). Creating a project gives its creator no access to it: the creator names its first **Lead**, and standing grants reach it at once.
 
-- An upload names its project. It is refused when the project does not exist or the caller is not assigned to it.
-- A user sees the files, findings, credentials and everything derived from them only for their projects. A request for an object in another project is answered as if the object did not exist.
-- Users whose role has `projects:AccessAll` reach every project and need no assignment.
-- A project that has received data can't be deleted. It is archived instead, and its data stays readable.
+- An upload names its project. It is refused when the project does not exist, or the caller has no `files:Upload` there.
+- A user sees the files, findings, credentials and everything derived from them only in the projects where their grants give the permission for them, and only while the tool is switched on. A request for an object they can't see is answered as if the object did not exist.
+- A project has an end date. After it the project takes no new data; its data stays until the project's retention ends, and is then deleted ([Housekeeping](housekeeping.md)). Only grants with **retention access** reach it during its retention.
+- Projects are not deleted. Their data is deleted when the retention ends, or at once with **Delete project data now** (`project:ManageLifecycle`); the project, its grants and their history stay.
 
-**The active project.** The web interface works in one project at a time, chosen on the Dashboard or under **Settings > Profile**. Every page shows only that project's data, and uploads and DPAPI credentials go to it. An archived project can be chosen to look at, but takes no new data. The choice is kept on the user's account (`PUT /api/auth/me/project`, returned as `active_project` by `GET /api/auth/me`), so every browser and every sign-in starts in it. Until a project is chosen, or when the chosen one is deleted or the user loses access to it, the pages ask the user to choose one of their projects, or say they need to be assigned to one; Settings and Help stay usable. The web interface checks the user's projects again when its tab regains focus and every five minutes, so a project lost during a session is noticed then (until then that project's requests return nothing).
+### Grants
 
-The web interface names the active project in an `X-Nemesis-Project` header (URL-encoded) on each request. web-api narrows the request's database role to that project, and Hasura's auth hook names it in the `X-Hasura-Projects` session variable, which every row filter checks. The header only narrows: it never reaches a project the caller isn't assigned to. A client that doesn't send it (the CLI, the connectors, scripts) reaches all of the caller's projects. A browser session (the web interface's sign-in) must send it: web-api answers 400 to a session request that names no project, except on the routes that hold no project's data (accounts, projects, connectors, settings and system status, marked `any_project` in the code and listed in `projects/web_api/tests/test_auth_coverage.py`), and Hasura's auth hook gives such a session no projects, so GraphQL then answers only the tables of no project (settings). A forgotten header thus fails at once instead of showing every project's data together.
+A grant gives an account or a group one project role in one project, from its start (default: now) until its end (default: when the project ends; a grant never outlasts the project, or its retention with retention access). It is managed under the project's **Access** page (`project:ManageMembers`).
 
-The chatbot answers from the active project too. Its database tools all take an `active_project` argument that the agents service sets on every call from the request web-api forwards; the model is never shown the argument and can't change it. (The chatbot reads the database as its own read-only user, and only holders of `projects:AccessAll` may use it: the active project keeps its answers to one project, it isn't what limits a user's access.)
+- **Any project role can be given**, including roles the granter doesn't hold: a Project Manager gives access to data without having it.
+- **Your own access** (or a group's you belong to) only changes if you already hold a tool permission in the project: a Lead can, a Project Manager can't give themselves access to the data. The same goes for naming yourself a new project's first Lead: only a creator whom a standing grant already gives the project's data can.
+- **Standing grants** have no project: they reach every project, projects created later included (`grants:ManageStanding`, **Settings > Standing grants**).
+- The accounts and groups a grant can be given to (`GET /api/people`, `GET /api/people/groups`: names and system roles only) are listed for holders of `project:ManageMembers`, `grants:ManageStanding` or `projects:Create` (who names a new project's first Lead).
+- Grants are **revoked, never deleted** (removing an account or group removes its grants). Every grant given, changed, revoked or removed is written to the project's **access history** (`project:View`), with the names as they were then. The history is append-only and is kept after the project's data is deleted.
+- A grant, a revocation, a date change on the project and a tool switch apply to the holder's next request, open GraphQL subscriptions included. A web interface working in a project the user no longer reaches gets `403 project_access_ended` and asks them to choose another.
 
-A link to a file in another of the user's projects (from an alert, say) opens the file viewer in the active project, which doesn't have the file: the viewer then offers to switch to the file's project (`GET /api/files/{object_id}/project`).
+**Groups** (`groups:Manage`, **Settings > Groups**) let one grant reach many accounts. A group can follow an identity provider group (`oidc_group`): its members are then set from the provider's groups claim at each single sign-on, and are not edited in Nemesis.
 
-The rule for who reaches which project is defined once, in the database (the views `auth.project_access` and `auth.user_permissions`). The REST API runs each request's queries as a database role that row-level security limits to the caller's projects, and Hasura's row filters use the same views. See [Hasura](hasura.md).
+### Tool switches
+
+A tool is usable in a project only while it is switched on at both levels, and only by people whose roles hold its permissions:
+
+1. **For the deployment** (`tools:ManageGlobal`, **Settings > Tools**). Off, its data is hidden from everyone.
+2. **In the project** (`project:ManageTools`, the project's **Tools** page). Off, its data is hidden from everyone in that project. A new project has every tool on, except tools that send data out of Nemesis (the AI assistants), which start off.
+
+Switching a tool off hides its data through every API at once; the data is kept and processing goes on. Nothing of a project is sent to the language model unless the AI assistants are on, for the deployment and in the project: automatic finding triage runs only there, and AI report synthesis (`reports:Generate`) is refused with `409 assistants_off` when they are off in a project the report reads.
+
+The same two switches govern the **outbound features**, listed after the tools: alert notifications (`alerts`), secret validation against outside services (`secret_validation`) and the chatbot's connectors to outside MCP servers (`mcp_connectors`). They hold no permissions of their own, start off in every new project, and send nothing of a project out unless they are on for the deployment and in the project. What each sends, and where it is checked, is in [Data Lifecycle](data_lifecycle.md#what-leaves-nemesis).
+
+### Working in several projects
+
+The web interface works in one project at a time, chosen on the Dashboard or under **Settings > Profile**. Every page shows only that project's data, and uploads and DPAPI credentials go to it. A project in retention can be chosen to look at (with retention access), but takes no new data. The choice is kept on the user's account (`PUT /api/auth/me/project`, returned as `active_project` by `GET /api/auth/me`). `GET /api/auth/me` also lists the user's projects, each with its phase, when the user's access ends (`access_ends_at`) and the project and tool permissions they hold there.
+
+The web interface names the active project in an `X-Nemesis-Project` header (URL-encoded) on each request. web-api narrows the request's database role to that project, and Hasura's auth hook names it in the `X-Hasura-Projects` session variable. The header only narrows: it never reaches a project the caller has no grant in. A browser session must send it: web-api answers 400 to a session request that names no project, except on the routes that hold no project's data (accounts, projects, grants, groups, tools, connectors, settings and system status, marked `any_project` in the code and listed in `projects/web_api/tests/test_auth_coverage.py`). Those routes ignore the header: `/api/projects/{name}` acts on the project it names, whichever project is active.
+
+A client that doesn't send the header (the CLI, the connectors, scripts) reads across all of its projects at once: each row is shown only where the caller holds that table's permission in the row's own project. A route that needs a permission accepts the caller when they hold it in at least one project, and a write or a request about one object checks the object's own project.
+
+A link to a file in another of the user's projects opens the file viewer in the active project, which doesn't have the file: the viewer then offers to switch to the file's project (`GET /api/files/{object_id}/project`).
+
+The rule for who reaches what is defined once, in the database: the views `auth.effective_grants` (grants in force, groups expanded, standing grants spread over every project), `auth.project_access` (each user's project and tool permissions per project, tools switched on only) and `auth.user_permissions` (system permissions). The REST API runs each request's queries as a database role that row-level security limits per table and permission, and Hasura's row filters use the same views. See [Hasura](hasura.md).
+
+**Content can overlap between projects.** The same file (or the same host's credentials) can be submitted to several projects. Each project holds its own copy of the rows, and a user sees only the copies of projects they can reach: removing someone's access to one project doesn't hide the same content they still reach through another.
+
+**Permissions within a project are kept apart, counts included.** A file's number of findings is a finding detail: GraphQL's `files_enriched.findings_count` is `null` unless the caller holds `findings:List` in the file's project (Hasura's auth hook names those projects in `X-Hasura-Findings-Projects`), so a Files Viewer can't tell which files have findings. The stored count itself (`findings_total`) is not in the API.
 
 ## API tokens and service accounts
 
 The CLI, the C2 connectors and scripts authenticate with an API token, sent as `Authorization: Bearer nem_...`.
 
 - **Your own tokens:** **Settings > API tokens** (`tokens:Manage`). The token is shown once. Nemesis stores only its hash.
-- A token acts as its owner: it has the owner's current role and projects, and stops working when the owner is disabled or deleted.
+- A token acts as its owner: it has the owner's current role and grants, and stops working when the owner is disabled or deleted.
 - A token can be **limited to some projects**. It then reaches only those, and only while its owner does.
 - A token can have an expiry date, and can be revoked at any time.
 
@@ -115,9 +170,9 @@ An API token can't do these things, which need a signed-in session:
 
 An API token can list its owner's tokens and revoke them, so automation can retire its own credentials. It can't create tokens or read any token back.
 
-A token limited to some projects also can't use GraphQL, create projects, or use a permission that reaches every project (`chatbot:Use`, `system:Operate`, `system:Cleanup`, `users:Manage`).
+A token limited to some projects also can't use GraphQL, or a system permission that reaches every project (`system:Operate`, `system:Reset`, `users:Manage`, `groups:Manage`, `roles:Manage`, `grants:ManageStanding`, `projects:Create`, `tools:ManageGlobal`).
 
-**Service accounts** are for automation such as a C2 connector. An administrator creates one under **Settings > Accounts** with a role and project assignments. It has no password and can't sign in; the administrator creates its API tokens there.
+**Service accounts** are for automation such as a C2 connector. An administrator creates one under **Settings > Accounts** with a system role, and gives it grants in projects. It has no password and can't sign in; the administrator creates its API tokens there, limited to some of the projects the account reaches (`GET /api/users/{user_id}/projects`, `users:Manage`: as far as the administrator reaches them too). A token for an account that reaches data its creator can't is refused.
 
 See the [CLI documentation](cli.md) for passing a token to `submit`, `monitor` and the connectors.
 
@@ -170,7 +225,9 @@ Nemesis signs users in through any OpenID Connect identity provider. It is off w
 
 **Plain HTTP is refused.** `OIDC_ISSUER_URL` must be `https://`: over HTTP, anyone on the network path could replace the provider's signing keys and sign in as anyone. `NEMESIS_ALLOW_HTTP_AUTH=true` allows `http://` for a development provider (and for connectors); `compose.dev-idp.yaml` sets it.
 
-**Roles.** With `OIDC_GROUP_ROLE_MAP` empty, a new user has no role until an administrator assigns one in Nemesis. With it set, for example `{"nemesis-admins": "Admin", "nemesis-managers": "Manager", "nemesis-operators": "Operator"}`, the first entry with a group the user is in gives the role, so list the most privileged first. The provider then decides the role at every sign-in: a role changed in Nemesis is replaced at the next one, and a user in none of the groups has no role. Project assignments are always made in Nemesis.
+**Roles.** With `OIDC_GROUP_ROLE_MAP` empty, a new user has no system role until an administrator assigns one in Nemesis. With it set, for example `{"nemesis-admins": "Admin", "nemesis-leads": "Project Creator", "nemesis-users": "Member"}`, the first entry with a group the user is in gives the system role, so list the most privileged first. It names system roles only. The provider then decides the role at every sign-in: a role changed in Nemesis is replaced at the next one, and a user in none of the groups has no role.
+
+**Groups.** A Nemesis [group](#grants) with `oidc_group` set follows that provider group: at each sign-in the user joins the groups whose provider group is in their groups claim and leaves the others that follow one. Grants are given to groups in Nemesis, so a provider group can give access to projects.
 
 **Who may sign in.** `OIDC_REQUIRED_GROUP` admits only members of that group. `OIDC_AUTO_PROVISION=false` admits only users who already have a Nemesis account linked to the provider.
 
@@ -202,10 +259,10 @@ To call Nemesis on behalf of a user, the other system exchanges the user's token
 The AI agents act with the access of the user who started them.
 
 - When a user starts an agent on a file, web-api gives the agents service a token for that user that lasts 2 minutes and is valid only at the agents service. The agents service checks the user's permission for the route, and that the user can see the file, before doing anything.
-- The chatbot is for users with `chatbot:Use`, which requires `projects:AccessAll`.
-- **Automatic finding triage** has no user. It runs as the service account `triage-agent`, which nobody can sign in as, reads findings of every project, and is named as the author of its triage decisions.
+- The AI assistants read as the user and follow the user's tools: an analysis needs `assistants:RunAnalysis` and `files:View` in the file's project. The chatbot (`assistants:Chat`) runs its database tools as the user under row-level security, so it answers only from what the user may read, within the active project (without one, such as through an API token: only the projects where the user holds `assistants:Chat`, so where the AI assistants are on); `GET /api/auth/me` lists per project the read permissions the user lacks (`assistants_missing`), whose data the chatbot can't see either.
+- **Automatic finding triage** has no user. It runs as the service account `triage-agent`, which nobody can sign in as, reads findings of every active project where the AI assistants are switched on, and is named as the author of its triage decisions.
 
-External AI clients can use the [MCP server](mcp.md) at `/api/mcp`. It authenticates with the same tokens and applies the same roles and projects, and it is read-only for now. The chatbot does not use it yet: its own database tools still run inside the agents service.
+External AI clients can use the [MCP server](mcp.md) at `/api/mcp`. It authenticates with the same tokens and applies the same grants, permissions and tool switches: it reads across the projects where the caller holds each permission, and each write acts in one project and needs the tool's permission there. The chatbot does not use it: its own database tools run inside the agents service.
 
 ## Connectors
 
@@ -244,14 +301,14 @@ While a user is connected, the chatbot gets that server's tools for that user's 
 ### What to consider before adding one
 
 !!! warning
-    What a connector's tools return is text from another system, read by a model that can also query all Nemesis data. A hostile or compromised connector can try to steer the model with that text (prompt injection), and its own tools are a way to send data out. Add only servers you trust as much as Nemesis itself.
+    What a connector's tools return is text from another system, read by a model that can also query the Nemesis data the user may read. A hostile or compromised connector can try to steer the model with that text (prompt injection), and its own tools are a way to send data out. Add only servers you trust as much as Nemesis itself.
 
 - Tool results from a connector are not limited by Nemesis project. What a user sees there is decided by the other system.
-- Only users with `chatbot:Use` use connectors, and they reach every Nemesis project already.
+- Connectors are used through the chatbot, so only where the user holds `assistants:Chat` and the AI assistants are switched on. A connector can send out whatever the chatbot read in that conversation.
 
 ## The operations tools
 
-Grafana, RabbitMQ's management UI, LiteLLM and Phoenix (and, in the development environment only, Hasura's console) are for the people who run the deployment. They know nothing of Nemesis users and show every project's data, so the proxy asks web-api about every request to them and lets through only users whose role holds `system:Operate` (Admin, or a custom role with it and `projects:AccessAll`):
+Grafana, RabbitMQ's management UI, LiteLLM and Phoenix (and, in the development environment only, Hasura's console) are for the people who run the deployment. They know nothing of Nemesis users and show every project's data, so the proxy asks web-api about every request to them and lets through only users whose system role holds `system:Operate` (Admin, or a custom system role with it):
 
 - `/grafana`, `/phoenix`, `/llm`, `/rabbitmq`
 - In development only: Hasura's console and its metadata and schema APIs, everything under `/hasura` except the GraphQL endpoint `/hasura/v1/graphql`. The console asks for the Hasura admin secret as well. Production has no route to them: the admin secret also works on the public GraphQL endpoint (where the proxy can't refuse it inside websocket messages) and never expires, so only the services hold it. See [Hasura](hasura.md).
@@ -268,8 +325,9 @@ The tools still have their own logins where they have one (Hasura's admin secret
 
 ## What is not limited by project
 
-- **The chatbot's database tools** query every project. That is why `chatbot:Use` requires `projects:AccessAll`.
-- **The [operations tools](#the-operations-tools)**, including the Hasura console in development. That is why `system:Operate` requires `projects:AccessAll`.
-- **Automatic finding triage**, which reads findings of every project as `triage-agent`.
+- **The [operations tools](#the-operations-tools)**, including the Hasura console in development (`system:Operate`).
+- **Automatic finding triage**, which reads findings of every active project where the AI assistants are on, as `triage-agent`.
+- **Bulk enrichment runs** (`system:Operate`) and **deleting all data** (`system:Reset`).
+- **Password resets**: a holder of `users:Manage` can set the password of an account whose role is within theirs, and so act as someone who has grants in projects they don't reach.
 - **Connector tool results**, which come from another system.
 - **Global settings**: YARA rules, agent prompts, alert settings and symbol stores apply to all projects and are guarded by their permissions only.

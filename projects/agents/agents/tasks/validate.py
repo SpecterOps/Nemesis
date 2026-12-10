@@ -66,7 +66,7 @@ with this information (i.e., the risk). If it's not a true_positive omit this co
                 return self.system_prompt
 
         except Exception as e:
-            logger.warning("Error managing prompt, using default", agent_name=self.name, error=str(e))
+            logger.warning("Error managing prompt, using default", agent_name=self.name, error=type(e).__name__)
             return self.system_prompt
 
     async def execute(self, ctx: WorkflowActivityContext, activity_input: dict) -> dict:
@@ -76,7 +76,7 @@ with this information (i.e., the risk). If it's not a true_positive omit this co
         finding_id = activity_input.get("finding_id", "")
         summary = activity_input.get("summary", "")
 
-        logger.debug("validate_finding activity started", file_path=file_path)
+        logger.debug("validate_finding activity started", object_id=object_id, finding_id=finding_id)
 
         model = ModelManager.get_model()
 
@@ -120,7 +120,7 @@ with this information (i.e., the risk). If it's not a true_positive omit this co
             result = await agent.run(prompt)
             logger.debug(
                 "Finding LLM validation completed",
-                file_path=file_path,
+                finding_id=finding_id,
                 total_tokens=result.usage.total_tokens,
                 request_tokens=result.usage.input_tokens,
                 response_tokens=result.usage.output_tokens,
@@ -139,7 +139,7 @@ with this information (i.e., the risk). If it's not a true_positive omit this co
             return response
 
         except Exception as e:
-            logger.exception("Validation failed", file_path=file_path, error=str(e))
+            logger.exception("Validation failed", finding_id=finding_id, error=type(e).__name__)
             return {
                 "decision": TriageCategory.NOT_TRIAGED,
                 "explanation": f"Validation error: {str(e)}",

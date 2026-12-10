@@ -20,7 +20,10 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import defusedxml.ElementTree as SafeET
+from common.logger import get_logger
 from defusedxml import DefusedXmlException
+
+logger = get_logger(__name__)
 
 # KeePass file signatures
 FILE_SIGNATURE_OLD_1 = 0x9AA2D903
@@ -108,8 +111,9 @@ def get_basename_without_ext(filepath):
 
 
 def warn(message):
-    """Print warning message."""
-    print(f"! {message}", file=sys.stderr)
+    """Log a warning. Messages name no file or key file and carry no exception text: this runs inside Nemesis on
+    collected files, and logs hold no file names or content."""
+    logger.warning(message)
 
 
 def process_kdbx2_database(fp, filename, keyfile=None):
@@ -143,7 +147,7 @@ def process_kdbx2_database(fp, filename, keyfile=None):
 
         # Check version
         if (version & FILE_VERSION_CRITICAL_MASK) != (FILE_VERSION_32_3_1 & FILE_VERSION_CRITICAL_MASK):
-            warn(f"{filename}: Unsupported file version ({version})!")
+            warn(f"Unsupported file version ({version})!")
             return None
 
         # Determine algorithm
@@ -152,7 +156,7 @@ def process_kdbx2_database(fp, filename, keyfile=None):
         elif enc_flag & 8:
             algorithm = 1  # Twofish
         else:
-            warn(f"{filename}: Unsupported file encryption ({enc_flag})!")
+            warn(f"Unsupported file encryption ({enc_flag})!")
             return None
 
         # Get file size and data size
@@ -163,7 +167,7 @@ def process_kdbx2_database(fp, filename, keyfile=None):
 
         datasize = filesize - 124
         if datasize < 0:
-            warn(f"{filename}: Error in validating datasize.")
+            warn("Error in validating datasize.")
             return None
 
         # Read encrypted data
@@ -188,7 +192,7 @@ def process_kdbx2_database(fp, filename, keyfile=None):
         return result
 
     except Exception as e:
-        warn(f"{filename}: Error processing KDBX2 database: {e}")
+        warn(f"Error processing KDBX2 database: {type(e).__name__}")
         return None
 
 
@@ -212,7 +216,7 @@ def process_keyfile_v1(keyfile_path):
         return result
 
     except Exception as e:
-        warn(f"Error processing keyfile {keyfile_path}: {e}")
+        warn(f"Error processing keyfile: {type(e).__name__}")
         return None
 
 
@@ -273,7 +277,7 @@ def process_keyfile_v2(keyfile_path):
         return result
 
     except Exception as e:
-        warn(f"Error processing keyfile {keyfile_path}: {e}")
+        warn(f"Error processing keyfile: {type(e).__name__}")
         return None
 
 
@@ -338,7 +342,7 @@ def parse_variant_dictionary(data):
         result[key_name] = value
 
         if DEBUG:
-            print(f"  {key_name}: {value}", file=sys.stderr)
+            print(f"  {key_name}: {type(value).__name__}", file=sys.stderr)
 
     return result
 
@@ -360,17 +364,14 @@ def process_database(filename, keyfile=None):
                 (sig1 == FILE_SIGNATURE_1 and sig2 == FILE_SIGNATURE_2)
                 or (sig1 == FILE_SIGNATURE_PRERELEASE_1 and sig2 == FILE_SIGNATURE_PRERELEASE_2)
             ):
-                warn(f"{filename}: Unknown format: File signature invalid")
+                warn("Unknown format: File signature invalid")
                 return None
 
             version = read_uint32_le(fp)
 
             if (version & FILE_VERSION_CRITICAL_MASK) > (FILE_VERSION_32 & FILE_VERSION_CRITICAL_MASK):
-                warn(f"{filename}: Unknown format: File version '{version:x}' unsupported")
+                warn(f"Unknown format: File version '{version:x}' unsupported")
                 return None
-
-            if DEBUG:
-                print(f"\n{filename}", file=sys.stderr)
 
             # Parse headers
             master_seed = None
@@ -419,7 +420,7 @@ def process_database(filename, keyfile=None):
                     elif data.startswith(CIPHER_CHACHA20[:4]):
                         algorithm = 2
                     else:
-                        warn(f"{filename}: Unsupported CipherID found!")
+                        warn("Unsupported CipherID found!")
                 elif field_id == HeaderFieldID.KDF_PARAMETERS:
                     try:
                         params = parse_variant_dictionary(data)
@@ -439,18 +440,18 @@ def process_database(filename, keyfile=None):
                                 kdf_uuid = struct.unpack(">I", uuid_bytes[:4])[0]  # Big-endian for UUID
                     except Exception as e:
                         if DEBUG:
-                            print(f"Error parsing KDF parameters: {e}", file=sys.stderr)
+                            print(f"Error parsing KDF parameters: {type(e).__name__}", file=sys.stderr)
                 # Ignore other fields
 
             # Validate required fields
             if transform_rounds == 0:
-                warn(f"{filename}: transformRounds can't be 0")
+                warn("transformRounds can't be 0")
                 return None
 
             if version < FILE_VERSION_32_4 and (
                 not master_seed or not transform_seed or not initialization_vectors or not expected_start_bytes
             ):
-                warn(f"{filename}: parsing failed, missing required fields")
+                warn("parsing failed, missing required fields")
                 return None
 
             kdbx_ver = version >> 16
@@ -461,7 +462,7 @@ def process_database(filename, keyfile=None):
                 # KDBX 3.x
                 encrypted_data = fp.read(32)
                 if len(encrypted_data) != 32:
-                    warn(f"{filename}: error reading encrypted data!")
+                    warn("error reading encrypted data!")
                     return None
 
                 result = f"$keepass$*2*{transform_rounds}*{algorithm}*"
@@ -482,16 +483,16 @@ def process_database(filename, keyfile=None):
                 # Read stored header hash
                 header_hash_stored = fp.read(32)
                 if len(header_hash_stored) != 32:
-                    warn(f"{filename}: error reading header hash!")
+                    warn("error reading header hash!")
                     return None
 
                 if header_hash_calc != header_hash_stored:
-                    warn(f"{filename}: header hash mismatch - database corrupt?")
+                    warn("header hash mismatch - database corrupt?")
 
                 # Read header HMAC
                 header_hmac = fp.read(32)
                 if len(header_hmac) != 32:
-                    warn(f"{filename}: error reading header HMAC!")
+                    warn("error reading header HMAC!")
                     return None
 
                 result = f"$keepass$*{kdbx_ver}*{transform_rounds}*{kdf_uuid:08x}*{argon2_m}*{argon2_v}*{argon2_p}*"
@@ -509,7 +510,7 @@ def process_database(filename, keyfile=None):
             return result
 
     except Exception as e:
-        warn(f"{filename}: Error processing database: {e}")
+        warn(f"Error processing database: {type(e).__name__}")
         return None
 
 
@@ -523,7 +524,7 @@ def main():
 
     for database in args.databases:
         if not os.path.exists(database):
-            warn(f"File not found: {database}")
+            print(f"! File not found: {database}", file=sys.stderr)
             continue
 
         print(process_database(database, args.keyfile))

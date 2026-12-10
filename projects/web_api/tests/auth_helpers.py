@@ -6,22 +6,31 @@ Import it after conftest's patches are in place (conftest does; test modules are
 from contextlib import contextmanager
 from uuid import UUID
 
-from common.auth.permissions import Permission
+from common.auth.permissions import SYSTEM_PERMISSIONS, Permission
 from common.auth.principal import Principal
 from common.auth.tokens import TokenKind
 from fastapi import Request
 
+# The project name route tests put in /projects/{name} paths (test_auth_coverage fills every path parameter so)
+PLACEHOLDER_PROJECT = "00000000-0000-0000-0000-000000000000"
+# The projects a test principal holds its permissions in, unless it names others ("alpha": the MCP tests' file project)
+DEFAULT_PROJECTS = ("default", PLACEHOLDER_PROJECT, "alpha")
 
-def make_principal(*permissions: Permission, **overrides) -> Principal:
-    """A signed-in user holding PERMISSIONS (through a session, unless overridden)."""
+
+def make_principal(*permissions: Permission, projects=DEFAULT_PROJECTS, **overrides) -> Principal:
+    """A signed-in user holding PERMISSIONS (through a session, unless overridden): the system ones through their
+    role, the project and tool ones through grants in each of PROJECTS."""
+    held = frozenset(p.value for p in permissions)
+    system = frozenset(p.value for p in SYSTEM_PERMISSIONS) & held
     values = {
         "user_id": UUID("00000000-0000-0000-0000-0000000000aa"),
         "username": "tester",
         "kind": "user",
         "role": "Test",
-        "permissions": frozenset(p.value for p in permissions),
+        "permissions": system,
         "credential": TokenKind.SESSION,
         "credential_id": "a" * 64,
+        "project_permissions": {project: held - system for project in projects if held - system},
     }
     return Principal(**{**values, **overrides})
 

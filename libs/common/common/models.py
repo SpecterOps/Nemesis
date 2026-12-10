@@ -73,6 +73,7 @@ class FindingAlert(NemesisModel):
     finding to LLM triage instead when that is enabled for its category."""
 
     finding_id: int
+    project: ProjectName  # the finding's project
     finding_name: str
     category: FindingCategory
     severity: int = Field(ge=0, le=10)
@@ -104,6 +105,7 @@ class Alert(NemesisModel):
 
 class DotNetInput(NemesisModel):
     object_id: UUID
+    project: ProjectName  # the file's project: its objects' key, and the project the results go to
     file_name: str  # names the decompiled sources' zip
 
 
@@ -214,8 +216,12 @@ class ScanResults(BaseModel):
 
 class TitusInput(NemesisModel):
     object_id: UUID
+    project: ProjectName  # the file's project: its object's key, and the project the results go to
     workflow_id: str
     original_path: str = ""
+    # Check the secrets found against the outside services they belong to: only when the project's secret
+    # validation switch is on (common.workspaces.SECRET_VALIDATION) and Titus has validation enabled (ENABLE_VALIDATION)
+    validate_secrets: bool = False
 
 
 ##########################################
@@ -228,6 +234,7 @@ class TitusInput(NemesisModel):
 class BulkEnrichmentEvent(NemesisModel):
     enrichment_name: str
     object_id: UUID
+    project: ProjectName  # the file's project
 
 
 class SingleEnrichmentWorkflowInput(NemesisModel):
@@ -248,7 +255,6 @@ class File(NemesisModel):
     source: SourceName
     project: ProjectName
     timestamp: UTCDatetime
-    expiration: UTCDatetime
     path: str  # | None = None
     originating_object_id: UUID | None = None
     originating_container_id: UUID | None = None
@@ -267,7 +273,7 @@ class File(NemesisModel):
             raise ValueError("nesting_level must be >= 0")
         return v
 
-    @field_serializer("timestamp", "expiration")
+    @field_serializer("timestamp")
     def serialize_datetime(self, dt: datetime, _info):
         return dt.isoformat()
 
@@ -284,18 +290,14 @@ class File(NemesisModel):
             File instance ready for submission
         """
         assert metadata.timestamp is not None, "FileMetadata.timestamp must not be None"
-        assert metadata.expiration is not None, "FileMetadata.expiration must not be None"
         if not is_known_source(metadata.source):
-            log_data_issue(
-                DataIssueKind.SOURCE_DEFAULTED, field="files.source", object_id=object_id, source=metadata.source
-            )
+            log_data_issue(DataIssueKind.SOURCE_DEFAULTED, field="files.source", object_id=object_id)
         return cls(
             object_id=object_id,
             agent_id=metadata.agent_id,
             source=metadata.source,
             project=metadata.project,
             timestamp=metadata.timestamp,
-            expiration=metadata.expiration,
             path=metadata.path,
             creation_time=metadata.creation_time,
             access_time=metadata.access_time,
@@ -459,6 +461,7 @@ class TitusEnrichmentResult(NemesisModel):
     """titus_scanner's result for one scanned file (titus/titus_output)."""
 
     object_id: UUID
+    project: ProjectName
     module_name: Literal["titus"]
     workflow_id: str  # the file_enrichment workflow that submitted the scan
     results: TitusResults
@@ -484,6 +487,7 @@ class DotNetEnrichmentResult(NemesisModel):
     """dotnet_service's result for one processed assembly (dotnet/dotnet_output)."""
 
     object_id: UUID
+    project: ProjectName
     module_name: Literal["dotnet_service"]
     results: DotNetResults | None = None
     findings: list[DotNetFinding] = Field(default_factory=list)
@@ -600,8 +604,8 @@ def resolve_decompiler_options(offered: list[DecompilerOption], requested: dict[
     return resolved
 
 
-class DecompileRequest(NemesisModel):
-    """web_api -> decompiler_service (decompiler/decompile_request)."""
+class DecompileStart(NemesisModel):
+    """A user's request to decompile a file (POST /decompilations)."""
 
     object_id: UUID
     decompiler: Annotated[str, Field(pattern=DECOMPILER_NAME_PATTERN)]
@@ -610,6 +614,12 @@ class DecompileRequest(NemesisModel):
     options: Annotated[dict[DecompilerOptionName, DecompilerOptionValue], Field(max_length=16)] = Field(
         default_factory=dict
     )
+
+
+class DecompileRequest(DecompileStart):
+    """web_api -> decompiler_service (decompiler/decompile_request)."""
+
+    project: ProjectName  # the file's project (web-api reads it): its object's key, and where the results go
 
 
 class SymbolLookup(NemesisModel):
@@ -717,6 +727,7 @@ class DecompilerEnrichmentResult(NemesisModel):
     """decompiler_service's result for one run (decompiler/decompile_output); stored as the run's transforms."""
 
     object_id: UUID
+    project: ProjectName
     module_name: Literal["decompiler"]
     decompiler: Annotated[str, Field(pattern=DECOMPILER_NAME_PATTERN)]
     status: Literal["completed", "failed"]
@@ -768,6 +779,29 @@ ExternalEnrichmentResult = Annotated[
 # Dapr helper models
 #
 ##########################################
+class WorkflowCompletion(NemesisModel):
+    """A file's enrichment workflow finished (file_enrichment -> web-api), for the progress of the container it came
+    from."""
+
+    object_id: UUID
+    project: ProjectName
+    originating_container_id: UUID
+    workflow_id: str
+    completed: bool  # False: the workflow failed
+    file_size: int = 0
+    timestamp: datetime
+
+
+class McpActionDecided(NemesisModel):
+    """An MCP write reached its end: executed, failed, rejected or expired (web-api -> nothing yet; the agents runtime
+    later)."""
+
+    action_id: int
+    project: ProjectName
+    status: Literal["executed", "failed", "rejected", "expired"]
+    agent_run_id: UUID | None = None
+
+
 class WorkflowResponse(BaseModel):
     workflow_id: str
     status_url: str

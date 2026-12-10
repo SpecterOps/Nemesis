@@ -42,10 +42,8 @@ credentials:
   s3:
     accessKey: nemesis
     secretKey: ""
-  # Password of chatbot_readonly, the chatbot's (llm.enabled) read-only Postgres role
-  chatbotDbPassword: ""
-  # Password of nemesis_api, the Postgres role web-api runs each request's queries as (it sees only the rows of the
-  # projects the signed-in user can access)
+  # Password of nemesis_api, the Postgres role web-api runs each request's queries as, and the chatbot (llm.enabled)
+  # its data tools (it sees only the rows the signed-in user can access)
   apiDbPassword: ""
   # Key web-api encrypts the connectors' stored credentials with (tokens, client secrets). Leave empty to generate
   # one on install (kept across upgrades). Never change it once connectors are set up: their credentials become
@@ -58,6 +56,14 @@ credentials:
   daprApiToken: ""
   # Token web-api's sidecar presents to web-api (stored in the nemesis-dapr-app-token Secret; generated when empty)
   daprAppApiToken: ""
+  # Token agents' sidecar presents to agents (stored in the nemesis-agents-app-token Secret; generated when empty)
+  agentsAppApiToken: ""
+  # Token file-enrichment's sidecar presents to file-enrichment (stored in the nemesis-file-enrichment-app-token Secret; generated when empty)
+  fileEnrichmentAppApiToken: ""
+  # Token document-conversion's sidecar presents to document-conversion (stored in the nemesis-document-conversion-app-token Secret; generated when empty)
+  documentConversionAppApiToken: ""
+  # Token decompiler-service's sidecar presents to decompiler-service (stored in the nemesis-decompiler-app-token Secret; generated when empty)
+  decompilerAppApiToken: ""
   hasura:
     # Leave empty to generate a random secret on install (kept across upgrades); read it back with
     #   kubectl get secret nemesis-secrets -n <namespace> -o jsonpath='{.data.HASURA_ADMIN_SECRET}' | base64 -d
@@ -125,9 +131,12 @@ auth:
 nemesis:
   url: "https://localhost:7443/"
   port: 7443
+  # DEBUG is for development only: debug logs may hold sensitive data
   logLevel: INFO
-  # Days before uploaded files expire (web-api's default for uploads, housekeeping's cleanup)
-  defaultExpirationDays: "100"
+  # Data is deleted with its project. Days a new project keeps its data after its end date, and its retained
+  # (anonymized or metadata-only) data; each project can set its own
+  defaultRawRetentionDays: "90"
+  defaultRetainedRetentionDays: "365"
 
 # ============================================
 # Monitoring Stack
@@ -585,6 +594,8 @@ fileEnrichment:
     moduleTimeoutSeconds: "180"
     # Enrichment module calls that run at the same time (one worker thread each)
     moduleWorkers: "8"
+    # Seconds between each worker's checks for changed YARA rules (a saved rule is in use within about this long)
+    yaraRulesetCheckSeconds: "5"
     maxParallelWorkflows: "5"
     maxWorkflowExecutionTime: "300"
     workflowRuntimeLogLevel: WARNING

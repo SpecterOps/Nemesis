@@ -78,7 +78,7 @@ rule has_dpapi_blob
         file_enriched = await get_file_enriched_async(object_id, self.asyncpg_pool)
         if file_enriched.size > self.size_limit:
             logger.debug(
-                f"[dpapi_analyzer] file {file_enriched.path} ({file_enriched.object_id} / {file_enriched.size} bytes) exceeds the size limit of {self.size_limit} bytes, only analyzing the first {self.size_limit} bytes"
+                f"[dpapi_analyzer] file ({file_enriched.object_id} / {file_enriched.size} bytes) exceeds the size limit of {self.size_limit} bytes, only analyzing the first {self.size_limit} bytes"
             )
 
         if file_path:
@@ -89,7 +89,9 @@ rule has_dpapi_blob
         else:
             # Fallback to downloading the file itself
             num_bytes = file_enriched.size if file_enriched.size < self.size_limit else self.size_limit
-            file_bytes = await self.storage.download_bytes(file_enriched.object_id, length=num_bytes)
+            file_bytes = await self.storage.download_bytes(
+                file_enriched.object_id, length=num_bytes, project=file_enriched.project
+            )
 
         should_run = len(self.yara_rule.scan(file_bytes).matching_rules) > 0
         return should_run
@@ -117,7 +119,7 @@ rule has_dpapi_blob
 
             else:
                 # Fallback to downloading the file itself
-                async with self.storage.download(file_enriched.object_id) as temp_file:
+                async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
                     carved_blobs = await carve_dpapi_blobs_from_file(
                         temp_file.name, file_enriched.object_id, self.max_blobs
                     )
@@ -150,7 +152,7 @@ rule has_dpapi_blob
                 except BlobDecryptionError as e:
                     # Expected for blobs protected with entropy, and for carved false positives or truncated blobs
                     logger.debug(
-                        f"Could not decrypt carved DPAPI blob with its masterkey. Error: {e}",
+                        f"Could not decrypt carved DPAPI blob with its masterkey. Error: {type(e).__name__}",
                         masterkey_guid=carved_blob["dpapi_master_key_guid"],
                         error_type=type(e).__name__,
                     )
@@ -161,7 +163,7 @@ rule has_dpapi_blob
                     )
                 except Exception as e:
                     logger.warning(
-                        f"Unhandled error while decrypting DPAPI blob with masterkey. Error: {e}",
+                        f"Unhandled error while decrypting DPAPI blob with masterkey. Error: {type(e).__name__}",
                         masterkey_guid=carved_blob["dpapi_master_key_guid"],
                         error_type=type(e).__name__,
                     )
@@ -200,7 +202,7 @@ rule has_dpapi_blob
                         )
 
                     tmp_csv.flush()
-                    csv_object_id = await self.storage.upload_file(tmp_csv.name)
+                    csv_object_id = await self.storage.upload_file(tmp_csv.name, project=file_enriched.project)
 
                     transforms.append(
                         Transform(
@@ -243,7 +245,7 @@ rule has_dpapi_blob
                     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as tmp_md:
                         tmp_md.write("\n".join(report_lines))
                         tmp_md.flush()
-                        md_object_id = await self.storage.upload_file(tmp_md.name)
+                        md_object_id = await self.storage.upload_file(tmp_md.name, project=file_enriched.project)
 
                         transforms.append(
                             Transform(

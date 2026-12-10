@@ -86,8 +86,10 @@ spec:
             # The UI reaches Hasura from the same origin (/hasura) or server-side: no CORS for other sites
             - name: HASURA_GRAPHQL_DISABLE_CORS
               value: "true"
+            # No query-log, http-log or websocket-log: they hold GraphQL operations with their variables (file
+            # names, search terms), the latter two for failed requests (docs/data_lifecycle.md)
             - name: HASURA_GRAPHQL_ENABLED_LOG_TYPES
-              value: "startup, http-log, webhook-log, websocket-log, query-log"
+              value: "startup, webhook-log"
           volumeMounts:
             - name: metadata
               mountPath: /hasura-metadata

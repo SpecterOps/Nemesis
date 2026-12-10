@@ -23,13 +23,15 @@ from common.models import (
     FileEnriched,
     TitusEnrichmentResult,
 )
+from common.object_keys import NoObjectKeyError
+from common.project_gate import is_closed_project_error
 from common.queues import FILES_NEW_FILE_TOPIC, FILES_PUBSUB
 from common.state_helpers import get_file_enriched_async
 from fastapi import Body
 from pydantic import TypeAdapter, ValidationError
 
 from ..activities.publish_findings import publish_alerts_for_findings
-from ..transforms_store import delete_unused_transform_files, store_enrichment_result
+from ..transforms_store import delete_unused_transform_files, file_project, store_enrichment_result
 
 logger = get_logger(__name__)
 
@@ -44,18 +46,25 @@ async def external_result_subscription_handler(event: dict[str, Any] = Body(...)
     try:
         result = _EVENT.validate_python(event).data
     except ValidationError as e:
-        logger.exception("Dropping malformed external result", event_id=event.get("id"), error=str(e))
+        logger.exception("Dropping malformed external result", event_id=event.get("id"), error=type(e).__name__)
         return DROP
-    if mismatched := [f.finding_name for f in result.findings if f.object_id != result.object_id]:
+    if mismatched := [f for f in result.findings if f.object_id != result.object_id]:
         logger.error(
             "Dropping external result with findings for another file",
             object_id=result.object_id,
             module_name=result.module_name,
-            findings=mismatched,
+            mismatched_count=len(mismatched),
         )
         return DROP
 
-    await store_external_result(result)
+    try:
+        await store_external_result(result)
+    except Exception as e:
+        # NoObjectKeyError: the project's object key is gone with its data
+        if not (is_closed_project_error(e) or isinstance(e, NoObjectKeyError)):
+            raise
+        # Acknowledged: the file's project was claimed for deletion while the scan ran, and takes no results
+        logger.info("Project is closed; discarding the external result", object_id=result.object_id)
     return SUCCESS
 
 
@@ -74,7 +83,10 @@ async def store_external_result(
         async with pool.acquire() as conn:
             async with conn.transaction():
                 replaced_files = await store_enrichment_result(conn, object_id, module_name, enrichment_result)
-        await delete_unused_transform_files(pool, global_vars.storage, replaced_files)
+        if replaced_files:
+            await delete_unused_transform_files(
+                pool, global_vars.storage, replaced_files, await file_project(pool, object_id)
+            )
 
     # After the commit: the workflow shows the module as done only once its results are stored. A decompilation is
     # requested later, from the file's page: its outcome is in its transforms, not on the file's (finished) workflow.
@@ -117,7 +129,6 @@ async def submit_derived_file(parent: FileEnriched, derived: DerivedFile) -> Non
         source=parent.source,
         project=parent.project,
         timestamp=parent.timestamp,
-        expiration=parent.expiration,
         path=f"{parent.path}/{derived.path_suffix}",
         originating_object_id=parent.object_id,
         nesting_level=(parent.nesting_level or 0) + 1,

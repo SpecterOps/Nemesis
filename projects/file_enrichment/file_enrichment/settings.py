@@ -49,6 +49,8 @@ class Settings(
     workflow_slot_wait_seconds: PositiveFloat = 600
     # Pause before answering RETRY for an error (the files component requeues at once)
     pubsub_error_retry_delay_seconds: PositiveFloat = 5
+    # Seconds between checks of the YARA rule set's version (yara_ruleset): a change reloads the rules
+    yara_ruleset_check_seconds: PositiveFloat = 5
 
     @field_validator("nemesis_url")
     @classmethod

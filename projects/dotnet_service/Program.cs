@@ -16,8 +16,13 @@ builder.Services.AddControllers().AddNewtonsoftJson();
 
 // Add our custom services
 builder.Services.AddSingleton<S3StorageService>();
+// Each project's objects are encrypted with its own key, which web-api hands out through Dapr
+builder.Services.AddSingleton<IObjectKeySource>(_ => DaprObjectKeySource.FromEnvironment());
 builder.Services.AddSingleton<DecompilerEngine>();
 builder.Services.AddSingleton<AssemblyAnalysisService>();
+
+// Downloads and decompiled sources left by a crash: every project's scratch directory goes
+S3StorageService.RemoveScratch();
 
 var app = builder.Build();
 

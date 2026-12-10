@@ -27,7 +27,7 @@ import os
 import re
 import uuid
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -273,14 +273,13 @@ class Pipeline:
         name = item.windows_path.rsplit("/", 1)[-1]
         data = item.local_path.read_bytes()
         await self.pool.execute(
-            """INSERT INTO files_enriched (object_id, agent_id, source, project, timestamp, expiration, path, file_name,
+            """INSERT INTO files_enriched (object_id, agent_id, source, project, timestamp, path, file_name,
                    extension, size, magic_type, mime_type, is_plaintext, is_container, hashes)
-               VALUES ($1, 'dpapi-dataset-test', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, FALSE, $13::jsonb)""",
+               VALUES ($1, 'dpapi-dataset-test', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, FALSE, $12::jsonb)""",
             object_id,
             self.source,
             self.project,
             now,
-            now + timedelta(days=1),
             item.windows_path,
             name,
             name.rsplit(".", 1)[-1] if "." in name else None,

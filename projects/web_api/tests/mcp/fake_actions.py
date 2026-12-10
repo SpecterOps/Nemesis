@@ -5,8 +5,11 @@ validation, secrets, results and the call log run as they do for real."""
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from uuid import UUID
 
 from web_api.mcp import actions
+
+_PROJECT_ID = UUID("00000000-0000-0000-0000-0000000000cc")
 
 
 class FakeActions:
@@ -14,6 +17,8 @@ class FakeActions:
         self.rows: dict[int, actions.Action] = {}
         self.published: list[dict[str, Any]] = []
         self.fail_publish = False
+        # A project's lifecycle phase (actions.project_state); "active" unless a test ends one
+        self.phases: dict[str, str] = {}
 
     def install(self, monkeypatch) -> "FakeActions":
         monkeypatch.setattr(actions, "_record", self._record)
@@ -22,6 +27,7 @@ class FakeActions:
         monkeypatch.setattr(actions, "own_action", self._own)
         monkeypatch.setattr(actions, "expire_due", list)
         monkeypatch.setattr(actions, "_send", self._send)
+        monkeypatch.setattr(actions, "project_state", lambda project: (self.phases.get(project, "active"), _PROJECT_ID))
         return self
 
     def _record(self, caller, tool, prepared, policy, ttl_hours, cap) -> int:

@@ -145,4 +145,4 @@ def test_cli_failure_exits_nonzero(tmp_path):
     ):
         result = CliRunner().invoke(cli, ["connect-cobaltstrike", "--config", str(config_path)])
     assert result.exit_code == 1
-    assert "Nemesis preflight check failed" in str(logging.return_value.exception.call_args.args[1])
+    assert str(logging.return_value.exception.call_args.args[1]) == "RuntimeError"  # the class, not the message

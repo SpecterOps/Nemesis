@@ -51,7 +51,6 @@ def config(mythic_server: MythicSurrogate, nemesis_server: NemesisSurrogate, db_
         nemesis=ConnectorNemesisConfig(
             url=urlparse(nemesis_server.url),
             credential=TokenCredential("nem_test"),
-            expiration_days=100,
             max_file_size=100_000_000,
         ),
         db=DatabaseConfig(db_path),
@@ -372,7 +371,6 @@ async def test_real_cli_dry_run_downloads_without_touching_configured_database(s
                 "nemesis": {
                     "url": "http://127.0.0.1:1",
                     "credential": {"token": "nem_unused"},
-                    "expiration_days": 30,
                     "max_file_size": 1000000,
                 },
                 "db": {"path": str(production_db)},

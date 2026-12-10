@@ -35,5 +35,13 @@ spec:
         defaultAction: allow
         trustDomain: public
         namespace: default
+      - appId: housekeeping
+        defaultAction: deny
+        trustDomain: public
+        namespace: default
+        operations:
+          - name: /internal/projects/expunge
+            httpVerb: ["POST"]
+            action: allow
   metric:
     enabled: true

@@ -79,7 +79,9 @@ rule Windows_Prefetch_File
             with open(file_path, "rb") as f:
                 file_bytes = f.read(min(file_enriched.size, 1000))
         else:
-            file_bytes = await self.storage.download_bytes(object_id, length=min(file_enriched.size, 1000))
+            file_bytes = await self.storage.download_bytes(
+                object_id, length=min(file_enriched.size, 1000), project=file_enriched.project
+            )
 
         return len(self.yara_rule.scan(file_bytes).matching_rules) > 0
 
@@ -148,7 +150,7 @@ rule Windows_Prefetch_File
             try:
                 ts = pf.get_last_run_time(i)
             except (OSError, IndexError, ValueError) as e:
-                logger.debug(f"No last-run time at index {i} (format v{pf.format_version}): {e}")
+                logger.debug(f"No last-run time at index {i} (format v{pf.format_version}): {type(e).__name__}")
                 break
             if ts and ts.year > 1601:  # Filter out null timestamps
                 times.append(ts.isoformat())
@@ -216,7 +218,7 @@ rule Windows_Prefetch_File
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", delete=False) as tmp:
                 tmp.write("\n".join(report_lines))
                 tmp.flush()
-                report_id = await self.storage.upload_file(tmp.name)
+                report_id = await self.storage.upload_file(tmp.name, project=file_enriched.project)
 
             result.transforms.append(
                 Transform(
@@ -235,7 +237,7 @@ rule Windows_Prefetch_File
             return result
 
         except Exception:
-            logger.exception(message=f"Error analyzing prefetch file: {file_enriched.file_name}")
+            logger.exception("Error analyzing prefetch file", object_id=file_enriched.object_id)
             return None
 
     async def process(self, object_id: UUID, file_path: str | None = None) -> EnrichmentResult | None:
@@ -246,7 +248,7 @@ rule Windows_Prefetch_File
             if file_path:
                 return await self._analyze_prefetch_file(file_path, file_enriched)
             else:
-                async with self.storage.download(object_id) as temp_file:
+                async with self.storage.download(object_id, project=file_enriched.project) as temp_file:
                     return await self._analyze_prefetch_file(temp_file.name, file_enriched)
 
         except Exception:

@@ -1,4 +1,4 @@
-"""search_extracted_data: kinds, filters, paging, group_by, the credentials:Read rule, output framing (no database)."""
+"""search_extracted_data: kinds, filters, paging, group_by, the credentials:ViewChromium rule, output framing (no database)."""
 
 import inspect
 from contextlib import contextmanager
@@ -17,8 +17,14 @@ from web_api.mcp.tools import extracted
 
 OBJ = "11111111-1111-1111-1111-111111111111"
 T = datetime(2026, 1, 2, tzinfo=UTC)
-FULL = make_principal(Permission.FILES_READ, Permission.CREDENTIALS_READ, username="full")
-FILES_ONLY = make_principal(Permission.FILES_READ, username="files")
+FULL = make_principal(
+    Permission.FILES_LIST,
+    Permission.FILES_VIEW,
+    Permission.CREDENTIALS_VIEW_DPAPI,
+    Permission.CREDENTIALS_VIEW_CHROMIUM,
+    username="full",
+)
+FILES_ONLY = make_principal(Permission.FILES_LIST, Permission.FILES_VIEW, username="files")
 
 
 class Fake:
@@ -241,16 +247,16 @@ async def test_group_by_host_key_is_cookie_only(db):
         await run(kind="browser_logins", group_by=["source", "project", "browser", "username"])
 
 
-# --- credentials:Read ----------------------------------------------------------------------------------------
+# --- credentials:ViewChromium ----------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("kind", ["browser_logins", "browser_cookies"])
 @pytest.mark.asyncio
 async def test_secret_kinds_need_credentials_read(monkeypatch, kind):
     fake = Fake(monkeypatch, FILES_ONLY)
-    with pytest.raises(ToolError, match="credentials:Read"):
+    with pytest.raises(ToolError, match="credentials:ViewChromium"):
         await run(kind=kind)
-    with pytest.raises(ToolError, match="credentials:Read"):
+    with pytest.raises(ToolError, match="credentials:ViewChromium"):
         await run(kind=kind, group_by=["browser"])
     assert fake.opened == 0  # refused before any query
 
@@ -301,7 +307,7 @@ def test_tool_is_listed_with_files_read_and_hidden_without(monkeypatch):
         body, is_error = text_of(
             client.post("/mcp", json=call("search_extracted_data", {"kind": "browser_logins"}), headers=headers(reader))
         )
-        assert is_error and "credentials:Read" in body
+        assert is_error and "credentials:ViewChromium" in body
 
 
 def test_definition_is_small_and_has_no_output_schema(monkeypatch):
@@ -492,9 +498,9 @@ async def test_path_applies_only_to_downloads_and_listings(db, kind):
         await run(kind=kind, path="x")
 
 
-@pytest.mark.parametrize("kind", ["browser_history", "browser_downloads", "file_listings"])
+@pytest.mark.parametrize("kind", ["file_listings"])
 @pytest.mark.asyncio
-async def test_the_new_kinds_need_only_files_read(monkeypatch, kind):
+async def test_file_listings_need_only_files_permissions(monkeypatch, kind):
     fake = Fake(monkeypatch, FILES_ONLY)
     fake.script([], [(0,)])
     out = await run(kind=kind)
@@ -527,5 +533,10 @@ async def test_listing_text_stays_inside_the_block(db):
 def test_the_reference_describes_each_new_kind():
     for kind in ("browser_history", "browser_downloads", "file_listings"):
         spec = reference.EXTRACTED_DATA_KINDS[kind]
-        assert spec.needs is None and spec.time
+        assert spec.time
+    # Browser history and downloads are read with credentials:ViewChromium (their tables' row-level security), as
+    # every chromium table is; file listings with the files permissions
+    assert reference.EXTRACTED_DATA_KINDS["browser_history"].needs == Permission.CREDENTIALS_VIEW_CHROMIUM
+    assert reference.EXTRACTED_DATA_KINDS["browser_downloads"].needs == Permission.CREDENTIALS_VIEW_CHROMIUM
+    assert reference.EXTRACTED_DATA_KINDS["file_listings"].needs is None
     assert "file_listings" in reference.EXTRACTED_DATA_KINDS["file_listings"].table

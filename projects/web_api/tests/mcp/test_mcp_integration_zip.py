@@ -98,7 +98,7 @@ def test_another_projects_zip_is_not_found_and_storage_is_never_asked(pg, A):
             out = pg.call("b", "read_file", object_id=object_id, **kwargs)
             assert out.error and out.text.startswith("File not found"), (kwargs, out.text)
             out = pg.call("a_token_b", "read_file", object_id=object_id, **kwargs)
-            assert out.error and out.text.startswith("File not found")
+            assert out.error and "Unknown tool" in out.text
     assert pg.storage.reads[reads:] == []
 
 

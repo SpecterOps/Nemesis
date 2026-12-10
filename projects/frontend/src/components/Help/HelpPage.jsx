@@ -148,8 +148,8 @@ const allServices = [
 const href = (service, link) => (service.operations ? operationsLink(link) : link);
 
 const HelpPage = () => {
-  const { can } = useAuth();
-  const mayOperate = can('system:Operate');
+  const { canSystem } = useAuth();
+  const mayOperate = canSystem('system:Operate');
   const [features, loaded] = useFeatures();
   // Monitoring's and the LLM services' tools only when the deployment runs them (--monitoring, --llm)
   const services = allServices.filter((service) => (mayOperate || !service.operations)

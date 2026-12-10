@@ -12,9 +12,13 @@ Click the "New Rule" button on the top to draft a new Yara rule and click "Creat
 
 ![Yara Rules New](images/nemesis-dashboard-yara-new.png)
 
-![Yara Rules Reload](images/nemesis-dashboard-yara-reload.png)
+The rule is saved in the database and is in use within a few seconds: every file-enrichment worker checks for changed rules every `YARA_RULESET_CHECK_SECONDS` (default 5) and reloads them, so there is nothing else to do after saving. The same goes for enabling or disabling a rule.
 
-After rule creation, click the (now) green "Reload Yara Engine" button to ensure the Yara backend is reloaded with the new rule states. The rules will be saved in the database and reload if the entire system is brought down and up again.
+### Rules That Don't Compile
+
+A rule that doesn't compile (a syntax error, an undefined identifier, a reference to a rule from another source) is left out; every other rule still runs. After it loads the rules, file enrichment records why the rule failed, and the Yara page marks it "Doesn't compile" (hover the mark for the error, or open the rule: the editor shows the error under Details). The "Not Compiling" filter lists all of them. Fix the rule and save it, and the mark clears within a few seconds; disabling the rule clears it too.
+
+Rules that reference each other (private or global helper rules) compile together when they have the same source (the same rule file, for the default rules).
 
 ### Adding New Default Rules
 
@@ -28,7 +32,7 @@ To edit an existing rule, click the "Edit Rule" button under actions, modify the
 
 ![Yara Rules Edit](images/nemesis-dashboard-yara-edit.png)
 
-Like when adding a new rule, ensure you click the (now) green "Reload Yara Engine" button to ensure the Yara backend is reloaded with the new rule states.
+As with a new rule, the change is in use within a few seconds of saving.
 
 ### Rule Alerts
 

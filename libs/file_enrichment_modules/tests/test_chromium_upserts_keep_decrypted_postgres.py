@@ -35,6 +35,7 @@ async def conn():
     await c.execute(
         "TRUNCATE chromium.logins, chromium.cookies, chromium.state_keys, chromium.chrome_keys RESTART IDENTITY CASCADE"
     )
+    await c.execute("INSERT INTO projects (name) VALUES ($1) ON CONFLICT DO NOTHING", PROJECT)
     yield c
     await c.close()
 

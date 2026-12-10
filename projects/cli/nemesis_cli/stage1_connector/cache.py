@@ -20,7 +20,7 @@ class ImplantCache:
                 self.cache[implant.uid] = implant
             self.logger.info(f"Initialized cache with {len(implants)} implants")
         except Exception as e:
-            self.logger.exception(f"Failed to initialize implant cache: {e}")
+            self.logger.exception(f"Failed to initialize implant cache: {type(e).__name__}")
             raise
 
     def start_poll(self) -> None:
@@ -43,5 +43,5 @@ class ImplantCache:
 
             return self.cache.get(uid)
         except Exception as e:
-            self.logger.exception(f"Failed to fetch implant {uid}: {e}")
+            self.logger.exception(f"Failed to fetch implant {uid}: {type(e).__name__}")
             return None

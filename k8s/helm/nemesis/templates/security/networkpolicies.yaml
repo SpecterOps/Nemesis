@@ -42,7 +42,7 @@ control plane (dapr-system) and are never dialed by it. The sidecar API ports (3
     (dict "traefik" true "from" $hasuraClients "ports" (list 8080))))
   (dict "name" "rabbitmq" "rules" (list
     (dict "from" $amqpClients "keda" true "ports" (list 5672))
-    (dict "traefik" true "from" (list "web-api") "ports" (list 15672))
+    (dict "traefik" true "from" (list "web-api" "housekeeping") "ports" (list 15672))
     (dict "from" $prom "ports" (list 15692))))
   (dict "name" "pgbouncer" "rules" (list
     (dict "from" (append $stateApps "hasura") "ports" (list $v.pgbouncer.port))))

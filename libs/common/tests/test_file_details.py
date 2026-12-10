@@ -3,7 +3,7 @@
 import io
 import tarfile
 import zipfile
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -86,7 +86,6 @@ def file_fields(**overrides):
         "source": "host://ws01",
         "project": "p",
         "timestamp": now,
-        "expiration": now + timedelta(days=1),
         "path": "/x",
     } | overrides
 

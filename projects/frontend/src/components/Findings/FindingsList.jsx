@@ -73,7 +73,11 @@ const FindingsList = () => {
   const fromFileRef = useRef(location.state?.fromFile || null);
   const navigate = useNavigate();
   const navigateToFile = useFileNavigation();
-  const { username } = useUser();
+  const { username, can } = useUser();
+  // Without findings:Triage the list is read only: no triage buttons, and the 1/2/3 keys do nothing
+  const canTriage = can('findings:Triage');
+  // The finding's file opens with files:View: without it, no link to it and → doesn't go there
+  const canOpenFile = can('files:View');
 
   const { filters, sortColumn, sortDirection, page: urlPage } = readUrlState(searchParams);
   const selectedParam = searchParams.get('selected');
@@ -262,7 +266,7 @@ const FindingsList = () => {
     initialSelectionDone.current = true;
     if (!selectedParam) return;
     const idx = rows.findIndex((f) => String(f.finding_id) === selectedParam);
-    if (idx >= 0) {
+    if (idx >= 0 && canTriage) {
       setIsTriageMode(true);
       select(idx);
     }
@@ -381,9 +385,10 @@ const FindingsList = () => {
   }, [openModal, select, setChecked, nav]);
 
   // ----- Keyboard -----
-  const keyState = useRef({ isModalOpen, modalFinding, closeModal, openModal, triage, navigateToFile, bulkAction, triageAllResults });
+  const openFile = canOpenFile ? navigateToFile : () => {};
+  const keyState = useRef({ isModalOpen, modalFinding, closeModal, openModal, triage, navigateToFile: openFile, bulkAction, triageAllResults, canTriage });
   // eslint-disable-next-line react-hooks/refs -- latest-value ref read by the window key handler
-  keyState.current = { isModalOpen, modalFinding, closeModal, openModal, triage, navigateToFile, bulkAction, triageAllResults };
+  keyState.current = { isModalOpen, modalFinding, closeModal, openModal, triage, navigateToFile: openFile, bulkAction, triageAllResults, canTriage };
 
   useEffect(() => {
     const handleKeyDown = (/** @type {KeyboardEvent} */ e) => {
@@ -414,7 +419,8 @@ const FindingsList = () => {
       }
       switch (e.key) {
         case 't':
-          if (e.ctrlKey || e.metaKey || e.altKey) return;
+          // Triage mode is for triaging: without findings:Triage there is none
+          if (e.ctrlKey || e.metaKey || e.altKey || !keyState.current.canTriage) return;
           e.preventDefault();
           if (!n.triage && n.index < 0) select(0);
           setIsTriageMode((v) => !v);
@@ -473,6 +479,7 @@ const FindingsList = () => {
           case '1':
           case '2':
           case '3': {
+            if (!keyState.current.canTriage) break;
             const value = /** @type {Record<string, string>} */ ({ 1: 'true_positive', 2: 'false_positive', 3: 'needs_review' })[key];
             if (n.allSelected) {
               keyState.current.triageAllResults(value);
@@ -509,8 +516,8 @@ const FindingsList = () => {
 
   return (
     <div className="bg-white dark:bg-dark-secondary rounded-lg shadow flex flex-col h-[calc(100dvh-4rem)] md:h-[calc(100vh-1rem)]">
-      {/* Triage mode indicator */}
-      <div className={`${isTriageMode ? '' : 'hidden md:block '}p-1 bg-blue-50 dark:bg-blue-900/20 border-b dark:border-gray-700`}>
+      {/* Triage mode indicator (triage mode needs findings:Triage) */}
+      {canTriage && <div className={`${isTriageMode ? '' : 'hidden md:block '}p-1 bg-blue-50 dark:bg-blue-900/20 border-b dark:border-gray-700`}>
         <p className="text-sm text-blue-600 dark:text-blue-400">
           {isTriageMode
             ? 'Triage Mode Active: ↑↓ to navigate (PgUp/PgDn to jump), → to view details. Select multiple with Shift + ↑↓, hitting space, or Ctrl+A (press again to select all results). Clear selection with ESC. Triage selected results with 1, 2, or 3 keys.'
@@ -523,7 +530,7 @@ const FindingsList = () => {
             </span>
           )}
         </p>
-      </div>
+      </div>}
 
       <BulkActionBar bulk={bulkAction.bulk} onConfirm={bulkAction.confirm} onCancel={bulkAction.cancel} />
 
@@ -560,7 +567,8 @@ const FindingsList = () => {
                 isSelected={isTriageMode && index === selectedIndex && rowsPage === page}
                 isChecked={isTriageMode && (allSelected || checked.has(finding.finding_id))}
                 onRowClick={handleRowClick}
-                onTriage={handleTriage}
+                onTriage={canTriage ? handleTriage : null}
+                canOpenFile={canOpenFile}
               />
             ))}
           </div>
@@ -587,6 +595,7 @@ const FindingsList = () => {
         isOpen={isModalOpen && !!modalFinding}
         onClose={closeModal}
         finding={modalFinding}
+        canOpenFile={canOpenFile}
       />
     </div>
   );

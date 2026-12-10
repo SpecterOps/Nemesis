@@ -35,7 +35,7 @@
  * @property {string | null} error
  * @property {unknown} downstream_ref
  * @property {string | null} expires_at
- * @property {boolean} can_decide whether the signed-in user may approve or reject it now (the server's answer)
+ * @property {boolean} can_decide whether the action can be decided now by the signed-in user (the server's answer)
  */
 
 /** @typedef {{ actions: McpAction[], total: number, nextBefore: number | null }} McpActionPage */
@@ -334,7 +334,7 @@ export function formatTime(value) {
 export function decisionProblem(status) {
   switch (status) {
     case 403:
-      return "You can't decide this action: deciding takes a browser sign-in and the permission its tool needs, and someone else's action takes actions:Approve.";
+      return "You can't decide this action: deciding takes a browser sign-in and mcp:ApproveActions in its project.";
     case 404:
       return 'This action is not there any more, or not in a project you can see now.';
     case 409:

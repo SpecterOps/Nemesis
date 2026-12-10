@@ -108,11 +108,9 @@ async def add_file_linkings(
     except Exception as e:
         logger.exception(
             "[add_file_linkings] Error adding programmatic file linkings",
-            source=source,
-            source_file_path=source_file_path,
-            linked_file_paths=linked_file_paths,
+            link_count=len(linked_file_paths),
             link_type=link_type,
-            error=str(e),
+            error=type(e).__name__,
         )
         # Close temporary pool if we created one
         if temp_pool is not None:

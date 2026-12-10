@@ -1,5 +1,5 @@
 // src/components/Yara/YaraManager.jsx
-import { apiFetch, httpError, readError } from '@/utils/api';
+import { apiFetch, httpError } from '@/utils/api';
 import { reportFailure } from '@/utils/failure';
 import ErrorNotice from '@/components/shared/ErrorNotice';
 import '@/utils/monacoSetup';
@@ -7,6 +7,7 @@ import { useTheme } from '@/components/ThemeProvider';
 import { useUser } from '@/contexts/UserContext';
 import Editor from "@monaco-editor/react";
 import {
+  AlertCircle,
   AlertTriangle,
   Check,
   Clock,
@@ -112,14 +113,56 @@ const Modal = ({ isOpen, onClose, isDirty = false, children }) => {
 
 const RULES_PAGE_SIZE = 100;
 
+// File enrichment picks up saved rules within a few seconds (each worker checks for changes, YARA_RULESET_CHECK_SECONDS)
+// and then records whether each rule compiles: after a save the list is fetched again a few times to show that
+const STATUS_REFRESH_INTERVAL_MS = 3000;
+const STATUS_REFRESH_COUNT = 5;
+
 /**
- * A yara_rules row as the list query returns it (the rule body is loaded on demand)
- * @typedef {{ name: string, source: string | null, enabled: boolean, alert_enabled: boolean, created_at: string, updated_at: string }} YaraRule
+ * A yara_rules row as the list query returns it (the rule body is loaded on demand). compile_error is set by file
+ * enrichment when the rule doesn't compile (null: it compiles, is disabled, or hasn't been checked yet)
+ * @typedef {{ name: string, source: string | null, enabled: boolean, alert_enabled: boolean,
+ *   compile_error: string | null, created_at: string, updated_at: string }} YaraRule
  */
+
+const RULES_QUERY = `
+  query YaraQuery {
+    yara_rules {
+      created_at
+      source
+      updated_at
+      enabled
+      name
+      alert_enabled
+      compile_error
+    }
+  }
+`;
+
+/** @returns {Promise<YaraRule[]>} */
+async function fetchRules() {
+  const response = await apiFetch('/hasura/v1/graphql', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ query: RULES_QUERY })
+  });
+  if (!response.ok) {
+    throw await httpError(response);
+  }
+  const result = await response.json();
+  if (result.errors) {
+    throw new Error(result.errors[0].message);
+  }
+  return result.data.yara_rules;
+}
 
 const YaraRulesManager = () => {
   const { isDark } = useTheme();
-  const { username } = useUser();
+  const { username, canSystem } = useUser();
+  // Anyone who can read files reads the rules; adding and changing them takes yara:Manage
+  const manage = canSystem('yara:Manage');
   const [rules, setRules] = useState(/** @type {YaraRule[]} */ ([]));
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
@@ -139,9 +182,8 @@ const YaraRulesManager = () => {
   const [isEditorOpen, setIsEditorOpen] = useState(false);
   const [isNewRule, setIsNewRule] = useState(false);
   const [newRuleSource, setNewRuleSource] = useState('');
-  const [needsReload, setNeedsReload] = useState(false);
-  const [isReloading, setIsReloading] = useState(false);
-  const [showReloadAlert, setShowReloadAlert] = useState(false);
+  // Fetches of the list still to come after a save (see STATUS_REFRESH_INTERVAL_MS)
+  const [refreshesLeft, setRefreshesLeft] = useState(0);
 
   /** @param {string} content @returns {string | null} */
   const extractRuleName = (content) => {
@@ -150,52 +192,36 @@ const YaraRulesManager = () => {
     return match ? match[1] : null;
   };
 
-  // Fetch rules on component mount
   useEffect(() => {
-    const fetchRules = async () => {
-      try {
-        const query = {
-          query: `
-            query YaraQuery {
-              yara_rules {
-                created_at
-                source
-                updated_at
-                enabled
-                name
-                alert_enabled
-              }
-            }
-          `
-        };
-
-        const response = await apiFetch('/hasura/v1/graphql', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(query)
-        });
-
-        if (!response.ok) {
-          throw await httpError(response);
-        }
-
-        const result = await response.json();
-        if (result.errors) {
-          throw new Error(result.errors[0].message);
-        }
-
-        setRules(result.data.yara_rules);
-      } catch (err) {
-        setError(reportFailure(err, "Couldn't load the Yara rules"));
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    void fetchRules();
+    let cancelled = false;
+    void fetchRules()
+      .then(
+        (list) => { if (!cancelled) setRules(list); },
+        (err) => { if (!cancelled) setError(reportFailure(err, "Couldn't load the Yara rules")); },
+      )
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
   }, []);
+
+  // After a save: fetch the list again a few times, so whether the saved rule compiles shows without a page reload.
+  // A refresh that fails keeps the list shown (the next one may succeed).
+  useEffect(() => {
+    if (refreshesLeft <= 0) return undefined;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      setRefreshesLeft((left) => left - 1);
+      void fetchRules().then(
+        (list) => { if (!cancelled) setRules(list); },
+        (err) => { reportFailure(err, "Couldn't refresh the Yara rules"); },
+      );
+    }, STATUS_REFRESH_INTERVAL_MS);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [refreshesLeft]);
+
+  const refreshStatusSoon = () => setRefreshesLeft(STATUS_REFRESH_COUNT);
 
   // Filter and sort rules
   const filteredRules = useMemo(() => {
@@ -205,6 +231,7 @@ const YaraRulesManager = () => {
         if (sourceFilter && !(rule.source ?? '').toLowerCase().includes(sourceFilter.toLowerCase())) return false;
         if (enabledFilter === 'enabled' && !rule.enabled) return false;
         if (enabledFilter === 'disabled' && rule.enabled) return false;
+        if (enabledFilter === 'failing' && !rule.compile_error) return false;
         return true;
       })
       .sort((a, b) => {
@@ -289,13 +316,15 @@ const YaraRulesManager = () => {
       setRules(rules.map(r =>
         r.name === rule.name ? { ...r, updated_at: new Date().toISOString() } : r
       ));
-      setNeedsReload(true);
-      setShowReloadAlert(true);
+      refreshStatusSoon();
       setIsEditorOpen(false);
     } catch (err) {
       setOperationError(reportFailure(err, "Couldn't save the rule"));
     }
   };
+
+  // The compile error of the rule open in the editor, from the list (which is refreshed after saves)
+  const openRuleError = selectedRule ? (rules.find(r => r.name === selectedRule.name)?.compile_error ?? null) : null;
 
   // Derive duplicate-name check for the Create dialog
   const extractedRuleName = isNewRule ? extractRuleName(editedContent) : null;
@@ -322,6 +351,7 @@ const YaraRulesManager = () => {
               source
               enabled
               alert_enabled
+              compile_error
               created_at
               updated_at
             }
@@ -356,8 +386,7 @@ const YaraRulesManager = () => {
       const createdRule = { ...result.data.insert_yara_rules_one };
       delete createdRule.content;
       setRules([...rules, createdRule]);
-      setNeedsReload(true);
-      setShowReloadAlert(true);
+      refreshStatusSoon();
       setIsEditorOpen(false);
       setIsNewRule(false);
       setNewRuleSource('');
@@ -405,32 +434,9 @@ const YaraRulesManager = () => {
       setRules(rules.map(r =>
         r.name === rule.name ? { ...r, enabled: !r.enabled } : r
       ));
-      setNeedsReload(true);
-      setShowReloadAlert(true);
+      refreshStatusSoon();
     } catch (err) {
       setOperationError(reportFailure(err, "Couldn't change whether the rule is enabled"));
-    }
-  };
-
-  // Add reload handler
-  const handleReload = async () => {
-    try {
-      setIsReloading(true);
-      setShowReloadAlert(false);
-      const response = await apiFetch('/api/system/yara/reload', { method: 'POST' });
-      if (!response.ok) {
-        const { message, details } = await readError(response);
-        throw Object.assign(new Error(message), { status: response.status, details });
-      }
-      setNeedsReload(false);
-
-      // Show reload notification for 20 seconds
-      setTimeout(() => {
-        setIsReloading(false);
-      }, 20000);
-    } catch (err) {
-      setOperationError(reportFailure(err, 'Reloading the Yara engine failed'));
-      setIsReloading(false);
     }
   };
 
@@ -445,8 +451,15 @@ const YaraRulesManager = () => {
       <div className="bg-white dark:bg-dark-secondary rounded-lg shadow-lg overflow-hidden w-full">
         <div className="px-6 py-4 border-b dark:border-gray-700">
           <div className="flex justify-between items-center">
-            <h2 className="text-2xl font-bold text-gray-900 dark:text-gray-100">Yara Rules</h2>
-            <div className="flex space-x-2">
+            <div>
+              <h2 className="text-2xl font-bold text-gray-900 dark:text-gray-100">Yara Rules</h2>
+              {manage && (
+                <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                  Saved changes are in use within a few seconds.
+                </p>
+              )}
+            </div>
+            {manage && <div className="flex space-x-2">
               <button
                 onClick={() => {
                   setIsNewRule(true);
@@ -460,20 +473,7 @@ const YaraRulesManager = () => {
                 <PlusCircle className="w-4 h-4" />
                 <span>New Rule</span>
               </button>
-              <Tooltip content="Signal the Nemesis Yara engine to reload the modified rule set" position="bottom">
-                <button
-                  onClick={() => void handleReload()}
-                  disabled={!needsReload || isReloading}
-                  className={`flex items-center space-x-2 px-4 py-2 rounded-lg transition-colors ${needsReload
-                    ? 'bg-green-600 text-white hover:bg-green-700'
-                    : 'bg-gray-300 text-gray-500 cursor-not-allowed dark:bg-gray-700 dark:text-gray-400'
-                    }`}
-                >
-                  <Clock className="w-4 h-4" />
-                  <span>Reload Yara Engine</span>
-                </button>
-              </Tooltip>
-            </div>
+            </div>}
           </div>
 
           {/* Alert Messages */}
@@ -481,23 +481,6 @@ const YaraRulesManager = () => {
             <ErrorNotice className="mt-4" message={operationError.message} details={operationError.details} onDismiss={() => setOperationError(null)} />
           )}
 
-          {showReloadAlert && needsReload && !isReloading && (
-            <div className="mt-4 p-3 bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-lg flex items-center space-x-2">
-              <AlertTriangle className="w-5 h-5 text-yellow-600 dark:text-yellow-400" />
-              <span className="text-yellow-800 dark:text-yellow-300 font-medium">
-                Click &apos;Reload Yara Engine&apos; to Register Rule Changes
-              </span>
-            </div>
-          )}
-
-          {isReloading && (
-            <div className="mt-4 p-3 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg flex items-center space-x-2">
-              <div className="animate-spin rounded-full h-5 w-5 border-b-2 border-blue-600 dark:border-blue-400"></div>
-              <span className="text-blue-800 dark:text-blue-300 font-medium">
-                Yara Engine is Reloading...
-              </span>
-            </div>
-          )}
         </div>
 
         <div className="p-6">
@@ -544,6 +527,7 @@ const YaraRulesManager = () => {
                 <option value="all">All Rules</option>
                 <option value="enabled">Enabled Only</option>
                 <option value="disabled">Disabled Only</option>
+                <option value="failing">Not Compiling</option>
               </select>
             </div>
 
@@ -594,7 +578,9 @@ const YaraRulesManager = () => {
                       <td className="px-3 py-1.5">
                         <button
                           onClick={() => void toggleRuleEnabled(rule)}
-                          className={`p-1 rounded-full ${rule.enabled
+                          disabled={!manage}
+                          aria-label={rule.enabled ? 'Enabled' : 'Disabled'}
+                          className={`p-1 rounded-full disabled:cursor-default ${rule.enabled
                             ? 'bg-green-100 dark:bg-green-900/20 text-green-600 dark:text-green-400'
                             : 'bg-red-100 dark:bg-red-900/20 text-red-600 dark:text-red-400'
                             } hover:opacity-80 transition-opacity`}
@@ -602,8 +588,19 @@ const YaraRulesManager = () => {
                           {rule.enabled ? <Check className="w-4 h-4" /> : <X className="w-4 h-4" />}
                         </button>
                       </td>
-                      <td className="px-3 py-1.5 text-sm text-gray-900 dark:text-gray-100 truncate">
-                        {rule.name}
+                      <td className="px-3 py-1.5 text-sm text-gray-900 dark:text-gray-100">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="truncate">{rule.name}</span>
+                          {rule.compile_error && (
+                            <span
+                              className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300"
+                              title={rule.compile_error}
+                            >
+                              <AlertCircle className="w-3 h-3" aria-hidden="true" />
+                              Doesn&apos;t compile
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-3 py-1.5 text-sm text-gray-600 dark:text-gray-400 truncate">
                         {rule.source}
@@ -615,9 +612,10 @@ const YaraRulesManager = () => {
                         {new Date(rule.updated_at).toLocaleString()}
                       </td>
                       <td className="px-3 py-1.5">
-                        <Tooltip content="Edit Rule">
+                        <Tooltip content={manage ? 'Edit Rule' : 'View Rule'}>
                           <button
                             onClick={() => void openRuleEditor(rule)}
+                            aria-label={manage ? 'Edit Rule' : 'View Rule'}
                             className="p-1 hover:bg-gray-100 dark:hover:bg-gray-700 rounded"
                           >
                             <Edit className="w-4 h-4 text-blue-600 dark:text-blue-400" />
@@ -686,6 +684,13 @@ const YaraRulesManager = () => {
           </div>
 
           <div className="flex-1 overflow-y-auto p-6">
+            {openRuleError && (
+              <ErrorNotice
+                className="mb-4"
+                message="This rule doesn't compile, so it isn't in use. Fix it and save it."
+                details={openRuleError}
+              />
+            )}
             {isNewRule && (
               <div className="flex flex-col space-y-4 mb-4">
                 <div>
@@ -712,6 +717,7 @@ const YaraRulesManager = () => {
                 value={editedContent}
                 onChange={(value) => setEditedContent(value ?? '')}
                 options={{
+                  readOnly: !manage,
                   minimap: { enabled: true },
                   scrollBeyondLastLine: false,
                   fontSize: 14,
@@ -743,7 +749,7 @@ const YaraRulesManager = () => {
               >
                 Cancel
               </button>
-              <button
+              {manage && <button
                 onClick={() => {
                   if (isNewRule) {
                     void createRule();
@@ -759,7 +765,7 @@ const YaraRulesManager = () => {
               >
                 <Save className="w-4 h-4" />
                 <span>{isNewRule ? 'Create' : 'Save'}</span>
-              </button>
+              </button>}
             </div>
           </div>
         </div>

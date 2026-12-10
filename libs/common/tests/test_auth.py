@@ -1,15 +1,18 @@
-"""common.auth: permissions and built-in roles, tokens, the token lookup, and the FastAPI dependencies."""
+"""common.auth: permissions, roles and workspaces, tokens, the token lookup, and the FastAPI dependencies."""
 
 import asyncio
 import threading
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import pytest
+from common.auth import roles
 from common.auth.access import file_visible
 from common.auth.deps import (
     ACTIVE_PROJECT_HEADER,
+    PROJECT_ACCESS_ENDED,
     Authenticator,
     any_project,
     bind_caller,
@@ -18,23 +21,27 @@ from common.auth.deps import (
     internal,
     public,
     require,
+    require_any,
+    require_in_project,
+    route_any_permissions,
     route_permissions,
     unprotected_routes,
 )
 from common.auth.permissions import (
-    ADMIN,
-    BUILTIN_ROLES,
-    MANAGER,
-    OPERATOR,
-    REQUIRES,
-    REQUIRES_ALL_PROJECTS,
+    PROJECT_PERMISSIONS,
+    PROJECT_ROLE_PERMISSIONS,
+    SYSTEM_PERMISSIONS,
+    TOOL_PERMISSIONS,
     Permission,
+    permission_group,
+    tool_of,
     validate_permissions,
 )
 from common.auth.principal import ExternalIdentity, Principal
 from common.auth.scoped import ScopedPool, scoped_connection_str
 from common.auth.store import DELEGATED_TOKEN_TTL, mint_delegated_token, resolve_identity, resolve_token, resolve_user
 from common.auth.tokens import TokenKind, new_token, token_hash, token_kind
+from common.workspaces import TOOLS, WORKSPACES, read_permissions, tool_permissions
 from fastapi import Depends, FastAPI, Request
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
@@ -45,8 +52,10 @@ USER_ID = UUID("00000000-0000-0000-0000-000000000001")
 class FakeCursor:
     """Scripted results, one per execute(); records what ran."""
 
-    def __init__(self, results):
+    def __init__(self, results, project_rows=()):
         self.results = list(results)
+        self.project_rows = list(project_rows)
+        self.project_lookups = []
         self.executed = []
         self.current = None
 
@@ -57,100 +66,167 @@ class FakeCursor:
         return False
 
     def execute(self, sql, params=None):
+        if "FROM auth.project_access" in sql and "array_agg" in sql:
+            # The per-project permissions every authenticated request loads: one entry per lookup
+            self.project_lookups.append(params)
+            self.current = self.project_rows.pop(0) if self.project_rows else []
+            return
         self.executed.append((sql, params))
         self.current = self.results.pop(0) if self.results else None
 
     def fetchone(self):
         return self.current
 
+    def fetchall(self):
+        return self.current or []
+
 
 class FakeConn:
-    def __init__(self, results=()):
-        self.cur = FakeCursor(results)
+    def __init__(self, results=(), project_rows=()):
+        self.cur = FakeCursor(results, project_rows)
 
     def cursor(self):
         return self.cur
 
 
-def user_row(permissions=("files:Read",), projects=None, credential_id="cred", expires_at=None):
+def user_row(permissions=("tokens:Manage",), projects=None, credential_id="cred", expires_at=None):
     return (USER_ID, "alice", "user", "Operator", list(permissions), projects, credential_id, expires_at)
 
 
 # --- permissions ---------------------------------------------------------------------------------------------
 
 
-def test_builtin_roles_nest_and_admin_has_everything():
-    roles = {role.name: role.permissions for role in BUILTIN_ROLES}
-    assert set(roles) == {OPERATOR, MANAGER, ADMIN}
-    assert roles[OPERATOR] < roles[MANAGER] < roles[ADMIN]
-    assert roles[ADMIN] == frozenset(Permission)
+def seeded(name, kind):
+    return next(role for role in roles.SEEDED_ROLES if role.name == name and role.kind == kind)
 
 
-def test_operator_is_limited_to_assigned_projects_and_cannot_administer():
-    operator = next(role.permissions for role in BUILTIN_ROLES if role.name == OPERATOR)
-    for permission in (
-        Permission.PROJECTS_ACCESS_ALL,
-        Permission.PROJECTS_MANAGE,
-        Permission.USERS_MANAGE,
-        Permission.ROLES_MANAGE,
-        Permission.SYSTEM_CLEANUP,
-        Permission.CHATBOT_USE,
-    ):
-        assert permission not in operator
+def test_every_permission_is_in_exactly_one_group():
+    groups = (SYSTEM_PERMISSIONS, PROJECT_PERMISSIONS, TOOL_PERMISSIONS)
+    for permission in Permission:
+        assert sum(permission in group for group in groups) == 1, permission
+        assert permission_group(permission) in {"system", "project", "tool"}
 
 
-def test_the_mcp_write_permissions_are_placed_by_role():
-    roles = {role.name: role.permissions for role in BUILTIN_ROLES}
-    for permission in (Permission.FINDINGS_CREATE, Permission.TRANSFORMS_CREATE):
-        assert permission in roles[OPERATOR] and permission in roles[MANAGER] and permission in roles[ADMIN]
-    assert Permission.ACTIONS_APPROVE not in roles[OPERATOR]
-    assert Permission.ACTIONS_APPROVE in roles[MANAGER] and Permission.ACTIONS_APPROVE in roles[ADMIN]
-    # Each acts within the caller's projects: no project-wide requirement, nothing needed next to it
-    for permission in (Permission.FINDINGS_CREATE, Permission.TRANSFORMS_CREATE, Permission.ACTIONS_APPROVE):
-        assert permission not in REQUIRES_ALL_PROJECTS and permission not in REQUIRES
-        assert validate_permissions({permission.value}) == {permission}
-    assert (Permission.FINDINGS_CREATE, Permission.TRANSFORMS_CREATE, Permission.ACTIONS_APPROVE) == (
-        "findings:Create",
-        "transforms:Create",
-        "actions:Approve",
-    )
+def test_every_tool_permission_belongs_to_a_tool_of_a_workspace_and_back():
+    in_workspaces = {action for workspace in WORKSPACES for tool in workspace.tools for action in tool.actions}
+    assert set(tool_permissions()) == in_workspaces == TOOL_PERMISSIONS
+    for permission in TOOL_PERMISSIONS:
+        assert tool_of(permission.value) in TOOLS
+        assert permission.value.startswith(f"{tool_of(permission.value)}:")
+    assert tool_of("project:View") is None and tool_of("users:Manage") is None and tool_of("nope:Nope") is None
 
 
-def test_builtin_roles_are_valid_role_definitions():
-    for role in BUILTIN_ROLES:
-        assert validate_permissions({p.value for p in role.permissions}) == role.permissions
+def test_a_tools_read_actions_are_among_its_actions():
+    for tool in TOOLS.values():
+        assert set(tool.read_actions) <= set(tool.actions)
+        # Only the MCP server's tool has no read action (approving writes is its one action)
+        assert tool.read_actions or tool.name == "mcp"
+    assert read_permissions() <= TOOL_PERMISSIONS
+
+
+def test_every_tool_permission_is_in_some_seeded_project_role():
+    held = set().union(*(role.permissions for role in roles.SEEDED_ROLES if role.kind == roles.PROJECT))
+    assert TOOL_PERMISSIONS | PROJECT_PERMISSIONS <= held
+
+
+def test_every_system_permission_is_in_some_seeded_system_role():
+    held = set().union(*(role.permissions for role in roles.SEEDED_ROLES if role.kind == roles.SYSTEM))
+    assert held == SYSTEM_PERMISSIONS
+
+
+def test_seeded_roles_name_only_known_permissions_of_their_kind():
+    names = [(role.name, role.kind) for role in roles.SEEDED_ROLES]
+    assert len(names) == len(set(names))
+    for role in roles.SEEDED_ROLES:
+        assert validate_permissions({p.value for p in role.permissions}, role.kind) == role.permissions
+
+
+def test_the_seeded_roles():
+    system = {role.name for role in roles.SEEDED_ROLES if role.kind == roles.SYSTEM}
+    assert system == {roles.ADMIN, roles.PROJECT_CREATOR, roles.MEMBER}
+    assert seeded(roles.ADMIN, roles.SYSTEM).permissions == SYSTEM_PERMISSIONS
+    assert Permission.PROJECTS_CREATE in seeded(roles.PROJECT_CREATOR, roles.SYSTEM).permissions
+    assert Permission.PROJECTS_CREATE not in seeded(roles.MEMBER, roles.SYSTEM).permissions
+
+    project = {role.name for role in roles.SEEDED_ROLES if role.kind == roles.PROJECT}
+    per_tool = {f"{tool.title} Operator" for tool in TOOLS.values()}
+    per_tool |= {f"{tool.title} Viewer" for tool in TOOLS.values() if tool.read_actions}
+    assert project == {roles.PROJECT_MANAGER, roles.LEAD, roles.OPERATOR, roles.OP_SUPPORT} | per_tool
+    assert seeded(roles.LEAD, roles.PROJECT).permissions == PROJECT_ROLE_PERMISSIONS
+    # A Project Manager runs the project without seeing its data
+    assert not seeded(roles.PROJECT_MANAGER, roles.PROJECT).permissions & TOOL_PERMISSIONS
+    assert Permission.PROJECT_MANAGE_MEMBERS not in seeded(roles.OPERATOR, roles.PROJECT).permissions
+    support = seeded(roles.OP_SUPPORT, roles.PROJECT)
+    assert support.retention_access and support.permissions & TOOL_PERMISSIONS <= read_permissions()
+
+
+def test_the_mcp_permissions_are_placed_by_role():
+    """The MCP write tools' own permissions go with their tools; approvals are a tool of their own (mcp), which the
+    Lead and its building block hold and the Operator doesn't."""
+    assert tool_of("findings:Create") == "findings" and tool_of("files:AddTransform") == "files"
+    assert tool_of("mcp:ApproveActions") == "mcp"
+    assert TOOLS["mcp"] in WORKSPACES[0].tools and not TOOLS["mcp"].sends_data_out
+    lead = seeded(roles.LEAD, roles.PROJECT).permissions
+    operator = seeded(roles.OPERATOR, roles.PROJECT).permissions
+    for permission in (Permission.FINDINGS_CREATE, Permission.FILES_ADD_TRANSFORM):
+        assert permission in lead and permission in operator
+    assert Permission.MCP_APPROVE_ACTIONS in lead and Permission.MCP_APPROVE_ACTIONS not in operator
+    assert Permission.MCP_APPROVE_ACTIONS not in seeded(roles.PROJECT_MANAGER, roles.PROJECT).permissions
+    assert seeded("MCP server Operator", roles.PROJECT).permissions == {Permission.MCP_APPROVE_ACTIONS}
+    # It has no read action, so no Viewer role
+    assert not TOOLS["mcp"].read_actions
+    assert ("MCP server Viewer", roles.PROJECT) not in {(role.name, role.kind) for role in roles.SEEDED_ROLES}
+    # Approving is no read: Op Support doesn't decide other people's writes
+    assert Permission.MCP_APPROVE_ACTIONS not in seeded(roles.OP_SUPPORT, roles.PROJECT).permissions
+    assert Permission.FINDINGS_CREATE in seeded("Findings Operator", roles.PROJECT).permissions
+    assert Permission.FILES_ADD_TRANSFORM in seeded("Files Operator", roles.PROJECT).permissions
+    assert Permission.FILES_ADD_TRANSFORM not in seeded("Files Viewer", roles.PROJECT).permissions
 
 
 def test_validate_permissions_rejects_unknown_names():
     with pytest.raises(ValueError, match=r"Unknown permission.*files:Destroy"):
-        validate_permissions(["files:Read", "files:Destroy"])
+        validate_permissions(["files:List", "files:Destroy"], "project")
 
 
-@pytest.mark.parametrize(
-    "permission", ["chatbot:Use", "system:Operate", "system:Cleanup", "users:Manage", "projects:Manage"]
-)
-def test_validate_permissions_rejects_unscoped_permission_without_all_projects(permission):
-    with pytest.raises(ValueError, match=rf"{permission}.*projects:AccessAll"):
-        validate_permissions([permission, "files:Read", "findings:Read", "credentials:Read"])
+def test_a_role_holds_only_permissions_of_its_kind():
+    with pytest.raises(ValueError, match=r"system role can't hold.*files:List"):
+        validate_permissions(["users:Manage", "files:List"], "system")
+    with pytest.raises(ValueError, match=r"project role can't hold.*users:Manage"):
+        validate_permissions(["users:Manage", "files:List"], "project")
+    assert validate_permissions(["project:View", "files:List"], "project") == {
+        Permission.PROJECT_VIEW,
+        Permission.FILES_LIST,
+    }
 
 
-def test_the_chatbot_needs_every_read_permission_its_tools_use():
-    """Its tools read files, findings and decrypted credentials."""
-    with pytest.raises(ValueError, match=r"chatbot:Use requires credentials:Read"):
-        validate_permissions(["chatbot:Use", "projects:AccessAll", "files:Read", "findings:Read"])
-    names = ["chatbot:Use", "projects:AccessAll", "files:Read", "findings:Read", "credentials:Read"]
-    assert validate_permissions(names) == {Permission(n) for n in names}
-
-
-@pytest.mark.parametrize(
-    "permission", ["chatbot:Use", "system:Operate", "system:Cleanup", "users:Manage", "projects:Manage"]
-)
+@pytest.mark.parametrize("permission", ["system:Operate", "system:Reset", "users:Manage", "projects:Create"])
 def test_a_token_limited_to_some_projects_cant_use_a_permission_that_reaches_every_project(permission):
-    unlimited = Principal(UUID(int=1), "admin", "user", ADMIN, frozenset(Permission), TokenKind.API, "t")
+    unlimited = Principal(
+        UUID(int=1), "admin", "user", "Admin", frozenset(p.value for p in Permission), TokenKind.API, "t"
+    )
     limited = Principal(**{**unlimited.__dict__, "token_projects": ("alpha",)})
     assert unlimited.has(Permission(permission))
     assert not limited.has(Permission(permission))
-    assert limited.has(Permission.FILES_READ)
+    assert limited.has(Permission.TOKENS_MANAGE)
+
+
+def test_project_and_tool_permissions_come_from_the_project_not_the_role():
+    principal = principal_with(
+        permissions=frozenset({"files:List"}),  # a system role can't carry it, and it would mean nothing
+        project_permissions={"alpha": frozenset({"files:List", "project:View"}), "beta": frozenset({"project:View"})},
+    )
+    assert principal.has(Permission.FILES_LIST) and principal.has_in("alpha", Permission.FILES_LIST)
+    assert not principal.has_in("beta", Permission.FILES_LIST)
+    assert principal.projects_with(Permission.PROJECT_VIEW) == ("alpha", "beta")
+    assert not principal.has(Permission.FILES_UPLOAD)
+    assert principal.reaches("beta") and not principal.reaches("gamma")
+
+
+def test_the_active_project_narrows_project_permissions():
+    held = {"alpha": frozenset({"files:List"}), "beta": frozenset({"files:Upload"})}
+    principal = principal_with(project_permissions=held, active_project="beta")
+    assert not principal.has(Permission.FILES_LIST) and principal.has(Permission.FILES_UPLOAD)
+    assert not principal.has_in("alpha", Permission.FILES_LIST) and not principal.reaches("alpha")
 
 
 # --- tokens --------------------------------------------------------------------------------------------------
@@ -190,7 +266,7 @@ def test_resolve_session_token():
         username="alice",
         kind="user",
         role="Operator",
-        permissions=frozenset({"files:Read"}),
+        permissions=frozenset({"tokens:Manage"}),
         credential=TokenKind.SESSION,
         credential_id=token_hash(token),
     )
@@ -330,7 +406,7 @@ def identity(**overrides):
 
 
 def test_resolve_identity_finds_the_user_linked_to_the_providers_subject():
-    conn = FakeConn([(USER_ID, "alice", "user", "Operator", ["files:Read"])])
+    conn = FakeConn([(USER_ID, "alice", "user", "Operator", ["tokens:Manage"])])
 
     principal = resolve_identity(conn, identity())
 
@@ -339,7 +415,7 @@ def test_resolve_identity_finds_the_user_linked_to_the_providers_subject():
         username="alice",
         kind="user",
         role="Operator",
-        permissions=frozenset({"files:Read"}),
+        permissions=frozenset({"tokens:Manage"}),
         credential=TokenKind.EXTERNAL,
         credential_id="f" * 64,
         expires_at=datetime(2030, 1, 1, tzinfo=UTC),
@@ -350,7 +426,10 @@ def test_resolve_identity_finds_the_user_linked_to_the_providers_subject():
 
 
 def test_resolve_user_rebuilds_the_principal_as_the_user_is_now_within_the_credentials_limit():
-    conn = FakeConn([(USER_ID, "alice", "user", "Operator", ["findings:Triage"])])
+    conn = FakeConn(
+        [(USER_ID, "alice", "user", "Member", ["tokens:Manage"])],
+        project_rows=[[("alpha", ["findings:Triage", "project:View"])]],
+    )
     principal = resolve_user(
         conn, USER_ID, credential=TokenKind.API, credential_id="mcp-action:7", token_projects=("alpha",)
     )
@@ -358,12 +437,15 @@ def test_resolve_user_rebuilds_the_principal_as_the_user_is_now_within_the_crede
         user_id=USER_ID,
         username="alice",
         kind="user",
-        role="Operator",
-        permissions=frozenset({"findings:Triage"}),
+        role="Member",
+        permissions=frozenset({"tokens:Manage"}),
         credential=TokenKind.API,
         credential_id="mcp-action:7",
         token_projects=("alpha",),
+        # The grants as they are now, within the credential's limit
+        project_permissions={"alpha": frozenset({"findings:Triage", "project:View"})},
     )
+    assert conn.cur.project_lookups == [{"user": USER_ID, "limit": ["alpha"]}]
     ((sql, params),) = conn.cur.executed
     assert "u.id = %s" in sql and "NOT u.disabled" in sql and params == (USER_ID,)
 
@@ -377,20 +459,20 @@ def test_resolve_identity_is_none_for_a_subject_nobody_is_linked_to():
 
 
 def test_resolve_identity_leaves_the_role_alone_when_nemesis_assigns_roles():
-    conn = FakeConn([(USER_ID, "alice", "user", "Operator", ["files:Read"])])
+    conn = FakeConn([(USER_ID, "alice", "user", "Operator", ["tokens:Manage"])])
     resolve_identity(conn, identity(role="Admin"))  # role_from_provider is off: the token's role means nothing
     assert len(conn.cur.executed) == 1 and "UPDATE" not in conn.cur.executed[0][0]
 
 
 def test_resolve_identity_applies_the_role_the_providers_groups_give_before_reading_the_user():
     role_id = UUID(int=7)
-    conn = FakeConn([(role_id,), None, (USER_ID, "alice", "user", "Manager", ["projects:AccessAll"])])
+    conn = FakeConn([(role_id,), None, (USER_ID, "alice", "user", "Project Creator", ["projects:Create"])])
 
-    principal = resolve_identity(conn, identity(role_from_provider=True, role="Manager"))
+    principal = resolve_identity(conn, identity(role_from_provider=True, role="Project Creator"))
 
-    assert principal is not None and principal.role == "Manager"
+    assert principal is not None and principal.role == "Project Creator"
     (lookup, lookup_params), (update, update_params), (select, _) = conn.cur.executed
-    assert "FROM auth.roles WHERE name = %s" in lookup and lookup_params == ("Manager",)
+    assert "FROM auth.roles WHERE name = %s AND kind = 'system'" in lookup and lookup_params == ("Project Creator",)
     assert update.lstrip().startswith("UPDATE auth.users SET role_id") and "IS DISTINCT FROM" in update
     assert "NOT disabled" in update
     assert update_params == {"role": role_id, "issuer": "https://idp.example.test/realms/dev", "subject": "subject-1"}
@@ -478,33 +560,45 @@ def test_file_visible_names_the_caller_then_asks_with_the_callers_projects():
     conn = FakeConn([None, (True,)])
     principal = principal_with(token_projects=("alpha",))
 
-    assert file_visible(conn, principal, USER_ID) is True
+    assert file_visible(conn, principal, USER_ID, Permission.FILES_VIEW) is True
 
     named, asked = conn.cur.executed
     assert "set_config('nemesis.user_id'" in named[0]
     assert named[1] == (str(principal.user_id), '["alpha"]')
-    assert "auth.current_projects()" in asked[0] and "files_enriched" in asked[0]
-    assert asked[1] == {"id": USER_ID}
+    assert "auth.current_projects(%(permission)s)" in asked[0] and "files_enriched" in asked[0]
+    assert asked[1] == {"id": USER_ID, "permission": "files:View"}
 
 
 @pytest.mark.parametrize("row", [None, (False,)])
 def test_file_visible_is_false_for_a_file_out_of_reach(row):
-    assert file_visible(FakeConn([None, row]), principal_with(), USER_ID) is False
+    assert file_visible(FakeConn([None, row]), principal_with(), USER_ID, Permission.FILES_VIEW) is False
 
 
 def test_principal_permission_checks():
-    principal = resolve_token(FakeConn([user_row(permissions=["files:Read", "projects:AccessAll"])]), "nms_x")
+    principal = resolve_token(FakeConn([user_row(permissions=["tokens:Manage"])]), "nms_x")
     assert principal is not None
-    assert principal.has(Permission.FILES_READ) and not principal.has(Permission.FILES_UPLOAD)
-    assert principal.all_projects
+    assert principal.has(Permission.TOKENS_MANAGE) and not principal.has(Permission.USERS_MANAGE)
+    assert not principal.has(Permission.FILES_LIST)  # no grant, no project permission
+
+
+def test_the_authenticator_loads_the_callers_permissions_in_each_project_within_the_token_limit():
+    held = [("alpha", ["files:List", "project:View"])]
+    app, conn = build_app([user_row(projects=["alpha"])], project_rows=[held])
+    token = {"Authorization": f"Bearer {new_token(TokenKind.API)}"}
+    assert TestClient(app).get("/files", headers=token).status_code == 200
+    (params,) = conn.cur.project_lookups
+    assert params == {"user": USER_ID, "limit": ["alpha"]}
 
 
 # --- FastAPI dependencies ------------------------------------------------------------------------------------
 
 
-def build_app(rows):
-    """An app with one route of each kind; ROWS are the lookup results, one per authenticated request."""
-    conn = FakeConn(rows)
+def build_app(rows, project_rows=None):
+    """An app with one route of each kind; ROWS are the lookup results, one per authenticated request, and
+    PROJECT_ROWS the caller's permissions per project for each (default: files:List in alpha)."""
+    if project_rows is None:
+        project_rows = [[("alpha", ["files:List"])]] * len(rows)
+    conn = FakeConn(rows, project_rows)
 
     @contextmanager
     def connection():
@@ -530,16 +624,31 @@ def build_app(rows):
     def me():
         return {"ok": True}
 
-    @app.get("/files", dependencies=[Depends(require(Permission.FILES_READ))])
+    @app.get("/files", dependencies=[Depends(require(Permission.FILES_LIST))])
     def files():
         return {"ok": True}
 
-    @app.post("/wipe", dependencies=[Depends(require(Permission.SYSTEM_CLEANUP, Permission.PROJECTS_ACCESS_ALL))])
+    @app.post("/wipe", dependencies=[Depends(require(Permission.SYSTEM_RESET, Permission.SYSTEM_OPERATE))])
     def wipe():
         return {"ok": True}
 
+    @app.get("/people", dependencies=[Depends(require_any(Permission.USERS_MANAGE, Permission.PROJECT_VIEW))])
+    def people():
+        return {"ok": True}
+
+    @app.get("/projects/{name}", dependencies=[Depends(require())])
+    @any_project
+    def project(name: str, request: Request):
+        principal = request.state.principal
+        return {"active": principal.active_project, "reaches": principal.reaches(name)}
+
     @app.get("/forgotten")
     def forgotten():
+        return {"ok": True}
+
+    @app.get("/projects/{name}/grants", dependencies=[Depends(require_in_project(Permission.PROJECT_VIEW))])
+    @any_project
+    def grants(name: str):
         return {"ok": True}
 
     return app, conn
@@ -583,21 +692,70 @@ def test_a_route_without_a_marker_is_still_closed_to_anonymous_callers_but_open_
 
 
 def test_require_admits_a_holder_and_refuses_others_with_403():
-    app, _ = build_app([user_row(permissions=["files:Read"]), user_row(permissions=["files:Upload"])])
+    app, _ = build_app([user_row(), user_row()], [[("alpha", ["files:List"])], [("alpha", ["files:Upload"])]])
     client = TestClient(app)
     assert client.get("/files", headers=BEARER).status_code == 200
     refused = client.get("/files", headers=BEARER)
     assert refused.status_code == 403
-    assert "files:Read" in refused.json()["detail"]
+    assert "files:List" in refused.json()["detail"]
+
+
+def test_a_project_the_caller_no_longer_reaches_is_refused_as_ended():
+    """The active project's grants ended (or were revoked) since the page loaded: the interface sends the user
+    back to the project picker. Routes for any project still answer."""
+    app, _ = build_app([user_row(), user_row()], [[("beta", ["files:List"])], [("beta", ["files:List"])]])
+    client = TestClient(app)
+    refused = client.get("/files", headers=BEARER)
+    assert refused.status_code == 403 and refused.json()["detail"] == PROJECT_ACCESS_ENDED
+    assert client.get("/projects/beta/grants", headers=BEARER).status_code == 403  # no project:View there
+
+
+def test_require_in_project_checks_the_project_in_the_path_not_the_active_one():
+    rows = [[("alpha", ["files:List"]), ("beta", ["project:View"])], [("alpha", ["files:List"])]] * 2
+    app, _ = build_app([user_row()] * 4, rows)
+    client = TestClient(app)
+    assert client.get("/projects/beta/grants", headers=BEARER).status_code == 200
+    assert client.get("/projects/beta/grants", headers=BEARER).status_code == 404  # beta out of reach
+    refused = client.get("/projects/alpha/grants", headers=BEARER)
+    assert refused.status_code == 403 and "project:View" in refused.json()["detail"]
+
+
+def test_routes_for_any_project_ignore_the_active_project_but_keep_a_tokens_limit():
+    """A route about a project (/projects/{name}) acts on the project it names: the web interface's active project
+    must not hide the caller's other projects from it. A token limited to some projects stays limited."""
+    rows = [[("alpha", ["files:List"]), ("beta", ["project:View"])]] * 3
+    app, _ = build_app([user_row(), user_row(), user_row(projects=["alpha"])], rows)
+    client = TestClient(app)
+    assert client.get("/projects/beta", headers=BEARER).json() == {"active": None, "reaches": True}
+    assert client.get("/projects/gamma", headers=BEARER).json() == {"active": None, "reaches": False}
+    assert client.get("/projects/beta", headers=BEARER).json() == {"active": None, "reaches": False}
 
 
 def test_require_needs_every_permission_named():
     app, _ = build_app(
-        [user_row(permissions=["system:Cleanup"]), user_row(permissions=["system:Cleanup", "projects:AccessAll"])]
+        [user_row(permissions=["system:Reset"]), user_row(permissions=["system:Reset", "system:Operate"])]
     )
     client = TestClient(app)
     assert client.post("/wipe", headers=BEARER).status_code == 403
     assert client.post("/wipe", headers=BEARER).status_code == 200
+
+
+def test_require_any_admits_a_holder_of_any_one_permission_named():
+    app, _ = build_app(
+        [user_row(permissions=[]), user_row(permissions=["users:Manage"]), user_row(permissions=[])],
+        [[("alpha", ["files:List"])], [("alpha", ["files:List"])], [("alpha", ["project:View"])]],
+    )
+    client = TestClient(app)
+    refused = client.get("/people", headers=BEARER)
+    assert refused.status_code == 403
+    assert "users:Manage" in refused.json()["detail"] and "project:View" in refused.json()["detail"]
+    assert client.get("/people", headers=BEARER).status_code == 200  # the system permission
+    assert client.get("/people", headers=BEARER).status_code == 200  # the project one, in the active project
+
+
+def test_require_any_needs_a_permission_to_name():
+    with pytest.raises(ValueError, match="at least one"):
+        require_any()
 
 
 def test_internal_routes_accept_only_the_sidecar_token(monkeypatch):
@@ -630,10 +788,15 @@ def test_unprotected_routes_lists_only_routes_that_declare_nothing():
 def test_route_permissions_reports_what_a_route_declares():
     app, _ = build_app([])
     routes = {route.path: route for route in app.routes if isinstance(route, APIRoute)}
-    assert route_permissions(routes["/files"]) == (Permission.FILES_READ,)
+    assert route_permissions(routes["/files"]) == (Permission.FILES_LIST,)
     assert route_permissions(routes["/me"]) == ()
-    assert route_permissions(routes["/wipe"]) == (Permission.SYSTEM_CLEANUP, Permission.PROJECTS_ACCESS_ALL)
+    assert route_permissions(routes["/wipe"]) == (Permission.SYSTEM_RESET, Permission.SYSTEM_OPERATE)
+    assert route_permissions(routes["/projects/{name}/grants"]) == (Permission.PROJECT_VIEW,)
     assert route_permissions(routes["/forgotten"]) is None
+    # Any one of several: reported apart, since every one of them isn't needed
+    assert route_permissions(routes["/people"]) is None
+    assert route_any_permissions(routes["/people"]) == (Permission.USERS_MANAGE, Permission.PROJECT_VIEW)
+    assert route_any_permissions(routes["/files"]) is None
 
 
 # --- the caller's view of the database -----------------------------------------------------------------------
@@ -763,7 +926,7 @@ def test_scoped_connection_str_swaps_only_the_login():
 
 
 def test_caller_is_bound_per_request_and_absent_outside_one():
-    conn = FakeConn([user_row(), user_row()])
+    conn = FakeConn([user_row(), user_row()], [[("alpha", ["files:List"])]])
 
     @contextmanager
     def connection():
@@ -881,17 +1044,20 @@ def test_the_authenticator_reads_the_active_project_header(monkeypatch, header, 
     import common.auth.deps as deps
 
     monkeypatch.setattr(deps, "resolve_token", lambda conn, token, audience: principal_with())
+    monkeypatch.setattr(deps, "load_project_permissions", lambda conn, principal: principal)
 
     @contextmanager
     def connection():
         yield None
 
-    app = FastAPI(dependencies=[Depends(Authenticator(connection))])
+    authenticator = Authenticator(connection)
+    app = FastAPI(dependencies=[Depends(authenticator)])
 
-    @app.get("/me", dependencies=[Depends(require())])
-    @any_project
+    # As the Hasura hook reads it (routes for any project ignore the active project; see the test above)
+    @app.get("/me")
+    @public
     def me(request: Request):
-        return {"active": request.state.principal.active_project}
+        return {"active": authenticator.resolve(request).active_project}
 
     headers = {"Authorization": f"Bearer {new_token(TokenKind.SESSION)}"}
     if header is not None:
@@ -906,6 +1072,8 @@ def test_a_browser_session_must_name_an_active_project_where_project_data_is(mon
 
     kind = {"credential": TokenKind.SESSION}
     monkeypatch.setattr(deps, "resolve_token", lambda conn, token, audience: principal_with(**kind))
+    held = {"alpha": frozenset({"files:List"})}
+    monkeypatch.setattr(deps, "load_project_permissions", lambda conn, p: replace(p, project_permissions=held))
 
     @contextmanager
     def connection():

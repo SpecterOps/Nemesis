@@ -327,7 +327,6 @@
 #                             source=file_enriched.source,
 #                             project=file_enriched.project,
 #                             timestamp=file_enriched.timestamp,
-#                             expiration=file_enriched.expiration,
 #                             path=f"{file_enriched.path}/b64dec",
 #                             originating_object_id=file_enriched.object_id,
 #                             nesting_level=(file_enriched.nesting_level or 0) + 1,

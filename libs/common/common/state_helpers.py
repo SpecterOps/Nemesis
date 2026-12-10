@@ -16,7 +16,7 @@ logger = get_logger(__name__)
 # Single source of truth for file_enriched query (using psycopg style with %s placeholders)
 _FILE_ENRICHED_SELECT_QUERY = """
     SELECT
-        object_id, agent_id, source, project, timestamp, expiration,
+        object_id, agent_id, source, project, timestamp,
         path, file_name, extension, size, magic_type, mime_type,
         is_plaintext, is_container, originating_object_id, originating_container_id,
         nesting_level, file_creation_time, file_access_time,
@@ -53,7 +53,6 @@ def _transform_file_enriched_data(file_data: dict) -> dict:
     # Convert datetime objects to ISO format strings
     datetime_fields = [
         "timestamp",
-        "expiration",
         "file_creation_time",
         "file_access_time",
         "file_modification_time",
@@ -122,7 +121,7 @@ def get_file_enriched(object_id: UUID) -> FileEnriched:
                 return FileEnriched.model_validate(file_data)
 
     except ValueError as e:
-        logger.exception(f"File not found: {str(e)}")
+        logger.exception(f"File not found: {type(e).__name__}")
         raise
     except Exception:
         logger.exception(message="Error retrieving file_enriched from PostgreSQL")
@@ -164,7 +163,7 @@ async def get_file_enriched_async(object_id: UUID, pool: asyncpg.Pool) -> FileEn
         return FileEnriched.model_validate(file_data)
 
     except ValueError as e:
-        logger.exception(f"File not found: {str(e)}")
+        logger.exception(f"File not found: {type(e).__name__}")
         raise
     except Exception:
         logger.exception(message="Error retrieving file_enriched from PostgreSQL (async)")

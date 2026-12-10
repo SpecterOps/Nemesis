@@ -97,17 +97,28 @@ async def replace_module_transforms(
     return [oid for oid in previous if oid not in kept]
 
 
-async def delete_unused_transform_files(pool: asyncpg.Pool, storage, object_ids: Iterable[UUID]) -> None:
-    """Best effort: delete replaced transforms' files from storage unless something still refers to them."""
+async def file_project(pool: asyncpg.Pool, object_id: UUID) -> str:
+    """The project of a file (its files_enriched row). LookupError when the file has none."""
+    project = await pool.fetchval("SELECT project FROM files_enriched WHERE object_id = $1", object_id)
+    if project is None:
+        raise LookupError("the file has no files_enriched row")
+    return project
+
+
+async def delete_unused_transform_files(pool: asyncpg.Pool, storage, object_ids: Iterable[UUID], project: str) -> None:
+    """Best effort: delete replaced transforms' files (stored in PROJECT, their file's) from storage unless something
+    still refers to them."""
     for object_id in object_ids:
         try:
             async with pool.acquire() as conn:
                 if await conn.fetchval(_STILL_REFERENCED, object_id):
                     continue
-            await storage.delete_object(object_id)
+            await storage.delete_object(object_id, project=project)
             logger.debug("Deleted a replaced transform's file", transform_object_id=object_id)
         except Exception as e:
-            logger.warning("Could not delete a replaced transform's file", transform_object_id=object_id, error=str(e))
+            logger.warning(
+                "Could not delete a replaced transform's file", transform_object_id=object_id, error=type(e).__name__
+            )
 
 
 # --- the psycopg twins (web-api) ------------------------------------------------------------------------------------
@@ -142,15 +153,17 @@ def _still_referenced_psycopg(connect: Callable[[], AbstractContextManager[Any]]
 
 
 async def delete_unused_transform_files_psycopg(
-    connect: Callable[[], AbstractContextManager[Any]], storage, object_ids: Iterable[UUID]
+    connect: Callable[[], AbstractContextManager[Any]], storage, object_ids: Iterable[UUID], project: str
 ) -> None:
     """delete_unused_transform_files with psycopg: CONNECT opens one transaction (a pool's `connection`); its
-    blocking check runs on a worker thread."""
+    blocking check runs on a worker thread. The files are stored in PROJECT (their file's)."""
     for object_id in object_ids:
         try:
             if await asyncio.to_thread(_still_referenced_psycopg, connect, object_id):
                 continue
-            await storage.delete_object(object_id)
+            await storage.delete_object(object_id, project=project)
             logger.debug("Deleted a replaced transform's file", transform_object_id=object_id)
         except Exception as e:
-            logger.warning("Could not delete a replaced transform's file", transform_object_id=object_id, error=str(e))
+            logger.warning(
+                "Could not delete a replaced transform's file", transform_object_id=object_id, error=type(e).__name__
+            )

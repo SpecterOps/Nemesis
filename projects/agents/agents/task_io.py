@@ -45,10 +45,12 @@ async def read_text_content(storage: StorageS3, conninfo: str, object_id: UUID) 
 
         if file_enriched.is_plaintext:
             try:
-                file_bytes = await storage.download_bytes(object_id, length=_max_text_bytes())
+                file_bytes = await storage.download_bytes(
+                    object_id, length=_max_text_bytes(), project=file_enriched.project
+                )
                 return file_bytes.decode("utf-8", errors="replace")
             except Exception as e:
-                logger.warning(f"Failed to decode plaintext file content: {e}")
+                logger.warning(f"Failed to decode plaintext file content: {type(e).__name__}")
 
         async with await psycopg.AsyncConnection.connect(conninfo) as conn:
             cur = await conn.execute(_EXTRACTED_TEXT_QUERY, (object_id,))
@@ -56,16 +58,28 @@ async def read_text_content(storage: StorageS3, conninfo: str, object_id: UUID) 
         transform_object_id = row[0] if row else None
         if transform_object_id:
             try:
-                transform_bytes = await storage.download_bytes(transform_object_id, length=_max_text_bytes())
+                transform_bytes = await storage.download_bytes(
+                    transform_object_id, length=_max_text_bytes(), project=file_enriched.project
+                )
                 return transform_bytes.decode("utf-8", errors="replace")
             except Exception as e:
-                logger.exception(f"Failed to get extracted text transform content: {e}")
+                logger.exception(f"Failed to get extracted text transform content: {type(e).__name__}")
 
         return ""
 
     except Exception as e:
-        logger.exception(f"Error getting text content: {e}")
+        logger.exception(f"Error getting text content: {type(e).__name__}")
         return ""
+
+
+async def file_project(conninfo: str, object_id: UUID) -> str:
+    """The project of the enriched file OBJECT_ID (where its derived objects are stored). LookupError if none."""
+    async with await psycopg.AsyncConnection.connect(conninfo) as conn:
+        cur = await conn.execute("SELECT project FROM files_enriched WHERE object_id = %s", (object_id,))
+        row = await cur.fetchone()
+    if row is None:
+        raise LookupError(f"file {object_id} is not enriched")
+    return row[0]
 
 
 INSERT_TRANSFORM: LiteralString = """
@@ -77,8 +91,10 @@ INSERT_TRANSFORM: LiteralString = """
 async def store_markdown_transform(
     storage: StorageS3, conninfo: str, object_id: UUID, transform_type: str, text: str, metadata: dict
 ) -> UUID:
-    """Upload `text` as a new object and record it as a `transform_type` transform of `object_id`."""
-    transform_id = await storage.upload(text.encode("utf-8"))
+    """Upload `text` as a new object (in the file's project) and record it as a `transform_type` transform of
+    `object_id`."""
+    project = await file_project(conninfo, object_id)
+    transform_id = await storage.upload(text.encode("utf-8"), project=project)
     async with await psycopg.AsyncConnection.connect(conninfo) as conn:
         await conn.execute(
             INSERT_TRANSFORM,

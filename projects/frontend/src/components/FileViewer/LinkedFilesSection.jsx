@@ -1,4 +1,5 @@
 import ErrorNotice from '@/components/shared/ErrorNotice';
+import { useUser } from '@/contexts/UserContext';
 import { apiFetch } from '@/utils/api';
 import { reportFailure } from '@/utils/failure';
 import {
@@ -40,6 +41,9 @@ const getRelationshipDirection = (linking, currentPath) => {
 // Links and listings belong to one project: the same source name in another project is a different host
 /** @param {{filePath?: string, source?: string, project?: string}} props */
 const LinkedFilesSection = ({ filePath, source, project }) => {
+  // Dismissing a suggested link takes files:Link
+  const { can } = useUser();
+  const canDismiss = can('files:Link');
   const [linkedFiles, setLinkedFiles] = useState(/** @type {Linking[]} */ ([]));
   const [totalLinkings, setTotalLinkings] = useState(0);
   const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE);
@@ -351,7 +355,7 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
                       : 'bg-gray-50 dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700'
                       }`}
                   >
-                    {!isCollected && (
+                    {!isCollected && canDismiss && (
                       <button
                         onClick={(e) => {
                           e.stopPropagation();

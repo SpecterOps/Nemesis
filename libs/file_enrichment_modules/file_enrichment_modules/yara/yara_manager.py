@@ -66,23 +66,58 @@ def compile_rule_groups(
     return added, failed
 
 
+# Records each rule's compile status after a load: the error of each rule that failed ($1 names, $2 errors), NULL for
+# every other rule (compiled, disabled, or added after the load read the rules: the version check reloads for that).
+# Only changed values are written, so workers that load the same rules write once between them, and the ruleset
+# version triggers ignore compile_error: writing it never causes another reload.
+_RECORD_COMPILE_STATUS = """
+    UPDATE yara_rules AS r
+    SET compile_error = failed.error
+    FROM yara_rules AS y
+    LEFT JOIN unnest($1::text[], $2::text[]) AS failed(name, error) ON failed.name = y.name
+    WHERE r.name = y.name AND r.compile_error IS DISTINCT FROM failed.error
+"""
+
+
 class YaraRuleManager:
     _thread_local = threading.local()
 
     def __init__(self):
         self.parser = plyara.Plyara()
-        self._compiler = yara_x.Compiler()
         self._compiled_rules: yara_x.Rules | None = None
         self.asyncpg_pool: asyncpg.Pool | None = None  # Connection pool for database operations
+        # yara_ruleset.version when the rules in use were read from the database (None: not loaded yet)
+        self.loaded_version: int | None = None
 
     async def initialize(self):
         """Initialize the Yara rule manager by loading and compiling rules.
 
-        This should be called after asyncpg_pool is set.
+        This should be called after asyncpg_pool is set. The disk rules are stored first, so the version the load
+        records already counts them: the first version check does not load the same rules again.
         """
         logger.debug("Initializing YaraRuleManager")
         await self._process_disk_rules()
         await self.load_db_rules()
+
+    async def ruleset_version(self) -> int:
+        """The rule set's current version (yara_ruleset), counted up by the database whenever the rules change."""
+        if not self.asyncpg_pool:
+            raise RuntimeError("No asyncpg pool available to read the yara ruleset version")
+        async with self.asyncpg_pool.acquire() as conn:
+            version = await conn.fetchval("SELECT version FROM yara_ruleset")
+        if version is None:
+            raise RuntimeError("yara_ruleset has no row")
+        return version
+
+    async def reload_if_changed(self) -> bool:
+        """Load the rules again when their version differs from the one in use; returns whether it loaded them.
+
+        A failure (reading the version, or loading) raises and keeps the rules in use; the next call tries again."""
+        version = await self.ruleset_version()
+        if version == self.loaded_version:
+            return False
+        await self._load_db_rules(version)
+        return True
 
     def _get_scanner(self) -> yara_x.Scanner | None:
         """Get or create this thread's scanner for the current rules.
@@ -117,7 +152,7 @@ class YaraRuleManager:
             # First load and parse all disk rules (only .yar and .yara extensions are supported)
             yara_file_paths = glob.glob(f"{YARA_RULES_FOLDER_PATH}**/*.yar*", recursive=True)
             for path in yara_file_paths:
-                logger.info("Loading yara rules from disk", path=path)
+                logger.info("Loading yara rules from disk")
                 try:
                     with open(path) as fh:
                         rules = fh.read()
@@ -130,8 +165,6 @@ class YaraRuleManager:
                                     logger.warning(
                                         "Duplicate yara rule name on disk; keeping the first",
                                         rule=rule_name,
-                                        path=path,
-                                        first_path=disk_sources[rule_name],
                                     )
                                     continue
                                 rule_text = plyara_utils.rebuild_yara_rule(parsed_rule)
@@ -139,8 +172,7 @@ class YaraRuleManager:
                                 disk_sources[rule_name] = path
                                 file_groups.setdefault(path, []).append((rule_name, rule_text))
                 except Exception as e:
-                    logger.warn("Error parsing Yara file", path=path)
-                    logger.debug(f"Error parsing Yara file: {e}", path=path)
+                    logger.warning("Error parsing Yara file", error=type(e).__name__)
                     continue
                 finally:
                     self.parser.clear()
@@ -149,8 +181,8 @@ class YaraRuleManager:
                 # Validate each file as a unit (its rules may reference each other); only rules that compile are stored
                 compiler = yara_x.Compiler()
                 _, failed = compile_rule_groups(compiler, file_groups)
-                for path, rule_name, error in failed:
-                    logger.warning("Skipping yara rule that does not compile", rule=rule_name, path=path, error=error)
+                for _path, rule_name, error in failed:
+                    logger.warning("Skipping yara rule that does not compile", rule=rule_name, error=error)
                     disk_rules.pop(rule_name, None)
                 logger.info(f"Validated {len(disk_rules)} disk rules", skipped=len(failed))
 
@@ -179,7 +211,7 @@ class YaraRuleManager:
                             )
                         except Exception as e:
                             logger.warn("Error inserting disk rule", rule=rule_name)
-                            logger.debug(f"Error inserting disk rule: {e}", rule=rule_name)
+                            logger.debug(f"Error inserting disk rule: {type(e).__name__}", rule=rule_name)
                             continue
 
                 logger.info(f"Processed {len(disk_rules)} disk rules")
@@ -214,61 +246,70 @@ class YaraRuleManager:
                 )
                 return result["content"] if result else None
         except Exception as e:
-            logger.exception(f"Error retrieving rule: {e}", rule=rule_name)
+            logger.exception(f"Error retrieving rule: {type(e).__name__}", rule=rule_name)
             return None
 
     async def load_db_rules(self):
-        """Load all enabled rules from database and compile them."""
+        """Load all enabled rules from database and compile them, recording the rule set version they are."""
         if not self.asyncpg_pool:
             logger.warning("No asyncpg pool available, cannot load rules from database")
             return
+        await self._load_db_rules(await self.ruleset_version())
 
-        try:
-            # Create a new compiler instance
-            self._compiler = yara_x.Compiler()
+    async def _load_db_rules(self, version: int):
+        """Compile the enabled rules, use them, and record each rule's compile status and `version` as loaded.
 
-            async with self.asyncpg_pool.acquire() as conn:
-                rules = await conn.fetch("""
-                    SELECT name, content, source
-                    FROM yara_rules
-                    WHERE enabled = true
-                    ORDER BY name
-                """)
+        `version` must be read before the rules: a change made while they load then counts as not loaded yet, and the
+        next version check loads the rules again. If reading or building the rules fails, the rules in use are kept;
+        after any failure the version is not recorded, so the next check loads them again."""
+        if not self.asyncpg_pool:
+            raise RuntimeError("No asyncpg pool available to load the yara rules")
 
-            logger.info(f"Loading {len(rules)} yara rules from the database")
+        compiler = yara_x.Compiler()
 
-            # Compile each source (a rule file, or rules added through the API) as its own namespace, so rules can use
-            # the helper rules they were written with; one bad rule only skips itself
-            groups: dict[str, list[tuple[str, str]]] = {}
-            for rule in rules:
-                groups.setdefault(rule["source"] or "database", []).append((rule["name"], rule["content"]))
+        async with self.asyncpg_pool.acquire() as conn:
+            rules = await conn.fetch("""
+                SELECT name, content, source
+                FROM yara_rules
+                WHERE enabled = true
+                ORDER BY name
+            """)
 
-            added, failed = compile_rule_groups(self._compiler, groups)
-            for source, rule_name, error in failed:
-                logger.warning("Error compiling database Yara rule", rule=rule_name, source=source, error=error)
-            valid_rules = len(added)
+        logger.info(f"Loading {len(rules)} yara rules from the database")
 
-            logger.info(f"{valid_rules} valid yara rules compiled from the database")
+        # Compile each source (a rule file, or rules added through the API) as its own namespace, so rules can use
+        # the helper rules they were written with; one bad rule only skips itself
+        groups: dict[str, list[tuple[str, str]]] = {}
+        for rule in rules:
+            groups.setdefault(rule["source"] or "database", []).append((rule["name"], rule["content"]))
 
-            if valid_rules > 0:
-                try:
-                    # Compile all valid rules together
-                    self._compiled_rules = self._compiler.build()
-                    # Clear any existing thread-local scanners
-                    self._clear_scanner()
-                    logger.info(f"Successfully compiled {valid_rules} database rules")
-                except Exception as e:
-                    logger.exception(f"Error in final compilation of database rules: {e}")
-                    self._compiled_rules = None
-                    self._clear_scanner()
-            else:
-                logger.warning("No valid rules to compile")
-                self._compiled_rules = None
-                self._clear_scanner()
+        added, failed = compile_rule_groups(compiler, groups)
+        for _source, rule_name, error in failed:
+            # yara-x's message can quote the rule: it goes to the database (compile_error) and the debug log only
+            logger.warning("Yara rule does not compile; skipping it", rule=rule_name)
+            logger.debug("Yara rule compile error", rule=rule_name, error=error)
+        valid_rules = len(added)
 
-        except Exception:
-            logger.exception(message="Error loading rules from database")
-            raise
+        # Build before replacing anything: if it fails, the rules in use stay
+        compiled = compiler.build() if valid_rules > 0 else None
+        if compiled is None:
+            logger.warning("No valid rules to compile")
+        self._compiled_rules = compiled
+        # Other threads rebuild their scanners when they see the rules change (_get_scanner)
+        self._clear_scanner()
+        logger.info(
+            f"{valid_rules} valid yara rules compiled from the database",
+            skipped=len(failed),
+            ruleset_version=version,
+        )
+
+        async with self.asyncpg_pool.acquire() as conn:
+            await conn.execute(
+                _RECORD_COMPILE_STATUS,
+                [rule_name for _source, rule_name, _error in failed],
+                [error for _source, _rule_name, error in failed],
+            )
+        self.loaded_version = version
 
     def match(self, target) -> list[yara_x.Rule]:
         """
@@ -289,5 +330,5 @@ class YaraRuleManager:
                     target = target.encode()
                 return list(scanner.scan(target).matching_rules)
         except Exception as e:
-            logger.exception(f"Error during Yara scanning: {e}")
+            logger.exception(f"Error during Yara scanning: {type(e).__name__}")
             return []

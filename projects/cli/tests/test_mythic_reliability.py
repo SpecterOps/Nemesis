@@ -46,7 +46,7 @@ def make_config(**sync_settings):
         project="proj",
         mythic=SimpleNamespace(url="http://mythic:7443", agent_id="mythic"),
         networking=SimpleNamespace(timeout_sec=5, validate_https_certs=True),
-        nemesis=SimpleNamespace(max_file_size=1000, expiration_days=30),
+        nemesis=SimpleNamespace(max_file_size=1000),
         sync=mythic_config.SyncConfig(**sync_settings),
     )
 
@@ -283,13 +283,12 @@ async def test_upload_path_falls_back_when_mythic_has_no_full_path(handler, neme
 
 
 @pytest.mark.asyncio
-async def test_metadata_uses_mythic_timestamp_and_expiration_days(handler, nemesis, monkeypatch):
+async def test_metadata_uses_mythic_timestamp(handler, nemesis, monkeypatch):
     patch_session(monkeypatch, FakeResponse())
     collected = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=1)
     await handler.handle_file(file_meta(timestamp=collected.replace(tzinfo=None).isoformat()))
     metadata = nemesis.post_file.await_args.args[1]
     assert metadata.timestamp == collected
-    assert timedelta(days=29, hours=23) < metadata.expiration - datetime.now(UTC) <= timedelta(days=30)
 
 
 @pytest.mark.asyncio

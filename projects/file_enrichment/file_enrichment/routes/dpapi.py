@@ -91,7 +91,7 @@ class PlaintextMasterKeyMonitor(DpapiObserver):
                 "Completed retroactive chrome_key decryption",
                 masterkey_guid=event.masterkey_guid,
                 masterkey_type=masterkey_type,
-                result=chrome_key_result,
+                counts=_counts(chrome_key_result),
             )
 
             # Then try to decrypt any state keys with this masterkey
@@ -107,7 +107,7 @@ class PlaintextMasterKeyMonitor(DpapiObserver):
                 "Completed retroactive state_key decryption",
                 masterkey_guid=event.masterkey_guid,
                 masterkey_type=masterkey_type,
-                result=result,
+                counts=_counts(result),
             )
 
             # Finally, decrypt the cookies and logins this masterkey protects directly (DPAPI rows), plus the
@@ -126,8 +126,15 @@ class PlaintextMasterKeyMonitor(DpapiObserver):
                 "Completed retroactive chromium data decryption",
                 masterkey_guid=event.masterkey_guid,
                 masterkey_type=masterkey_type,
-                result=chromium_data_result,
+                counts=_counts(chromium_data_result),
             )
+
+
+def _counts(result: object) -> dict[str, int]:
+    """The numbers of a decryption result (how many rows were decrypted, failed...), for the log: nothing else."""
+    if not isinstance(result, dict):
+        return {}
+    return {k: v for k, v in result.items() if isinstance(v, int) and not isinstance(v, bool)}
 
 
 def get_event_loop(request: Request):
@@ -214,7 +221,7 @@ async def dpapi_background_monitor(dpapi_manager: DpapiManager) -> None:
                 num_projects=counts["num_projects"],
             )
         except Exception as e:
-            logger.exception("Error in DPAPI background monitor", error=str(e))
+            logger.exception("Error in DPAPI background monitor", error=type(e).__name__)
 
         await asyncio.sleep(30)
 
@@ -236,7 +243,6 @@ async def submit_dpapi_credential(
             "Received DPAPI credential submission",
             credential_type=request.type,
             has_user_sid=has_user_sid,
-            project=request.project,
         )
 
         try:
@@ -255,7 +261,12 @@ async def submit_dpapi_credential(
             else:
                 raise HTTPException(status_code=400, detail=f"Unsupported credential type: {request.type}")
 
-            logger.info("Successfully processed DPAPI credential", credential_type=request.type, result=result)
+            logger.info(
+                "Successfully processed DPAPI credential",
+                credential_type=request.type,
+                status=result.get("status"),
+                counts=_counts(result),
+            )
             return {
                 "status": "success" if result.get("status") == "success" else "partial",
                 "message": f"Processed {request.type} credential"
@@ -264,17 +275,17 @@ async def submit_dpapi_credential(
             }
 
         except ValueError as e:
-            logger.exception("Invalid credential format", credential_type=request.type, error=str(e))
+            logger.exception("Invalid credential format", credential_type=request.type, error=type(e).__name__)
             raise HTTPException(status_code=400, detail=f"Invalid credential format: {str(e)}") from e
 
         except Exception as e:
-            logger.exception("Error processing DPAPI credential", credential_type=request.type, error=str(e))
+            logger.exception("Error processing DPAPI credential", credential_type=request.type, error=type(e).__name__)
             raise HTTPException(status_code=500, detail=f"Error processing credential: {str(e)}") from e
 
     except HTTPException:
         raise
     except Exception as e:
-        logger.exception("Unexpected error in DPAPI credential submission", error=str(e))
+        logger.exception("Unexpected error in DPAPI credential submission", error=type(e).__name__)
         raise HTTPException(status_code=500, detail=f"Internal server error: {str(e)}") from e
 
 
@@ -348,7 +359,6 @@ async def _handle_master_key_guid_pairs(dpapi_manager: DpapiManager, request: Ma
             logger.exception(
                 "Submitted masterkey conflicts with the stored masterkey",
                 masterkey_guid=str(masterkey_guid),
-                project=request.project,
                 fields=e.fields,
             )
             conflicting_guids.append(str(masterkey_guid))
@@ -448,9 +458,7 @@ async def _handle_chromium_app_bound_key(dpapi_manager: DpapiManager, request: C
 
             logger.info(
                 "Successfully inserted Chromium app-bound key",
-                source=source,
                 browser=browser,
-                username=try_username,
                 attempts=attempt + 1,
             )
 
@@ -462,7 +470,7 @@ async def _handle_chromium_app_bound_key(dpapi_manager: DpapiManager, request: C
 
             logger.debug(
                 "Completed retroactive chromium data decryption with new ABE key",
-                result=chromium_data_result,
+                counts=_counts(chromium_data_result),
             )
 
             return result
@@ -487,9 +495,7 @@ async def _handle_chromium_app_bound_key(dpapi_manager: DpapiManager, request: C
             # Continue to next attempt
             logger.debug(
                 "Username collision, retrying with incremented username",
-                source=source,
                 browser=browser,
-                username=try_username,
                 attempt=attempt + 1,
             )
             continue
@@ -497,10 +503,8 @@ async def _handle_chromium_app_bound_key(dpapi_manager: DpapiManager, request: C
         except Exception as e:
             logger.exception(
                 "Error inserting Chromium app-bound key",
-                source=source,
                 browser=browser,
-                username=try_username,
-                error=str(e),
+                error=type(e).__name__,
             )
             raise HTTPException(
                 status_code=500, detail=f"Database error while inserting Chromium app-bound key: {str(e)}"

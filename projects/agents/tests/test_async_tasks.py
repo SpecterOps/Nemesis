@@ -73,7 +73,7 @@ def _storage(download=b"some text", upload_id=None):
 def test_read_text_content_falls_back_to_the_extracted_text_transform(monkeypatch, fake_db):
     transform_id = uuid.uuid4()
     fake_db.cur.row = (transform_id,)
-    monkeypatch.setattr(task_io, "get_file_enriched", lambda _id: MagicMock(is_plaintext=False))
+    monkeypatch.setattr(task_io, "get_file_enriched", lambda _id: MagicMock(is_plaintext=False, project="p1"))
     storage = _storage(b"extracted")
 
     text = asyncio.run(task_io.read_text_content(storage, "dsn", uuid.uuid4()))
@@ -81,6 +81,7 @@ def test_read_text_content_falls_back_to_the_extracted_text_transform(monkeypatc
     assert text == "extracted"
     storage.download_bytes.assert_awaited_once()
     assert storage.download_bytes.await_args.args == (transform_id,)
+    assert storage.download_bytes.await_args.kwargs["project"] == "p1"
 
 
 def test_read_text_content_is_empty_without_text(monkeypatch, fake_db):
@@ -101,24 +102,33 @@ def test_read_text_content_is_empty_when_the_lookup_fails(monkeypatch):
 def test_store_markdown_transform_uploads_bytes_and_records_the_transform(fake_db):
     object_id, transform_id = uuid.uuid4(), uuid.uuid4()
     storage = _storage(upload_id=transform_id)
+    fake_db.cur.row = ("p1",)
 
     result = asyncio.run(
         task_io.store_markdown_transform(storage, "dsn", object_id, "text_summary", "# héllo", {"a": 1})
     )
 
     assert result == transform_id
-    storage.upload.assert_awaited_once_with("# héllo".encode())
-    (query, params), *_ = fake_db.cur.executed
+    storage.upload.assert_awaited_once_with("# héllo".encode(), project="p1")
+    _, (query, params), *_ = fake_db.cur.executed
     assert "INSERT INTO transforms" in query
     assert params[:3] == (object_id, "text_summary", transform_id)
 
 
 def test_store_markdown_transform_propagates_upload_failure(fake_db):
     storage = _storage()
+    fake_db.cur.row = ("p1",)
     storage.upload.side_effect = RuntimeError("s3 down")
     with pytest.raises(RuntimeError, match="s3 down"):
         asyncio.run(task_io.store_markdown_transform(storage, "dsn", uuid.uuid4(), "t", "x", {}))
-    assert fake_db.cur.executed == []
+    assert not any("INSERT" in q for q, _ in fake_db.cur.executed)
+
+
+def test_store_markdown_transform_refuses_a_file_that_is_not_enriched(fake_db):
+    storage = _storage()
+    with pytest.raises(LookupError):
+        asyncio.run(task_io.store_markdown_transform(storage, "dsn", uuid.uuid4(), "t", "x", {}))
+    storage.upload.assert_not_awaited()
 
 
 # --- tasks ---
@@ -187,7 +197,7 @@ def test_text_task_without_model(monkeypatch):
 
 
 def test_credential_analyzer_uploads_report_and_records_transform_and_finding(monkeypatch, test_model):
-    conn = _FakeConnection()
+    conn = _FakeConnection(row=("p1",))
     monkeypatch.setattr(credential_analyzer.psycopg.AsyncConnection, "connect", AsyncMock(return_value=conn))
     monkeypatch.setattr(credential_analyzer, "read_text_content", AsyncMock(return_value="password=hunter2"))
     storage = _storage()
@@ -198,7 +208,8 @@ def test_credential_analyzer_uploads_report_and_records_transform_and_finding(mo
 
     assert result["success"] is True
     storage.upload.assert_awaited_once()
-    queries = [q for q, _ in conn.cur.executed]
+    assert storage.upload.await_args.kwargs["project"] == "p1"
+    queries = [q for q, _ in conn.cur.executed if "INSERT" in q]
     assert "INSERT INTO transforms" in queries[0]
     # TestModel fills the credentials list, so a finding is recorded too
     assert result["credentials_found"] == ("INSERT INTO findings" in " ".join(queries))
@@ -217,7 +228,9 @@ def test_dotnet_analyzer_tools_use_the_run_deps_off_the_loop(monkeypatch, tmp_pa
     model = TestModel(call_tools=["list_types"])
     monkeypatch.setattr(ModelManager, "get_model", classmethod(lambda cls: model))
     monkeypatch.setattr(
-        dotnet_analyzer, "get_file_enriched", lambda _id: MagicMock(magic_type="Mono/.Net assembly", file_name="a.dll")
+        dotnet_analyzer,
+        "get_file_enriched",
+        lambda _id: MagicMock(magic_type="Mono/.Net assembly", file_name="a.dll", project="p1"),
     )
     store = AsyncMock(return_value=uuid.uuid4())
     monkeypatch.setattr(dotnet_analyzer, "store_markdown_transform", store)
@@ -234,7 +247,8 @@ def test_dotnet_analyzer_tools_use_the_run_deps_off_the_loop(monkeypatch, tmp_pa
     assembly_file.write_bytes(b"MZ")
 
     @asynccontextmanager
-    async def download(_object_id):
+    async def download(_object_id, *, project):
+        assert project == "p1"
         yield MagicMock(name=str(assembly_file))
 
     storage = MagicMock()

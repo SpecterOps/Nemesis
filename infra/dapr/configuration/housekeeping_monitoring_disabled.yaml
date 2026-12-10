@@ -24,6 +24,9 @@ spec:
           - POSTGRES_PORT
           - POSTGRES_DB
           - POSTGRES_PARAMETERS
+          # The queues' management API, to remove an expunged project's messages (common/rabbitmq.py)
+          - RABBITMQ_USER
+          - RABBITMQ_PASSWORD
   # Service invocation of housekeeping is refused unless the caller's certificate (Sentry, mTLS) names one of these
   # app IDs (k8s/helm/nemesis/templates/_helpers.tpl nemesis.daprInvokeCallers lists the same). Workflow and
   # actor calls are not affected.

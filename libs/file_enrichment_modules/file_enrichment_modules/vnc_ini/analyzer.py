@@ -58,7 +58,7 @@ class VncParser(EnrichmentModule):
         try:
             encrypted_bytes = bytes.fromhex(encrypted_hex.strip())
         except ValueError as e:
-            logger.warning(f"VNC password is not valid hex: {e}")
+            logger.warning(f"VNC password is not valid hex: {type(e).__name__}")
             return None
         if len(encrypted_bytes) < 8:
             logger.warning(f"VNC password is too short to decrypt ({len(encrypted_bytes)} bytes)")
@@ -194,7 +194,7 @@ class VncParser(EnrichmentModule):
                 tmp_display_file.write(display)
                 tmp_display_file.flush()
 
-                object_id = await self.storage.upload_file(tmp_display_file.name)
+                object_id = await self.storage.upload_file(tmp_display_file.name, project=file_enriched.project)
 
                 displayable_parsed = Transform(
                     type="displayable_parsed",
@@ -210,7 +210,7 @@ class VncParser(EnrichmentModule):
             return enrichment_result
 
         except Exception:
-            logger.exception(message=f"Error analyzing VNC config for {file_enriched.file_name}")
+            logger.exception("Error analyzing VNC config", object_id=file_enriched.object_id)
             return None
 
     async def process(self, object_id: UUID, file_path: str | None = None) -> EnrichmentResult | None:
@@ -230,7 +230,7 @@ class VncParser(EnrichmentModule):
             if file_path:
                 return await self._analyze_vnc_config(file_path, file_enriched)
             else:
-                async with self.storage.download(file_enriched.object_id) as temp_file:
+                async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
                     return await self._analyze_vnc_config(temp_file.name, file_enriched)
 
         except Exception:

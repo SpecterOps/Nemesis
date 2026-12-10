@@ -13,9 +13,9 @@ from alerting.finding_alerts import (
     llm_deployed,
 )
 from alerting.mentions import neutralize_mentions
+from alerting.project_switch import alerts_on, close_pool
 from alerting.settings import AppriseSettings, Settings, get_settings
 from common.env_hints import warn_unknown_env
-from common.log_safety import mask
 from common.logger import get_logger
 from common.models import Alert, CloudEvent, FindingAlert
 from common.queues import (
@@ -81,7 +81,7 @@ async def load_hasura_admin_secret() -> None:
             async with DaprClient() as client:
                 secret = await client.get_secret(store_name="nemesis-secret-store", key="HASURA_ADMIN_SECRET")
             hasura_admin_secret = secret.secret["HASURA_ADMIN_SECRET"]
-            logger.info("[alerting] HASURA_ADMIN_SECRET retrieved", secret=mask(hasura_admin_secret))
+            logger.info("[alerting] HASURA_ADMIN_SECRET retrieved")
             return
         except Exception:
             logger.exception(f"Could not read HASURA_ADMIN_SECRET from Dapr, retrying in {SECRET_RETRY_SECONDS}s")
@@ -168,12 +168,12 @@ async def load_alert_settings():
                         "llm_triage_values_to_alert": settings.get("llm_triage_values_to_alert", ["true_positive"]),
                     }
                 )
-                logger.info("Alert settings loaded", settings=alert_settings)
+                logger.info("Alert settings loaded")
             else:
                 logger.warning("Failed to load alert settings, using defaults")
 
     except Exception as e:
-        logger.exception("Error loading alert settings, using defaults", error=str(e))
+        logger.exception("Error loading alert settings, using defaults", error=type(e).__name__)
 
 
 @asynccontextmanager
@@ -191,7 +191,7 @@ async def lifespan(app: FastAPI):
                 url, tag = process_apprise_url(apprise_url)
                 if not tag:
                     tag = "default"
-                logger.info("[alerting] adding Apprise URL", url=mask(url), tag=mask(tag))
+                logger.info("[alerting] adding an Apprise URL")
                 apobj.add(f"{url}?footer=no", tag=tag)
         else:
             # Use test endpoint as default when APPRISE_URLS is not configured
@@ -214,6 +214,7 @@ async def lifespan(app: FastAPI):
         raise
 
     yield
+    await close_pool()
 
 
 def _start_background(coro) -> asyncio.Task:
@@ -327,7 +328,7 @@ async def handle_alert_settings_subscription():
                             "llm_triage_values_to_alert": settings.get("llm_triage_values_to_alert", ["true_positive"]),
                         }
                     )
-                    logger.info("Alert settings updated", settings=alert_settings)
+                    logger.info("Alert settings updated")
 
         except Exception:
             logger.exception(message="Error in alert settings subscription, reconnecting in 5 seconds...")
@@ -402,9 +403,15 @@ async def handle_feedback_subscription():
 
                     feedback = feedback_list[0]
 
+                    if not await alerts_on((feedback.get("files_enriched") or {}).get("project")):
+                        # Not sent: alerts are off for the file's project. Marked handled all the same, or it would
+                        # hold up the feedback behind it.
+                        await session.execute(UPDATE_ALERT_SENT, variable_values={"object_id": feedback["object_id"]})
+                        continue
+
                     body = build_feedback_message(feedback, nemesis_url)
 
-                    logger.info("Nemesis feedback", body=mask(body))
+                    logger.info("Nemesis feedback")
 
                     # Create an Alert object and process it through the rate-limited handler
                     alert = Alert(title="Nemesis Feedback", body=body, tag="feedback", service="feedback")
@@ -419,7 +426,7 @@ async def handle_feedback_subscription():
                                 UPDATE_ALERT_SENT, variable_values={"object_id": feedback["object_id"]}
                             )
                         except Exception as e:
-                            logger.exception("Failed to update alert_sent status", error=str(e))
+                            logger.exception("Failed to update alert_sent status", error=type(e).__name__)
                     elif result == "failed":
                         logger.error("Failed to send feedback notification through Apprise after retries")
 
@@ -455,6 +462,7 @@ async def handle_findings_triage_subscription():
                     files_enriched {
                         path
                         object_id
+                        project
                     }
                 }
             }
@@ -514,6 +522,9 @@ async def handle_findings_triage_subscription():
                         severity = finding.get("severity")
                         origin_name = finding.get("origin_name")
                         file_enriched = finding.get("files_enriched")
+                        if not await alerts_on(file_enriched.get("project") if file_enriched else None):
+                            processed_triage_ids.add(triage_id)  # alerts are off for the finding's project
+                            continue
                         file_path = file_enriched.get("path") if file_enriched else None
 
                         object_id = file_enriched.get("object_id") if file_enriched else None
@@ -570,10 +581,8 @@ async def handle_findings_triage_subscription():
 
 @app.post("/test/alert")
 async def test_alert(payload: dict):
-    """Test endpoint that prints masked alert details to console."""
-    print("\n=== MASKED PAYLOAD RECEIVED ===")
-    print(mask(payload))
-    print("=========================\n")
+    """Test endpoint (the alert channel when APPRISE_URLS is empty): accepts an alert and logs that it came, not
+    what it says."""
     try:
         # Extract fields from Apprise JSON payload
         title = payload.get("title", "Nemesis Alert")
@@ -581,25 +590,16 @@ async def test_alert(payload: dict):
         if not body:
             raise HTTPException(status_code=400, detail="No body or message found in payload")
 
-        # Convert to our internal format
-        alert = TestAlert(
+        # Convert to our internal format (checks the payload's shape)
+        TestAlert(
             title=title,
             body=body,
             service=payload.get("service"),
             tag=payload.get("tag"),
         )
-        if alert.service:
-            title = f"[{alert.service}] {title}"
+        logger.info("Test alert received")
 
-        # Print alert details to console
-        print("\n=== TEST ALERT RECEIVED ===")
-        print(f"Title: {mask(title)}")
-        print(f"Body: {mask(body)}")
-        if payload.get("tag"):
-            print(f"Tag: {mask(payload['tag'])}")
-        print("=========================\n")
-
-        return {"status": "success", "message": "Test alert received and printed"}
+        return {"status": "success", "message": "Test alert received"}
 
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -650,7 +650,6 @@ def should_filter_alert(alert: Alert) -> tuple[bool, str]:
         if file_path_included_regexes:
             matched_any = False
             for pattern in file_path_included_regexes:
-                logger.warning(f"file_path: {alert.file_path}, regex: {pattern}")
                 if not pattern:  # Skip empty patterns
                     continue
                 try:
@@ -658,7 +657,7 @@ def should_filter_alert(alert: Alert) -> tuple[bool, str]:
                         matched_any = True
                         break
                 except re.error as e:
-                    logger.exception(f"Invalid included regex pattern: {pattern}", error=str(e))
+                    logger.exception("Invalid included file path regex in the alert settings", error=type(e).__name__)
 
             if not matched_any:
                 return True, "File path does not match any included regex patterns"
@@ -672,7 +671,7 @@ def should_filter_alert(alert: Alert) -> tuple[bool, str]:
                     if re.search(pattern, alert.file_path):
                         return True, f"File path matches excluded regex: {pattern}"
                 except re.error as e:
-                    logger.exception(f"Invalid excluded regex pattern: {pattern}", error=str(e))
+                    logger.exception("Invalid excluded file path regex in the alert settings", error=type(e).__name__)
 
     # Alert passes all filters
     return False, "Alert passes all filters"
@@ -694,10 +693,10 @@ async def send_alert_with_retries(alert) -> str:
         return "failed"
 
     # Check if alert should be filtered
-    should_filter, reason = should_filter_alert(alert)
+    should_filter, _reason = should_filter_alert(alert)
 
     if should_filter:
-        logger.info("Alert filtered", reason=mask(reason), alert_title=mask(alert.title))
+        logger.info("Alert filtered")
         return "filtered"
 
     # Prepare the alert parameters. Title and body carry collected data (file names, projects), which
@@ -723,29 +722,28 @@ async def send_alert_with_retries(alert) -> str:
             try:
                 success = await apobj.async_notify(**kwargs)
                 if success:
-                    logger.info("Alert sent successfully", title=mask(title))
+                    logger.info("Alert sent successfully")
                     return "sent"
 
                 retry_count += 1
-                logger.warning(f"Failed to send alert, retrying ({retry_count}/{MAX_ALERT_RETRIES})", title=mask(title))
+                logger.warning(f"Failed to send alert, retrying ({retry_count}/{MAX_ALERT_RETRIES})")
                 await asyncio.sleep(RETRY_DELAY_SECONDS)
             except Exception as e:
                 retry_count += 1
                 logger.exception(
                     f"Error sending alert, retrying ({retry_count}/{MAX_ALERT_RETRIES})",
-                    error=mask(e),
-                    title=mask(title),
+                    error=type(e).__name__,
                 )
                 await asyncio.sleep(RETRY_DELAY_SECONDS)
 
-    logger.error(f"Failed to send alert after {MAX_ALERT_RETRIES} retries", title=mask(title))
+    logger.error(f"Failed to send alert after {MAX_ALERT_RETRIES} retries")
     return "failed"
 
 
 async def handle_alert(event: CloudEvent[Alert]):
     """Handler for `alert` events."""
 
-    logger.debug("Received an alert", title=mask(event.data.title))
+    logger.debug("Received an alert")
     try:
         alert = event.data
         if not alert.title:
@@ -757,7 +755,7 @@ async def handle_alert(event: CloudEvent[Alert]):
         result = await send_alert_with_retries(alert)
 
         if result == "failed":
-            logger.error("Alert could not be delivered after maximum retries", alert_title=mask(alert.title))
+            logger.error("Alert could not be delivered after maximum retries")
 
         return {}
 
@@ -770,6 +768,9 @@ async def handle_finding_alert(event: CloudEvent[FindingAlert]):
     """Handler for new findings: alert on them, unless LLM triage handles the finding (it alerts after triage)."""
     finding = event.data
     try:
+        if not await alerts_on(finding.project):
+            logger.debug("Alerts are off for the finding's project", finding_id=finding.finding_id)
+            return {}
         await wait_for_settings()
         if await left_to_llm_triage(finding):
             logger.debug("Leaving finding to LLM triage", finding_id=finding.finding_id, category=str(finding.category))

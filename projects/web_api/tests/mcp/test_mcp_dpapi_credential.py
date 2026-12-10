@@ -22,8 +22,16 @@ from web_api.mcp.policy import Policy, ToolKind
 from web_api.mcp.server import NemesisMcp
 from web_api.mcp.tools import dpapi, status
 
-SUBMITTER = make_principal(Permission.FILES_READ, Permission.CREDENTIALS_SUBMIT, username="alice")
-NO_SUBMIT = make_principal(Permission.FILES_READ, Permission.CREDENTIALS_READ, username="bob")
+SUBMITTER = make_principal(
+    Permission.FILES_LIST, Permission.FILES_VIEW, Permission.CREDENTIALS_SUBMIT_DPAPI, username="alice"
+)
+NO_SUBMIT = make_principal(
+    Permission.FILES_LIST,
+    Permission.FILES_VIEW,
+    Permission.CREDENTIALS_VIEW_DPAPI,
+    Permission.CREDENTIALS_VIEW_CHROMIUM,
+    username="bob",
+)
 SID = "S-1-5-21-1111111111-2222222222-3333333333-1001"
 PASSWORD = "Winter2025!SuperSecretPassw0rd"
 # Hex secrets whose text is easy to find anywhere it leaks
@@ -59,7 +67,7 @@ def flow(monkeypatch):
     lookup answering from PROJECTS and the route's shared function replaced."""
     monkeypatch.setattr(policy, "_external_write_policy", lambda: "default")
     store = FakeActions().install(monkeypatch)
-    projects = SimpleNamespace(reachable=["alpha"], archived=set())
+    projects = SimpleNamespace(reachable=["alpha"])
 
     def lookup(name):
         if name is None:
@@ -68,8 +76,6 @@ def flow(monkeypatch):
             name = projects.reachable[0]
         if name not in projects.reachable:
             return None, "Unknown project: it does not exist or you are not assigned to it."
-        if name in projects.archived:
-            return None, "The project is archived and takes no new data."
         return name, None
 
     monkeypatch.setattr(dpapi, "_project", lookup)
@@ -109,7 +115,7 @@ def flow(monkeypatch):
 
 def test_it_is_a_write_tool_needing_credentials_submit_that_waits_for_approval_by_default():
     entry = policy.TOOLS["submit_dpapi_credential"]
-    assert entry.kind is ToolKind.WRITE and entry.permissions == {Permission.CREDENTIALS_SUBMIT}
+    assert entry.kind is ToolKind.WRITE and entry.permissions == {Permission.CREDENTIALS_SUBMIT_DPAPI}
     assert policy.EXTERNAL_DEFAULTS["submit_dpapi_credential"] is Policy.APPROVE
     assert dpapi.TOOL.secret_arguments == frozenset({"value"})
 
@@ -170,7 +176,7 @@ def test_every_credential_type_is_accepted_and_waits_for_approval(flow, kind):
     assert not _leaks(row.summary) and kind in row.summary
     assert not _leaks(text) and not _leaks(str(logs))
     (record,) = [r for r in logs if r["event"] == "mcp_tool_call"]
-    assert record["arguments"]["value"] == actions.SECRET_MASK
+    assert record["arguments"]["value"].endswith((" chars", " items"))  # its size only
 
 
 @pytest.mark.parametrize(
@@ -216,7 +222,7 @@ def test_an_argument_that_does_not_fit_is_logged_with_the_secret_masked(flow):
     text, error, logs = flow.do(**VALID["password"], user_sid_typo="x")
     assert error and "Unknown argument" in text
     (record,) = [r for r in logs if r["event"] == "mcp_tool_call"]
-    assert record["outcome"] == "invalid_arguments" and record["arguments"]["value"] == actions.SECRET_MASK
+    assert record["outcome"] == "invalid_arguments" and record["arguments"]["value"] == f"{len(PASSWORD)} chars"
     assert not _leaks(str(logs)) and not _leaks(text)
     text, error, logs = flow.do(type="password", value=PASSWORD, user_sid=SID, project=7)
     assert error and not _leaks(str(logs)) and not _leaks(text)
@@ -233,19 +239,21 @@ def test_the_project_defaults_to_the_callers_one_project(flow):
 
 def test_a_caller_with_several_projects_must_name_one(flow):
     flow.projects.reachable = ["alpha", "beta"]
-    text, error, _ = flow.do(**VALID["dpapi_system"])
+    both = make_principal(Permission.CREDENTIALS_SUBMIT_DPAPI, projects=("alpha", "beta"))
+    text, error, _ = flow.do(principal=both, **VALID["dpapi_system"])
     assert error and "more than one project" in text and flow.store.rows == {}
-    text, error, _ = flow.do(**VALID["dpapi_system"], project="beta")
+    text, error, _ = flow.do(principal=both, **VALID["dpapi_system"], project="beta")
     assert not error
     (row,) = flow.store.rows.values()
     assert row.project == "beta" and row.arguments["project"] == "beta"
 
 
-@pytest.mark.parametrize(("project", "message"), [("gamma", "Unknown project"), ("old", "archived")])
-def test_an_unknown_or_archived_project_is_refused_now(flow, project, message):
+@pytest.mark.parametrize(("project", "message"), [("gamma", "Unknown project"), ("old", "has ended")])
+def test_an_unknown_or_ended_project_is_refused_now(flow, project, message):
     flow.projects.reachable = ["alpha", "old"]
-    flow.projects.archived = {"old"}
-    text, error, _ = flow.do(**VALID["dpapi_system"], project=project)
+    flow.store.phases["old"] = "retention"
+    both = make_principal(Permission.CREDENTIALS_SUBMIT_DPAPI, projects=("alpha", "old"))
+    text, error, _ = flow.do(principal=both, **VALID["dpapi_system"], project=project)
     assert error and message in text and flow.store.rows == {}
 
 
@@ -301,8 +309,8 @@ def test_the_answer_echoed_back_is_never_returned(flow, auto):
 @pytest.mark.parametrize(
     ("refusal", "message"),
     [
-        (HTTPException(403, "Project 'alpha' does not exist"), "no longer assigned"),
-        (HTTPException(409, "archived"), "archived"),
+        (HTTPException(403, "Project 'alpha' does not exist"), "no longer have access"),
+        (HTTPException(409, "ended"), "has ended"),
         (HTTPException(400, f"Invalid credential format: {PASSWORD}"), "refused the credential"),
         (HTTPException(503, "down"), "not available"),
         (HTTPException(504, "timed out"), "may or may not have been stored"),

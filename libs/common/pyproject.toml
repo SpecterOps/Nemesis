@@ -10,6 +10,7 @@ dependencies = [
     "async-lru>=2.0.5,<3.0.0",
     "asyncpg>=0.30.0,<0.31.0",
     "certifi>=2026.10.23",
+    "cryptography>=46",
     "dapr[grpc,workflow]==1.19.0",
     "fastapi>=0.136.1,<0.137.0",
     "grpcio>=1.85.3",

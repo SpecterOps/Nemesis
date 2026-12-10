@@ -104,7 +104,6 @@ class WorkflowMetrics(BaseModel):
 class ActiveWorkflowDetail(BaseModel):
     id: str
     status: str
-    filename: str | None = None
     object_id: UUID | None = None
     timestamp: UTCDatetime | None = None
     runtime_seconds: float | None = None

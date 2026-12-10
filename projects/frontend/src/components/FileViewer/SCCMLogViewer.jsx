@@ -116,8 +116,11 @@ const parseLogFile = (fileContent) => {
   }
 };
 
-/** @param {{fileContent: string | null, fileName?: string}} props */
-const SCCMLogViewer = ({ fileContent, fileName }) => {
+/**
+ * @param {{fileContent: string | null, fileName?: string, canDownload?: boolean}} props
+ *   canDownload: the user may save the file (files:Download)
+ */
+const SCCMLogViewer = ({ fileContent, fileName, canDownload = false }) => {
   const { logs, components: availableComponents, error } = useMemo(() => parseLogFile(fileContent), [fileContent]);
   const [selectedSeverityFilters, setSelectedSeverityFilters] = useState(/** @type {SeverityFilters} */ ({
     error: true,
@@ -208,7 +211,7 @@ const SCCMLogViewer = ({ fileContent, fileName }) => {
       <div className="text-sm font-medium px-4 py-2 bg-gray-100 dark:bg-gray-800 border-b dark:border-gray-700 flex justify-between items-center">
         <span className="text-gray-900 dark:text-gray-200">SCCM Log Viewer: {fileName}</span>
         <div className="flex items-center space-x-2">
-          <button
+          {canDownload && <button
             onClick={() => {
               downloadBlob(new Blob([fileContent ?? ''], { type: 'text/plain' }), fileName ?? '');
             }}
@@ -216,7 +219,7 @@ const SCCMLogViewer = ({ fileContent, fileName }) => {
             title="Download log file"
           >
             <Download className="w-4 h-4" />
-          </button>
+          </button>}
         </div>
       </div>
 

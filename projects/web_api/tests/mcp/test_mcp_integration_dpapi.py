@@ -101,7 +101,7 @@ def test_a_caller_in_no_project_sees_zeros(pg):
 def test_without_credentials_read_the_section_is_left_out_with_a_note(pg):
     out = pg.ok("a_nocreds", "get_overview", include=["dpapi"])
     assert "dpapi" not in out.sections
-    assert any("credentials:Read" in n for n in out.notes)
+    assert any("credentials:ViewDpapi" in n for n in out.notes)
 
 
 def test_no_key_material_is_ever_returned_and_the_default_has_no_dpapi(pg):

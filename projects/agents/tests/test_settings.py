@@ -24,8 +24,7 @@ def test_defaults():
     assert s.llm_email == "nemesis@local" and s.max_budget == 100 and s.budget_duration == "30d"
     assert s.litellm_api_url == "http://litellm:4000" and s.litellm_admin_key is None
     assert s.phoenix_enabled is False and s.phoenix_sql_database_url is None
-    assert (s.mcp_startup_timeout, s.mcp_max_results) == (30, 100)
-    assert (s.postgres_host, s.postgres_port, s.postgres_db) == ("postgres", 5432, "enrichment")
+    assert s.mcp_max_results == 100 and s.nemesis_api_db_password == ""
     assert (s.triage_consensus_threshold, s.dotnet_analysis_run_request_limit) == (3, 25)
     assert s.dotnet_analysis_run_tokens_limit == 1_000_000
 
@@ -50,8 +49,6 @@ def test_values_come_from_the_environment(monkeypatch):
         (LlmSettings, "MAX_BUDGET", "-1"),
         (PhoenixSettings, "PHOENIX_ENABLED", "perhaps"),
         (ChatbotSettings, "MCP_MAX_RESULTS", "0"),
-        (ChatbotSettings, "MCP_STARTUP_TIMEOUT", "0"),
-        (ChatbotSettings, "POSTGRES_PORT", "pg"),
         (TaskSettings, "TRIAGE_CONSENSUS_THRESHOLD", "three"),
         (TaskSettings, "DOTNET_ANALYSIS_RUN_TOKENS_LIMIT", "-5"),
     ],
@@ -81,10 +78,10 @@ def test_agents_read_at_most_agent_max_text_bytes(monkeypatch):
     assert load_settings(TaskSettings).agent_max_text_bytes == 1234
     storage = MagicMock()
     storage.download_bytes = AsyncMock(return_value=b"text")
-    monkeypatch.setattr(task_io, "get_file_enriched", lambda _id: MagicMock(is_plaintext=True))
+    monkeypatch.setattr(task_io, "get_file_enriched", lambda _id: MagicMock(is_plaintext=True, project="p1"))
     object_id = __import__("uuid").uuid4()
     assert asyncio.run(task_io.read_text_content(storage, "postgresql://unused", object_id)) == "text"
-    storage.download_bytes.assert_awaited_once_with(object_id, length=1234)
+    storage.download_bytes.assert_awaited_once_with(object_id, length=1234, project="p1")
     monkeypatch.setenv("AGENT_MAX_TEXT_BYTES", "0")
     with pytest.raises(SettingsError, match="AGENT_MAX_TEXT_BYTES="):
         load_settings(TaskSettings)

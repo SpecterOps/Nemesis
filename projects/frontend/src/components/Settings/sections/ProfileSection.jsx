@@ -60,7 +60,7 @@ export const ProfileSection = () => {
     <Panel icon={User} title={user.display_name || user.username} description="Your Nemesis account" actions={<Button icon={LogOut} onClick={() => void logout()}>Sign out</Button>}>
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm text-gray-900 dark:text-gray-100">
         <dt className="text-gray-500 dark:text-gray-400">Username</dt><dd>{user.username}</dd>
-        <dt className="text-gray-500 dark:text-gray-400">Role</dt><dd>{user.role ?? 'None: ask an administrator for access'}</dd>
+        <dt className="text-gray-500 dark:text-gray-400">System role</dt><dd>{user.role ?? 'None'}</dd>
         <dt className="text-gray-500 dark:text-gray-400">Signs in with</dt>
         <dd>{[user.has_password && 'password', user.sso && 'single sign-on'].filter(Boolean).join(', ')}</dd>
         <dt className="text-gray-500 dark:text-gray-400 self-center">

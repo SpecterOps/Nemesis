@@ -120,7 +120,7 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
                     return result["object_id"]
 
         except Exception as e:
-            logger.exception(f"Failed to find existing hive {target_hive_path}: {e}")
+            logger.exception(f"Failed to find existing hive: {type(e).__name__}")
 
         return None
 
@@ -144,10 +144,10 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
                     )
 
                     if result and result["path"]:
-                        logger.debug(f"Found existing hive at {result['path']} instead of {standard_path}")
+                        logger.debug("Found existing hive at a path other than the standard one", object_id=object_id)
                         return result["path"]
             except Exception as e:
-                logger.exception(f"Failed to get path for existing hive {object_id}: {e}")
+                logger.exception(f"Failed to get path for existing hive {object_id}: {type(e).__name__}")
 
         # Fall back to standard path if not found or on error
         return standard_path
@@ -159,7 +159,7 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
 
         drive = get_drive_from_path(file_enriched.path) or ""
         # if not drive:
-        #     logger.warning(f"Could not extract drive from path: {file_enriched.path}")
+        #     logger.warning("Could not extract drive from path", object_id=file_enriched.object_id)
         #     return
 
         try:
@@ -191,7 +191,7 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
             )
 
         except Exception as e:
-            logger.exception(f"Failed to create proactive file linkings: {e}")
+            logger.exception(f"Failed to create proactive file linkings: {type(e).__name__}")
 
     async def process(self, object_id: UUID, file_path: str | None = None) -> EnrichmentResult | None:
         """Process masterkey file and add to DPAPI manager.
@@ -211,7 +211,7 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
                 masterkey_file = MasterKeyFile.from_file(file_path)
             else:
                 # Download the file and parse it
-                async with self.storage.download(file_enriched.object_id) as temp_file:
+                async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
                     masterkey_file = MasterKeyFile.from_file(temp_file.name)
 
             # Policy bit 2: a system (LSA-protected) masterkey, decrypted with DPAPI_SYSTEM from SYSTEM/SECURITY

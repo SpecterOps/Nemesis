@@ -15,7 +15,7 @@ from nemesis_cli.c2_download_state import (
     remote_file_path,
 )
 from nemesis_cli.c2_ids import is_safe_c2_id
-from nemesis_cli.c2_metadata import collection_times, join_remote_path
+from nemesis_cli.c2_metadata import as_utc, join_remote_path
 from nemesis_cli.cobaltstrike_connector.cobaltstrike_client import Beacon, CobaltStrikeClient, Download
 from nemesis_cli.kvstore import KVStore
 from nemesis_cli.nemesis_client import PreviewUploadResult, UploadClient
@@ -56,7 +56,6 @@ class CobaltStrikeDownloadProcessor:
         *,
         agent_id: str = "cobaltstrike",
         max_file_size: int | None = None,
-        expiration_days: int = 100,
     ):
         """Initialize with state database path and optional components
 
@@ -67,7 +66,6 @@ class CobaltStrikeDownloadProcessor:
             cobalt_strike: Configured CobaltStrikeClient instance
             agent_id: Agent identifier sent with uploads
             max_file_size: Skip downloads larger than this many bytes
-            expiration_days: Days after collection until Nemesis deletes the file
         """
 
         # Check that cobalt_strike client is configured
@@ -82,7 +80,6 @@ class CobaltStrikeDownloadProcessor:
         self.project = project
         self.agent_id = agent_id
         self.max_file_size = max_file_size
-        self.expiration_days = expiration_days
         self.client = nemesis
         self.cobalt_strike = cobalt_strike
         self.db = KVStore(db_path)
@@ -158,7 +155,7 @@ class CobaltStrikeDownloadProcessor:
                 try:
                     os.unlink(file_path)
                 except Exception as e:
-                    logger.exception(f"Failed to delete temporary file {file_path} in upload_file finally block: {e}")
+                    logger.exception(f"Failed to delete a temporary file after upload: {type(e).__name__}")
 
     async def process_cobaltstrike_download(self, download: Download, beacon: Beacon | None) -> None:
         """Download a file from Cobalt Strike and upload it to Nemesis.
@@ -169,13 +166,13 @@ class CobaltStrikeDownloadProcessor:
             download: Download object containing download information
             beacon: Beacon the download came from, or None if Cobalt Strike no longer lists it
         """
-        logger.debug(f"Processing Cobalt Strike download {download.id}. Path: {download.path}")
+        logger.debug(f"Processing Cobalt Strike download {download.id}")
 
         if self.is_processed(download):
             return
 
         if not is_safe_c2_id(download.id):
-            logger.error(f"Skipping Cobalt Strike download with unsafe ID {download.id!r} (path: {download.path})")
+            logger.error("Skipping a Cobalt Strike download with an unsafe ID")
             self.mark_processed(download, success=False, error="unsafe download ID")
             return
 
@@ -199,14 +196,13 @@ class CobaltStrikeDownloadProcessor:
 
             # Use the beacon computer as the source identifier
             source = f"host://{beacon.computer}" if beacon and beacon.computer else UNKNOWN_SOURCE
-            timestamp, expiration = collection_times(getattr(download, "timestamp", None), self.expiration_days)
+            timestamp = as_utc(getattr(download, "timestamp", None))
 
             metadata = FileMetadata(
                 agent_id=self.agent_id,
                 source=source,
                 project=self.project,
                 timestamp=timestamp,
-                expiration=expiration,
                 path=remote_file_path(download.path, download.name, join_remote_path),
             )
             success, error, response = await self.upload_file(
@@ -219,10 +215,10 @@ class CobaltStrikeDownloadProcessor:
                 raise classify_upload_error(error)(f"Failed to upload {downloaded_file_info.file_path}: {error}")
 
             if isinstance(response, PreviewUploadResult):
-                logger.info("Dry run preview complete for %s", downloaded_file_info.file_path)
+                logger.info(f"Dry run preview complete for download {download.id}")
             else:
                 logger.info(
-                    f"Successfully uploaded {downloaded_file_info.file_path} - "
+                    f"Successfully uploaded download {download.id} - "
                     f"Object ID: {response.object_id}, Submission ID: {response.submission_id}"
                 )
             self.mark_processed(download, success=True, response=response)
@@ -231,7 +227,7 @@ class CobaltStrikeDownloadProcessor:
             raise
         except Exception as e:
             if classify_download_error(e) is PermanentDownloadError:
-                logger.exception(f"Cobalt Strike download {download.id} failed permanently: {e}")
+                logger.exception(f"Cobalt Strike download {download.id} failed permanently: {type(e).__name__}")
                 self.mark_processed(download, success=False, error=str(e))
             else:
                 self.record_retry(download, str(e) or type(e).__name__)
@@ -267,7 +263,7 @@ class CobaltStrikeDownloadProcessor:
         os.close(temp_fd)
         temp_file = Path(temp_path)
 
-        logger.info(f"Downloading file from C2 to {temp_file}")
+        logger.info(f"Downloading file {download.id} from C2")
         try:
             success = await self.cobalt_strike.download_file(download.id, str(temp_file), max_bytes=self.max_file_size)
             if not success:
@@ -288,7 +284,7 @@ class CobaltStrikeDownloadProcessor:
             try:
                 temp_file.unlink(missing_ok=True)
             except Exception as e:
-                logger.warning(f"Note: Temporary file {temp_file} cleanup error: {e}")
+                logger.warning(f"Note: Temporary file {temp_file} cleanup error: {type(e).__name__}")
 
     def close(self):
         """Close the state database"""

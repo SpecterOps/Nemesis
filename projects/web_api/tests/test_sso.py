@@ -46,6 +46,16 @@ class Duplicate(UniqueViolation):
         return SimpleNamespace(constraint_name=self._constraint)
 
 
+@pytest.fixture(autouse=True)
+def synced(monkeypatch):
+    """The groups each sign-in set the user's identity-provider groups to: (user_id, groups)."""
+    calls = []
+    monkeypatch.setattr(
+        sso.auth_groups, "sync_oidc_groups", lambda cur, user_id, groups: calls.append((user_id, groups))
+    )
+    return calls
+
+
 class Db:
     """A connection whose statements answer from a script: rows, or an exception to raise."""
 
@@ -245,11 +255,17 @@ def test_a_member_of_the_required_group_is_accepted():
 ROLE_MAP = {"nemesis-admins": "Admin", "nemesis-operators": "Operator"}
 
 
+def test_each_sign_in_sets_the_groups_that_follow_the_identity_provider(synced):
+    db = Db([(UID, False)])
+    assert sso.resolve_user(db, ISSUER, claims(groups=["red-team", "blue"]), config()) == UID
+    assert synced == [(UID, ["red-team", "blue"])]
+
+
 def test_the_role_comes_from_the_first_matching_entry_of_the_map():
     db = Db([(RID,)], [(UID, False)], [])
     token = claims(groups=["nemesis-operators", "nemesis-admins"])
     sso.resolve_user(db, ISSUER, token, config(group_roles=ROLE_MAP))
-    assert db.executed[0] == ("SELECT id FROM auth.roles WHERE name = %s", ("Admin",))
+    assert db.executed[0] == ("SELECT id FROM auth.roles WHERE name = %s AND kind = 'system'", ("Admin",))
     assert db.executed[2][0].startswith("UPDATE auth.users SET role_id = %s") and db.executed[2][1][:2] == (RID, UID)
 
 

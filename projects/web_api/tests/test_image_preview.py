@@ -47,8 +47,8 @@ def test_non_raster_is_svg_only_for_img_and_text_otherwise(head):
 
 def _stored(mock_storage, content: bytes):
     mock_storage.get_object_stats.return_value.size = len(content)
-    mock_storage.download_bytes.side_effect = lambda _oid, off, n: content[off : off + n]
-    mock_storage.download_stream.side_effect = lambda *_args: async_chunks(content)
+    mock_storage.download_bytes.side_effect = lambda _oid, off, n, *, project: content[off : off + n]
+    mock_storage.download_stream.side_effect = lambda *_args, project: async_chunks(content)
 
 
 def test_svg_is_an_image_for_img_requests(client, mock_storage):
@@ -57,7 +57,7 @@ def test_svg_is_an_image_for_img_requests(client, mock_storage):
     assert response.status_code == 200
     assert response.headers["content-type"] == SVG_TYPE
     assert response.content == SVG
-    mock_storage.download_bytes.assert_called_once_with(UUID(OID), 0, image_preview.SNIFF_BYTES)
+    mock_storage.download_bytes.assert_called_once_with(UUID(OID), 0, image_preview.SNIFF_BYTES, project="assessment-1")
 
 
 @pytest.mark.parametrize("headers", [{"Sec-Fetch-Dest": "document"}, {"Sec-Fetch-Dest": "iframe"}, {}])
@@ -91,7 +91,7 @@ def test_small_file_sniffs_only_what_exists(client, mock_storage):
     _stored(mock_storage, b"GIF89a")
     response = client.get(URL, headers={"Sec-Fetch-Dest": "document"})
     assert response.headers["content-type"] == "image/gif"
-    mock_storage.download_bytes.assert_called_once_with(UUID(OID), 0, 6)
+    mock_storage.download_bytes.assert_called_once_with(UUID(OID), 0, 6, project="assessment-1")
 
 
 def test_missing_file_is_404(client, mock_storage):

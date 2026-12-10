@@ -25,6 +25,8 @@ import pytest
 from auth_helpers import signed_in_as
 from common.auth.permissions import Permission
 from common.auth.tokens import TokenKind
+from common.object_keys import ProjectClosedError
+from common.project_gate import is_closed_project_error
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp_pg import API_URL, OWNER_URL, needs_postgres
 from psycopg.rows import dict_row
@@ -63,7 +65,7 @@ async def tag_perform(execution: actions.Execution, arguments: dict) -> Performe
 
 
 async def triage_prepare(finding_id: int, value: str, api_key: str | None = None) -> Prepared:
-    if value not in ("true_positive", "false_positive", "needs_review", "boom", "crash"):
+    if value not in ("true_positive", "false_positive", "needs_review", "boom", "crash", "closed"):
         raise ToolError("value must be true_positive, false_positive or needs_review")
     with read_connection() as conn:
         row = conn.execute(
@@ -84,6 +86,8 @@ async def triage_perform(execution: actions.Execution, arguments: dict) -> Perfo
         raise ToolError("The finding is locked")
     if arguments["value"] == "crash":
         raise RuntimeError("database fell over")
+    if arguments["value"] == "closed":  # object storage refusing a closed project's object, after the checks
+        raise ProjectClosedError("closed")
     with user_db().connection() as conn:
         row = conn.execute(
             "INSERT INTO findings_triage_history (finding_id, username, value, automated, action_id) "
@@ -111,7 +115,7 @@ def register(server: NemesisMcp) -> None:
 @pytest.fixture(scope="module")
 def pg():
     patch = pytest.MonkeyPatch()
-    patch.setitem(policy.TOOLS, "probe_tag", ToolPolicy(ToolKind.WRITE, frozenset({Permission.FILES_ANNOTATE})))
+    patch.setitem(policy.TOOLS, "probe_tag", ToolPolicy(ToolKind.WRITE, frozenset({Permission.FILES_TAG})))
     patch.setitem(policy.TOOLS, "probe_triage", ToolPolicy(ToolKind.WRITE, frozenset({Permission.FINDINGS_TRIAGE})))
     patch.setitem(policy.EXTERNAL_DEFAULTS, "probe_tag", Policy.AUTO)
     patch.setitem(policy.EXTERNAL_DEFAULTS, "probe_triage", Policy.APPROVE)
@@ -200,7 +204,7 @@ def test_an_auto_write_runs_at_once_as_the_caller_and_is_recorded_with_the_whole
     # It ran as the caller, narrowed to the action's project
     assert RUNS[0]["principal"].user_id == pg.world.users["a"]
     assert RUNS[0]["principal"].active_project == pg.world.a.name
-    assert EVENTS == [{"action_id": action_id, "status": "executed", "agent_run_id": None}]
+    assert EVENTS == [{"action_id": action_id, "project": pg.world.a.name, "status": "executed", "agent_run_id": None}]
 
 
 def test_the_client_label_and_a_tokens_project_limit_are_recorded(pg):
@@ -292,7 +296,7 @@ def test_approval_runs_it_as_the_original_caller_and_records_the_approver(pg):
         assert entry == (f"mcpit-a-{pg.world.tag}", action_id)
         with pytest.raises(psycopg.errors.ForeignKeyViolation):
             conn.execute("DELETE FROM mcp_actions WHERE id = %s", (action_id,))
-    assert EVENTS == [{"action_id": action_id, "status": "executed", "agent_run_id": None}]
+    assert EVENTS == [{"action_id": action_id, "project": pg.world.a.name, "status": "executed", "agent_run_id": None}]
     out = pg.call("a", "get_action", action_id=action_id)
     assert out.meta["status"] == "executed" and json.loads(out.data)["decided_by"] == f"mcpit-mgr-{pg.world.tag}"
     # Decided: no second time
@@ -325,21 +329,14 @@ def test_who_may_decide(pg):
     # Without the tool's permission, actions:Approve or not
     mgr = who(pg, "mgr")
     with pytest.raises(actions.DecisionError) as e:
-        decide(action_id, replace(mgr, permissions=mgr.permissions - {Permission.FINDINGS_TRIAGE.value}))
+        decide(action_id, mcp_pg.without(mgr, Permission.FINDINGS_TRIAGE))
     assert e.value.status_code == 403 and "findings:Triage" in e.value.detail
-    # A member of the project without actions:Approve doesn't see someone else's action
-    with owner() as conn:
-        conn.execute("INSERT INTO auth.project_members (project, user_id) VALUES (%s, %s)",
-                     (pg.world.a.name, pg.world.users["out"]))  # fmt: skip
-    try:
+    # An Operator of the project (no mcp:ApproveActions) doesn't see someone else's action
+    with mcp_pg.regranted(pg.world, "out", "Operator"):
         with pytest.raises(actions.DecisionError) as e:
-            decide(action_id, who(pg, "out"))
+            decide(action_id, mcp_pg.principals(pg.world)["out"])
         assert e.value.status_code == 404
-        assert actions.visible_action(who(pg, "out"), action_id) is None
-    finally:
-        with owner() as conn:
-            conn.execute("DELETE FROM auth.project_members WHERE project = %s AND user_id = %s",
-                         (pg.world.a.name, pg.world.users["out"]))  # fmt: skip
+        assert actions.visible_action(mcp_pg.principals(pg.world)["out"], action_id) is None
     # The active project narrows it too
     with pytest.raises(actions.DecisionError) as e:
         decide(action_id, who(pg, "mgr", active_project=pg.world.b.name))
@@ -360,7 +357,9 @@ def test_rejecting_takes_the_same_and_clears_secrets(pg):
     assert done.status == "rejected" and done.decision_note == "no" and done.executed_at is None
     r = row(action_id)
     assert r["status"] == "rejected" and "api_key" not in r["arguments"] and r["arguments"]["value"] == "false_positive"
-    assert RUNS == [] and EVENTS == [{"action_id": action_id, "status": "rejected", "agent_run_id": None}]
+    assert RUNS == [] and EVENTS == [
+        {"action_id": action_id, "project": pg.world.a.name, "status": "rejected", "agent_run_id": None}
+    ]
     for approve in (True, False):
         with pytest.raises(actions.DecisionError) as e:
             decide(action_id, who(pg, "mgr"), approve=approve)
@@ -421,33 +420,20 @@ def test_a_since_disabled_user_fails_and_nothing_runs(pg):
             conn.execute("UPDATE auth.users SET disabled = false WHERE id = %s", (pg.world.users["a"],))
     assert done.status == "failed" and "disabled" in done.error and done.executed_at is None
     assert RUNS == [] and "api_key" not in row(action_id)["arguments"]
-    assert EVENTS == [{"action_id": action_id, "status": "failed", "agent_run_id": None}]
+    assert EVENTS == [{"action_id": action_id, "project": pg.world.a.name, "status": "failed", "agent_run_id": None}]
 
 
 def test_a_user_who_lost_the_permission_fails_and_nothing_runs(pg):
     action_id = queued(pg.call("a", "probe_triage", finding_id=finding(pg), value="needs_review"))
-    with owner() as conn:
-        role = conn.execute("SELECT role_id FROM auth.users WHERE id = %s", (pg.world.users["a"],)).fetchone()[0]
-        conn.execute("UPDATE auth.users SET role_id = NULL WHERE id = %s", (pg.world.users["a"],))
-    try:
+    with mcp_pg.regranted(pg.world, "a", "Files Viewer"):  # a role without the tool's permission
         done = decide(action_id, who(pg, "mgr"))
-    finally:
-        with owner() as conn:
-            conn.execute("UPDATE auth.users SET role_id = %s WHERE id = %s", (role, pg.world.users["a"]))
     assert done.status == "failed" and "findings:Triage" in done.error and RUNS == []
 
 
 def test_a_user_who_lost_the_project_fails_and_nothing_runs(pg):
     action_id = queued(pg.call("a", "probe_triage", finding_id=finding(pg), value="needs_review"))
-    with owner() as conn:
-        conn.execute("DELETE FROM auth.project_members WHERE project = %s AND user_id = %s",
-                     (pg.world.a.name, pg.world.users["a"]))  # fmt: skip
-    try:
+    with mcp_pg.regranted(pg.world, "a", None):  # no grant in the project any more
         done = decide(action_id, who(pg, "mgr"))
-    finally:
-        with owner() as conn:
-            conn.execute("INSERT INTO auth.project_members (project, user_id) VALUES (%s, %s)",
-                         (pg.world.a.name, pg.world.users["a"]))  # fmt: skip
     assert done.status == "failed" and "project" in done.error and RUNS == []
 
 
@@ -495,7 +481,12 @@ def test_concurrent_queued_writes_never_pass_the_cap(pg):
     user = uuid.uuid4()
     with owner() as conn:
         conn.execute("INSERT INTO auth.users (id, username, role_id) VALUES (%s, %s, "
-                     "(SELECT id FROM auth.roles WHERE name = 'Manager'))", (user, f"mcpit-cap-{pg.world.tag}"))  # fmt: skip
+                     "(SELECT id FROM auth.roles WHERE name = 'Member' AND kind = 'system'))", (user, f"mcpit-cap-{pg.world.tag}"))  # fmt: skip
+        conn.execute(
+            "INSERT INTO auth.grants (project, user_id, role_id) VALUES (%s, %s, "
+            "(SELECT id FROM auth.roles WHERE name = 'Lead' AND kind = 'project'))",
+            (pg.world.a.name, user),
+        )
     principal = who(pg, "mgr", user_id=user, username=f"mcpit-cap-{pg.world.tag}")
     prepared = Prepared({"finding_id": 1, "value": "needs_review"}, pg.world.a.name, "s")
     results: list = []
@@ -552,6 +543,66 @@ def test_an_overdue_action_is_not_approved_even_before_expiry_runs(pg, monkeypat
     with pytest.raises(actions.DecisionError) as e:
         decide(action_id, who(pg, "mgr"))
     assert e.value.status_code == 409 and RUNS == []
+
+
+# --- a closed project (its data being deleted) --------------------------------------------------------------------
+
+
+@contextmanager
+def closed(project: str):
+    """PROJECT as housekeeping leaves it once it claims it for expunging; active again afterwards."""
+    with owner() as conn:
+        conn.execute("UPDATE projects SET state = 'expunging_raw' WHERE name = %s", (project,))
+    try:
+        yield
+    finally:
+        with owner() as conn:
+            conn.execute("UPDATE projects SET state = 'active' WHERE name = %s", (project,))
+
+
+def test_a_closed_projects_actions_are_neither_decided_nor_expired_nor_recorded(pg):
+    a = pg.world.a.name
+    waiting = queued(pg.call("a", "probe_triage", finding_id=finding(pg), value="needs_review", api_key=SECRET))
+    overdue = queued(pg.call("a", "probe_triage", finding_id=finding(pg), value="needs_review"))
+    with owner() as conn:
+        conn.execute("UPDATE mcp_actions SET expires_at = now() - interval '1 second' WHERE id = %s", (overdue,))
+    approver = who(pg, "mgr")  # as they were before the project closed
+    before = actions._get(waiting)
+    with closed(a):
+        # No grant counts in a closed project: nobody sees its actions, and none is decided
+        with pytest.raises(actions.DecisionError) as e:
+            decide(waiting, who(pg, "mgr"))
+        assert e.value.status_code == 404
+        # The claim itself refuses one, whoever asks
+        assert actions._claim(before, approver, True, None) is None
+        assert actions._claim(before, approver, False, None) is None
+        # Expiry leaves them for the project's expunge, which deletes them
+        assert [x.id for x in asyncio.run(actions.expire_and_publish()) if x.id in (waiting, overdue)] == []
+        # None is recorded: not even for a principal read before it closed (the insert's own project check)...
+        caller = Caller(principal=approver)
+        prepared = Prepared({"finding_id": finding(pg), "value": "needs_review"}, a, "s")
+        with pytest.raises(ToolError, match="not in a project you can reach"):
+            actions._record(caller, "probe_triage", prepared, Policy.APPROVE, 72, 200)
+        # ...and the fence refuses any other insert, the owner's included
+        columns = "tool_name, arguments, summary, user_id, username, principal_kind, credential_kind, project, policy"
+        with owner() as conn, pytest.raises(psycopg.Error) as refused:
+            conn.execute(
+                f"INSERT INTO mcp_actions ({columns}, status) SELECT {columns}, 'denied' FROM mcp_actions WHERE id = %s",
+                (waiting,),
+            )
+        assert is_closed_project_error(refused.value)
+        # A tool call naming its data finds none (the harness's tokens keep the principal they were issued with;
+        # row-level security reads the grants now)
+        out = pg.call("a", "probe_triage", finding_id=finding(pg), value="needs_review")
+        assert out.error and "Unknown finding_id" in out.text
+    assert row(waiting)["status"] == "pending" and row(overdue)["status"] == "pending" and RUNS == []
+    assert EVENTS == []
+
+
+def test_a_write_the_fence_refuses_fails_with_the_closed_message(pg):
+    action_id = queued(pg.call("a", "probe_triage", finding_id=finding(pg), value="closed"))
+    done = decide(action_id, who(pg, "mgr"))
+    assert done.status == "failed" and done.error == actions.CLOSED
 
 
 def test_a_publish_that_fails_changes_nothing(pg, monkeypatch):

@@ -188,11 +188,13 @@ class DpapiManager(DpapiManagerProtocol):
             new_masterkey, conflicts, plaintext_conflict = merge_masterkey(existing, new_masterkey)
             if plaintext_conflict is not None:
                 plaintext_replaced = plaintext_conflict.replaced
+                conflict = plaintext_conflict.describe()
                 logger.error(
-                    "Conflicting plaintexts for DPAPI masterkey %s in project %r: %s",
-                    plaintext_conflict.guid,
-                    project,
-                    plaintext_conflict.describe(),
+                    "Conflicting plaintexts for DPAPI masterkey %s: existing source %s, new source %s, %s",
+                    conflict["masterkey_guid"],
+                    conflict["existing_source"],
+                    conflict["new_source"],
+                    conflict["resolution"],
                 )
             if conflicts:
                 raise WriteOnceViolationError("masterkey", str(new_masterkey.guid), conflicts, plaintext_conflict)

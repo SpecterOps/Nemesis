@@ -98,7 +98,7 @@ async def test_mythic_dry_run_uses_preview_and_temporary_cache(tmp_path):
     config = Settings(
         project="project",
         mythic=MythicConfig("http://mythic.local", UsernamePasswordCredential("user", "pw")),
-        nemesis=MythicNemesisConfig("https://nemesis.local", TokenCredential("nem_test"), 10, 1000),
+        nemesis=MythicNemesisConfig("https://nemesis.local", TokenCredential("nem_test"), 1000),
         db=DatabaseConfig(str(tmp_path / "production.db")),
         networking=NetworkingConfig(2, True),
     )
@@ -120,7 +120,7 @@ async def test_mythic_dry_run_uses_preview_and_temporary_cache(tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("connector", ["outflank", "cobaltstrike"])
-async def test_c2_processor_preview_is_successful_without_remote_ids(tmp_path, caplog, connector):
+async def test_c2_processor_preview_is_successful_without_remote_ids(tmp_path, caplog, capsys, connector):
     import logging
 
     caplog.set_level(logging.INFO)
@@ -147,7 +147,7 @@ async def test_c2_processor_preview_is_successful_without_remote_ids(tmp_path, c
         assert cached["success"] is True
         assert cached["object_id"] is None
         assert cached["submission_id"] is None
-        assert "WOULD UPLOAD" in caplog.text
+        assert "WOULD UPLOAD" in capsys.readouterr().out
         assert "Successfully uploaded" not in caplog.text
         assert "Error in process_download" not in caplog.text
     finally:

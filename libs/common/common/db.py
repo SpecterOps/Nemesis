@@ -82,8 +82,8 @@ async def skip_session_reset(conn: asyncpg.Connection) -> None:
     left open and drops the connection's Python-side listeners; only that query is skipped.
 
     So pooled connections must not keep session state: no `SET` (use `SET LOCAL` inside a transaction), no session
-    advisory locks, no cursors outside a transaction, and `UNLISTEN` before releasing a connection that ran `LISTEN`
-    (as file_enrichment.postgres_notifications does).
+    advisory locks, no cursors outside a transaction, and no `LISTEN` (it does not pass a transaction-pooling proxy
+    either: poll a table instead, as file enrichment does for the YARA rule set's version).
     """
 
 

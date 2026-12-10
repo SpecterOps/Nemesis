@@ -1,6 +1,6 @@
 """Tests for the file linking rules engine."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 from uuid import NAMESPACE_URL, uuid5
 
@@ -27,7 +27,6 @@ def create_file_enriched(object_id: str, path: str, mime_type: str, magic_type: 
         source="host://test-host",
         project="test-project",
         timestamp=datetime.now(UTC),
-        expiration=datetime.now(UTC) + timedelta(days=30),
         path=path,
         file_name=path.split("/")[-1],
         size=1024,

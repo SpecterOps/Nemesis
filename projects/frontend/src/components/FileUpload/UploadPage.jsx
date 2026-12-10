@@ -1,30 +1,31 @@
 import { lazy } from 'react';
 import { Link, Navigate } from 'react-router-dom';
-import { useAuth } from '@/contexts/AuthContext';
+import { useUser } from '@/contexts/UserContext';
 import Tooltip from '@/components/shared/Tooltip2';
 import { ACTIVE_CONTAINERS_BADGE, activeContainersLabel, useActiveContainers } from '@/hooks/useActiveContainers';
 
 const Containers = lazy(() => import('@/components/Containers/Containers'));
 const FileUpload = lazy(() => import('./FileUpload'));
 
+// What each tab needs in the active project (the page as a whole needs files:Upload: App.jsx)
 const TABS = [
-  { id: 'files', label: 'Upload Files', path: '/upload', needs: 'files:Upload' },
-  { id: 'containers', label: 'Container Upload', path: '/upload/containers', needs: 'files:Read' },
+  { id: 'files', label: 'Upload Files', path: '/upload', needs: ['files:Upload'] },
+  { id: 'containers', label: 'Container Upload', path: '/upload/containers', needs: ['files:Upload', 'files:List'] },
 ];
 
 // The upload form and the container uploads, one page with a switch between them; TAB is the one shown
 /** @param {{ tab: 'files' | 'containers' }} props */
 const UploadPage = ({ tab }) => {
-  const { can } = useAuth();
+  const { can } = useUser();
   const activeContainers = useActiveContainers();
-  const tabs = TABS.filter((t) => can(t.needs));
+  const tabs = TABS.filter((t) => can(...t.needs));
   const current = TABS.find((t) => t.id === tab);
-  if (!current || !can(current.needs)) {
+  if (!current || !can(...current.needs)) {
     const other = tabs[0];
     if (other) return <Navigate to={other.path} replace />;
     return (
       <p role="alert" className="max-w-2xl mx-auto m-2 rounded-md bg-amber-50 dark:bg-amber-900/30 p-3 text-sm text-amber-800 dark:text-amber-200">
-        Your role doesn&apos;t include uploading files (files:Upload). Ask an administrator.
+        You can&apos;t upload files to this project. Ask its project manager.
       </p>
     );
   }

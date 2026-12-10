@@ -5,6 +5,7 @@ from agents.helpers import create_rate_limit_client
 from agents.litellm_startup import litellm_auth_headers
 from agents.logger import setup_phoenix_llm_tracing
 from pydantic_ai.capabilities import Instrumentation
+from pydantic_ai.models.instrumented import InstrumentationSettings
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
 
@@ -63,7 +64,7 @@ class ModelManager:
                 )
                 logger.info(f"Created model instance: {cls._model_name}")
             except Exception as e:
-                logger.exception(f"Failed to create model: {e}")
+                logger.exception(f"Failed to create model: {type(e).__name__}")
                 return None
 
         return cls._model
@@ -80,5 +81,9 @@ class ModelManager:
 
     @classmethod
     def instrumentation_capabilities(cls) -> list[Instrumentation]:
-        """Agent capabilities enabling OpenTelemetry instrumentation when Phoenix tracing is on."""
-        return [Instrumentation()] if cls._instrumentation_enabled else []
+        """Agent capabilities enabling OpenTelemetry instrumentation when Phoenix tracing is on. Spans record models,
+        timings, token counts and ids, never what was sent or received: no prompts, completions, tool arguments or
+        results (include_content), no files or images (include_binary_content)."""
+        if not cls._instrumentation_enabled:
+            return []
+        return [Instrumentation(settings=InstrumentationSettings(include_content=False, include_binary_content=False))]

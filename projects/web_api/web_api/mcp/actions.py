@@ -4,10 +4,12 @@ approval").
 A write tool is a WriteTool, registered with NemesisMcp.add_write_tool (server.py); no write tool performs its effect
 any other way. For every call, `submit` does exactly this:
 
-1. Permission and validation. The tool's permission was checked before the call reached here (server.py). The tool's
-   `prepare` then validates the arguments as a direct call would and looks up what they name as the caller
-   (`read_connection()`, row-level security), so an object in a project the caller can't see is an unknown id; it
-   names the one project everything it touches is in (a call naming two projects is refused) and a one-line summary.
+1. Permission and validation. server.py let the call through because the caller holds the tool's permission in at
+   least one project. The tool's `prepare` then validates the arguments as a direct call would and looks up what they
+   name as the caller (`read_connection()`, row-level security), so an object in a project the caller can't see is an
+   unknown id; it names the one project everything it touches is in (a call naming two projects is refused) and a
+   one-line summary. The caller must hold the tool's permission in that project, and the project must still take
+   data (it hasn't ended, and its data isn't being deleted): check_project.
 2. The policy (policy.resolve): auto, approve or deny; the tool's, made stricter by the call's own floor
    (Prepared.floor) when it has one. This one policy is stored on the action and governs the rest.
 3. A row in mcp_actions, whatever the policy, with the whole Caller and the project.
@@ -16,9 +18,9 @@ any other way. For every call, `submit` does exactly this:
    and the call answers `pending_approval` with the action's id. deny: the row is denied and the call is a tool error.
 
 An approved action runs the same `perform` with the stored arguments, as the caller who asked: a principal rebuilt
-for their user now (common.auth.store.resolve_user: their role and projects as they are at approval, within the
-project limit of the credential they used), narrowed to the action's project. A user who has since been disabled,
-lost the tool's permission or can no longer reach the project gets a failed action, and nothing runs. `perform` reads
+for their user now (common.auth.store.resolve_user: their grants as they are at approval, within the project limit of
+the credential they used), narrowed to the action's project. A user who has since been disabled or lost the tool's
+permission in the project, or a project that has ended meanwhile, gets a failed action, and nothing runs. `perform` reads
 and writes through the scoped pool as that principal (it is bound as the request's caller while it runs:
 web_api.db.user_db()), so row-level security still applies.
 
@@ -32,12 +34,18 @@ get_action, the call log), and removed from the row once the action is over (exe
 denied).
 
 When an action is over (executed, failed, rejected or expired) an `mcp_action_decided` event is published on Dapr
-pub/sub (common.queues: MCP_PUBSUB, MCP_ACTION_DECIDED_TOPIC) with its action_id, status and agent_run_id. A publish
+pub/sub (common.queues: MCP_PUBSUB, MCP_ACTION_DECIDED_TOPIC; common.models.McpActionDecided) with its action_id,
+project, status and agent_run_id. A publish
 that fails is logged and changes nothing about the action. A denied call is not published: it was never queued.
 
 Expiry: expire_due() ends the pending actions whose time is up (MCP_ACTION_TTL_HOURS): `expired` for one nobody
 decided, `failed` for one that was running when web-api stopped. The approval routes and get_action call it before
-they read, and while write tools are on web-api also runs it every few minutes (expiry.py).
+they read, and while write tools are on web-api also runs it every few minutes (expiry.py). Actions of a project
+whose data is being deleted are left alone: the database refuses any change to them (the fence), and housekeeping
+deletes them with the project's other data (common.data_registry).
+
+Logs name actions, users and projects by id only (a project by projects.id), never usernames, project names or
+arguments.
 
 Uploads: a call whose content comes later by one PUT (add_transform with upload=true; Prepared.upload) is recorded
 `awaiting_upload` with the hash of a single-use token, only under the `auto` policy, and runs when the bytes arrive
@@ -63,13 +71,16 @@ from common.auth.scoped import set_caller
 from common.auth.store import resolve_user
 from common.auth.tokens import TokenKind
 from common.logger import get_logger
+from common.models import McpActionDecided
+from common.object_keys import ProjectClosedError
+from common.project_gate import is_closed_project_error
 from common.queues import MCP_ACTION_DECIDED_TOPIC, MCP_PUBSUB
 from psycopg.types.json import Jsonb
 from web_api import db as web_db
 from web_api import settings as web_settings
 from web_api.mcp.caller import Caller, current_caller
 from web_api.mcp.formatting import note_action
-from web_api.mcp.policy import TOOLS, Policy, may_call, resolve
+from web_api.mcp.policy import TOOLS, Policy, resolve
 
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -98,6 +109,7 @@ NOTE_MAX_CHARS = 2000
 ERROR_MAX_CHARS = 2000
 INTERRUPTED = "Interrupted: web-api stopped before the action finished, so it may or may not have taken effect."
 UNEXPECTED = "The action failed unexpectedly; web-api's log has the details."
+CLOSED = "The project has closed: its data is being deleted, and it takes no new data. Nothing was done."
 PUBLISH_TIMEOUT_SECONDS = 5.0
 # The advisory lock that serialises one caller's queued writes (the pending cap): its first key, 'MCPA'
 _PENDING_LOCK_KEY = 0x4D435041
@@ -350,6 +362,65 @@ _INSERT = """
     RETURNING id
 """
 
+# The project's phase (project_lifecycle) and id, read as the owner: whether it still takes data, and its log name
+_PROJECT = "SELECT phase, id FROM project_lifecycle WHERE name = %s"
+
+
+def project_state(project: str) -> tuple[str, UUID] | None:
+    """(phase, id) of PROJECT, or None when it doesn't exist (blocking)."""
+    with _owner_pool().connection() as conn, conn.cursor() as cur:
+        cur.execute(_PROJECT, (project,))
+        row = cur.fetchone()
+    return (row[0], row[1]) if row is not None else None
+
+
+def project_problem(principal: Principal, tool: str, project: str) -> str | None:
+    """Why PRINCIPAL may not make TOOL's write in PROJECT now, or None: they must hold every permission of the tool in
+    that project (their grants there, the tool switched on), and the project must still take data (it hasn't ended,
+    and its data isn't being deleted). Blocking. One answer for a project that doesn't exist and one they can't
+    reach."""
+    entry = TOOLS.get(tool)
+    if entry is None or not principal.reaches(project):
+        return "The objects named are not in a project you can reach."
+    missing = sorted(p.value for p in entry.permissions if not principal.has_in(project, p))
+    if missing:
+        return f"You don't hold {', '.join(missing)} in the project these objects are in."
+    state = project_state(project)
+    if state is None:
+        return "The objects named are not in a project you can reach."
+    if state[0] != "active":
+        return "The project these objects are in has ended and takes no new data."
+    return None
+
+
+async def check_project(principal: Principal, tool: str, project: str) -> None:
+    """project_problem as a ToolError."""
+    problem = await asyncio.to_thread(project_problem, principal, tool, project)
+    if problem is not None:
+        raise ToolError(problem)
+
+
+# Project name -> id, as found (a project keeps both for its whole life)
+_PROJECT_IDS: dict[str, str] = {}
+
+
+def project_id_for(project: str) -> str | None:
+    """The project's id for a log line (never its name), or None. Blocking (a lookup the first time)."""
+    if project in _PROJECT_IDS:
+        return _PROJECT_IDS[project]
+    try:
+        state = project_state(project)
+    except Exception:  # noqa: BLE001 - only for a log line
+        return None
+    if state is None:
+        return None
+    _PROJECT_IDS[project] = str(state[1])
+    return _PROJECT_IDS[project]
+
+
+async def _project_id(project: str) -> str | None:
+    return await asyncio.to_thread(project_id_for, project)
+
 
 def _check_cap(cur: Any, principal: Principal, cap: int) -> None:
     """Count PRINCIPAL's waiting writes under the lock every waiting write of that caller takes until its transaction
@@ -442,6 +513,8 @@ async def submit(tool: WriteTool, arguments: dict[str, Any]) -> str:
     or failed call (the action id in the message when one was recorded)."""
     caller = current_caller()
     prepared = _check_prepared(tool.name, await tool.prepare(**arguments))
+    # Writes name one project: the tool's permission there, and the project still taking data
+    await check_project(caller.principal, tool.name, prepared.project)
     # The one policy of this call (the tool's, made stricter by the call's floor): recorded on the action, and what
     # the cap, the upload path and a later approval all go by
     policy = resolve(caller, tool.name, floor=prepared.floor)
@@ -463,7 +536,11 @@ async def submit(tool: WriteTool, arguments: dict[str, Any]) -> str:
         raise ToolError(_queue_full_message(e.waiting)) from None
     note_action(policy.value, action_id)
     logger.info(
-        "mcp_action_recorded", tool=tool.name, action_id=action_id, policy=policy.value, project=prepared.project
+        "mcp_action_recorded",
+        tool=tool.name,
+        action_id=action_id,
+        policy=policy.value,
+        project_id=await _project_id(prepared.project),
     )
 
     if policy is Policy.DENY:
@@ -596,6 +673,7 @@ _CLAIM_UPLOAD = f"""
     UPDATE mcp_actions
     SET status = 'pending', upload_token_hash = NULL, expires_at = now() + make_interval(secs => %(running)s::int)
     WHERE upload_token_hash = %(hash)s AND status = 'awaiting_upload' AND expires_at > now()
+      AND project IN (SELECT name FROM projects WHERE state = 'active')
     RETURNING {_COLUMNS}
 """  # noqa: S608  # constant column list
 
@@ -675,6 +753,7 @@ _FINISH = f"""
     SET status = %(status)s, executed_at = CASE WHEN %(ran)s THEN now() END, result = %(result)s,
         downstream_ref = %(downstream_ref)s, error = %(error)s, arguments = %(arguments)s, upload_token_hash = NULL
     WHERE id = %(id)s AND status IN ('pending', 'awaiting_upload')
+      AND project IN (SELECT name FROM projects WHERE state = 'active')
     RETURNING {_COLUMNS}
 """  # noqa: S608  # constant column list
 
@@ -724,9 +803,16 @@ async def _execute(tool: WriteTool, execution: Execution, arguments: dict[str, A
         status = ActionStatus.EXECUTED
     except ToolError as e:
         error = str(e)
-    except Exception:
-        logger.exception("MCP action failed", tool=tool.name, action_id=execution.action_id)
-        error = UNEXPECTED
+    except Exception as e:
+        if is_closed_project_error(e) or isinstance(e, ProjectClosedError):
+            # The fence (01-schema.sql reject_closed_project) or object storage refused it: housekeeping claimed
+            # the project after the checks
+            error = CLOSED
+        else:
+            # The type only above debug: an exception's text can carry the values it was handed
+            logger.warning("MCP action failed", tool=tool.name, action_id=execution.action_id, error=type(e).__name__)
+            logger.debug("MCP action failure", action_id=execution.action_id, exc_info=True)
+            error = UNEXPECTED
     action = await asyncio.to_thread(
         _finish, execution.action_id, status, ran=True, result=result, downstream_ref=downstream, error=error
     )
@@ -761,11 +847,12 @@ async def publish_decided(action: Action) -> None:
     the action as it is."""
     if action.status not in FINAL:
         return
-    event = {
-        "action_id": action.id,
-        "status": action.status,
-        "agent_run_id": str(action.agent_run_id) if action.agent_run_id is not None else None,
-    }
+    event = McpActionDecided(
+        action_id=action.id,
+        project=action.project,
+        status=action.status,  # ty: ignore[invalid-argument-type]  # one of FINAL, checked above
+        agent_run_id=action.agent_run_id,
+    ).model_dump(mode="json")
     try:
         await asyncio.wait_for(_send(event), timeout=PUBLISH_TIMEOUT_SECONDS)
     except Exception:
@@ -777,6 +864,8 @@ async def publish_decided(action: Action) -> None:
 _DUE = """
     SELECT id, status, tool_name, arguments, policy, decided_at FROM mcp_actions
     WHERE status IN ('pending', 'awaiting_upload') AND expires_at <= now()
+      -- A project whose data is being deleted takes no change (the fence): its actions go with it
+      AND project IN (SELECT name FROM projects WHERE state = 'active')
     ORDER BY id
     LIMIT 500
     FOR UPDATE SKIP LOCKED
@@ -866,12 +955,15 @@ def own_action(caller: Caller, action_id: int) -> Action | None:
 
 
 # What a REST caller sees: actions in their projects (as auth.current_projects() gives them for this request: the
-# credential's limit and the active project), their own, or anyone's with actions:Approve
-_VISIBLE = "project = ANY (auth.current_projects()) AND (user_id = %(me)s OR %(others)s)"
+# credential's limit and the active project), their own, or anyone's in a project where they hold mcp:ApproveActions
+_VISIBLE = (
+    "project = ANY (auth.current_projects()) "
+    "AND (user_id = %(me)s OR project = ANY (auth.current_projects('mcp:ApproveActions')))"
+)
 
 
 def _visibility(principal: Principal) -> dict[str, Any]:
-    return {"me": principal.user_id, "others": principal.has(Permission.ACTIONS_APPROVE)}
+    return {"me": principal.user_id}
 
 
 def visible_action(principal: Principal, action_id: int) -> Action | None:
@@ -951,13 +1043,19 @@ NOT_FOUND = "No such action"
 SESSION_ONLY = "Sign in to do this: API tokens can't approve or reject MCP actions"
 
 
+def _holds_tool_permissions(principal: Principal, tool: str, project: str) -> bool:
+    entry = TOOLS.get(tool)
+    return entry is not None and all(principal.has_in(project, p) for p in entry.permissions)
+
+
 def may_decide(principal: Principal, action: Action) -> bool:
-    """Whether PRINCIPAL may approve or reject ACTION now, assuming they can see it: from a browser sign-in, with
-    the permission its tool needs, their own action or actions:Approve, and the action waiting for a decision."""
+    """Whether PRINCIPAL may approve or reject ACTION now, assuming they can see it: from a browser sign-in, holding
+    the permission its tool needs in the action's project, their own action or mcp:ApproveActions in that project,
+    and the action waiting for a decision."""
     return (
         principal.credential is TokenKind.SESSION
-        and may_call(principal, action.tool_name)
-        and (action.user_id == principal.user_id or principal.has(Permission.ACTIONS_APPROVE))
+        and _holds_tool_permissions(principal, action.tool_name, action.project)
+        and (action.user_id == principal.user_id or principal.has_in(action.project, Permission.MCP_APPROVE_ACTIONS))
         and action.waiting
         and action.expires_at is not None
         and action.expires_at > datetime.now(action.expires_at.tzinfo)
@@ -968,6 +1066,7 @@ _CLAIM = f"""
     UPDATE mcp_actions
     SET decided_by_user_id = %(by_id)s, decided_by = %(by)s, decided_at = now(), decision_note = %(note)s
     WHERE id = %(id)s AND status = 'pending' AND policy = 'approve' AND decided_at IS NULL AND expires_at > now()
+      AND project IN (SELECT name FROM projects WHERE state = 'active')
     RETURNING {_COLUMNS}
 """  # noqa: S608  # constant column list
 
@@ -976,6 +1075,7 @@ _REJECT = f"""
     SET status = 'rejected', decided_by_user_id = %(by_id)s, decided_by = %(by)s, decided_at = now(),
         decision_note = %(note)s, arguments = %(arguments)s, upload_token_hash = NULL
     WHERE id = %(id)s AND status = 'pending' AND policy = 'approve' AND decided_at IS NULL AND expires_at > now()
+      AND project IN (SELECT name FROM projects WHERE state = 'active')
     RETURNING {_COLUMNS}
 """  # noqa: S608  # constant column list
 
@@ -995,7 +1095,7 @@ def _claim(action: Action, approver: Principal, approve: bool, note: str | None)
 
 def _original_caller(action: Action) -> tuple[Principal | None, str | None]:
     """The caller who asked for ACTION, as they are now, narrowed to its project: (principal, None), or (None, why
-    it must not run)."""
+    it must not run): disabled, no longer holding the tool's permission in the project, or the project has ended."""
     try:
         credential = TokenKind[action.credential_kind.upper()]
     except KeyError:
@@ -1008,24 +1108,26 @@ def _original_caller(action: Action) -> tuple[Principal | None, str | None]:
             credential_id=f"mcp-action:{action.id}",
             token_projects=action.token_projects,
         )
-        if principal is None:
-            return None, "The user who asked for it is disabled or no longer exists."
-        if not may_call(principal, action.tool_name):
-            needs = ", ".join(sorted(p.value for p in TOOLS[action.tool_name].permissions))
-            return None, f"The user who asked for it no longer has the permission this tool needs ({needs})."
-        set_caller(conn, principal)  # no active project: every project the user and the credential's limit reach
-        with conn.cursor() as cur:
-            cur.execute("SELECT %s = ANY (auth.current_projects())", (action.project,))
-            row = cur.fetchone()
-        if not (row and row[0]):
-            return None, "The user who asked for it can no longer reach the action's project."
+    if principal is None:
+        return None, "The user who asked for it is disabled or no longer exists."
+    if not principal.reaches(action.project):
+        return None, "The user who asked for it can no longer reach the action's project."
+    if not _holds_tool_permissions(principal, action.tool_name, action.project):
+        needs = ", ".join(sorted(p.value for p in TOOLS[action.tool_name].permissions))
+        return (
+            None,
+            f"The user who asked for it no longer holds the permission this tool needs in the project ({needs}).",
+        )
+    state = project_state(action.project)
+    if state is None or state[0] != "active":
+        return None, "The action's project has ended and takes no new data."
     return replace(principal, active_project=action.project), None
 
 
 async def decide(action_id: int, approver: Principal, *, approve: bool, note: str | None) -> Action:
     """Approve (run it) or reject ACTION_ID as APPROVER. DecisionError for a decision that can't be made: 403 not a
     browser sign-in, 404 not visible to the approver, 403 without the tool's permission or (someone else's action)
-    without actions:Approve, 409 no longer waiting (decided, running, expired, or not a queued action) or a tool this
+    without mcp:ApproveActions in its project, 409 no longer waiting (decided, running, expired, or not a queued action) or a tool this
     server doesn't run. Returns the action as it ended (executed, failed or rejected)."""
     if approver.credential is not TokenKind.SESSION:
         raise DecisionError(403, SESSION_ONLY)
@@ -1036,12 +1138,12 @@ async def decide(action_id: int, approver: Principal, *, approve: bool, note: st
     action = await asyncio.to_thread(visible_action, approver, action_id)
     if action is None:
         raise DecisionError(404, NOT_FOUND)
-    if not may_call(approver, action.tool_name):
+    if not _holds_tool_permissions(approver, action.tool_name, action.project):
         entry = TOOLS.get(action.tool_name)
         needs = ", ".join(sorted(p.value for p in entry.permissions)) if entry else "a permission of a tool"
-        raise DecisionError(403, f"Deciding this action takes the permission its tool needs: {needs}")
-    if action.user_id != approver.user_id and not approver.has(Permission.ACTIONS_APPROVE):
-        raise DecisionError(403, f"Missing permission: {Permission.ACTIONS_APPROVE.value}")
+        raise DecisionError(403, f"Deciding this action takes the permission its tool needs, in its project: {needs}")
+    if action.user_id != approver.user_id and not approver.has_in(action.project, Permission.MCP_APPROVE_ACTIONS):
+        raise DecisionError(403, f"Missing permission in the action's project: {Permission.MCP_APPROVE_ACTIONS.value}")
     tool = _spec(action.tool_name)
     if approve and (tool is None or action.tool_name not in _ENABLED):
         raise DecisionError(
@@ -1059,7 +1161,7 @@ async def decide(action_id: int, approver: Principal, *, approve: bool, note: st
         action_id=claimed.id,
         tool=claimed.tool_name,
         decision="approve" if approve else "reject",
-        decided_by=approver.username,
+        decided_by_user_id=str(approver.user_id),
     )
     if not approve:
         await publish_decided(claimed)

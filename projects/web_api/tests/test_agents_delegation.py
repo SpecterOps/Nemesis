@@ -70,7 +70,7 @@ def stored_token(pool):
 
 def test_an_agent_call_carries_a_token_minted_for_the_caller(as_user, pool, upstream, monkeypatch):
     monkeypatch.setenv("DAPR_API_TOKEN", "sidecar-token")
-    who = make_principal(Permission.AGENTS_RUN)
+    who = make_principal(Permission.ASSISTANTS_RUN_ANALYSIS)
     with signed_in_as(who):
         response = as_user.post("/agents/text_summarizer", json={"object_id": OID})
     assert response.status_code == 200
@@ -87,14 +87,16 @@ def test_an_agent_call_carries_a_token_minted_for_the_caller(as_user, pool, upst
 
 
 def test_the_token_keeps_the_project_limit_of_the_callers_own_token(as_user, pool, upstream):
-    who = make_principal(Permission.AGENTS_RUN, credential=TokenKind.API, token_projects=("alpha",))
+    who = make_principal(
+        Permission.ASSISTANTS_RUN_ANALYSIS, projects=("alpha",), credential=TokenKind.API, token_projects=("alpha",)
+    )
     with signed_in_as(who):
         assert as_user.post("/agents/translate", json={"object_id": OID}).status_code == 200
     assert stored_token(pool)[3] == ["alpha"]
 
 
 def test_each_call_gets_its_own_token(as_user, pool, upstream):
-    with signed_in_as(make_principal(Permission.AGENTS_RUN)):
+    with signed_in_as(make_principal(Permission.ASSISTANTS_RUN_ANALYSIS)):
         as_user.post("/agents/text_summarizer", json={"object_id": OID})
         as_user.post("/agents/text_summarizer", json={"object_id": OID})
     first, second = (call.kwargs["headers"]["Authorization"] for call in upstream.call_args_list)
@@ -102,7 +104,7 @@ def test_each_call_gets_its_own_token(as_user, pool, upstream):
 
 
 def test_no_token_is_minted_for_a_caller_without_the_permission(as_user, pool, upstream):
-    with signed_in_as(make_principal(Permission.FILES_READ)):
+    with signed_in_as(make_principal(Permission.FILES_VIEW)):
         assert as_user.post("/agents/text_summarizer", json={"object_id": OID}).status_code == 403
     pool.cursor.execute.assert_not_called()
     upstream.assert_not_called()
@@ -111,10 +113,10 @@ def test_no_token_is_minted_for_a_caller_without_the_permission(as_user, pool, u
 @pytest.mark.parametrize(
     ("method", "path", "permission", "agents_path"),
     [
-        ("GET", "/agents", Permission.AGENTS_RUN, "metadata"),
+        ("GET", "/agents", Permission.ASSISTANTS_RUN_ANALYSIS, "metadata"),
         ("GET", "/agents/spend-data", Permission.SYSTEM_READ, "spend-data"),
-        ("POST", "/agents/llm_credential_analysis", Permission.AGENTS_RUN, "llm_credential_analysis"),
-        ("POST", "/agents/dotnet_analysis", Permission.AGENTS_RUN, "dotnet_analysis"),
+        ("POST", "/agents/llm_credential_analysis", Permission.ASSISTANTS_RUN_ANALYSIS, "llm_credential_analysis"),
+        ("POST", "/agents/dotnet_analysis", Permission.ASSISTANTS_RUN_ANALYSIS, "dotnet_analysis"),
     ],
 )
 def test_every_agents_call_goes_out_as_the_caller(as_user, pool, upstream, method, path, permission, agents_path):
@@ -137,13 +139,13 @@ def test_no_call_to_the_agents_service_bypasses_the_delegated_token():
 # --- the chatbot ---------------------------------------------------------------------------------------------
 
 
-def test_the_chatbot_refuses_a_token_limited_to_projects(as_user, pool, upstream):
-    who = make_principal(
-        Permission.CHATBOT_USE, Permission.PROJECTS_ACCESS_ALL, credential=TokenKind.API, token_projects=("alpha",)
-    )
+def test_the_chatbot_needs_assistants_chat_in_a_project_the_request_reaches(as_user, pool, upstream):
+    """Its tools read as the caller, under the caller's grants: a token limited to a project where the assistants
+    are not granted (or switched off) can't use it."""
+    who = make_principal(Permission.ASSISTANTS_CHAT, credential=TokenKind.API, token_projects=("elsewhere",))
     with signed_in_as(who):
         response = as_user.post("/chatbot/stream", json={"message": "hi"})
-    assert response.status_code == 403
+    assert response.status_code == 403 and "assistants:Chat" in response.json()["detail"]
     pool.cursor.execute.assert_not_called()
 
 
@@ -178,7 +180,7 @@ def test_the_chatbot_stream_goes_out_as_the_caller(as_user, pool, monkeypatch):
     asked_for = []
     monkeypatch.setattr(main.httpx, "AsyncClient", FakeClient)
     monkeypatch.setattr(main, "connections_for", lambda principal: asked_for.append(principal) or mine)
-    caller = make_principal(Permission.CHATBOT_USE, Permission.PROJECTS_ACCESS_ALL)
+    caller = make_principal(Permission.ASSISTANTS_CHAT)
     with signed_in_as(caller):
         # Connections named in the request are not used: only the caller's own, as stored, go to the agents
         theirs = [{"name": "x", "url": "https://attacker.example.test", "token": "t"}]
@@ -220,7 +222,7 @@ def test_the_chatbot_answers_from_the_callers_active_project(as_user, pool, monk
 
     monkeypatch.setattr(main.httpx, "AsyncClient", FakeClient)
     monkeypatch.setattr(main, "connections_for", lambda principal: [])
-    caller = make_principal(Permission.CHATBOT_USE, Permission.PROJECTS_ACCESS_ALL, active_project=active)
+    caller = make_principal(Permission.ASSISTANTS_CHAT, projects=("alpha",), active_project=active)
     with signed_in_as(caller):
         response = as_user.post("/chatbot/stream", json={"message": "hi", "project": "beta"})
     assert response.status_code == 200

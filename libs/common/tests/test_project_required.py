@@ -1,7 +1,7 @@
 """Every stored row belongs to a project: the schema and the upload models both refuse a missing or blank one."""
 
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -13,8 +13,23 @@ REPO = Path(__file__).resolve().parents[3]
 SCHEMAS = [REPO / "infra/postgres/01-schema.sql", REPO / "k8s/helm/nemesis/files/01-schema.sql"]
 
 
+# Access grants name their project, or none for a standing grant (every project): they hold no project data
+STANDING = "-- NULL: a standing grant"
+
+
 def project_columns(schema: str) -> list[str]:
-    return [line.strip() for line in schema.splitlines() if re.match(r"\s+project\s+(VARCHAR|TEXT)", line)]
+    return [
+        line.strip()
+        for line in schema.splitlines()
+        if re.match(r"\s+project\s+(VARCHAR|TEXT)", line) and not line.endswith(STANDING)
+    ]
+
+
+def test_only_grants_and_their_history_may_name_no_project():
+    schema = SCHEMAS[0].read_text()
+    standing = [line for line in schema.splitlines() if line.endswith(STANDING)]
+    assert len(standing) == 2
+    assert all(line.strip().startswith("project VARCHAR(255) REFERENCES projects(name)") for line in standing)
 
 
 @pytest.mark.parametrize("path", SCHEMAS, ids=lambda p: p.parent.name)
@@ -51,7 +66,6 @@ def file_fields(**overrides):
         "source": "host://ws01",
         "project": "op",
         "timestamp": now,
-        "expiration": now + timedelta(days=1),
         "path": "/x",
     } | overrides
 

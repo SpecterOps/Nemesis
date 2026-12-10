@@ -57,7 +57,6 @@ class MockAsyncpgPool:
             "source": "test-source",
             "project": "test-project",
             "timestamp": datetime.now(UTC),
-            "expiration": datetime.now(UTC),
             "path": "/test/path",
             "file_name": "test_file",
             "extension": None,

@@ -86,7 +86,7 @@ async def retry_decrypt_chromium_data(
 
     except Exception as e:
         error_msg = f"Database error during retroactive chromium data decryption: {str(e)}"
-        logger.exception("Error in retry_decrypt_chromium_data", masterkey_guid=masterkey_guid, error=str(e))
+        logger.exception("Error in retry_decrypt_chromium_data", masterkey_guid=masterkey_guid, error=type(e).__name__)
         result["errors"].append(error_msg)
 
     return result
@@ -125,14 +125,12 @@ async def retry_decrypt_chromium_data_for_state_key(
 
         logger.info(
             "Decrypted pending chromium data with newly available state key",
-            source=source,
-            username=username,
             browser=browser,
             cookies_decrypted=result["cookies_decrypted"],
             logins_decrypted=result["logins_decrypted"],
         )
     except Exception as e:
-        logger.exception("Error decrypting pending chromium data for state key", source=source, error=str(e))
+        logger.exception("Error decrypting pending chromium data for state key", error=type(e).__name__)
         result["errors"].append(f"Database error during state key decryption: {e}")
     return result
 
@@ -292,7 +290,7 @@ async def _retry_decrypt_cookies(
                     # Still not available
                     pass
                 except Exception as e:
-                    logger.warning("Error decrypting cookie with DPAPI", cookie_id=cookie_id, error=str(e))
+                    logger.warning("Error decrypting cookie with DPAPI", cookie_id=cookie_id, error=type(e).__name__)
 
             # Try state key decryption (key/abe)
             elif encryption_type in ["key", "abe"]:
@@ -318,7 +316,7 @@ async def _retry_decrypt_cookies(
                                 "Failed to decrypt cookie with state key",
                                 cookie_id=cookie_id,
                                 state_key_id=state_key_id,
-                                error=str(e),
+                                error=type(e).__name__,
                             )
 
                 # If no state_key_id or decryption failed, try to find matching state key
@@ -368,10 +366,12 @@ async def _retry_decrypt_cookies(
                                         logger.debug(
                                             "Failed to decrypt cookie with newly found state key",
                                             cookie_id=cookie_id,
-                                            error=str(e),
+                                            error=type(e).__name__,
                                         )
                     except Exception as e:
-                        logger.debug("Error looking up state key for cookie", cookie_id=cookie_id, error=str(e))
+                        logger.debug(
+                            "Error looking up state key for cookie", cookie_id=cookie_id, error=type(e).__name__
+                        )
 
                 # Last resort, as at insert time: every decrypted state key of the source (the GCM tag only
                 # accepts the right one). Covers rows whose profile could not be read from the path.
@@ -402,7 +402,7 @@ async def _retry_decrypt_cookies(
 
         except Exception as e:
             error_msg = f"Error processing cookie {cookie_id}: {str(e)}"
-            logger.warning("Failed to retry decrypt cookie", cookie_id=cookie_id, error=str(e))
+            logger.warning("Failed to retry decrypt cookie", cookie_id=cookie_id, error=type(e).__name__)
             result["errors"].append(error_msg)
 
     return result
@@ -477,7 +477,7 @@ async def _retry_decrypt_logins(
                     # Still not available
                     pass
                 except Exception as e:
-                    logger.warning("Error decrypting login with DPAPI", login_id=login_id, error=str(e))
+                    logger.warning("Error decrypting login with DPAPI", login_id=login_id, error=type(e).__name__)
 
             # Try state key decryption (key/abe)
             elif encryption_type in ["key", "abe"]:
@@ -503,7 +503,7 @@ async def _retry_decrypt_logins(
                                 "Failed to decrypt login with state key",
                                 login_id=login_id,
                                 state_key_id=state_key_id,
-                                error=str(e),
+                                error=type(e).__name__,
                             )
 
                 # If no state_key_id or decryption failed, try to find matching state key
@@ -567,10 +567,10 @@ async def _retry_decrypt_logins(
                                         logger.debug(
                                             "Failed to decrypt login with newly found state key",
                                             login_id=login_id,
-                                            error=str(e),
+                                            error=type(e).__name__,
                                         )
                     except Exception as e:
-                        logger.debug("Error looking up state key for login", login_id=login_id, error=str(e))
+                        logger.debug("Error looking up state key for login", login_id=login_id, error=type(e).__name__)
 
                 # Last resort, as at insert time: every decrypted state key of the source (the GCM tag only
                 # accepts the right one). Covers rows whose profile could not be read from the path.
@@ -600,7 +600,7 @@ async def _retry_decrypt_logins(
 
         except Exception as e:
             error_msg = f"Error processing login {login_id}: {str(e)}"
-            logger.warning("Failed to retry decrypt login", login_id=login_id, error=str(e))
+            logger.warning("Failed to retry decrypt login", login_id=login_id, error=type(e).__name__)
             result["errors"].append(error_msg)
 
     return result

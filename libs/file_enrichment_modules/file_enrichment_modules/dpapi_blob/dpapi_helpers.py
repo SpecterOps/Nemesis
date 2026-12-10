@@ -2,7 +2,6 @@ import base64
 import binascii
 from uuid import UUID
 
-from common.log_safety import mask
 from common.logger import get_logger
 from impacket.dpapi import DPAPI_BLOB
 from impacket.uuid import bin_to_string
@@ -108,7 +107,7 @@ async def carve_dpapi_blobs_from_bytes(
             dpapi_blobs.append(blob)
 
     def _log_failure(message: str, error: Exception | None = None) -> None:
-        logger.debug(message, file_name=file_name, object_id=object_id, error=mask(error) if error else None)
+        logger.debug(message, object_id=object_id, error=type(error).__name__ if error else None)
 
     # raw (binary) blobs
     current_pos = 0

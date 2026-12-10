@@ -79,7 +79,7 @@ def handler(db, nemesis):
         project="proj",
         mythic=SimpleNamespace(url="http://mythic:7443", agent_id="mythic"),
         networking=SimpleNamespace(timeout_sec=5, validate_https_certs=True),
-        nemesis=SimpleNamespace(max_file_size=MAX_SIZE, expiration_days=100),
+        nemesis=SimpleNamespace(max_file_size=MAX_SIZE),
     )
     return FileHandler(mythic_client, nemesis, db, config)
 

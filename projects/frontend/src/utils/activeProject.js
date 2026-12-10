@@ -2,6 +2,7 @@
 // when it connects), and the server then shows and accepts only that project's data. Without one, a request reaches
 // all of the user's projects.
 
+import { takesData } from './projectLifecycle.js';
 import { onSessionChange } from './session.js';
 
 export const ACTIVE_PROJECT_HEADER = 'X-Nemesis-Project';
@@ -75,17 +76,14 @@ export function onActiveProjectChange(listener) {
  */
 export const projectHeaderValue = (project) => encodeURIComponent(project);
 
-/**
- * A project as GET /api/projects returns it (web_api's ProjectResponse, in part)
- * @typedef {{ name: string, description?: string, archived: boolean }} Project
- */
+/** @typedef {import('./projectLifecycle.js').Project} Project */
 
 /**
  * The active project, the one every page shows and new data goes to: the user's choice while they can still reach it
- * (an archived project can be looked at), else none, and the web interface asks them to choose one. Never a project
+ * (a project that has ended can be looked at), else none, and the web interface asks them to choose one. Never a project
  * picked for them: data must not land in a project nobody chose.
  * @param {string} stored
- * @param {Project[] | null} projects null while they are loading
+ * @param {{ name: string }[] | null} projects null while they are loading
  */
 export const currentProject = (stored, projects) => {
   if (projects === null) return '';
@@ -95,11 +93,12 @@ export const currentProject = (stored, projects) => {
 /**
  * What to tell a user who has no active project, once their projects have loaded:
  * - `lost`: the project they worked in, when it was deleted or they lost access to it ('' otherwise)
- * - `choices`: the projects to choose from (open ones first; an archived one can still be looked at)
+ * - `choices`: the projects to choose from (those taking data first; one that has ended can still be looked at)
+ * @template {{ name: string, phase: string }} P
  * @param {string} stored
- * @param {Project[]} projects
+ * @param {P[]} projects
  */
 export const projectPrompt = (stored, projects) => ({
   lost: stored && !projects.some((p) => p.name === stored) ? stored : '',
-  choices: [...projects.filter((p) => !p.archived), ...projects.filter((p) => p.archived)]
+  choices: [...projects.filter(takesData), ...projects.filter((p) => !takesData(p))]
 });

@@ -75,7 +75,7 @@ class FileLinkingEngine:
     def _load_rules(self) -> None:
         """Load all YAML rule files from the rules directory."""
         if not os.path.exists(self.rules_dir):
-            logger.warning("Rules directory does not exist", rules_dir=self.rules_dir)
+            logger.warning("Rules directory does not exist")
             return
 
         rules_loaded = 0
@@ -90,9 +90,9 @@ class FileLinkingEngine:
                             self.rules.append(rule)
                             rules_loaded += 1
                     except Exception as e:
-                        logger.exception("Error loading rule file", rule_path=rule_path, error=str(e))
+                        logger.exception("Error loading rule file", error=type(e).__name__)
 
-        logger.info("Loaded file linking rules", count=rules_loaded, rules_dir=self.rules_dir)
+        logger.info("Loaded file linking rules", count=rules_loaded)
 
     def _load_rule_file(self, rule_path: str) -> LinkingRule | None:
         """Load a single YAML rule file."""
@@ -134,7 +134,7 @@ class FileLinkingEngine:
             )
 
         except Exception as e:
-            logger.exception("Error parsing rule file", rule_path=rule_path, error=str(e))
+            logger.exception("Error parsing rule file", error=type(e).__name__)
             return None
 
     def _matches_trigger(self, file_enriched: FileEnriched, trigger: Trigger) -> bool:
@@ -189,21 +189,11 @@ class FileLinkingEngine:
                     project, source, linked_path
                 )
                 if resolved_path:
-                    logger.info(
-                        "Backward resolution: found existing file for placeholder",
-                        placeholder_path=linked_path,
-                        real_path=resolved_path,
-                        source=source,
-                    )
+                    logger.info("Backward resolution: found existing file for placeholder")
                     final_path = resolved_path
                     status = FileListingStatus.COLLECTED
             except Exception as e:
-                logger.warning(
-                    "Error in backward placeholder resolution",
-                    linked_path=linked_path,
-                    source=source,
-                    error=str(e),
-                )
+                logger.warning("Error in backward placeholder resolution", error=type(e).__name__)
 
         return final_path, status
 
@@ -241,12 +231,7 @@ class FileLinkingEngine:
                         placeholder_path, match
                     )
 
-                    logger.info(
-                        f"Forward resolution matched placeholder in {table_name}",
-                        placeholder_path=placeholder_path,
-                        real_path=real_path,
-                        source=source,
-                    )
+                    logger.info(f"Forward resolution matched placeholder in {table_name}")
 
                     # Update the placeholder in the appropriate table
                     if table_name == "file_listings":
@@ -256,12 +241,7 @@ class FileLinkingEngine:
                     # Continue checking other placeholders (no break)
 
         except Exception as e:
-            logger.warning(
-                f"Error in forward placeholder resolution for {table_name}",
-                real_path=real_path,
-                source=source,
-                error=str(e),
-            )
+            logger.warning(f"Error in forward placeholder resolution for {table_name}", error=type(e).__name__)
 
     def _expand_path_template(self, template: str, file_path: str) -> str:
         """Expand a path template with file-specific values."""
@@ -287,10 +267,7 @@ class FileLinkingEngine:
         for placeholder, value in replacements.items():
             expanded = expanded.replace(placeholder, value)
 
-        logger.debug(f"Template: {template}, File path: {file_path}, Expanded before normpath: {expanded}")
-
         expanded = posixpath.normpath(expanded)
-        logger.debug(f"Final expanded path: {expanded}")
 
         return expanded
 
@@ -329,8 +306,7 @@ class FileLinkingEngine:
 
         logger.debug(
             "Applying linking rules",
-            file_path=file_path,
-            source=source,
+            object_id=file_enriched.object_id,
             mime_type=file_enriched.mime_type,
             magic_type=file_enriched.magic_type,
             size=file_enriched.size,
@@ -355,7 +331,7 @@ class FileLinkingEngine:
             status=FileListingStatus.COLLECTED,
             object_id=file_enriched.object_id,
         )
-        logger.debug("Adding file listing (collected)", file_path=file_path, source=source)
+        logger.debug("Adding file listing (collected)", object_id=file_enriched.object_id)
 
         # Process each rule
         for rule in self.rules:
@@ -363,7 +339,9 @@ class FileLinkingEngine:
                 # Check if any trigger matches
                 for trigger in rule.triggers:
                     if self._matches_trigger(file_enriched, trigger):
-                        logger.debug("File matches rule trigger", rule_name=rule.name, file_path=file_path)
+                        logger.debug(
+                            "File matches rule trigger", rule_name=rule.name, object_id=file_enriched.object_id
+                        )
 
                         # Process linked files for this rule
                         for linked_file in rule.linked_files:
@@ -398,8 +376,7 @@ class FileLinkingEngine:
                                     "Created file linking",
                                     rule_name=rule.name,
                                     linked_file=linked_file.name,
-                                    source_path=file_path,
-                                    linked_path=linked_path,
+                                    object_id=file_enriched.object_id,
                                     link_type=link_type,
                                 )
 
@@ -407,10 +384,17 @@ class FileLinkingEngine:
                         break
 
             except Exception as e:
-                logger.exception("Error processing rule", rule_name=rule.name, file_path=file_path, error=str(e))
+                logger.exception(
+                    "Error processing rule",
+                    rule_name=rule.name,
+                    object_id=file_enriched.object_id,
+                    error=type(e).__name__,
+                )
 
         if linkings_created > 0:
-            logger.info("Created file linkings from rules", file_path=file_path, linkings_created=linkings_created)
+            logger.info(
+                "Created file linkings from rules", object_id=file_enriched.object_id, linkings_created=linkings_created
+            )
 
         return linkings_created
 
@@ -479,11 +463,6 @@ class FileLinkingEngine:
 
             linkings_created += 1
 
-            logger.debug(
-                "Created programmatic file linking",
-                source_path=source_file_path,
-                linked_path=final_linked_path,
-                link_type=full_link_type,
-            )
+            logger.debug("Created programmatic file linking", link_type=full_link_type)
 
         return linkings_created

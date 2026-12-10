@@ -60,7 +60,7 @@ def check_encryption(file_path: str) -> tuple[bool, str | None]:
     try:
         enc_hash = extract_file_encryption_hash(file_path)
     except Exception as e:
-        logger.warning("Could not extract an Office encryption hash", error=str(e)[:300], file_path=file_path)
+        logger.warning("Could not extract an Office encryption hash", error=type(e).__name__)
         enc_hash = None
     if not (isinstance(enc_hash, str) and OFFICE_HASH_RE.fullmatch(enc_hash)):
         enc_hash = None
@@ -128,16 +128,16 @@ def _extract_zip_macros(file_path: str) -> list[dict[str, Any]]:
                     if fh.read(len(OLE_MAGIC)) != OLE_MAGIC:
                         continue
                 if problem := ole_member_problem(info):
-                    logger.warning("Skipping zip member", member=info.filename, reason=problem, file_path=file_path)
+                    logger.warning("Skipping zip member", reason=problem)
                     continue
                 with zf.open(info) as fh:
                     data = fh.read()
                 if problem := ole_header_problem(io.BytesIO(data)):
-                    logger.warning("Skipping zip member", member=info.filename, reason=problem, file_path=file_path)
+                    logger.warning("Skipping zip member", reason=problem)
                     continue
                 macros.extend(_collect_macros(VBA_Parser(info.filename, data=data, container=file_path)))
             except Exception as e:
-                logger.warning("Error extracting macros", member=info.filename, error=str(e), file_path=file_path)
+                logger.warning("Error extracting a zip member's macros", error=type(e).__name__)
     return macros
 
 
@@ -147,11 +147,11 @@ def extract_macros(file_path: str) -> list[dict[str, Any]]:
         if zipfile.is_zipfile(file_path):
             return _extract_zip_macros(file_path)
         if is_ole_file(file_path) and (problem := ole_file_problem(file_path)):
-            logger.warning("Skipping macro extraction", reason=problem, file_path=file_path)
+            logger.warning("Skipping macro extraction", reason=problem)
             return []
         return _collect_macros(VBA_Parser(file_path))
     except Exception as e:
-        logger.warning("Error extracting macros", error=str(e), file_path=file_path)
+        logger.warning("Error extracting macros", error=type(e).__name__)
         return []
 
 
@@ -299,13 +299,13 @@ def _parse_core_properties(file_path: str, parsed_data: dict[str, Any]) -> None:
             try:
                 info = zf.getinfo("docProps/core.xml")
             except KeyError:
-                logger.info("OpenXML file has no docProps/core.xml", file_path=file_path)
+                logger.info("OpenXML file has no docProps/core.xml")
                 return
             if info.file_size > MAX_XML_MEMBER_SIZE:
                 raise ValueError("docProps/core.xml is too large")
             doc = defusedxml.minidom.parseString(zf.read(info))
     except Exception as e:
-        logger.warning("Could not read OpenXML core properties", error=str(e), file_path=file_path)
+        logger.warning("Could not read OpenXML core properties", error=type(e).__name__)
         parsed_data["error"] = f"Error parsing Office file metadata: {str(e)}"
         return
 

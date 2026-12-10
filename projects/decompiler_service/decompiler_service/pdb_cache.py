@@ -76,7 +76,7 @@ class PdbCache:
         except FileNotFoundError:
             return None
         except (OSError, ValueError) as e:
-            logger.warning("Dropping an unreadable cached PDB", pdb=codeview.pdb_name, error=str(e))
+            logger.warning("Dropping an unreadable cached PDB", error=type(e).__name__)
             shutil.rmtree(entry, ignore_errors=True)
             return None
         return CachedPdb(path, store)
@@ -123,7 +123,7 @@ class PdbCache:
                 continue
             shutil.rmtree(path.parent, ignore_errors=True)
             total -= size
-            logger.info("Evicted a cached PDB", pdb=path.name)
+            logger.info("Evicted a cached PDB", size=size)
         # Folders of evicted builds
         for folder in self.root.iterdir():
             if folder.is_dir() and not any(folder.iterdir()):

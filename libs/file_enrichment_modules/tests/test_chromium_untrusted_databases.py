@@ -191,7 +191,7 @@ class FakeStorage:
         self.downloaded = []
 
     @contextlib.asynccontextmanager
-    async def download(self, object_id):
+    async def download(self, object_id, *, project):
         import shutil
         import tempfile
 

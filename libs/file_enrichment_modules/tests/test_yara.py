@@ -252,7 +252,7 @@ async def test_db_rules_with_private_helpers_are_loaded():
     rows.append({"name": "api_rule", "content": 'rule api_rule { strings: $a = "API" condition: $a }', "source": None})
     rows.sort(key=lambda r: r["name"])  # the database returns rules ORDER BY name, not in file order
 
-    conn = MagicMock(fetch=AsyncMock(return_value=rows))
+    conn = MagicMock(fetch=AsyncMock(return_value=rows), fetchval=AsyncMock(return_value=1), execute=AsyncMock())
     manager = yara_manager.YaraRuleManager()
     manager.asyncpg_pool = _fake_pool(conn)
     await manager.load_db_rules()
@@ -269,11 +269,206 @@ async def test_db_rules_all_broken_leaves_nothing_compiled():
 
     from file_enrichment_modules.yara import yara_manager
 
-    conn = MagicMock(fetch=AsyncMock(return_value=[{"name": "bad", "content": "rule bad {", "source": "x"}]))
+    conn = MagicMock(
+        fetch=AsyncMock(return_value=[{"name": "bad", "content": "rule bad {", "source": "x"}]),
+        fetchval=AsyncMock(return_value=1),
+        execute=AsyncMock(),
+    )
     manager = yara_manager.YaraRuleManager()
     manager.asyncpg_pool = _fake_pool(conn)
     await manager.load_db_rules()
     assert manager._compiled_rules is None
+
+
+# --- the rule set version: reload when it changes, and record each rule's compile status ---
+
+
+class _RulesDb:
+    """A stand-in for the database: the rule set version, the rule rows, and the compile statuses written."""
+
+    def __init__(self, rows, version=1):
+        from unittest.mock import AsyncMock, MagicMock
+
+        self.rows = rows
+        self.version = version
+        self.fail_reads = False
+        self.on_fetch = None  # called while the rules are read (a change landing mid-load)
+        self.statuses: list[tuple[list[str], list[str]]] = []
+        self.conn = MagicMock(
+            fetchval=AsyncMock(side_effect=self._fetchval),
+            fetch=AsyncMock(side_effect=self._fetch),
+            execute=AsyncMock(side_effect=self._execute),
+        )
+
+    async def _fetchval(self, query):
+        if self.fail_reads:
+            raise ConnectionError("database unavailable")
+        assert "yara_ruleset" in query
+        return self.version
+
+    async def _fetch(self, query):
+        if self.fail_reads:
+            raise ConnectionError("database unavailable")
+        if self.on_fetch:
+            self.on_fetch()
+        return list(self.rows)
+
+    async def _execute(self, query, names, errors):
+        assert "compile_error" in query and "IS DISTINCT FROM" in query
+        self.statuses.append((names, errors))
+
+
+def _rule(name, content, source="database"):
+    return {"name": name, "content": content, "source": source}
+
+
+def _db_manager(db):
+    from file_enrichment_modules.yara import yara_manager
+
+    manager = yara_manager.YaraRuleManager()
+    manager.asyncpg_pool = _fake_pool(db.conn)
+    return manager
+
+
+@pytest.mark.asyncio
+async def test_load_records_the_version_read_before_the_rules():
+    db = _RulesDb([_rule("a", 'rule a { strings: $a = "AAA" condition: $a }')], version=7)
+    manager = _db_manager(db)
+    await manager.load_db_rules()
+    assert manager.loaded_version == 7
+    assert _matches(manager, b"AAA") == {"a"}
+    manager._clear_scanner()
+
+
+@pytest.mark.asyncio
+async def test_reload_if_changed_does_nothing_while_the_version_is_the_same():
+    db = _RulesDb([_rule("a", "rule a { condition: true }")], version=3)
+    manager = _db_manager(db)
+    await manager.load_db_rules()
+    db.conn.fetch.reset_mock()
+
+    assert await manager.reload_if_changed() is False
+    db.conn.fetch.assert_not_called()
+    assert manager.loaded_version == 3
+
+
+@pytest.mark.asyncio
+async def test_reload_if_changed_loads_the_new_rules():
+    db = _RulesDb([_rule("old_rule", 'rule old_rule { strings: $a = "OLD" condition: $a }')], version=1)
+    manager = _db_manager(db)
+    await manager.load_db_rules()
+    assert _matches(manager, b"OLD NEW") == {"old_rule"}
+
+    db.rows = [_rule("new_rule", 'rule new_rule { strings: $a = "NEW" condition: $a }')]
+    db.version = 2
+    assert await manager.reload_if_changed() is True
+    assert manager.loaded_version == 2
+    assert _matches(manager, b"OLD NEW") == {"new_rule"}
+    manager._clear_scanner()
+
+
+@pytest.mark.asyncio
+async def test_a_change_during_a_load_is_loaded_by_the_next_check():
+    db = _RulesDb([_rule("a", "rule a { condition: true }")], version=1)
+    manager = _db_manager(db)
+
+    def change_lands_mid_load():
+        db.version = 2  # committed after the version was read, before (or while) the rules are read
+        db.on_fetch = None
+
+    db.on_fetch = change_lands_mid_load
+    await manager.load_db_rules()
+    assert manager.loaded_version == 1  # the version read before loading, not the newer one
+
+    assert await manager.reload_if_changed() is True
+    assert manager.loaded_version == 2
+    assert await manager.reload_if_changed() is False
+
+
+@pytest.mark.asyncio
+async def test_a_failed_reload_keeps_the_rules_and_retries():
+    db = _RulesDb([_rule("kept", 'rule kept { strings: $a = "KEEP" condition: $a }')], version=1)
+    manager = _db_manager(db)
+    await manager.load_db_rules()
+
+    db.version = 2
+    db.fail_reads = True
+    with pytest.raises(ConnectionError):
+        await manager.reload_if_changed()
+    assert manager.loaded_version == 1
+    assert _matches(manager, b"KEEP") == {"kept"}
+
+    db.fail_reads = False
+    db.rows = [_rule("replaced", 'rule replaced { strings: $a = "KEEP" condition: $a }')]
+    assert await manager.reload_if_changed() is True
+    assert manager.loaded_version == 2
+    assert _matches(manager, b"KEEP") == {"replaced"}
+    manager._clear_scanner()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_status_write_is_retried_by_the_next_check():
+    db = _RulesDb([_rule("a", "rule a { condition: true }")], version=1)
+    manager = _db_manager(db)
+    db.conn.execute.side_effect = ConnectionError("lost")
+    with pytest.raises(ConnectionError):
+        await manager.load_db_rules()
+    assert manager.loaded_version is None
+
+    db.conn.execute.side_effect = db._execute
+    assert await manager.reload_if_changed() is True
+    assert manager.loaded_version == 1
+
+
+@pytest.mark.asyncio
+async def test_compile_errors_are_recorded_per_rule():
+    db = _RulesDb(
+        [
+            _rule("good", "rule good { condition: true }"),
+            _rule("bad", "rule bad { condition: undefined_thing }"),
+            _rule("syntax", "rule syntax {"),
+        ]
+    )
+    manager = _db_manager(db)
+    await manager.load_db_rules()
+
+    ((names, errors),) = db.statuses
+    assert sorted(names) == ["bad", "syntax"]
+    by_name = dict(zip(names, errors, strict=True))
+    assert "undefined_thing" in by_name["bad"]
+    assert by_name["syntax"]
+    # The rule that compiles is in use
+    assert _matches(manager, b"x") == {"good"}
+    manager._clear_scanner()
+
+
+@pytest.mark.asyncio
+async def test_when_every_rule_compiles_the_statuses_are_cleared():
+    db = _RulesDb([_rule("good", "rule good { condition: true }")])
+    manager = _db_manager(db)
+    await manager.load_db_rules()
+    # No failures: the statement sets compile_error to NULL wherever it is set (disabled or fixed rules)
+    assert db.statuses == [([], [])]
+
+
+@pytest.mark.asyncio
+async def test_compile_errors_are_not_logged_above_debug(monkeypatch):
+    from file_enrichment_modules.yara import yara_manager
+
+    calls = []
+
+    class _Recorder:
+        def __getattr__(self, level):
+            return lambda *args, **kwargs: calls.append((level, args, kwargs))
+
+    monkeypatch.setattr(yara_manager, "logger", _Recorder())
+    db = _RulesDb([_rule("bad", "rule bad { condition: secret_rule_text_here }")])
+    await _db_manager(db).load_db_rules()
+
+    for level, args, kwargs in calls:
+        if level != "debug":
+            assert "secret_rule_text_here" not in repr((args, kwargs)), (level, args, kwargs)
+    assert any(level == "debug" and "secret_rule_text_here" in repr(kwargs) for level, _args, kwargs in calls)
 
 
 @pytest.mark.asyncio

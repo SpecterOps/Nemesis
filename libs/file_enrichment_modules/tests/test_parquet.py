@@ -56,8 +56,8 @@ async def run(path: Path):
     async with harness.create_module(ParquetFileParser) as module:
         original = module.storage.upload_file
 
-        async def capture(file_path):
-            object_id = await original(file_path)
+        async def capture(file_path, *, project):
+            object_id = await original(file_path, project=project)
             uploads[str(object_id)] = Path(file_path).read_bytes()
             return object_id
 
@@ -261,9 +261,11 @@ async def test_sample_never_reads_whole_row_group(tmp_path, monkeypatch):
 
     monkeypatch.setattr(pq.ParquetFile, "read_row_group", forbidden)
     monkeypatch.setattr(pq.ParquetFile, "read", forbidden)
-    file_enriched = SimpleNamespace(file_name="s.parquet")
+    file_enriched = SimpleNamespace(file_name="s.parquet", project="p")
     module = ParquetFileParser.__new__(ParquetFileParser)
     module.name, module.dependencies = "parquet_file_parser", []
     uploaded = {}
-    module.storage = SimpleNamespace(upload_file=AsyncMock(side_effect=lambda p: uploaded.setdefault(p, uuid4())))
+    module.storage = SimpleNamespace(
+        upload_file=AsyncMock(side_effect=lambda p, project: uploaded.setdefault(p, uuid4()))
+    )
     assert await module._analyze_parquet(str(path), file_enriched) is not None

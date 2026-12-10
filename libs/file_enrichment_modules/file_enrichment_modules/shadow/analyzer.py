@@ -87,7 +87,9 @@ rule shadow_file
                 file_bytes = f.read(self.scan_limit)
         else:
             num_bytes = min(file_enriched.size, self.scan_limit)
-            file_bytes = await self.storage.download_bytes(file_enriched.object_id, length=num_bytes)
+            file_bytes = await self.storage.download_bytes(
+                file_enriched.object_id, length=num_bytes, project=file_enriched.project
+            )
 
         # Verify shadow file format using YARA
         should_run = len(self.yara_rule.scan(file_bytes).matching_rules) > 0
@@ -228,7 +230,7 @@ rule shadow_file
                     tmp_display_file.write(display)
                     tmp_display_file.flush()
 
-                    object_id = await self.storage.upload_file(tmp_display_file.name)
+                    object_id = await self.storage.upload_file(tmp_display_file.name, project=file_enriched.project)
 
                     displayable_parsed = Transform(
                         type="displayable_parsed",
@@ -244,7 +246,7 @@ rule shadow_file
             return enrichment_result
 
         except Exception:
-            logger.exception(message=f"Error analyzing shadow file for {file_enriched.file_name}")
+            logger.exception("Error analyzing shadow file", object_id=file_enriched.object_id)
             return None
 
     async def process(self, object_id: UUID, file_path: str | None = None) -> EnrichmentResult | None:
@@ -264,7 +266,7 @@ rule shadow_file
             if file_path:
                 return await self._analyze_shadow(file_path, file_enriched)
             else:
-                async with self.storage.download(file_enriched.object_id) as temp_file:
+                async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
                     return await self._analyze_shadow(temp_file.name, file_enriched)
 
         except Exception:

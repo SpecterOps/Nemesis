@@ -15,6 +15,8 @@ from nemesis_client import NemesisClient, SmokeError, wait_for
 
 MAX_NESTING = int(os.getenv("NEMESIS_SMOKE_MAX_NESTING", "8"))  # MAX_EXTRACTION_NESTING_LEVEL of the stack
 ASYNC_RESULT_TIMEOUT = float(os.getenv("NEMESIS_SMOKE_ASYNC_TIMEOUT", "120"))
+# Seconds for a saved YARA rule to take effect in every file-enrichment worker (they check every few seconds)
+YARA_RULE_TIMEOUT = float(os.getenv("NEMESIS_SMOKE_YARA_TIMEOUT", "60"))
 
 
 def _results(result_data: dict) -> dict:
@@ -178,9 +180,30 @@ def test_pe_dotnet_detection(nemesis, project, dotnet):
         assert results["dotnet"] == {}, results["dotnet"]
 
 
+def test_dotnet_service_analyzes_a_managed_assembly(nemesis, project):
+    """The .NET service reads the assembly from the object store (with its project's key) and its result is stored."""
+    object_id, _ = _upload_and_wait(nemesis, project, gen.build_pe(dotnet=True), "managed_for_service.exe")
+
+    def analyzed():
+        return bool(nemesis.enrichments(object_id, "dotnet_service"))
+
+    try:
+        wait_for(analyzed, ASYNC_RESULT_TIMEOUT, "the dotnet_service result")
+    except SmokeError as e:
+        raise AssertionError(f"{e}; workflow={nemesis.workflow(object_id)}") from None
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # YARA
 # ---------------------------------------------------------------------------------------------------------------------
+
+
+def _yara_matches(nemesis: NemesisClient, object_id: str, rule_name: str) -> list[dict]:
+    return [
+        f
+        for f in nemesis.findings(object_id)
+        if f["finding_name"] == "yara_match" and f["raw_data"].get("match", {}).get("rule_name") == rule_name
+    ]
 
 
 def test_condition_only_yara_rule_alerts_once(nemesis, project):
@@ -189,23 +212,49 @@ def test_condition_only_yara_rule_alerts_once(nemesis, project):
     rule_name = f"nemesis_smoke_{uuid.uuid4().hex[:12]}"
     nemesis.add_yara_rule(rule_name, gen.condition_only_yara_rule(rule_name, marker))
     try:
-        nemesis.reload_yara()
-        time.sleep(float(os.getenv("NEMESIS_SMOKE_YARA_RELOAD_WAIT", "5")))  # the reload is asynchronous (NOTIFY)
-        object_id, wf = _upload_and_wait(nemesis, project, marker, "yara_marker.bin")
-        _assert_module_ok(wf, "yara")
-        matches = [
-            f
-            for f in nemesis.findings(object_id)
-            if f["finding_name"] == "yara_match" and f["raw_data"].get("match", {}).get("rule_name") == rule_name
-        ]
+        # Every file-enrichment worker picks up the new rule within YARA_RULESET_CHECK_SECONDS of the save, each on
+        # its own: upload the marker until a scan matches (a worker that has not reloaded yet finds nothing)
+        deadline = time.monotonic() + YARA_RULE_TIMEOUT
+        attempts = 0
+        while True:
+            attempts += 1
+            object_id, wf = _upload_and_wait(nemesis, project, marker, f"yara_marker_{attempts}.bin")
+            _assert_module_ok(wf, "yara")
+            matches = _yara_matches(nemesis, object_id, rule_name)
+            if matches or time.monotonic() >= deadline:
+                break
+            time.sleep(2)
         assert len(matches) == 1, (
-            f"expected exactly one yara_match finding for {rule_name}, got {len(matches)}; "
+            f"expected exactly one yara_match finding for {rule_name} (after {attempts} uploads), got {len(matches)}; "
             f"all findings={[(f['finding_name'], f['raw_data'].get('match', {}).get('rule_name')) for f in nemesis.findings(object_id)]}"
         )
         assert matches[0]["raw_data"]["match"]["rule_string_matches"] == []
+        assert nemesis.yara_rule_compile_error(rule_name) is None
     finally:
         nemesis.disable_yara_rule(rule_name)
-        nemesis.reload_yara()
+
+
+def test_yara_rule_that_does_not_compile_records_its_error(nemesis):
+    rule_name = f"nemesis_smoke_broken_{uuid.uuid4().hex[:12]}"
+    # An undefined identifier: the rule parses but does not compile
+    nemesis.add_yara_rule(rule_name, f"rule {rule_name} {{ condition: no_such_identifier_{rule_name} }}\n")
+    try:
+        error = wait_for(
+            lambda: nemesis.yara_rule_compile_error(rule_name),
+            YARA_RULE_TIMEOUT,
+            f"the compile error of {rule_name}",
+            interval=2,
+        )
+        assert "no_such_identifier" in error, error
+    finally:
+        nemesis.disable_yara_rule(rule_name)
+    # Disabling the rule clears its error
+    wait_for(
+        lambda: nemesis.yara_rule_compile_error(rule_name) is None,
+        YARA_RULE_TIMEOUT,
+        f"the compile error of the disabled {rule_name} to clear",
+        interval=2,
+    )
 
 
 # ---------------------------------------------------------------------------------------------------------------------

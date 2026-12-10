@@ -8,6 +8,9 @@
 A user is tied to the identity provider by its issuer and subject, never by a name or an email address: those can
 be changed at the provider, and matching on them would let a provider account take over a local one of the same
 name. The first sign-in creates the user (unless OIDC_AUTO_PROVISION is off).
+
+Each sign-in also brings the user's membership of the groups that follow the provider's groups (auth.groups
+oidc_group) in line with the groups the token lists.
 """
 
 import secrets
@@ -20,6 +23,7 @@ from common.auth.oidc import OidcError, OidcProvider, new_pkce
 from common.auth.tokens import token_hash
 from common.logger import get_logger
 from psycopg.errors import UniqueViolation
+from web_api.auth import groups as auth_groups
 from web_api.auth import service
 from web_api.db import Connect
 
@@ -116,11 +120,11 @@ def _mapped_role(cur: Any, config: SsoConfig, groups: list[str]) -> UUID | None:
     role = mapped_role_name(config.group_roles, groups)
     if role is None:
         return None
-    cur.execute("SELECT id FROM auth.roles WHERE name = %s", (role,))
+    cur.execute("SELECT id FROM auth.roles WHERE name = %s AND kind = 'system'", (role,))
     row = cur.fetchone()
     if row is None:
         # A typo in the map must not sign people in with less (or no) access without anyone noticing
-        raise SsoDenied("config", f"OIDC_GROUP_ROLE_MAP names a role that doesn't exist: {role!r}")
+        raise SsoDenied("config", f"OIDC_GROUP_ROLE_MAP names a system role that doesn't exist: {role!r}")
     return row[0]
 
 
@@ -171,6 +175,7 @@ def resolve_user(conn: Any, issuer: str, claims: dict[str, Any], config: SsoConf
             if not config.auto_provision:
                 raise SsoDenied("not_allowed", f"Subject {subject!r} has no account and none are created")
             user_id = _create_user(cur, issuer, subject, claims, role_id)
+            auth_groups.sync_oidc_groups(cur, user_id, groups)
             logger.info("Created a user at their first single sign-on", user_id=str(user_id))
             return user_id
         user_id, disabled = row
@@ -182,6 +187,7 @@ def resolve_user(conn: Any, issuer: str, claims: dict[str, Any], config: SsoConf
                 "UPDATE auth.users SET role_id = %s WHERE id = %s AND role_id IS DISTINCT FROM %s",
                 (role_id, user_id, role_id),
             )
+        auth_groups.sync_oidc_groups(cur, user_id, groups)
         return user_id
 
 

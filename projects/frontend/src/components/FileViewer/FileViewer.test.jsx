@@ -19,7 +19,19 @@ vi.mock('@/utils/api', async (importOriginal) => ({
 vi.mock('@/utils/fileCache', () => ({ cachedFetch: vi.fn() }));
 vi.mock('@/utils/hasura', () => ({ getHasuraWsClient: vi.fn(() => ({ subscribe: () => () => {} })) }));
 vi.mock('@/hooks/useFeatures', () => ({ useFeatures: () => [{ llm: true }] }));
-vi.mock('@/contexts/UserContext', () => ({ useUser: () => ({ username: 'analyst' }) }));
+// What the user holds in the active project (a Lead's file permissions by default; each test may narrow it)
+const LEAD = [
+  'files:List', 'files:View', 'files:Download', 'files:Upload', 'files:MarkViewed', 'files:Tag', 'files:RunEnrichment',
+  'files:Link', 'findings:List', 'findings:View', 'assistants:Chat', 'assistants:RunAnalysis',
+];
+const me = vi.hoisted(() => ({ held: /** @type {string[]} */ ([]), missing: /** @type {string[]} */ ([]) }));
+vi.mock('@/contexts/UserContext', () => ({
+  useUser: () => ({
+    username: 'analyst',
+    can: (/** @type {string[]} */ ...names) => names.every((n) => me.held.includes(n)),
+    activeProject: { name: 'alpha', assistants_missing: me.missing },
+  }),
+}));
 // Panels with their own data, or Monaco and sql.js, which jsdom can't run: the editor shows its text as is
 vi.mock('./MonacoViewer', () => ({
   default: (/** @type {{content: string}} */ { content }) => <pre data-testid="editor">{content}</pre>,
@@ -86,6 +98,10 @@ function renderFile() {
 const SUMMARIZE = 'Summarize Document Text (via LLM)';
 
 beforeEach(() => {
+  me.held = LEAD;
+  me.missing = [];
+  vi.mocked(apiFetch).mockClear();
+  vi.mocked(cachedFetch).mockClear();
   sessionStorage.clear();
   vi.mocked(apiJson).mockReset();
   // The page logs the failures these tests cause on purpose
@@ -250,5 +266,88 @@ describe('text decoding', () => {
       assert.ok(texts.includes('\0\0\uFFFD\uFFFD\0\0\0h\0\0\0i'), JSON.stringify(texts));
     });
     assert.equal(screen.queryByText(/error/i), null);
+  });
+});
+
+describe('what the user may do with the file', () => {
+  it('shows every action to a Lead, with no warning about the agents', async () => {
+    serve(fileRecord(), new TextEncoder().encode('hello world'));
+    renderFile();
+    await screen.findByRole('button', { name: SUMMARIZE });
+    screen.getByRole('button', { name: 'Download' });
+    screen.getByRole('button', { name: /Findings: 0/ });
+    screen.getByRole('button', { name: /View Raw/ });
+    assert.equal(screen.queryByRole('note', { name: 'Limited results' }), null);
+  });
+
+  it('hides the download, the findings and the AI agents from someone who only reads the files', async () => {
+    me.held = ['files:List', 'files:View', 'files:Download'];
+    serve(fileRecord(), new TextEncoder().encode('hello world'));
+    renderFile();
+    await screen.findByRole('button', { name: 'Download' });
+    assert.equal(screen.queryByRole('button', { name: /Findings:/ }), null);
+    assert.equal(screen.queryByRole('button', { name: SUMMARIZE }), null);
+    assert.equal(screen.queryByRole('button', { name: /Translate/ }), null);
+  });
+
+  it('shows the content with files:View alone, fetched for viewing, with no way to save it', async () => {
+    me.held = ['files:List', 'files:View'];
+    serve(fileRecord({ transforms: [{ type: 'pdf', transform_object_id: '55555555-5555-5555-5555-555555555555', metadata: { file_name: 'notes.pdf', display_title: 'PDF', offer_as_download: true } }] }), new TextEncoder().encode('hello world'));
+    renderFile();
+    await waitFor(() => assert.ok(screen.getAllByTestId('editor').some((e) => e.textContent === 'hello world')));
+    screen.getByRole('button', { name: /View Raw/ });
+    assert.equal(screen.queryByRole('button', { name: 'Download' }), null);
+    assert.equal(screen.queryByRole('button', { name: /Download PDF/ }), null);
+    assert.equal(screen.queryByText(/doesn't include file content/), null);
+    // Viewing never asks the server to save: no download or name parameter
+    const urls = vi.mocked(cachedFetch).mock.calls.map(([url]) => String(url));
+    assert.ok(urls.length > 0);
+    assert.ok(urls.every((url) => !/[?&](download|name)=/.test(url)), JSON.stringify(urls));
+  });
+
+  it('saves the file with files:Download, asking the server for a download', async () => {
+    me.held = ['files:List', 'files:View', 'files:Download'];
+    serve(fileRecord(), new TextEncoder().encode('hello world'));
+    const user = userEvent.setup();
+    renderFile();
+    await user.click(await screen.findByRole('button', { name: 'Download' }));
+    await waitFor(() => assert.ok(
+      vi.mocked(apiFetch).mock.calls.some(([url]) => url === `/api/files/${OBJECT_ID}?download=true`),
+      JSON.stringify(vi.mocked(apiFetch).mock.calls.map(([url]) => url)),
+    ));
+  });
+
+  it('shows no content, and fetches none, without files:View', async () => {
+    me.held = ['files:List'];
+    serve(fileRecord(), new TextEncoder().encode('hello world'));
+    renderFile();
+    await screen.findByText(/doesn't include file content/);
+    assert.equal(screen.queryByRole('button', { name: /View Raw/ }), null);
+    assert.equal(vi.mocked(cachedFetch).mock.calls.length, 0);
+  });
+
+  it('records the view only with files:MarkViewed', async () => {
+    me.held = ['files:List', 'files:View', 'files:Download'];
+    serve(fileRecord({ object_id: '77777777-7777-7777-7777-777777777777' }), new TextEncoder().encode('hello world'));
+    render(
+      <MemoryRouter initialEntries={['/files/77777777-7777-7777-7777-777777777777']}>
+        <Routes>
+          <Route path="/files/:objectId" element={<FileViewer />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await screen.findByRole('button', { name: 'Download' });
+    const bodies = vi.mocked(apiFetch).mock.calls.map(([, init]) => (typeof init?.body === 'string' ? init.body : ''));
+    assert.equal(bodies.some((body) => body.includes('InsertFileView')), false);
+  });
+
+  it('warns before an agent run what the agents will leave out', async () => {
+    me.missing = ['credentials:ViewChromium'];
+    serve(fileRecord(), new TextEncoder().encode('hello world'));
+    renderFile();
+    await screen.findByRole('button', { name: SUMMARIZE });
+    const note = screen.getByRole('note', { name: 'Limited results' });
+    assert.match(note.textContent ?? '', /The AI agents can read only what you can/);
+    assert.match(note.textContent ?? '', /view browser data \(credentials:ViewChromium\)/);
   });
 });

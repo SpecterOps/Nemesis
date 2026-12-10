@@ -32,49 +32,66 @@ class WorkflowTrackingService:
         self._name = name
         self.pool = pool
 
-    def _create_instance_id(self, object_id: UUID) -> str:
+    def _create_instance_id(self, object_id: UUID, project_id: UUID) -> str:
         """Create a workflow instance ID.
 
         Args:
             object_id: The object_id being processed
+            project_id: The ID of the object's project
 
         Returns:
-            Instance ID in format: <NAME>.<uuid>.<object_id>
+            Instance ID in format: <NAME>.<project_id>.<uuid>.<object_id>. The project's ID is in every key Dapr
+            stores the workflow's state under (dapr_state), so housekeeping can find and verify that state when it
+            expunges the project.
         """
         instance_uuid = uuid4().hex
-        return f"{self._name}.{instance_uuid}.{object_id}"
+        return f"{self._name}.{project_id}.{instance_uuid}.{object_id}"
 
-    async def register_workflow(self, object_id: UUID, filename: str | None = None) -> str:
+    async def register_workflow(self, object_id: UUID, project: str | None = None) -> str:
         """Create initial workflow record with SCHEDULED status.
 
         Args:
             object_id: The object_id being processed
-            filename: Optional filename for display purposes
+            project: The file's project. When not given it is read from the file's row; a workflow for a file
+                that has none can't be registered. A project whose data is being deleted registers no workflow
+                (common.project_gate.is_closed_project_error tells that refusal apart).
 
         Returns:
             The generated workflow instance ID
         """
-        instance_id = self._create_instance_id(object_id)
-
+        instance_id = None
         try:
             async with self.pool.acquire() as conn:
+                project_row = await conn.fetchrow(
+                    """
+                    SELECT name, id FROM projects WHERE name = COALESCE(
+                        $1,
+                        (SELECT project FROM files_enriched WHERE object_id = $2),
+                        (SELECT project FROM files WHERE object_id = $2)
+                    )
+                    """,
+                    project,
+                    object_id,
+                )
+                if project_row is None:
+                    raise ValueError("The workflow's project is unknown")
+                instance_id = self._create_instance_id(object_id, project_row["id"])
                 await conn.execute(
                     """
-                    INSERT INTO workflows (wf_id, object_id, filename, status, start_time)
+                    INSERT INTO workflows (wf_id, object_id, status, start_time, project)
                     VALUES ($1, $2, $3, $4, $5)
                     """,
                     instance_id,
                     object_id,
-                    filename,
                     WorkflowStatus.SCHEDULED,
                     datetime.now(UTC),
+                    project_row["name"],
                 )
 
             logger.debug(
                 "Started tracking workflow",
                 instance_id=instance_id,
                 object_id=object_id,
-                filename=filename,
                 status="SCHEDULED",
             )
 
@@ -84,7 +101,7 @@ class WorkflowTrackingService:
                 "Failed to start tracking workflow",
                 instance_id=instance_id,
                 object_id=object_id,
-                error=str(e),
+                error=type(e).__name__,
             )
             raise
 
@@ -155,7 +172,7 @@ class WorkflowTrackingService:
                 "Failed to update workflow status",
                 instance_id=instance_id,
                 status=status,
-                error=str(e),
+                error=type(e).__name__,
             )
             raise
 
@@ -217,7 +234,7 @@ class WorkflowTrackingService:
             logger.exception(
                 "Failed to update enrichment results",
                 instance_id=instance_id,
-                error=str(e),
+                error=type(e).__name__,
             )
             raise
 
@@ -234,7 +251,7 @@ class WorkflowTrackingService:
             async with self.pool.acquire() as conn:
                 row = await conn.fetchrow(
                     """
-                    SELECT wf_id, object_id, filename, status, runtime_seconds,
+                    SELECT wf_id, object_id, status, runtime_seconds,
                            enrichments_success, enrichments_failure, start_time
                     FROM workflows
                     WHERE wf_id = $1
@@ -246,7 +263,6 @@ class WorkflowTrackingService:
                     return {
                         "wf_id": row["wf_id"],
                         "object_id": row["object_id"],
-                        "filename": row["filename"],
                         "status": row["status"],
                         "runtime_seconds": row["runtime_seconds"],
                         "enrichments_success": row["enrichments_success"],
@@ -258,7 +274,7 @@ class WorkflowTrackingService:
             logger.exception(
                 "Failed to get workflow status",
                 instance_id=instance_id,
-                error=str(e),
+                error=type(e).__name__,
             )
             raise
 
@@ -320,7 +336,7 @@ class WorkflowTrackingService:
             logger.exception(
                 "Failed to update enrichment results by object_id",
                 object_id=object_id,
-                error=str(e),
+                error=type(e).__name__,
             )
             raise
 
@@ -378,6 +394,6 @@ class WorkflowTrackingService:
             logger.exception(
                 "Failed to finalize workflow",
                 instance_id=instance_id,
-                error=str(e),
+                error=type(e).__name__,
             )
             raise

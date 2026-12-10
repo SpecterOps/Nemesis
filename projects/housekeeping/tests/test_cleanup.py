@@ -1,11 +1,15 @@
-"""Housekeeping cleanup: storage/database ordering (#199) and the DPAPI, listing and linking cleanups (#200)."""
+"""Housekeeping: projects are expunged step by step when their retention ends, and verified across every store."""
 
-import asyncio
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import housekeeping.main as hk
 import pytest
+from common.data_registry import STORES, StoreKind, project_tables
+from common.project_expunge import ExpungeCallError, ExpungeResult
+from common.rabbitmq import QueueInfo
 
 
 class FakeTransaction:
@@ -17,12 +21,15 @@ class FakeTransaction:
 
 
 class FakeConn:
-    """Records SQL; fetch/fetchval results come from queues keyed by a SQL substring."""
+    """Records SQL; fetch/fetchval/fetchrow results come from tables keyed by a SQL substring."""
 
-    def __init__(self, fetch_results=None, fetchval_result=False, fail_on=None):
+    def __init__(self, fetch_results=None, fetchval_result=False, fail_on=None, deleted_rows=0):
         self.executed: list[tuple[str, tuple]] = []
+        self.deleted_rows = deleted_rows
         self.fetch_results = fetch_results or {}
         self.fetchval_result = fetchval_result
+        self.fetchval_results: dict[str, object] = {}
+        self.fetchrow_result: dict | None = None
         self.fail_on = fail_on
 
     def _record(self, sql, args):
@@ -32,6 +39,7 @@ class FakeConn:
 
     async def execute(self, sql, *args):
         self._record(sql, args)
+        return f"DELETE {self.deleted_rows}"
 
     async def fetch(self, sql, *args):
         self._record(sql, args)
@@ -42,7 +50,14 @@ class FakeConn:
 
     async def fetchval(self, sql, *args):
         self._record(sql, args)
+        for key, value in self.fetchval_results.items():
+            if key in sql:
+                return value
         return self.fetchval_result
+
+    async def fetchrow(self, sql, *args):
+        self._record(sql, args)
+        return self.fetchrow_result
 
     def transaction(self):
         return FakeTransaction()
@@ -71,6 +86,8 @@ class FakePool:
 @pytest.fixture
 def conn(monkeypatch):
     connection = FakeConn()
+    connection.fetchval_results = {"pg_try_advisory_lock": True}
+    connection.fetchrow_result = {"step": "cancel_workflows", "attempts": 1, "due_at": datetime.now(UTC)}
     monkeypatch.setattr(hk, "db_pool", FakePool(connection))
     return connection
 
@@ -78,272 +95,463 @@ def conn(monkeypatch):
 @pytest.fixture
 def storage(monkeypatch):
     fake = AsyncMock()
-    fake.delete_objects_with_status.side_effect = lambda ids: set(ids)
     fake.delete_objects_modified_before.return_value = (0, 0)
+    fake.delete_project_objects.return_value = (0, 0)
+    fake.project_has_objects.return_value = False
     monkeypatch.setattr(hk, "storage", fake)
     monkeypatch.setattr(hk, "is_initialized", True)
-    monkeypatch.setattr(hk, "_CLEANUP_RETRY_COUNT", 1)
+    monkeypatch.setattr(hk, "_WIPE_ROUNDS", 1)
+    monkeypatch.setattr(hk, "OBJECT_SETTLE_SECONDS", 0)
     return fake
 
 
-# --- #199: storage first, database rows only for objects that are gone ---
+PROJECT_ID = uuid4()
+PROJECT = hk.Project("alpha", PROJECT_ID)
+
+
+class Services:
+    """The services' answers to the expunge request, by app ID."""
+
+    def __init__(self, monkeypatch, answers=None, failing=None):
+        self.answers = answers or {}
+        self.failing = failing or set()
+        self.calls: list[tuple[str, str, object]] = []
+        monkeypatch.setattr(hk, "invoke_expunge", self.invoke)
+
+    def invoke(self, app_id, project, project_id, port):
+        self.calls.append((app_id, project, project_id))
+        if app_id in self.failing:
+            raise ExpungeCallError(f"{app_id} can't be reached")
+        return self.answers.get(app_id, ExpungeResult())
+
+
+class FakeQueues:
+    """RabbitMQManagement over fixed queues; a consumed queue empties after `empties_after` looks."""
+
+    def __init__(self, queues, project_messages=None, empties_after=1):
+        self._queues = {q.name: q for q in queues}
+        self.project_messages = project_messages or {}
+        self.empties_after = empties_after
+        self.looks: dict[str, int] = {}
+        self.drained: list[str] = []
+        self.policy_set = False
+
+    def ensure_dlq_policy(self):
+        self.policy_set = True
+
+    def queues(self):
+        return list(self._queues.values())
+
+    def queue(self, name):
+        self.looks[name] = self.looks.get(name, 0) + 1
+        queue = self._queues[name]
+        if self.looks[name] >= self.empties_after:
+            return QueueInfo(name, 0, queue.consumers)
+        return queue
+
+    def count_project_messages(self, queue, project):
+        return self.project_messages.get(queue.name, 0)
+
+    def drain_project(self, queue, project):
+        self.drained.append(queue.name)
+        return self.project_messages.pop(queue.name, 0)
+
+
+# --- rows ---
 
 
 @pytest.mark.asyncio
-async def test_rows_deleted_only_when_object_and_transforms_are_gone(storage):
-    storage.delete_objects_with_status.side_effect = lambda ids: set(ids) - {"t-b"}
-    deletable, kept = await hk.delete_expired_objects_from_storage(["a", "b", "c"], {"a": ["t-a"], "b": ["t-b"]})
-    assert deletable == ["a", "c"]
-    assert kept == ["b"]  # its transform object failed, so its rows (and transform row) must stay
-    assert set(storage.delete_objects_with_status.call_args.args[0]) == {"a", "b", "c", "t-a", "t-b"}
+async def test_project_rows_deleted_from_every_table_for_that_project(conn):
+    conn.deleted_rows = 2
+    assert await hk.delete_project_rows("alpha") == 2 * len(hk.PROJECT_TABLES)
+    for table in hk.PROJECT_TABLES:
+        (sql,) = conn.sql(f"DELETE FROM {table} WHERE")
+        assert "project = $1" in sql
+    assert all(args == ("alpha", hk.DELETE_BATCH_ROWS) for _, args in conn.executed)
+    assert not conn.sql("DELETE FROM project_keys")  # the key has its own step
 
 
 @pytest.mark.asyncio
-async def test_failed_file_object_keeps_its_rows(storage):
-    storage.delete_objects_with_status.side_effect = lambda ids: set()
-    deletable, kept = await hk.delete_expired_objects_from_storage(["a"], {})
-    assert (deletable, kept) == ([], ["a"])
+async def test_project_rows_are_deleted_in_batches_until_a_short_one(conn, monkeypatch):
+    monkeypatch.setattr(hk, "DELETE_BATCH_ROWS", 2)
+    batches = iter(["DELETE 2", "DELETE 2", "DELETE 1"])
+
+    async def execute(sql, *args):
+        conn.executed.append((sql, args))
+        return next(batches)
+
+    conn.execute = execute
+    assert await hk.delete_project_rows("alpha", ("findings",)) == 5
+    assert len(conn.executed) == 3 and "LIMIT $2" in conn.executed[0][0]
+
+
+def test_the_tables_come_from_the_registry():
+    assert hk.PROJECT_TABLES == project_tables()
+    assert hk.KEY_TABLES == ("project_keys",)
+    assert set(hk.ALL_PROJECT_TABLES) == set(project_tables()) | {"project_keys"}
 
 
 @pytest.mark.asyncio
-async def test_storage_error_keeps_all_rows(conn, storage, monkeypatch):
-    monkeypatch.setattr(hk, "get_expired_object_ids", AsyncMock(return_value=["a"]))
-    monkeypatch.setattr(hk, "get_transform_object_map", AsyncMock(return_value={}))
-    storage.delete_objects_with_status.side_effect = ConnectionError("s3 down")
-    deleted = AsyncMock(return_value=True)
-    monkeypatch.setattr(hk, "delete_database_entries", deleted)
+async def test_project_rows_failure_still_tries_the_other_tables(conn):
+    conn.fail_on = "dpapi.masterkeys"
+    assert await hk.delete_project_rows("alpha") is None
+    assert conn.sql("DELETE FROM file_linkings")
 
+
+@pytest.mark.asyncio
+async def test_the_rows_step_vacuums_and_fails_when_a_table_fails(conn):
+    await hk.step_rows(PROJECT)
+    assert conn.sql("VACUUM (ANALYZE) files")
+    conn.fail_on = "DELETE FROM findings"
+    with pytest.raises(hk.DataRemains):
+        await hk.step_rows(PROJECT)
+
+
+# --- claiming ---
+
+
+@pytest.mark.asyncio
+async def test_due_projects_are_claimed_by_their_own_dates(conn):
+    conn.fetch_results = {"expunging_raw": [{"id": PROJECT_ID}]}
+    await hk.claim_due_projects()
+    (raw,) = conn.sql("SET state = 'expunging_raw'")
+    assert "state = 'active' AND ends_at + make_interval(days => raw_retention_days) <= now()" in raw
+    (retained,) = conn.sql("SET state = 'expunging_retained'")
+    assert "state = 'raw_expunged' AND ends_at + make_interval(days => retained_retention_days) <= now()" in retained
+
+
+# --- workflows and the services ---
+
+
+def test_agents_is_asked_only_when_it_is_deployed(monkeypatch):
+    monkeypatch.setattr(hk, "get_settings", lambda: SimpleNamespace(llm_enabled=False, dapr_http_port=3510))
+    assert hk.expunge_services() == ("web-api", "file-enrichment", "document-conversion", "decompiler-service")
+    monkeypatch.setattr(hk, "get_settings", lambda: SimpleNamespace(llm_enabled=True, dapr_http_port=3510))
+    assert "agents" in hk.expunge_services()
+
+
+@pytest.fixture
+def settings(monkeypatch):
+    monkeypatch.setattr(hk, "get_settings", lambda: SimpleNamespace(llm_enabled=True, dapr_http_port=3510))
+
+
+@pytest.mark.asyncio
+async def test_cancelling_workflows_asks_every_service_then_clears_the_dapr_state(conn, settings, monkeypatch):
+    services = Services(monkeypatch)
+    await hk.step_cancel_workflows(PROJECT)
+    assert [c[0] for c in services.calls] == [
+        "web-api",
+        "file-enrichment",
+        "document-conversion",
+        "decompiler-service",
+        "agents",
+    ]
+    assert all(c[1:] == ("alpha", PROJECT_ID) for c in services.calls)
+    (_, args) = next(e for e in conn.executed if e[0].startswith("DELETE FROM dapr_state"))
+    assert args == (f"%{PROJECT_ID}%",)
+
+
+@pytest.mark.asyncio
+async def test_workflows_left_keep_the_step_open(conn, settings, monkeypatch):
+    Services(monkeypatch, {"file-enrichment": ExpungeResult(workflows=2)})
+    with pytest.raises(hk.WorkflowsRemain):
+        await hk.step_cancel_workflows(PROJECT)
+    assert not conn.sql("DELETE FROM dapr_state")
+
+
+@pytest.mark.asyncio
+async def test_a_service_that_does_not_answer_keeps_the_step_open(conn, settings, monkeypatch):
+    Services(monkeypatch, failing={"document-conversion"})
+    with pytest.raises(hk.ServiceUnanswered):
+        await hk.step_cancel_workflows(PROJECT)
+
+
+@pytest.mark.asyncio
+async def test_scratch_left_keeps_the_step_open(conn, settings, monkeypatch):
+    Services(monkeypatch, {"web-api": ExpungeResult(scratch=True)})
+    with pytest.raises(hk.ScratchRemains):
+        await hk.step_scratch(PROJECT)
+    Services(monkeypatch)
+    await hk.step_scratch(PROJECT)
+
+
+# --- queues ---
+
+
+@pytest.mark.asyncio
+async def test_dead_letters_and_unconsumed_queues_lose_the_projects_messages(monkeypatch):
+    queues = FakeQueues(
+        [
+            QueueInfo("dlq-files-new_file", 3, 0),
+            QueueInfo("titus-titus_input", 2, 0),
+            QueueInfo("files-new_file", 0, 1),
+        ],
+        {"dlq-files-new_file": 2, "titus-titus_input": 1},
+    )
+    monkeypatch.setattr(hk, "_management", AsyncMock(return_value=queues))
+    await hk.step_queues(PROJECT)
+    assert queues.policy_set
+    assert queues.drained == ["dlq-files-new_file", "titus-titus_input"]
+
+
+@pytest.mark.asyncio
+async def test_a_consumed_queue_must_be_seen_empty(monkeypatch):
+    monkeypatch.setattr(hk, "QUEUE_POLL_SECONDS", 0)
+    queues = FakeQueues([QueueInfo("files-new_file", 5, 2)], empties_after=3)
+    monkeypatch.setattr(hk, "_management", AsyncMock(return_value=queues))
+    await hk.step_queues(PROJECT)
+    assert queues.looks["files-new_file"] == 3 and queues.drained == []
+
+
+@pytest.mark.asyncio
+async def test_a_queue_never_seen_empty_keeps_the_step_open(monkeypatch):
+    monkeypatch.setattr(hk, "QUEUE_POLL_SECONDS", 0)
+    monkeypatch.setattr(hk, "QUEUE_WAIT_SECONDS", 0)
+    queues = FakeQueues([QueueInfo("files-new_file", 5, 2)], empties_after=10**6)
+    monkeypatch.setattr(hk, "_management", AsyncMock(return_value=queues))
+    with pytest.raises(hk.QueuesBusy):
+        await hk.step_queues(PROJECT)
+
+
+@pytest.mark.asyncio
+async def test_an_unreachable_broker_keeps_the_step_open(monkeypatch):
+    from common.rabbitmq import ManagementError
+
+    class Down:
+        def ensure_dlq_policy(self):
+            raise ManagementError("down")
+
+    monkeypatch.setattr(hk, "_management", AsyncMock(return_value=Down()))
+    with pytest.raises(hk.QueuesUnreachable):
+        await hk.step_queues(PROJECT)
+
+
+# --- objects and the key ---
+
+
+@pytest.mark.asyncio
+async def test_objects_are_deleted_until_two_listings_find_nothing(storage):
+    storage.delete_project_objects.side_effect = [(5, 0), (1, 0), (0, 0), (0, 0)]  # a late upload lands in between
+    await hk.step_objects(PROJECT)
+    assert storage.delete_project_objects.await_count == 4
+    storage.delete_project_objects.assert_awaited_with(PROJECT_ID)
+
+
+@pytest.mark.asyncio
+async def test_objects_that_fail_or_keep_appearing_keep_the_step_open(storage):
+    storage.delete_project_objects.side_effect = [(3, 1)]
+    with pytest.raises(hk.ObjectsRemain):
+        await hk.step_objects(PROJECT)
+    storage.delete_project_objects.side_effect = None
+    storage.delete_project_objects.return_value = (1, 0)
+    with pytest.raises(hk.ObjectsRemain):
+        await hk.step_objects(PROJECT)
+    assert storage.delete_project_objects.await_count == 1 + hk.OBJECT_ROUNDS
+
+
+@pytest.mark.asyncio
+async def test_the_key_step_deletes_the_projects_key(conn):
+    await hk.step_key(PROJECT)
+    (_, args) = next(e for e in conn.executed if e[0].startswith("DELETE FROM project_keys"))
+    assert args == ("alpha", hk.DELETE_BATCH_ROWS)
+
+
+# --- verification ---
+
+
+def test_every_store_has_a_check():
+    assert set(hk.STORE_CHECKS) == set(StoreKind) == {store.kind for store in STORES}
+
+
+@pytest.mark.asyncio
+async def test_verification_lists_every_table_and_store_with_something_left(conn, storage, settings, monkeypatch):
+    Services(monkeypatch, {"agents": ExpungeResult(scratch=True)})
+    monkeypatch.setattr(hk, "_management", AsyncMock(return_value=FakeQueues([QueueInfo("dlq-q", 1, 0)], {"dlq-q": 1})))
+    storage.project_has_objects.return_value = True
+    conn.fetchval_results = {"FROM findings WHERE": True, "FROM dapr_state": True}
+    left = await hk.stores_with_data(PROJECT)
+    assert left == ["findings", "objects", "workflow_state", "queues", "scratch"]
+    with pytest.raises(hk.DataRemains):
+        await hk.step_verify(PROJECT)
+
+
+@pytest.mark.asyncio
+async def test_verification_passes_when_nothing_is_left(conn, storage, settings, monkeypatch):
+    Services(monkeypatch)
+    monkeypatch.setattr(hk, "_management", AsyncMock(return_value=FakeQueues([QueueInfo("dlq-q", 1, 0)])))
+    conn.fetchval_result = False
+    assert await hk.stores_with_data(PROJECT) == []
+    await hk.step_verify(PROJECT)
+
+
+# --- the procedure ---
+
+
+def record_steps(monkeypatch, fail_at: str | None = None, error: type[Exception] = hk.ObjectsRemain) -> list[str]:
+    ran: list[str] = []
+
+    def step(name):
+        async def run(project):
+            ran.append(name)
+            if name == fail_at:
+                raise error("stop")
+
+        return run
+
+    monkeypatch.setattr(hk, "STEPS", {name: step(name) for name in hk.EXPUNGE_STEPS})
+    return ran
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stage", "expunging", "done"),
+    [("raw", "expunging_raw", "raw_expunged"), ("retained", "expunging_retained", "expunged")],
+)
+async def test_every_step_runs_in_order_then_the_stage_is_verified(conn, monkeypatch, stage, expunging, done):
+    ran = record_steps(monkeypatch)
+    assert await hk.expunge_project("alpha", PROJECT_ID, stage) is True
+    assert ran == list(hk.EXPUNGE_STEPS)
+    steps = [args[2] for s, args in conn.executed if s.startswith("UPDATE project_expunge_runs SET step")]
+    assert steps == list(hk.EXPUNGE_STEPS[1:])  # each reached step
+    # Verified and marked done together
+    (_, args) = next(e for e in conn.executed if "SET finished_at = now(), verified_at = now()" in e[0])
+    assert args == ("alpha", stage, hk.STEP_DONE)
+    (_, args) = next(e for e in conn.executed if "UPDATE projects SET state" in e[0])
+    assert args == ("alpha", expunging, done)
+    assert conn.sql("pg_advisory_unlock")
+
+
+@pytest.mark.asyncio
+async def test_a_failed_step_stops_the_run_and_records_only_its_kind(conn, monkeypatch):
+    ran = record_steps(monkeypatch, fail_at="objects")
+    assert await hk.expunge_project("alpha", PROJECT_ID, "raw") is False
+    assert ran == ["cancel_workflows", "queues", "rows", "objects"]
+    (_, args) = next(e for e in conn.executed if "SET last_error_class" in e[0])
+    assert args == ("alpha", "raw", "ObjectsRemain")
+    assert not conn.sql("verified_at = now()") and not conn.sql("UPDATE projects SET state")
+    assert conn.sql("pg_advisory_unlock")
+
+
+@pytest.mark.asyncio
+async def test_a_run_resumes_at_the_step_it_reached(conn, monkeypatch):
+    conn.fetchrow_result = {"step": "key", "attempts": 3, "due_at": datetime.now(UTC)}
+    ran = record_steps(monkeypatch)
+    assert await hk.expunge_project("alpha", PROJECT_ID, "raw") is True
+    assert ran == ["key", "scratch", "verify"]
+
+
+@pytest.mark.asyncio
+async def test_a_project_locked_by_another_run_is_left_alone(conn, monkeypatch):
+    conn.fetchval_results = {"pg_try_advisory_lock": False}
+    ran = record_steps(monkeypatch)
+    assert await hk.expunge_project("alpha", PROJECT_ID, "raw") is False
+    assert ran == [] and not conn.sql("INSERT INTO project_expunge_runs")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("attempts", "due_ago", "level"),
+    [
+        (1, timedelta(hours=1), "warning"),
+        (hk.ALERT_ATTEMPTS, timedelta(hours=1), "error"),
+        (1, timedelta(days=2), "error"),
+    ],
+)
+async def test_a_failing_expunge_becomes_an_error_after_attempts_or_a_day(conn, monkeypatch, attempts, due_ago, level):
+    conn.fetchrow_result = {"step": "cancel_workflows", "attempts": attempts, "due_at": datetime.now(UTC) - due_ago}
+    record_steps(monkeypatch, fail_at="cancel_workflows", error=hk.WorkflowsRemain)
+    logged: list[str] = []
+    monkeypatch.setattr(hk.logger, "warning", lambda *a, **k: logged.append("warning"))
+    monkeypatch.setattr(hk.logger, "error", lambda *a, **k: logged.append("error"))
+    await hk.expunge_project("alpha", PROJECT_ID, "raw")
+    assert logged == [level]
+
+
+# --- the job ---
+
+
+@pytest.mark.asyncio
+async def test_job_claims_then_expunges_projects_in_both_stages(conn, storage, monkeypatch):
+    conn.fetch_results = {"WHERE state = $1": [{"name": "alpha", "id": PROJECT_ID}]}
+    expunge = AsyncMock(return_value=True)
+    monkeypatch.setattr(hk, "expunge_project", expunge)
+    await hk.run_cleanup_job()
+    assert conn.sql("SET state = 'expunging_raw'")
+    assert [c.args for c in expunge.await_args_list] == [
+        ("alpha", PROJECT_ID, "raw"),
+        ("alpha", PROJECT_ID, "retained"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_job_touches_no_data_when_no_project_is_due(conn, storage):
+    await hk.run_cleanup_job()
+    assert not conn.sql("DELETE FROM")
+    storage.delete_project_objects.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_job_survives_a_database_failure(conn, storage):
+    conn.fail_on = "UPDATE projects"
     await hk.run_cleanup_job()  # logged, not raised
-
-    deleted.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_storage_delete_requires_initialized_storage(monkeypatch):
-    monkeypatch.setattr(hk, "storage", None)
-    with pytest.raises(RuntimeError):
-        await hk.delete_expired_objects_from_storage(["a"], {})
+    assert not conn.sql("DELETE FROM")
 
 
 @pytest.mark.asyncio
-async def test_transform_map_groups_by_object(conn):
-    conn.fetch_results = {
-        "FROM transforms": [
-            {"object_id": "a", "transform_object_id": "t1"},
-            {"object_id": "a", "transform_object_id": "t2"},
-            {"object_id": "b", "transform_object_id": "t3"},
-        ]
-    }
-    assert await hk.get_transform_object_map(["a", "b"]) == {"a": ["t1", "t2"], "b": ["t3"]}
-
-
-@pytest.mark.asyncio
-async def test_transform_map_failure_returns_none(conn):
-    conn.fail_on = "FROM transforms"
-    assert await hk.get_transform_object_map(["a"]) is None
-
-
-@pytest.mark.asyncio
-async def test_cleanup_job_deletes_rows_only_for_removed_objects(conn, storage, monkeypatch):
-    monkeypatch.setattr(hk, "get_expired_object_ids", AsyncMock(return_value=["a", "b"]))
-    monkeypatch.setattr(hk, "get_transform_object_map", AsyncMock(return_value={}))
-    storage.delete_objects_with_status.side_effect = lambda ids: {"a"}
-    deleted = AsyncMock(return_value=True)
-    monkeypatch.setattr(hk, "delete_database_entries", deleted)
-
-    await hk.run_cleanup_job()
-
-    deleted.assert_awaited_once_with(["a"])
-    storage.delete_objects_modified_before.assert_not_awaited()  # no sweep outside "all"
-
-
-@pytest.mark.asyncio
-async def test_cleanup_job_skips_file_deletion_when_transform_lookup_fails(conn, storage, monkeypatch):
-    monkeypatch.setattr(hk, "get_expired_object_ids", AsyncMock(return_value=["a"]))
-    monkeypatch.setattr(hk, "get_transform_object_map", AsyncMock(return_value=None))
-    deleted = AsyncMock(return_value=True)
-    monkeypatch.setattr(hk, "delete_database_entries", deleted)
-
-    await hk.run_cleanup_job()
-
-    storage.delete_objects_with_status.assert_not_awaited()
-    deleted.assert_awaited_once_with([])
-
-
-@pytest.mark.asyncio
-async def test_database_failure_after_storage_delete_is_reported(conn, storage, monkeypatch):
-    """Rows stay; the next run deletes them because already-absent objects count as deleted."""
-    monkeypatch.setattr(hk, "get_expired_object_ids", AsyncMock(return_value=["a"]))
-    monkeypatch.setattr(hk, "get_transform_object_map", AsyncMock(return_value={}))
-    conn.fail_on = "DELETE FROM files_enriched\n"
-    assert await hk.delete_database_entries(["a"]) is False
-
-
-@pytest.mark.asyncio
-async def test_all_cleanup_sweeps_objects_written_before_the_job(conn, storage, monkeypatch):
-    monkeypatch.setattr(hk, "get_expired_object_ids", AsyncMock(return_value=[]))
+async def test_all_wipes_every_project_and_sweeps_objects_written_before_the_job(conn, storage):
     before = datetime.now(UTC)
-    await hk.run_cleanup_job(hk.EXPIRE_ALL)
+    await hk.run_cleanup_job(wipe_all=True)
     storage.delete_objects_modified_before.assert_awaited_once()
     cutoff = storage.delete_objects_modified_before.call_args.args[0]
     assert before <= cutoff <= datetime.now(UTC)
-    # every table family is cleared in "all" mode
-    assert conn.sql("DELETE FROM dpapi.masterkeys")
-    assert conn.sql("DELETE FROM chromium.cookies")
-    assert conn.sql("DELETE FROM file_listings RETURNING")
-    assert conn.sql("DELETE FROM file_linkings RETURNING")
-
-
-@pytest.mark.asyncio
-async def test_cleanup_job_runs_all_table_cleanups(conn, storage, monkeypatch):
-    monkeypatch.setattr(hk, "get_expired_object_ids", AsyncMock(return_value=[]))
-    calls = {}
-    for name in (
-        "delete_expired_containers",
-        "delete_expired_dpapi_data",
-        "delete_expired_chromium_data",
-        "delete_expired_file_listings",
-        "delete_expired_file_linkings",
-    ):
-        calls[name] = AsyncMock(return_value=True)
-        monkeypatch.setattr(hk, name, calls[name])
-    await hk.run_cleanup_job()
-    for mock in calls.values():
-        mock.assert_awaited_once()
+    for table in hk.PROJECT_TABLES:
+        (_, args) = next(e for e in conn.executed if f"DELETE FROM {table} " in e[0])
+        assert args == (None, hk.DELETE_BATCH_ROWS)  # every project
+    assert not conn.sql("UPDATE projects")  # project dates and states are left alone
+    assert not conn.sql("DELETE FROM project_keys")  # the projects go on, with their keys
 
 
 @pytest.mark.asyncio
 async def test_cleanup_job_aborts_without_storage(monkeypatch):
     monkeypatch.setattr(hk, "is_initialized", True)
     monkeypatch.setattr(hk, "storage", None)
-    get_ids = AsyncMock()
-    monkeypatch.setattr(hk, "get_expired_object_ids", get_ids)
+    claim = AsyncMock()
+    monkeypatch.setattr(hk, "claim_due_projects", claim)
     await hk.run_cleanup_job()
-    get_ids.assert_not_called()
-
-
-# --- #200: DPAPI, file_listings and file_linkings ---
+    claim.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_dpapi_deleted_per_project_once_its_files_expired(conn):
-    """Each project's DPAPI rows go only once that project has no unexpired files; other projects keep theirs."""
-    cutoff = datetime(2026, 11, 24, tzinfo=UTC)
-    assert await hk.delete_expired_dpapi_data(cutoff) is True
-    deletes = [(s, a) for s, a in conn.executed if s.startswith("DELETE FROM dpapi")]
-    assert [s.split()[2] for s, _ in deletes] == [
-        "dpapi.masterkeys",
-        "dpapi.domain_backup_keys",
-        "dpapi.system_credentials",
-    ]
-    for sql, args in deletes:
-        assert args == (cutoff, cutoff - timedelta(days=hk.DEFAULT_EXPIRATION_DAYS))
-        assert "d.updated_at < $1" in sql
-        # keys of a project without any file rows (submitted before its first upload) wait for the default retention
-        assert "EXISTS (SELECT 1 FROM files f WHERE f.project = d.project)" in sql
-        assert "OR d.updated_at < $2" in sql
-        # live files are matched on the DPAPI row's own project, in both file tables
-        assert "FROM files f WHERE f.project = d.project AND f.expiration >= $1" in sql
-        assert "FROM files_enriched fe WHERE fe.project = d.project AND fe.expiration >= $1" in sql
-    # no global "any unexpired file anywhere" check any more
-    assert not [s for s, _ in conn.executed if s.startswith("SELECT EXISTS")]
+async def test_the_dead_letter_ttl_is_set_at_startup_and_a_failure_is_only_logged(monkeypatch):
+    queues = FakeQueues([])
+    monkeypatch.setattr(hk, "_management", AsyncMock(return_value=queues))
+    await hk.set_dead_letter_ttl()
+    assert queues.policy_set
+
+    monkeypatch.setattr(hk, "_management", AsyncMock(side_effect=RuntimeError("down")))
+    await hk.set_dead_letter_ttl()
+
+
+# --- trigger ---
 
 
 @pytest.mark.asyncio
-async def test_dpapi_all_mode_deletes_everything(conn):
-    assert await hk.delete_expired_dpapi_data(hk.EXPIRE_ALL) is True
-    assert conn.sql("DELETE FROM dpapi.masterkeys") and conn.sql("DELETE FROM dpapi.system_credentials")
-    assert not [s for s, _ in conn.executed if "EXISTS" in s]
-
-
-@pytest.mark.asyncio
-async def test_dpapi_failure_returns_false(conn):
-    conn.fail_on = "DELETE FROM dpapi.masterkeys"
-    assert await hk.delete_expired_dpapi_data() is False
-
-
-@pytest.mark.parametrize(
-    ("func", "table"),
-    [(hk.delete_expired_file_listings, "file_listings"), (hk.delete_expired_file_linkings, "file_linkings")],
-)
-@pytest.mark.asyncio
-async def test_listings_and_linkings_deleted_by_source_without_live_files(conn, func, table):
-    cutoff = datetime(2026, 11, 24, tzinfo=UTC)
-    assert await func(cutoff) is True
-    sql, args = conn.executed[-1]
-    assert sql.startswith(f"DELETE FROM {table} WHERE NOT")
-    assert f"files.source = {table}.source AND files.expiration >= $1" in sql
-    assert f"fe.source = {table}.source AND fe.expiration >= $1" in sql
-    assert "created_at" not in sql  # the old rule deleted every row on each nightly run
-    assert args == (cutoff,)
-
-
-@pytest.mark.parametrize(
-    ("func", "table"),
-    [(hk.delete_expired_file_listings, "file_listings"), (hk.delete_expired_file_linkings, "file_linkings")],
-)
-@pytest.mark.asyncio
-async def test_listings_and_linkings_all_mode(conn, func, table):
-    assert await func(hk.EXPIRE_ALL) is True
-    assert conn.executed[-1][0].startswith(f"DELETE FROM {table} RETURNING")
-
-
-@pytest.mark.parametrize("func", [hk.delete_expired_file_listings, hk.delete_expired_file_linkings])
-@pytest.mark.asyncio
-async def test_listings_and_linkings_failure_returns_false(conn, func):
-    conn.fail_on = "DELETE"
-    assert await func() is False
-
-
-@pytest.mark.asyncio
-async def test_chromium_only_cleared_in_all_mode(conn):
-    assert await hk.delete_expired_chromium_data() is True
-    assert not conn.executed  # ON DELETE CASCADE handles expiring files
-    assert await hk.delete_expired_chromium_data(hk.EXPIRE_ALL) is True
-    assert conn.sql("DELETE FROM chromium.logins")
-
-
-# --- trigger_cleanup expiration must carry a timezone ---------------------------------------------------------
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("value", ["2026-01-01T00:00:00", "not a date"])
-async def test_trigger_rejects_naive_or_invalid_expiration(monkeypatch, value):
-    from common import data_issues
-
-    calls = []
-    monkeypatch.setattr(data_issues, "logger", type("L", (), {"warning": lambda self, e, **kw: calls.append(kw)})())
+@pytest.mark.parametrize(("wipe", "mode"), [(False, "projects"), (True, "all")])
+async def test_trigger_runs_the_job_in_the_requested_mode(monkeypatch, wipe, mode):
+    job = AsyncMock()
+    monkeypatch.setattr(hk, "run_cleanup_job", job)
     monkeypatch.setattr(hk, "is_initialized", True)
-    run = AsyncMock()
-    monkeypatch.setattr(hk, "run_cleanup_job", run)
-    result = await hk.trigger_cleanup(hk.CleanupRequest(expiration=value))
-    assert result["status"] == "error" and "timezone" in result["message"]
-    run.assert_not_called()
-    assert calls and calls[0]["kind"] == "rejected_input" and calls[0]["field"] == "cleanup.expiration"
+    result = await hk.trigger_cleanup(hk.CleanupRequest(all=wipe))
+    for task in list(hk.background_tasks):
+        await task
+    assert result["mode"] == mode
+    job.assert_awaited_once_with(wipe)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("value", ["2026-01-01T00:00:00Z", "2026-01-01T02:00:00+02:00"])
-async def test_trigger_accepts_aware_expiration_as_utc(monkeypatch, value):
-    monkeypatch.setattr(hk, "is_initialized", True)
-    run = AsyncMock()
-    monkeypatch.setattr(hk, "run_cleanup_job", run)
-    result = await hk.trigger_cleanup(hk.CleanupRequest(expiration=value))
-    await asyncio.sleep(0)
-    assert result["expiration_mode"] == "custom"
-    assert run.call_args.args[0] == datetime(2026, 1, 1, tzinfo=UTC)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("value", ["all", "ALL"])
-async def test_trigger_all_uses_aware_expire_all_sentinel(monkeypatch, value):
-    monkeypatch.setattr(hk, "is_initialized", True)
-    run = AsyncMock()
-    monkeypatch.setattr(hk, "run_cleanup_job", run)
-    result = await hk.trigger_cleanup(hk.CleanupRequest(expiration=value))
-    await asyncio.sleep(0)
-    assert result["expiration_mode"] == "all"
-    cutoff = run.call_args.args[0]
-    assert cutoff is hk.EXPIRE_ALL
-    assert cutoff.tzinfo is UTC  # aware, so it compares with the other (aware) cutoffs and expirations
-    assert cutoff > datetime(9999, 12, 31, tzinfo=UTC)
+async def test_trigger_refused_before_startup(monkeypatch):
+    job = AsyncMock()
+    monkeypatch.setattr(hk, "run_cleanup_job", job)
+    monkeypatch.setattr(hk, "is_initialized", False)
+    assert (await hk.trigger_cleanup(hk.CleanupRequest()))["status"] == "error"
+    job.assert_not_called()

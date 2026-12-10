@@ -116,6 +116,10 @@ namespace ILSpyDecompilerService.Models
         [JsonPropertyName("object_id")]
         public required string ObjectId { get; init; }
 
+        /// <summary>The input's project: every pub/sub message names its project</summary>
+        [JsonPropertyName("project")]
+        public required string Project { get; init; }
+
         [JsonPropertyName("module_name")]
         public string ModuleName { get; init; } = DotNetModuleName;
 

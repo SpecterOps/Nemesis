@@ -29,12 +29,6 @@ class HealthResponse(BaseModel):
     status: str = Field(description="Health status of the service")
 
 
-class YaraReloadResponse(BaseModel):
-    """Model representing Yara rules reload response"""
-
-    message: str = Field(description="Status message for Yara rules reload")
-
-
 class APIInfo(BaseModel):
     """Model representing API information"""
 
@@ -158,10 +152,6 @@ class FileMetadata(BaseModel):
         default=None,
         description="ISO 8601 timestamp with a timezone (e.g. 'Z') of when the data was collected",
     )
-    expiration: UTCDatetime | None = Field(
-        default=None,
-        description="ISO 8601 expiration date with a timezone (e.g. 'Z'): when the data should be deleted",
-    )
     path: str
     creation_time: UTCDatetime | None = Field(
         default=None, description="ISO 8601 time with a timezone when the file was created on its original system"
@@ -186,7 +176,6 @@ class FileMetadata(BaseModel):
                 "source": "host://192.168.1.1",
                 "project": "assess-test",
                 "timestamp": "2025-01-06T23:48:46.925656Z",
-                "expiration": "2026-01-06T23:48:46.925656Z",
                 "path": "/path/to/file",
                 "file_filters": {
                     "include": ["*.exe", "*/Users/**/*"],
@@ -197,9 +186,7 @@ class FileMetadata(BaseModel):
         }
     }
 
-    @field_serializer(
-        "timestamp", "expiration", "creation_time", "access_time", "modification_time", when_used="unless-none"
-    )
+    @field_serializer("timestamp", "creation_time", "access_time", "modification_time", when_used="unless-none")
     def serialize_datetime(self, dt: datetime, _info):
         return dt.isoformat()
 
@@ -219,7 +206,6 @@ class ContainerFromMountRequest(BaseModel):
                     "source": "host://192.168.1.1",
                     "project": "assess-test",
                     "timestamp": "2025-01-06T23:48:46.925656Z",
-                    "expiration": "2026-01-06T23:48:46.925656Z",
                     "path": "/mounted/large_archive.zip",
                     "file_filters": {
                         "include": ["*.exe", "*/Users/**/*"],
@@ -241,7 +227,6 @@ class ContainerFromMountRequest(BaseModel):
 # class MetadataOnlyRequest(BaseModel):
 #     object_id: UUID = Field(..., description="Unique identifier of an existing file")
 #     timestamp: Optional[str] = Field(None, description="Timestamp of the submission (ISO format)")
-#     expiration: Optional[str] = Field(None, description="Expiration date of the file (ISO format)")
 #     # Add other metadata fields as needed
 
 
@@ -271,7 +256,3 @@ class ContainerFromMountRequest(BaseModel):
 #     version: str = Field(..., description="API version")
 #     status: str = Field(..., description="API operational status")
 #     endpoints: dict[str, str] = Field(..., description="Available API endpoints")
-
-
-# class YaraReloadResponse(BaseModel):
-#     message: str = Field(..., description="Status message for Yara rules reload")

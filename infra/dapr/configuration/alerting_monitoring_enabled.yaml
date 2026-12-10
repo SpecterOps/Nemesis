@@ -19,6 +19,13 @@ spec:
         defaultAccess: deny
         allowedSecrets:
           - HASURA_ADMIN_SECRET
+          # The database: whether a project's alerts are switched on (alerting/project_switch.py)
+          - POSTGRES_USER
+          - POSTGRES_PASSWORD
+          - POSTGRES_HOST
+          - POSTGRES_PORT
+          - POSTGRES_DB
+          - POSTGRES_PARAMETERS
   # Service invocation of alerting is refused unless the caller's certificate (Sentry, mTLS) names one of these
   # app IDs (k8s/helm/nemesis/templates/_helpers.tpl nemesis.daprInvokeCallers lists the same). Workflow and
   # actor calls are not affected.
@@ -31,7 +38,7 @@ spec:
         trustDomain: public
         namespace: default
   tracing:
-    expandParams: true
+    expandParams: false
     samplingRate: "1"
     otel:
       protocol: grpc

@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 
 import { Panel } from '@/components/Access/shared';
 import ErrorNotice from '@/components/shared/ErrorNotice';
-import { useAuth } from '@/contexts/AuthContext';
+import { useUser } from '@/contexts/UserContext';
 import { apiFetch, apiJson } from '@/utils/api';
 import { reportFailure } from '@/utils/failure';
 
@@ -129,15 +129,17 @@ const AgentCard = ({ agent, editable, onEditClick, isEditing, editedPrompt, onPr
   );
 };
 
-// The AI agents (agents:Run), their prompts (edited with settings:Manage) and what the LLM has cost (system:Read)
+// The AI agents (listed with assistants:RunAnalysis in the active project or settings:Manage), their prompts (edited
+// with settings:Manage) and what the LLM has cost (system:Read)
 const AgentsSection = () => {
-  const { can } = useAuth();
-  const editable = can('settings:Manage');
-  const canReadSystem = can('system:Read');
+  const { can, canSystem } = useUser();
+  const editable = canSystem('settings:Manage');
+  const canListAgents = editable || can('assistants:RunAnalysis');
+  const canReadSystem = canSystem('system:Read');
 
   // Agent settings state
   const [agents, setAgents] = useState(/** @type {Agent[]} */ ([]));
-  const [agentsLoading, setAgentsLoading] = useState(true);
+  const [agentsLoading, setAgentsLoading] = useState(canListAgents);
   const [agentsError, setAgentsError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
   // Name of the agent whose prompt is being edited
   const [editingAgent, setEditingAgent] = useState(/** @type {string | null} */ (null));
@@ -149,6 +151,7 @@ const AgentsSection = () => {
 
   // Fetch agents on component mount
   useEffect(() => {
+    if (!canListAgents) return;
     const fetchAgents = async () => {
       try {
         setAgentsLoading(true);
@@ -165,7 +168,7 @@ const AgentsSection = () => {
     };
 
     void fetchAgents();
-  }, []);
+  }, [canListAgents]);
 
   // Fetch spend data on component mount
   useEffect(() => {
@@ -342,7 +345,9 @@ const AgentsSection = () => {
                 </div>
               ) : (
                 <div className="w-full text-center py-8 text-gray-500 dark:text-gray-400">
-                  No agents available. The agents service may be unavailable.
+                  {canListAgents
+                    ? 'No agents available. The agents service may be unavailable.'
+                    : "The agents are listed for those who can run them in the active project or manage the settings."}
                 </div>
               )}
             </div>

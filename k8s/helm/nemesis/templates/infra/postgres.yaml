@@ -58,6 +58,12 @@ spec:
             - "tcp_keepalives_interval=2"
             - "-c"
             - "tcp_keepalives_count=3"
+            # Errors are logged without their DETAIL (a failing row's values, a duplicate key) and without the
+            # statement that failed: the server log holds no project data (docs/data_lifecycle.md)
+            - "-c"
+            - "log_error_verbosity=terse"
+            - "-c"
+            - "log_min_error_statement=panic"
           ports:
             - containerPort: 5432
               name: postgres
@@ -74,12 +80,6 @@ spec:
                 secretKeyRef:
                   name: nemesis-secrets
                   key: POSTGRES_PASSWORD
-            # 03-chatbot-password.sh sets the chatbot's read-only role password from it
-            - name: CHATBOT_DB_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: nemesis-secrets
-                  key: CHATBOT_DB_PASSWORD
             # 04-api-password.sh sets the password of nemesis_api (web-api's project-limited role) from it
             - name: NEMESIS_API_DB_PASSWORD
               valueFrom:

@@ -409,7 +409,6 @@ def test_dev_and_debug_files_add_only_the_dev_host_network():
 DOCKER = shutil.which("docker")
 PLACEHOLDERS = {
     "DAPR_API_TOKEN": "t",
-    "CHATBOT_DB_PASSWORD": "c",
     "POSTGRES_USER": "u",
     "POSTGRES_PASSWORD": "p",
     "RABBITMQ_USER": "u",

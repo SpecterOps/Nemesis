@@ -1,16 +1,26 @@
 import asyncio
+import time
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from uuid import UUID
 
 import asyncpg
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
-from common.data_issues import DataIssueKind, log_data_issue
+from common.data_registry import STORES, StoreKind, project_tables
 from common.db import get_postgres_connection_str
 from common.env_hints import warn_unknown_env
 from common.logger import get_logger
-from common.models2.api import ensure_utc_datetime
+from common.project_expunge import (
+    FAILING_AFTER_ATTEMPTS,
+    OVERDUE_AFTER,
+    ExpungeCallError,
+    ExpungeResult,
+    invoke_expunge,
+)
+from common.rabbitmq import ManagementError, RabbitMQManagement, get_rabbitmq_auth_header
 from common.storage import StorageS3
 from fastapi import FastAPI
 from housekeeping.settings import Settings, get_settings
@@ -18,13 +28,44 @@ from pydantic import BaseModel
 
 logger = get_logger(__name__)
 
-# Default file retention (the same setting web-api uses for files uploaded without an expiration). DPAPI keys of a
-# project with no files are kept this long after their last update.
-DEFAULT_EXPIRATION_DAYS = get_settings().default_expiration_days
+# Data has no expiration of its own: it lives as long as its project. A project's raw data is expunged once its
+# retention has run out (ends_at + raw_retention_days), and whatever was classed as retained after the longer
+# retained_retention_days. projects.state records the steps that can't be undone:
+#   active -> expunging_raw -> raw_expunged -> expunging_retained -> expunged
 
-# Cutoff for the "all" cleanup mode: later than any real expiration, so every object counts as expired. Aware (UTC)
-# like every other cutoff, so it compares cleanly with them and is sent to Postgres as a timestamptz.
-EXPIRE_ALL = datetime.max.replace(tzinfo=UTC)
+# The tables that hold project data come from common.data_registry, which a test keeps complete against the schema.
+# Rows are deleted by their project column, in the registry's order; project_keys has a step of its own.
+PROJECT_TABLES = project_tables()
+KEY_TABLES = project_tables(own_step=True)
+ALL_PROJECT_TABLES = PROJECT_TABLES + KEY_TABLES
+
+# Rows deleted per statement, so a large project never holds one long transaction
+DELETE_BATCH_ROWS = 10_000
+
+# The steps of an expunge, in order. Each can be run again safely; the one reached is stored in
+# project_expunge_runs.step, so a run that stops (a restart, a failure) resumes there.
+EXPUNGE_STEPS = ("cancel_workflows", "queues", "rows", "objects", "key", "scratch", "verify")
+# What a finished and verified stage's row holds instead of a step
+STEP_DONE = "done"
+
+# The services that run a project's workflows or keep its temporary files: each serves common.project_expunge's route
+EXPUNGE_SERVICES = ("web-api", "file-enrichment", "document-conversion", "decompiler-service")
+LLM_EXPUNGE_SERVICES = ("agents",)  # deployed only with the LLM services
+
+# A queue that is consumed must be seen empty after the project was claimed: everything queued for the project before
+# then has been delivered (and dropped by its consumer). Checked every QUEUE_POLL_SECONDS for up to QUEUE_WAIT_SECONDS.
+QUEUE_WAIT_SECONDS = 300
+QUEUE_POLL_SECONDS = 5
+
+# Objects are deleted until two listings of the project's prefix, OBJECT_SETTLE_SECONDS apart, find nothing (an
+# upload that was in flight when the project was claimed lands in between). At most OBJECT_ROUNDS listings per run.
+OBJECT_SETTLE_SECONDS = 60
+OBJECT_ROUNDS = 5
+
+# A project whose expunge has failed this many runs, or is a day overdue, is reported as an error (and shown to
+# holders of system:Read in the web interface)
+ALERT_ATTEMPTS = FAILING_AFTER_ATTEMPTS
+ALERT_OVERDUE = OVERDUE_AFTER
 
 # Global variables
 scheduler = AsyncIOScheduler()
@@ -33,6 +74,40 @@ is_initialized = False
 storage: StorageS3 | None = None
 background_tasks = set()
 db_pool = None
+# One cleanup at a time: the scheduled run and a triggered one must not expunge the same project concurrently
+_cleanup_lock = asyncio.Lock()
+
+
+class StepIncomplete(Exception):
+    """A step could not finish this run (something is left, or a service did not answer); the next run retries it.
+    The name of the subclass is what is recorded (project_expunge_runs.last_error_class)."""
+
+
+class WorkflowsRemain(StepIncomplete): ...
+
+
+class QueuesBusy(StepIncomplete): ...
+
+
+class QueuesUnreachable(StepIncomplete): ...
+
+
+class ServiceUnanswered(StepIncomplete): ...
+
+
+class ObjectsRemain(StepIncomplete): ...
+
+
+class ScratchRemains(StepIncomplete): ...
+
+
+class DataRemains(StepIncomplete): ...
+
+
+@dataclass(frozen=True)
+class Project:
+    name: str
+    id: UUID
 
 
 async def get_db_pool():
@@ -43,551 +118,478 @@ async def get_db_pool():
     return db_pool
 
 
-async def get_expired_object_ids(expiration_date: datetime | None = None) -> list[UUID]:
-    """
-    Get a list of all object_ids from the files and files_enriched tables that have passed their
-    expiration date.
-
-    Args:
-        expiration_date: Optional date to use for comparison instead of current datetime.
-                         If None, current datetime is used.
-                         If EXPIRE_ALL, all objects will be considered expired.
-    """
-    try:
-        pool = await get_db_pool()
-        comparison_date = expiration_date if expiration_date is not None else datetime.now(UTC)
-
-        async with pool.acquire() as conn:
-            records = await conn.fetch(
-                """
-                SELECT DISTINCT object_id
-                FROM (
-                    SELECT object_id FROM files WHERE expiration < $1
-                    UNION
-                    SELECT object_id FROM files_enriched WHERE expiration < $1
-                ) AS expired
-                """,
-                comparison_date,
-            )
-            return [record["object_id"] for record in records]
-
-    except Exception:
-        logger.exception(message="Error getting expired object IDs from database")
-        return []
-
-
-async def get_transform_object_map(object_ids: list[UUID]) -> dict[UUID, list[UUID]] | None:
-    """
-    Map each of the given object_ids to the transform_object_ids derived from it.
-
-    Returns None if the lookup failed: deleting a file's rows without knowing its transforms would cascade away the
-    transforms rows and orphan their storage objects, so callers must skip the round instead.
-    """
-    if not object_ids:
-        return {}
-
-    try:
-        pool = await get_db_pool()
-        async with pool.acquire() as conn:
-            transform_records = await conn.fetch(
-                """
-                SELECT object_id, transform_object_id
-                FROM transforms
-                WHERE object_id = ANY($1::uuid[])
-                """,
-                object_ids,
-            )
-        transform_map: dict[UUID, list[UUID]] = {}
-        for record in transform_records:
-            transform_map.setdefault(record["object_id"], []).append(record["transform_object_id"])
-        return transform_map
-    except Exception:
-        logger.exception(message="Error getting transform object IDs from database")
-        return None
-
-
-async def delete_expired_objects_from_storage(
-    expired_object_ids: list[UUID], transform_map: dict[UUID, list[UUID]]
-) -> tuple[list[UUID], list[UUID]]:
-    """
-    Delete the storage objects of expired files and their transforms.
-
-    Returns (deletable, kept): an expired object_id is deletable from the database only when its own object and every
-    transform object derived from it no longer exist in storage. The rest keep their database rows, so the next run
-    finds them again and retries; deleting the rows would lose the only record of the objects.
-    """
+def _storage() -> StorageS3:
     if storage is None:
         raise RuntimeError("Storage not initialized")
-    all_object_ids = list(dict.fromkeys(expired_object_ids + [t for ts in transform_map.values() for t in ts]))
-    removed = await storage.delete_objects_with_status(all_object_ids)
-    deletable: list[UUID] = []
-    kept: list[UUID] = []
-    for object_id in expired_object_ids:
-        related = [object_id, *transform_map.get(object_id, [])]
-        (deletable if all(r in removed for r in related) else kept).append(object_id)
-    return deletable, kept
+    return storage
 
 
-async def delete_database_entries(object_ids: list[UUID]) -> bool:
+async def claim_due_projects() -> None:
+    """Start the expunge of every project whose retention has run out. Claiming can't be undone: from here the
+    project's dates can no longer be changed (web-api refuses), it takes no data (the database's fence, and object
+    uploads need the project's key, which a claimed project no longer gives out) and its data is deleted."""
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        raw = await conn.fetch(
+            """
+            UPDATE projects SET state = 'expunging_raw'
+            WHERE state = 'active' AND ends_at + make_interval(days => raw_retention_days) <= now()
+            RETURNING id
+            """
+        )
+        retained = await conn.fetch(
+            """
+            UPDATE projects SET state = 'expunging_retained'
+            WHERE state = 'raw_expunged' AND ends_at + make_interval(days => retained_retention_days) <= now()
+            RETURNING id
+            """
+        )
+    for record in raw:
+        logger.info("Project retention ended: expunging its data", project_id=str(record["id"]))
+    for record in retained:
+        logger.info("Project retained-data retention ended: expunging the rest", project_id=str(record["id"]))
+
+
+async def get_projects_in_state(state: str) -> list[asyncpg.Record]:
+    """The projects (name, id) in a stored state."""
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        return await conn.fetch("SELECT name, id FROM projects WHERE state = $1 ORDER BY name", state)
+
+
+# --- rows ---
+
+
+async def delete_project_rows(project: str | None, tables: tuple[str, ...] = PROJECT_TABLES) -> int | None:
     """
-    Delete expired entries from database tables.
-    Return True if successful, False otherwise.
+    Delete a project's rows (every project's when ``project`` is None) from TABLES, in batches.
+
+    Returns the number of rows deleted, or None if a table failed (the rest are still attempted).
     """
-    if not object_ids:
+    pool = await get_db_pool()
+    deleted = 0
+    failed = False
+    for table in tables:
+        try:
+            while True:
+                async with pool.acquire() as conn:
+                    result = await conn.execute(
+                        f"DELETE FROM {table} WHERE ctid = ANY (ARRAY("  # noqa: S608  # constant names
+                        f"SELECT ctid FROM {table} WHERE $1::text IS NULL OR project = $1 LIMIT $2))",
+                        project,
+                        DELETE_BATCH_ROWS,
+                    )
+                batch = int(result.split()[-1])
+                deleted += batch
+                if batch < DELETE_BATCH_ROWS:
+                    break
+        except Exception:
+            logger.exception(message="Error deleting project rows", table=table)
+            failed = True
+    return None if failed else deleted
+
+
+async def vacuum_tables(tables: tuple[str, ...]) -> None:
+    """Reclaim the space of deleted rows, so they stop lingering in the tables' files (best effort)."""
+    pool = await get_db_pool()
+    for table in tables:
+        try:
+            async with pool.acquire() as conn:
+                await conn.execute(f"VACUUM (ANALYZE) {table}")
+        except Exception:
+            logger.warning("Could not vacuum a table after deleting project rows", table=table)
+
+
+async def tables_with_rows(project: str) -> list[str]:
+    """The project-data tables that still hold a row of the project: the check that a deletion reached everything."""
+    pool = await get_db_pool()
+    remaining = []
+    async with pool.acquire() as conn:
+        for table in ALL_PROJECT_TABLES:
+            if await conn.fetchval(f"SELECT EXISTS (SELECT 1 FROM {table} WHERE project = $1)", project):  # noqa: S608
+                remaining.append(table)
+    return remaining
+
+
+# --- the services' part: workflows and scratch files ---
+
+
+def expunge_services() -> tuple[str, ...]:
+    settings = get_settings()
+    return EXPUNGE_SERVICES + (LLM_EXPUNGE_SERVICES if settings.llm_enabled else ())
+
+
+async def ask_services(project: Project) -> dict[str, ExpungeResult]:
+    """Ask every service to drop what it holds of the project; their answers say what is left. A service that doesn't
+    answer fails the step (it is asked again on the next run)."""
+    port = get_settings().dapr_http_port
+    answers: dict[str, ExpungeResult] = {}
+    for app_id in expunge_services():
+        try:
+            answers[app_id] = await asyncio.to_thread(invoke_expunge, app_id, project.name, project.id, port)
+        except ExpungeCallError as e:
+            raise ServiceUnanswered(str(e)) from e
+    return answers
+
+
+def _dapr_state_pattern(project_id: UUID) -> str:
+    # Workflow instance IDs carry the project's ID (common.workflows.tracking_service), and so does every key Dapr
+    # stores their state under
+    return f"%{project_id}%"
+
+
+async def dapr_state_rows(project: Project) -> bool:
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        return bool(
+            await conn.fetchval(
+                "SELECT EXISTS (SELECT 1 FROM dapr_state WHERE key LIKE $1)", _dapr_state_pattern(project.id)
+            )
+        )
+
+
+async def step_cancel_workflows(project: Project) -> None:
+    answers = await ask_services(project)
+    if any(answer.workflows for answer in answers.values()):
+        raise WorkflowsRemain("a service still has workflows of the project")
+    # Backstop: whatever state the workflows' owners left behind
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        await conn.execute("DELETE FROM dapr_state WHERE key LIKE $1", _dapr_state_pattern(project.id))
+
+
+# --- queues ---
+
+
+async def _management() -> RabbitMQManagement:
+    return RabbitMQManagement(await get_rabbitmq_auth_header())
+
+
+def _drain_queues(mq: RabbitMQManagement, project: Project) -> None:
+    """(blocking) Remove the project's messages from the queues nobody consumes (dead letters, a stopped service's),
+    and wait until each consumed queue has been seen empty."""
+    mq.ensure_dlq_policy()
+    busy: set[str] = set()
+    for queue in mq.queues():
+        if queue.is_dead_letter or queue.consumers == 0:
+            removed = mq.drain_project(queue, project.name)
+            if removed:
+                logger.info("Removed an expunged project's queued messages", project_id=str(project.id), count=removed)
+        elif queue.messages:
+            busy.add(queue.name)
+    deadline = time.monotonic() + QUEUE_WAIT_SECONDS
+    while busy:
+        for name in list(busy):
+            queue = mq.queue(name)
+            if queue is None or queue.messages == 0:
+                busy.discard(name)
+            elif queue.consumers == 0:
+                mq.drain_project(queue, project.name)
+                busy.discard(name)
+        if busy and time.monotonic() >= deadline:
+            raise QueuesBusy("a consumed queue was not seen empty")
+        if busy:
+            time.sleep(QUEUE_POLL_SECONDS)
+
+
+async def step_queues(project: Project) -> None:
+    try:
+        await asyncio.to_thread(_drain_queues, await _management(), project)
+    except ManagementError as e:
+        raise QueuesUnreachable(str(e)) from e
+
+
+def _queued_messages(mq: RabbitMQManagement, project: Project) -> bool:
+    """(blocking) Whether a queue nobody consumes still holds a message of the project."""
+    return any(
+        mq.count_project_messages(queue, project.name)
+        for queue in mq.queues()
+        if queue.is_dead_letter or queue.consumers == 0
+    )
+
+
+# --- the other steps ---
+
+
+async def step_rows(project: Project) -> None:
+    if await delete_project_rows(project.name) is None:
+        raise DataRemains("a table could not be deleted from")
+    await vacuum_tables(PROJECT_TABLES)
+
+
+async def step_objects(project: Project) -> None:
+    """Delete everything under the project's prefix until two listings OBJECT_SETTLE_SECONDS apart find nothing."""
+    empty_listings = 0
+    for round_num in range(OBJECT_ROUNDS):
+        deleted, failed = await _storage().delete_project_objects(project.id)
+        if failed:
+            raise ObjectsRemain("some objects could not be deleted")
+        if deleted:
+            logger.info("Deleted the project's stored objects", project_id=str(project.id), count=deleted)
+        empty_listings = 0 if deleted else empty_listings + 1
+        if empty_listings == 2:
+            return
+        if round_num < OBJECT_ROUNDS - 1:
+            await asyncio.sleep(OBJECT_SETTLE_SECONDS)
+    raise ObjectsRemain("objects kept appearing under the project's prefix")
+
+
+async def step_key(project: Project) -> None:
+    """Destroy the project's object key: whatever copy of its objects is left anywhere can't be read any more."""
+    if await delete_project_rows(project.name, KEY_TABLES) is None:
+        raise DataRemains("the project's key could not be deleted")
+
+
+async def step_scratch(project: Project) -> None:
+    answers = await ask_services(project)
+    if any(answer.scratch for answer in answers.values()):
+        raise ScratchRemains("a service still has scratch files of the project")
+    if any(answer.workflows for answer in answers.values()):
+        raise WorkflowsRemain("a service still has workflows of the project")
+
+
+# Every store of project data outside the tables (common.data_registry.STORES), and how to tell that nothing of a
+# project is left in it. A test keeps this complete.
+async def _objects_left(project: Project) -> bool:
+    return await _storage().project_has_objects(project.id)
+
+
+async def _workflow_state_left(project: Project) -> bool:
+    if await dapr_state_rows(project):
         return True
+    return any(answer.workflows for answer in (await ask_services(project)).values())
 
+
+async def _queued_left(project: Project) -> bool:
     try:
-        pool = await get_db_pool()
-        async with pool.acquire() as conn:
-            # Start a transaction
-            async with conn.transaction():
-                # The CASCADE delete should handle related records in other tables due to the foreign key constraints
-                # defined in the schema
+        return await asyncio.to_thread(_queued_messages, await _management(), project)
+    except ManagementError as e:
+        raise QueuesUnreachable(str(e)) from e
 
-                # Delete from files_enriched (will cascade to transforms, enrichments, etc.)
-                await conn.execute(
-                    """
-                    DELETE FROM files_enriched
-                    WHERE object_id = ANY($1::uuid[])
-                    """,
-                    object_ids,
-                )
 
-                # Delete from files
-                await conn.execute(
-                    """
-                    DELETE FROM files
-                    WHERE object_id = ANY($1::uuid[])
-                    """,
-                    object_ids,
-                )
+async def _scratch_left(project: Project) -> bool:
+    return any(answer.scratch for answer in (await ask_services(project)).values())
 
-            logger.info(
-                "Successfully deleted database entries",
-                object_count=len(object_ids),
+
+STORE_CHECKS: dict[StoreKind, Callable[[Project], Awaitable[bool]]] = {
+    StoreKind.OBJECTS: _objects_left,
+    StoreKind.WORKFLOW_STATE: _workflow_state_left,
+    StoreKind.QUEUES: _queued_left,
+    StoreKind.SCRATCH: _scratch_left,
+}
+
+
+async def stores_with_data(project: Project) -> list[str]:
+    """Every table and store that still holds something of the project (empty: the expunge reached everything)."""
+    left = list(await tables_with_rows(project.name))
+    for store in STORES:
+        if await STORE_CHECKS[store.kind](project):
+            left.append(store.kind.value)
+    return left
+
+
+async def step_verify(project: Project) -> None:
+    left = await stores_with_data(project)
+    if left:
+        logger.error("Project data is left after its expunge; retrying", project_id=str(project.id), stores=left)
+        raise DataRemains("data of the project is left")
+
+
+STEPS: dict[str, Callable[[Project], Awaitable[None]]] = {
+    "cancel_workflows": step_cancel_workflows,
+    "queues": step_queues,
+    "rows": step_rows,
+    "objects": step_objects,
+    "key": step_key,
+    "scratch": step_scratch,
+    "verify": step_verify,
+}
+
+
+# --- the run record ---
+
+
+async def start_attempt(project: str, stage: str) -> asyncpg.Record:
+    """Count the attempt and return the run (its step, attempts and when the stage was due)."""
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        return await conn.fetchrow(
+            """
+            WITH run AS (
+                INSERT INTO project_expunge_runs (project, stage, attempts, step) VALUES ($1, $2, 1, $3)
+                ON CONFLICT (project, stage) DO UPDATE SET attempts = project_expunge_runs.attempts + 1
+                RETURNING step, attempts
             )
-            return True
-    except Exception:
-        logger.exception(message="Error deleting database entries")
-        return False
+            SELECT run.step, run.attempts,
+                   CASE WHEN $2 = 'raw' THEN l.raw_expunge_at ELSE l.retained_expunge_at END AS due_at
+            FROM run, project_lifecycle l WHERE l.name = $1
+            """,
+            project,
+            stage,
+            EXPUNGE_STEPS[0],
+        )
 
 
-async def delete_expired_chromium_data(expiration_date: datetime | None = None) -> bool:
-    """
-    Delete chromium data only when expiration_date is EXPIRE_ALL (delete all mode).
-    Otherwise, CASCADE deletion handles chromium data when files are deleted.
+async def record_step(project: str, stage: str, step: str) -> None:
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE project_expunge_runs SET step = $3 WHERE project = $1 AND stage = $2", project, stage, step
+        )
 
-    Args:
-        expiration_date: Optional date to use for comparison.
-                         Only deletes if expiration_date == EXPIRE_ALL.
 
-    Returns:
-        bool: True if successful, False otherwise.
-    """
-    # Only delete chromium data in "delete all" mode
-    if expiration_date != EXPIRE_ALL:
-        # TODO: Delete based on expiration timestamp (currently not in the schema)
-        logger.info("Skipping chromium deletion - CASCADE will handle expired entries")
-        return True
-
+async def record_failure(project: str, stage: str, error_class: str) -> None:
+    """Only the kind of failure is kept: a message could carry file names or paths."""
     try:
         pool = await get_db_pool()
         async with pool.acquire() as conn:
-            # Delete all records from chromium tables in a transaction
-            async with conn.transaction():
-                await conn.execute("DELETE FROM chromium.history")
-                await conn.execute("DELETE FROM chromium.downloads")
-                await conn.execute("DELETE FROM chromium.state_keys")
-                await conn.execute("DELETE FROM chromium.chrome_keys")
-                await conn.execute("DELETE FROM chromium.logins")
-                await conn.execute("DELETE FROM chromium.cookies")
-
-            logger.info("Successfully deleted all chromium data")
-            return True
-
-    except Exception:
-        logger.exception(message="Error deleting chromium data")
-        return False
-
-
-# file_listings and file_linkings have no expiration of their own: they describe a project's source (host) and only
-# exist because files from it were collected. They are deleted once no unexpired file of that project and source
-# remains.
-# (A created_at < now() rule would wipe every row on each nightly run.)
-_SOURCE_HAS_LIVE_FILES = """
-    EXISTS (SELECT 1 FROM files WHERE files.project = {table}.project AND files.source = {table}.source
-            AND files.expiration >= $1)
-    OR EXISTS (SELECT 1 FROM files_enriched fe WHERE fe.project = {table}.project AND fe.source = {table}.source
-               AND fe.expiration >= $1)
-"""
-
-
-async def delete_expired_file_listings(expiration_date: datetime | None = None) -> bool:
-    """
-    Delete file_listings rows whose source has no unexpired files left.
-
-    Listings tied to a collected file (object_id) are also removed by ON DELETE CASCADE with that file; this removes
-    the rest (paths still to be collected, not present, or not wanted).
-
-    Args:
-        expiration_date: Optional date to use for comparison instead of current datetime.
-                         If None, current datetime is used.
-                         If EXPIRE_ALL, all file_listings will be considered expired.
-
-    Returns:
-        bool: True if successful, False otherwise.
-    """
-    try:
-        pool = await get_db_pool()
-        async with pool.acquire() as conn:
-            # Use provided expiration date or current datetime
-            comparison_date = expiration_date if expiration_date is not None else datetime.now(UTC)
-
-            # Use DELETE...RETURNING to get count in a single query
-            if expiration_date != EXPIRE_ALL:
-                deleted_records = await conn.fetch(
-                    f"""
-                    DELETE FROM file_listings
-                    WHERE NOT ({_SOURCE_HAS_LIVE_FILES.format(table="file_listings")})
-                    RETURNING listing_id
-                    """,  # noqa: S608  # constant table names; values are parameters
-                    comparison_date,
-                )
-            else:
-                deleted_records = await conn.fetch(
-                    """
-                    DELETE FROM file_listings
-                    RETURNING listing_id
-                    """
-                )
-
-            count_result = len(deleted_records)
-
-            if count_result == 0:
-                logger.info("No expired file_listings found to delete")
-                return True
-
-            logger.info(
-                "Successfully deleted expired file_listings",
-                file_listings_count=count_result,
-                expiration_date=comparison_date if expiration_date != EXPIRE_ALL else "all",
+            await conn.execute(
+                "UPDATE project_expunge_runs SET last_error_class = $3 WHERE project = $1 AND stage = $2",
+                project,
+                stage,
+                error_class,
             )
-            return True
-
     except Exception:
-        logger.exception(message="Error deleting expired file_listings")
-        return False
+        logger.exception(message="Error recording the expunge failure")
 
 
-async def delete_expired_file_linkings(expiration_date: datetime | None = None) -> bool:
+async def finish_stage(project: str, stage: str, expunging: str, done: str) -> None:
+    """Record the stage as verified and move the project on, together."""
+    pool = await get_db_pool()
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.execute(
+            "UPDATE project_expunge_runs SET finished_at = now(), verified_at = now(), last_error_class = NULL, "
+            "step = $3 WHERE project = $1 AND stage = $2",
+            project,
+            stage,
+            STEP_DONE,
+        )
+        await conn.execute("UPDATE projects SET state = $3 WHERE name = $1 AND state = $2", project, expunging, done)
+
+
+def _lock_key(project_id: UUID) -> int:
+    """The advisory lock that keeps two housekeeping runs (or replicas) off the same project."""
+    return int.from_bytes(project_id.bytes[:8], "big", signed=True)
+
+
+async def expunge_project(project: str, project_id: UUID, stage: str) -> bool:
     """
-    Delete file_linkings rows whose source has no unexpired files left (they hold file paths from that host).
+    Delete everything a project holds, for one stage ('raw' or 'retained'), step by step (EXPUNGE_STEPS), and record
+    the stage as verified once every table and store reports nothing of the project left. No data is classed as
+    retained yet, so the retained stage runs the same steps over whatever appeared after the raw one.
 
-    Args:
-        expiration_date: Optional date to use for comparison instead of current datetime.
-                         If None, current datetime is used.
-                         If EXPIRE_ALL, all file_linkings will be considered expired.
+    A step that can't finish stops the run; the next run resumes at that step.
 
-    Returns:
-        bool: True if successful, False otherwise.
+    Returns True once the stage is finished and verified.
     """
-    try:
-        pool = await get_db_pool()
-        async with pool.acquire() as conn:
-            # Use provided expiration date or current datetime
-            comparison_date = expiration_date if expiration_date is not None else datetime.now(UTC)
-
-            # Use DELETE...RETURNING to get count in a single query
-            if expiration_date != EXPIRE_ALL:
-                deleted_records = await conn.fetch(
-                    f"""
-                    DELETE FROM file_linkings
-                    WHERE NOT ({_SOURCE_HAS_LIVE_FILES.format(table="file_linkings")})
-                    RETURNING linking_id
-                    """,  # noqa: S608  # constant table names; values are parameters
-                    comparison_date,
-                )
-            else:
-                deleted_records = await conn.fetch(
-                    """
-                    DELETE FROM file_linkings
-                    RETURNING linking_id
-                    """
-                )
-
-            count_result = len(deleted_records)
-
-            if count_result == 0:
-                logger.info("No expired file_linkings found to delete")
-                return True
-
-            logger.info(
-                "Successfully deleted expired file_linkings",
-                file_linkings_count=count_result,
-                expiration_date=comparison_date if expiration_date != EXPIRE_ALL else "all",
-            )
-            return True
-
-    except Exception:
-        logger.exception(message="Error deleting expired file_linkings")
-        return False
+    expunging, done = ("expunging_raw", "raw_expunged") if stage == "raw" else ("expunging_retained", "expunged")
+    target = Project(project, project_id)
+    # Logs name a project by its id: names can identify a client
+    pid = str(project_id)
+    pool = await get_db_pool()
+    async with pool.acquire() as lock_conn:
+        if not await lock_conn.fetchval("SELECT pg_try_advisory_lock($1)", _lock_key(project_id)):
+            logger.info("Project expunge already running elsewhere", project_id=pid, stage=stage)
+            return False
+        try:
+            run = await start_attempt(project, stage)
+            step = run["step"] if run["step"] in EXPUNGE_STEPS else EXPUNGE_STEPS[0]
+            try:
+                for name in EXPUNGE_STEPS[EXPUNGE_STEPS.index(step) :]:
+                    await STEPS[name](target)
+                    following = EXPUNGE_STEPS[EXPUNGE_STEPS.index(name) + 1 :]
+                    if following:
+                        await record_step(project, stage, following[0])
+                await finish_stage(project, stage, expunging, done)
+            except Exception as e:
+                await record_failure(project, stage, type(e).__name__)
+                _report_failure(e, run, pid, stage)
+                return False
+        finally:
+            await lock_conn.execute("SELECT pg_advisory_unlock($1)", _lock_key(project_id))
+    logger.info("Project expunge finished and verified", project_id=pid, stage=stage)
+    return True
 
 
-async def delete_expired_dpapi_data(expiration_date: datetime | None = None) -> bool:
-    """
-    Delete a project's DPAPI masterkeys, domain backup keys and system credentials once it has no unexpired files.
-
-    DPAPI rows are scoped to a project but record neither a source nor the file a key came from, and keys from one
-    upload decrypt blobs from other uploads of the same project, so they cannot expire per file. A project's keys are
-    kept while any of its files is still within its retention. Once none is, they are deleted (rows last updated
-    before the comparison date) if the project still has expired file rows, or if the rows were last updated longer
-    ago than the default file retention (DEFAULT_EXPIRATION_DAYS). The second rule covers keys submitted before any
-    file was uploaded (a domain backup key at the start of an engagement, say), which must not be deleted just because
-    the project has no files yet, and projects whose expired file rows were already removed.
-
-    Args:
-        expiration_date: Optional date to use for comparison instead of current datetime.
-                         If None, current datetime is used.
-                         If EXPIRE_ALL, all dpapi data will be considered expired.
-
-    Returns:
-        bool: True if successful, False otherwise.
-    """
-    try:
-        pool = await get_db_pool()
-        async with pool.acquire() as conn:
-            # Use provided expiration date or current datetime
-            comparison_date = expiration_date if expiration_date is not None else datetime.now(UTC)
-
-            # Delete all dpapi tables in a transaction
-            async with conn.transaction():
-                if expiration_date != EXPIRE_ALL:
-                    for table in ("dpapi.masterkeys", "dpapi.domain_backup_keys", "dpapi.system_credentials"):
-                        result = await conn.execute(
-                            f"""
-                            DELETE FROM {table} d
-                            WHERE d.updated_at < $1
-                              AND NOT EXISTS (
-                                  SELECT 1 FROM files f WHERE f.project = d.project AND f.expiration >= $1
-                              )
-                              AND NOT EXISTS (
-                                  SELECT 1 FROM files_enriched fe WHERE fe.project = d.project AND fe.expiration >= $1
-                              )
-                              AND (
-                                  EXISTS (SELECT 1 FROM files f WHERE f.project = d.project)
-                                  OR EXISTS (SELECT 1 FROM files_enriched fe WHERE fe.project = d.project)
-                                  OR d.updated_at < $2
-                              )
-                            """,  # noqa: S608  # constant table names; values are parameters
-                            comparison_date,
-                            comparison_date - timedelta(days=DEFAULT_EXPIRATION_DAYS),
-                        )
-                        logger.info(
-                            "Deleted DPAPI data of projects with no unexpired files", table=table, result=result
-                        )
-                else:
-                    # Delete all records from dpapi tables
-                    await conn.execute("DELETE FROM dpapi.masterkeys")
-                    await conn.execute("DELETE FROM dpapi.domain_backup_keys")
-                    await conn.execute("DELETE FROM dpapi.system_credentials")
-
-            return True
-
-    except Exception:
-        logger.exception(message="Error deleting expired dpapi data")
-        return False
-
-
-async def delete_expired_containers(expiration_date: datetime | None = None) -> bool:
-    """
-    Delete expired entries from the container_processing table.
-
-    Args:
-        expiration_date: Optional date to use for comparison instead of current datetime.
-                         If None, current datetime is used.
-                         If EXPIRE_ALL, all containers will be considered expired.
-
-    Returns:
-        bool: True if successful, False otherwise.
-    """
-    try:
-        pool = await get_db_pool()
-        async with pool.acquire() as conn:
-            # Use provided expiration date or current datetime
-            comparison_date = expiration_date if expiration_date is not None else datetime.now(UTC)
-
-            # Use DELETE...RETURNING to get count in a single query
-            if expiration_date != EXPIRE_ALL:
-                deleted_records = await conn.fetch(
-                    """
-                    DELETE FROM container_processing
-                    WHERE expiration < $1
-                    RETURNING container_id
-                    """,
-                    comparison_date,
-                )
-            else:
-                deleted_records = await conn.fetch(
-                    """
-                    DELETE FROM container_processing
-                    RETURNING container_id
-                    """
-                )
-
-            count_result = len(deleted_records)
-
-            if count_result == 0:
-                logger.info("No expired containers found to delete")
-                return True
-
-            logger.info(
-                "Successfully deleted expired containers",
-                container_count=count_result,
-                expiration_date=comparison_date if expiration_date != EXPIRE_ALL else "all",
-            )
-            return True
-
-    except Exception:
-        logger.exception(message="Error deleting expired containers")
-        return False
-
-
-def _log_cleanup_result(result, success_msg: str, error_msg: str, round_num: int):
-    """Helper function to log cleanup operation results."""
-    if isinstance(result, Exception):
-        logger.error(str(result), message=error_msg, exc_info=result)
-    elif result:
-        logger.info(success_msg, round=round_num)
+def _report_failure(error: Exception, run: asyncpg.Record, project_id: str, stage: str) -> None:
+    """A failed run is retried on the next; one that keeps failing, or is a day late, is an error to look at."""
+    overdue = run["due_at"] is not None and datetime.now(UTC) - run["due_at"] > ALERT_OVERDUE
+    if run["attempts"] >= ALERT_ATTEMPTS or overdue:
+        logger.error(
+            "Project expunge keeps failing; its data is still stored",
+            error_class=type(error).__name__,
+            attempts=run["attempts"],
+            overdue=overdue,
+            project_id=project_id,
+            stage=stage,
+        )
+    elif isinstance(error, StepIncomplete):
+        logger.warning(
+            "Project expunge incomplete; retrying on the next run",
+            error_class=type(error).__name__,
+            project_id=project_id,
+            stage=stage,
+        )
     else:
-        logger.error(error_msg, round=round_num)
+        logger.error("Error expunging project", error_class=type(error).__name__, project_id=project_id, stage=stage)
 
 
-_CLEANUP_RETRY_COUNT = 3
-_CLEANUP_RETRY_DELAY = 20
+_WIPE_ROUNDS = 3
+_WIPE_ROUND_DELAY = 20
 
 
-async def run_cleanup_job(expiration_date: datetime | None = None):
+async def wipe_everything() -> None:
+    """Delete the data of every project (the deployment reset). Projects, their keys, users and settings stay."""
+    # Objects written after this point (uploads arriving during the job) are never swept.
+    job_started = datetime.now(UTC)
+
+    # Several rounds, to catch what in-flight processing writes after the first
+    for round_num in range(_WIPE_ROUNDS):
+        rows = await delete_project_rows(None)
+        logger.info("Wipe round complete", round=round_num, clean=rows is not None)
+        if round_num < _WIPE_ROUNDS - 1:
+            await asyncio.sleep(_WIPE_ROUND_DELAY)
+
+    # Every object stored before the job started, whatever its project, recorded in a row or not
+    swept, sweep_failed = await _storage().delete_objects_modified_before(job_started)
+    logger.info("Swept stored objects", deleted=swept, failed=sweep_failed)
+
+
+async def run_cleanup_job(wipe_all: bool = False):
     """
-    Main job function that runs the cleanup process.
+    Expunge the projects whose retention has run out, and carry on with any expunge already started.
 
     Args:
-        expiration_date: Optional date to use for comparison instead of current datetime.
-                         If None, current datetime is used.
-                         If EXPIRE_ALL, all objects will be considered expired.
+        wipe_all: Delete every project's data instead, whatever its dates.
     """
-    global storage, is_initialized
-
-    logger.info("Starting cleanup job", custom_expiration=expiration_date is not None, expiration_date=expiration_date)
+    logger.info("Starting cleanup job", wipe_all=wipe_all)
 
     if not is_initialized or storage is None:
         logger.error("Cleanup job aborted - service not initialized")
         return
 
-    # Objects written after this point (uploads arriving during the job) are never swept.
-    job_started = datetime.now(UTC)
+    async with _cleanup_lock:
+        try:
+            if wipe_all:
+                await wipe_everything()
+            else:
+                await claim_due_projects()
+                for state, stage in (("expunging_raw", "raw"), ("expunging_retained", "retained")):
+                    for record in await get_projects_in_state(state):
+                        await expunge_project(record["name"], record["id"], stage)
 
+            logger.info("Cleanup completed!")
+
+        except Exception:
+            logger.exception(message="Error running cleanup job")
+
+
+async def set_dead_letter_ttl() -> None:
+    """Dead-lettered messages are data: RabbitMQ drops them after a week (common.rabbitmq.DLQ_POLICY)."""
     try:
-        # Run cleanup three times over a minute to catch processing edge cases
-        for round_num in range(_CLEANUP_RETRY_COUNT):
-            # Get expired object IDs from database
-            expired_object_ids = await get_expired_object_ids(expiration_date)
-            logger.info("Found expired objects", count=len(expired_object_ids), round=round_num)
-
-            # Delete storage first, then only the database rows whose objects are gone. A failed storage delete keeps
-            # its rows (and so its object IDs) for the next run; a database failure after the storage delete is
-            # retried too, because objects that are already absent count as deleted.
-            deletable_object_ids: list[UUID] = []
-            if expired_object_ids:
-                transform_map = await get_transform_object_map(expired_object_ids)
-                if transform_map is None:
-                    logger.error("Skipping file deletion this round - transform lookup failed", round=round_num)
-                else:
-                    logger.info(
-                        "Found related transform objects",
-                        count=sum(len(t) for t in transform_map.values()),
-                        round=round_num,
-                    )
-                    deletable_object_ids, kept_object_ids = await delete_expired_objects_from_storage(
-                        expired_object_ids, transform_map
-                    )
-                    logger.info(
-                        "Deleted objects from data lake",
-                        files=len(deletable_object_ids),
-                        total=len(expired_object_ids),
-                        round=round_num,
-                    )
-                    if kept_object_ids:
-                        logger.warning(
-                            "Storage delete failed; keeping database rows for retry",
-                            count=len(kept_object_ids),
-                            round=round_num,
-                        )
-
-            # Run database deletions in parallel
-            logger.info("Starting parallel database cleanup operations", round=round_num)
-            (
-                db_result,
-                container_result,
-                dpapi_result,
-                chromium_result,
-                file_listings_result,
-                file_linkings_result,
-            ) = await asyncio.gather(
-                delete_database_entries(deletable_object_ids),
-                delete_expired_containers(expiration_date),
-                delete_expired_dpapi_data(expiration_date),
-                delete_expired_chromium_data(expiration_date),
-                delete_expired_file_listings(expiration_date),
-                delete_expired_file_linkings(expiration_date),
-                return_exceptions=True,
-            )
-
-            # Log results
-            _log_cleanup_result(
-                db_result, "Successfully deleted database entries", "Failed to delete database entries", round_num
-            )
-            _log_cleanup_result(
-                container_result,
-                "Successfully deleted container entries",
-                "Failed to delete container entries",
-                round_num,
-            )
-            _log_cleanup_result(
-                dpapi_result, "Successfully deleted dpapi data", "Failed to delete dpapi data", round_num
-            )
-            _log_cleanup_result(
-                chromium_result, "Successfully deleted chromium data", "Failed to delete chromium data", round_num
-            )
-            _log_cleanup_result(
-                file_listings_result,
-                "Successfully deleted file_listings",
-                "Failed to delete file_listings",
-                round_num,
-            )
-            _log_cleanup_result(
-                file_linkings_result,
-                "Successfully deleted file_linkings",
-                "Failed to delete file_linkings",
-                round_num,
-            )
-
-            logger.info(f"Cleanup job round {round_num} complete")
-
-            if round_num < _CLEANUP_RETRY_COUNT - 1:
-                logger.info(f"Waiting {_CLEANUP_RETRY_DELAY} seconds before next cleanup round")
-                await asyncio.sleep(_CLEANUP_RETRY_DELAY)
-
-        if expiration_date == EXPIRE_ALL:
-            # "all": also remove objects no database row points to any more (e.g. from failed deletes in earlier
-            # versions, or uploads whose processing never recorded them). Only in this mode: an ordinary run can't
-            # tell an orphan from a file still waiting in the processing queue.
-            swept, sweep_failed = await storage.delete_objects_modified_before(job_started)
-            logger.info("Swept remaining storage objects", deleted=swept, failed=sweep_failed)
-
-        logger.info("Cleanup completed!")
-
+        await asyncio.to_thread((await _management()).ensure_dlq_policy)
     except Exception:
-        logger.exception(message="Error running cleanup job")
+        logger.warning("Could not set the dead-letter TTL policy; retrying with the next expunge")
 
 
 @asynccontextmanager
@@ -623,6 +625,9 @@ async def lifespan(app: FastAPI):
 
         # Start the scheduler
         scheduler.start()
+        task = asyncio.create_task(set_dead_letter_ttl())
+        background_tasks.add(task)
+        task.add_done_callback(background_tasks.discard)
         logger.info(
             "Scheduler started",
             cleanup_schedule=cron_schedule,
@@ -651,16 +656,15 @@ async def lifespan(app: FastAPI):
         raise
 
 
-# Create model for trigger request
 class CleanupRequest(BaseModel):
-    # None means use current datetime, "all" means clean everything
-    expiration: str | None = None
+    # True deletes the data of every project (the deployment reset) instead of only the projects that are due
+    all: bool = False
 
 
 # Create FastAPI application with lifespan handler
 app = FastAPI(
     title="Housekeeping Service",
-    description="Service for cleaning up expired files and database entries",
+    description="Service that expunges the data of projects whose retention has ended",
     version="0.1.0",
     lifespan=lifespan,
 )
@@ -683,56 +687,29 @@ async def root():
         "name": "Housekeeping Service",
         "version": "0.1.0",
         "status": "operational",
-        "description": "Service for cleaning up expired files and database entries",
+        "description": "Service that expunges the data of projects whose retention has ended",
     }
 
 
 @app.post("/trigger-cleanup")
 async def trigger_cleanup(request: CleanupRequest):
     """
-    Manually trigger the cleanup job.
+    Run the cleanup job now instead of waiting for its schedule.
 
     Optional parameters:
-    - expiration: ISO formatted datetime string or "all" to remove all files
-                  If not provided, current datetime is used
+    - all: delete the data of every project, whatever its dates
     """
     if not is_initialized:
         return {"message": "Service not initialized yet", "status": "error"}
 
-    # Determine expiration date to use
-    expiration_date = None  # Default: use current datetime
+    if request.all:
+        logger.info("Triggering cleanup with 'all' option - will remove ALL files")
 
-    if request.expiration:
-        if request.expiration.lower() == "all":
-            # Special case: a cutoff past every expiration matches all records
-            expiration_date = EXPIRE_ALL
-            logger.info("Triggering cleanup with 'all' option - will remove ALL files")
-        else:
-            # Parse the provided ISO format datetime; it must carry a timezone (Z or an offset)
-            try:
-                expiration_date = ensure_utc_datetime(request.expiration)
-                logger.info(f"Triggering cleanup with custom expiration: {expiration_date}")
-            except ValueError as e:
-                log_data_issue(
-                    DataIssueKind.REJECTED_INPUT, field="cleanup.expiration", reason=str(e), value=request.expiration
-                )
-                return {
-                    "message": "Invalid expiration format. Use an ISO datetime with a timezone "
-                    "(YYYY-MM-DDTHH:MM:SSZ or +HH:MM) or 'all'",
-                    "status": "error",
-                }
-
-    # Trigger the cleanup job with the specified expiration
-    task = asyncio.create_task(run_cleanup_job(expiration_date))
+    task = asyncio.create_task(run_cleanup_job(request.all))
     background_tasks.add(task)
     task.add_done_callback(background_tasks.discard)
 
-    return {
-        "message": "Cleanup job triggered successfully",
-        "expiration_mode": "all"
-        if expiration_date == EXPIRE_ALL
-        else ("custom" if expiration_date else "current_datetime"),
-    }
+    return {"message": "Cleanup job triggered successfully", "mode": "all" if request.all else "projects"}
 
 
 # Run this file directly for local testing

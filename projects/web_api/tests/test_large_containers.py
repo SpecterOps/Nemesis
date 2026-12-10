@@ -6,16 +6,15 @@ Storage (S3), Dapr and PostgreSQL are mocked.
 import asyncio
 import json
 import os
-import tempfile
 import zipfile
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID
 
 import pytest
+from common.object_keys import StaticKeyring
 from web_api.large_containers import (
-    DEFAULT_EXPIRATION_DAYS,
     MAX_PARALLEL_MEMBER_UPLOADS,
     ContainerExtractionError,
     ContainerMetadataError,
@@ -105,29 +104,11 @@ def _extractor(cls=ZipContainerExtractor, storage=None, dapr=None):
     return cls(storage or MagicMock(), dapr or MagicMock(publish_event=AsyncMock()), ContainerProgress())
 
 
-def test_default_expiration_is_timestamp_plus_default_days():
-    ts = datetime(2020, 1, 1, tzinfo=UTC)
-    extractor = _extractor()
-    meta = {"agent_id": "a", "project": "p", "path": "/x.zip", "timestamp": ts.isoformat()}
-    extractor.set_container_info(CID, meta)
-    assert datetime.fromisoformat(meta["expiration"]) == ts + timedelta(days=DEFAULT_EXPIRATION_DAYS)
-
-
-def test_default_expiration_accepts_aware_datetime_timestamp():
-    extractor = _extractor()
-    meta = {"agent_id": "a", "project": "p", "path": "/x.zip", "timestamp": datetime(2021, 6, 1, tzinfo=UTC)}
-    extractor.set_container_info(CID, meta)
-    assert datetime.fromisoformat(meta["expiration"]) == datetime(2021, 6, 1, tzinfo=UTC) + timedelta(
-        days=DEFAULT_EXPIRATION_DAYS
-    )
-
-
 @pytest.mark.parametrize(
     ("field", "value"),
     [
         ("timestamp", datetime(2021, 6, 1)),  # noqa: DTZ001 - deliberately naive: must be rejected
         ("timestamp", "2021-06-01T00:00:00"),
-        ("expiration", "2031-06-01T00:00:00"),
         ("timestamp", "not a date"),
     ],
 )
@@ -150,18 +131,16 @@ def test_aware_times_are_normalized_to_utc():
         "project": "p",
         "path": "/x.zip",
         "timestamp": "2021-06-01T02:00:00+02:00",
-        "expiration": "2031-06-01T00:00:00Z",
     }
     extractor.set_container_info(CID, meta)
     assert meta["timestamp"] == "2021-06-01T00:00:00+00:00"
-    assert meta["expiration"] == "2031-06-01T00:00:00+00:00"
 
 
-def test_explicit_expiration_is_kept():
+def test_a_container_gets_no_expiration_of_its_own():
     extractor = _extractor()
-    meta = {"agent_id": "a", "project": "p", "path": "/x.zip", "expiration": "2030-01-01T00:00:00+00:00"}
+    meta = {"agent_id": "a", "project": "p", "path": "/x.zip"}
     extractor.set_container_info(CID, meta)
-    assert meta["expiration"] == "2030-01-01T00:00:00+00:00"
+    assert "expiration" not in meta
 
 
 def test_missing_timestamp_defaults_to_now():
@@ -210,12 +189,19 @@ def zip_path(tmp_path):
     return p
 
 
+def _storage() -> MagicMock:
+    s = MagicMock()
+    s.keyring = StaticKeyring()
+    return s
+
+
 @pytest.fixture
 def storage():
-    s = MagicMock()
+    s = _storage()
     uploaded = []
 
-    def _upload(path):
+    def _upload(path, *, project):
+        s.upload_projects.append(project)
         with open(path, "rb") as f:
             uploaded.append((path, f.read()))
         return UUID(int=len(uploaded))
@@ -223,6 +209,7 @@ def storage():
     s.upload_file = AsyncMock(side_effect=_upload)
     s.delete_object = AsyncMock(return_value=True)
     s.uploaded = uploaded
+    s.upload_projects = []
     return s
 
 
@@ -244,6 +231,7 @@ def test_zip_extracts_and_publishes_normalized_paths(zip_path, storage):
     messages = [json.loads(c.kwargs["data"]) for c in dapr.publish_event.call_args_list]
     assert sorted(m["path"] for m in messages) == ["/C:/loot/c.txt", "/C:/loot/docs/a.txt", "/C:/loot/docs/b.log"]
     assert {m["project"] for m in messages} == {"2024"}
+    assert storage.upload_projects == ["2024"] * 3
     assert sorted(c for _, c in storage.uploaded) == [b"alpha", b"bravo", b"charlie"]
     assert all(not os.path.exists(p) for p, _ in storage.uploaded)
     storage.delete_object.assert_not_called()
@@ -287,7 +275,7 @@ def test_zip_publish_failure_with_delete_failure_is_logged_not_raised(zip_path, 
 def test_zip_upload_failure_removes_temp_file(zip_path, storage):
     temp_paths = []
 
-    def failing_upload(path):
+    def failing_upload(path, *, project):
         temp_paths.append(path)
         raise ConnectionError("s3 down")
 
@@ -327,7 +315,7 @@ def test_members_upload_in_parallel_up_to_the_limit(many_zip):
     active = peak = 0
     uploaded: list[bytes] = []
 
-    async def slow_upload(path):
+    async def slow_upload(path, *, project):
         nonlocal active, peak
         with open(path, "rb") as f:
             uploaded.append(f.read())
@@ -337,7 +325,7 @@ def test_members_upload_in_parallel_up_to_the_limit(many_zip):
         active -= 1
         return UUID(int=len(uploaded))
 
-    storage = MagicMock()
+    storage = _storage()
     storage.upload_file = AsyncMock(side_effect=slow_upload)
     dapr = MagicMock(publish_event=AsyncMock())
     extractor = _zip_extractor(storage, dapr)
@@ -371,22 +359,19 @@ def test_extraction_failure_part_way_still_stores_handed_off_members(storage):
     assert all(not os.path.exists(p) for p, _ in storage.uploaded)
 
 
-def test_cancelled_extraction_stops_the_thread_and_removes_temp_files(many_zip, tmp_path, monkeypatch):
+def test_cancelled_extraction_stops_the_thread_and_removes_temp_files(many_zip, scratch_root):
     """A cancelled request stops extraction at the next member; no temp file is left behind."""
-    temp_dir = tmp_path / "tmp"
-    temp_dir.mkdir()
-    monkeypatch.setattr(tempfile, "tempdir", str(temp_dir))
     uploads_started = 0
     slots_full = asyncio.Event()
 
-    async def hanging_upload(path):
+    async def hanging_upload(path, *, project):
         nonlocal uploads_started
         uploads_started += 1
         if uploads_started == MAX_PARALLEL_MEMBER_UPLOADS:
             slots_full.set()
         await asyncio.sleep(60)
 
-    storage = MagicMock()
+    storage = _storage()
     storage.upload_file = AsyncMock(side_effect=hanging_upload)
     dapr = MagicMock(publish_event=AsyncMock())
     extractor = _zip_extractor(storage, dapr)
@@ -401,7 +386,7 @@ def test_cancelled_extraction_stops_the_thread_and_removes_temp_files(many_zip, 
 
     asyncio.run(run())  # returns once the extraction thread has stopped (the default executor is joined)
     assert uploads_started == MAX_PARALLEL_MEMBER_UPLOADS  # the thread stopped instead of writing all 12 members
-    assert list(temp_dir.iterdir()) == []
+    assert [p for d in scratch_root.iterdir() for p in d.iterdir()] == []
     dapr.publish_event.assert_not_called()
 
 
@@ -554,9 +539,8 @@ def test_missing_container_source_defaults_to_unknown_and_is_logged(source_issue
             "kind": "source_defaulted",
             "field": "container_processing.source",
             "object_id": str(CID),
-            "source": "unknown://unknown",
         }
-    ]
+    ]  # the source itself (a host name) is not logged
 
 
 def test_given_container_source_is_kept_and_not_logged(source_issues):

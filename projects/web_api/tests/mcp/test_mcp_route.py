@@ -96,12 +96,14 @@ def test_a_caller_without_files_read_sees_no_tools_through_the_real_app(live):
     assert tool_names(response) == set()
     assert tool_names(
         client.post(
-            "/mcp", json=rpc("tools/list"), headers=headers(tokens.issue(make_principal(Permission.FILES_READ)))
+            "/mcp",
+            json=rpc("tools/list"),
+            headers=headers(tokens.issue(make_principal(Permission.FILES_LIST, Permission.FILES_VIEW))),
         )
     ) == {
         name
         for name, entry in policy.TOOLS.items()
-        if entry.permissions <= {Permission.FILES_READ} and not entry.with_writes
+        if entry.permissions <= {Permission.FILES_LIST, Permission.FILES_VIEW} and not entry.with_writes
     }
 
 

@@ -173,7 +173,7 @@ def test_triage_waits_then_runs_on_approval_through_rest_as_the_caller(pg, test_
         assert finding_state(entry["finding_id"]) == (entry["id"], "false_positive", True)
     r = action_row(action_id)
     assert r["decided_by_user_id"] == pg.world.users["mgr"] and r["decision_note"] == "agreed"
-    assert {"action_id": action_id, "status": "executed", "agent_run_id": None} in EVENTS
+    assert {"action_id": action_id, "project": pg.world.a.name, "status": "executed", "agent_run_id": None} in EVENTS
     status = pg.call("a", "get_action", action_id=action_id)
     assert status.meta["status"] == "executed"
 
@@ -209,7 +209,8 @@ def test_another_projects_finding_is_unknown_and_nothing_is_recorded(pg):
     for name in ("out", "a_token_b"):
         out = pg.call(name, "triage_finding", finding_ids=[pg.world.a.findings["cred"]], value="needs_review",
                       explanation="x")  # fmt: skip
-        assert out.error and "Unknown finding_id" in out.text, name
+        # a_token_b reaches no project where a holds anything: no tools at all
+        assert out.error and ("Unknown finding_id" in out.text or "Unknown tool" in out.text), name
     with owner() as conn:
         assert conn.execute("SELECT count(*) FROM mcp_actions").fetchone()[0] == count
 
@@ -224,7 +225,7 @@ def test_a_caller_without_the_permission_cannot_call_either(pg, monkeypatch):
     """User a without findings:Triage and files:Annotate (their role otherwise): both are unknown tools to them."""
     real = auth_deps.resolve_token
     a = who(pg, "a")
-    weaker = replace(a, permissions=a.permissions - {Permission.FINDINGS_TRIAGE.value, Permission.FILES_ANNOTATE.value})
+    weaker = mcp_pg.without(a, Permission.FINDINGS_TRIAGE, Permission.FILES_TAG)
     token = new_token(TokenKind.API)
     monkeypatch.setattr(
         auth_deps, "resolve_token", lambda conn, t, audience=None: weaker if t == token else real(conn, t, audience)
@@ -254,24 +255,11 @@ def test_triage_by_a_user_who_lost_the_permission_or_the_project_fails_and_write
     fid = pg.world.a.findings["hash"]
     first = queued(pg.call("a", "triage_finding", finding_ids=[fid], value="needs_review", explanation="x"))
     second = queued(pg.call("a", "triage_finding", finding_ids=[fid], value="needs_review", explanation="y"))
-    with owner() as conn:
-        role = conn.execute("SELECT role_id FROM auth.users WHERE id = %s", (pg.world.users["a"],)).fetchone()[0]
-        conn.execute("UPDATE auth.users SET role_id = NULL WHERE id = %s", (pg.world.users["a"],))
-    try:
+    with mcp_pg.regranted(pg.world, "a", "Files Viewer"):  # a role without the tool's permission
         done = decide(first, who(pg, "mgr"))
-    finally:
-        with owner() as conn:
-            conn.execute("UPDATE auth.users SET role_id = %s WHERE id = %s", (role, pg.world.users["a"]))
     assert done.status == "failed" and "findings:Triage" in done.error
-    with owner() as conn:
-        conn.execute("DELETE FROM auth.project_members WHERE project = %s AND user_id = %s",
-                     (pg.world.a.name, pg.world.users["a"]))  # fmt: skip
-    try:
+    with mcp_pg.regranted(pg.world, "a", None):  # no grant in the project any more
         done = decide(second, who(pg, "mgr"))
-    finally:
-        with owner() as conn:
-            conn.execute("INSERT INTO auth.project_members (project, user_id) VALUES (%s, %s)",
-                         (pg.world.a.name, pg.world.users["a"]))  # fmt: skip
     assert done.status == "failed" and "project" in done.error
     assert entries(fid, first) == [] and entries(fid, second) == []
 
@@ -394,7 +382,7 @@ def test_a_removing_call_waits_and_runs_whole_on_approval_through_rest_as_the_ca
     r = action_row(action_id)
     assert r["user_id"] == pg.world.users["a"] and r["username"] == f"mcpit-a-{pg.world.tag}"  # the caller asked
     assert r["decided_by_user_id"] == pg.world.users["mgr"] and r["policy"] == "approve"
-    assert {"action_id": action_id, "status": "executed", "agent_run_id": None} in EVENTS
+    assert {"action_id": action_id, "project": pg.world.a.name, "status": "executed", "agent_run_id": None} in EVENTS
 
 
 def test_a_rejected_removing_call_changes_nothing(pg):
@@ -487,15 +475,8 @@ def test_tagging_by_a_user_who_lost_the_project_fails(pg):
     SETTING.value = "approve"
     oid = pg.world.b.oid("flat1")
     action_id = queued(pg.call("b", "tag_file", object_id=oid, add=["mcpit-t1-lost"]))
-    with owner() as conn:
-        conn.execute("DELETE FROM auth.project_members WHERE project = %s AND user_id = %s",
-                     (pg.world.b.name, pg.world.users["b"]))  # fmt: skip
-    try:
+    with mcp_pg.regranted(pg.world, "b", None, pg.world.b.name):  # no grant in the project any more
         done = decide(action_id, who(pg, "mgr"))
-    finally:
-        with owner() as conn:
-            conn.execute("INSERT INTO auth.project_members (project, user_id) VALUES (%s, %s)",
-                         (pg.world.b.name, pg.world.users["b"]))  # fmt: skip
     assert done.status == "failed" and "project" in done.error
     assert "mcpit-t1-lost" not in (tags_of(oid) or [])
 

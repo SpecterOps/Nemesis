@@ -4,6 +4,7 @@ import asyncio
 import time
 from unittest.mock import AsyncMock, MagicMock
 
+import common.rabbitmq as rabbitmq
 import pytest
 import web_api.main as main
 import web_api.queue_monitor as queue_monitor
@@ -28,14 +29,16 @@ def checks(monkeypatch):
 
 class TestSystemHealth:
     def test_upload_readiness_returns_only_status_to_an_upload_only_token(self, client, checks):
-        uploader = make_principal(Permission.FILES_UPLOAD, credential=TokenKind.API, token_projects=("alpha",))
+        uploader = make_principal(
+            Permission.FILES_UPLOAD, projects=("alpha",), credential=TokenKind.API, token_projects=("alpha",)
+        )
         with signed_in_as(uploader):
             assert client.get("/system/health").status_code == 403
             response = client.get("/system/upload-health")
         assert response.status_code == 200
         assert response.json() == {"status": "healthy"}
 
-    @pytest.mark.parametrize("permissions", [(), (Permission.FILES_READ,)])
+    @pytest.mark.parametrize("permissions", [(), (Permission.FILES_LIST,)])
     def test_upload_readiness_requires_upload_permission(self, client, checks, permissions):
         with signed_in_as(make_principal(*permissions)):
             assert client.get("/system/upload-health").status_code == 403
@@ -105,13 +108,13 @@ def _secret(store_name, key):
 
 @pytest.fixture
 def dapr(monkeypatch):
-    queue_monitor.clear_rabbitmq_auth_cache()
+    rabbitmq.clear_rabbitmq_auth_cache()
     client = MagicMock(get_secret=AsyncMock(side_effect=_secret))
     client.__aenter__.return_value = client
     factory = MagicMock(return_value=client)
-    monkeypatch.setattr(queue_monitor, "DaprClient", factory)
+    monkeypatch.setattr(rabbitmq, "DaprClient", factory)
     yield client
-    queue_monitor.clear_rabbitmq_auth_cache()
+    rabbitmq.clear_rabbitmq_auth_cache()
 
 
 async def _enter_twice():

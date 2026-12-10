@@ -126,7 +126,9 @@ rule Detect_FileZilla_Config {
         else:
             # Fallback to downloading the file itself
             num_bytes = file_enriched.size if file_enriched.size < self.size_limit else self.size_limit
-            file_bytes = await self.storage.download_bytes(file_enriched.object_id, length=num_bytes)
+            file_bytes = await self.storage.download_bytes(
+                file_enriched.object_id, length=num_bytes, project=file_enriched.project
+            )
 
         should_run = len(self.yara_rule.scan(file_bytes).matching_rules) > 0
 
@@ -147,7 +149,7 @@ rule Detect_FileZilla_Config {
                 decoded = base64.b64decode(password_text).decode("utf-8")
                 return decoded
             except Exception as e:
-                logger.exception(f"Error decoding base64 password: {str(e)}")
+                logger.exception(f"Error decoding base64 password: {type(e).__name__}")
                 return f"<BASE64 DECODE ERROR: {password_text}>"
         elif encoding == "crypt":
             return "<PROTECTED BY MASTER PASSWORD>"
@@ -209,7 +211,7 @@ rule Detect_FileZilla_Config {
                 servers.append(server_config)
 
         except Exception as e:
-            logger.exception(f"Error parsing FileZilla XML: {str(e)}")
+            logger.exception(f"Error parsing FileZilla XML: {type(e).__name__}")
 
         return servers
 
@@ -352,7 +354,9 @@ rule Detect_FileZilla_Config {
                     tmp_display_file.write(display)
                     tmp_display_file.flush()
 
-                    display_object_id = await self.storage.upload_file(tmp_display_file.name)
+                    display_object_id = await self.storage.upload_file(
+                        tmp_display_file.name, project=file_enriched.project
+                    )
 
                     displayable_parsed = Transform(
                         type="displayable_parsed",
@@ -367,7 +371,7 @@ rule Detect_FileZilla_Config {
 
             return enrichment_result
         except Exception:
-            logger.exception(message=f"Error analyzing FileZilla config for {file_enriched.file_name}")
+            logger.exception("Error analyzing FileZilla config", object_id=file_enriched.object_id)
             return None
 
     async def process(self, object_id: UUID, file_path: str | None = None) -> EnrichmentResult | None:
@@ -387,7 +391,7 @@ rule Detect_FileZilla_Config {
             if file_path:
                 return await self._analyze_filezilla(file_path, file_enriched)
             else:
-                async with self.storage.download(file_enriched.object_id) as temp_file:
+                async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
                     return await self._analyze_filezilla(temp_file.name, file_enriched)
 
         except Exception:

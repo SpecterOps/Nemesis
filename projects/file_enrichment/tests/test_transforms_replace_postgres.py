@@ -22,10 +22,11 @@ pytestmark = pytest.mark.skipif(not DSN, reason="NEMESIS_TEST_POSTGRES_DSN not s
 
 async def add_file(pool, object_id):
     async with pool.acquire() as conn:
+        await conn.execute("INSERT INTO projects (name) VALUES ('transforms-test') ON CONFLICT DO NOTHING")
         await conn.execute(
-            "INSERT INTO files_enriched (object_id, agent_id, source, project, timestamp, expiration, path, file_name,"
+            "INSERT INTO files_enriched (object_id, agent_id, source, project, timestamp, path, file_name,"
             " size, magic_type, mime_type, is_plaintext, is_container, hashes)"
-            " VALUES ($1, 'a', 'host://x', 'transforms-test', now(), now() + interval '1 day', '/x/a', 'a', 1,"
+            " VALUES ($1, 'a', 'host://x', 'transforms-test', now(), '/x/a', 'a', 1,"
             " 'text', 'text/plain', true, false, $2)",
             object_id,
             '{"md5": "0", "sha1": "0", "sha256": "0"}',
@@ -67,19 +68,21 @@ async def transform_ids(pool, object_id, module=None):
 async def test_rerun_replaces_the_modules_transforms_and_deletes_the_old_file(env):
     pool, storage, object_id = env
     first, second = uuid.uuid4(), uuid.uuid4()
-    await enrichment_modules.store_enrichment_results(object_id, "mod_a", result("mod_a", first))
-    await enrichment_modules.store_enrichment_results(object_id, "mod_a", result("mod_a", second))  # replay / re-run
+    await enrichment_modules.store_enrichment_results(object_id, "mod_a", result("mod_a", first), "transforms-test")
+    await enrichment_modules.store_enrichment_results(
+        object_id, "mod_a", result("mod_a", second), "transforms-test"
+    )  # replay / re-run
     assert await transform_ids(pool, object_id) == {second}
-    storage.delete_object.assert_awaited_once_with(first)
+    storage.delete_object.assert_awaited_once_with(first, project="transforms-test")
 
 
 @pytest.mark.asyncio
 async def test_other_modules_transforms_are_untouched(env):
     pool, _storage, object_id = env
     a, b, a2 = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
-    await enrichment_modules.store_enrichment_results(object_id, "mod_a", result("mod_a", a))
-    await enrichment_modules.store_enrichment_results(object_id, "mod_b", result("mod_b", b))
-    await enrichment_modules.store_enrichment_results(object_id, "mod_a", result("mod_a", a2))
+    await enrichment_modules.store_enrichment_results(object_id, "mod_a", result("mod_a", a), "transforms-test")
+    await enrichment_modules.store_enrichment_results(object_id, "mod_b", result("mod_b", b), "transforms-test")
+    await enrichment_modules.store_enrichment_results(object_id, "mod_a", result("mod_a", a2), "transforms-test")
     assert await transform_ids(pool, object_id, "mod_b") == {b}
     assert await transform_ids(pool, object_id, "mod_a") == {a2}
 
@@ -88,9 +91,11 @@ async def test_other_modules_transforms_are_untouched(env):
 async def test_same_output_kept_and_files_still_in_use_are_not_deleted(env):
     pool, storage, object_id = env
     kept, published = uuid.uuid4(), uuid.uuid4()
-    await enrichment_modules.store_enrichment_results(object_id, "mod_a", result("mod_a", kept, published))
+    await enrichment_modules.store_enrichment_results(
+        object_id, "mod_a", result("mod_a", kept, published), "transforms-test"
+    )
     await add_file(pool, published)  # this output was also submitted as a file of its own
-    await enrichment_modules.store_enrichment_results(object_id, "mod_a", result("mod_a", kept))
+    await enrichment_modules.store_enrichment_results(object_id, "mod_a", result("mod_a", kept), "transforms-test")
     assert await transform_ids(pool, object_id) == {kept}
     storage.delete_object.assert_not_awaited()
 
@@ -99,7 +104,9 @@ async def test_same_output_kept_and_files_still_in_use_are_not_deleted(env):
 async def test_a_failed_file_delete_does_not_fail_the_store(env):
     pool, storage, object_id = env
     storage.delete_object.side_effect = RuntimeError("seaweedfs down")
-    await enrichment_modules.store_enrichment_results(object_id, "mod_a", result("mod_a", uuid.uuid4()))
+    await enrichment_modules.store_enrichment_results(
+        object_id, "mod_a", result("mod_a", uuid.uuid4()), "transforms-test"
+    )
     new = uuid.uuid4()
-    await enrichment_modules.store_enrichment_results(object_id, "mod_a", result("mod_a", new))
+    await enrichment_modules.store_enrichment_results(object_id, "mod_a", result("mod_a", new), "transforms-test")
     assert await transform_ids(pool, object_id) == {new}

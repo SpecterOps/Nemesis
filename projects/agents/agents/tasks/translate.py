@@ -57,7 +57,7 @@ class TextTranslator(BaseAgent):
                 return self.system_prompt
 
         except Exception as e:
-            logger.warning("Error managing prompt, using default", agent_name=self.name, error=str(e))
+            logger.warning("Error managing prompt, using default", agent_name=self.name, error=type(e).__name__)
             return self.system_prompt
 
     async def execute(self, ctx: WorkflowActivityContext, activity_input: dict) -> dict:
@@ -131,7 +131,7 @@ class TextTranslator(BaseAgent):
             return {"success": True, "transform_id": translation_id}
 
         except Exception as e:
-            logger.exception("Text translation failed", object_id=object_id, error=str(e))
+            logger.exception("Text translation failed", object_id=object_id, error=type(e).__name__)
             return failure_result("translate", e)
 
 

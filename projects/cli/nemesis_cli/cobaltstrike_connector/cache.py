@@ -20,7 +20,7 @@ class ImplantCache:
                 self.cache[beacon.bid] = beacon
             self.logger.info(f"Initialized cache with {len(beacons)} beacons")
         except Exception as e:
-            self.logger.exception(f"Failed to initialize beacon cache: {e}")
+            self.logger.exception(f"Failed to initialize beacon cache: {type(e).__name__}")
             raise
 
     def start_poll(self) -> None:
@@ -43,5 +43,5 @@ class ImplantCache:
 
             return self.cache.get(bid)
         except Exception as e:
-            self.logger.exception(f"Failed to fetch beacon {bid}: {e}")
+            self.logger.exception(f"Failed to fetch beacon {bid}: {type(e).__name__}")
             return None

@@ -118,15 +118,14 @@ async def retry_decrypt_chrome_key(chrome_key_id: int, dpapi_manager: DpapiManag
                                 logger.info(
                                     "Completed retroactive state_key decryption for newly decrypted chromekey",
                                     chrome_key_id=chrome_key_id,
-                                    source=source,
-                                    state_keys_result=state_keys_result,
+                                    attempted=state_keys_result.get("state_keys_attempted"),
+                                    decrypted=state_keys_result.get("state_keys_decrypted"),
                                 )
                             except Exception as e:
                                 logger.warning(
                                     "Error retrying state_keys after chromekey decryption",
                                     chrome_key_id=chrome_key_id,
-                                    source=source,
-                                    error=str(e),
+                                    error=type(e).__name__,
                                 )
                         else:
                             logger.warning(
@@ -138,10 +137,10 @@ async def retry_decrypt_chrome_key(chrome_key_id: int, dpapi_manager: DpapiManag
                 # Masterkey still not available, skip silently
                 pass
             except Exception as e:
-                logger.warning("Error decrypting chrome_key", chrome_key_id=chrome_key_id, error=str(e))
+                logger.warning("Error decrypting chrome_key", chrome_key_id=chrome_key_id, error=type(e).__name__)
 
         except Exception as e:
-            logger.warning("Error processing chrome_key", chrome_key_id=chrome_key_id, error=str(e))
+            logger.warning("Error processing chrome_key", chrome_key_id=chrome_key_id, error=type(e).__name__)
 
     return result
 
@@ -211,7 +210,9 @@ async def retry_decrypt_chrome_keys_for_masterkey(
 
             except Exception as e:
                 error_msg = f"Error processing chrome_key {chrome_key_id}: {str(e)}"
-                logger.warning("Failed to retry decrypt chrome_key", chrome_key_id=chrome_key_id, error=str(e))
+                logger.warning(
+                    "Failed to retry decrypt chrome_key", chrome_key_id=chrome_key_id, error=type(e).__name__
+                )
                 result["errors"].append(error_msg)
 
         logger.info(
@@ -225,7 +226,7 @@ async def retry_decrypt_chrome_keys_for_masterkey(
     except Exception as e:
         error_msg = f"Database error during retroactive chrome_key decryption: {str(e)}"
         logger.exception(
-            "Error in retry_decrypt_chrome_keys_for_masterkey", masterkey_guid=masterkey_guid, error=str(e)
+            "Error in retry_decrypt_chrome_keys_for_masterkey", masterkey_guid=masterkey_guid, error=type(e).__name__
         )
         result["errors"].append(error_msg)
 

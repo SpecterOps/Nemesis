@@ -1,0 +1,270 @@
+// @vitest-environment jsdom
+// Who has access to a project, and the standing grants, against a stubbed API: the list with its standing grants and
+// statuses, giving, changing and revoking a grant, and no actions for someone who may only look.
+import assert from 'node:assert/strict';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, it, vi } from 'vitest';
+
+import { apiJson } from '@/utils/api';
+import { endOfDay, toDateInput } from '@/utils/projectLifecycle';
+import { startOfDay } from './access';
+import GrantHistory, { HISTORY_PAGE } from './GrantHistory';
+import GrantsPanel from './GrantsPanel';
+
+vi.mock('@/utils/api', async (importOriginal) => ({ ...(await importOriginal()), apiJson: vi.fn() }));
+const me = vi.hoisted(() => ({ system: /** @type {string[]} */ ([]), managesMembers: true }));
+vi.mock('@/contexts/UserContext', () => ({
+  useUser: () => ({
+    canSystem: (/** @type {string[]} */ ...names) => names.every((n) => me.system.includes(n)),
+    projects: [{ name: 'alpha', permissions: me.managesMembers ? ['project:ManageMembers'] : [] }],
+  }),
+}));
+
+const DAY = 24 * 60 * 60 * 1000;
+/** @param {number} days from now */
+const at = (days) => new Date(Date.now() + days * DAY).toISOString();
+
+/** @param {Record<string, unknown>} overrides */
+const grant = (overrides = {}) => ({
+  id: 'g1',
+  project: 'alpha',
+  standing: false,
+  subject: { kind: 'user', id: 'u1', name: 'lee', display_name: 'Lee' },
+  role: { id: 'r-op', name: 'Operator' },
+  starts_at: at(-5),
+  ends_at: null,
+  retention_access: false,
+  status: 'current',
+  created_at: at(-5),
+  changed_at: at(-5),
+  changed_by: 'admin',
+  revoked_at: null,
+  ...overrides,
+});
+
+const ROLES = [
+  { id: 'r-op', name: 'Operator', kind: 'project', description: 'Works in the project', retention_access_default: false },
+  { id: 'r-sup', name: 'Op Support', kind: 'project', description: 'Supports', retention_access_default: true },
+  { id: 'r-admin', name: 'Admin', kind: 'system', description: '', retention_access_default: false },
+];
+const PEOPLE = [
+  { id: 'u1', username: 'lee', display_name: 'Lee', kind: 'user', role: 'Member', disabled: false },
+  { id: 'u2', username: 'kim', display_name: '', kind: 'user', role: 'Member', disabled: false },
+  { id: 'u3', username: 'gone', display_name: '', kind: 'user', role: null, disabled: true },
+];
+const GROUPS = [{ id: 'g-red', name: 'Red team', description: '', oidc_group: null }];
+
+/** @type {{ path: string, method: string, body: any }[]} any: each request has its own body */
+let sent;
+
+/**
+ * Serve GETs from GETS (else []) and record every other request.
+ * @param {Record<string, unknown>} gets
+ */
+const serve = (gets) => {
+  sent = [];
+  vi.mocked(apiJson).mockImplementation(async (path, /** @type {{ method?: string, body?: any }} */ { method = 'GET', body } = {}) => {
+    if (method === 'GET') return gets[path] ?? [];
+    sent.push({ path, method, body });
+    return null;
+  });
+};
+
+beforeEach(() => {
+  me.system = [];
+  me.managesMembers = true;
+  vi.mocked(apiJson).mockReset();
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+
+/** The table row of SUBJECT's grant. @param {string} subject */
+const rowOf = async (subject) => /** @type {HTMLElement} */ ((await screen.findByText(subject)).closest('tr'));
+
+describe("a project's grants", () => {
+  it('lists the grants with their status, and the standing grants that reach it, marked', async () => {
+    serve({
+      '/api/projects/alpha/grants': [
+        grant(),
+        grant({ id: 'g2', subject: { kind: 'group', id: 'g-red', name: 'Red team', display_name: '' }, status: 'scheduled', starts_at: at(3) }),
+        grant({ id: 'g3', project: null, standing: true, subject: { kind: 'user', id: 'a', name: 'admin', display_name: '' }, role: { id: 'r-lead', name: 'Lead' }, retention_access: true }),
+      ],
+    });
+    render(<GrantsPanel project="alpha" manage />);
+    const lee = await rowOf('Lee (lee)');
+    within(lee).getByText('Current');
+    within(lee).getByText('Stops');
+    within(lee).getByRole('button', { name: 'Change the grant of Lee (lee)' });
+    within(await rowOf('Red team (group)')).getByText('Scheduled');
+    const admin = await rowOf('admin');
+    within(admin).getByText('Standing');
+    within(admin).getByText('Keeps access');
+    // Managed with the standing grants
+    assert.equal(within(admin).queryByRole('button', { name: /Change|Revoke/ }), null);
+  });
+
+  it('offers nothing to change to someone who may only look', async () => {
+    serve({ '/api/projects/alpha/grants': [grant()] });
+    render(<GrantsPanel project="alpha" manage={false} />);
+    await rowOf('Lee (lee)');
+    assert.equal(screen.queryByRole('button', { name: 'Give access' }), null);
+    assert.equal(screen.queryByRole('button', { name: /Change|Revoke/ }), null);
+    // Nor loads the people and roles it would offer
+    assert.deepEqual(vi.mocked(apiJson).mock.calls.map(([path]) => path), ['/api/projects/alpha/grants']);
+  });
+
+  it('shows the revoked grants on request', async () => {
+    serve({
+      '/api/projects/alpha/grants': [grant()],
+      '/api/projects/alpha/grants?include_revoked=true': [grant(), grant({ id: 'g9', status: 'revoked', subject: { kind: 'user', id: 'u2', name: 'kim', display_name: '' } })],
+    });
+    render(<GrantsPanel project="alpha" manage />);
+    await rowOf('Lee (lee)');
+    assert.equal(screen.queryByText('kim'), null);
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Show revoked grants' }));
+    const kim = await rowOf('kim');
+    within(kim).getByText('Revoked');
+    assert.equal(within(kim).queryByRole('button', { name: /Change|Revoke/ }), null);
+  });
+
+  it('gives an account a project role, with the role\'s retention default', async () => {
+    serve({ '/api/roles': ROLES, '/api/people': PEOPLE, '/api/people/groups': GROUPS });
+    render(<GrantsPanel project="alpha" manage />);
+    await screen.findByText('No one has access yet.');
+    await userEvent.click(screen.getByRole('button', { name: 'Give access' }));
+    const dialog = screen.getByRole('dialog');
+    // Project roles only; enabled accounts only
+    assert.deepEqual(within(dialog).getAllByRole('option').map((o) => o.textContent).filter((t) => t !== 'Choose...'), [
+      'Lee (lee)', 'kim (kim)', 'Operator', 'Op Support',
+    ]);
+    fireEvent.change(within(dialog).getByLabelText('Account'), { target: { value: 'u2' } });
+    fireEvent.change(within(dialog).getByLabelText('Project role'), { target: { value: 'r-sup' } });
+    const retention = /** @type {HTMLInputElement} */ (within(dialog).getByRole('checkbox', { name: /Keeps access during retention/ }));
+    assert.equal(retention.checked, true);
+    const until = toDateInput(at(20));
+    fireEvent.change(within(dialog).getByLabelText('Until'), { target: { value: until } });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Give access' }));
+    await waitFor(() => assert.equal(sent.length, 1));
+    assert.deepEqual(sent[0], {
+      path: '/api/projects/alpha/grants',
+      method: 'POST',
+      body: { user_id: 'u2', role_id: 'r-sup', ends_at: endOfDay(until), retention_access: true },
+    });
+    await waitFor(() => assert.equal(screen.queryByRole('dialog'), null));
+  });
+
+  it('gives a group a grant, and refuses one without a subject or a role, or ending before it starts', async () => {
+    serve({ '/api/roles': ROLES, '/api/people': PEOPLE, '/api/people/groups': GROUPS });
+    render(<GrantsPanel project="alpha" manage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Give access' }));
+    const dialog = screen.getByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Give access' }));
+    within(dialog).getByText('Choose an account.');
+    await userEvent.click(within(dialog).getByRole('radio', { name: 'A group' }));
+    fireEvent.change(within(dialog).getByLabelText('Group'), { target: { value: 'g-red' } });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Give access' }));
+    within(dialog).getByText('Choose a role.');
+    fireEvent.change(within(dialog).getByLabelText('Project role'), { target: { value: 'r-op' } });
+    fireEvent.change(within(dialog).getByLabelText('From'), { target: { value: toDateInput(at(10)) } });
+    fireEvent.change(within(dialog).getByLabelText('Until'), { target: { value: toDateInput(at(5)) } });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Give access' }));
+    within(dialog).getByText('The grant must end after it starts.');
+    assert.equal(sent.length, 0);
+    fireEvent.change(within(dialog).getByLabelText('Until'), { target: { value: '' } });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Give access' }));
+    await waitFor(() => assert.equal(sent.length, 1));
+    assert.deepEqual(sent[0].body, { group_id: 'g-red', role_id: 'r-op', starts_at: startOfDay(toDateInput(at(10))), retention_access: false });
+  });
+
+  it('changes only what changed; an emptied end date lasts until the project ends', async () => {
+    serve({ '/api/projects/alpha/grants': [grant({ ends_at: at(20) })], '/api/roles': ROLES, '/api/people': PEOPLE });
+    render(<GrantsPanel project="alpha" manage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Change the grant of Lee (lee)' }));
+    const dialog = screen.getByRole('dialog');
+    // The subject stays
+    assert.equal(within(dialog).queryByLabelText('Account'), null);
+    fireEvent.change(within(dialog).getByLabelText('Until'), { target: { value: '' } });
+    await userEvent.click(within(dialog).getByRole('checkbox', { name: /Keeps access during retention/ }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => assert.equal(sent.length, 1));
+    assert.deepEqual(sent[0], { path: '/api/projects/alpha/grants/g1', method: 'PATCH', body: { ends_at: null, retention_access: true } });
+  });
+
+  it('revokes a grant after asking, and shows the server\'s refusal', async () => {
+    serve({ '/api/projects/alpha/grants': [grant()] });
+    render(<GrantsPanel project="alpha" manage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Revoke the grant of Lee (lee)' }));
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Revoke' }));
+    await waitFor(() => assert.equal(sent.length, 1));
+    assert.deepEqual(sent[0], { path: '/api/projects/alpha/grants/g1', method: 'DELETE', body: undefined });
+
+    vi.mocked(apiJson).mockImplementation(async (path, /** @type {{ method?: string }} */ { method = 'GET' } = {}) => {
+      if (method === 'GET') return path === '/api/projects/alpha/grants' ? [grant()] : [];
+      throw Object.assign(new Error('The grant is already revoked'), { status: 409 });
+    });
+    await userEvent.click(await screen.findByRole('button', { name: 'Revoke the grant of Lee (lee)' }));
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Revoke' }));
+    await screen.findByText("Couldn't revoke the grant. The grant is already revoked.");
+  });
+});
+
+describe('standing grants', () => {
+  it('are given at /standing-grants, choosing from /people when the user manages no project nor the accounts', async () => {
+    me.system = ['grants:ManageStanding'];
+    me.managesMembers = false;
+    serve({ '/api/roles': ROLES, '/api/people': PEOPLE, '/api/people/groups': GROUPS });
+    render(<GrantsPanel project={null} manage />);
+    await screen.findByText('No standing grants.');
+    await userEvent.click(screen.getByRole('button', { name: 'Give access' }));
+    const dialog = screen.getByRole('dialog');
+    within(dialog).getByText('Give access to every project');
+    fireEvent.change(within(dialog).getByLabelText('Account'), { target: { value: 'u1' } });
+    fireEvent.change(within(dialog).getByLabelText('Project role'), { target: { value: 'r-op' } });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Give access' }));
+    await waitFor(() => assert.equal(sent.length, 1));
+    assert.deepEqual(sent[0], { path: '/api/standing-grants', method: 'POST', body: { user_id: 'u1', role_id: 'r-op', retention_access: false } });
+    const paths = vi.mocked(apiJson).mock.calls.map(([path]) => path);
+    assert.ok(paths.includes('/api/people') && paths.includes('/api/people/groups'));
+    assert.ok(!paths.includes('/api/users') && !paths.includes('/api/groups'));
+  });
+
+  it('can be changed and revoked in their own list', async () => {
+    serve({ '/api/standing-grants': [grant({ project: null, standing: true })] });
+    render(<GrantsPanel project={null} manage />);
+    const row = await rowOf('Lee (lee)');
+    assert.equal(within(row).queryByText('Standing'), null);
+    await userEvent.click(within(row).getByRole('button', { name: 'Revoke the grant of Lee (lee)' }));
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Revoke' }));
+    await waitFor(() => assert.equal(sent.length, 1));
+    assert.equal(sent[0].path, '/api/standing-grants/g1');
+  });
+});
+
+describe('the access history', () => {
+  /** @param {number} id */
+  const event = (id) => ({
+    id, grant_id: 'g1', project: 'alpha', event: 'granted', at: at(-1), actor: 'admin', subject_kind: 'user',
+    subject_id: 'u1', subject_name: `user${id}`, role_id: 'r-op', role_name: 'Operator', starts_at: at(-1), ends_at: null,
+    retention_access: false,
+  });
+
+  it('loads older entries a page at a time', async () => {
+    const first = Array.from({ length: HISTORY_PAGE }, (_, i) => event(1000 - i));
+    serve({
+      [`/api/projects/alpha/history?limit=${HISTORY_PAGE}`]: first,
+      [`/api/projects/alpha/history?limit=${HISTORY_PAGE}&before=${1000 - HISTORY_PAGE + 1}`]: [event(3)],
+    });
+    render(<GrantHistory project="alpha" />);
+    await screen.findByText('user1000');
+    await userEvent.click(screen.getByRole('button', { name: 'Load older' }));
+    await screen.findByText('user3');
+    // A short page is the last
+    assert.equal(screen.queryByRole('button', { name: 'Load older' }), null);
+  });
+
+  it('reads the standing grants\' history from their own route', async () => {
+    serve({ [`/api/standing-grants/history?limit=${HISTORY_PAGE}`]: [event(1)] });
+    render(<GrantHistory project={null} />);
+    await screen.findByText('user1');
+  });
+});

@@ -12,7 +12,7 @@ import { defaultExpiry } from './tokenExpiry.js';
  * API tokens at `path` ('/api/tokens' for your own, '/api/users/{id}/tokens' for a service account): list, create
  * (the token is shown once), revoke. A token can be limited to `projects`, the owner's (default: the signed-in
  * user's; null while they load).
- * @param {{ path: string, projects?: { name: string, archived: boolean }[] | null }} props
+ * @param {{ path: string, projects?: { name: string, phase?: string }[] | null }} props
  */
 const TokenList = ({ path, projects }) => {
   const tokens = useRows(path, "Couldn't load the API tokens");

@@ -81,18 +81,12 @@ class FileLinkingDatabaseService:
                     async with self.pool.acquire() as conn:
                         await conn.execute(upsert_query, project, source, path, object_id, status.value)
 
-                logger.debug(
-                    "Added/updated file listing",
-                    source=source,
-                    path=path,
-                    status=status.value,
-                    object_id=object_id,
-                )
+                logger.debug("Added/updated file listing", status=status.value, object_id=object_id)
                 return True
 
             except Exception as e:
                 logger.exception(
-                    "Error adding file listing", source=source, path=path, status=status.value, error=str(e)
+                    "Error adding file listing", status=status.value, object_id=object_id, error=type(e).__name__
                 )
                 return False
 
@@ -143,23 +137,11 @@ class FileLinkingDatabaseService:
                     async with self.pool.acquire() as conn:
                         await conn.execute(upsert_query, project, source, file_path_1, file_path_2, link_type)
 
-                logger.debug(
-                    "Added file linking",
-                    source=source,
-                    file_path_1=file_path_1,
-                    file_path_2=file_path_2,
-                    link_type=link_type,
-                )
+                logger.debug("Added file linking", link_type=link_type)
                 return True
 
             except Exception as e:
-                logger.exception(
-                    "Error adding file linking",
-                    source=source,
-                    file_path_1=file_path_1,
-                    file_path_2=file_path_2,
-                    error=str(e),
-                )
+                logger.exception("Error adding file linking", link_type=link_type, error=type(e).__name__)
                 return False
 
         return False
@@ -213,15 +195,11 @@ class FileLinkingDatabaseService:
                 rows = await conn.fetch(query, project, source)
                 results = [{"table_name": row["table_name"], "path": row["path"]} for row in rows]
 
-                logger.debug(
-                    "Queried placeholder entries",
-                    source=source,
-                    count=len(results),
-                )
+                logger.debug("Queried placeholder entries", count=len(results))
                 return results
 
         except Exception as e:
-            logger.exception("Error querying placeholder entries", source=source, error=str(e))
+            logger.exception("Error querying placeholder entries", error=type(e).__name__)
             return []
 
     async def get_collected_files(self, project: str, source: str) -> list[str]:
@@ -251,15 +229,11 @@ class FileLinkingDatabaseService:
                 rows = await conn.fetch(query, project, source)
                 paths = [row["path"] for row in rows]
 
-                logger.debug(
-                    "Queried collected files",
-                    source=source,
-                    count=len(paths),
-                )
+                logger.debug("Queried collected files", count=len(paths))
                 return paths
 
         except Exception as e:
-            logger.exception("Error querying collected files", source=source, error=str(e))
+            logger.exception("Error querying collected files", error=type(e).__name__)
             return []
 
     async def update_file_listing_path(
@@ -289,29 +263,17 @@ class FileLinkingDatabaseService:
 
             if conn:
                 # Use provided connection (part of transaction)
-                result = await conn.execute(query, project, source, old_path, new_path)
+                await conn.execute(query, project, source, old_path, new_path)
             else:
                 # Acquire new connection
                 async with self.pool.acquire() as conn:
-                    result = await conn.execute(query, project, source, old_path, new_path)
+                    await conn.execute(query, project, source, old_path, new_path)
 
-            logger.info(
-                "Updated file listing path",
-                source=source,
-                old_path=old_path,
-                new_path=new_path,
-                result=result,
-            )
+            logger.info("Updated file listing path")
             return True
 
         except Exception as e:
-            logger.exception(
-                "Error updating file listing path",
-                source=source,
-                old_path=old_path,
-                new_path=new_path,
-                error=str(e),
-            )
+            logger.exception("Error updating file listing path", error=type(e).__name__)
             return False
 
     async def update_file_linking_path(
@@ -341,27 +303,15 @@ class FileLinkingDatabaseService:
 
             if conn:
                 # Use provided connection (part of transaction)
-                result = await conn.execute(query, project, source, old_path, new_path)
+                await conn.execute(query, project, source, old_path, new_path)
             else:
                 # Acquire new connection
                 async with self.pool.acquire() as conn:
-                    result = await conn.execute(query, project, source, old_path, new_path)
+                    await conn.execute(query, project, source, old_path, new_path)
 
-            logger.info(
-                "Updated file linking path",
-                source=source,
-                old_path=old_path,
-                new_path=new_path,
-                result=result,
-            )
+            logger.info("Updated file linking path")
             return True
 
         except Exception as e:
-            logger.exception(
-                "Error updating file linking path",
-                source=source,
-                old_path=old_path,
-                new_path=new_path,
-                error=str(e),
-            )
+            logger.exception("Error updating file linking path", error=type(e).__name__)
             return False

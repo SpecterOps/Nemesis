@@ -2,8 +2,9 @@
 
 GraphQL requests don't pass through web-api's route checks or the database's row-level security (Hasura connects
 as the database owner): what a user reads there is decided by the filters in tables.yaml alone. Each filter is the
-same two tests, so this file states per table which test and which permission apply, and requires the YAML to be
-exactly that. A table tracked without an entry here, a hand-edited filter or a second role fails.
+same test, so this file states per table which permission applies, and requires the YAML to be exactly that. A
+table tracked without an entry here, a hand-edited filter or a second role fails. The database's row-level security
+(infra/postgres/01-schema.sql) must name the same permission for each table it filters.
 """
 
 import re
@@ -11,7 +12,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from common.auth.permissions import Permission
+from common.auth.permissions import SYSTEM_PERMISSIONS, Permission
 
 REPO = Path(__file__).resolve().parents[3]
 COMPOSE_METADATA = REPO / "infra/hasura/metadata"
@@ -23,56 +24,57 @@ USER_ID = "X-Hasura-User-Id"
 USER_NAME = "X-Hasura-User-Name"
 PROJECTS = "X-Hasura-Projects"
 
-# The row's project is one of the caller's (the view auth.project_access), and one this request may see (the active
-# project, when the web interface names one: the auth hook narrows X-Hasura-Projects to it)...
-ACCESS = {"project_access": {"user_id": {"_eq": USER_ID}}, "project": {"_in": PROJECTS}}
-# ...reached from the row: directly, through its file, its finding's file, or (a workflow) its file: the submitted one
-# (files; an upload has no files_enriched row until its workflow starts) or the processed one (files_enriched; a file
-# extracted from another has no files row)
-SCOPES = {
-    "project": ACCESS,
-    "file": {"files_enriched": ACCESS},
-    "finding": {"finding": {"files_enriched": ACCESS}},
-    "workflow": {"_or": [{"file": ACCESS}, {"file_enriched": ACCESS}]},
-    "global": None,  # not a project's data: only the permission is tested
-}
-
-READ, ANNOTATE = Permission.FILES_READ, Permission.FILES_ANNOTATE
-FINDINGS, TRIAGE = Permission.FINDINGS_READ, Permission.FINDINGS_TRIAGE
-CREDENTIALS, SETTINGS, YARA = Permission.CREDENTIALS_READ, Permission.SETTINGS_MANAGE, Permission.YARA_MANAGE
-
-# table: (how its project is reached, the permission each operation needs). An operation not listed is not allowed.
-TABLES: dict[str, tuple[str, dict[str, Permission]]] = {
-    "public.files": ("project", {"select": READ}),
-    "public.files_enriched": ("project", {"select": READ, "update": ANNOTATE}),
-    "public.container_processing": ("project", {"select": READ}),
-    "public.document_search_results": ("project", {"select": READ}),
-    "public.file_listings": ("project", {"select": READ}),
-    "public.file_linkings": ("project", {"select": READ, "delete": ANNOTATE}),
-    "public.workflows": ("workflow", {"select": READ}),
-    "public.enrichments": ("file", {"select": READ}),
-    "public.transforms": ("file", {"select": READ}),
-    "public.plaintext_content": ("file", {"select": READ}),
-    "public.files_feedback": ("file", {"select": READ, "insert": ANNOTATE, "update": ANNOTATE}),
-    "public.files_view_history": ("file", {"select": READ, "insert": READ}),
-    "public.findings": ("file", {"select": FINDINGS}),
-    "public.findings_triage_history": ("finding", {"select": FINDINGS, "insert": TRIAGE}),
-    "chromium.history": ("project", {"select": READ}),
-    "chromium.downloads": ("project", {"select": READ}),
-    "chromium.logins": ("project", {"select": CREDENTIALS}),
-    "chromium.cookies": ("project", {"select": CREDENTIALS}),
-    "chromium.state_keys": ("project", {"select": CREDENTIALS}),
-    "chromium.chrome_keys": ("project", {"select": CREDENTIALS}),
-    "dpapi.masterkeys": ("project", {"select": CREDENTIALS}),
-    "dpapi.system_credentials": ("project", {"select": CREDENTIALS}),
-    "dpapi.domain_backup_keys": ("project", {"select": CREDENTIALS}),
-    "public.file_tags": ("global", {"select": READ, "insert": ANNOTATE}),
-    "public.yara_rules": ("global", {"select": READ, "insert": YARA, "update": YARA}),
-    "public.agent_prompts": ("global", {"select": READ, "insert": SETTINGS, "update": SETTINGS}),
-    "public.alert_settings": ("global", {"select": SETTINGS, "insert": SETTINGS, "update": SETTINGS}),
+P = Permission
+# table: (whose data it is, the permission each operation needs). An operation not listed is not allowed.
+#   project  a project's data: the caller holds the permission in the row's project (the view auth.project_access),
+#            and the project is one this request may see (the active project, when the web interface names one)
+#   global   shared by every project: the caller holds the permission (a tool permission: in any of their projects)
+# A tuple of permissions: any one of them admits (global tables only).
+TABLES: dict[str, tuple[str, dict[str, Permission | tuple[Permission, ...]]]] = {
+    "public.files": ("project", {"select": P.FILES_LIST}),
+    "public.files_enriched": ("project", {"select": P.FILES_LIST, "update": P.FILES_TAG}),
+    "public.container_processing": ("project", {"select": P.FILES_LIST}),
+    "public.document_search_results": ("project", {"select": P.FILES_VIEW}),
+    "public.file_listings": ("project", {"select": P.FILES_LIST}),
+    "public.file_linkings": ("project", {"select": P.FILES_LIST, "delete": P.FILES_LINK}),
+    "public.workflows": ("project", {"select": P.FILES_LIST}),
+    "public.enrichments": ("project", {"select": P.FILES_VIEW}),
+    "public.transforms": ("project", {"select": P.FILES_VIEW}),
+    "public.plaintext_content": ("project", {"select": P.FILES_VIEW}),
+    "public.files_feedback": ("project", {"select": P.FILES_LIST, "insert": P.FILES_TAG, "update": P.FILES_TAG}),
+    "public.files_view_history": ("project", {"select": P.FILES_LIST, "insert": P.FILES_MARK_VIEWED}),
+    "public.findings": ("project", {"select": P.FINDINGS_LIST}),
+    "public.findings_triage_history": ("project", {"select": P.FINDINGS_LIST, "insert": P.FINDINGS_TRIAGE}),
+    "chromium.history": ("project", {"select": P.CREDENTIALS_VIEW_CHROMIUM}),
+    "chromium.downloads": ("project", {"select": P.CREDENTIALS_VIEW_CHROMIUM}),
+    "chromium.logins": ("project", {"select": P.CREDENTIALS_VIEW_CHROMIUM}),
+    "chromium.cookies": ("project", {"select": P.CREDENTIALS_VIEW_CHROMIUM}),
+    "chromium.state_keys": ("project", {"select": P.CREDENTIALS_VIEW_CHROMIUM}),
+    "chromium.chrome_keys": ("project", {"select": P.CREDENTIALS_VIEW_CHROMIUM}),
+    "dpapi.masterkeys": ("project", {"select": P.CREDENTIALS_VIEW_DPAPI}),
+    "dpapi.system_credentials": ("project", {"select": P.CREDENTIALS_VIEW_DPAPI}),
+    "dpapi.domain_backup_keys": ("project", {"select": P.CREDENTIALS_VIEW_DPAPI}),
+    "public.file_tags": ("global", {"select": P.FILES_LIST, "insert": P.FILES_TAG}),
+    "public.yara_rules": (
+        "global",
+        {"select": (P.FILES_VIEW, P.YARA_MANAGE), "insert": P.YARA_MANAGE, "update": P.YARA_MANAGE},
+    ),
+    "public.agent_prompts": (
+        "global",
+        {"select": (P.ASSISTANTS_CHAT, P.SETTINGS_MANAGE), "insert": P.SETTINGS_MANAGE, "update": P.SETTINGS_MANAGE},
+    ),
+    "public.alert_settings": (
+        "global",
+        {"select": P.SETTINGS_MANAGE, "insert": P.SETTINGS_MANAGE, "update": P.SETTINGS_MANAGE},
+    ),
     "public.symbol_stores": (
         "global",
-        {"select": SETTINGS, "insert": SETTINGS, "update": SETTINGS, "delete": SETTINGS},
+        {
+            "select": P.SETTINGS_MANAGE,
+            "insert": P.SETTINGS_MANAGE,
+            "update": P.SETTINGS_MANAGE,
+            "delete": P.SETTINGS_MANAGE,
+        },
     ),
 }
 # The views the filters read: tracked so that filters can name them, with no permission for anyone
@@ -87,17 +89,26 @@ OPERATIONS = ("select", "insert", "update", "delete")
 
 
 def holds(permission: Permission) -> dict:
+    """The caller holds PERMISSION: a system permission through their role, a tool one in any of their projects."""
+    view = "user_permissions" if permission in SYSTEM_PERMISSIONS else "project_access"
     return {
         "_exists": {
-            "_table": {"name": "user_permissions", "schema": "auth"},
+            "_table": {"name": view, "schema": "auth"},
             "_where": {"_and": [{"user_id": {"_eq": USER_ID}}, {"permission": {"_eq": permission.value}}]},
         }
     }
 
 
-def rule(scope: str, permission: Permission) -> dict:
-    reach = SCOPES[scope]
-    return holds(permission) if reach is None else {"_and": [reach, holds(permission)]}
+def rule(scope: str, permission: Permission | tuple[Permission, ...]) -> dict:
+    if isinstance(permission, tuple):
+        assert scope == "global"
+        return {"_or": [holds(p) for p in permission]}
+    if scope == "global":
+        return holds(permission)
+    return {
+        "project_access": {"user_id": {"_eq": USER_ID}, "permission": {"_eq": permission.value}},
+        "project": {"_in": PROJECTS},
+    }
 
 
 def load(path: Path) -> dict[str, dict]:
@@ -159,19 +170,6 @@ def test_the_relationships_the_rules_follow_are_the_expected_ones(name):
         }
     else:
         assert "project_access" not in relationships
-    if scope == "file":
-        assert relationships["files_enriched"] == {"foreign_key_constraint_on": "object_id"}
-    if scope == "finding":
-        assert relationships["finding"] == {"foreign_key_constraint_on": "finding_id"}
-        assert TABLES["public.findings"][0] == "file"
-    if scope == "workflow":
-        assert relationships["file"] == {
-            "manual_configuration": {
-                "remote_table": {"name": "files", "schema": "public"},
-                "column_mapping": {"object_id": "object_id"},
-            }
-        }
-        assert TABLES["public.files"][0] == "project"
 
 
 @pytest.mark.parametrize("name", DATA_TABLES)
@@ -191,21 +189,58 @@ def test_writes_cannot_name_another_user_or_move_a_row(name):
                 assert not OWNERSHIP_COLUMNS & set(body["columns"]), f"{name}: an update can't move the row"
 
 
-def test_tables_the_database_filters_by_project_are_filtered_here_too():
-    """infra/postgres/01-schema.sql lists the tables that hold a project's data (row-level security, for the REST
-    API). The same tables must be project-scoped here: a table can't be protected in one API and open in the other."""
-    sql = SCHEMA.read_text()
-    filtered = set(re.findall(r"ALTER TABLE (\S+) ENABLE ROW LEVEL SECURITY", sql))
-    filtered.discard("%s")
-    for block in re.findall(r"FOREACH t IN ARRAY ARRAY\[(.*?)\]::regclass\[\]", sql, re.S):
-        filtered |= set(re.findall(r"'([\w.]+)'", block))
-    filtered = {name if "." in name else f"public.{name}" for name in filtered} - {"public.projects"}
-    assert len(filtered) > 15  # the parsing above found the lists
+def test_yara_compile_errors_are_read_only():
+    """File enrichment writes yara_rules.compile_error after it loads the rules; users read it, and can't set it."""
+    table = METADATA["public.yara_rules"]
+    assert "compile_error" in table_columns("yara_rules")
+    for entry in permissions_of(table, "select"):
+        columns = entry["permission"]["columns"]
+        assert columns == "*" or "compile_error" in columns
+    for operation in ("insert", "update"):
+        for entry in permissions_of(table, operation):
+            assert "compile_error" not in entry["permission"]["columns"], operation
 
-    scoped = {name for name, (scope, _) in TABLES.items() if scope != "global"}
-    assert filtered & set(TABLES) <= scoped, sorted((filtered & set(TABLES)) - scoped)
+
+def database_rules() -> dict[str, str]:
+    """The table -> permission list of the row-level security loop in infra/postgres/01-schema.sql."""
+    sql = SCHEMA.read_text()
+    rules = dict(re.findall(r"\('([\w.]+)'::regclass, '([\w:]+)', (?:true|false)\)", sql))
+    assert len(rules) > 15  # the parsing above found the list
+    return {name if "." in name else f"public.{name}": permission for name, permission in rules.items()}
+
+
+def test_tables_the_database_filters_by_project_are_filtered_here_too_with_the_same_permission():
+    """infra/postgres/01-schema.sql lists the tables that hold a project's data, each with the permission that reads
+    it (row-level security, for the REST API). The same tables must be project-scoped here, read with the same
+    permission: a table can't be protected one way in one API and another way in the other."""
+    rules = database_rules()
+    for name, permission in rules.items():
+        if name in TABLES:
+            scope, allowed = TABLES[name]
+            assert scope == "project", name
+            assert allowed["select"].value == permission, name
+    scoped = {name for name, (scope, _) in TABLES.items() if scope == "project"}
     # ...and nothing is called a project's data here that the database doesn't filter (a view of filtered tables aside)
-    assert scoped - filtered == {"public.document_search_results"}
+    assert scoped - set(rules) == {"public.document_search_results"}
+
+
+def test_every_project_data_table_is_filtered_by_the_database():
+    """Every table the data registry calls project data has a row-level security rule, or is the owner's only:
+    row-level security on with no policy, and nothing granted to the API's roles (mcp_actions, read by web-api's
+    owner connection after its own checks)."""
+    from common.data_registry import project_tables
+
+    rules = database_rules()
+    sql = SCHEMA.read_text()
+    owner_only = {
+        t
+        for t in project_tables()
+        if f"ALTER TABLE {t} ENABLE ROW LEVEL SECURITY;" in sql
+        and f"REVOKE ALL ON {t} FROM PUBLIC, nemesis_api;" in sql
+    }
+    assert owner_only == {"mcp_actions"}
+    missing = [t for t in project_tables() if (t if "." in t else f"public.{t}") not in rules and t not in owner_only]
+    assert missing == []
 
 
 def test_search_is_limited_to_the_callers_projects_inside_the_function():
@@ -217,8 +252,46 @@ def test_search_is_limited_to_the_callers_projects_inside_the_function():
     body = body[: body.index("$$;")]
     assert "hasura_session json DEFAULT NULL" in body
     assert "FROM auth.project_access pa" in body and "hasura_session ->> 'x-hasura-user-id'" in body
+    assert "pa.permission = 'files:View'" in body  # the permission document_search_results is read with
     assert body.index("auth.project_access") < body.index("LIMIT max_results")  # filtered before the limit
     assert "(hasura_session ->> 'x-hasura-projects')::text[]" in body  # and narrowed to the active project
+
+
+def table_columns(table: str) -> list[str]:
+    """The columns of TABLE as infra/postgres/01-schema.sql creates it."""
+    sql = SCHEMA.read_text()
+    body = sql[sql.index(f"CREATE TABLE IF NOT EXISTS {table} (") :]
+    body = body[: body.index("\n);")]
+    names = re.findall(r"^    (\w+) [A-Z]", body, flags=re.MULTILINE)
+    return [n for n in names if n not in {"PRIMARY", "FOREIGN", "UNIQUE", "CHECK", "CONSTRAINT"}]
+
+
+def test_a_files_number_of_findings_shows_only_to_those_who_may_list_findings():
+    """files_enriched is read with files:List, findings with findings:List: the stored count of a file's findings
+    would tell a user who may list files but not findings which files have them. GraphQL serves it as a computed
+    field that is null unless the caller holds findings:List in the file's project (named by the auth hook)."""
+    table = METADATA["public.files_enriched"]
+    (entry,) = permissions_of(table, "select")
+    columns = table_columns("files_enriched")
+    assert "findings_total" in columns and len(columns) > 20  # the parsing above found the table
+    # Every column but the stored count, listed: '*' would take in a column added later unseen
+    assert entry["permission"]["columns"] == [c for c in columns if c != "findings_total"]
+    assert entry["permission"]["computed_fields"] == ["findings_count"]
+    (field,) = table["computed_fields"]
+    assert field["name"] == "findings_count"
+    assert field["definition"] == {
+        "function": {"name": "files_enriched_findings_count", "schema": "public"},
+        "session_argument": "hasura_session",
+    }
+    sql = SCHEMA.read_text()
+    body = sql[sql.index("CREATE OR REPLACE FUNCTION public.files_enriched_findings_count") :]
+    body = body[: body.index("$$;")]
+    assert "(file files_enriched, hasura_session json)" in body and "STABLE" in body and "LANGUAGE sql" in body
+    assert "file.project = ANY ((hasura_session ->> 'x-hasura-findings-projects')::text[])" in body
+    # The only computed field: any other would need the same review
+    for name, other in METADATA.items():
+        if name != "public.files_enriched":
+            assert "computed_fields" not in other, name
 
 
 @pytest.mark.parametrize("name", ["tables.yaml", "functions.yaml"])

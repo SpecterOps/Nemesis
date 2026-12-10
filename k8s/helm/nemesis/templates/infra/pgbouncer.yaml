@@ -1,7 +1,7 @@
 ---
 # CloudNativePG's pgbouncer image has no entrypoint script: it runs pgbouncer with the mounted
 # pgbouncer.ini. Only the Postgres admin account is in userlist.txt; other roles (e.g.
-# chatbot_readonly, nemesis_api) are looked up in Postgres through auth_user and pgbouncer's default auth_query.
+# nemesis_api) are looked up in Postgres through auth_user and pgbouncer's default auth_query.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -64,9 +64,8 @@ spec:
         {{- include "nemesis.selectorLabels" (dict "name" "pgbouncer" "context" .) | nindent 8 }}
       annotations:
         dapr.io/enabled: "false"
-        # Restart on config/credential changes (chatbot password: auth_query lookups)
+        # Restart on config/credential changes (nemesis_api's password: auth_query lookups)
         checksum/config: {{ printf "%s-%s-%s-%s" .Values.postgres.database .Values.credentials.postgres.user (include "nemesis.postgresPassword" .) (toYaml .Values.pgbouncer) | sha256sum }}
-        checksum/chatbot: {{ include "nemesis.chatbotDbPassword" . | sha256sum }}
         checksum/api: {{ include "nemesis.apiDbPassword" . | sha256sum }}
     spec:
       {{- include "nemesis.podDns" $ | nindent 6 }}

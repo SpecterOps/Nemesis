@@ -240,12 +240,13 @@ class TestAgentRoutes:
         response = client.post("/agents/text_summarizer", json={"object_id": "00000000-0000-0000-0000-0000000000ab"})
         assert response.status_code == status
         body = response.json()
-        # A sentence for people, naming the job; the agents service's own answer as the details
+        # A sentence for people, naming the job; the agents service's own answer as the details (for the user only)
         assert message in body["detail"] and "summarization" in body["detail"]
         assert details in body["details"]
         logged = logger.error.call_args or logger.warning.call_args
         assert logged.kwargs["agent"] == "text_summarizer"
-        assert details in str(logged.kwargs.get("body", logged.kwargs.get("error")))
+        # The answer can quote the file or the model's error: the log names the job, never the answer
+        assert details not in str(logged)
 
     def test_an_unreachable_agents_service_is_logged_with_its_traceback(self, client, http_mock, monkeypatch):
         logger = MagicMock()

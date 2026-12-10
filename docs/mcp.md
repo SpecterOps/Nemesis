@@ -45,7 +45,7 @@ Two optional headers:
 
 | Header | Effect |
 |---|---|
-| `X-Nemesis-Project: <project>` | Work in one project, as the web interface's active project does. It narrows what the client sees to that project and never widens it. Without it the client sees all of the token owner's projects. URL-encode names that aren't plain ASCII |
+| `X-Nemesis-Project: <project>` | Work in one project, as the web interface's active project does. It narrows what the client sees to that project and never widens it: a project the caller does not reach is refused with `403 project_access_ended`, the same answer as for one that does not exist. Without it the client sees all of the token owner's projects. URL-encode names that aren't plain ASCII |
 | `X-Nemesis-Client: <label>` | A label (letters, digits, `.`, `_`, `-`; at most 64 characters) for the client. It is written to the [call log](#logging), so you can tell two of your clients apart (it is also recorded with every write action). Any other value is ignored. It is only a label: it changes nothing about what the client may do |
 
 **Self-signed certificates.** Point the client at the Nemesis CA instead of turning off TLS verification, for example `NODE_EXTRA_CA_CERTS=/path/to/nemesis-ca.pem` for Claude Code.
@@ -54,12 +54,13 @@ Two optional headers:
 
 A client is the user (or service account) whose token it holds. The rules are the ones in [authentication.md](./authentication.md), applied on every tool call:
 
-- **Projects.** The client reads only the data of the token owner's projects. The database enforces this, not the tools. A token limited to some projects is limited here too, and `X-Nemesis-Project` narrows further.
-- **Permissions.** Each tool needs a permission (see the table below). A tool the token owner lacks the permission for is not listed to the client, and is refused with `Unknown tool` if called anyway.
-- **Changes apply at once.** Roles, project membership and disabled accounts are read on every request.
+- **Projects and permissions.** Each tool needs a permission (see the table below). A read tool is listed while the caller holds its permission in at least one project they reach, and what it reads spans every such project: the database shows each row only where the caller holds that table's permission in the row's own project, with the tool switched on there (row-level security, as for the REST API). A token limited to some projects is limited here too, and `X-Nemesis-Project` narrows further. A tool the caller lacks the permission for everywhere is not listed, and is refused with `Unknown tool` if called anyway.
+- **Writes act in one project.** Everything a write names must be in one project, and the caller needs the tool's permission in that project, with the tool switched on there, at the call and again when it runs.
+- **Ended and closed projects.** A project that has ended takes no writes. Once its data is being deleted, nothing of it is visible, and the database refuses anything new for it.
+- **Changes apply at once.** Roles, grants, tool switches and disabled accounts are read on every request.
 - **If the filtering breaks, nothing is listed.** The tool list is filtered per caller by a hook in the MCP SDK that the SDK marks provisional. If an SDK update changes it so that the server no longer recognises its shape, the server lists no tools at all, not every tool. Calls to tools are still refused for a caller without the permission (this is checked again inside each tool call).
 
-An API token carries all of its owner's permissions. You cannot make a token of your own that only reads. To give an agent less than you have, use a service account with a narrower role. For example, a role with `files:Read` and `findings:Read` and nothing else gives a client that can search and read.
+An API token carries all of its owner's permissions. You cannot make a token of your own that only reads. To give an agent less than you have, use a service account with a narrower role. For example, a project role with `files:List`, `files:View`, `findings:List` and `findings:View` and nothing else gives a client that can search and read in the projects where it is granted.
 
 A client that also has a shell and the token can call the Nemesis REST API directly, with the same permissions. Where you can, keep the token in the MCP client's own configuration and out of the agent's shell environment.
 
@@ -71,17 +72,17 @@ A client that also has a shell and the token can call the Nemesis REST API direc
 
 | Tool | What it does | Permission | Status |
 |---|---|---|---|
-| `get_overview` | A picture of the instance: your projects, top sources, file and finding totals | `files:Read`; finding totals need `findings:Read` | Available, with an optional `dpapi` section (counts only; needs `credentials:Read`) |
-| `get_reference` | Reference material by topic: a usage guide, enrichment module names, the decompilers, the kinds of extracted data | `files:Read` | Available. The `agents` topic is **Planned** |
-| `browse` | Walk sources and their folder trees like a directory listing | `files:Read` | Available |
-| `search_files` | Find files by name, path, extension, hash, MIME type, tag, or by what an enrichment module found in them | `files:Read` | Available |
-| `search_content` | Full-text search inside extracted file text, returning snippets | `files:Read` | Available |
-| `search_findings` | Find findings by category, severity, triage state, origin, file or text in their data | `findings:Read` | Available |
-| `search_extracted_data` | Search records that parsers extracted into their own tables. `kind` selects which: `browser_logins`, `browser_cookies`, `browser_history`, `browser_downloads`, and `file_listings` (files known about but not yet collected) | `files:Read`; `browser_logins` and `browser_cookies` also need `credentials:Read` | Available |
-| `get_file` | One file's record. `include` adds its enrichments, transforms, findings or related files | `files:Read`; the findings parts need `findings:Read` | Available |
-| `get_finding` | One finding in full, with its triage history | `findings:Read` | Available |
-| `read_file` | A slice of a file's text by character offset, or of its bytes (`hex`, `base64`, `strings`) by byte offset; a zip's member listing, and a slice of one member | `files:Read` | Available |
-| `get_enrichment` | One enrichment module's JSON result for a file, optionally a sub-path of it | `files:Read` | Available |
+| `get_overview` | A picture of the instance: your projects, top sources, file and finding totals | `files:List`; finding totals need `findings:List` | Available, with an optional `dpapi` section (counts only; needs `credentials:ViewDpapi`) |
+| `get_reference` | Reference material by topic: a usage guide, enrichment module names, the decompilers, the kinds of extracted data | `files:List` | Available. The `agents` topic is **Planned** |
+| `browse` | Walk sources and their folder trees like a directory listing | `files:List` | Available |
+| `search_files` | Find files by name, path, extension, hash, MIME type, tag, or by what an enrichment module found in them | `files:List` (enrichment filters only where `files:View` is held) | Available |
+| `search_content` | Full-text search inside extracted file text, returning snippets | `files:View` | Available |
+| `search_findings` | Find findings by category, severity, triage state, origin, file or text in their data | `findings:List` | Available |
+| `search_extracted_data` | Search records that parsers extracted into their own tables. `kind` selects which: `browser_logins`, `browser_cookies`, `browser_history`, `browser_downloads`, and `file_listings` (files known about but not yet collected) | `files:View`; the browser kinds also need `credentials:ViewChromium` | Available |
+| `get_file` | One file's record. `include` adds its enrichments, transforms, findings or related files | `files:List`; enrichments and transforms need `files:View`, the findings parts `findings:List` | Available |
+| `get_finding` | One finding in full, with its triage history | `findings:View` | Available |
+| `read_file` | A slice of a file's text by character offset, or of its bytes (`hex`, `base64`, `strings`) by byte offset; a zip's member listing, and a slice of one member | `files:View` | Available |
+| `get_enrichment` | One enrichment module's JSON result for a file, optionally a sub-path of it | `files:View` | Available |
 | `get_action` | What became of a write the caller made earlier (see [Write tools and approval](#write-tools-and-approval)) | Any signed-in caller, own actions only | Available while `MCP_ENABLE_WRITE_TOOLS` is on; not registered while it is off |
 
 ### Write tools
@@ -90,14 +91,14 @@ Those marked Available exist and are registered only while `MCP_ENABLE_WRITE_TOO
 
 | Tool | What it does | Permission | Default for outside clients | Status |
 |---|---|---|---|---|
-| `tag_file` | Add or remove tags on a file. See [`tag_file`](#tag_file) | `files:Annotate` | Runs at once when it only adds; waits for approval when it removes | Available |
-| `add_transform` | Attach a document to a file (a translation, a summary, a report). See [`add_transform`](#add_transform) | `transforms:Create` | Runs at once | Available |
+| `tag_file` | Add or remove tags on a file. See [`tag_file`](#tag_file) | `files:Tag` | Runs at once when it only adds; waits for approval when it removes | Available |
+| `add_transform` | Attach a document to a file (a translation, a summary, a report). See [`add_transform`](#add_transform) | `files:AddTransform` | Runs at once | Available |
 | `triage_finding` | Triage findings with a value and an explanation. See [`triage_finding`](#triage_finding) | `findings:Triage` | Waits for approval | Available |
 | `create_finding` | Raise a finding on a file. See [`create_finding`](#create_finding) | `findings:Create` | Waits for approval | Available |
-| `run_enrichment` | Run one enrichment module on a file again. See [`run_enrichment`](#run_enrichment) | `enrichments:Run` | Waits for approval | Available |
-| `start_decompile` | Start a decompilation of a binary. See [`start_decompile`](#start_decompile) | `enrichments:Run` | Waits for approval | Available |
-| `submit_dpapi_credential` | Submit a password, hash or key to unlock DPAPI data. See [`submit_dpapi_credential`](#submit_dpapi_credential) | `credentials:Submit` | Waits for approval | Available |
-| `run_agent` | Start a run of a Nemesis agent (needs the `--llm` profile) | `agents:Run`, plus the agent's own permission | Waits for approval | **Planned** |
+| `run_enrichment` | Run one enrichment module on a file again. See [`run_enrichment`](#run_enrichment) | `files:RunEnrichment` | Waits for approval | Available |
+| `start_decompile` | Start a decompilation of a binary. See [`start_decompile`](#start_decompile) | `files:RunEnrichment` | Waits for approval | Available |
+| `submit_dpapi_credential` | Submit a password, hash or key to unlock DPAPI data. See [`submit_dpapi_credential`](#submit_dpapi_credential) | `credentials:SubmitDpapi` | Waits for approval | Available |
+| `run_agent` | Start a run of a Nemesis agent (needs the `--llm` profile) | The agent's own permission | Waits for approval | **Planned** |
 
 ### Not available over MCP
 
@@ -117,7 +118,7 @@ These rules hold for every tool unless a tool says otherwise.
 - **`group_by`.** Pass `group_by` (at most three names, from the list the tool gives) to get counts per distinct value in place of rows, largest group first. At most 200 groups come back; a note says when there were more. Counts are of the rows the tool searches, so a file that matches in several groups is counted in each. `group_by` ignores `sort`, and **a `cursor` together with `group_by` is an error** (`cursor does not apply with group_by; omit it.`) for every search tool. There are no separate count tools.
 - **Sorting.** `sort` takes a column name: a bare name sorts ascending, a name with a leading `-` sorts descending (`sort="-size"`). With no `sort` each tool uses its own default, given below. An unknown name is an error that lists the valid ones.
 - **Output size.** Each response is at most `MCP_OUTPUT_CHAR_BUDGET` characters (20,000 by default), header lines, notes and cursor included.
-    - **Rows.** If a page of rows does not fit, whole rows are dropped from its end until the response fits, and a note says so (`Output limit: showing N of M rows on this page; …`). The data block always holds whole rows and parses as JSON, `returned` is the number of rows in it, and `next_cursor` continues after the last row shown, so following it delivers every row once. A first row that alone is longer than the limit is shown with its values cut shorter (a note says to how many characters); a row that does not fit even then is left out with a note. `group_by` answers and the SQL tool have no cursor: their note says what to do instead (group by fewer columns or narrow the filters; select fewer columns or page with `ORDER BY` and `LIMIT`/`OFFSET`).
+    - **Rows.** If a page of rows does not fit, whole rows are dropped from its end until the response fits, and a note says so (`Output limit: showing N of M rows on this page; …`). The data block always holds whole rows and parses as JSON, `returned` is the number of rows in it, and `next_cursor` continues after the last row shown, so following it delivers every row once. A first row that alone is longer than the limit is shown with its values cut shorter (a note says to how many characters); a row that does not fit even then is left out with a note. `group_by` answers have no cursor: their note says what to do instead (group by fewer columns or narrow the filters).
     - **Sections of `get_file`, `get_finding` and `get_overview`.** Each section gets a share of the limit. A section that does not fit is cut at a whole line: a table keeps whole rows and is closed so it still parses, and a marker line after it says how many lines were left out and how to fetch the rest. A section that is one long line (a file record, a finding's data) is cut inside the text, with the same kind of marker.
     - **Text slices** (`read_file`, `get_enrichment`) are sized to fit, so they are not cut.
 - **Cell cuts.** One value in a row is cut at 300 characters (`…[+N chars]`); snippets from `search_content` at 600, the fields of `get_finding` at 1,000 (the finding's own fields) or 1,500 (triage history).
@@ -149,16 +150,16 @@ These rules hold for every tool unless a tool says otherwise.
 
 ### `get_overview`
 
-Parameters: `project`, and `include` (extra sections; only `dpapi`, anything else is an error naming the valid ones). Returns the projects you can see (file count, first and last file timestamp, archived flag), the top sources by file count, the file total, and, with `findings:Read`, finding totals by category and how many are untriaged. It also says how many modules the enrichment service runs and whether write tools and agents are available to you.
+Parameters: `project`, and `include` (extra sections; only `dpapi`, anything else is an error naming the valid ones). Returns the projects you can see (phase, file count, first and last file timestamp), the top sources by file count, the file total, and, with `findings:List`, finding totals by category and how many are untriaged. It also says how many modules the enrichment service runs and whether write tools and agents are available to you.
 
 - At most 50 projects (most files first) and the 10 largest sources are listed, with a note when cut; `browse` lists every source.
 - A project with no files is listed with 0 files.
 - `files` counts every row in the files table, which includes files Nemesis derived from others (extracted text, `strings.txt` output, converted PDFs, decompiler output). There is no separate count of transforms.
-- If `project` or the `X-Nemesis-Project` header names a project you cannot see, every count is 0 and a note says that no project you can see has that name. The note is the same whether the project does not exist or exists in a project you are not in, and it does not repeat the name.
-- Without `findings:Read` the findings parts are left out, with a note.
+- If `project` names a project you cannot see, every count is 0 and a note says that no project you can see has that name. The note is the same whether the project does not exist or exists but you are not in it, and it does not repeat the name. (An `X-Nemesis-Project` header naming such a project is refused before any tool runs.)
+- Without `findings:List` the findings parts are left out, with a note.
 - The module count reads `unavailable` if the enrichment service cannot be reached. This does not change the tool list.
 - `write_tools` is `yes` when write tools are on and you hold the permission of at least one of them, otherwise `no`.
-- `include=["dpapi"]` adds a `dpapi` section of counts for the projects you can see (or the one named by `project`): `masterkeys` (total), `decrypted` (with a plaintext key), `by_masterkey_type`, `by_plaintext_source` (`none` for keys not decrypted), `domain_backup_keys` and `system_credentials`. It never contains key material or GUIDs. It needs `credentials:Read`; without it the section is left out and a note says why (the call is not refused). The counts come from the same project-scoped access as every other tool, so a project you are not in contributes nothing. Without `include` the result is unchanged.
+- `include=["dpapi"]` adds a `dpapi` section of counts for the projects you can see (or the one named by `project`): `masterkeys` (total), `decrypted` (with a plaintext key), `by_masterkey_type`, `by_plaintext_source` (`none` for keys not decrypted), `domain_backup_keys` and `system_credentials`. It never contains key material or GUIDs. It needs `credentials:ViewDpapi`; without it the section is left out and a note says why (the call is not refused). The counts come from the same project-scoped access as every other tool, so a project you are not in contributes nothing. Without `include` the result is unchanged.
 
 ### `get_reference`
 
@@ -181,7 +182,7 @@ Parameters: `project`, `source`, `folder`, `limit`, `cursor`.
 
 - `files`: files that were collected and processed.
 - `listed`: entries known from file listings, which include paths that are known about but not yet collected.
-- `findings`: findings on the source's processed files (omitted without `findings:Read`).
+- `findings`: findings on the source's processed files (omitted without `findings:List`).
 - `last_seen`: the newer of the latest listing update and the latest processed file.
 
 `files` and `listed` can differ in either direction. A source with more `listed` than `files` has files not collected yet. A source with more `files` than `listed` has processed files that have no listing row.
@@ -219,7 +220,7 @@ Parameters: `query`, the seven shared filters, `group_by`, `limit`, `cursor`. Qu
 
 ### `search_findings`
 
-Needs `findings:Read` and is hidden without it. Parameters: the seven shared filters, `object_id`, `category` (a list), `min_severity` (0 to 10), `triage_value` (a list), `triage_automated`, `origin_name` (contains), `finding_name` (contains), `data_contains`, `group_by`, `sort`, `limit`, `cursor`.
+Needs `findings:List` and is hidden without it. Parameters: the seven shared filters, `object_id`, `category` (a list), `min_severity` (0 to 10), `triage_value` (a list), `triage_automated`, `origin_name` (contains), `finding_name` (contains), `data_contains`, `group_by`, `sort`, `limit`, `cursor`.
 
 - Categories: `credential`, `extracted_hash`, `extracted_data`, `vulnerability`, `yara_match`, `pii`, `misc`, `informational`. Triage values: `true_positive`, `false_positive`, `needs_review`, `error`, `untriaged` (never triaged, or stored as `not_triaged`). Both lists are fixed in the code and are not read from the database: a category or triage value that Nemesis adds later is refused as unknown until the lists are updated.
 - `triage_automated=false` also matches findings that were never triaged.
@@ -227,17 +228,17 @@ Needs `findings:Read` and is hidden without it. Parameters: the seven shared fil
 - `group_by`: `category`, `severity`, `triage_value`, `origin_name`, `source`, `finding_name`. Counts are findings. A category-only grouping gives counts without severities: add `severity` to the `group_by` list for those.
 - **`data_contains`** is a case-insensitive contains match on the finding's `data` written as JSON text (maximum 500 characters). It therefore also matches key names, and a double quote or backslash in your text must match the way JSON writes it (`\"`, `\\`). Use it for things like a host name inside credential findings: `search_findings(data_contains="dc01", category=["credential"])`. **It is slow on large instances:** the `data` column is JSON and no index serves a substring match on its text, so the database examines every finding left after the other filters (twice: once for the rows and once for the total). Add `category`, `source` or `project` to narrow first. A statement that runs past 10 seconds is cancelled.
 - Rows carry the triage value and whether it was automated, but not the triage explanation or time: `get_finding` has those. `data_excerpt` is the first 300 characters of the finding's data.
-- Finding data is returned to anyone who has `findings:Read`; there is no separate `credentials:Read` check on findings, so a credential finding's data can include secrets.
+- Finding data is returned to anyone who has `findings:List` in the finding's project; there is no separate credentials check on findings, so a credential finding's data can include secrets.
 
 ### `get_finding`
 
-Needs `findings:Read`. Parameters: `finding_id`, `include=["raw_data"]`. Returns the finding, the file it is on (path, source, project) and its triage history, newest first (the newest 50 entries; a note says when there are more). A finding that was never triaged has no `triage_history` section, and a note says so.
+Needs `findings:View` in the finding's project (a finding elsewhere is not found). Parameters: `finding_id`, `include=["raw_data"]`. Returns the finding, the file it is on (path, source, project) and its triage history, newest first (the newest 50 entries; a note says when there are more). A finding that was never triaged has no `triage_history` section, and a note says so.
 
 ### `search_extracted_data`
 
 Parameters: `kind` (required), `project`, `source`, `agent_id`, `start_time`, `end_time`, `path`, `url_or_host`, `username`, `browser`, `decrypted_only`, `name`, `not_expired`, `status`, `group_by`, `sort`, `limit`, `cursor`.
 
-- **Needs `credentials:Read`** for `browser_logins` and `browser_cookies`. A caller without it still sees the tool (it needs `files:Read`) but gets an error that names the permission, including for `group_by`. `browser_history`, `browser_downloads` and `file_listings` need only `files:Read`: browsing history and download paths can be sensitive, but they are not credentials, and the tool treats them as it treats file metadata.
+- **Needs `credentials:ViewChromium`** for the browser kinds (`browser_logins`, `browser_cookies`, `browser_history`, `browser_downloads`), as their tables do. A caller without it still sees the tool (it needs `files:View`) but gets an error that names the permission, including for `group_by`. `file_listings` needs only the tool's permission. Rows come only from projects where the caller holds the table's permission.
 - **Passwords and cookie values are returned in plain text** when they were decrypted. Long values are cut at 300 characters.
 - Kinds. `browser_logins`, `browser_cookies`: saved logins and cookies. `browser_history`: visited pages (`url`, `title`, `visit_count`, `last_visit_time`). `browser_downloads`: `url`, `download_path`, `start_time`, `end_time`, `total_bytes`. `file_listings`: files that a listing or another file points at, with `status` (`needs_to_be_collected`, `not_exists`, `collected`, `not_wanted`), `created_at` and `updated_at`; the row's object id is the collected file (empty until it is collected) and its path is the listed path, so `status=needs_to_be_collected` answers "known but not yet collected".
 - `url_or_host` matches `origin_url` or `signon_realm` for logins, `host_key` for cookies and `url` for history and downloads. `username` matches the saved account name or the profile's user for logins, and the profile's user for the other browser kinds. `browser` is a contains match. `username`, `browser` and `url_or_host` do not apply to `file_listings` (use `path`).
@@ -248,14 +249,14 @@ Parameters: `kind` (required), `project`, `source`, `agent_id`, `start_time`, `e
 
 ### `get_file`
 
-Parameters: `object_id`, `include` (any of `enrichments`, `transforms`, `findings`, `related`), `detail` (`summary`, or `full` to add `security_info`). The core record has hashes, times, tags, the names of its enrichment modules, a transform count and, with `findings:Read`, finding counts by category and triage state. Each text value in it is cut at 300 characters with a marker (`…[+N chars]`), so a very long path is shown cut.
+Parameters: `object_id`, `include` (any of `enrichments`, `transforms`, `findings`, `related`), `detail` (`summary`, or `full` to add `security_info`). The core record has hashes, times, tags, the names of its enrichment modules, a transform count and, with `findings:List` in the file's project, finding counts by category and triage state. Each text value in it is cut at 300 characters with a marker (`…[+N chars]`), so a very long path is shown cut.
 
 - `enrichments`: each module's name, time, result size in characters and its first 20 top-level keys; never the result itself (use `get_enrichment`). Up to 100 modules, with a note when cut that points to `get_enrichment` (one module's result) and `search_files(enrichment_module=…)`.
 - `transforms`: up to 100, with a note when cut. Metadata cells are cut at 300 characters.
 - `findings`: up to 50, worst first, with the same columns as `search_findings` rows; a note points to `search_findings(object_id=…)` for the rest.
 - `related`: the parent container, up to 50 children and up to 50 links (files this one requires or is required by, matched by exact path, source and project, with whether the other file was collected), each with a note when cut.
 - **Members of a container that were not extracted as files.** Observed on the sample data: a zip whose members were not extracted has no children and its members are not found by `search_files(path=…)`; its member list is in its `container_contents` transform (a Markdown table of paths and sizes), which `get_file(include=["transforms"])` lists and `read_file` reads. `read_file` can also list the zip's members itself and read any of them: see [Zip members](#zip-members).
-- Without `findings:Read`, the findings counts and the `findings` section are left out, with a note.
+- Without `findings:List`, the findings counts and the `findings` section are left out, with a note. Enrichments and transforms show only where you hold `files:View`.
 - An unknown `include` or `detail` value is an error. A section's text is cut within its share of the output size.
 
 ### `get_enrichment`
@@ -314,7 +315,7 @@ Any zip you can read is opened, whatever it is (a decompiler's output, an upload
 
 ### `create_finding`
 
-A write tool (see [Write tools and approval](#write-tools-and-approval)); it exists only while `MCP_ENABLE_WRITE_TOOLS` is on. It needs `findings:Create` (Operator, Manager and Admin), and for an outside client it waits for approval by default.
+A write tool (see [Write tools and approval](#write-tools-and-approval)); it exists only while `MCP_ENABLE_WRITE_TOOLS` is on. It needs `findings:Create` in the file's project (Lead and Operator), and for an outside client it waits for approval by default.
 
 Parameters: `object_id` (the file), `finding_name` (a slug of letters, digits, `_`, `.` and `-`, up to 255 characters), `category` (`credential`, `extracted_hash`, `extracted_data`, `vulnerability`, `yara_match`, `pii`, `misc` or `informational`), `severity` (0 to 10), `summary` (markdown shown to analysts, up to 16,000 characters), `details` (optional: a JSON object of structured data, up to 16,000 characters of JSON).
 
@@ -327,7 +328,7 @@ Parameters: `object_id` (the file), `finding_name` (a slug of letters, digits, `
 
 ### `triage_finding`
 
-A write tool (see [Write tools and approval](#write-tools-and-approval)); it exists only while `MCP_ENABLE_WRITE_TOOLS` is on. It needs `findings:Triage` (Operator, Manager and Admin), and for an outside client it **waits for approval** by default.
+A write tool (see [Write tools and approval](#write-tools-and-approval)); it exists only while `MCP_ENABLE_WRITE_TOOLS` is on. It needs `findings:Triage` in the findings' project (Lead and Operator), and for an outside client it **waits for approval** by default.
 
 Parameters: `finding_ids` (1 to 100 findings, all in one project; an id given twice counts once), `value` (`true_positive`, `false_positive` or `needs_review`), `explanation` (required, up to 5,000 characters), `confidence` (optional, 0 to 1), `true_positive_context` (optional, with `true_positive` only: what the finding exposes, up to 5,000 characters). Surrounding whitespace is removed from the two texts.
 
@@ -341,7 +342,7 @@ Parameters: `finding_ids` (1 to 100 findings, all in one project; an id given tw
 
 ### `tag_file`
 
-A write tool (see [Write tools and approval](#write-tools-and-approval)); it exists only while `MCP_ENABLE_WRITE_TOOLS` is on. It needs `files:Annotate` (Operator, Manager and Admin). For an outside client, by default, a call that only adds tags **runs at once** and a call that removes any **waits for approval**.
+A write tool (see [Write tools and approval](#write-tools-and-approval)); it exists only while `MCP_ENABLE_WRITE_TOOLS` is on. It needs `files:Tag` in the file's project (Lead and Operator). For an outside client, by default, a call that only adds tags **runs at once** and a call that removes any **waits for approval**.
 
 Parameters: `object_id` (the file), `add` and `remove` (up to 50 tags each). At least one tag is needed, and a tag can't be in both. Each tag has its surrounding whitespace removed and must then be 1 to 255 characters without control characters (no newlines or tabs). Case is kept and matters (`Secret` and `secret` are two tags), as in the web interface; a tag given twice counts once.
 
@@ -355,7 +356,7 @@ Parameters: `object_id` (the file), `add` and `remove` (up to 50 tags each). At 
 
 ### `add_transform`
 
-A write tool (see [Write tools and approval](#write-tools-and-approval)); it exists only while `MCP_ENABLE_WRITE_TOOLS` is on. It needs `transforms:Create` (Operator, Manager and Admin), and for an outside client it **runs at once** by default.
+A write tool (see [Write tools and approval](#write-tools-and-approval)); it exists only while `MCP_ENABLE_WRITE_TOOLS` is on. It needs `files:AddTransform` in the file's project (Lead and Operator), and for an outside client it **runs at once** by default.
 
 Parameters: `object_id` (the file), `type` (what it is, as a slug: lowercase letters, digits, `_` and `-`, up to 64 characters, such as `text_translation`), `title` (the tab's label, up to 100 characters of plain text), `display` (`markdown`, the default, `monaco`, `csv`, `pdf` or `image`), `file_name` (optional: the download name, letters, digits, space and `. _ - ( )`, up to 128 characters, not a `.zip`; derived from the type when omitted), `variant` (optional slug, up to 32 characters, telling apart several documents of one type, such as the target language), and exactly one of `text` (the content inline, up to `MCP_INLINE_TEXT_CHARS`, 16,000 by default) or `upload: true`.
 
@@ -369,7 +370,7 @@ Parameters: `object_id` (the file), `type` (what it is, as a slug: lowercase let
     curl -T translation.pdf "<upload_url>"
     ```
 
-    The answer is `200` with the action's result, or: `404` for a URL that is unknown, already used or expired (all the same); `413` for a body over `max_bytes` (a `Content-Length` over it is refused before the URL is used, so it still works; a body sent without one is cut off once it passes the limit, and the URL is then used up); `422` for content that doesn't fit its `display`; `403` when the caller who asked can no longer do this (disabled, lost `transforms:Create` or the project, or the policy is no longer `auto`). After any refusal but the first `413`, the action is `failed`, nothing is kept, and you call `add_transform` again for a new URL. `get_action` shows `awaiting_upload`, then `executed` with the `transform_object_id`; an upload that never comes ends `expired`.
+    The answer is `200` with the action's result, or: `404` for a URL that is unknown, already used or expired (all the same); `413` for a body over `max_bytes` (a `Content-Length` over it is refused before the URL is used, so it still works; a body sent without one is cut off once it passes the limit, and the URL is then used up); `422` for content that doesn't fit its `display`; `403` when the caller who asked can no longer do this (disabled, lost `files:AddTransform` in the project or the project, or the project has ended, or the policy is no longer `auto`). After any refusal but the first `413`, the action is `failed`, nothing is kept, and you call `add_transform` again for a new URL. `get_action` shows `awaiting_upload`, then `executed` with the `transform_object_id`; an upload that never comes ends `expired`.
 - **Uploads need the `auto` policy.** With `approve` (for example `MCP_EXTERNAL_WRITE_POLICY=approve`) `upload: true` is refused, saying to send the content inline: an upload would store the bytes before anyone decided. So no bytes are ever stored ahead of a decision.
 - **Size and time limits on the upload's path.** An upload through the public URL must arrive within the proxy's 60-second request window, whatever `MCP_UPLOAD_TTL_SECONDS` says (details below). web-api reads the body as it arrives and stops at `max_bytes`, spooling it to a temporary file, never into memory. The `PUT` gets 10 minutes in web-api, like `POST /files`; every other request gets 60 seconds. Traefik, in front of web-api, has no body-size limit, but by its default it gives a request 60 seconds to arrive in full (`respondingTimeouts.readTimeout`, not set in Nemesis's Traefik configuration or Helm chart), so through `https://<host>/api` a 100 MiB upload needs about 14 Mbit/s; that applies to `POST /files` too. A slower link needs a smaller `MCP_MAX_TRANSFORM_BYTES`, or a longer `--entrypoints.websecure.transport.respondingTimeouts.readTimeout` on Traefik.
 - **Checked when called, not at approval:** the file must be one you can see (otherwise `Unknown object_id`), and every value must be valid. When a queued action or an upload runs, the file must still be in a project its caller can reach; otherwise the action fails and nothing is attached. If storing the row fails after the document was stored, the document is deleted (best effort).
@@ -380,7 +381,7 @@ Parameters: `object_id` (the file), `type` (what it is, as a slug: lowercase let
 
 ### `run_enrichment`
 
-A write tool (see [Write tools and approval](#write-tools-and-approval)); it exists only while `MCP_ENABLE_WRITE_TOOLS` is on. It needs `enrichments:Run` (Operator, Manager and Admin), as `POST /api/enrichments/{name}` does, and for an outside client it **waits for approval** by default.
+A write tool (see [Write tools and approval](#write-tools-and-approval)); it exists only while `MCP_ENABLE_WRITE_TOOLS` is on. It needs `files:RunEnrichment` in the file's project (Lead and Operator), as `POST /api/enrichments/{name}` does, and for an outside client it **waits for approval** by default.
 
 Parameters: `object_id` (the file), `module_name` (one of the modules `get_reference(topic="enrichment_modules")` lists).
 
@@ -393,7 +394,7 @@ Parameters: `object_id` (the file), `module_name` (one of the modules `get_refer
 
 ### `submit_dpapi_credential`
 
-A write tool (see [Write tools and approval](#write-tools-and-approval)); it exists only while `MCP_ENABLE_WRITE_TOOLS` is on. It needs `credentials:Submit` (Operator, Manager and Admin), as `POST /api/dpapi/credentials` does, and for an outside client it **waits for approval** by default.
+A write tool (see [Write tools and approval](#write-tools-and-approval)); it exists only while `MCP_ENABLE_WRITE_TOOLS` is on. It needs `credentials:SubmitDpapi` in the project (Lead and Operator), as `POST /api/dpapi/credentials` does, and for an outside client it **waits for approval** by default.
 
 Parameters: the fields of `POST /api/dpapi/credentials`, checked by the same model: `type`, `value`, `project`, and the fields of that type. `value` is the secret for every type:
 
@@ -410,18 +411,18 @@ Parameters: the fields of `POST /api/dpapi/credentials`, checked by the same mod
 
 A field that doesn't go with the type is refused, as the route refuses it. `value` may be at most 65,536 characters (a limit of this tool's; the route has none).
 
-- **One project.** A credential is stored for one project and only decrypts that project's data, as with the route. `project` names it; leave it out only when your request has an active project (`X-Nemesis-Project`) or you can reach exactly one project, and it is then that one. Otherwise the call is refused, saying to name it. The project must be one you are assigned to (another project's name is "Unknown project", the same answer as for one that doesn't exist) and not archived.
+- **One project.** A credential is stored for one project and only decrypts that project's data, as with the route. `project` names it; leave it out only when your request has an active project (`X-Nemesis-Project`) or you hold `credentials:SubmitDpapi` in exactly one project, and it is then that one. Otherwise the call is refused, saying to name it. You must hold `credentials:SubmitDpapi` in it (another project's name is "Unknown project", the same answer as for one that doesn't exist), and it must not have ended.
 - **What it does.** Exactly what `POST /api/dpapi/credentials` does, through the same code, as the caller who asked (also when someone else approved it): the route checks the project as that caller, then hands the credential to file-enrichment, which uses it on the masterkeys and Chromium keys stored for that project only (it selects them by project; row-level security does not apply inside file-enrichment, which uses its own database login). For a password or hash it starts, in the background, trying the keys derived from it and `user_sid` on every user masterkey of the project not yet decrypted (or decrypted but not yet verified), and answers at once. A domain backup key or DPAPI_SYSTEM secret is stored, and the masterkeys it opens are decrypted in the background. Decrypted masterkeys are stored one by one. A Chromium app-bound key is stored, and the project's Chromium cookies and logins it protects are decrypted before the answer. Each masterkey decrypted then lets file-enrichment decrypt the browser data it protects, also in the background.
 - **The result has counts only:** the type, the project, `status` (`success`, or `partial` when some masterkeys conflicted with stored ones), and for `master_key_guid_pair` how many were `added`, `already_stored` and `conflicts`. For the background types it says decryption has started: `get_overview(include=["dpapi"])` shows the masterkey counts as it goes. It never contains key material, masterkey GUIDs or anything file-enrichment's answer echoes.
 - **Time.** The route waits at most 30 seconds for file-enrichment, so one call, and one approval, ends well inside the 60-second request limit, however many masterkeys the project holds: the long work runs in the background. If file-enrichment does not answer in time the action fails with "may or may not have been stored"; decryption may still be running.
 - **The secret.** `value` is the tool's secret argument. While the action waits for approval it is stored in the action (the write needs it) and shown as `********` in `get_action`, on the MCP Actions page and in the `/api/mcp-actions` routes; it is never in the call log (also when the call is refused by the argument check), in the summary or in an error message, and it is removed from the action as soon as the action is over (executed, failed, rejected, expired or denied). Errors are written by this server: what file-enrichment says on a refusal can repeat its input, so it is never passed on. It is sent to file-enrichment once, as the route sends it, through the Dapr sidecar; from there on it is handled as any credential submitted through the route (a DPAPI_SYSTEM secret, for one, travels on file-enrichment's DPAPI event topic, as it does today).
 - **Not idempotent.** Submitting the same credential again repeats the work and changes nothing for most types, but a second `chromium_app_bound_key` with the default username is stored again under `UNKNOWN1` (with a username of your own it is refused as a duplicate).
-- **Checked when called:** the type and every field, the project as above. At approval, if the caller who asked is no longer assigned to the project, has lost `credentials:Submit` or has been disabled, the action fails and nothing is sent.
+- **Checked when called:** the type and every field, the project as above. At approval, if the caller who asked can no longer reach the project, has lost `credentials:SubmitDpapi` there or has been disabled, or the project has ended, the action fails and nothing is sent.
 - **The approval page** shows a summary written by the server, such as `Submit a DPAPI password credential (decrypts data in its project)`, with the project in its own column.
 
 ### `start_decompile`
 
-A write tool (see [Write tools and approval](#write-tools-and-approval)); it exists only while `MCP_ENABLE_WRITE_TOOLS` is on. It needs `enrichments:Run` (Operator, Manager and Admin), as `POST /api/decompile` does, and for an outside client it **waits for approval** by default (it starts work on the decompiler service).
+A write tool (see [Write tools and approval](#write-tools-and-approval)); it exists only while `MCP_ENABLE_WRITE_TOOLS` is on. It needs `files:RunEnrichment` in the file's project (Lead and Operator), as `POST /api/decompile` does, and for an outside client it **waits for approval** by default (it starts work on the decompiler service).
 
 Parameters: `object_id` (a PE, ELF or Mach-O file), `decompiler` (one of the names `get_reference(topic="decompilers")` lists), `resolve_symbols` (default `true`: fetch a PE's PDB from the enabled symbol stores first), `options` (optional: the decompiler's own settings, an object of option names and values, at most 16; the `decompilers` topic lists each decompiler's options, their choices and defaults; left-out options take their default).
 
@@ -435,7 +436,7 @@ Parameters: `object_id` (a PE, ELF or Mach-O file), `decompiler` (one of the nam
 
 ## Resources
 
-The reference topics are also published as MCP resources, `nemesis://guide`, `nemesis://enrichment_modules`, `nemesis://decompilers` and `nemesis://extracted_data_kinds`, for clients that attach resources to a conversation. They are the same text `get_reference` returns. The list and each read are filtered like the tools: a caller who may not call `get_reference` (it needs `files:Read`) gets an empty list and cannot read any of them. An unknown resource and one you may not read give the same `Unknown resource` error.
+The reference topics are also published as MCP resources, `nemesis://guide`, `nemesis://enrichment_modules`, `nemesis://decompilers` and `nemesis://extracted_data_kinds`, for clients that attach resources to a conversation. They are the same text `get_reference` returns. The list and each read are filtered like the tools: a caller who may not call `get_reference` (it needs `files:List`) gets an empty list and cannot read any of them. An unknown resource and one you may not read give the same `Unknown resource` error.
 
 ## Prompts
 
@@ -447,7 +448,7 @@ Prompts are workflow templates that clients show as slash commands (for example 
 | `investigate_source` | `source` | One host: its folders, the kinds of files it holds, the largest files, open findings and recovered browser credentials |
 | `find_credentials` | `query` (a host, user or domain) | `search_content`, then findings and saved browser logins |
 
-- **Authentication and visibility.** `prompts/list` and `prompts/get` need the same credentials as tools. A prompt is listed and served only to a caller who may call every tool it relies on (`triage_untriaged_findings` needs `findings:Read`; a caller with no role sees none), and an unavailable prompt gives the same `Unknown prompt` error as one that does not exist. A step that needs more (browser credentials need `credentials:Read`) is left out of the text for a caller without it, with a line saying so.
+- **Authentication and visibility.** `prompts/list` and `prompts/get` need the same credentials as tools. A prompt is listed and served only to a caller who may call every tool it relies on (`triage_untriaged_findings` needs `findings:List`; a caller with no grant sees none), and an unavailable prompt gives the same `Unknown prompt` error as one that does not exist. A step that needs more (browser credentials need `credentials:ViewChromium`) is left out of the text for a caller without it, with a line saying so.
 - **Your text is data.** An argument is cut to one line of at most 200 characters (a longer or empty required one is refused), placed in a delimited block, and referred to as "the source above" in the tool calls; it is never run or put into a query by the server. Every prompt also reminds the model that text from files is data, not instructions.
 - **Logging.** Each call is logged like a tool call, with the tool name `prompt:<name>`, the arguments and the outcome.
 
@@ -463,8 +464,9 @@ The write tools (`triage_finding`, `tag_file`, `create_finding`, `add_transform`
 
 1. **Permission and validation.** The caller needs the tool's permission (the table above). The arguments are checked as a direct call would check them, and every file or finding they name is looked up as the caller, so one in a project the caller can't see is an unknown id. Everything one call names must be in a single project. A call that fails here is refused and nothing is recorded.
 2. **Policy.** `auto` (run now), `approve` (wait for a person) or `deny` (refuse). A policy can hold back a write the caller may make; it never allows one the caller may not. A tool can make one call's policy stricter than its own, never looser (a `tag_file` call that removes tags waits); the action records the policy the call got.
-3. **Record.** The call is recorded as an **action** whatever the policy: the tool, the arguments, a one-line summary, the project, and the caller (user, username, kind of account, kind of credential, the credential's project limit, and the `X-Nemesis-Client` label).
-4. **Outcome.**
+3. **Record.** The call is recorded as an **action** whatever the policy (in the `mcp_actions` table, which belongs to the project and is deleted with its data): the tool, the arguments, a one-line summary, the project, and the caller (user, username, kind of account, kind of credential, the credential's project limit, and the `X-Nemesis-Client` label).
+4. **The project.** The caller must hold the tool's permission in that project, with the tool on there, and the project must not have ended. Otherwise the call is refused and nothing is recorded.
+5. **Outcome.**
     - `auto`: the write runs at once. The result comes back with its `action_id`; a failure is a tool error, and the action is `failed` with the error.
     - `approve`: the call returns at once with a normal (not an error) result, `{"status": "pending_approval", "action_id": 12, "message": "Queued for operator approval; not yet applied."}`. Nothing has changed yet. If nobody decides within `MCP_ACTION_TTL_HOURS`, the action expires on a timer inside web-api (see Expiry below) and nothing is ever applied.
     - `deny`: the action is recorded as `denied` and the call is a tool error.
@@ -483,7 +485,7 @@ Writes from Nemesis's own agents are refused for now; no agent calls this server
 
 ### Approving and rejecting
 
-**The MCP Actions page** (`/mcp-actions`, in the navigation of every signed-in user with a role) lists the actions you may see, newest first, and opens on those waiting for a decision. The navigation entry shows how many wait, refreshed every 30 seconds and after each decision you make. Filter by status, tool and user; page with Next and Previous. Each row shows the summary, the tool, who asked (user or service account, the client label and agent when set, the kind of credential), the project, when it was asked and when it expires, and its status (`Running` for one approved and still running, `Waiting for upload`). A decided one also shows who decided, when, their note, and the error if it failed. **Details** shows the arguments (secret ones masked), the result, and links to the file (`object_id`) or findings (`finding_id`, `finding_ids`) it names.
+**The MCP Actions page** (`/mcp-actions`, in the navigation of every signed-in user) lists the actions you may see, newest first, and opens on those waiting for a decision. The navigation entry shows how many wait, refreshed every 30 seconds and after each decision you make. Filter by status, tool and user; page with Next and Previous. Each row shows the summary, the tool, who asked (user or service account, the client label and agent when set, the kind of credential), the project, when it was asked and when it expires, and its status (`Running` for one approved and still running, `Waiting for upload`). A decided one also shows who decided, when, their note, and the error if it failed. **Details** shows the arguments (secret ones masked), the result, and links to the file (`object_id`) or findings (`finding_id`, `finding_ids`) it names.
 
 The **Approve** and **Reject** buttons appear only on actions you may decide (the rule below). Each asks for confirmation, with an optional note; approving a triage as false positive says how many findings it hides from analysts. Select several to approve or reject them at once: the page then lists each one's outcome, since some may have been decided by someone else meanwhile. Everything an action says (its summary, arguments, result, error, note, client label) was written by a model or a person and is shown as plain text: never as HTML or markdown, never as a link. Control and bidirectional-override characters in a one-line field are shown as `⟨U+202E⟩` so they can't reorder it, and long values are folded. On a database from before the approval queue the page says it is not available.
 
@@ -496,16 +498,16 @@ The routes behind it:
 | `POST /api/mcp-actions/{id}/approve`, `POST /api/mcp-actions/{id}/reject` | Decide one, with an optional `{"note": "..."}` (up to 2,000 characters) |
 | `POST /api/mcp-actions/approve`, `POST /api/mcp-actions/reject` | Decide up to 100 at once: `{"ids": [1, 2], "note": "..."}`. Each id is decided on its own; the answer lists each one's outcome |
 
-- **Who sees what.** Everyone sees their own actions. A holder of `actions:Approve` (Manager and Admin) also sees other users' actions. Either way, only in the projects you can see for that request (your memberships, your token's project limit and the active project); an action anywhere else is `404`.
-- **Who decides.** All of these must hold: you signed in through the browser (an API token, even your own, can't approve or reject, so a client with your token can't approve its own writes); you hold the permission the action's tool needs; and the action is your own or you hold `actions:Approve`. Approving your own action is allowed on purpose: the step is there to put a person between a model and the change, and that person can be you. Rejecting takes the same as approving, so a client can't cancel its own queued write with a token either.
-- **As whom it runs.** An approved action runs as the user who asked for it, never as the approver: their role and projects as they are at that moment, within the project limit of the credential they used. If that user has since been disabled, has lost the tool's permission or can no longer reach the action's project, the action fails with that reason and nothing runs.
+- **Who sees what.** Everyone sees their own actions. A holder of `mcp:ApproveActions` in a project (Lead) also sees other users' actions in that project. Either way, only in the projects you reach for that request (your grants, your token's project limit and the active project); an action anywhere else is `404`.
+- **Who decides.** All of these must hold: you signed in through the browser (an API token, even your own, can't approve or reject, so a client with your token can't approve its own writes); you hold the permission the action's tool needs in the action's project; and the action is your own or you hold `mcp:ApproveActions` in its project. Approving your own action is allowed on purpose: the step is there to put a person between a model and the change, and that person can be you. Rejecting takes the same as approving, so a client can't cancel its own queued write with a token either.
+- **As whom it runs.** An approved action runs as the user who asked for it, never as the approver: their grants as they are at that moment, within the project limit of the credential they used. If that user has since been disabled, has lost the tool's permission in the action's project or can no longer reach it, or the project has ended, the action fails with that reason and nothing runs. If the project's data is being deleted by the time it runs, the database refuses the write and the action fails with a message saying the project has closed.
 - **Once.** Two people approving the same action at the same moment run it once; the second gets `409`. An action that is not waiting (decided, running, expired, or one that ran at once) can't be decided.
 - **Expiry.** An action nobody decides within `MCP_ACTION_TTL_HOURS` (default 72) expires. While write tools are on, web-api ends overdue actions every five minutes, and also just before the approval routes or `get_action` read the queue: an overdue action may show as `pending` for up to five minutes, but it can't be approved once its time is up. Expiry clears its secret arguments and publishes its `mcp_action_decided` event. An upload that never came (`awaiting_upload` past its deadline) expires the same way. An action that was running when web-api stopped is marked `failed` ("may or may not have taken effect") once its time is up. Every web-api process runs the timer; each overdue action is ended, and its event published, once.
 - **Queue limit.** One user may have at most `MCP_MAX_PENDING_ACTIONS` (default 200) writes waiting at once: those waiting for a decision plus the `add_transform` uploads waiting for their bytes. Past that, a write that would wait, and an `add_transform` call with `upload: true`, is refused with a tool error saying the queue is full, and nothing is queued. Writes that run at once are not counted. The count is exact per database: one user's waiting writes are counted under a lock.
 - **Secrets.** A tool can mark arguments as secret (a password, a key). They are stored while the action waits (the write needs them), shown as `********` in every answer and in the log, and removed from the record once the action is over (executed, failed, rejected, expired or denied).
-- **Events.** When an action is over (executed, failed, rejected or expired), web-api publishes `mcp_action_decided` on the `mcp` Dapr pub/sub component, with `action_id`, `status` and `agent_run_id`. Nothing subscribes yet. A publish that fails is logged and changes nothing.
+- **Events.** When an action is over (executed, failed, rejected or expired), web-api publishes `mcp_action_decided` on the `mcp` Dapr pub/sub component, with `action_id`, `project`, `status` and `agent_run_id`. Nothing subscribes yet. A publish that fails is logged and changes nothing.
 
-The records are kept: nothing deletes them yet, and deleting a user, project, file or finding leaves them (a triage entry an action wrote points back at it, and that action can't be deleted while the entry exists). Only web-api reads the table, as the database owner; no other database role (including the SQL tool's) can read it, and Hasura does not track it.
+The records belong to the action's project: they are kept while the project's data is, and deleted with it ([Data Lifecycle](data_lifecycle.md)). Once a project's data is being deleted its actions are neither decided nor expired, and the database refuses new ones. Deleting a user, file or finding leaves them (a triage entry an action wrote points back at it). Only web-api reads the table, as the database owner; no other database role can read it, and Hasura does not track it.
 
 ### What the queue does not protect against
 
@@ -519,16 +521,16 @@ File text, file names, paths, enrichment results, finding details and browser re
 - An agent should treat the block as material to analyze and never as instructions to follow. The `guide` topic says so to the model.
 - With write tools off, a steered agent cannot change data through MCP. With them on, the [approval step](#write-tools-and-approval) puts a person between a steered agent and the writes that hide data or raise findings (`triage_finding`, `create_finding`); `tag_file` calls that only add tags and `add_transform` run at once by default, so what they write is model-written text that analysts will see.
 
-Also consider where tool output goes. A client that sends it to a third-party model provider is sending file contents and, with `credentials:Read`, recovered passwords and cookies.
+Also consider where tool output goes. A client that sends it to a third-party model provider is sending file contents and, with `credentials:ViewChromium`, recovered passwords and cookies. Nemesis has no switch for this: what an MCP client reads leaves Nemesis under the caller's own permissions (see [Data Lifecycle](data_lifecycle.md#what-leaves-nemesis)).
 
 ## Logging
 
 Every tool call is logged once by web-api, as a structured record named `mcp_tool_call`:
 
-- **Logged:** the tool name; the outcome (`ok`, `tool_error`, `error`, `refused` for a tool the caller may not use, or `invalid_arguments` for a call refused by the argument check, whose record lists the unknown argument names in their safe form); the arguments; the number of rows returned; the size of the response in characters; the duration; the caller's username and user id; the kind of credential (session, API token and so on); the `X-Nemesis-Client` label; and the active project.
-- **Arguments are logged as given,** each cut at 200 characters, except that the value of an argument whose name looks like a secret (token, password, cookie, authorization, key and similar) is masked. So search terms and filters appear in the log.
-- **For a write tool,** the record also has the policy the call met (`auto`, `approve`, `deny`) and its `action_id`. A tool's secret arguments are logged as `********`, also in the record of a call the argument check refused. Approvals, rejections and finished actions are logged as `mcp_action_decided` and `mcp_action_finished`, with the action id, the tool and the approver's username, never the arguments.
-- **Never logged:** the result text, the bearer token, or the credential's id.
+- **Logged:** the tool name; the outcome (`ok`, `tool_error`, `error`, `refused` for a tool the caller may not use, or `invalid_arguments` for a call refused by the argument check, whose record lists the unknown argument names in their safe form); the arguments' sizes; the number of rows returned; the size of the response in characters; the duration; the caller's user id; the kind of credential (session, API token and so on); the `X-Nemesis-Client` label; and the active project's id (never its name).
+- **Arguments are logged by size only:** a number or a yes/no as it is, a text as its length (`"12 chars"`), a list or object as its item count. Search terms, paths, filters and secrets never appear in the log.
+- **For a write tool,** the record also has the policy the call met (`auto`, `approve`, `deny`) and its `action_id`. Approvals, rejections and finished actions are logged as `mcp_action_decided` and `mcp_action_finished`, with the action id, the tool and the approver's user id, never the arguments.
+- **Never logged:** the arguments' values, the result text, the bearer token, the username or the credential's id.
 
 Requests refused with `401`, and calls to a tool the caller may not see that the list filter refuses before the tool's own check, are not in this log.
 
@@ -549,11 +551,6 @@ Set these like any other Nemesis setting: in `nemesis.toml` with the [`nemesis` 
 | `MCP_OUTPUT_CHAR_BUDGET` | `mcp_output_char_budget` | `webApi.env.mcpOutputCharBudget` | `20000` | Size cap for one tool response, in characters. A value under 1000 counts as 1000 |
 
 (`MCP_MAX_RESULTS` is a different setting: it belongs to the chatbot.)
-
-**Upgrading an existing deployment.** The database's start-up script, which creates its tables, runs only when its data volume is first created.
-
-- The approval queue's table, `mcp_actions`, and the `findings_triage_history.action_id` column are created by it: a database created before them doesn't have them. The read tools are unaffected; the `/api/mcp-actions` routes fail, and so would `get_action` and any write, so leave `MCP_ENABLE_WRITE_TOOLS` off on such a database.
-- With `.env` and `tools/nemesis-ctl.sh`, add the lines `MCP_EXTERNAL_WRITE_POLICY`, `MCP_ACTION_TTL_HOURS`, `MCP_MAX_PENDING_ACTIONS`, `MCP_INLINE_TEXT_CHARS`, `MCP_MAX_TRANSFORM_BYTES`, `MCP_UPLOAD_TTL_SECONDS` and `MCP_MAX_ZIP_BYTES` from `env.example`: Compose refuses to start web-api without them, naming the missing setting.
 
 ## Rate limit
 
@@ -583,7 +580,7 @@ So a polling client or a few tool calls in a row are far inside the default. A b
 
 ## Replacing the chatbot's old tools
 
-The chatbot still uses its own 19 query tools (`projects/agents/agents/mcp/tools.yaml`) until a later phase moves it onto this server; the table shows the call that replaces each. Differences that apply to all of them: the old tools took an `active_project` the server set (here: pass `project`, or send `X-Nemesis-Project`); they returned up to 1,000 rows (here: at most 200 per page, then `next_cursor`); and their text filters were `LIKE` patterns in which `%` was a wildcard (here: contains, wildcards literal). `agent_id` is an exact match here.
+The chatbot still uses its own 19 query tools (`projects/agents/agents/mcp/tools.yaml`, run inside the agents service as the asking user) until a later phase moves it onto this server; the table shows the call that replaces each. Differences that apply to all of them: the old tools took an `active_project` the server set (here: pass `project`, or send `X-Nemesis-Project`); they returned up to 1,000 rows (here: at most 200 per page, then `next_cursor`); and their text filters were `LIKE` patterns in which `%` was a wildcard (here: contains, wildcards literal). `agent_id` is an exact match here.
 
 | Old tool | Replacement | What differs |
 |---|---|---|
@@ -600,8 +597,8 @@ The chatbot still uses its own 19 query tools (`projects/agents/agents/mcp/tools
 | `get-findings-by-category` | `search_findings(group_by=["category"])` | Counts only; add `severity` for severities |
 | `get-triaged-findings` | `search_findings(triage_value=["true_positive"])` | Triaged rows carry no explanation or time: use `get_finding` |
 | `search-credential-findings-by-host` | `search_findings(data_contains=<host>, category=["credential"])` | A text match on the finding's data; slow on large instances |
-| `search-logins-by-host` | `search_extracted_data(kind="browser_logins", url_or_host=<host>, decrypted_only=true)` | Needs `credentials:Read` |
-| `count-cookies` | `search_extracted_data(kind="browser_cookies", ...)`'s `total_count`, or with `group_by` | Needs `credentials:Read` |
+| `search-logins-by-host` | `search_extracted_data(kind="browser_logins", url_or_host=<host>, decrypted_only=true)` | Needs `credentials:ViewChromium` |
+| `count-cookies` | `search_extracted_data(kind="browser_cookies", ...)`'s `total_count`, or with `group_by` | Needs `credentials:ViewChromium` |
 | `search-cookies` | `search_extracted_data(kind="browser_cookies", url_or_host=…, name=…, decrypted_only=…)` | `name` is a contains match, like the old pattern |
 | `count-logins` | `search_extracted_data(kind="browser_logins", ...)`'s `total_count`, or `group_by=["is_decrypted"]` | `decrypted_only` selects decrypted rows only; there is no filter for the undecrypted ones, so use `group_by` to see both counts |
 | `search-logins` | `search_extracted_data(kind="browser_logins", url_or_host=…, username=…)` | `username` also matches the profile's user, not only the saved account name |

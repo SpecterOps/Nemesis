@@ -18,7 +18,7 @@ spec:
       labels:
         {{- include "nemesis.selectorLabels" (dict "name" "document-conversion" "context" .) | nindent 8 }}
       annotations:
-        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.documentConversion.dapr.appId "appPort" (toString .Values.documentConversion.port) "config" .Values.documentConversion.dapr.config "sidecarImage" .Values.dapr.sidecarImage "maxRequestSizeMB" "1024") | nindent 8 }}
+        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.documentConversion.dapr.appId "appPort" (toString .Values.documentConversion.port) "config" .Values.documentConversion.dapr.config "sidecarImage" .Values.dapr.sidecarImage "appTokenSecret" "nemesis-document-conversion-app-token" "maxRequestSizeMB" "1024") | nindent 8 }}
     spec:
       {{- include "nemesis.podDns" $ | nindent 6 }}
       serviceAccountName: document-conversion
@@ -54,6 +54,12 @@ spec:
             - name: DAPR_GRPC_PORT
               value: "50001"
             {{- include "nemesis.daprApiTokenEnv" . | nindent 12 }}
+            # What the sidecar presents on the calls it makes to this app (dapr.io/app-token-secret)
+            - name: APP_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: nemesis-document-conversion-app-token
+                  key: token
             - name: DAPR_HTTP_PORT
               value: "3500"
             - name: NEMESIS_MONITORING

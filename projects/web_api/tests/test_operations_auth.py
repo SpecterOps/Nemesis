@@ -12,7 +12,7 @@ from fastapi import HTTPException
 from web_api.auth import operations
 
 EXPIRES = datetime(2030, 1, 2, 3, 4, 5, tzinfo=UTC)
-OPERATOR = make_principal(Permission.SYSTEM_OPERATE, Permission.PROJECTS_ACCESS_ALL)
+OPERATOR = make_principal(Permission.SYSTEM_OPERATE)
 
 
 @pytest.fixture

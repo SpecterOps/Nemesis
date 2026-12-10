@@ -35,19 +35,27 @@ sidecar refuses every other caller's certificate:
 
 | App | May be invoked by |
 | --- | --- |
-| file-enrichment, decompiler-service, alerting, housekeeping | web-api |
-| agents | web-api, alerting |
+| web-api | file-enrichment, document-conversion, titus-scanner, dotnet-service, decompiler-service, agents: only the project key route (`/internal/object-keys`); housekeeping: only `/internal/projects/expunge` |
+| file-enrichment, decompiler-service | web-api; housekeeping: only `/internal/projects/expunge` |
+| document-conversion | housekeeping: only `/internal/projects/expunge` |
+| alerting, housekeeping | web-api |
+| agents | web-api, alerting; housekeeping: only `/internal/projects/expunge` |
 | gotenberg | web-api, file-enrichment, document-conversion, agents |
-| web-api, document-conversion, titus-scanner, dotnet-service | no app |
+| titus-scanner, dotnet-service | no app |
 
 (`infra/dapr/configuration/`; Helm builds its configurations and the sidecars' NetworkPolicies from one list,
 `nemesis.daprInvokeCallers`.) The workflow access policy (`infra/dapr/components/workflow_access.yaml`;
 Helm: `templates/dapr/workflow-access-policy.yaml`) lets no app start, read, signal, terminate, purge or rerun
 another app's workflows or schedule its activities; each app runs and manages only its own.
 
-web-api is the only app that checks the token its sidecar presents (`APP_API_TOKEN`) on its internal routes. That
-token, `DAPR_APP_API_TOKEN`, is its own secret, held only by web-api and its sidecar: the other apps hold the
-Dapr API token (`DAPR_API_TOKEN`), which their sidecars accept only on loopback.
+web-api, agents, file-enrichment, document-conversion and decompiler-service check the token their sidecar presents
+(`APP_API_TOKEN`) on their internal routes, so a container that reaches their app port directly can't call those
+routes. Each has its own token, held only by the app and its sidecar: `DAPR_APP_API_TOKEN` (web-api),
+`AGENTS_APP_API_TOKEN`, `FILE_ENRICHMENT_APP_API_TOKEN`, `DOCUMENT_CONVERSION_APP_API_TOKEN` and
+`DECOMPILER_APP_API_TOKEN` (on Kubernetes: `credentials.daprAppApiToken`, `credentials.agentsAppApiToken`,
+`credentials.fileEnrichmentAppApiToken`, `credentials.documentConversionAppApiToken` and
+`credentials.decompilerAppApiToken`, generated when empty). An app without its token configured refuses its internal
+routes. The other apps hold the Dapr API token (`DAPR_API_TOKEN`), which their sidecars accept only on loopback.
 
 ## Object store identities
 
@@ -183,6 +191,10 @@ docker compose logs egress-proxy | grep "forbidden by rule"
   object store, through the `storage` role's listener). The same goes for a single sign-on provider at a private
   address, and for a connector at one: see the `sso` and `connectors` roles above.
 - Titus can't validate credentials over protocols other than HTTP(S) (database or SSH logins, for example).
+- Secret validation also needs the project's **Secret validation** switch (off in new projects): Titus validates the
+  secrets of a file only when the message file-enrichment sends it says the project allows it
+  ([Data Lifecycle](data_lifecycle.md#what-leaves-nemesis)). The proxy logs each connection's destination host, and
+  a validated secret's host can come from the scanned file.
 - Development files (`compose.override.yaml`, `docker-compose.debug.yml`) publish ports, so the services they publish
   also join a routed `dev-host` network. Don't use them in production.
 

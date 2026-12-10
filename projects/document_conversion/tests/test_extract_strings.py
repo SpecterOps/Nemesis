@@ -83,10 +83,12 @@ class _Storage:
         self.fail_upload = False
 
     @asynccontextmanager
-    async def download(self, object_id):
+    async def download(self, object_id, *, project):
+        assert project, "storage calls name the project"
         yield SimpleNamespace(name=str(self.source))
 
-    async def upload_file(self, path):
+    async def upload_file(self, path, *, project):
+        assert project, "storage calls name the project"
         self.upload_paths.append(path)
         if self.fail_upload:
             raise ConnectionError("s3 down")
@@ -108,7 +110,9 @@ def activity(monkeypatch, tmp_path):
     tracking = SimpleNamespace(update_enrichment_results=AsyncMock())
     monkeypatch.setattr(es.global_vars, "tracking_service", tracking)
     monkeypatch.setattr(
-        es, "get_file_enriched_async", AsyncMock(return_value=SimpleNamespace(object_id=uuid4(), is_container=False))
+        es,
+        "get_file_enriched_async",
+        AsyncMock(return_value=SimpleNamespace(object_id=uuid4(), project="p1", is_container=False)),
     )
 
     async def run(source, fail_upload=False):

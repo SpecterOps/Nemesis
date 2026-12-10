@@ -161,13 +161,13 @@ def investigate_source(server: NemesisMcp, source: str | None) -> str:
         )
     if _can(server, "search_extracted_data"):
         kinds = ["browser_logins", "browser_cookies"]
-        if _principal().has(Permission.CREDENTIALS_READ):
+        if _principal().has(Permission.CREDENTIALS_VIEW_CHROMIUM):
             steps.append(
                 f"Credentials recovered from it: {call('search_extracted_data', kind=kinds[0], **scoped)} and "
                 f"{call('search_extracted_data', kind=kinds[1], **scoped, decrypted_only=True)}."
             )
         else:
-            steps.append("Browser credentials are not available to you (they need credentials:Read): say so.")
+            steps.append("Browser credentials are not available to you (they need credentials:ViewChromium): say so.")
     steps.append("Summarize: what the host is, what is notable, what looks like credentials, what to look at next.")
     return _lines(
         "Investigate one source (usually a host) in Nemesis.",
@@ -192,13 +192,13 @@ def find_credentials(server: NemesisMcp, query: str | None) -> str:
             f"credential-type findings: {call('search_findings', category=['credential'])}."
         )
     if _can(server, "search_extracted_data"):
-        if _principal().has(Permission.CREDENTIALS_READ):
+        if _principal().has(Permission.CREDENTIALS_VIEW_CHROMIUM):
             steps.append(
                 f"Search saved browser logins: {call('search_extracted_data', kind='browser_logins', url_or_host=Ref('the query above'))} "
                 f"and {call('search_extracted_data', kind='browser_logins', username=Ref('the query above'))}."
             )
         else:
-            steps.append("Browser logins are not available to you (they need credentials:Read): say so.")
+            steps.append("Browser logins are not available to you (they need credentials:ViewChromium): say so.")
     steps.append(
         "Report what you found per place (content, findings, browser logins) with the file path for each, and what "
         "you could not search. Quote only what is needed."

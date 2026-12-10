@@ -4,8 +4,8 @@ import { describe, it } from 'vitest';
 import { currentProject, getActiveProject, onActiveProjectChange, projectPrompt, setActiveProject, whenActiveProjectKnown } from './activeProject.js';
 import { clearSession, setSession } from './session.js';
 
-const open = (/** @type {string} */ name) => ({ name, archived: false });
-const archived = (/** @type {string} */ name) => ({ name, archived: true });
+const open = (/** @type {string} */ name) => ({ name, phase: 'active' });
+const ended = (/** @type {string} */ name) => ({ name, phase: 'retention' });
 
 describe('currentProject', () => {
   it('is none while the projects load, or when there are none', () => {
@@ -13,13 +13,13 @@ describe('currentProject', () => {
     assert.equal(currentProject('alpha', []), '');
   });
 
-  it('keeps the stored choice while the user can reach it, archived or not', () => {
+  it('keeps the stored choice while the user can reach it, ended or not', () => {
     assert.equal(currentProject('beta', [open('alpha'), open('beta')]), 'beta');
-    assert.equal(currentProject('old', [open('alpha'), archived('old')]), 'old');
+    assert.equal(currentProject('old', [open('alpha'), ended('old')]), 'old');
   });
 
   it('is none, never a project picked for the user, when there is no choice or it is out of reach', () => {
-    assert.equal(currentProject('gone', [archived('old'), open('alpha'), open('beta')]), '');
+    assert.equal(currentProject('gone', [ended('old'), open('alpha'), open('beta')]), '');
     assert.equal(currentProject('', [open('alpha')]), '');
   });
 });
@@ -32,8 +32,8 @@ describe('projectPrompt', () => {
     assert.equal(projectPrompt('gone', []).lost, 'gone');
   });
 
-  it('offers the open projects first, then the archived ones', () => {
-    const { choices } = projectPrompt('', [archived('old'), open('alpha'), open('beta')]);
+  it('offers the projects taking data first, then the ended ones', () => {
+    const { choices } = projectPrompt('', [ended('old'), open('alpha'), open('beta')]);
     assert.deepEqual(choices.map((p) => p.name), ['alpha', 'beta', 'old']);
     assert.deepEqual(projectPrompt('', []).choices, []);
   });

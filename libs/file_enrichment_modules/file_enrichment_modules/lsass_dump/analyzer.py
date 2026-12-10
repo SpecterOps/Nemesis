@@ -91,9 +91,7 @@ class LsassDumpParser(EnrichmentModule):
         """
         file_size = os.path.getsize(dump_file_path)
         if file_size > self.size_limit:
-            logger.warning(
-                "Skipping oversized LSASS dump", file_name=target_hostname, size=file_size, max_size=self.size_limit
-            )
+            logger.warning("Skipping oversized LSASS dump", size=file_size, max_size=self.size_limit)
             return None
 
         try:
@@ -106,7 +104,7 @@ class LsassDumpParser(EnrichmentModule):
                 memory_limit=LSASS_PARSE_MEMORY_LIMIT_BYTES,
             )
         except (TimeoutError, IsolatedCallError) as e:
-            logger.warning("LSASS dump parsing failed or timed out", file_name=target_hostname, error=str(e)[:300])
+            logger.warning("LSASS dump parsing failed or timed out", error=type(e).__name__)
             return None
 
         parsed["masterkey_conflicts"] = await self._store_masterkeys(parsed.get("dpapi_masterkeys", []), project)
@@ -146,7 +144,9 @@ class LsassDumpParser(EnrichmentModule):
                 )
                 conflicts.append(masterkey_conflict_details(e))
             except Exception as e:
-                logger.warning(f"Inserting master key failed, skipping masterkey database update. Error: {e}")
+                logger.warning(
+                    f"Inserting master key failed, skipping masterkey database update. Error: {type(e).__name__}"
+                )
         return conflicts
 
     async def _create_finding_summary(
@@ -317,7 +317,7 @@ class LsassDumpParser(EnrichmentModule):
                 tmp_display_file.write(display)
                 tmp_display_file.flush()
 
-                object_id = await self.storage.upload_file(tmp_display_file.name)
+                object_id = await self.storage.upload_file(tmp_display_file.name, project=file_enriched.project)
 
                 displayable_parsed = Transform(
                     type="displayable_parsed",
@@ -343,7 +343,7 @@ class LsassDumpParser(EnrichmentModule):
             return await self._analyze_lsass_dump_file(file_path, file_enriched)
         else:
             # Download the file to a temporary location
-            async with self.storage.download(file_enriched.object_id) as temp_file:
+            async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
                 return await self._analyze_lsass_dump_file(temp_file.name, file_enriched)
 
 

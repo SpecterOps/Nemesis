@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { beforeEach, describe, it, vi } from 'vitest';
 
-import { apiFetch, apiJson, errorDetail, sameOriginPath, suggestedFilename, withAuthorization } from './api.js';
+import { setActiveProject } from './activeProject.js';
+import { apiFetch, apiJson, errorDetail, fileSaveUrl, httpError, isAssistantsOff, onProjectAccessEnded, sameOriginPath, suggestedFilename, withAuthorization } from './api.js';
 import { clearSession, getToken, onSessionChange, parseSession, setSession } from './session.js';
 
 const ORIGIN = 'https://nemesis.example.test';
@@ -121,7 +122,7 @@ describe('apiFetch', () => {
     fetchMock.mockImplementation(async () => respond(401));
     await apiFetch('/api/auth/login', { method: 'POST' });
     await apiFetch('/api/auth/sso/token', { method: 'POST' });
-    fetchMock.mockImplementation(async () => respond(403, { detail: 'Missing permission: files:Read' }));
+    fetchMock.mockImplementation(async () => respond(403, { detail: 'Missing permission: files:List' }));
     await apiFetch('/api/files');
     fetchMock.mockImplementation(async () => respond(500));
     await apiFetch('/api/files');
@@ -142,6 +143,31 @@ describe('apiFetch', () => {
     setSession({ token: 'nms_t', expires_at: new Date(Date.now() - 1000).toISOString() });
     await apiFetch('/api/files');
     assert.equal(fetchMock.mock.calls[0][1].headers.has('Authorization'), false);
+  });
+
+  it('tells the listeners when the access to the active project has ended, naming it', async () => {
+    setSession({ token: 'nms_t', expires_at: FUTURE });
+    setActiveProject('alpha');
+    /** @type {string[]} */
+    const ended = [];
+    const stop = onProjectAccessEnded((project) => ended.push(project));
+    fetchMock.mockImplementation(async () => respond(403, { detail: 'project_access_ended' }));
+    const response = await apiFetch('/api/files');
+    // The caller still reads the answer
+    assert.deepEqual(await response.json(), { detail: 'project_access_ended' });
+    fetchMock.mockImplementation(async () => respond(403, { detail: 'Missing permission: files:Upload' }));
+    await apiFetch('/api/files');
+    stop();
+    setActiveProject('');
+    assert.deepEqual(ended, ['alpha']);
+    assert.equal(getToken(), 'nms_t');
+  });
+
+  it('says plainly that the access has ended', async () => {
+    setActiveProject('alpha');
+    fetchMock.mockImplementation(async () => respond(403, { detail: 'project_access_ended' }));
+    await assert.rejects(apiJson('/api/files'), { message: 'Your access to this project has ended.', status: 403 });
+    setActiveProject('');
   });
 });
 
@@ -189,5 +215,20 @@ describe('suggestedFilename', () => {
     assert.equal(suggestedFilename(withDisposition('attachment; filename="report.pdf"')), 'report.pdf');
     assert.equal(suggestedFilename(withDisposition("attachment; filename*=UTF-8''r%C3%A9sum%C3%A9.txt")), 'résumé.txt');
     assert.equal(suggestedFilename(new Response('')), null);
+  });
+});
+
+describe('fileSaveUrl', () => {
+  it('asks the server to save the file, naming it by its object id only', () => {
+    assert.equal(fileSaveUrl('abc'), '/api/files/abc?download=true');
+  });
+});
+
+describe('isAssistantsOff', () => {
+  it("recognizes the server's refusal while the AI assistants are off, in plain words", async () => {
+    const error = await httpError(Response.json({ detail: 'assistants_off' }, { status: 409 }));
+    assert.equal(isAssistantsOff(error), true);
+    assert.match(error.message, /^AI assistants are switched off for this project or for the whole deployment\./);
+    assert.equal(isAssistantsOff(await httpError(Response.json({ detail: 'conflict' }, { status: 409 }))), false);
   });
 });

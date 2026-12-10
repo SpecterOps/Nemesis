@@ -1,13 +1,14 @@
 import { useUser } from '@/contexts/UserContext';
+import { closedReason, projectLabel, takesData } from '@/utils/projectLifecycle';
 
 /**
- * Pick one of the signed-in user's projects: the open ones, and with `includeArchived` the archived ones too (they
- * can be looked at, but take no new data).
- * @param {{ id?: string, value: string, onChange: (project: string) => void, className?: string, required?: boolean, includeArchived?: boolean }} props
+ * Pick one of the signed-in user's projects: those taking new data, and with `includeClosed` the others too (they can
+ * be looked at).
+ * @param {{ id?: string, value: string, onChange: (project: string) => void, className?: string, required?: boolean, includeClosed?: boolean }} props
  */
-const ProjectSelect = ({ id, value, onChange, className = '', required = false, includeArchived = false }) => {
+const ProjectSelect = ({ id, value, onChange, className = '', required = false, includeClosed = false }) => {
   const { projects, projectsLoaded } = useUser();
-  const shown = includeArchived ? projects : projects.filter((p) => !p.archived);
+  const shown = includeClosed ? projects : projects.filter(takesData);
   if (projectsLoaded && shown.length === 0) {
     return (
       <p id={id} className="text-sm text-amber-700 dark:text-amber-400 py-2">
@@ -27,7 +28,7 @@ const ProjectSelect = ({ id, value, onChange, className = '', required = false, 
         <option value="">{projectsLoaded ? 'Select a project' : 'Loading projects...'}</option>
       )}
       {shown.map((p) => (
-        <option key={p.name} value={p.name}>{p.archived ? `${p.name} (archived)` : p.name}</option>
+        <option key={p.name} value={p.name}>{projectLabel(p)}</option>
       ))}
     </select>
   );
@@ -45,7 +46,7 @@ export const ActiveProjectSelect = ({ id = 'active-project', className = '' }) =
       value={project}
       onChange={(value) => value && setProject(value)}
       className={className}
-      includeArchived
+      includeClosed
     />
   );
 };
@@ -54,12 +55,12 @@ export default ProjectSelect;
 
 /**
  * The active project, shown where new data is submitted: it goes there. Changing it (on the Dashboard) reloads the
- * pages, so it isn't changed in the middle of a form. An archived project takes no new data.
+ * pages, so it isn't changed in the middle of a form. A project that has ended takes no new data.
  * @param {{ id?: string }} props
  */
 export const ActiveProjectField = ({ id }) => {
   const { project, projects, projectsLoaded } = useUser();
-  const archived = projects.find((p) => p.name === project)?.archived ?? false;
+  const active = projects.find((p) => p.name === project);
   if (projectsLoaded && !project) {
     return (
       <p id={id} className="text-sm text-amber-700 dark:text-amber-400 py-2">
@@ -71,15 +72,15 @@ export const ActiveProjectField = ({ id }) => {
     <div id={id} className="py-2 text-sm">
       <span className="font-medium text-gray-900 dark:text-gray-100">{project || 'Loading...'}</span>{' '}
       <a href="/" className="text-blue-600 dark:text-blue-400 hover:underline">change on the Dashboard</a>
-      {archived && (
-        <p className="mt-1 text-amber-700 dark:text-amber-400">This project is archived and takes no new data.</p>
+      {active && !takesData(active) && (
+        <p className="mt-1 text-amber-700 dark:text-amber-400">{closedReason(active)}</p>
       )}
     </div>
   );
 };
 
-/** Whether new data can go to the active project (it exists and isn't archived). */
+/** Whether new data can go to the active project (it exists and hasn't ended). */
 export const useActiveProjectOpen = () => {
   const { project, projects } = useUser();
-  return projects.some((p) => p.name === project && !p.archived);
+  return projects.some((p) => p.name === project && takesData(p));
 };

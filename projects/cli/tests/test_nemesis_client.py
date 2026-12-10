@@ -66,9 +66,7 @@ def make_config() -> NemesisConfig:
 
 
 def make_metadata() -> FileMetadata:
-    return FileMetadata(
-        agent_id="agent", project="project", timestamp=datetime.now(UTC), expiration=datetime.now(UTC), path="file.txt"
-    )
+    return FileMetadata(agent_id="agent", project="project", timestamp=datetime.now(UTC), path="file.txt")
 
 
 @pytest.mark.asyncio
@@ -76,8 +74,8 @@ async def test_metadata_helper_is_synchronous():
     cfg = make_config()
     metadata = NemesisClient(cfg).create_file_metadata("x", "a", "p")
     assert metadata.path == "x"
-    assert metadata.timestamp is not None and metadata.expiration is not None
-    assert abs(metadata.expiration - metadata.timestamp - timedelta(days=cfg.expiration_days)) < timedelta(seconds=1)
+    assert metadata.timestamp is not None
+    assert abs(metadata.timestamp - datetime.now(UTC)) < timedelta(seconds=5)
     assert metadata.timestamp.utcoffset() == timedelta(0)
 
 
@@ -494,27 +492,22 @@ async def test_upload_limit_is_four_and_event_loop_stays_responsive(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_info_and_yara_methods_return_typed_errors():
+async def test_info_method_returns_typed_errors():
     async def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(503)
 
     async with NemesisClient(make_config(), transport=httpx.MockTransport(handler)) as client:
         assert isinstance(await client.get_api_info(), ErrorResponse)
-        assert isinstance(await client.reload_yara_rules(), ErrorResponse)
 
 
 @pytest.mark.asyncio
-async def test_info_and_yara_success_responses_are_typed():
-    async def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/api/":
-            return httpx.Response(200, json={"name": "Nemesis", "version": "2.0"})
-        return httpx.Response(200, json={"message": "reloaded"})
+async def test_info_success_response_is_typed():
+    async def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"name": "Nemesis", "version": "2.0"})
 
     async with NemesisClient(make_config(), transport=httpx.MockTransport(handler)) as client:
         info = await client.get_api_info()
-        yara = await client.reload_yara_rules()
     assert info.name == "Nemesis"
-    assert yara.message == "reloaded"
 
 
 @pytest.mark.asyncio
@@ -539,10 +532,8 @@ async def test_async_client_is_required_for_requests():
 
 
 @pytest.mark.asyncio
-async def test_preview_upload_hashes_file_without_returning_a_remote_id(tmp_path: Path, caplog):
-    import logging
+async def test_preview_upload_hashes_file_without_returning_a_remote_id(tmp_path: Path, capsys):
 
-    caplog.set_level(logging.INFO)
     file_path = tmp_path / "sample.bin"
     file_path.write_bytes(b"preview")
 
@@ -553,7 +544,7 @@ async def test_preview_upload_hashes_file_without_returning_a_remote_id(tmp_path
     assert result.size_bytes == 7
     assert result.sha256 == "5975cf1bba432391c94667f5886225f69377c0aa8b9fa21fddfb21c89bcf9092"
     assert not hasattr(result, "object_id")
-    assert "WOULD UPLOAD" in caplog.text
+    assert "WOULD UPLOAD" in capsys.readouterr().out
 
 
 @pytest.mark.asyncio
@@ -587,8 +578,8 @@ async def test_preview_upload_waits_for_hash_thread_before_propagating_cancellat
     ("answer", "expected"),
     [
         (
-            httpx.Response(409, json={"detail": "Project 'old' is archived and takes no new data"}),
-            "Error uploading file to Nemesis: HTTP 409: Project 'old' is archived and takes no new data",
+            httpx.Response(409, json={"detail": "Project 'old' has ended and takes no new data"}),
+            "Error uploading file to Nemesis: HTTP 409: Project 'old' has ended and takes no new data",
         ),
         (httpx.Response(502, text="Bad Gateway"), "Error uploading file to Nemesis: HTTP 502: Bad Gateway"),
         (httpx.Response(500, json={"no": "detail"}), "Error uploading file to Nemesis: HTTP 500"),

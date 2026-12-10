@@ -205,7 +205,7 @@ class TestConnectorConfig:
             model(**base, ca_file=str(tmp_path / "missing.pem"))
 
     def test_mythic_nemesis_ca_file(self, ca_file, tmp_path):
-        data = {"url": "https://n:7443", "credential": NEMESIS_CREDENTIAL, "expiration_days": 1, "max_file_size": 1}
+        data = {"url": "https://n:7443", "credential": NEMESIS_CREDENTIAL, "max_file_size": 1}
         assert mythic_config.NemesisConfig.from_dict(data).ca_file is None
         assert mythic_config.NemesisConfig.from_dict({**data, "ca_file": str(ca_file)}).ca_file == str(
             ca_file.resolve()
@@ -265,7 +265,6 @@ class TestMythicNemesisClient:
                 {
                     "url": "https://n:7443",
                     "credential": NEMESIS_CREDENTIAL,
-                    "expiration_days": 1,
                     "max_file_size": 1,
                     "ca_file": str(ca_file),
                 }

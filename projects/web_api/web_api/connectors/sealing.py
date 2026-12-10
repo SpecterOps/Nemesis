@@ -9,12 +9,9 @@ import json
 from functools import cache
 from typing import Any
 
+from common.secrets_key import SecretsKeyError, derive_key
 from cryptography.fernet import Fernet, InvalidToken
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from web_api.settings import get_settings
-
-MIN_KEY_LENGTH = 32
 
 
 class SealError(Exception):
@@ -23,18 +20,15 @@ class SealError(Exception):
 
 @cache
 def _fernet(secrets_key: str) -> Fernet:
-    # The setting is any long random string; this makes the 32-byte key Fernet needs from it, bound to this use
-    derived = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=b"nemesis connector credentials v1").derive(
-        secrets_key.encode()
-    )
-    return Fernet(base64.urlsafe_b64encode(derived))
+    # The 32-byte key Fernet needs, derived from the setting and bound to this use
+    return Fernet(base64.urlsafe_b64encode(derive_key(secrets_key, b"nemesis connector credentials v1")))
 
 
 def _cipher() -> Fernet:
-    key = get_settings().nemesis_secrets_key
-    if len(key) < MIN_KEY_LENGTH:
-        raise SealError(f"NEMESIS_SECRETS_KEY must be set to at least {MIN_KEY_LENGTH} random characters")
-    return _fernet(key)
+    try:
+        return _fernet(get_settings().nemesis_secrets_key)
+    except SecretsKeyError as e:
+        raise SealError(str(e)) from e
 
 
 def seal(value: dict[str, Any]) -> bytes:

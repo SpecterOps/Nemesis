@@ -6,12 +6,13 @@ default (policy.EXTERNAL_DEFAULTS): it starts decryption work with a secret.
 
 The fields are those of POST /dpapi/credentials (common.models2.dpapi.DpapiCredentialRequest), validated by that same
 model, and the effect is that route's own code (web_api.main.forward_dpapi_credential), run as the caller who asked (at
-approval: rebuilt as they are then): the project must exist, be one of theirs and not be archived; then
+approval: rebuilt as they are then): the project must exist, the caller must hold credentials:SubmitDpapi in it, and
+it must not have ended; then
 file-enrichment uses the credential on that project's masterkeys (and Chromium keys) only.
 
 One project per call, as the route: a credential is stored for, and only decrypts data in, the project it names.
-`project` may be left out when the request has an active project (X-Nemesis-Project) or the caller can reach exactly
-one project; otherwise the call must name it.
+`project` may be left out when the request has an active project (X-Nemesis-Project) or the caller may submit DPAPI
+credentials in exactly one project; otherwise the call must name it.
 
 The secret is `value` for every credential type (a password, a hash, a key, PVK data, or the GUID:key pairs of
 decrypted masterkeys): it is the tool's one secret argument (WriteTool.secret_arguments), so it is masked in every
@@ -30,6 +31,8 @@ import asyncio
 from collections.abc import Mapping
 from typing import Annotated, Any
 
+from common.auth.deps import caller
+from common.auth.permissions import Permission
 from common.logger import get_logger
 from common.models2.api import MAX_PROJECT_LENGTH
 from common.models2.dpapi import DpapiCredentialRequest
@@ -100,27 +103,23 @@ def _invalid(e: ValidationError, credential_type: str, secrets: list[str]) -> To
 
 def _project(name: str | None) -> tuple[str | None, str | None]:
     """The project the credential is for, looked up as the caller (blocking): (name, None), or (None, why not). NAME
-    None: the caller's one project (the active project when the request has one)."""
-    with read_connection() as conn:
-        if name is not None:
-            rows = conn.execute("SELECT name, archived FROM projects WHERE name = %s", (name,)).fetchall()
-            if not rows:
-                return None, (
-                    "Unknown project: it does not exist or you are not assigned to it (get_overview lists yours)."
-                )
-        else:
-            rows = conn.execute("SELECT name, archived FROM projects ORDER BY name LIMIT 2").fetchall()
-            if not rows:
-                return None, "You can reach no project, so there is nothing a credential could unlock."
-            if len(rows) > 1:
-                return None, (
-                    "You can reach more than one project: name the one the credential is for with project "
-                    "(get_overview lists yours). A credential unlocks only its own project's data."
-                )
-    found, archived = rows[0]
-    if archived:
-        return None, "The project is archived and takes no new data."
-    return str(found), None
+    None: the caller's one project where they may submit DPAPI credentials (the active project when the request has
+    one). Whether they may submit there, and whether it still takes data, is checked next (actions.check_project)."""
+    if name is not None:
+        with read_connection() as conn:
+            rows = conn.execute("SELECT name FROM projects WHERE name = %s", (name,)).fetchall()
+        if not rows:
+            return None, "Unknown project: it does not exist or you have no access to it (get_overview lists yours)."
+        return str(rows[0][0]), None
+    candidates = caller().projects_with(Permission.CREDENTIALS_SUBMIT_DPAPI)
+    if not candidates:
+        return None, "You may submit DPAPI credentials in no project you can reach."
+    if len(candidates) > 1:
+        return None, (
+            "You can submit DPAPI credentials in more than one project: name the one the credential is for with "
+            "project (get_overview lists yours). A credential unlocks only its own project's data."
+        )
+    return candidates[0], None
 
 
 async def prepare(
@@ -186,9 +185,12 @@ async def prepare(
 def _failure(e: HTTPException) -> str:
     """Server-written words for the route's refusal E: its detail can carry file-enrichment's text, never repeated."""
     if e.status_code == 403:
-        return "The project does not exist or you are no longer assigned to it. Nothing was submitted."
+        return (
+            "The project does not exist, or you no longer have access to it or may not submit DPAPI credentials in it. "
+            "Nothing was submitted."
+        )
     if e.status_code == 409:
-        return "The project is archived and takes no new data. Nothing was submitted."
+        return "The project has ended and takes no new data. Nothing was submitted."
     if e.status_code == 400:
         return (
             "file-enrichment refused the credential: it is not in a form it can use, or (chromium_app_bound_key) a "

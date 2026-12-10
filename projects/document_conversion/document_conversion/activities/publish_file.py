@@ -31,7 +31,6 @@ async def publish_file_message(ctx: WorkflowActivityContext, activity_input: dic
             source=file_enriched.source,
             project=file_enriched.project,
             timestamp=file_enriched.timestamp,
-            expiration=file_enriched.expiration,
             path=f"{file_enriched.path}/{transform.metadata['file_name']}",
         )
 

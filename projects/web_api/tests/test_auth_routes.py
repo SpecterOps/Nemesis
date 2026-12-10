@@ -1,5 +1,6 @@
 """The sign-in and account-management routes: what they accept, and which callers they turn away."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from types import SimpleNamespace
@@ -20,14 +21,14 @@ PASSWORD = "correct horse battery staple"
 API_TOKEN_ADMIN = make_principal(*Permission, credential=TokenKind.API, credential_id="token-id")
 
 
-def user(kind="user", permissions=("files:Read",), **overrides):
+def user(kind="user", permissions=("tokens:Manage",), **overrides):
     return {
         "id": UUID(UID),
         "username": "bob",
         "kind": kind,
         "display_name": "Bob",
         "email": None,
-        "role": "Operator",
+        "role": "Member",
         "disabled": False,
         "has_password": kind == "user",
         "sso": False,
@@ -56,6 +57,7 @@ def token(**overrides):
 def svc(monkeypatch):
     """The service layer and the pool, replaced: these tests are about the routes."""
     service = MagicMock()
+    service.has_access_beyond.return_value = False
     monkeypatch.setattr(routes, "service", service)
     monkeypatch.setattr(routes, "get_db_pool", MagicMock())
     return service
@@ -144,11 +146,11 @@ def test_login_rejects_malformed_bodies(test_client, svc, monkeypatch, body):
 
 
 def test_me_returns_the_caller(test_client, svc):
-    svc.get_me.return_value = user(active_project="alpha")
+    svc.get_me.return_value = user(active_project="alpha", projects=[])
     with signed_in_as(make_principal()):  # no permissions needed
         response = test_client.get("/auth/me")
     assert response.status_code == 200
-    assert response.json()["username"] == "bob" and response.json()["permissions"] == ["files:Read"]
+    assert response.json()["username"] == "bob" and response.json()["permissions"] == ["tokens:Manage"]
     assert response.json()["active_project"] == "alpha"
 
 
@@ -195,7 +197,7 @@ def test_change_password_enforces_the_minimum_length(test_client, svc):
         ("PATCH", f"/users/{UID}", {"disabled": True}),
         ("DELETE", f"/users/{UID}", None),
         ("POST", f"/users/{UID}/tokens", {"name": "svc"}),
-        ("POST", "/roles", {"name": "R"}),
+        ("POST", "/roles", {"name": "R", "kind": "system"}),
         ("PATCH", f"/roles/{UID}", {"permissions": []}),
         ("DELETE", f"/roles/{UID}", None),
     ],
@@ -248,14 +250,39 @@ def test_create_user(test_client, svc):
     assert "password" not in response.json()
 
 
-def test_permissions_lists_every_permission_with_what_it_requires(test_client):
+def test_permissions_lists_the_catalogue(test_client):
     with signed_in_as(make_principal()):
-        listed = {p["name"]: p["requires"] for p in test_client.get("/permissions").json()}
+        listed = {p["name"]: p for p in test_client.get("/permissions").json()}
     assert set(listed) == {p.value for p in Permission}
-    assert listed["chatbot:Use"] == ["credentials:Read", "files:Read", "findings:Read", "projects:AccessAll"]
-    for unscoped in ("system:Operate", "system:Cleanup", "users:Manage"):
-        assert listed[unscoped] == ["projects:AccessAll"]
-    assert listed["files:Read"] == []
+    assert listed["users:Manage"] == {
+        "name": "users:Manage", "group": "system", "tool": None, "workspace": None, "read": False,
+    }  # fmt: skip
+    assert listed["project:ManageMembers"]["group"] == "project"
+    assert listed["files:List"] == {
+        "name": "files:List", "group": "tool", "tool": "files", "workspace": "file_triage", "read": True,
+    }  # fmt: skip
+    assert listed["files:Upload"]["read"] is False
+
+
+def test_an_accounts_projects_are_listed_for_choosing_its_tokens_projects(test_client, svc):
+    svc.account_projects.return_value = [{"name": "alpha", "permissions": ["files:List"]}]
+    with signed_in_as(make_principal(Permission.USERS_MANAGE)):
+        response = test_client.get(f"/users/{UID}/projects")
+    assert response.status_code == 200
+    assert response.json() == [{"name": "alpha", "permissions": ["files:List"]}]
+    svc.get_user.assert_called_once()  # 404 for an unknown account comes from there
+    assert svc.account_projects.call_args.args[1] == UUID(UID)
+    with signed_in_as(make_principal(Permission.FILES_LIST)):
+        assert test_client.get(f"/users/{UID}/projects").status_code == 403
+
+
+def test_a_service_token_cannot_reach_project_data_beyond_its_creators(test_client, svc):
+    svc.get_user.return_value = user(kind="service")
+    svc.has_access_beyond.return_value = True
+    with signed_in_as(ADMIN):
+        response = test_client.post(f"/users/{UID}/tokens", json={"name": "svc"})
+    assert response.status_code == 403
+    svc.create_token.assert_not_called()
 
 
 def test_create_token_returns_the_token(test_client, svc):
@@ -306,7 +333,7 @@ def test_a_service_token_is_limited_to_projects_of_the_service_account_not_of_it
     """The project list is checked against the token's owner: the service account, not the admin creating it."""
     svc.get_user.return_value = user(kind="service")
     svc.create_token.side_effect = HTTPException(
-        status_code=422, detail="Not a project the token's owner is assigned to: beta"
+        status_code=422, detail="Not a project the token's owner has access to: beta"
     )
     with signed_in_as(ADMIN):
         response = test_client.post(f"/users/{UID}/tokens", json={"name": "svc", "projects": ["beta"]})
@@ -343,7 +370,7 @@ def resolved(monkeypatch):
 def test_hasura_hook_names_the_caller_and_gives_everyone_the_one_role(test_client, resolved):
     expires = datetime(2030, 1, 2, 3, 4, 5, tzinfo=UTC)
     resolved["principal"] = make_principal(
-        Permission.FILES_READ, username="b\u00f6b", expires_at=expires, active_project="alpha"
+        Permission.FILES_LIST, username="b\u00f6b", expires_at=expires, active_project="alpha"
     )
     with signed_in_as(None):
         response = test_client.get("/auth/hasura", headers={"Authorization": "Bearer nms_token"})
@@ -353,6 +380,7 @@ def test_hasura_hook_names_the_caller_and_gives_everyone_the_one_role(test_clien
         "X-Hasura-User-Id": str(ADMIN.user_id),
         "X-Hasura-User-Name": "b\u00f6b",
         "X-Hasura-Projects": '{"alpha","b,c"}',
+        "X-Hasura-Findings-Projects": "{}",
     }
     # An open subscription's connection ends within minutes, not when the session would: a revoked credential
     # loses it then
@@ -363,13 +391,13 @@ def test_hasura_hook_names_the_caller_and_gives_everyone_the_one_role(test_clien
 
 def test_hasura_hook_gives_a_browser_without_an_active_project_no_projects(test_client, resolved):
     """The REST API refuses such requests; GraphQL still answers the tables of no project (settings)."""
-    resolved["principal"] = make_principal(Permission.FILES_READ)
+    resolved["principal"] = make_principal(Permission.FILES_LIST)
     with signed_in_as(None):
         response = test_client.get("/auth/hasura", headers={"Authorization": "Bearer nms_token"})
     assert response.json()["X-Hasura-Projects"] == "{}"
     assert resolved["asked"] == []
     # A script's token without the header reaches all of its projects
-    resolved["principal"] = make_principal(Permission.FILES_READ, credential=TokenKind.API)
+    resolved["principal"] = make_principal(Permission.FILES_LIST, credential=TokenKind.API)
     with signed_in_as(None):
         response = test_client.get("/auth/hasura", headers={"Authorization": "Bearer nem_token"})
     assert response.json()["X-Hasura-Projects"] == '{"alpha","b,c"}'
@@ -377,7 +405,7 @@ def test_hasura_hook_gives_a_browser_without_an_active_project_no_projects(test_
 
 def test_hasura_hook_ends_the_connection_with_a_credential_that_runs_out_sooner(test_client, resolved):
     expires = datetime.now(UTC).replace(microsecond=0) + timedelta(minutes=1)
-    resolved["principal"] = make_principal(Permission.FILES_READ, expires_at=expires)
+    resolved["principal"] = make_principal(Permission.FILES_LIST, expires_at=expires)
     with signed_in_as(None):
         response = test_client.get("/auth/hasura", headers={"Authorization": "Bearer nms_token"})
     assert parsedate_to_datetime(response.headers["Expires"]) == expires
@@ -389,7 +417,13 @@ def test_hasura_hook_gives_an_admin_no_other_role(test_client, resolved):
     with signed_in_as(None):
         response = test_client.get("/auth/hasura", headers={"Authorization": "Bearer nms_token"})
     assert response.json()["X-Hasura-Role"] == "user"
-    assert set(response.json()) == {"X-Hasura-Role", "X-Hasura-User-Id", "X-Hasura-User-Name", "X-Hasura-Projects"}
+    assert set(response.json()) == {
+        "X-Hasura-Role",
+        "X-Hasura-User-Id",
+        "X-Hasura-User-Name",
+        "X-Hasura-Projects",
+        "X-Hasura-Findings-Projects",
+    }
     # A credential that never runs out still gets a connection that does
     assert "Expires" in response.headers
 
@@ -401,7 +435,7 @@ def test_hasura_hook_refuses_without_a_valid_token(test_client, resolved):
 
 
 def test_hasura_hook_ignores_role_headers_from_the_caller(test_client, resolved):
-    resolved["principal"] = make_principal(Permission.FILES_READ)
+    resolved["principal"] = make_principal(Permission.FILES_LIST)
     headers = {"Authorization": "Bearer nms_token", "X-Hasura-Role": "admin", "X-Hasura-User-Id": UID}
     with signed_in_as(None):
         answer = test_client.get("/auth/hasura", headers=headers).json()
@@ -411,7 +445,7 @@ def test_hasura_hook_ignores_role_headers_from_the_caller(test_client, resolved)
 def test_hasura_hook_names_the_projects_the_request_may_see(test_client, resolved):
     """The active project narrows what GraphQL shows: the hook names the projects that are left, and none at all
     when the user can't reach the active project."""
-    resolved["principal"] = make_principal(Permission.FILES_READ, active_project="alpha")
+    resolved["principal"] = make_principal(Permission.FILES_LIST, active_project="alpha")
     resolved["projects"] = ["alpha"]
     with signed_in_as(None):
         assert (
@@ -426,16 +460,35 @@ def test_hasura_hook_names_the_projects_the_request_may_see(test_client, resolve
     assert [p.active_project for p in resolved["asked"]] == ["alpha", "alpha"]
 
 
+def test_hasura_hook_names_the_projects_where_findings_counts_show(test_client, resolved):
+    """A file's number of findings shows only where the caller may list findings: files:List alone (beta) doesn't
+    tell them which files have findings."""
+    resolved["principal"] = replace(
+        make_principal(Permission.FILES_LIST, credential=TokenKind.API),
+        project_permissions={
+            "alpha": frozenset({"files:List", "findings:List"}),
+            "beta": frozenset({"files:List"}),
+            "gamma": frozenset({"findings:List"}),
+        },
+    )
+    resolved["projects"] = ["alpha", "beta"]
+    with signed_in_as(None):
+        answer = test_client.get("/auth/hasura", headers={"Authorization": "Bearer nem_token"}).json()
+    assert answer["X-Hasura-Projects"] == '{"alpha","beta"}'
+    # Only of the projects the request may see
+    assert answer["X-Hasura-Findings-Projects"] == '{"alpha"}'
+
+
 def test_hasura_hook_refuses_a_token_limited_to_projects(test_client, resolved):
-    resolved["principal"] = make_principal(Permission.FILES_READ, credential=TokenKind.API, token_projects=("alpha",))
+    resolved["principal"] = make_principal(Permission.FILES_LIST, credential=TokenKind.API, token_projects=("alpha",))
     with signed_in_as(None):
         response = test_client.get("/auth/hasura", headers={"Authorization": "Bearer nem_token"})
     assert response.status_code == 401 and "GraphQL" in response.json()["detail"]
 
 
 def test_revoking_another_users_token_needs_a_session_and_their_access_within_yours(test_client, svc):
-    caller = make_principal(Permission.USERS_MANAGE, Permission.PROJECTS_ACCESS_ALL, Permission.FILES_READ)
-    svc.get_user.return_value = {"permissions": ["files:Read", "settings:Manage"]}
+    caller = make_principal(Permission.USERS_MANAGE, Permission.TOKENS_MANAGE)
+    svc.get_user.return_value = {"permissions": ["tokens:Manage", "settings:Manage"]}
     path = f"/users/{UUID(int=5)}/tokens/{UUID(int=6)}"
     with signed_in_as(caller):
         assert test_client.delete(path).status_code == 403

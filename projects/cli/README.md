@@ -198,7 +198,7 @@ name to use instead.
 
 The connectors read their YAML file (`-c`) the same way: `NEMESIS_MYTHIC__`, `NEMESIS_OUTFLANK__` or
 `NEMESIS_COBALTSTRIKE__` followed by the setting's keys joined by `__` overrides it (e.g.
-`NEMESIS_MYTHIC__DB__PATH=/state`, `NEMESIS_OUTFLANK__NEMESIS__EXPIRATION_DAYS=30`; lists and tables as JSON), and
+`NEMESIS_MYTHIC__DB__PATH=/state`, `NEMESIS_OUTFLANK__NEMESIS__MAX_FILE_SIZE=500000000`; lists and tables as JSON), and
 `--ignore-cert-errors` overrides both. Connector state defaults to `$XDG_STATE_HOME/nemesis/connectors`
 (`~/.local/state/...`).
 
@@ -337,8 +337,9 @@ replaces the system store for that connection:
 `--ignore-cert-errors` (or `validate_https_certs: false`) turns verification off and ignores CA files.
 
 All connectors verify the C2's TLS certificate unless `--ignore-cert-errors` is set, download
-without a total timeout (a stalled read fails after 300 seconds), send the C2's collection time as
-the upload timestamp, and set expiration to that time plus `nemesis.expiration_days`.
+without a total timeout (a stalled read fails after 300 seconds), and send the C2's collection time as
+the upload timestamp. Uploads carry no deletion date: how long data is kept is set on the project in
+Nemesis.
 
 ### monitor
 

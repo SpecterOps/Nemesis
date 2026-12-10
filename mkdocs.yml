@@ -18,6 +18,7 @@ nav:
     - usage_guide.md
     - enrichment_configuration.md
     - Users, Roles and Access: authentication.md
+    - Data Lifecycle: data_lifecycle.md
     - alerting.md
     - cli.md
     - agents.md

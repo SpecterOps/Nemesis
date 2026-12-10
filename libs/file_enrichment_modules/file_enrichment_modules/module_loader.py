@@ -59,7 +59,7 @@ class ModuleLoader:
     async def _install_module_deps(self, module_path: Path):
         """Install module dependencies using uv if pyproject.toml exists."""
         if (module_path / "pyproject.toml").exists():
-            logger.info("Installing dependencies for module", module_path=module_path)
+            logger.info("Installing dependencies for module", module=module_path.name)
             process = await asyncio.create_subprocess_exec(
                 "uv",
                 "sync",
@@ -74,7 +74,7 @@ class ModuleLoader:
                 logger.error("Failed to install dependencies", stderr=stderr.decode())
                 raise RuntimeError(f"Dependency installation failed: {stderr.decode()}")
 
-            logger.info("Successfully installed dependencies", module_path=module_path)
+            logger.info("Successfully installed dependencies", module=module_path.name)
 
     async def _load_module(self, module_dir: Path):
         """Load a single module and its dependencies."""
@@ -84,7 +84,7 @@ class ModuleLoader:
 
         # logger.info("Loading enrichment module", path=module_path)
         # print just the path
-        logger.info("Loading enrichment module", path=module_path.as_posix())
+        logger.info("Loading enrichment module", module=module_dir.name)
 
         # Install dependencies if needed
         await self._install_module_deps(module_dir)
@@ -121,7 +121,6 @@ class ModuleLoader:
         """Dynamically load all enrichment modules."""
         logger.info(
             "Starting module loading process",
-            modules_dir=self.modules_dir.absolute().as_posix(),
         )
         for module_dir in self.modules_dir.iterdir():
             if not module_dir.is_dir():

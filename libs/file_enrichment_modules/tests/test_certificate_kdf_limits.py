@@ -350,7 +350,7 @@ class TestCertificateAnalyzerLimits:
         monkeypatch.setattr(parsing, "CERTIFICATE_MAX_FILE_SIZE", 1024)
         path = write(tmp_path, "big.pem", b"A" * 1025)
         assert parsing.analyze_certificate_file(path) is None
-        file_enriched = SimpleNamespace(file_name="big.pem")
+        file_enriched = SimpleNamespace(object_id=uuid4(), file_name="big.pem", project="p")
         assert await get_analyzer()._analyze_certificate(path, file_enriched) is None
 
     def test_file_at_size_limit_processed(self, tmp_path, monkeypatch):
@@ -371,7 +371,7 @@ class TestCertificateAnalyzerLimits:
     @pytest.mark.asyncio
     async def test_process_parses_in_a_child_process(self, tmp_path):
         file_enriched = SimpleNamespace(
-            file_name="cert_with_san.pem", magic_type="PEM certificate", size=100, object_id=uuid4()
+            file_name="cert_with_san.pem", magic_type="PEM certificate", size=100, object_id=uuid4(), project="p"
         )
         analyzer = get_analyzer()
         analyzer.storage.upload_file = AsyncMock(return_value=uuid4())
@@ -385,7 +385,7 @@ class TestCertificateAnalyzerLimits:
     @pytest.mark.asyncio
     async def test_process_returns_none_when_upload_fails(self):
         file_enriched = SimpleNamespace(
-            file_name="cert_with_san.pem", magic_type="PEM certificate", size=100, object_id=uuid4()
+            file_name="cert_with_san.pem", magic_type="PEM certificate", size=100, object_id=uuid4(), project="p"
         )
         analyzer = get_analyzer()
         analyzer.storage.upload_file = AsyncMock(side_effect=OSError("storage unreachable"))
@@ -404,13 +404,13 @@ class TestCertificateAnalyzerLimits:
     @pytest.mark.asyncio
     async def test_parse_timeout_returns_none(self, monkeypatch):
         monkeypatch.setattr(analyzer_module, "run_isolated", AsyncMock(side_effect=TimeoutError("timed out")))
-        file_enriched = SimpleNamespace(file_name="cert_with_san.pem")
+        file_enriched = SimpleNamespace(object_id=uuid4(), file_name="cert_with_san.pem", project="p")
         path = os.path.join(FIXTURES_DIR, "cert_with_san.pem")
         assert await get_analyzer()._analyze_certificate(path, file_enriched) is None
 
     @pytest.mark.asyncio
     async def test_parse_error_returns_none(self, monkeypatch):
         monkeypatch.setattr(analyzer_module, "run_isolated", AsyncMock(side_effect=IsolatedCallError("MemoryError")))
-        file_enriched = SimpleNamespace(file_name="cert_with_san.pem")
+        file_enriched = SimpleNamespace(object_id=uuid4(), file_name="cert_with_san.pem", project="p")
         path = os.path.join(FIXTURES_DIR, "cert_with_san.pem")
         assert await get_analyzer()._analyze_certificate(path, file_enriched) is None

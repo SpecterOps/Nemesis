@@ -85,7 +85,7 @@ class ChromeCookiesParser(EnrichmentModule):
         if file_path:
             schema = await read_schema_objects_async(file_path)
         else:
-            async with self.storage.download(file_enriched.object_id) as temp_file:
+            async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
                 schema = await read_schema_objects_async(temp_file.name)
 
         return all(schema.get(name) == kind for name, kind in self.required_schema.items())
@@ -122,7 +122,7 @@ class ChromeCookiesParser(EnrichmentModule):
                     file_path, _read_report_data, detect_types=sqlite3.PARSE_DECLTYPES
                 )
             else:
-                async with self.storage.download(file_enriched.object_id) as temp_file:
+                async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
                     data = await read_untrusted_sqlite_async(
                         temp_file.name, _read_report_data, detect_types=sqlite3.PARSE_DECLTYPES
                     )
@@ -150,7 +150,7 @@ class ChromeCookiesParser(EnrichmentModule):
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as tmp_report:
                 tmp_report.write("\n".join(report_lines))
                 tmp_report.flush()
-                report_object_id = await self.storage.upload_file(tmp_report.name)
+                report_object_id = await self.storage.upload_file(tmp_report.name, project=file_enriched.project)
 
                 transforms.append(
                     Transform(
@@ -207,7 +207,7 @@ class ChromeCookiesParser(EnrichmentModule):
                         ]
                     )
                 tmp_cookies.flush()
-                cookies_object_id = await self.storage.upload_file(tmp_cookies.name)
+                cookies_object_id = await self.storage.upload_file(tmp_cookies.name, project=file_enriched.project)
 
                 transforms.append(
                     Transform(
@@ -225,9 +225,8 @@ class ChromeCookiesParser(EnrichmentModule):
 
         except Exception:
             logger.exception(
-                message="Error processing Chrome Cookies database",
+                "Error processing Chrome Cookies database",
                 object_id=object_id,
-                file_path=file_enriched.path if file_enriched else file_path,
             )
 
 

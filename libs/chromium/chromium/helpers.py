@@ -271,7 +271,7 @@ async def get_state_key_id(
             )
             return result["id"] if result else None
     except Exception as e:
-        logger.warning("Failed to lookup state key ID", error=str(e))
+        logger.warning("Failed to lookup state key ID", error=type(e).__name__)
         return None
 
 
@@ -302,7 +302,7 @@ async def get_state_key_bytes(state_key_id: int, encryption_type: str, asyncpg_p
                 return result[column_name]
             return None
     except Exception as e:
-        logger.warning("Failed to lookup state key bytes", error=str(e))
+        logger.warning("Failed to lookup state key bytes", error=type(e).__name__)
         return None
 
 
@@ -339,7 +339,7 @@ async def get_all_state_keys_from_source(source: str, asyncpg_pool: asyncpg.Pool
                 state_keys.append(state_key_info)
             return state_keys
     except Exception as e:
-        logger.warning("Failed to lookup all state keys from source", error=str(e))
+        logger.warning("Failed to lookup all state keys from source", error=type(e).__name__)
         return []
 
 
@@ -376,7 +376,6 @@ async def try_decrypt_with_all_keys(
             logger.debug(
                 "Successfully decrypted with backup key",
                 state_key_id=state_key["id"],
-                username=state_key["username"],
                 browser=state_key["browser"],
             )
             return decrypted_bytes, state_key["id"]
@@ -438,7 +437,7 @@ def parse_abe_blob(abe_data: bytes, chromekey: bytes | None = None) -> dict | No
                 abe_parsed["xored_aes_key"] = byte_xor(result, xor_key)
         return abe_parsed
     except Exception as e:
-        logger.warning("Failed to parse ABE blob", error=str(e))
+        logger.warning("Failed to parse ABE blob", error=type(e).__name__)
         return None
 
 
@@ -483,7 +482,7 @@ def derive_abe_key(abe_data: dict) -> bytes | None:
             return None
         return abe_key
     except Exception as e:
-        logger.warning("Failed to derive ABE key", error=str(e))
+        logger.warning("Failed to derive ABE key", error=type(e).__name__)
         return None
 
 
@@ -543,5 +542,5 @@ def decrypt_chrome_string(encrypted_data: bytes, key_bytes: bytes, encryption_ty
 
     except Exception as e:
         # Expected while trying candidate keys: a wrong key fails the GCM tag check
-        logger.debug("Failed to decrypt Chrome string", error=str(e))
+        logger.debug("Failed to decrypt Chrome string", error=type(e).__name__)
         return None

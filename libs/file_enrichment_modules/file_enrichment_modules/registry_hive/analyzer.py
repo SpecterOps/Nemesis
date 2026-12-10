@@ -131,7 +131,9 @@ class RegistryHiveAnalyzer(EnrichmentModule):
                 memory_limit=REGISTRY_PARSE_MEMORY_LIMIT_BYTES,
             )
         except (TimeoutError, IsolatedCallError) as e:
-            logger.warning("Registry hive parsing failed or timed out", function=function.__name__, error=str(e)[:300])
+            logger.warning(
+                "Registry hive parsing failed or timed out", function=function.__name__, error=type(e).__name__
+            )
             return None
 
     async def _identify_hive_type(self, file_path: str) -> str | None:
@@ -248,7 +250,7 @@ class RegistryHiveAnalyzer(EnrichmentModule):
                         return row["object_id"]
 
         except Exception as e:
-            logger.exception(f"Failed to find existing hive {target_hive_path}: {e}")
+            logger.exception(f"Failed to find existing hive: {type(e).__name__}")
 
         return None
 
@@ -272,10 +274,10 @@ class RegistryHiveAnalyzer(EnrichmentModule):
                     )
 
                     if result and result["path"]:
-                        logger.debug(f"Found existing hive at {result['path']} instead of {standard_path}")
+                        logger.debug("Found existing hive at a path other than the standard one")
                         return result["path"]
             except Exception as e:
-                logger.exception(f"Failed to get path for existing hive {object_id}: {e}")
+                logger.exception(f"Failed to get path for existing hive {object_id}: {type(e).__name__}")
 
         # Fall back to standard path if not found or on error
         return standard_path
@@ -287,7 +289,7 @@ class RegistryHiveAnalyzer(EnrichmentModule):
 
         drive = get_drive_from_path(file_enriched.path) or ""
         # if not drive:
-        #     logger.warning(f"Could not extract drive from path: {file_enriched.path}")
+        #     logger.warning("Could not extract drive from path", object_id=file_enriched.object_id)
         #     return
 
         try:
@@ -337,7 +339,7 @@ class RegistryHiveAnalyzer(EnrichmentModule):
                 )
 
         except Exception as e:
-            logger.exception(f"Failed to create proactive file linkings: {e}")
+            logger.exception(f"Failed to create proactive file linkings: {type(e).__name__}")
 
     def _format_sam_accounts_markdown(self, accounts: list[dict], limit: int = 10) -> str:
         """Format SAM accounts as detailed markdown."""
@@ -615,7 +617,7 @@ class RegistryHiveAnalyzer(EnrichmentModule):
                 return await self._analyze_registry_hive_file(file_path, file_enriched)
             else:
                 # Download the file to a temporary location
-                async with self.storage.download(file_enriched.object_id) as temp_file:
+                async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
                     return await self._analyze_registry_hive_file(temp_file.name, file_enriched)
 
         except Exception:
@@ -629,7 +631,7 @@ class RegistryHiveAnalyzer(EnrichmentModule):
         # Identify hive type
         hive_type = await self._identify_hive_type(hive_file_path)
         if not hive_type:
-            logger.warning(f"Could not identify registry hive type for {file_enriched.file_name}")
+            logger.warning("Could not identify registry hive type", object_id=file_enriched.object_id)
             return None
 
         analysis_results: dict[str, Any] = {}
@@ -655,24 +657,26 @@ class RegistryHiveAnalyzer(EnrichmentModule):
             # Process SAM if found
             if sam_object_id:
                 try:
-                    async with self.storage.download(sam_object_id) as sam_temp_file:
+                    async with self.storage.download(sam_object_id, project=file_enriched.project) as sam_temp_file:
                         sam_results = await self._process_sam_hive(sam_temp_file.name, hive_file_path)
                         analysis_results["sam_analysis"] = sam_results
-                        logger.debug(f"Processed paired SAM hive for SYSTEM: {sam_path}")
+                        logger.debug("Processed paired SAM hive for SYSTEM", object_id=file_enriched.object_id)
                 except Exception as e:
-                    logger.exception(f"Failed to process paired SAM hive: {e}")
+                    logger.exception(f"Failed to process paired SAM hive: {type(e).__name__}")
 
             # Process SECURITY if found
             if security_object_id:
                 try:
-                    async with self.storage.download(security_object_id) as security_temp_file:
+                    async with self.storage.download(
+                        security_object_id, project=file_enriched.project
+                    ) as security_temp_file:
                         sam_results = await self._process_security_hive(
                             security_temp_file.name, hive_file_path, project=file_enriched.project
                         )
                         analysis_results["security_analysis"] = sam_results
-                        logger.debug(f"Processed paired SECURITY hive for SYSTEM: {security_path}")
+                        logger.debug("Processed paired SECURITY hive for SYSTEM", object_id=file_enriched.object_id)
                 except Exception as e:
-                    logger.exception(f"Failed to process paired SECURITY hive: {e}")
+                    logger.exception(f"Failed to process paired SECURITY hive: {type(e).__name__}")
 
         elif hive_type in ["SAM", "SECURITY"]:
             # Look for SYSTEM hive
@@ -686,7 +690,9 @@ class RegistryHiveAnalyzer(EnrichmentModule):
             if system_object_id:
                 # Download the SYSTEM hive
                 try:
-                    async with self.storage.download(system_object_id) as system_temp_file:
+                    async with self.storage.download(
+                        system_object_id, project=file_enriched.project
+                    ) as system_temp_file:
                         if hive_type == "SAM":
                             analysis_results = await self._process_sam_hive(hive_file_path, system_temp_file.name)
                         else:  # SECURITY
@@ -696,7 +702,7 @@ class RegistryHiveAnalyzer(EnrichmentModule):
                         logger.debug(f"Processed {hive_type} hive with SYSTEM bootkey")
 
                 except Exception as e:
-                    logger.exception(f"Error downloading SYSTEM hive: {e}")
+                    logger.exception(f"Error downloading SYSTEM hive: {type(e).__name__}")
                     # Process without SYSTEM hive
                     if hive_type == "SAM":
                         analysis_results = await self._process_sam_hive(hive_file_path, None)
@@ -835,7 +841,7 @@ class RegistryHiveAnalyzer(EnrichmentModule):
                 tmp_file.write(display_content)
                 tmp_file.flush()
 
-                display_object_id = await self.storage.upload_file(tmp_file.name)
+                display_object_id = await self.storage.upload_file(tmp_file.name, project=file_enriched.project)
 
                 displayable_parsed = Transform(
                     type="displayable_parsed",
@@ -874,7 +880,7 @@ class RegistryHiveAnalyzer(EnrichmentModule):
             logger.info("Successfully registered DPAPI_SYSTEM credential with DPAPI manager")
 
         except Exception as e:
-            logger.exception(f"Failed to register DPAPI_SYSTEM credential: {e}")
+            logger.exception(f"Failed to register DPAPI_SYSTEM credential: {type(e).__name__}")
 
 
 def create_enrichment_module() -> EnrichmentModule:

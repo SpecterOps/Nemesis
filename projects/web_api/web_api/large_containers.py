@@ -10,7 +10,7 @@ import tempfile
 import threading
 import zipfile
 from collections.abc import Callable
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import IO, Any
 from urllib.parse import urlparse
@@ -34,6 +34,7 @@ from common.models2.api import (
     is_known_source,
 )
 from common.queues import FILES_NEW_FILE_TOPIC, FILES_PUBSUB
+from common.scratch import project_scratch_dir
 from common.storage import StorageS3
 from dapr.aio.clients import DaprClient
 from fastapi import HTTPException
@@ -45,7 +46,6 @@ logger = get_logger(__name__)
 DAPR_STORE_NAME = "container_processing"
 
 MOUNTED_CONTAINER_PATH = get_settings().mounted_container_path
-DEFAULT_EXPIRATION_DAYS = get_settings().default_expiration_days
 
 # Column limits for container_processing (infra/postgres/01-schema.sql)
 CONTAINER_METADATA_MAX_LENGTHS = {
@@ -113,7 +113,7 @@ def coerce_metadata_value(field: str, value: Any, required: bool = False) -> str
 
 
 def validate_container_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
-    """Validate/coerce agent_id, project, source, timestamp and expiration in-place and return the metadata.
+    """Validate/coerce agent_id, project, source and timestamp in-place and return the metadata.
 
     Rejections are logged as rejected_input data issues and raised as ContainerMetadataError.
     """
@@ -123,9 +123,8 @@ def validate_container_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
                 metadata[field] = coerce_metadata_value(
                     field, metadata.get(field), required=field in REQUIRED_CONTAINER_METADATA_FIELDS
                 )
-        for field in ("timestamp", "expiration"):
-            if metadata.get(field) is not None:
-                metadata[field] = _parse_timestamp(field, metadata[field]).isoformat()
+        if metadata.get("timestamp") is not None:
+            metadata["timestamp"] = _parse_timestamp("timestamp", metadata["timestamp"]).isoformat()
         if metadata.get("source") is None:
             # An omitted source means "origin unknown" (see common.models2.api.UNKNOWN_SOURCE)
             metadata["source"] = UNKNOWN_SOURCE
@@ -165,7 +164,7 @@ def normalize_container_path(path: str) -> str:
 
 
 def _parse_timestamp(field: str, value: Any) -> datetime:
-    """Parse a container timestamp/expiration into aware UTC; values without a timezone are rejected."""
+    """Parse a container timestamp into aware UTC; values without a timezone are rejected."""
     try:
         return ensure_utc_datetime(value)
     except ValueError as e:
@@ -254,6 +253,8 @@ class BaseContainerExtractor:
         self._slots = threading.BoundedSemaphore(MAX_PARALLEL_MEMBER_UPLOADS)
         self._abort = threading.Event()
         self._pending: list[concurrent.futures.Future[bool]] = []
+        # Where members are written before upload: the project's scratch directory (set by extract_and_process)
+        self._scratch_dir: str | None = None
 
     def _count(self, stat: str) -> None:
         with self._stats_lock:
@@ -271,7 +272,6 @@ class BaseContainerExtractor:
                 DataIssueKind.SOURCE_DEFAULTED,
                 field="container_processing.source",
                 object_id=container_id,
-                source=file_metadata["source"],
             )
 
         self.container_id = container_id
@@ -285,12 +285,6 @@ class BaseContainerExtractor:
         if self.file_metadata.get("timestamp") is None:
             current_utc = datetime.now(UTC)
             self.file_metadata["timestamp"] = current_utc.isoformat()
-
-        # Handle expiration - use timestamp + DEFAULT_EXPIRATION_DAYS if not provided (same as /files uploads)
-        if self.file_metadata.get("expiration") is None:
-            timestamp_dt = _parse_timestamp("timestamp", self.file_metadata["timestamp"])
-            expiration_dt = timestamp_dt + timedelta(days=DEFAULT_EXPIRATION_DAYS)
-            self.file_metadata["expiration"] = expiration_dt.isoformat()
 
         # Initialize file filter if provided
         filters = file_metadata.get("file_filters")
@@ -344,7 +338,6 @@ class BaseContainerExtractor:
             project=self.file_metadata["project"],
             source=self.file_metadata["source"],
             timestamp=self.file_metadata["timestamp"],
-            expiration=self.file_metadata["expiration"],
             path=real_path,
             originating_object_id=self.file_metadata.get("originating_object_id"),
             nesting_level=(self.file_metadata.get("nesting_level", 0) + 1),
@@ -368,7 +361,6 @@ class BaseContainerExtractor:
             "Published file message for extracted file",
             container_id=self.container_id,
             object_id=object_id,
-            path=real_path,
         )
 
     async def extract_and_process(self, container_file_path: Path) -> int:
@@ -381,6 +373,10 @@ class BaseContainerExtractor:
         self._loop = asyncio.get_running_loop()
         self._abort.clear()
         self._pending = []
+        # The project's key, asked for once up front: a project that takes no data stops the extraction here
+        assert self.file_metadata is not None
+        key = await self.storage.keyring.get(self.file_metadata["project"], write=True)
+        self._scratch_dir = str(project_scratch_dir(key.project_id))
         try:
             await asyncio.to_thread(self._extract, container_file_path)
         except Exception:
@@ -411,7 +407,7 @@ class BaseContainerExtractor:
         """
         temp_path: str | None = None
         try:
-            with tempfile.NamedTemporaryFile(delete=False) as temp_extracted:
+            with tempfile.NamedTemporaryFile(dir=self._scratch_dir, delete=False) as temp_extracted:
                 temp_path = temp_extracted.name
                 write_content(temp_extracted)
             self._hand_off(temp_path, os.path.getsize(temp_path), real_path, details)
@@ -454,14 +450,16 @@ class BaseContainerExtractor:
         object is deleted (best-effort) so it is not orphaned in storage.
         """
         try:
-            object_id = await self.storage.upload_file(temp_path)
+            assert self.file_metadata is not None
+            project = self.file_metadata["project"]
+            object_id = await self.storage.upload_file(temp_path, project=project)
             try:
                 await self.publish_file_message(file_size, object_id, real_path, details)
             except Exception:
                 try:
-                    deleted = await self.storage.delete_object(object_id)
+                    deleted = await self.storage.delete_object(object_id, project=project)
                 except Exception as delete_error:
-                    deleted, error = False, str(delete_error)
+                    deleted, error = False, type(delete_error).__name__
                 else:
                     error = None
                 if deleted:
@@ -480,7 +478,7 @@ class BaseContainerExtractor:
                 raise
             return True
         except Exception as e:
-            logger.warning(f"Error processing file {real_path}: {e}")
+            logger.warning(f"Error processing an extracted file: {type(e).__name__}", container_id=self.container_id)
             self._count("files_skipped_by_error")
             return False
         finally:
@@ -508,7 +506,7 @@ def _remove_temp_file(path: str) -> None:
     except FileNotFoundError:
         pass
     except Exception as cleanup_error:
-        logger.warning(f"Error removing temporary file {path}: {cleanup_error}")
+        logger.warning(f"Error removing a temporary file: {type(cleanup_error).__name__}")
 
 
 class FilePathFilter:
@@ -627,7 +625,7 @@ class FilePathFilter:
             return True
 
     def get_filter_stats(self) -> dict:
-        """Get statistics about the configured filters"""
+        """Counts of the configured filters, for logs (the patterns themselves can name paths: never logged)"""
         if not self.filters:
             return {"filters_enabled": False}
 
@@ -636,8 +634,6 @@ class FilePathFilter:
             "pattern_type": self.filters.pattern_type,
             "include_patterns_count": len(self.filters.include) if self.filters.include else 0,
             "exclude_patterns_count": len(self.filters.exclude) if self.filters.exclude else 0,
-            "include_patterns": self.filters.include or [],
-            "exclude_patterns": self.filters.exclude or [],
             "compiled_regex_include_count": len(self.compiled_regex_include_patterns),
             "compiled_regex_exclude_count": len(self.compiled_regex_exclude_patterns),
         }
@@ -673,7 +669,7 @@ class ZipContainerExtractor(BaseContainerExtractor):
 
                 return file_count, total_size
         except Exception as e:
-            logger.warning(f"Error estimating ZIP contents: {e}")
+            logger.warning(f"Error estimating ZIP contents: {type(e).__name__}")
             return 0, 0
 
     def _extract(self, container_file_path: Path) -> None:
@@ -690,12 +686,12 @@ class ZipContainerExtractor(BaseContainerExtractor):
 
                     # Security checks
                     if info.filename.startswith("/") or ".." in info.filename:
-                        logger.warning(f"Skipping unsafe path: {info.filename}")
+                        logger.warning("Skipping a member with an unsafe path", container_id=self.container_id)
                         self._count("files_skipped_by_error")
                         continue
 
                     if len(os.path.basename(info.filename)) > 255:
-                        logger.warning(f"Skipping filename too long: {info.filename}")
+                        logger.warning("Skipping a member whose name is too long", container_id=self.container_id)
                         self._count("files_skipped_by_error")
                         continue
 
@@ -714,14 +710,14 @@ class ZipContainerExtractor(BaseContainerExtractor):
                         zip_times_assumed_utc += 1
 
                     except Exception as e:
-                        logger.warning(f"Error processing file {info.filename}: {e}")
+                        logger.warning(f"Error processing a member: {type(e).__name__}", container_id=self.container_id)
                         self._count("files_skipped_by_error")
 
         except zipfile.BadZipFile as e:
-            logger.exception(f"Error extracting ZIP file: {e}")
+            logger.exception(f"Error extracting ZIP file: {type(e).__name__}")
             raise ContainerExtractionError(f"Could not read ZIP file: {e}") from e
         except Exception as e:
-            logger.exception(f"Error extracting ZIP file: {e}")
+            logger.exception(f"Error extracting ZIP file: {type(e).__name__}")
             raise
 
         if zip_times_assumed_utc:
@@ -762,7 +758,9 @@ class DDImageContainerExtractor(BaseContainerExtractor):
         except Exception as e:
             fs_error = e
             logger.info(
-                "No filesystem at offset 0, trying partition table", container_id=self.container_id, error=str(e)
+                "No filesystem at offset 0, trying partition table",
+                container_id=self.container_id,
+                error=type(e).__name__,
             )
 
         try:
@@ -787,7 +785,7 @@ class DDImageContainerExtractor(BaseContainerExtractor):
                     partition=part.addr,
                     description=getattr(part, "desc", b""),
                     offset=offset,
-                    error=str(e),
+                    error=type(e).__name__,
                 )
                 continue
             filesystems.append((f"partition{part.addr}", fs_info))
@@ -810,7 +808,7 @@ class DDImageContainerExtractor(BaseContainerExtractor):
             try:
                 filesystems = self._open_filesystems(img_info)
             except ContainerExtractionError as e:
-                logger.warning(f"Could not parse filesystem, will return 0 estimates: {e}")
+                logger.warning(f"Could not parse filesystem, will return 0 estimates: {type(e).__name__}")
                 return 0, 0
 
             # Walk the filesystem to count files and calculate size
@@ -879,12 +877,12 @@ class DDImageContainerExtractor(BaseContainerExtractor):
                 try:
                     walk_directory(fs_info.open_dir(path="/"))
                 except Exception as e:
-                    logger.warning(f"Error walking filesystem for estimate: {e}")
+                    logger.warning(f"Error walking filesystem for estimate: {type(e).__name__}")
 
             return file_count, total_size
 
         except Exception as e:
-            logger.warning(f"Error estimating DD image contents: {e}")
+            logger.warning(f"Error estimating DD image contents: {type(e).__name__}")
             return 0, 0
 
     def _extract(self, container_file_path: Path) -> None:
@@ -900,7 +898,7 @@ class DDImageContainerExtractor(BaseContainerExtractor):
             # Open the image file directly
             img_info = pytsk3.Img_Info(str(container_file_path))
         except Exception as e:
-            logger.exception(f"Error opening DD image: {e}")
+            logger.exception(f"Error opening DD image: {type(e).__name__}")
             raise ContainerExtractionError(f"Could not open disk image: {e}") from e
 
         filesystems = self._open_filesystems(img_info)
@@ -911,7 +909,7 @@ class DDImageContainerExtractor(BaseContainerExtractor):
                 self._process_filesystem(fs_info, img_info, prefix)
                 readable_filesystems += 1
             except ContainerExtractionError as e:
-                logger.exception(str(e), container_id=self.container_id, partition=prefix or None)
+                logger.exception(type(e).__name__, container_id=self.container_id, partition=prefix or None)
                 self._count("files_skipped_by_error")
 
         if readable_filesystems == 0:
@@ -948,18 +946,20 @@ class DDImageContainerExtractor(BaseContainerExtractor):
                             sub_directory = entry.as_directory()
                             process_directory(sub_directory, file_path)
                         except Exception as e:
-                            logger.debug(f"Could not access directory {file_path}: {e}")
+                            logger.debug(
+                                f"Could not access a directory: {type(e).__name__}", container_id=self.container_id
+                            )
 
                     # If it's a regular file, process it
                     elif entry.info.meta.type == pytsk3.TSK_FS_META_TYPE_REG:
                         # Security checks
                         if file_path.startswith("/") or ".." in file_path:
-                            logger.warning(f"Skipping unsafe path: {file_path}")
+                            logger.warning("Skipping an entry with an unsafe path", container_id=self.container_id)
                             self._count("files_skipped_by_error")
                             continue
 
                         if len(os.path.basename(filename)) > 255:
-                            logger.warning(f"Skipping filename too long: {file_path}")
+                            logger.warning("Skipping an entry whose name is too long", container_id=self.container_id)
                             self._count("files_skipped_by_error")
                             continue
 
@@ -970,7 +970,7 @@ class DDImageContainerExtractor(BaseContainerExtractor):
                         # Skip empty files
                         file_size = entry.info.meta.size
                         if file_size == 0:
-                            logger.debug(f"Skipping empty file: {file_path}")
+                            logger.debug("Skipping an empty file", container_id=self.container_id)
                             continue
 
                         try:
@@ -989,11 +989,13 @@ class DDImageContainerExtractor(BaseContainerExtractor):
                             self._extract_member(write_entry, real_path, tsk_meta_details(entry.info.meta))
 
                         except Exception as e:
-                            logger.warning(f"Error processing file {file_path}: {e}")
+                            logger.warning(
+                                f"Error processing an entry: {type(e).__name__}", container_id=self.container_id
+                            )
                             self._count("files_skipped_by_error")
 
                 except Exception as e:
-                    logger.warning(f"Error processing entry: {e}")
+                    logger.warning(f"Error processing entry: {type(e).__name__}")
                     self._count("files_skipped_by_error")
 
         # Start processing from root
@@ -1044,8 +1046,8 @@ class LargeContainerProcessor:
                         INSERT INTO container_processing (
                             container_id, container_type, original_filename, original_size,
                             agent_id, source, project, status, workflows_total,
-                            processing_started_at, expiration
-                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                            processing_started_at
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                         (
                             container_id,
@@ -1058,7 +1060,6 @@ class LargeContainerProcessor:
                             ContainerStatus.PROCESSING,
                             estimated_files,
                             datetime.now(UTC),
-                            file_metadata.get("expiration"),
                         ),
                     )
                     conn.commit()
@@ -1067,7 +1068,7 @@ class LargeContainerProcessor:
                 "Created container processing record", container_id=container_id, estimated_files=estimated_files
             )
         except Exception as e:
-            logger.exception(f"Error creating container record: {e}", container_id=container_id)
+            logger.exception(f"Error creating container record: {type(e).__name__}", container_id=container_id)
             raise
 
     def update_container_status(self, container_id: UUID, status: str) -> None:
@@ -1092,7 +1093,7 @@ class LargeContainerProcessor:
 
             logger.debug("Updated container status", container_id=container_id, status=status)
         except Exception as e:
-            logger.exception(f"Error updating container status: {e}", container_id=container_id)
+            logger.exception(f"Error updating container status: {type(e).__name__}", container_id=container_id)
 
     def mark_container_failed(self, container_id: UUID, error_message: str) -> None:
         """Mark a container as failed and record the error message (best-effort)."""
@@ -1109,7 +1110,7 @@ class LargeContainerProcessor:
                     )
                     conn.commit()
         except Exception as e:
-            logger.exception(f"Error marking container as failed: {e}", container_id=container_id)
+            logger.exception(f"Error marking container as failed: {type(e).__name__}", container_id=container_id)
 
     def record_container_error_message(self, container_id: UUID, error_message: str) -> None:
         """Record an error message for a container without changing its status (best-effort)."""
@@ -1122,7 +1123,7 @@ class LargeContainerProcessor:
                     )
                     conn.commit()
         except Exception as e:
-            logger.exception(f"Error recording container error message: {e}", container_id=container_id)
+            logger.exception(f"Error recording container error message: {type(e).__name__}", container_id=container_id)
 
     def update_container_extraction_progress(
         self, container_id: UUID, total_files_extracted: int, total_bytes_extracted: int
@@ -1196,7 +1197,7 @@ class LargeContainerProcessor:
 
         except Exception as e:
             logger.exception(
-                f"Error updating container extraction progress: {e}",
+                f"Error updating container extraction progress: {type(e).__name__}",
                 container_id=container_id,
                 files=total_files_extracted,
                 bytes=total_bytes_extracted,
@@ -1270,7 +1271,7 @@ class LargeContainerProcessor:
                     return False
 
         except Exception as e:
-            logger.exception(f"Error updating workflow progress: {e}", container_id=container_id)
+            logger.exception(f"Error updating workflow progress: {type(e).__name__}", container_id=container_id)
             return False
 
     def get_container_status(self, container_id: UUID) -> dict[str, Any] | None:
@@ -1306,7 +1307,7 @@ class LargeContainerProcessor:
                         }
                     return None
         except Exception as e:
-            logger.exception(f"Error getting container status: {e}", container_id=container_id)
+            logger.exception(f"Error getting container status: {type(e).__name__}", container_id=container_id)
             return None
 
     def detect_container_type(self, filename: str, container_file_path: Path) -> str | None:
@@ -1343,7 +1344,7 @@ class LargeContainerProcessor:
             if zipfile.is_zipfile(container_file_path):
                 return ContainerType.ZIP
         except Exception as e:
-            logger.warning(f"Error detecting container type: {e}")
+            logger.warning(f"Error detecting container type: {type(e).__name__}")
 
         return None
 
@@ -1464,7 +1465,7 @@ class LargeContainerProcessor:
                 }
 
         except Exception as e:
-            logger.exception(f"Error processing container {container_id}: {e}")
+            logger.exception(f"Error processing container {container_id}: {type(e).__name__}")
             if record_created:
                 await asyncio.to_thread(self.mark_container_failed, container_id, str(e))
             raise

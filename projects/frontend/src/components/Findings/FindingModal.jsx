@@ -7,12 +7,15 @@ import { useFileNavigation } from './navigation';
 
 /**
  * @param {{ isOpen: boolean, onClose: () => void,
- *   finding: ({ object_id: string, [field: string]: any }) | null }} props finding: a findings row (+ its data), any as it comes from Hasura
+ *   finding: ({ object_id: string, [field: string]: any }) | null, canOpenFile: boolean }} props
+ *   finding: a findings row (+ its data), any as it comes from Hasura; canOpenFile: the user may look at its file
+ *   (files:View), so its path links to it and → opens it
  */
 const FindingModal = ({
   isOpen,
   onClose,
   finding,
+  canOpenFile,
 }) => {
   const navigateToFile = useFileNavigation();
   const [wordWrapEnabled, setWordWrapEnabled] = useState(false);
@@ -81,7 +84,7 @@ const FindingModal = ({
             {/* Modal Header with integrated close button */}
             <div className="p-2 bg-blue-50 dark:bg-blue-900/20 border-b dark:border-gray-700 flex justify-between items-center">
               <p className="text-sm text-blue-600 dark:text-blue-400">
-                Use → to view to the file, ← or ESC to go back.
+                {canOpenFile ? 'Press → to view the file, ← or Esc to go back.' : 'Press ← or Esc to go back.'}
               </p>
               <div className="flex items-center space-x-2">
                 {/* Word Wrap Toggle Button */}
@@ -123,15 +126,17 @@ const FindingModal = ({
                       <span className="w-32 font-semibold text-gray-700 dark:text-gray-300">Finding:</span>
                       <span className="text-gray-900 dark:text-gray-100">{finding.finding_name}</span>
                     </div>
-                    <div className="flex items-center">
-                      <span className="w-32 font-semibold text-gray-700 dark:text-gray-300">File Path:</span>
-                      <button
-                        className="text-blue-600 dark:text-blue-400 hover:underline text-left"
-                        onClick={handleFileNavigation}
-                      >
-                        {finding.files_enriched?.path || 'Unknown path'}
-                      </button>
-                    </div>
+                    {canOpenFile && (
+                      <div className="flex items-center">
+                        <span className="w-32 font-semibold text-gray-700 dark:text-gray-300">File Path:</span>
+                        <button
+                          className="text-blue-600 dark:text-blue-400 hover:underline text-left"
+                          onClick={handleFileNavigation}
+                        >
+                          {finding.files_enriched?.path || 'Unknown path'}
+                        </button>
+                      </div>
+                    )}
                     <div className="flex items-center">
                       <span className="w-32 font-semibold text-gray-700 dark:text-gray-300">Category:</span>
                       <span className="text-gray-900 dark:text-gray-100">{finding.category}</span>

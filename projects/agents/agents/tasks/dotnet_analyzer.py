@@ -124,12 +124,12 @@ class DotnetReversing:
 
     def decompile_module(self) -> str:
         """Decompile the entire module and return the decompiled code as a string."""
-        logger.info(f"decompile_module({self.file_path})")
+        logger.info("Decompiler tool call", tool="decompile_module")
         return _get_decompiler(self.file_path).DecompileWholeModuleAsString()
 
     def decompile_type(self, type_name: str) -> str:
         """Decompile a specific type and return the decompiled code as a string."""
-        logger.info(f"decompile_type({self.file_path}, {type_name})")
+        logger.info("Decompiler tool call", tool="decompile_type")
         try:
             # Use metadata token approach directly since the API signature is different
             assembly = AssemblyDefinition.ReadAssembly(str(self.file_path))
@@ -139,12 +139,12 @@ class DotnetReversing:
                         return _decompile_token(self.file_path, module_type.MetadataToken)
             return f"Type '{type_name}' not found in assembly"
         except Exception as e:
-            logger.exception(f"Error decompiling type '{type_name}': {e}")
+            logger.exception("Error decompiling a type", error=type(e).__name__)
             return f"Error decompiling type '{type_name}': {str(e)}"
 
     def list_namespaces(self) -> list[str]:
         """List all namespaces in the assembly."""
-        logger.info(f"list_namespaces({self.file_path})")
+        logger.info("Decompiler tool call", tool="list_namespaces")
         assembly = AssemblyDefinition.ReadAssembly(str(self.file_path))
 
         namespaces = set()
@@ -162,7 +162,7 @@ class DotnetReversing:
 
     def list_types_in_namespace(self, namespace: str) -> list[str]:
         """List all types in the specified namespace."""
-        logger.info(f"list_types_in_namespace({self.file_path}, {namespace})")
+        logger.info("Decompiler tool call", tool="list_types_in_namespace")
         assembly = AssemblyDefinition.ReadAssembly(str(self.file_path))
 
         types = []
@@ -184,13 +184,13 @@ class DotnetReversing:
 
     def list_types(self) -> list[str]:
         """List all types in the assembly and return their full names."""
-        logger.info(f"list_types({self.file_path})")
+        logger.info("Decompiler tool call", tool="list_types")
         assembly = AssemblyDefinition.ReadAssembly(str(self.file_path))
         return [module_type.FullName for module in assembly.Modules for module_type in module.Types]
 
     def list_methods(self) -> list[str]:
         """List all methods in the assembly and return their full names."""
-        logger.info(f"list_methods({self.file_path})")
+        logger.info("Decompiler tool call", tool="list_methods")
         assembly = AssemblyDefinition.ReadAssembly(str(self.file_path))
         methods: list[str] = []
         for module in assembly.Modules:
@@ -200,13 +200,13 @@ class DotnetReversing:
 
     def search_for_references(self, search: str) -> list[str]:
         """Locate all methods inside the assembly that reference the search string."""
-        logger.info(f"search_for_references({self.file_path}, {search})")
+        logger.info("Decompiler tool call", tool="search_for_references")
         assembly = AssemblyDefinition.ReadAssembly(str(self.file_path))
         return _find_references(assembly, search)
 
     def decompile_methods(self, method_names: list[str]) -> dict[str, str]:
         """Decompile specific methods and return a dictionary with method names as keys and decompiled code as values."""
-        logger.info(f"decompile_methods({self.file_path}, {method_names})")
+        logger.info("Decompiler tool call", tool="decompile_methods")
         flexible_method_names = [_shorten_dotnet_name(name).lower() for name in method_names]
         assembly = AssemblyDefinition.ReadAssembly(str(self.file_path))
         methods: dict[str, str] = {}
@@ -220,7 +220,7 @@ class DotnetReversing:
 
     def list_methods_in_type(self, type_name: str) -> list[str]:
         """List all methods in the specified type."""
-        logger.info(f"list_methods_in_type({self.file_path}, {type_name})")
+        logger.info("Decompiler tool call", tool="list_methods_in_type")
         assembly = AssemblyDefinition.ReadAssembly(str(self.file_path))
 
         methods = []
@@ -234,7 +234,7 @@ class DotnetReversing:
 
     def search_by_name(self, search: str) -> dict[str, list[str]]:
         """Search for types and methods in the assembly that match the search string."""
-        logger.info(f"search_by_name({self.file_path}, {search})")
+        logger.info("Decompiler tool call", tool="search_by_name")
 
         results: dict[str, list[str]] = {
             "types": [],
@@ -261,7 +261,7 @@ class DotnetReversing:
 
     def get_call_flows_to_method(self, method_name: str, max_depth: int = 10) -> list[list[str]]:
         """Find all unique call flows to the target method and return nested list of method names representing call paths."""
-        logger.info(f"get_call_flows_to_method({self.file_path}, {method_name})")
+        logger.info("Decompiler tool call", tool="get_call_flows_to_method")
 
         def _extract_unique_call_paths(
             tree: dict[str, t.Any], current_path: list[str] | None = None
@@ -481,7 +481,7 @@ Provide analysis in markdown format with actionable security findings."""
                 return self.system_prompt
 
         except Exception as e:
-            logger.warning("Error managing prompt, using default", agent_name=self.name, error=str(e))
+            logger.warning("Error managing prompt, using default", agent_name=self.name, error=type(e).__name__)
             return self.system_prompt
 
     async def execute(self, ctx: WorkflowActivityContext, activity_input: dict) -> dict:
@@ -494,7 +494,7 @@ Provide analysis in markdown format with actionable security findings."""
         try:
             file_enriched = await asyncio.to_thread(get_file_enriched, object_id)
         except Exception as e:
-            logger.exception(f"Error checking if file is .NET assembly: {e}")
+            logger.exception(f"Error checking if file is .NET assembly: {type(e).__name__}")
             return {"success": False, "error": "File is not a .NET assembly"}
         if not self._is_dotnet_file(file_enriched):
             return {"success": False, "error": "File is not a .NET assembly"}
@@ -514,7 +514,7 @@ Provide analysis in markdown format with actionable security findings."""
             )
 
             # Download the file to a temporary location for analysis
-            async with self.storage.download(object_id) as temp_file:
+            async with self.storage.download(object_id, project=file_enriched.project) as temp_file:
                 # The assembly the tools work on
                 assembly = DotnetReversing.from_file(temp_file.name)
 
@@ -547,7 +547,7 @@ Prioritize findings by exploitability and business impact.
                         ),
                     )
                 except UsageLimitExceeded as e:
-                    logger.exception(".NET analysis hit usage limit", error=str(e), object_id=object_id)
+                    logger.exception(".NET analysis hit usage limit", error=type(e).__name__, object_id=object_id)
                     return failure_result("dotnet_analysis", e)
                 logger.debug(
                     ".NET analysis LLM analysis completed",
@@ -578,7 +578,7 @@ Prioritize findings by exploitability and business impact.
             return {"success": True, "transform_id": analysis_id}
 
         except Exception as e:
-            logger.exception(".NET analysis failed", object_id=object_id, error=str(e))
+            logger.exception(".NET analysis failed", object_id=object_id, error=type(e).__name__)
             return failure_result("dotnet_analysis", e)
 
 

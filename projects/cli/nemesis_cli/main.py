@@ -179,10 +179,10 @@ def connect_outflank(config: str, debug: bool, dry_run: bool, ignore_cert_errors
         cfg = apply_ignore_cert_errors(load_config(config, "outflank"), ignore_cert_errors)
         asyncio.run(run_outflank_connector(cfg, logger, dry_run=dry_run))
     except PreflightError as e:
-        logger.error("%s", e)  # noqa: TRY400  # the message says what to do; no traceback
+        print(e, file=sys.stderr)  # the message says what to do (to the person running it, not a log line)
         sys.exit(1)
     except Exception as e:
-        logger.exception("Outflank connector failed: %s", e)
+        logger.exception("Outflank connector failed: %s", type(e).__name__)
         sys.exit(1)
 
 
@@ -214,10 +214,10 @@ def connect_cobaltstrike(config: str, debug: bool, dry_run: bool, ignore_cert_er
         cfg = apply_ignore_cert_errors(load_config(config, "cobaltstrike"), ignore_cert_errors)
         asyncio.run(run_cobaltstrike_connector(cfg, logger, dry_run=dry_run))
     except PreflightError as e:
-        logger.error("%s", e)  # noqa: TRY400  # the message says what to do; no traceback
+        print(e, file=sys.stderr)  # the message says what to do (to the person running it, not a log line)
         sys.exit(1)
     except Exception as e:
-        logger.exception("Cobalt Strike connector failed: %s", e)
+        logger.exception("Cobalt Strike connector failed: %s", type(e).__name__)
         sys.exit(1)
 
 

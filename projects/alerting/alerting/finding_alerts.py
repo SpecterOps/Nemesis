@@ -63,7 +63,7 @@ async def probe_agents() -> bool:
             ) as response:
                 return response.status == 200
     except Exception as e:
-        logger.debug("Agents service not reachable", error=str(e))
+        logger.debug("Agents service not reachable", error=type(e).__name__)
         return False
 
 

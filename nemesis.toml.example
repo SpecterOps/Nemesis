@@ -107,8 +107,10 @@ documentconversion_max_parallel_workflows = 5
 max_workflow_execution_time = 300           # seconds one file's enrichment (or conversion) may take
 enrichment_module_timeout_seconds = 180     # one enrichment module on one file (below max_workflow_execution_time)
 enrichment_module_workers = 8               # enrichment module calls at once in one file-enrichment container
+yara_ruleset_check_seconds = 5              # how often each file-enrichment worker checks for changed YARA rules
 max_extraction_nesting_level = 8            # levels of nested archives extracted
-default_expiration_days = 100               # days before uploaded files expire (an upload can set its own)
+default_raw_retention_days = 90             # days a new project keeps its data after its end date
+default_retained_retention_days = 365       # the same for data classed as retained (anonymized, metadata only)
 # A host folder whose containers (disk images, archives) are processed as they appear (docs/containers.md); the
 # default is an empty Docker volume.
 mounted_container_path = "empty-mounted-containers"

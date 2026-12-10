@@ -91,7 +91,6 @@ def _await_each(ctx: wf.DaprWorkflowContext, named_tasks, object_id: UUID):
                     activity=name,
                     object_id=object_id,
                     error_type=e.details.error_type,
-                    error_message=e.details.message,
                 )
     return results, failed
 
@@ -113,7 +112,7 @@ def enrichment_pipeline_workflow(ctx: wf.DaprWorkflowContext, file_dict: dict):
     object_id = file_obj.object_id
 
     if not ctx.is_replaying:
-        logger.debug("Starting main enrichment workflow", object_id=object_id, workflow_input=file_dict)
+        logger.debug("Starting main enrichment workflow", object_id=object_id, instance_id=ctx.instance_id)
 
     # Use ctx.current_utc_datetime for workflow replay determinism
     start_time = ctx.current_utc_datetime
@@ -203,10 +202,9 @@ def enrichment_pipeline_workflow(ctx: wf.DaprWorkflowContext, file_dict: dict):
     except TaskFailedError as e:
         logger.exception(
             "An activity failed in the enrichment workflow",
-            workflow_input=file_dict,
+            object_id=object_id,
+            instance_id=ctx.instance_id,
             error_type=e.details.error_type,
-            error_message=e.details.message,
-            stack_trace=e.details.stack_trace,
         )
 
         # Mark workflow as failed
@@ -224,7 +222,7 @@ def enrichment_pipeline_workflow(ctx: wf.DaprWorkflowContext, file_dict: dict):
         raise
 
     except Exception as e:
-        logger.exception("Unexpected error in execution", workflow_input=file_dict)
+        logger.exception("Unexpected error in execution", object_id=object_id, instance_id=ctx.instance_id)
 
         # Mark workflow as failed
         try:
@@ -271,7 +269,7 @@ def single_enrichment_workflow(ctx: wf.DaprWorkflowContext, workflow_input: dict
                 "Single enrichment workflow failed",
                 enrichment_name=enrichment_name,
                 object_id=object_id,
-                error_message=e.details.message,
+                error_type=e.details.error_type,
             )
         yield ctx.call_activity(
             finalize_workflow_failure,
@@ -284,7 +282,7 @@ def single_enrichment_workflow(ctx: wf.DaprWorkflowContext, workflow_input: dict
     except TaskFailedError as e:
         # The results are stored; a failed alert doesn't fail the run (as in the main workflow)
         if not ctx.is_replaying:
-            logger.exception("Publishing alerts failed", object_id=object_id, error_message=e.details.message)
+            logger.exception("Publishing alerts failed", object_id=object_id, error_type=e.details.error_type)
 
     yield ctx.call_activity(finalize_workflow_success, input={"start_time": start_time.isoformat()})
 
@@ -293,7 +291,6 @@ def single_enrichment_workflow(ctx: wf.DaprWorkflowContext, workflow_input: dict
             "Single enrichment workflow completed",
             enrichment_name=enrichment_name,
             object_id=object_id,
-            result=results,
             instance_id=ctx.instance_id,
         )
     return results
@@ -378,25 +375,12 @@ async def initialize_enrichment_modules(dpapi_manager: DpapiManager) -> list[str
     return execution_order
 
 
-async def reload_yara_rules():
-    """Reloads all disk/state yara rules."""
-
-    logger.debug("workflow/workflow.py reloading Yara rules")
-    yara_module = global_vars.global_module_map.get("yara")
-
-    if yara_module is None:
-        raise ValueError("Yara module not found in global_module_map")
-
-    if not hasattr(yara_module, "rule_manager"):
-        raise ValueError(f"Yara module missing rule_manager attribute. Type: {type(yara_module)}")
-
-    rule_manager: Any = yara_module.rule_manager
-    await rule_manager.load_db_rules()
-
-
 # endregion
 
 
+# Kept as a reference, not run. files_enriched_dataset does not exist: before this is switched on, the table needs
+# a project column (REFERENCES projects(name)), an entry in common.data_registry and the closed-project trigger, like
+# every store of project data (libs/common/tests/test_schema_constraints.py), so that it is expunged with its project.
 # @workflow_runtime.activity
 # async def extract_and_store_features(ctx, activity_input):
 #     """Extract features from a file and store them in PostgreSQL."""
@@ -479,17 +463,16 @@ async def reload_yara_rules():
 #                     # Now insert into files_enriched_dataset
 #                     query = """
 #                     INSERT INTO files_enriched_dataset (
-#                         object_id, agent_id, source, project, timestamp, expiration,
+#                         object_id, agent_id, source, project, timestamp,
 #                         path, file_creation_time, file_access_time, file_modification_time,
 #                         features_version, individual_features, labels
 #                     ) VALUES (
-#                         %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+#                         %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
 #                     ) ON CONFLICT (object_id) DO UPDATE SET
 #                         agent_id = EXCLUDED.agent_id,
 #                         source = EXCLUDED.source,
 #                         project = EXCLUDED.project,
 #                         timestamp = EXCLUDED.timestamp,
-#                         expiration = EXCLUDED.expiration,
 #                         path = EXCLUDED.path,
 #                         file_creation_time = EXCLUDED.file_creation_time,
 #                         file_access_time = EXCLUDED.file_access_time,
@@ -507,7 +490,6 @@ async def reload_yara_rules():
 #                             file_enriched.source,
 #                             file_enriched.project,
 #                             parse_timestamp(file_enriched.timestamp),
-#                             parse_timestamp(file_enriched.expiration) if file_enriched.expiration else None,
 #                             file_enriched.path,
 #                             creation_time,
 #                             access_time,

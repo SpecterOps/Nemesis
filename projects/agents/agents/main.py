@@ -2,6 +2,7 @@
 import asyncio
 from collections.abc import Coroutine
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, cast
 from uuid import UUID
@@ -9,6 +10,7 @@ from uuid import UUID
 import asyncpg
 import psycopg
 import structlog
+from agents import expunge
 from agents.agent_manager import agent_manager
 from agents.agent_runs import new_run_id, record_run, run_agent_job
 from agents.finding_data import extract_summary_from_triage_request
@@ -24,16 +26,17 @@ from agents.tasks.dotnet_analyzer import analyze_dotnet_assembly
 from agents.tasks.summarizer import summarize_text
 from agents.tasks.translate import translate_text
 from agents.triage_text import fit_triage_text
-from common.auth.access import file_visible
-from common.auth.deps import Authenticator, bind_caller, public, require
+from agents.triage_tracking import finish_triage, register_triage
+from common.auth.access import file_visible, tool_off_in
+from common.auth.deps import Authenticator, bind_caller, public, require, require_any
 from common.auth.permissions import Permission
 from common.auth.principal import Principal
 from common.auth.tokens import AGENTS_AUDIENCE
 from common.db import get_postgres_connection_str
 from common.env_hints import warn_unknown_env
 from common.helpers import as_uuid, jsonable
-from common.log_safety import mask
 from common.settings import load_settings
+from common.workspaces import CONNECTORS
 from dapr.aio.clients import DaprClient
 
 # from dapr.ext.fastapi import DaprApp # needed if we're doing pub/sub
@@ -99,7 +102,7 @@ async def lifespan(app: FastAPI):
         #   this is so we can pull the custom pricing and sync it back to Phoenix for tracking
         if litellm_token:
             ModelManager.initialize(litellm_token, litellm_model)
-            logger.info("ModelManager initialized", litellm_model=litellm_model, litellm_token=mask(litellm_token))
+            logger.info("ModelManager initialized", litellm_model=litellm_model)
 
             # Sync model pricing to Phoenix if we can reach LiteLLM and have Phoenix DB configured
             phoenix_db_url = load_settings(PhoenixSettings).phoenix_sql_database_url
@@ -113,7 +116,7 @@ async def lifespan(app: FastAPI):
                             f"Could not sync pricing for model '{litellm_model}' to Phoenix (LiteLLM may be unavailable)"
                         )
                 except Exception as e:
-                    logger.debug(f"Could not sync pricing to Phoenix: {e}")
+                    logger.debug(f"Could not sync pricing to Phoenix: {type(e).__name__}")
 
         # Initialize PromptManager
         PromptManager.initialize()
@@ -146,16 +149,6 @@ async def lifespan(app: FastAPI):
         app.state.findings_subscription = asyncio.create_task(handle_findings_subscription())
         logger.debug("Started findings subscription handler")
 
-        # Start MCP server for chatbot
-        try:
-            from agents.tasks.chatbot import get_chatbot_agent
-
-            chatbot_agent = get_chatbot_agent()
-            await chatbot_agent.start_mcp_server()
-            logger.info("MCP server started successfully")
-        except Exception as e:
-            logger.warning("Failed to start MCP server (this is optional)", error=str(e))
-
     except Exception:
         logger.exception(message="Error initializing service")
         raise
@@ -166,17 +159,9 @@ async def lifespan(app: FastAPI):
     try:
         logger.info("Starting service shutdown cleanup")
 
-        # Stop MCP server
-        try:
-            from agents.tasks.chatbot import get_chatbot_agent
-
-            chatbot_agent = get_chatbot_agent()
-            await chatbot_agent.stop_mcp_server()
-            logger.info("MCP server stopped")
-        except Exception as e:
-            logger.warning("Error stopping MCP server", error=str(e))
-
         # PromptManager cleanup no longer needed with sync operations
+
+        await expunge.close_pool()
 
         # Shutdown workflow runtime
         if workflow_runtime:
@@ -184,7 +169,7 @@ async def lifespan(app: FastAPI):
             logger.info("Workflow runtime shutdown completed")
 
     except Exception as e:
-        logger.warning("Error during service shutdown", error=str(e))
+        logger.warning("Error during service shutdown", error=type(e).__name__)
 
 
 # Every route acts for a user: web-api sends, with each call, a short-lived token for the user whose request it is
@@ -193,24 +178,29 @@ async def lifespan(app: FastAPI):
 authenticator = Authenticator(lambda: psycopg.connect(get_postgres_connection_str()), audience=AGENTS_AUDIENCE)
 
 app = FastAPI(lifespan=lifespan, dependencies=[Depends(authenticator), Depends(bind_caller)])
+# POST /internal/projects/expunge (housekeeping, through agents' sidecar): drops an expunged project's triage workflows
+app.include_router(expunge.router(lambda: workflow_client))
 
-RunsAgents = Depends(require(Permission.AGENTS_RUN))
+RunsAgents = Depends(require(Permission.ASSISTANTS_RUN_ANALYSIS))
 
 
-def _file_visible(principal: Principal, object_id: UUID) -> bool:
+def _file_visible(principal: Principal, object_id: UUID, permission: Permission) -> bool:
     with psycopg.connect(get_postgres_connection_str()) as conn:
-        return file_visible(conn, principal, object_id)
+        return file_visible(conn, principal, object_id, permission)
 
 
 async def requested_file(request: dict, principal: Principal) -> UUID:
-    """The file a request names in `object_id`: 422 when it names none, 404 unless it is in one of the caller's
-    projects (the same answer as for a file that doesn't exist)."""
+    """The file a request names in `object_id`: 422 when it names none, 404 unless the caller may view it (the same
+    answer as for a file that doesn't exist), 403 unless they may also run the AI assistants' analyses in its
+    project: an assistant reads the file as the caller."""
     try:
         object_id = as_uuid(request.get("object_id"))
     except (TypeError, ValueError, AttributeError) as e:
         raise HTTPException(status_code=422, detail="object_id must be a file's ID") from e
-    if not await asyncio.to_thread(_file_visible, principal, object_id):
+    if not await asyncio.to_thread(_file_visible, principal, object_id, Permission.FILES_VIEW):
         raise HTTPException(status_code=404, detail=f"File {object_id} not found")
+    if not await asyncio.to_thread(_file_visible, principal, object_id, Permission.ASSISTANTS_RUN_ANALYSIS):
+        raise HTTPException(status_code=403, detail=f"Missing permission: {Permission.ASSISTANTS_RUN_ANALYSIS.value}")
     return object_id
 
 
@@ -390,7 +380,7 @@ def finding_triage_workflow(ctx: DaprWorkflowContext, workflow_input: dict):
                 ),
             )
             if not ctx.is_replaying:
-                logger.debug(f"validation_result: {validation_result}")
+                logger.debug("Validation result", finding_id=finding_id, decision=validation_result.get("decision"))
 
             true_positive_context = ""
             if validation_result["decision"].lower() == "true_positive":
@@ -421,6 +411,60 @@ def finding_triage_workflow(ctx: DaprWorkflowContext, workflow_input: dict):
         logger.exception(message=f"Error in finding triage workflow for finding {workflow_input.get('finding_id')}")
 
 
+async def run_triage_workflow(triage_request: TriageRequest, finding_id: int, object_id: Any) -> bool:
+    """Run the triage workflow of one finding and wait for it, recorded in the workflows table (agents.triage_tracking).
+    False when it was skipped: the finding is gone, its project is closed (being expunged), or the AI assistants are
+    switched off for it."""
+    conninfo = get_postgres_connection_str()
+    instance_id = await asyncio.to_thread(register_triage, conninfo, finding_id, object_id)
+    if instance_id is None:
+        logger.info(
+            "Not triaging the finding: it is gone, its project is closed or the AI assistants are off for it",
+            finding_id=finding_id,
+        )
+        return False
+
+    status = "FAILED"
+    try:
+        assert workflow_client is not None
+        await workflow_client.schedule_new_workflow(
+            workflow=finding_triage_workflow,
+            instance_id=instance_id,
+            input=triage_request.model_dump(),
+        )
+
+        try:
+            state = await asyncio.wait_for(
+                workflow_client.wait_for_workflow_completion(
+                    instance_id,
+                    timeout_in_seconds=3 * 60,  # internal timeout in workflow client
+                ),
+                timeout=3 * 60 + 10,  # small outer buffer, in seconds
+            )
+
+            if not state:
+                logger.error("Workflow not found!", instance_id=instance_id)
+            elif state.runtime_status.name == "COMPLETED":
+                status = "COMPLETED"
+                logger.debug("Workflow completed", finding_id=finding_id, instance_id=instance_id)
+            else:
+                logger.warning(f"Workflow failed! Status: {state.runtime_status.name}", instance_id=instance_id)
+
+        except TimeoutError:
+            status = "TIMEOUT"
+            logger.exception("Workflow client timed out internally", instance_id=instance_id)
+        except Exception:
+            logger.exception(message=f"Error waiting for workflow completion for {finding_id}")
+    finally:
+        await asyncio.to_thread(finish_triage, conninfo, instance_id, status)
+    return True
+
+
+# A skipped finding stays untriaged, so the subscription keeps listing it: it is looked at again after this long
+# (the assistants may have been switched on since)
+TRIAGE_RECHECK_SECONDS = 300
+
+
 async def handle_findings_subscription():
     """Sets up and handles subscription to findings table in Hasura"""
 
@@ -439,6 +483,9 @@ async def handle_findings_subscription():
         }
     """)
 
+    # finding_id -> when to look at a skipped finding again (event-loop time)
+    skipped: dict[int, float] = {}
+
     while True:
         try:
             transport = WebsocketsTransport(
@@ -456,9 +503,15 @@ async def handle_findings_subscription():
                         continue
 
                     findings_list = result.get("findings", [])
+                    now = asyncio.get_running_loop().time()
+                    listed = {finding["finding_id"] for finding in findings_list}
+                    for finding_id in [f for f, until in skipped.items() if f not in listed or until <= now]:
+                        del skipped[finding_id]
 
                     for finding in findings_list:
                         finding_id = finding["finding_id"]
+                        if finding_id in skipped:
+                            continue
                         logger.info(f"Processing finding ID: {finding_id}")
 
                         finding_details = await fetch_finding_details(session, finding_id)
@@ -483,36 +536,8 @@ async def handle_findings_subscription():
                                 file_path=file_path,
                             )
 
-                            instance_id = f"agents-triage-{finding_id}"
-                            assert workflow_client is not None
-                            await workflow_client.schedule_new_workflow(
-                                workflow=finding_triage_workflow,
-                                instance_id=instance_id,
-                                input=triage_request.model_dump(),
-                            )
-
-                            try:
-                                state = await asyncio.wait_for(
-                                    workflow_client.wait_for_workflow_completion(
-                                        instance_id,
-                                        timeout_in_seconds=3 * 60,  # internal timeout in workflow client
-                                    ),
-                                    timeout=3 * 60 + 10,  # small outer buffer, in seconds
-                                )
-
-                                if not state:
-                                    logger.error("Workflow not found!", instance_id=instance_id)
-                                elif state.runtime_status.name == "COMPLETED":
-                                    logger.debug("Workflow completed", finding_id=finding_id, instance_id=instance_id)
-                                else:
-                                    logger.warning(
-                                        f"Workflow failed! Status: {state.runtime_status.name}", instance_id=instance_id
-                                    )
-
-                            except TimeoutError:
-                                logger.exception("Workflow client timed out internally", instance_id=instance_id)
-                            except Exception:
-                                logger.exception(message=f"Error waiting for workflow completion for {finding_id}")
+                            if not await run_triage_workflow(triage_request, finding_id, object_id):
+                                skipped[finding_id] = now + TRIAGE_RECHECK_SECONDS
 
                         except Exception:
                             logger.exception(message=f"Error running workflow for finding {finding_id}")
@@ -524,7 +549,11 @@ async def handle_findings_subscription():
             await asyncio.sleep(5)
 
 
-@app.get("/agents/metadata", dependencies=[RunsAgents])
+# For those who run the agents and those who edit their prompts
+@app.get(
+    "/agents/metadata",
+    dependencies=[Depends(require_any(Permission.ASSISTANTS_RUN_ANALYSIS, Permission.SETTINGS_MANAGE))],
+)
 async def get_agents_metadata():
     """Get metadata for all available agents."""
     try:
@@ -655,7 +684,7 @@ async def run_translation(request: dict, principal: Principal = RunsAgents):
 
 
 # The report's data comes in the request: web-api gathered it as the caller, from the caller's projects
-@app.post("/agents/report_generator", dependencies=[Depends(require(Permission.REPORTS_READ))])
+@app.post("/agents/report_generator", dependencies=[Depends(require(Permission.REPORTS_GENERATE))])
 async def run_report_generator(request: dict):
     """Generate LLM-based risk assessment report."""
     try:
@@ -688,21 +717,38 @@ async def run_report_generator(request: dict):
         return {"success": False, "error": str(e)}
 
 
+def _connectors_off(projects: list[str]) -> bool:
+    """Whether the chatbot must leave the user's connectors out: no project to read, or one of PROJECTS has its
+    connectors switched off (common.workspaces.CONNECTORS). Unknown counts as off."""
+    if not projects:
+        return True
+    try:
+        with psycopg.connect(get_postgres_connection_str()) as conn:
+            return bool(tool_off_in(conn, CONNECTORS.name, projects))
+    except Exception as e:
+        logger.warning("Could not read the connectors switch: leaving connectors out", error=type(e).__name__)
+        return True
+
+
 @app.post("/agents/chatbot/stream")
-async def chatbot_stream_endpoint(request: dict, principal: Principal = Depends(require(Permission.CHATBOT_USE))):
-    """Stream chatbot responses for interactive querying."""
-    # The chatbot's tools query every project (they are not filtered by caller), so it is only for callers who may
-    # see every project anyway
-    if not principal.all_projects or principal.token_projects is not None:
-        raise HTTPException(status_code=403, detail="The chatbot is only for users with access to every project")
+async def chatbot_stream_endpoint(request: dict, principal: Principal = Depends(require(Permission.ASSISTANTS_CHAT))):
+    """Stream chatbot responses for interactive querying. Its data tools read as the caller (chatbot_stream), so it
+    answers only from what the caller may read, in the projects where they may chat."""
     try:
         from agents.tasks.chatbot import ChatbotRequest, chatbot_stream
 
         # Parse and validate request
         chatbot_request = ChatbotRequest(**request)
 
-        # Stream the response
-        return await chatbot_stream(chatbot_request)
+        # Its tools read only the projects where the caller may chat: those where the AI assistants are on (an
+        # assistants permission counts only there). Without an active project the caller's other projects stay out.
+        chatting = replace(principal, token_projects=principal.projects_with(Permission.ASSISTANTS_CHAT))
+        # The user's connectors only where every project read has its connectors switched on (web-api checks too)
+        if chatbot_request.connections and await asyncio.to_thread(
+            _connectors_off, list(chatting.token_projects or ())
+        ):
+            chatbot_request.connections = []
+        return await chatbot_stream(chatbot_request, chatting)
 
     except Exception as e:
         logger.exception(message="Error in chatbot streaming")

@@ -39,6 +39,12 @@ class Tokens:
             return self._principals.get(token)
 
         monkeypatch.setattr(auth_deps, "resolve_token", resolve_token)
+        # The principals issued here carry their project permissions already
+        monkeypatch.setattr(auth_deps, "load_project_permissions", lambda conn, principal: principal)
+        # No database: the active project's id (for log lines) is not looked up
+        from web_api.mcp import actions  # noqa: PLC0415
+
+        monkeypatch.setattr(actions, "project_id_for", lambda project: None)
         return self
 
 

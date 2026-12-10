@@ -80,7 +80,7 @@ class ChromeLoginsParser(EnrichmentModule):
         if file_path:
             schema = await read_schema_objects_async(file_path)
         else:
-            async with self.storage.download(file_enriched.object_id) as temp_file:
+            async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
                 schema = await read_schema_objects_async(temp_file.name)
 
         return all(schema.get(name) == kind for name, kind in self.required_schema.items())
@@ -117,7 +117,7 @@ class ChromeLoginsParser(EnrichmentModule):
                     file_path, _read_report_data, detect_types=sqlite3.PARSE_DECLTYPES
                 )
             else:
-                async with self.storage.download(file_enriched.object_id) as temp_file:
+                async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
                     data = await read_untrusted_sqlite_async(
                         temp_file.name, _read_report_data, detect_types=sqlite3.PARSE_DECLTYPES
                     )
@@ -145,7 +145,7 @@ class ChromeLoginsParser(EnrichmentModule):
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as tmp_report:
                 tmp_report.write("\n".join(report_lines))
                 tmp_report.flush()
-                report_object_id = await self.storage.upload_file(tmp_report.name)
+                report_object_id = await self.storage.upload_file(tmp_report.name, project=file_enriched.project)
 
                 transforms.append(
                     Transform(
@@ -183,7 +183,7 @@ class ChromeLoginsParser(EnrichmentModule):
                         [row[0], row[1], row[2], date_created, date_last_used, date_password_modified, row[6]]
                     )
                 tmp_logins.flush()
-                logins_object_id = await self.storage.upload_file(tmp_logins.name)
+                logins_object_id = await self.storage.upload_file(tmp_logins.name, project=file_enriched.project)
 
                 transforms.append(
                     Transform(
@@ -201,9 +201,8 @@ class ChromeLoginsParser(EnrichmentModule):
 
         except Exception:
             logger.exception(
-                message="Error processing Chrome Login Data database",
+                "Error processing Chrome Login Data database",
                 object_id=object_id,
-                file_path=file_enriched.path if file_enriched else file_path,
             )
 
 

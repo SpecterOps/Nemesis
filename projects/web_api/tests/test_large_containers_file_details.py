@@ -11,6 +11,7 @@ from uuid import UUID
 import pytest
 from common import data_issues
 from common.file_details import tsk_meta_details
+from common.object_keys import StaticKeyring
 from web_api.large_containers import ContainerProgress, ZipContainerExtractor
 
 CID = UUID(int=0xC1D)
@@ -19,8 +20,9 @@ CID = UUID(int=0xC1D)
 @pytest.fixture
 def storage():
     s = MagicMock()
+    s.keyring = StaticKeyring()
     counter = iter(range(1, 1000))
-    s.upload_file = AsyncMock(side_effect=lambda _path: UUID(int=next(counter)))
+    s.upload_file = AsyncMock(side_effect=lambda _path, *, project: UUID(int=next(counter)))
     s.delete_object = AsyncMock(return_value=True)
     return s
 

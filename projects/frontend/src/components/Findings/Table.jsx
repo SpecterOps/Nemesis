@@ -123,8 +123,9 @@ export const McpTriageIcon = ({ triage }) => {
  * @param {{
  *   finding: any, index: number, height: number, isTriageMode: boolean, isSelected: boolean,
  *   isChecked: boolean, onRowClick: (finding: any, index: number, e?: React.MouseEvent) => void,
- *   onTriage: (findingId: number, value: string) => void,
+ *   onTriage: ((findingId: number, value: string) => void) | null, canOpenFile: boolean,
  * }} props
+ *   canOpenFile: the user may look at the finding's file (files:View), so its path links to it
  */
 const FindingRow = ({
     finding,
@@ -135,6 +136,7 @@ const FindingRow = ({
     isChecked,
     onRowClick,
     onTriage,
+    canOpenFile,
 }) => {
     const navigateToFile = useFileNavigation();
     const latestTriage = finding.finding_triage_histories?.[0];
@@ -228,7 +230,7 @@ const FindingRow = ({
             </div>
             <div className="flex-shrink-0 w-96 text-sm text-gray-500 dark:text-gray-400 text-left relative truncate">
                 <Tooltip
-                    content={finding.files_enriched?.path || 'Unknown path'}
+                    content={finding.files_enriched?.path || (canOpenFile ? 'Unknown path' : 'The file isn\'t visible to you')}
                     side="top"
                     sideOffset={10}
                     align="start"
@@ -237,14 +239,20 @@ const FindingRow = ({
                     maxWidth="full"
                     onClick={(/** @type {React.MouseEvent} */ e) => e.stopPropagation()}
                 >
-                    <button
-                        className="text-blue-600 dark:text-blue-400 hover:underline text-left block max-w-full"
-                        onClick={handleFileNavigation}
-                    >
+                    {canOpenFile ? (
+                        <button
+                            className="text-blue-600 dark:text-blue-400 hover:underline text-left block max-w-full"
+                            onClick={handleFileNavigation}
+                        >
+                            <div className="overflow-hidden text-ellipsis whitespace-nowrap">
+                                {finding.files_enriched?.path || 'Unknown path'}
+                            </div>
+                        </button>
+                    ) : (
                         <div className="overflow-hidden text-ellipsis whitespace-nowrap">
-                            {finding.files_enriched?.path || 'Unknown path'}
+                            {finding.files_enriched?.path || '–'}
                         </div>
-                    </button>
+                    )}
                 </Tooltip>
             </div>
             <div className="flex-shrink-0 w-[140px] flex justify-center items-center space-x-2">
@@ -260,56 +268,56 @@ const FindingRow = ({
 export const TableRow = React.memo(FindingRow);
 
 /**
+ * One triage choice: a button, or (without findings:Triage, ONTRIAGE null) only the icon, lit when it is the
+ * finding's triage.
+ * @param {{ label: string, value: string, finding: { finding_id: number },
+ *   onTriage: ((findingId: number, value: string) => void) | null, children: React.ReactNode }} props
+ */
+const TriageChoice = ({ label, value, finding, onTriage, children }) => {
+    if (!onTriage) return <span className="p-1" aria-hidden="true">{children}</span>;
+    return (
+        <Tooltip content={label} side="top">
+            <button
+                className="p-1 hover:bg-gray-100 dark:hover:bg-gray-700 rounded"
+                aria-label={label}
+                onClick={(e) => {
+                    e.stopPropagation();
+                    onTriage(finding.finding_id, value);
+                }}
+            >
+                {children}
+            </button>
+        </Tooltip>
+    );
+};
+
+/**
  * @param {{ finding: { finding_id: number }, latestTriage: FindingTriage | undefined,
- *   onTriage: (findingId: number, value: string) => void }} props
+ *   onTriage: ((findingId: number, value: string) => void) | null }} props
  */
 const TriageActions = ({ finding, latestTriage, onTriage }) => (
     <div className="flex items-center justify-center w-full">
         <div className="grid grid-cols-4 gap-1">
-            <Tooltip content="Mark as true positive" side="top">
-                <button
-                    className="p-1 hover:bg-gray-100 dark:hover:bg-gray-700 rounded"
-                    onClick={(e) => {
-                        e.stopPropagation();
-                        onTriage(finding.finding_id, 'true_positive');
-                    }}
-                >
-                    <ThumbsUp className={`w-4 h-4 ${latestTriage?.value === 'true_positive'
-                        ? 'text-green-500 dark:text-green-400'
-                        : 'text-gray-300 dark:text-gray-600'
-                        }`} />
-                </button>
-            </Tooltip>
+            <TriageChoice label="Mark as true positive" value="true_positive" finding={finding} onTriage={onTriage}>
+                <ThumbsUp className={`w-4 h-4 ${latestTriage?.value === 'true_positive'
+                    ? 'text-green-500 dark:text-green-400'
+                    : 'text-gray-300 dark:text-gray-600'
+                    }`} />
+            </TriageChoice>
 
-            <Tooltip content="Mark as false positive" side="top">
-                <button
-                    className="p-1 hover:bg-gray-100 dark:hover:bg-gray-700 rounded"
-                    onClick={(e) => {
-                        e.stopPropagation();
-                        onTriage(finding.finding_id, 'false_positive');
-                    }}
-                >
-                    <ThumbsDown className={`w-4 h-4 ${latestTriage?.value === 'false_positive'
-                        ? 'text-red-500 dark:text-red-400'
-                        : 'text-gray-300 dark:text-gray-600'
-                        }`} />
-                </button>
-            </Tooltip>
+            <TriageChoice label="Mark as false positive" value="false_positive" finding={finding} onTriage={onTriage}>
+                <ThumbsDown className={`w-4 h-4 ${latestTriage?.value === 'false_positive'
+                    ? 'text-red-500 dark:text-red-400'
+                    : 'text-gray-300 dark:text-gray-600'
+                    }`} />
+            </TriageChoice>
 
-            <Tooltip content="Mark as needs additional review" side="top">
-                <button
-                    className="p-1 hover:bg-gray-100 dark:hover:bg-gray-700 rounded"
-                    onClick={(e) => {
-                        e.stopPropagation();
-                        onTriage(finding.finding_id, 'needs_review');
-                    }}
-                >
-                    <HelpCircle className={`w-4 h-4 ${latestTriage?.value === 'needs_review'
-                        ? 'text-gray-500 dark:text-gray-400'
-                        : 'text-gray-300 dark:text-gray-600'
-                        }`} />
-                </button>
-            </Tooltip>
+            <TriageChoice label="Mark as needs additional review" value="needs_review" finding={finding} onTriage={onTriage}>
+                <HelpCircle className={`w-4 h-4 ${latestTriage?.value === 'needs_review'
+                    ? 'text-gray-500 dark:text-gray-400'
+                    : 'text-gray-300 dark:text-gray-600'
+                    }`} />
+            </TriageChoice>
 
             <div className="flex items-center justify-center">
                 {latestTriage && triageSource(latestTriage) === 'mcp' ? (

@@ -1,30 +1,75 @@
 # Housekeeping
 
-The [housekeeping](https://github.com/SpecterOps/Nemesis/tree/main/projects/housekeeping/) service handles the automated cleanup of expired files and database entries.
+The [housekeeping](https://github.com/SpecterOps/Nemesis/tree/main/projects/housekeeping/) service deletes the data of projects whose retention has ended.
 
-This service periodically checks for files and database entries that have passed their expiration date and removes them from both the object store (the bundled SeaweedFS, or an external S3 store) and the database tables. This helps maintain system performance and ensures compliance with data retention policies.
+What is guaranteed, what logs and traces may hold, your part (backups, disks) and what is outside the guarantee (data sent to an LLM provider, alert channels, validation APIs or connectors) are in [Data Lifecycle](data_lifecycle.md). This page is how the deletion works.
 
-When the serivce runs, entries in the database with an "expiration" datetime value past the current time will be removed, along with their associated files in the object store.
+Data has no expiration of its own: a file, and everything derived from it, lives as long as its project. A project has an end date and two retention periods, set when it is created under **Settings > Projects** and changeable until its data is deleted:
 
-## Features
+| Value | Meaning | Default |
+|-------|---------|---------|
+| End date | The project takes no new data from this date. Its data stays readable. | set per project |
+| Data retention | Days after the end date that the project's data is kept. | `DEFAULT_RAW_RETENTION_DAYS` (90) |
+| Retained-data retention | Days after the end date that data classed as retained (anonymized or metadata only) is kept. Never shorter than the data retention. Nothing is classed as retained yet. | `DEFAULT_RETAINED_RETENTION_DAYS` (365) |
 
-- Scheduled daily cleanup of expired data (configurable)
-- Handles deletion of files from the object store
-- Cleans up related database entries
-- Supports manual triggering of cleanup jobs
-- Maintains proper logging of cleanup activities
+The `default` project of a new deployment ends 90 days after the deployment was created.
+
+## What a project goes through
+
+| Phase | When | What happens |
+|-------|------|--------------|
+| `active` | until the end date | Data is accepted and processed. |
+| `retention` | end date + data retention | Uploads are refused (409). Data stays readable. |
+| `expunging_raw` | retention over, or **Delete project data now** | Housekeeping deletes the project's stored files, transforms and database rows. |
+| `raw_expunged` | a run found nothing left | Only retained data remains. |
+| `expunging_retained`, then `expunged` | end date + retained-data retention | The rest is deleted. The project itself stays, with its name, dates, grants and access history. |
+
+Moving the end date or a retention period moves the deletion with it, in either direction, as long as the project is `active` or in `retention`. Dates that are already past delete the data at the next run, so the change asks for the project's name. Once deletion has started it can't be stopped or undone.
+
+The web interface warns in a banner from 14 days before a project's end date and before its data is deleted.
+
+## How a project's data is deleted
+
+Housekeeping deletes a claimed project in steps, one project at a time (a database lock keeps two runs off the same project):
+
+| Step | What happens |
+|------|--------------|
+| `cancel_workflows` | Each service that runs workflows (web-api, file-enrichment, document-conversion, decompiler-service, and agents when the LLM services are on) terminates and purges the project's workflows. Then any workflow state left in `dapr_state` is deleted. |
+| `queues` | The project's messages are removed from the dead-letter queues and from any queue nobody consumes. A queue that has consumers must be seen empty, so the messages already in it are acknowledged unprocessed. |
+| `rows` | The project's rows are deleted from every table that holds project data. |
+| `objects` | Everything under the project's prefix in the object store is deleted, until two listings a minute apart find nothing. |
+| `key` | The project's object key is destroyed (below). |
+| `scratch` | Each service deletes the project's temporary files (`/tmp/nemesis/<project id>/`), and web-api the project's processed containers in the mounted-containers folder. titus-scanner and dotnet-service delete a job's files when it ends and all of theirs when they start. |
+| `verify` | Every table and every other store (objects, workflow state, queues, scratch files) is checked for anything of the project. |
+
+Every step can be run again safely. A step that can't finish stops the run, and the next run resumes at that step; `project_expunge_runs` keeps the step reached, the number of attempts and, for a failed run, only the kind of error. A stage is recorded as finished (`verified_at`) only when the last step finds nothing of the project anywhere. An expunge that has failed 12 runs, or is a day past due (whether or not it has started), is logged as an error with the project's id and shown to holders of `system:Read` in a banner in the web interface (`GET /api/system/project-expunges`). No alert is sent out.
+
+## Stored files are encrypted per project
+
+Each project's files are encrypted in the object store with the project's own 256-bit key (S3 SSE-C). The key is kept in the database (`project_keys`), encrypted with a key derived from `NEMESIS_SECRETS_KEY`, and only web-api can decrypt it; the other services ask web-api for it through Dapr. A project that is no longer `active` gets no new key and accepts no new uploads. Deleting the project's data destroys its key; what that does and doesn't cover (backups, write-ahead logs, disk residue) is in [Data Lifecycle](data_lifecycle.md#crypto-erasure).
+
+## What makes the deletion complete
+
+- **Every row names its project.** Each table that holds project data has a `project` column. Rows that describe a file or a finding (enrichments, transforms, findings, triage history, extracted text, feedback, view history) take it from that file or finding in the database, whatever the writer sent.
+- **Every table is declared.** `libs/common/common/data_registry.py` lists each table as project data, as part of what stays of a project (its name, dates, grants, access history and deletion record), or as belonging to the deployment. Housekeeping deletes from that list, and a test fails when the schema has a table the list doesn't.
+- **A claimed project takes no more data.** From the moment deletion starts, the database refuses every insert and update of the project's rows and a new key for it, so processing that was still running can't put back what was deleted. The services acknowledge that project's queued messages without working on them.
+- **Every message names its project.** Each pub/sub message carries `project`, so a project's queued messages can be told apart and removed; a test fails when a message type doesn't. Dead-lettered messages are dropped after 7 days in any case.
+- **Every store is declared.** The data registry also lists the stores outside the tables (objects, workflow state, queues, scratch files), and a test fails when housekeeping can't check one of them.
 
 ## Configuration
 
-The service can be configured using environment variables:
-
-- `CLEANUP_SCHEDULE`: Cron expression for the cleanup schedule (default: `0 0 * * *` - midnight every day)
+- `CLEANUP_SCHEDULE`: Cron expression for the cleanup schedule (default: `*/5 * * * *`, every five minutes)
 - `LOG_LEVEL`: Set the logging level (default: `INFO`)
 
-These ENV variables can be adjusted in the [docker-compose.yml](https://github.com/SpecterOps/Nemesis/tree/main/docker-compose.yml) file.
+`DEFAULT_RAW_RETENTION_DAYS` and `DEFAULT_RETAINED_RETENTION_DAYS` are web-api's settings: they fill in a new project's retention when none is given.
 
 ## Endpoints
 
 - `GET /healthz`: Health check endpoint for Docker healthcheck
 - `GET /`: Service information
-- `POST /trigger-cleanup`: Manually trigger a cleanup job
+- `POST /trigger-cleanup`: Run the cleanup now. `{"all": true}` deletes the data of every project (the reset under **Settings > Data**, `POST /api/system/cleanup`).
+
+Through web-api:
+
+- `PATCH /api/projects/{name}`: change `ends_at`, `raw_retention_days`, `retained_retention_days` (`confirm_name` when the dates are already past)
+- `POST /api/projects/{name}/expunge`: delete the project's data at the next run, whatever its dates (`confirm_name` required)

@@ -167,7 +167,9 @@ class Settings(
     ConnectorSettings,
     McpSettings,
 ):
-    default_expiration_days: PositiveInt = 100  # housekeeping deletes files this long after submission
+    # A new project keeps its data this long after its end date, unless it is created with its own values
+    default_raw_retention_days: PositiveInt = 90
+    default_retained_retention_days: PositiveInt = 365  # anonymized and metadata-only data
     mounted_container_path: str = "/mounted-containers"  # large containers dropped here are processed
     cleanup_containers_after_processing: bool = True
 

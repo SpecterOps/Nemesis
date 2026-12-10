@@ -3,7 +3,8 @@
     authenticator = Authenticator(lambda: pool.connection())
     app = FastAPI(dependencies=[Depends(authenticator), Depends(bind_caller)])
 
-    @app.get("/files/{id}", dependencies=[Depends(require(Permission.FILES_READ))])   # a user with the permission
+    @app.get("/files/{id}", dependencies=[Depends(require(Permission.FILES_VIEW))])   # a user with the permission
+    @app.get("/projects/{name}/grants", dependencies=[Depends(require_in_project(Permission.PROJECT_VIEW))])
     @app.get("/auth/me", dependencies=[Depends(require())])                           # any authenticated user
     @app.get("/healthz") + @public                                                    # nobody
     @dapr_app.subscribe(...) + @internal                                              # the service's Dapr sidecar
@@ -24,7 +25,7 @@ from urllib.parse import unquote
 
 from common.auth.permissions import Permission
 from common.auth.principal import ExternalIdentity, Principal
-from common.auth.store import resolve_identity, resolve_token
+from common.auth.store import load_project_permissions, resolve_identity, resolve_token
 from common.auth.tokens import TokenKind, token_kind
 from common.dapr_auth import DAPR_API_TOKEN_HEADER
 from fastapi import FastAPI, HTTPException, Request
@@ -38,6 +39,7 @@ INTERNAL_PATH_PREFIXES = ("/dapr/",)
 _PUBLIC = "__nemesis_public__"
 _INTERNAL = "__nemesis_internal__"
 _REQUIRES = "__nemesis_requires__"
+_REQUIRES_ANY = "__nemesis_requires_any__"
 _ANY_PROJECT = "__nemesis_any_project__"
 
 _UNAUTHENTICATED = HTTPException(
@@ -49,6 +51,12 @@ _NO_ACTIVE_PROJECT = HTTPException(
     status_code=400, detail="Choose a project to work in: the web interface names it in X-Nemesis-Project"
 )
 
+# The request names an active project the caller no longer has access to (a grant ended or was revoked, the project
+# ended, a tool was switched off everywhere they had it): the web interface goes back to choosing a project. The
+# same answer for a project they never had: it tells them nothing about it.
+PROJECT_ACCESS_ENDED = "project_access_ended"
+_PROJECT_ACCESS_ENDED = HTTPException(status_code=403, detail=PROJECT_ACCESS_ENDED)
+
 
 def public[F: Callable[..., Any]](endpoint: F) -> F:
     """Mark a route's function as callable without authentication. Put it directly above the function."""
@@ -59,7 +67,8 @@ def public[F: Callable[..., Any]](endpoint: F) -> F:
 def any_project[F: Callable[..., Any]](endpoint: F) -> F:
     """Mark a route's function as one the web interface may call without naming an active project: it reads or
     changes no project's data (accounts, projects, settings, system state). Every other route refuses a browser
-    session that names none (see Authenticator)."""
+    session that names none (see Authenticator). The active project is ignored here when one is named: a route about
+    a project (/projects/{name}) acts on the project it names."""
     setattr(endpoint, _ANY_PROJECT, True)
     return endpoint
 
@@ -115,6 +124,12 @@ def _check_sidecar(request: Request) -> None:
         raise _UNAUTHENTICATED
 
 
+def require_sidecar(request: Request) -> None:
+    """A route dependency that admits only the service's own Dapr sidecar (the app token, APP_API_TOKEN, in the
+    dapr-api-token header), for a service without the Authenticator. Unset, it admits nobody."""
+    _check_sidecar(request)
+
+
 class Authenticator:
     """The app-level dependency: resolves the bearer token to a Principal on `request.state.principal`.
 
@@ -156,6 +171,12 @@ class Authenticator:
             # would otherwise quietly show all of the user's projects at once: refuse it. Scripts (API tokens) do
             # reach all of their projects without the header.
             raise _NO_ACTIVE_PROJECT
+        if _is_any_project(route):
+            # These routes hold no project's data, or name the project they act on themselves (/projects/{name}):
+            # the web interface's active project must not narrow them. A token's own project limit still applies.
+            principal = replace(principal, active_project=None)
+        elif principal.active_project is not None and not principal.reaches(principal.active_project):
+            raise _PROJECT_ACCESS_ENDED
         request.state.principal = principal
 
     def resolve(self, request: Request) -> Principal:
@@ -171,9 +192,13 @@ class Authenticator:
                 raise _UNAUTHENTICATED
             with self._connection() as conn:
                 principal = resolve_identity(conn, identity)
+                if principal is not None:
+                    principal = load_project_permissions(conn, principal)
         else:
             with self._connection() as conn:
                 principal = resolve_token(conn, token, self._audience)
+                if principal is not None:
+                    principal = load_project_permissions(conn, principal)
         if principal is None:
             raise _UNAUTHENTICATED
         project = active_project(request)
@@ -221,14 +246,63 @@ def current_principal(request: Request) -> Principal:
     return principal
 
 
+def _missing(missing: list[str]) -> HTTPException:
+    return HTTPException(status_code=403, detail=f"Missing permission: {', '.join(missing)}")
+
+
 def require(*permissions: Permission) -> Callable[[Request], Principal]:
-    """A dependency that admits an authenticated caller holding every permission named (none: any caller)."""
+    """A dependency that admits an authenticated caller holding every permission named (none: any caller).
+
+    A system permission is the account role's. A project or tool permission is held in the request's active
+    project, or (no active project) in at least one of the caller's projects: the data the route then reads is
+    filtered per project and permission by the database, and a write checks its own project."""
 
     def dependency(request: Request) -> Principal:
         principal = current_principal(request)
         missing = [p.value for p in permissions if not principal.has(p)]
         if missing:
-            raise HTTPException(status_code=403, detail=f"Missing permission: {', '.join(missing)}")
+            raise _missing(missing)
+        return principal
+
+    setattr(dependency, _REQUIRES, tuple(permissions))
+    return dependency
+
+
+def require_any(*permissions: Permission) -> Callable[[Request], Principal]:
+    """A dependency that admits an authenticated caller holding at least one of the permissions named (each as
+    require() counts it), for a route that serves callers with different jobs."""
+    if not permissions:
+        raise ValueError("require_any needs at least one permission")
+
+    def dependency(request: Request) -> Principal:
+        principal = current_principal(request)
+        if not any(principal.has(p) for p in permissions):
+            raise HTTPException(
+                status_code=403, detail=f"Missing permission: one of {', '.join(p.value for p in permissions)}"
+            )
+        return principal
+
+    setattr(dependency, _REQUIRES_ANY, tuple(permissions))
+    return dependency
+
+
+# The path parameter that names the project in /projects/{name}/... routes
+PROJECT_PATH_PARAM = "name"
+
+
+def require_in_project(*permissions: Permission) -> Callable[[Request], Principal]:
+    """For routes under /projects/{name}: the caller holds every permission named in that project (whatever project
+    the request names as active: managing a project is not working in it). 404 when the caller has no access to the
+    project at all, as for one that doesn't exist; 403 when they have some but not these."""
+
+    def dependency(request: Request) -> Principal:
+        principal = replace(current_principal(request), active_project=None)
+        project = str(request.path_params.get(PROJECT_PATH_PARAM, ""))
+        if not principal.reaches(project):
+            raise HTTPException(status_code=404, detail="Project not found")
+        missing = [p.value for p in permissions if not principal.has_in(project, p)]
+        if missing:
+            raise _missing(missing)
         return principal
 
     setattr(dependency, _REQUIRES, tuple(permissions))
@@ -247,8 +321,17 @@ def route_permissions(route: APIRoute) -> tuple[Permission, ...] | None:
     return tuple(declared) if found else None
 
 
+def route_any_permissions(route: APIRoute) -> tuple[Permission, ...] | None:
+    """The permissions a route declares through require_any() (any one admits); None when it declares none."""
+    for dependency in route.dependant.dependencies:
+        permissions = getattr(dependency.call, _REQUIRES_ANY, None)
+        if permissions is not None:
+            return permissions
+    return None
+
+
 def unprotected_routes(app: FastAPI) -> list[str]:
-    """Routes that are neither public, internal, nor guarded by require(): each is a mistake."""
+    """Routes that are neither public, internal, nor guarded by require() or require_any(): each is a mistake."""
     return sorted(
         f"{','.join(sorted(route.methods))} {route.path}"
         for route in app.routes
@@ -256,4 +339,5 @@ def unprotected_routes(app: FastAPI) -> list[str]:
         and not _is_public(route)
         and not _is_internal(route)
         and route_permissions(route) is None
+        and route_any_permissions(route) is None
     )

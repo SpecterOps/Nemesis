@@ -40,6 +40,7 @@ from common.models import (
     SymbolLookup,
     resolve_decompiler_options,
 )
+from common.scratch import SCRATCH_ROOT, project_scratch_dir
 from pydantic import ValidationError
 
 from . import symbols
@@ -53,14 +54,20 @@ PE_MODULE = "pe"  # the pe enrichment module's key: its results carry "codeview"
 
 
 class Storage(Protocol):
-    def download(self, file_uuid: UUID) -> AbstractAsyncContextManager[Any]: ...
-    async def upload_file(self, file_path: str) -> UUID: ...
+    def download(self, file_uuid: UUID, *, project: str) -> AbstractAsyncContextManager[Any]: ...
+    async def upload_file(self, file_path: str, *, project: str) -> UUID: ...
 
 
 @dataclass(frozen=True)
 class RunConfig:
     limits: Limits
+    # Where runs keep their files: each run in a temporary directory under the project's scratch directory
+    # (<workdir>/<project id>/, common.scratch), which expunging the project removes. Default: /tmp/nemesis
     workdir: str | None = None
+
+    @property
+    def scratch_root(self) -> Path:
+        return Path(self.workdir) if self.workdir else SCRATCH_ROOT
 
 
 def safe_file_name(name: str) -> str:
@@ -69,8 +76,17 @@ def safe_file_name(name: str) -> str:
     return cleaned[:120] or "binary"
 
 
+class WrongProjectError(ValueError):
+    """The request names another project than the file's: it can never succeed."""
+
+
 async def _file_info(pool: asyncpg.Pool, object_id: UUID) -> asyncpg.Record | None:
-    return await pool.fetchrow("SELECT file_name, magic_type FROM files_enriched WHERE object_id = $1", object_id)
+    """The file's name, type and project (name and ID); None until the file is enriched."""
+    return await pool.fetchrow(
+        "SELECT fe.file_name, fe.magic_type, fe.project, p.id AS project_id FROM files_enriched fe "
+        "JOIN projects p ON p.name = fe.project WHERE fe.object_id = $1",
+        object_id,
+    )
 
 
 async def _codeview(pool: asyncpg.Pool, object_id: UUID) -> CodeViewInfo | None:
@@ -105,11 +121,14 @@ class Runner:
     async def run(self, request: DecompileRequest) -> DecompilerEnrichmentResult:
         started = time.monotonic()
         name = request.decompiler
-        with tempfile.TemporaryDirectory(prefix="decompile-", dir=self.config.workdir) as tmp:
+        info = await _file_info(self.pool, request.object_id)
+        if info is None:
+            raise LookupError(f"file {request.object_id} is not enriched yet")
+        if info["project"] != request.project:
+            raise WrongProjectError("the request names another project than the file's")
+        scratch = await asyncio.to_thread(project_scratch_dir, info["project_id"], self.config.scratch_root)
+        with tempfile.TemporaryDirectory(prefix="decompile-", dir=scratch) as tmp:
             workdir = Path(tmp)
-            info = await _file_info(self.pool, request.object_id)
-            if info is None:
-                raise LookupError(f"file {request.object_id} is not enriched yet")
             file_name = safe_file_name(info["file_name"] or str(request.object_id))
 
             backend = self.registry.get(name)
@@ -129,7 +148,7 @@ class Runner:
             first_phase = "symbols" if fmt == "pe" and request.resolve_symbols else "decompiling"
             async with Heartbeat(self.pool, request, DecompilationProgress(phase=first_phase)) as heartbeat:
                 binary = workdir / file_name
-                await self._download(request.object_id, binary)
+                await self._download(request, binary)
 
                 pdb_path, symbols_info = await self._symbols(request, fmt, workdir)
 
@@ -141,10 +160,13 @@ class Runner:
                         binary, pdb_path, out_dir, self.config.limits, options, on_progress=heartbeat.update
                     )
                 except DecompileError as e:
-                    logger.warning("Decompilation failed", decompiler=name, object_id=request.object_id, error=str(e))
+                    logger.warning(
+                        "Decompilation failed", decompiler=name, object_id=request.object_id, error=type(e).__name__
+                    )
                     return await self._failed(request, file_name, str(e), e.log, workdir, symbols_info, options)
                 heartbeat.update(DecompilationProgress(phase="finalizing"))
                 archive = await self._upload_archive(
+                    request.project,
                     backend,
                     output.files,
                     out_dir,
@@ -155,6 +177,7 @@ class Runner:
                 )
             return DecompilerEnrichmentResult(
                 object_id=request.object_id,
+                project=request.project,
                 module_name="decompiler",
                 decompiler=name,
                 status="completed",
@@ -164,8 +187,8 @@ class Runner:
                 derived_files=[DerivedFile(object_id=archive.object_id, path_suffix=archive.metadata.file_name)],
             )
 
-    async def _download(self, object_id: UUID, dest: Path) -> None:
-        async with self.storage.download(object_id) as temp:
+    async def _download(self, request: DecompileRequest, dest: Path) -> None:
+        async with self.storage.download(request.object_id, project=request.project) as temp:
             await asyncio.to_thread(shutil.copyfile, temp.name, dest)
 
     async def _symbols(
@@ -187,7 +210,11 @@ class Runner:
 
         resolved = await symbols.resolve(self.pool, codeview, workdir / "symbols")
         if isinstance(resolved, symbols.Unresolved):
-            logger.info("No PDB found", object_id=request.object_id, pdb=codeview.pdb_name, tried=resolved.tried)
+            logger.info(
+                "No PDB found",
+                object_id=request.object_id,
+                tried=[(store, status) for store, status, _error in resolved.tried],
+            )
             lookups = [
                 SymbolLookup(store=store, status=status, error=error[:500] if error else None)
                 for store, status, error in resolved.tried
@@ -199,6 +226,7 @@ class Runner:
 
     async def _upload_archive(
         self,
+        project: str,
         backend: DecompilerBackend,
         files: list[OutputFile],
         out_dir: Path,
@@ -212,7 +240,7 @@ class Runner:
         await asyncio.to_thread(_write_zip, archive, files, f"{file_name}.{backend.name}")
         return DecompilerTransform(
             type="decompilation",
-            object_id=await self.storage.upload_file(str(archive)),
+            object_id=await self.storage.upload_file(str(archive), project=project),
             metadata=DecompilationMetadata(
                 decompiler=backend.name,
                 status="completed",
@@ -238,7 +266,7 @@ class Runner:
         """A failed run: one `decompilation` transform with the run log."""
         log_path = workdir / f"{file_name}.{request.decompiler}.log"
         log_path.write_text(f"Decompilation with {request.decompiler} failed: {error}\n\n{log}", encoding="utf-8")
-        object_id = await self.storage.upload_file(str(log_path))
+        object_id = await self.storage.upload_file(str(log_path), project=request.project)
         transforms = [
             DecompilerTransform(
                 type="decompilation",
@@ -258,6 +286,7 @@ class Runner:
         ]
         return DecompilerEnrichmentResult(
             object_id=request.object_id,
+            project=request.project,
             module_name="decompiler",
             decompiler=request.decompiler,
             status="failed",

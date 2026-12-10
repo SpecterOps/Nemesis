@@ -9,11 +9,36 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
+	"github.com/minio/minio-go/v7/pkg/encrypt"
+	"github.com/specterops/nemesis/titus-scanner/internal/objectkeys"
 )
+
+// ScratchRoot holds downloads, one directory per project (<root>/<project id>/), so expunging a project can find
+// what is left of it. Removed at startup (RemoveScratch): anything in it was left by a crash.
+const ScratchRoot = "/tmp/nemesis"
+
+// RemoveScratch deletes the scratch root and everything in it.
+func RemoveScratch(root string) error {
+	return os.RemoveAll(root)
+}
+
+// RemoveDownload deletes a downloaded file (or directory), then its project's scratch directory if that is now empty
+// and sits directly under root: no directory named after a project outlives the project's last file.
+func RemoveDownload(root, path string) error {
+	if err := os.RemoveAll(path); err != nil {
+		return err
+	}
+	if dir := filepath.Dir(path); filepath.Dir(dir) == filepath.Clean(root) {
+		// Fails, as it should, while another download of the project is in the directory
+		_ = os.Remove(dir)
+	}
+	return nil
+}
 
 // Errors that retrying can't fix: the object is gone, or bigger than the scan limit.
 var (
@@ -40,6 +65,8 @@ type Options struct {
 type Client struct {
 	client *minio.Client
 	bucket string
+	// scratchRoot: where downloads go (ScratchRoot unless a test sets another)
+	scratchRoot string
 }
 
 // parseEndpoint splits an S3 endpoint URL into the host[:port] the client takes and whether it uses TLS.
@@ -81,18 +108,25 @@ func New(opts Options) (*Client, error) {
 	}
 
 	return &Client{
-		client: client,
-		bucket: opts.Bucket,
+		client:      client,
+		bucket:      opts.Bucket,
+		scratchRoot: ScratchRoot,
 	}, nil
 }
 
-// Download retrieves the object identified by objectID from S3 storage and writes it
-// to a temporary file. It first checks the object size against maxSizeBytes.
-// Returns the path to the temporary file, the object size in bytes, and any error.
-// The caller is responsible for removing the temporary file when done.
-func (c *Client) Download(ctx context.Context, objectID string, maxSizeBytes int64) (string, int64, error) {
-	// Get object metadata to check size
-	info, err := c.client.StatObject(ctx, c.bucket, objectID, minio.StatObjectOptions{})
+// Download retrieves the object objectID of the key's project (stored under <project id>/<object id>, encrypted
+// with the project's key: SSE-C) and writes it to a temporary file in the project's scratch directory. It first checks
+// the object size against maxSizeBytes. Returns the path to the temporary file, the object size in bytes, and any
+// error. The caller is responsible for removing the temporary file when done.
+func (c *Client) Download(ctx context.Context, key objectkeys.Key, objectID string, maxSizeBytes int64) (string, int64, error) {
+	sse, err := encrypt.NewSSEC(key.Key)
+	if err != nil {
+		return "", 0, fmt.Errorf("object key: %w", err)
+	}
+	name := key.ObjectName(objectID)
+
+	// Get object metadata to check size (an SSE-C object's metadata needs its key too)
+	info, err := c.client.StatObject(ctx, c.bucket, name, minio.StatObjectOptions{ServerSideEncryption: sse})
 	if err != nil {
 		if minio.ToErrorResponse(err).Code == "NoSuchKey" {
 			return "", 0, fmt.Errorf("failed to stat object %s: %w: %w", objectID, ErrNotFound, err)
@@ -103,8 +137,8 @@ func (c *Client) Download(ctx context.Context, objectID string, maxSizeBytes int
 	objectSize := info.Size
 	slog.Debug("Object metadata retrieved",
 		"object_id", objectID,
+		"project_id", key.ProjectID,
 		"size_bytes", objectSize,
-		"size_mb", objectSize/(1024*1024),
 	)
 
 	if maxSizeBytes > 0 && objectSize > maxSizeBytes {
@@ -115,15 +149,25 @@ func (c *Client) Download(ctx context.Context, objectID string, maxSizeBytes int
 		)
 	}
 
-	// Create a temporary file
-	tmpFile, err := os.CreateTemp("", "titus-download-*")
+	// The project's scratch directory, then a temporary file in it
+	dir := filepath.Join(c.scratchRoot, key.ProjectID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", objectSize, fmt.Errorf("failed to create the scratch directory: %w", err)
+	}
+	tmpFile, err := os.CreateTemp(dir, "titus-download-*")
+	if errors.Is(err, os.ErrNotExist) {
+		// Another scan of the project finished and removed the empty directory (RemoveDownload) in between
+		if err = os.MkdirAll(dir, 0o700); err == nil {
+			tmpFile, err = os.CreateTemp(dir, "titus-download-*")
+		}
+	}
 	if err != nil {
 		return "", objectSize, fmt.Errorf("failed to create temp file: %w", err)
 	}
 	tmpPath := tmpFile.Name()
 
 	// Download the object
-	obj, err := c.client.GetObject(ctx, c.bucket, objectID, minio.GetObjectOptions{})
+	obj, err := c.client.GetObject(ctx, c.bucket, name, minio.GetObjectOptions{ServerSideEncryption: sse})
 	if err != nil {
 		tmpFile.Close()
 		os.Remove(tmpPath)
@@ -145,8 +189,8 @@ func (c *Client) Download(ctx context.Context, objectID string, maxSizeBytes int
 
 	slog.Debug("Downloaded object to temp file",
 		"object_id", objectID,
+		"project_id", key.ProjectID,
 		"bytes_written", written,
-		"temp_path", tmpPath,
 	)
 
 	return tmpPath, objectSize, nil

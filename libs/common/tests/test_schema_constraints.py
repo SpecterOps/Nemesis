@@ -86,10 +86,10 @@ def test_masterkey_type_required_and_checked():
 @pytest.mark.parametrize(
     ("table", "required"),
     [
-        ("files", ["agent_id", "timestamp", "expiration", "path"]),
+        ("files", ["agent_id", "timestamp", "path"]),
         (
             "files_enriched",
-            ["agent_id", "timestamp", "expiration", "path", "file_name", "size", "hashes", "magic_type"]
+            ["agent_id", "timestamp", "path", "file_name", "size", "hashes", "magic_type"]
             + ["mime_type", "is_plaintext", "is_container"],
         ),
     ],
@@ -144,7 +144,10 @@ def test_mcp_actions_statuses_policies_and_caller_kinds_are_checked():
         "decided_at", "decision_note", "executed_at", "result", "error", "downstream_ref", "expires_at",
         "upload_token_hash",
     }  # fmt: skip
-    assert "REFERENCES" not in " ".join(columns.values())  # a record: no foreign keys
+    # Project data, deleted with its project; the ids it records (user, file, finding) are no foreign keys
+    assert "REFERENCES projects(name)" in columns["project"]
+    others = " ".join(v for k, v in columns.items() if k != "project")
+    assert "REFERENCES" not in others
     # the upload route's claim finds its action by the token's hash: a unique partial index
     assert re.search(
         r"CREATE UNIQUE INDEX IF NOT EXISTS \w+ ON mcp_actions \(upload_token_hash\)\s+WHERE upload_token_hash IS NOT NULL;",
@@ -156,8 +159,8 @@ def test_mcp_actions_has_row_level_security_no_policy_and_no_grant_but_the_owner
     assert "ALTER TABLE mcp_actions ENABLE ROW LEVEL SECURITY;" in SCHEMA
     assert not re.search(r"CREATE POLICY \w+ ON mcp_actions\b", SCHEMA)
     assert not re.search(r"GRANT [^;]*\bON (TABLE )?mcp_actions\b", SCHEMA)
-    revoke = "REVOKE ALL ON mcp_actions FROM PUBLIC, nemesis_api, chatbot_readonly;"
-    revoke_sequence = "REVOKE ALL ON SEQUENCE mcp_actions_id_seq FROM PUBLIC, nemesis_api, chatbot_readonly;"
+    revoke = "REVOKE ALL ON mcp_actions FROM PUBLIC, nemesis_api;"
+    revoke_sequence = "REVOKE ALL ON SEQUENCE mcp_actions_id_seq FROM PUBLIC, nemesis_api;"
     # after every blanket grant (ALL TABLES / ALL SEQUENCES) that could have reached it
     last_grant = max(m.start() for m in re.finditer(r"GRANT [^;]* ON ALL (TABLES|SEQUENCES) IN SCHEMA", SCHEMA))
     assert SCHEMA.index(revoke) > last_grant and SCHEMA.index(revoke_sequence) > last_grant
@@ -169,3 +172,9 @@ def test_a_triage_entry_points_at_the_mcp_action_that_wrote_it():
 
 def test_nemesis_api_may_add_tag_names():
     assert "GRANT SELECT, INSERT ON file_tags TO nemesis_api;" in SCHEMA
+
+
+def test_no_role_reads_every_project():
+    """The chatbot reads as its caller (nemesis_api); no read-all policy or role of its own comes back."""
+    assert "chatbot_readonly" not in SCHEMA and "chatbot_read_all" not in SCHEMA
+    assert not re.search(r"USING \(true\)", SCHEMA)

@@ -44,7 +44,6 @@ def _make_settings(
         nemesis=NemesisConfig(
             url=nemesis_url,
             credential=nemesis_cred,
-            expiration_days=100,
             max_file_size=1_000_000_000,
         ),
         db=DatabaseConfig(path="/tmp/test_mythic_sync.db"),
@@ -472,7 +471,6 @@ nemesis:
   url: "https://nemesis.local:7443/"
   credential:
     token: "nem_token"
-  expiration_days: 100
   max_file_size: 1000000000
 
 db:
@@ -507,7 +505,6 @@ nemesis:
   url: "https://nemesis.local:7443/"
   credential:
     token: "nem_token"
-  expiration_days: 100
   max_file_size: 1000000000
 
 db:
@@ -530,7 +527,6 @@ networking:
         assert cfg.nemesis.url.hostname == "nemesis.local"
         assert cfg.nemesis.url.port == 7443
         assert cfg.nemesis.credential.token == "nem_..."  # a placeholder: tokens are created in the web interface
-        assert cfg.nemesis.expiration_days == 100
         assert cfg.nemesis.max_file_size == 1_000_000_000
 
     def test_db_section(self):

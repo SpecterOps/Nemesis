@@ -10,13 +10,14 @@ import base64
 import codecs
 import io
 import re
-import threading
 import zipfile
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Annotated, Any
 from uuid import UUID
 
+from common.auth.deps import caller
+from common.auth.permissions import Permission
 from common.helpers import create_text_reader
 from common.logger import get_logger
 from common.settings import SettingsError, load_settings
@@ -291,25 +292,18 @@ class _Found:
     """What the database lookup resolved, before anything is fetched from storage."""
 
     source: UUID  # the object whose text is read
+    project: str  # the project of the file it belongs to: its objects are stored under it
     note: str | None  # server-written: which transform was followed
     in_database: bool  # True: the text is in plaintext_content
     total: int | None = None  # characters in plaintext_content (when in_database)
     declared: str | None = None  # what the object's own row says it is: "text", "binary" or nothing
 
 
-_STORAGE: StorageS3 | None = None
-_STORAGE_LOCK = threading.Lock()
-
-
 def get_storage() -> StorageS3:
-    """The object store, built on first use. Construction reads secrets from Dapr, so it is blocking: call this from a
-    worker thread (`await asyncio.to_thread(get_storage)`). The lock makes two first calls build one client."""
-    global _STORAGE  # noqa: PLW0603
-    if _STORAGE is None:
-        with _STORAGE_LOCK:
-            if _STORAGE is None:
-                _STORAGE = StorageS3()
-    return _STORAGE
+    """web-api's object store (web_api.main.storage): every read names the object's project, whose key decrypts it."""
+    from web_api import main  # noqa: PLC0415  (imported late: main imports this package)
+
+    return main.storage
 
 
 def past_end(offset: int, total: int, what: str) -> None:
@@ -325,7 +319,12 @@ def _not_found() -> ToolError:
 
 
 class _NotText(ToolError):
-    """format=text found no text for an object it may read (read_file then lists its members if it is a zip)."""
+    """format=text found no text for an object it may read (read_file then lists its members if it is a zip). PROJECT
+    is the object's file's project, which the lookup already checked."""
+
+    def __init__(self, message: str, project: str):
+        super().__init__(message)
+        self.project = project
 
 
 def _chunk_stats(cur: Any, object_id: UUID) -> tuple[int, int]:
@@ -337,25 +336,32 @@ def _chunk_stats(cur: Any, object_id: UUID) -> tuple[int, int]:
     return (int(row[0]), int(row[1])) if row else (0, 0)
 
 
-def _visible(cur: Any, object_id: UUID) -> tuple[Any, Any]:
-    """(files_enriched row, transform row) for OBJECT_ID as the caller sees it; one of them is set, or it is not
-    found. Under row-level security a file, or a transform of a file, in a project the caller can't see is not
-    found, the same as one that does not exist. Nothing reaches object storage before this has passed."""
-    cur.execute("SELECT is_plaintext FROM files_enriched WHERE object_id = %(id)s", {"id": object_id})
+def _visible(cur: Any, object_id: UUID) -> tuple[Any, Any, str]:
+    """(files_enriched row, transform row, the file's project) for OBJECT_ID as the caller sees it; one of the rows is
+    set, or it is not found. Under row-level security a file, or a transform of a file, in a project the caller can't
+    see is not found, the same as one that does not exist; so is one in a project where the caller may list files but
+    not read their content (files:View, as GET /files/{object_id}). Nothing reaches object storage before this has
+    passed."""
+    cur.execute("SELECT is_plaintext, project FROM files_enriched WHERE object_id = %(id)s", {"id": object_id})
     file_row = cur.fetchone()
     if file_row is not None:
-        return file_row, None
-    # A transform's object: visible only when the file it belongs to is
-    cur.execute(
-        "SELECT t.transform_id, t.type, t.metadata FROM transforms t "
-        "JOIN files_enriched fe ON fe.object_id = t.object_id "
-        "WHERE t.transform_object_id = %(id)s ORDER BY t.transform_id DESC LIMIT 1",
-        {"id": object_id},
-    )
-    transform_row = cur.fetchone()
-    if transform_row is None:
+        project = file_row[1]
+        transform_row = None
+    else:
+        # A transform's object: visible only when the file it belongs to is
+        cur.execute(
+            "SELECT t.transform_id, t.type, t.metadata, fe.project FROM transforms t "
+            "JOIN files_enriched fe ON fe.object_id = t.object_id "
+            "WHERE t.transform_object_id = %(id)s ORDER BY t.transform_id DESC LIMIT 1",
+            {"id": object_id},
+        )
+        transform_row = cur.fetchone()
+        if transform_row is None:
+            raise _not_found()
+        project = transform_row[3]
+    if not caller().has_in(project, Permission.FILES_VIEW):
         raise _not_found()
-    return None, transform_row
+    return file_row, transform_row, project
 
 
 def _declared(transform_row: Any) -> str | None:
@@ -374,12 +380,12 @@ def _declared(transform_row: Any) -> str | None:
 
 def _resolve(cur: Any, object_id: UUID) -> _Found:
     """Decide where OBJECT_ID's text is, as the caller (see _visible)."""
-    file_row, transform_row = _visible(cur, object_id)
+    file_row, transform_row, project = _visible(cur, object_id)
     chunks, total = _chunk_stats(cur, object_id)
     if chunks:
-        return _Found(object_id, None, True, total)
+        return _Found(object_id, project, None, True, total)
     if file_row is None:
-        return _Found(object_id, None, False, declared=_declared(transform_row))
+        return _Found(object_id, project, None, False, declared=_declared(transform_row))
     # A file with no indexed text: follow its extracted_text transform (a transform of a visible file)
     cur.execute(
         "SELECT t.transform_id, t.transform_object_id FROM transforms t "
@@ -392,13 +398,14 @@ def _resolve(cur: Any, object_id: UUID) -> _Found:
         note = f"extracted_text transform {transform_id}"
         chunks, total = _chunk_stats(cur, transform_object_id)
         if chunks:
-            return _Found(transform_object_id, note, True, total)
-        return _Found(transform_object_id, note, False, declared="text")
+            return _Found(transform_object_id, project, note, True, total)
+        return _Found(transform_object_id, project, note, False, declared="text")
     if file_row[0]:
-        return _Found(object_id, None, False, declared="text")  # plaintext but not indexed (yet)
+        return _Found(object_id, project, None, False, declared="text")  # plaintext but not indexed (yet)
     raise _NotText(
         "This file has no indexed text and no extracted_text transform. Read its bytes with format='strings' (or "
-        "'hex'), or check get_file(include=['transforms']) for a text transform of it."
+        "'hex'), or check get_file(include=['transforms']) for a text transform of it.",
+        project,
     )
 
 
@@ -430,14 +437,14 @@ def _slice_from_database(cur: Any, object_id: UUID, total: int, offset: int, len
     return "".join(parts)
 
 
-async def _object_size(object_id: UUID) -> int:
+async def _object_size(object_id: UUID, project: str) -> int:
     """The stored object's size in bytes. Only called after _visible passed. A missing object is not found; storage
     that can't be reached is a ToolError that names neither the object's key nor the store."""
     try:
         storage = await asyncio.to_thread(get_storage)
-        if not await storage.check_file_exists(object_id):
+        if not await storage.check_file_exists(object_id, project=project):
             raise _not_found()
-        stats = await storage.get_object_stats(object_id)
+        stats = await storage.get_object_stats(object_id, project=project)
     except ToolError:
         raise
     except Exception as error:
@@ -446,14 +453,14 @@ async def _object_size(object_id: UUID) -> int:
     return int(getattr(stats, "size", 0) or 0)
 
 
-async def _object_bytes(object_id: UUID, offset: int, length: int) -> bytes:
+async def _object_bytes(object_id: UUID, offset: int, length: int, project: str) -> bytes:
     """LENGTH bytes of the object from OFFSET (a ranged read, as GET /files/{object_id} does with offset/length).
     LENGTH 0 reads nothing (storage would read 0 as "to the end")."""
     if length <= 0:
         return b""
     try:
         storage = await asyncio.to_thread(get_storage)
-        return await storage.download_bytes(object_id, offset, length)
+        return await storage.download_bytes(object_id, offset, length, project=project)
     except Exception as error:
         logger.warning("read_file could not read object storage", error_type=type(error).__name__)
         raise ToolError(_STORAGE_ERROR) from None
@@ -477,16 +484,17 @@ def _text_encoding(data: bytes, declared_text: bool = False) -> str | None:
     return "utf-8"
 
 
-async def _text_from_storage(object_id: UUID, declared_text: bool = False) -> tuple[str, bool, str]:
+async def _text_from_storage(object_id: UUID, project: str, declared_text: bool = False) -> tuple[str, bool, str]:
     """The text of a stored object that is not indexed: its first MAX_STORAGE_TEXT_BYTES, decoded. Returns (text, cut,
     encoding). Only called after the lookup proved the caller can see the object's file."""
-    size = await _object_size(object_id)
-    data = await _object_bytes(object_id, 0, min(size, MAX_STORAGE_TEXT_BYTES))
+    size = await _object_size(object_id, project)
+    data = await _object_bytes(object_id, 0, min(size, MAX_STORAGE_TEXT_BYTES), project)
     encoding = _text_encoding(data, declared_text)
     if encoding is None:
         raise _NotText(
             "That object is not text: read its bytes with format='strings' or 'hex', or use "
-            "get_file(include=['transforms']) to look for a text transform of it."
+            "get_file(include=['transforms']) to look for a text transform of it.",
+            project,
         )
     with create_text_reader(io.BytesIO(data)) as reader:
         text = reader.read().replace("\x00", "")
@@ -527,9 +535,12 @@ async def _read_text(oid: UUID, offset: int, length: int) -> str:
         assert found.total is not None
         return _slice_result(oid, text, found.total, offset, found.note)
     if found.declared == "binary":
-        raise _NotText("That object is not text (its transform is a PDF or an archive): use format='strings' or 'hex'.")
+        raise _NotText(
+            "That object is not text (its transform is a PDF or an archive): use format='strings' or 'hex'.",
+            found.project,
+        )
     # Not indexed: the lookup above showed the caller can see this object's file, so its bytes may be fetched
-    full, cut, encoding = await _text_from_storage(found.source, found.declared == "text")
+    full, cut, encoding = await _text_from_storage(found.source, found.project, found.declared == "text")
     past_end(offset, len(full), "text")
     source = f"{found.note}, decoded from storage ({encoding})" if found.note else f"storage, decoded as {encoding}"
     notes = [f"Only the first {MAX_STORAGE_TEXT_BYTES} bytes of this object can be read; total_length counts those."]
@@ -620,18 +631,20 @@ def _strings_block(
     return "\n".join(lines), len(lines), next_offset, False
 
 
-def _check_visible(oid: UUID) -> None:
+def _check_visible(oid: UUID) -> str:
+    """The project of OID, a visible file's or transform's object (see _visible)."""
     with read_connection() as conn, conn.cursor() as cur:
-        _visible(cur, oid)
+        return _visible(cur, oid)[2]
 
 
 async def _read_bytes(oid: UUID, fmt: str, offset: int, length: int | None) -> str:
-    await asyncio.to_thread(_check_visible, oid)  # before storage: only a visible file's or transform's object is read
-    total = await _object_size(oid)
+    # Before storage: only a visible file's or transform's object is read
+    project = await asyncio.to_thread(_check_visible, oid)
+    total = await _object_size(oid, project)
     past_end(offset, total, "file")
 
     async def read(start: int, count: int) -> bytes:
-        return await _object_bytes(oid, start, count)
+        return await _object_bytes(oid, start, count, project)
 
     meta: dict[str, Any] = {"object_id": oid, "format": fmt, "total_length": total, "offset": offset}
     return await _bytes_result(
@@ -712,16 +725,16 @@ class _Zip:
     reader: zipread.RangedReader
 
 
-async def _open_zip(oid: UUID) -> _Zip:
+async def _open_zip(oid: UUID, project: str) -> _Zip:
     """The zip OID holds, read through ranged reads of object storage (zipread). Only called once the row check has
     passed. Raises zipread.NotAZip when its content is not a zip, and a ToolError for one this server won't read."""
-    size = await _object_size(oid)
+    size = await _object_size(oid, project)
     loop = asyncio.get_running_loop()
     deadline = zipread.now() + zipread.CALL_SECONDS
 
     def fetch(offset: int, length: int) -> bytes:
         # On the worker thread zipfile runs on: the ranged read itself runs on the event loop, as every other read
-        future = asyncio.run_coroutine_threadsafe(_object_bytes(oid, offset, length), loop)
+        future = asyncio.run_coroutine_threadsafe(_object_bytes(oid, offset, length, project), loop)
         try:
             return future.result(timeout=max(deadline - zipread.now(), 0.1))
         except TimeoutError:
@@ -838,9 +851,10 @@ async def _read_zip(oid: UUID, fmt: str, offset: int, length: int | None, member
             "member=\"\" lists a zip's members and takes no format. Give a member's path to read it in that format, or "
             "leave member out to read the zip's own bytes."
         )
-    await asyncio.to_thread(_check_visible, oid)  # before storage: only a visible file's or transform's object is read
+    # Before storage: only a visible file's or transform's object is read
+    project = await asyncio.to_thread(_check_visible, oid)
     try:
-        found = await _open_zip(oid)
+        found = await _open_zip(oid, project)
     except zipread.NotAZip:
         raise ToolError("That object is not a zip archive, so it has no members: leave member out.") from None
     try:
@@ -851,12 +865,13 @@ async def _read_zip(oid: UUID, fmt: str, offset: int, length: int | None, member
         found.archive.close()
 
 
-async def _listing_instead(oid: UUID, offset: int, length: int | None) -> str | None:
-    """format=text found no text in OID: its member listing if it is a zip (decided by its content), else None (the
-    text error stands). A zip this server won't read says why (zipread.ZipRefused); anything else that goes wrong
-    looking (not a zip, a damaged one, an object missing from storage, storage unreachable) leaves the text error."""
+async def _listing_instead(oid: UUID, project: str, offset: int, length: int | None) -> str | None:
+    """format=text found no text in OID (of a file in PROJECT, already checked): its member listing if it is a zip
+    (decided by its content), else None (the text error stands). A zip this server won't read says why
+    (zipread.ZipRefused); anything else that goes wrong looking (not a zip, a damaged one, an object missing from
+    storage, storage unreachable) leaves the text error."""
     try:
-        found = await _open_zip(oid)
+        found = await _open_zip(oid, project)
     except zipread.ZipRefused:
         raise
     except (zipread.NotAZip, ToolError):
@@ -894,9 +909,9 @@ async def read_file(
     if fmt == "text":
         try:
             return await _read_text(oid, offset, min(DEFAULT_LENGTH, max_length()) if length is None else length)
-        except _NotText:
+        except _NotText as not_text:
             # The object was found and may be read, but has no text: a zip's member listing, if it is one
-            listing = await _listing_instead(oid, offset, length)
+            listing = await _listing_instead(oid, not_text.project, offset, length)
             if listing is None:
                 raise
             return listing

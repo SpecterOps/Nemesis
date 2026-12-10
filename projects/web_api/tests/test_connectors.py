@@ -536,8 +536,9 @@ def steps(monkeypatch):
     return fake
 
 
-OPERATOR = make_principal(Permission.FILES_READ)
-MANAGER = make_principal(Permission.CHATBOT_USE, Permission.PROJECTS_ACCESS_ALL)
+OPERATOR = make_principal(Permission.FILES_LIST)
+# Connects their own account to connectors (connectors:Manage); setting connectors up is settings:Manage
+MANAGER = make_principal(Permission.CONNECTORS_MANAGE)
 NEW = {"name": "graph", "kind": "mcp_oauth", "url": URL}
 
 

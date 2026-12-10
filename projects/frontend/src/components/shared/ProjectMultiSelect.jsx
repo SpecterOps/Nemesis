@@ -2,11 +2,13 @@ import { Check, ChevronDown } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 import { useUser } from '@/contexts/UserContext';
+import { projectLabel } from '@/utils/projectLifecycle';
 
 /**
  * Pick any number of projects from a dropdown of checkboxes: the signed-in user's, or `options` (null while they
  * load). None picked shows `emptyLabel`.
- * @param {{ id?: string, value: string[], onChange: (projects: string[]) => void, emptyLabel?: string, className?: string, options?: { name: string, archived: boolean }[] | null }} props
+ * @param {{ id?: string, value: string[], onChange: (projects: string[]) => void, emptyLabel?: string, className?: string, options?: { name: string, phase?: string }[] | null }} props
+ *   options: a project without its phase (another account's, from GET /users/{id}/projects) shows its name alone
  */
 const ProjectMultiSelect = ({ id, value, onChange, emptyLabel = 'All projects', className = '', options }) => {
   const user = useUser();
@@ -72,7 +74,7 @@ const ProjectMultiSelect = ({ id, value, onChange, emptyLabel = 'All projects', 
                   >
                     {selected && <Check className="w-3 h-3" />}
                   </span>
-                  <span className="truncate">{p.archived ? `${p.name} (archived)` : p.name}</span>
+                  <span className="truncate">{p.phase ? projectLabel({ name: p.name, phase: p.phase }) : p.name}</span>
                 </button>
               </li>
             );

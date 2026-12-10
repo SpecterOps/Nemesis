@@ -9,7 +9,16 @@ from pydantic import Field
 from web_api.file_browser_routes import _child_folders
 from web_api.mcp import reference
 from web_api.mcp.caller import current_caller
-from web_api.mcp.db import Order, SortKey, clamp_limit, count_rows, fetch_page, group_counts, read_connection
+from web_api.mcp.db import (
+    Order,
+    SortKey,
+    clamp_limit,
+    count_rows,
+    fetch_page,
+    findings_count,
+    group_counts,
+    read_connection,
+)
 from web_api.mcp.filters import (
     DEFAULT_LIMIT,
     FILES,
@@ -31,8 +40,8 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 OVERVIEW_DESCRIPTION = (
     "Overview of this Nemesis instance, a good first call: your projects (file counts, first and last file time), "
-    "top sources by file count, file and finding totals (findings need findings:Read), enrichment module count, and "
-    "whether write tools and agents are available to you. include=['dpapi'] adds DPAPI key counts (credentials:Read)."
+    "top sources by file count, file and finding totals (findings need findings:List), enrichment module count, and "
+    "whether write tools and agents are available to you. include=['dpapi'] adds DPAPI key counts (credentials:ViewDpapi)."
 )
 BROWSE_DESCRIPTION = (
     "Walk sources and folders like a directory listing. Without source: lists sources with file (collected and "
@@ -42,12 +51,12 @@ BROWSE_DESCRIPTION = (
 )
 
 OVERVIEW_INCLUDE = ("dpapi",)
-_DPAPI_NOTE = "The dpapi section is left out: it needs the credentials:Read permission."
+_DPAPI_NOTE = "The dpapi section is left out: it needs the credentials:ViewDpapi permission."
 _DPAPI = FilterColumns("dpapi", project="project")
 MAX_PROJECTS = 50
 TOP_SOURCES = 10
 MAX_FOLDERS_LISTED = 200
-_FINDINGS_NOTE = "Finding counts are left out: they need the findings:Read permission."
+_FINDINGS_NOTE = "Finding counts are left out: they need the findings:List permission."
 _SOURCES_NOTE = (
     "files: collected and processed files; listed: entries known from listings, including files not yet collected."
 )
@@ -63,16 +72,15 @@ Folder = Annotated[str | None, Field(description="Folder path inside the source;
 # One row per source (project + source) that has listing rows or enriched files (or both). `files` counts collected and
 # processed files (files_enriched), `listed` counts file_listings rows, which include paths known but not yet collected
 # and exclude files that have no listing row. skey is a unique, sortable key for paging.
-_SOURCES_FROM = (
-    "FROM (SELECT COALESCE(e.project, l.project) AS project, COALESCE(e.source, l.source) AS source, "
-    "COALESCE(e.files, 0) AS files, COALESCE(l.listed, 0) AS listed, COALESCE(e.findings, 0) AS findings, "
-    "COALESCE(GREATEST(e.last_seen, l.last_seen), TIMESTAMPTZ 'epoch') AS last_seen, "
-    "(COALESCE(e.project, l.project) || chr(31) || COALESCE(e.source, l.source)) AS skey "
-    "FROM (SELECT project, source, count(*) AS files, COALESCE(sum(findings_count), 0) AS findings, "
-    "max(created_at) AS last_seen FROM files_enriched GROUP BY project, source) e "
-    "FULL OUTER JOIN (SELECT project, source, count(*) AS listed, max(updated_at) AS last_seen "
-    "FROM file_listings GROUP BY project, source) l ON l.project = e.project AND l.source = e.source) s"
-)
+# findings_count() is constant text
+_SOURCES_FROM = f"""FROM (SELECT COALESCE(e.project, l.project) AS project, COALESCE(e.source, l.source) AS source,
+    COALESCE(e.files, 0) AS files, COALESCE(l.listed, 0) AS listed, COALESCE(e.findings, 0) AS findings,
+    COALESCE(GREATEST(e.last_seen, l.last_seen), TIMESTAMPTZ 'epoch') AS last_seen,
+    (COALESCE(e.project, l.project) || chr(31) || COALESCE(e.source, l.source)) AS skey
+    FROM (SELECT project, source, count(*) AS files, COALESCE(sum({findings_count("")}), 0) AS findings,
+    max(created_at) AS last_seen FROM files_enriched GROUP BY project, source) e
+    FULL OUTER JOIN (SELECT project, source, count(*) AS listed, max(updated_at) AS last_seen
+    FROM file_listings GROUP BY project, source) l ON l.project = e.project AND l.source = e.source) s"""  # noqa: S608
 _SOURCES = FilterColumns("sources", project="s.project")
 _SOURCES_ORDER = Order({"last_seen": SortKey("s.last_seen", "timestamp")}, "last_seen", SortKey("s.skey", "text"))
 _FILES_FROM = "FROM file_listings fl LEFT JOIN files_enriched fe ON fe.object_id = fl.object_id"
@@ -115,9 +123,9 @@ def _overview_data(project: str | None, with_findings: bool) -> dict[str, Any]:
         projects_where.equals("p.name", filters.project)
     with read_connection() as conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT p.name, p.archived, count(fe.object_id), min(fe.timestamp), max(fe.timestamp) "  # noqa: S608  # LiteralString clauses; values are parameters
-            "FROM projects p LEFT JOIN files_enriched fe ON fe.project = p.name "
-            f"WHERE {projects_where.sql()} GROUP BY p.name, p.archived "
+            "SELECT p.name, p.phase, count(fe.object_id), min(fe.timestamp), max(fe.timestamp) "  # noqa: S608  # LiteralString clauses; values are parameters
+            "FROM project_lifecycle p LEFT JOIN files_enriched fe ON fe.project = p.name "
+            f"WHERE {projects_where.sql()} GROUP BY p.name, p.phase "
             "ORDER BY count(fe.object_id) DESC, p.name LIMIT %(n)s",
             {**projects_where.params, "n": MAX_PROJECTS + 1},
         )
@@ -184,9 +192,7 @@ def _dpapi_counts(project: str | None) -> dict[str, Any]:
 def _flat_files(cur: Any, project: str, source: str, with_findings: bool, limit: int, cursor: str | None) -> str:
     """The files of a source that has no listing rows, flat and by path (every one was collected)."""
     where = Where().equals("fe.project", project).equals("fe.source", source)
-    columns = (
-        ["fe.path", "'collected'", "fe.size"] + (["fe.findings_count"] if with_findings else []) + ["fe.object_id"]
-    )
+    columns = ["fe.path", "'collected'", "fe.size"] + ([findings_count()] if with_findings else []) + ["fe.object_id"]
     keyset = _FLAT_ORDER.keyset(
         None, False, cursor, scope={"tool": "browse", "form": "flat", "project": project, "source": source}
     )
@@ -209,7 +215,7 @@ def _children(
 ) -> str:
     where = Where().equals("fl.project", project).equals("fl.source", source)
     where.add('file_listing_parent(fl.path) COLLATE "C" = {}', folder)
-    columns = ["fl.path", "fl.status", "fe.size"] + (["fe.findings_count"] if with_findings else []) + ["fl.object_id"]
+    columns = ["fl.path", "fl.status", "fe.size"] + ([findings_count()] if with_findings else []) + ["fl.object_id"]
     keyset = _FILES_ORDER.keyset(
         None,
         False,
@@ -303,7 +309,7 @@ async def browse(
     cursor: Cursor = None,
 ) -> str:
     limit = clamp_limit(limit)
-    with_findings = current_caller().principal.has(Permission.FINDINGS_READ)
+    with_findings = current_caller().principal.has(Permission.FINDINGS_LIST)
     return await asyncio.to_thread(_browse_work, project, source, folder, limit, cursor, with_findings)
 
 
@@ -314,7 +320,7 @@ def make_get_overview(server: NemesisMcp):
     ) -> str:
         wanted = choose(include, OVERVIEW_INCLUDE, "include")
         principal = current_caller().principal
-        with_findings = principal.has(Permission.FINDINGS_READ)
+        with_findings = principal.has(Permission.FINDINGS_LIST)
         data = await asyncio.to_thread(_overview_data, project, with_findings)
         try:
             modules = str(len(await reference.default_context(principal).enrichment_modules()))
@@ -322,7 +328,7 @@ def make_get_overview(server: NemesisMcp):
             modules = "unavailable"
         write_tools = any(p.kind is ToolKind.WRITE and p.allows(principal) for p in server.tools.values())
         meta: dict[str, Any] = {"files": data["files"]}
-        sections = [Section("projects", _table(["project", "archived", "files", "first", "last"], data["projects"]))]
+        sections = [Section("projects", _table(["project", "phase", "files", "first", "last"], data["projects"]))]
         sections.append(Section("top_sources", _table(["project", "source", "files"], data["sources"])))
         notes = []
         if not data["projects"] and (Filters(project=project).project or principal.active_project):
@@ -341,7 +347,7 @@ def make_get_overview(server: NemesisMcp):
                 Section("findings_by_category", _table(["category", "findings", "untriaged"], data["categories"]))
             )
         if "dpapi" in wanted:
-            if principal.has(Permission.CREDENTIALS_READ):
+            if principal.has(Permission.CREDENTIALS_VIEW_DPAPI):
                 counts = await asyncio.to_thread(_dpapi_counts, project)
                 sections.append(Section("dpapi", json.dumps(counts, separators=(",", ":"))))
             else:

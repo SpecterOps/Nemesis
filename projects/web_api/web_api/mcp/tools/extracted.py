@@ -320,7 +320,7 @@ def _description() -> str:
     return (
         "Search records extracted from files (browser data), or file_listings: files known about but not yet "
         f"collected. kind: {', '.join(KINDS)}; get_reference('extracted_data_kinds') lists each kind's fields, "
-        "sorts, group_by names and filters. Passwords and cookie values need credentials:Read. "
+        "sorts, group_by names and filters. Browser data needs credentials:ViewChromium. "
         "start_time/end_time: the record's time (per kind)."
     )
 

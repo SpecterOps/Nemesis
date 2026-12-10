@@ -177,64 +177,7 @@ def test_a_connection_name_must_be_usable_as_a_tool_prefix(name):
         Connection(name=name, url=URL, token="t")
 
 
-# --- the Nemesis data tools keep to the active project ------------------------------------------------------
-
-
-@pytest.fixture(scope="module")
-def data_server():
-    """A stand-in for the Nemesis data tools: one tool that reports the arguments it was called with."""
-    server_side = FastMCP("data", stateless_http=True, json_response=True)
-
-    @server_side.tool()
-    def count_files(source: str | None = None, active_project: str | None = None) -> str:
-        return f"source={source} active_project={active_project}"
-
-    app = server_side.streamable_http_app()
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning"))
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-    while not server.started:
-        time.sleep(0.01)
-    port = server.servers[0].sockets[0].getsockname()[1]
-    yield f"http://127.0.0.1:{port}/mcp"
-    server.should_exit = True
-    thread.join(timeout=5)
-
-
-def _ask(url, project, args):
-    """Run an agent whose model calls count_files with ARGS; return the tool's answer and the schema it saw."""
-    seen = {}
-
-    async def run():
-        toolset = chatbot.nemesis_data_toolset(url, project)
-        model = TestModel(call_tools=["count_files"])
-        agent = Agent(model, toolsets=[toolset])
-        model_args = args
-
-        # TestModel makes up arguments from the schema; pin them so the test says what the model "sent"
-        original = model.gen_tool_args
-
-        def pinned(tool_def):
-            seen["schema"] = tool_def.parameters_json_schema
-            return dict(model_args) if model_args is not None else original(tool_def)
-
-        model.gen_tool_args = pinned
-        result = await agent.run("how many files?")
-        return result.output
-
-    output = asyncio.run(run())
-    return output, seen["schema"]
-
-
-def test_the_data_tools_answer_from_the_active_project_whatever_the_model_sends(data_server):
-    output, schema = _ask(data_server, "alpha", {"source": "host1", "active_project": "beta"})
-    assert "source=host1 active_project=alpha" in output
-    assert "active_project" not in schema["properties"]  # the model is never offered it
-
-
-def test_without_an_active_project_the_model_cannot_set_one_either(data_server):
-    output, _ = _ask(data_server, None, {"active_project": "beta"})
-    assert "active_project=None" in output
+# --- the request ----------------------------------------------------------------------------------------------
 
 
 def test_web_api_names_the_project_in_the_request():

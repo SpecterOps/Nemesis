@@ -18,6 +18,42 @@ namespace ILSpyDecompilerService.Tests
             Assert.Equal((host, secure), S3StorageService.ParseEndpoint(endpoint));
         }
 
+        [Fact]
+        public void ProjectScratchDirectoryGoesWithItsLastUser()
+        {
+            var root = S3StorageService.ScratchRoot;
+            S3StorageService.ScratchRoot = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"nemesis-test-{Guid.NewGuid()}");
+            try
+            {
+                var key = new Services.ObjectKey(Guid.NewGuid().ToString(), new byte[32], true);
+                var dir = S3StorageService.AcquireProjectScratch(key);
+                Assert.Equal(dir, S3StorageService.AcquireProjectScratch(key));
+                Assert.True(System.IO.Directory.Exists(dir));
+
+                // Another request still uses it: kept
+                S3StorageService.ReleaseProjectScratch(key);
+                Assert.True(System.IO.Directory.Exists(dir));
+
+                // The last one, but a file is still there: kept (never deletes data it does not own)
+                var file = System.IO.Path.Combine(dir, "left");
+                System.IO.File.WriteAllText(file, "x");
+                S3StorageService.ReleaseProjectScratch(key);
+                Assert.True(System.IO.File.Exists(file));
+
+                // Empty and unused: removed, the root stays
+                System.IO.File.Delete(file);
+                S3StorageService.AcquireProjectScratch(key);
+                S3StorageService.ReleaseProjectScratch(key);
+                Assert.False(System.IO.Directory.Exists(dir));
+                Assert.True(System.IO.Directory.Exists(S3StorageService.ScratchRoot));
+            }
+            finally
+            {
+                S3StorageService.RemoveScratch();
+                S3StorageService.ScratchRoot = root;
+            }
+        }
+
         [Theory]
         [InlineData("seaweedfs:8333")]
         [InlineData("ftp://host")]

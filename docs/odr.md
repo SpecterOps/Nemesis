@@ -15,7 +15,6 @@ Schema definition for the public `file` message POSTed to the API frontend.
 | `agent_id`   | string   | Identifier for the processing agent                                            |
 | `project`    | string   | Project identifier                                                             |
 | `timestamp`  | datetime | ISO 8601 formatted timestamp indicating when the file was downloaded           |
-| `expiration` | string   | ISO 8601 formatted timestamp indicating when the data should expire in Nemesis |
 
 ### Optional Fields
 
@@ -36,7 +35,6 @@ Schema definition for the public `file` message POSTed to the API frontend.
   "agent_id": "339429212",
   "project": "assess-X",
   "timestamp": "2024-08-01T22:51:35",
-  "expiration": "2025-08-01T22:51:35",
   "path": "C:\\temp\\file.txt",
   "object_id": "2f0a4f7a-6b97-4869-a8b6-d7df3c9f5124",
   "originating_object_id": "f309b012-d0a1-4639-bd29-77a4dc582576"
@@ -49,7 +47,6 @@ Schema definition for the public `file` message POSTed to the API frontend.
   "agent_id": "339429212",
   "project": "assess-X",
   "timestamp": "2024-08-01T22:51:35",
-  "expiration": "2025-08-01T22:51:35",
   "path": "C:\\temp\\file.txt",
   "object_id": "2f0a4f7a-6b97-4869-a8b6-d7df3c9f5124",
   "originating_object_id": "f309b012-d0a1-4639-bd29-77a4dc582576",

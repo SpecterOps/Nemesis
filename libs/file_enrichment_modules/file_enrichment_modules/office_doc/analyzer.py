@@ -155,7 +155,9 @@ class OfficeAnalyzer(EnrichmentModule):
                     memory_limit=PARSE_MEMORY_LIMIT_BYTES,
                 )
             except (TimeoutError, RuntimeError) as e:
-                logger.warning("Office document parsing failed", error=repr(e), file_name=file_enriched.file_name)
+                logger.warning(
+                    "Office document parsing failed", error=type(e).__name__, object_id=file_enriched.object_id
+                )
                 return None
 
             enrichment_result.results = analysis
@@ -186,7 +188,7 @@ class OfficeAnalyzer(EnrichmentModule):
                 with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as tmp_display_file:
                     tmp_display_file.write(macro_text)
                     tmp_display_file.flush()
-                    object_id = await self.storage.upload_file(tmp_display_file.name)
+                    object_id = await self.storage.upload_file(tmp_display_file.name, project=file_enriched.project)
 
                     displayable_parsed = Transform(
                         type="extracted_macros",
@@ -204,7 +206,7 @@ class OfficeAnalyzer(EnrichmentModule):
             return enrichment_result
 
         except Exception:
-            logger.exception(message=f"Error analyzing Office document for {file_enriched.file_name}")
+            logger.exception("Error analyzing Office document", object_id=file_enriched.object_id)
             return None
 
     async def process(self, object_id: UUID, file_path: str | None = None) -> EnrichmentResult | None:
@@ -224,7 +226,7 @@ class OfficeAnalyzer(EnrichmentModule):
             if file_path:
                 return await self._analyze_office_document(file_path, file_enriched)
             else:
-                async with self.storage.download(file_enriched.object_id) as file:
+                async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as file:
                     return await self._analyze_office_document(file.name, file_enriched)
 
         except Exception:

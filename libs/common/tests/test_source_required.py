@@ -1,7 +1,7 @@
 """Every stored file has a source; an omitted one becomes unknown://unknown, which is never correlated."""
 
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -24,7 +24,7 @@ def issues(monkeypatch):
 
 def metadata(**overrides) -> FileMetadata:
     now = datetime.now(UTC)
-    fields = {"agent_id": "a", "project": "p", "path": "/x", "timestamp": now, "expiration": now + timedelta(days=1)}
+    fields = {"agent_id": "a", "project": "p", "path": "/x", "timestamp": now}
     return FileMetadata(**(fields | overrides))
 
 
@@ -58,7 +58,6 @@ def test_file_requires_non_blank_source(value):
         "project": "p",
         "path": "/x",
         "timestamp": now,
-        "expiration": now + timedelta(days=1),
     }
     with pytest.raises(ValidationError):
         File(**fields)  # missing
@@ -71,7 +70,11 @@ def test_defaulted_source_is_logged_when_file_is_created(issues):
     file = File.from_file_metadata(metadata(), object_id)
     assert file.source == UNKNOWN_SOURCE
     assert issues == [
-        {"kind": "source_defaulted", "field": "files.source", "object_id": str(object_id), "source": UNKNOWN_SOURCE}
+        {
+            "kind": "source_defaulted",
+            "field": "files.source",
+            "object_id": str(object_id),
+        }  # the source (a host name) is not logged
     ]
 
 

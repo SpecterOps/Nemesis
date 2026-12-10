@@ -2,11 +2,11 @@ import asyncio
 import hashlib
 import logging
 import os
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, BinaryIO, Protocol
 
 import httpx
-from nemesis_cli.c2_metadata import collection_times
 from nemesis_cli.config import NemesisConfig
 from nemesis_cli.http_errors import (
     CONNECTOR_TLS_FIX,
@@ -22,7 +22,6 @@ from nemesis_cli.shared.api import (
     FileMetadata,
     FileWithMetadataResponse,
     HealthResponse,
-    YaraReloadResponse,
 )
 from nemesis_cli.tls_trust import httpx_verify
 
@@ -67,13 +66,10 @@ class PreviewNemesisClient:
         except asyncio.CancelledError:
             await hash_task
             raise
-        logger.info(
-            "WOULD UPLOAD path=%s project=%s source=%s size=%d sha256=%s",
-            metadata.path,
-            metadata.project,
-            metadata.source,
-            size,
-            digest,
+        # The dry run's output, for the person running it (not a log line)
+        print(
+            f"WOULD UPLOAD path={metadata.path} project={metadata.project} source={metadata.source} "
+            f"size={size} sha256={digest}"
         )
         return PreviewUploadResult(size, digest)
 
@@ -150,13 +146,11 @@ class NemesisClient:
     def create_file_metadata(
         self, path: str, agent_id: str, project: str, source: str = UNKNOWN_SOURCE
     ) -> FileMetadata:
-        timestamp, expiration = collection_times(None, self.cfg.expiration_days)
         return FileMetadata(
             agent_id=agent_id,
             source=source,
             project=project,
-            timestamp=timestamp,
-            expiration=expiration,
+            timestamp=datetime.now(UTC),
             path=path,
         )
 
@@ -210,7 +204,7 @@ class NemesisClient:
         except asyncio.CancelledError:
             raise
         except (FileNotFoundError, PermissionError) as exc:
-            logger.exception("File access error uploading to Nemesis: %s", exc)
+            logger.exception("File access error uploading to Nemesis: %s", type(exc).__name__)
             return ErrorResponse(detail=str(exc))
         except Exception as exc:
             logger.exception("Upload request to Nemesis failed: %s", type(exc).__name__)
@@ -249,17 +243,3 @@ class NemesisClient:
             raise
         except Exception as exc:
             return ErrorResponse(detail=f"Error getting API info: {exc}")
-
-    async def reload_yara_rules(self) -> YaraReloadResponse | ErrorResponse:
-        self._ensure_open()
-        try:
-            response = await self._request("POST", f"{self.cfg.url}/api/yara/reload")
-            return (
-                YaraReloadResponse(**response.json())
-                if response.status_code == 200
-                else ErrorResponse(detail=f"Error reloading Yara rules: {response.status_code}")
-            )
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            return ErrorResponse(detail=f"Error reloading Yara rules: {exc}")

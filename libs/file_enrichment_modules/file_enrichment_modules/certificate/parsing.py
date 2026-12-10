@@ -8,7 +8,6 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
-from common.log_safety import mask
 from common.logger import get_logger
 from common.settings import cached_settings
 from cryptography import x509
@@ -115,13 +114,13 @@ def _try_passwords[T](load: Callable[[bytes | None], T], info: dict, passwords) 
             info["unsupported_algorithm"] = True
             if not info["error_details"]:
                 info["error_details"] = f"Unsupported encryption algorithm: {str(e)}"
-            logger.debug("Unsupported algorithm", password=mask(password), error=mask(e))
+            logger.debug("Unsupported algorithm", error=type(e).__name__)
             continue
         except (ValueError, TypeError) as e:
-            logger.debug("Password attempt failed", password=mask(password), error=mask(e))
+            logger.debug("Password attempt failed", error=type(e).__name__)
             continue
         except Exception as e:
-            logger.debug("Unexpected exception with password", error_type=type(e).__name__, error=mask(e))
+            logger.debug("Unexpected exception with password", error=type(e).__name__)
             continue
         info["decryption_successful"] = True
         info["password_found"] = password
@@ -407,7 +406,6 @@ def analyze_certificate_file(file_path: str, file_extension: str | None = None) 
     if len(data) > CERTIFICATE_MAX_FILE_SIZE:
         logger.warning(
             "Skipping certificate analysis of oversized file",
-            file_path=file_path,
             max_size=CERTIFICATE_MAX_FILE_SIZE,
         )
         return None

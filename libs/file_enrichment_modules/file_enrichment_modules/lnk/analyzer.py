@@ -114,7 +114,7 @@ class LnkParser(EnrichmentModule):
                 tmp_display_file.write(display)
                 tmp_display_file.flush()
 
-                object_id = await self.storage.upload_file(tmp_display_file.name)
+                object_id = await self.storage.upload_file(tmp_display_file.name, project=file_enriched.project)
 
                 displayable_parsed = Transform(
                     type="displayable_parsed",
@@ -130,7 +130,7 @@ class LnkParser(EnrichmentModule):
             return enrichment_result
 
         except Exception:
-            logger.exception(message=f"Error analyzing LNK file for {file_enriched.file_name}")
+            logger.exception("Error analyzing LNK file", object_id=file_enriched.object_id)
             return None
 
     async def process(self, object_id: UUID, file_path: str | None = None) -> EnrichmentResult | None:
@@ -151,7 +151,7 @@ class LnkParser(EnrichmentModule):
             if file_path:
                 return await self._analyze_lnk(file_path, file_enriched)
             else:
-                async with self.storage.download(file_enriched.object_id) as temp_file:
+                async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
                     return await self._analyze_lnk(temp_file.name, file_enriched)
 
         except Exception:

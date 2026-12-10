@@ -15,11 +15,19 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp_helpers import Tokens, build_app, call, headers, text_of, tool_names
 from web_api.mcp.tools import findings
 
-READER = make_principal(Permission.FINDINGS_READ, username="reader")
-FILES_ONLY = make_principal(Permission.FILES_READ, username="files")
+READER = make_principal(Permission.FINDINGS_LIST, Permission.FINDINGS_VIEW, username="reader")
+FILES_ONLY = make_principal(Permission.FILES_LIST, Permission.FILES_VIEW, username="files")
 OBJ = "11111111-1111-1111-1111-111111111111"
 T1 = datetime(2026, 1, 1, tzinfo=UTC)
 T2 = datetime(2026, 1, 2, tzinfo=UTC)
+
+
+@pytest.fixture(autouse=True)
+def viewer(monkeypatch):
+    """The caller get_finding checks the finding's project against (findings.caller): findings:View in "alpha"."""
+    principal = make_principal(Permission.FINDINGS_LIST, Permission.FINDINGS_VIEW)
+    monkeypatch.setattr(findings, "caller", lambda: principal)
+    return principal
 
 
 def fake_db(monkeypatch, results):

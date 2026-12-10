@@ -4,18 +4,22 @@ Functions take a psycopg connection (one transaction per call: the pool commits 
 back on an exception) and raise HTTPException for what the caller did wrong.
 
 Two rules keep a holder of users:Manage or roles:Manage from raising their own access:
-- a caller can only hand out permissions they hold themselves (assigning a role, creating or editing one);
-- a caller can only change an account whose role is within their own permissions.
+- a caller can only hand out system permissions they hold themselves (assigning a system role, creating or editing
+  one);
+- a caller can only change an account whose system role is within their own permissions.
+Project roles give no system permission: what they give is decided per project, by grants (web_api.auth.grants).
 """
 
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from common.auth.permissions import ADMIN, BUILTIN_ROLES, validate_permissions
+from common.auth.permissions import validate_permissions
 from common.auth.principal import Principal
+from common.auth.roles import ADMIN, LEAD, PROJECT, SEEDED_ROLES, SYSTEM
 from common.auth.tokens import TokenKind, new_token, token_hash
 from common.logger import get_logger
+from common.workspaces import ASSISTANT_READS, SWITCHES
 from fastapi import HTTPException
 from psycopg.errors import ForeignKeyViolation, RestrictViolation, UniqueViolation
 from web_api.auth import cli
@@ -35,11 +39,12 @@ _SEED_LOCK = "SELECT pg_advisory_xact_lock(hashtext('nemesis_auth_seed'))"
 
 
 def visible_projects(conn: Any, principal: Principal) -> list[str]:
-    """The projects PRINCIPAL's request may see: the user's projects, within the request's project limit."""
+    """The projects PRINCIPAL's request may see: those where the user holds any permission now, within the request's
+    project limit. (Which rows of each they see is decided per table and permission.)"""
     limit = principal.project_limit
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT project FROM auth.project_access WHERE user_id = %(user)s "
+            "SELECT DISTINCT project FROM auth.project_access WHERE user_id = %(user)s "
             "AND (%(limit)s::text[] IS NULL OR project = ANY(%(limit)s::text[])) ORDER BY project",
             {"user": principal.user_id, "limit": list(limit) if limit is not None else None},
         )
@@ -54,24 +59,49 @@ def pg_array(values: list[str]) -> str:
 
 
 def sync_builtin_roles(conn: Any) -> None:
-    """Write the built-in roles as the code defines them (several workers may start at once: serialized)."""
+    """Write the seeded roles that are missing (common.auth.roles), rewrite the system role Admin as the code
+    defines it, and write the tool switches that are missing: every tool on for the deployment, and in each project
+    at its default. Several workers may start at once: serialized."""
     with conn.cursor() as cur:
         cur.execute(_SEED_LOCK)
-        for role in BUILTIN_ROLES:
+        for role in SEEDED_ROLES:
             cur.execute(
                 """
-                INSERT INTO auth.roles (name, description, builtin) VALUES (%s, %s, TRUE)
-                ON CONFLICT (name) DO UPDATE SET description = EXCLUDED.description, builtin = TRUE
+                INSERT INTO auth.roles (name, kind, description, builtin) VALUES (%s, %s, %s, TRUE)
+                ON CONFLICT (name) DO NOTHING
                 RETURNING id
                 """,
-                (role.name, role.description),
+                (role.name, role.kind, role.description),
             )
-            (role_id,) = cur.fetchone()
-            _replace_permissions(cur, role_id, [p.value for p in role.permissions])
+            created = cur.fetchone()
+            if created is not None:
+                _replace_permissions(cur, created[0], [p.value for p in role.permissions])
+            elif role.kind == SYSTEM and role.name == ADMIN:
+                # Always every system permission: the deployment can't lose the role that manages it
+                cur.execute(
+                    "UPDATE auth.roles SET description = %s, builtin = TRUE WHERE name = %s AND kind = 'system' "
+                    "RETURNING id",
+                    (role.description, role.name),
+                )
+                row = cur.fetchone()
+                if row is None:
+                    raise RuntimeError(f"A project role is named {ADMIN}: rename it, the system role needs the name")
+                _replace_permissions(cur, row[0], [p.value for p in role.permissions])
+        # Tools and outbound features start on for the deployment; in projects, what sends data out starts off
+        for tool, spec in SWITCHES.items():
+            cur.execute(
+                "INSERT INTO auth.tool_settings (tool, enabled) VALUES (%s, TRUE) ON CONFLICT DO NOTHING", (tool,)
+            )
+            cur.execute(
+                "INSERT INTO auth.project_tools (project, tool, enabled) SELECT name, %s, %s FROM projects "
+                "ON CONFLICT DO NOTHING",
+                (tool, spec.default_in_project),
+            )
 
 
 def ensure_bootstrap_admin(conn: Any, username: str, password: str) -> None:
-    """Make the account named by NEMESIS_USER an enabled Admin with NEMESIS_PASSWORD.
+    """Make the account named by NEMESIS_USER an enabled Admin with NEMESIS_PASSWORD, with a standing grant of Lead
+    (with retention access) the first time.
 
     Run at every start, so the environment always gives a way back in (a forgotten password, a locked account).
 
@@ -89,8 +119,7 @@ def ensure_bootstrap_admin(conn: Any, username: str, password: str) -> None:
         if row is not None and (row[1] != "user" or row[2]):
             logger.error(
                 "NEMESIS_USER names an account that signs in through the identity provider or is a service account: "
-                "it was not made the administrator. Choose another NEMESIS_USER for the local administrator.",
-                username=username,
+                "it was not made the administrator. Choose another NEMESIS_USER for the local administrator."
             )
             return
         current = row[0] if row else None
@@ -107,6 +136,19 @@ def ensure_bootstrap_admin(conn: Any, username: str, password: str) -> None:
             WHERE auth.users.kind = 'user' AND auth.users.oidc_issuer IS NULL
             """,
             (username, username, password_hash, ADMIN),
+        )
+        # The administrator's data access is a grant like anyone's: Lead in every project, into retention. Given
+        # once; revoked, it stays revoked.
+        cur.execute(
+            """
+            INSERT INTO auth.grants (project, user_id, role_id, retention_access, changed_by)
+            SELECT NULL, u.id, r.id, TRUE, u.id
+            FROM auth.users u, auth.roles r
+            WHERE lower(u.username) = lower(%(user)s) AND u.kind = 'user' AND u.oidc_issuer IS NULL
+              AND r.name = %(role)s AND r.kind = %(kind)s
+              AND NOT EXISTS (SELECT 1 FROM auth.grants g WHERE g.user_id = u.id AND g.project IS NULL)
+            """,
+            {"user": username, "role": LEAD, "kind": PROJECT},
         )
 
 
@@ -223,41 +265,59 @@ def _replace_permissions(cur: Any, role_id: UUID, permissions: list[str]) -> Non
         cur.execute("INSERT INTO auth.role_permissions (role_id, permission) VALUES (%s, %s)", (role_id, permission))
 
 
-def _grantable(principal: Principal, permissions: list[str]) -> list[str]:
-    """PERMISSIONS, validated; 403 when the caller doesn't hold all of them, 422 when they are not valid."""
+def _validated(permissions: list[str], kind: str) -> list[str]:
+    """PERMISSIONS, validated for a role of KIND; 422 when they are not valid."""
     try:
-        validated = validate_permissions(permissions)
+        return sorted(p.value for p in validate_permissions(permissions, kind))
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
-    beyond = sorted(p.value for p in validated if p.value not in principal.permissions)
-    if beyond:
-        raise HTTPException(status_code=403, detail=f"You can't grant permissions you don't hold: {', '.join(beyond)}")
-    return sorted(p.value for p in validated)
+
+
+def _grantable(principal: Principal, permissions: list[str], kind: str) -> list[str]:
+    """PERMISSIONS, validated for a role of KIND; 403 when it is a system role with permissions the caller doesn't
+    hold (project roles give no system permission: roles:Manage is enough to define them)."""
+    validated = _validated(permissions, kind)
+    if kind == SYSTEM:
+        beyond = sorted(p for p in validated if p not in principal.permissions)
+        if beyond:
+            raise HTTPException(
+                status_code=403, detail=f"You can't grant permissions you don't hold: {', '.join(beyond)}"
+            )
+    return validated
+
+
+# Seeded project roles whose grants keep access during the project's retention unless the granter says otherwise
+_RETAINED_BY_DEFAULT = {(role.name, role.kind) for role in SEEDED_ROLES if role.retention_access}
 
 
 def _role_row(row: tuple) -> dict[str, Any]:
-    role_id, name, description, builtin, permissions, users = row
+    role_id, name, kind, description, builtin, permissions, users, grants = row
     return {
         "id": role_id,
         "name": name,
+        "kind": kind,
         "description": description,
         "builtin": builtin,
+        "editable": not (builtin and kind == SYSTEM and name == ADMIN),
         "permissions": sorted(permissions),
         "users": users,
+        "grants": grants,
+        "retention_access_default": builtin and (name, kind) in _RETAINED_BY_DEFAULT,
     }
 
 
 _ROLE_SELECT = """
-    SELECT r.id, r.name, r.description, r.builtin,
+    SELECT r.id, r.name, r.kind, r.description, r.builtin,
            COALESCE(ARRAY(SELECT permission FROM auth.role_permissions WHERE role_id = r.id), '{}'),
-           (SELECT count(*) FROM auth.users WHERE role_id = r.id)
+           (SELECT count(*) FROM auth.users WHERE role_id = r.id),
+           (SELECT count(*) FROM auth.grants WHERE role_id = r.id AND revoked_at IS NULL)
     FROM auth.roles r
 """
 
 
 def list_roles(conn: Any) -> list[dict[str, Any]]:
     with conn.cursor() as cur:
-        cur.execute(_ROLE_SELECT + " ORDER BY r.builtin DESC, lower(r.name)")
+        cur.execute(_ROLE_SELECT + " ORDER BY r.kind DESC, r.builtin DESC, lower(r.name)")
         return [_role_row(row) for row in cur.fetchall()]
 
 
@@ -269,12 +329,15 @@ def _get_role(cur: Any, role_id: UUID) -> dict[str, Any]:
     return _role_row(row)
 
 
-def create_role(conn: Any, principal: Principal, name: str, description: str, permissions: list[str]) -> dict:
-    granted = _grantable(principal, permissions)
+def create_role(
+    conn: Any, principal: Principal, name: str, kind: str, description: str, permissions: list[str]
+) -> dict[str, Any]:
+    granted = _grantable(principal, permissions, kind)
     with conn.cursor() as cur:
         try:
             cur.execute(
-                "INSERT INTO auth.roles (name, description) VALUES (%s, %s) RETURNING id", (name.strip(), description)
+                "INSERT INTO auth.roles (name, kind, description) VALUES (%s, %s, %s) RETURNING id",
+                (name.strip(), kind, description),
             )
         except UniqueViolation as e:
             raise HTTPException(status_code=409, detail="A role with that name already exists") from e
@@ -285,27 +348,33 @@ def create_role(conn: Any, principal: Principal, name: str, description: str, pe
 
 def update_role(
     conn: Any, principal: Principal, role_id: UUID, description: str | None, permissions: list[str] | None
-) -> dict:
+) -> dict[str, Any]:
+    """Change a role's description or permissions; the seeded roles too, except the system role Admin. A project
+    role's new permissions apply at once in every grant of it."""
     with conn.cursor() as cur:
         role = _get_role(cur, role_id)
-        if role["builtin"]:
-            raise HTTPException(status_code=409, detail="Built-in roles can't be changed")
+        if not role["editable"]:
+            raise HTTPException(status_code=409, detail="The system role Admin always holds every system permission")
         # Editing a role that holds more than the caller would let them strip or reshape access above their own
-        _grantable(principal, role["permissions"])
+        _grantable(principal, role["permissions"], role["kind"])
         if description is not None:
             cur.execute("UPDATE auth.roles SET description = %s WHERE id = %s", (description, role_id))
         if permissions is not None:
-            _replace_permissions(cur, role_id, _grantable(principal, permissions))
+            _replace_permissions(cur, role_id, _grantable(principal, permissions, role["kind"]))
         return _get_role(cur, role_id)
 
 
 def delete_role(conn: Any, principal: Principal, role_id: UUID) -> None:
+    """Delete a role nobody holds. Revoked grants of a project role go with it (their history stays)."""
     with conn.cursor() as cur:
         role = _get_role(cur, role_id)
         if role["builtin"]:
-            raise HTTPException(status_code=409, detail="Built-in roles can't be deleted")
-        _grantable(principal, role["permissions"])
+            raise HTTPException(status_code=409, detail="The roles every deployment starts with can't be deleted")
+        _grantable(principal, role["permissions"], role["kind"])
+        if role["grants"]:
+            raise HTTPException(status_code=409, detail="The role is held through grants: revoke them first")
         try:
+            cur.execute("DELETE FROM auth.grants WHERE role_id = %s AND revoked_at IS NOT NULL", (role_id,))
             cur.execute("DELETE FROM auth.roles WHERE id = %s", (role_id,))
         except (ForeignKeyViolation, RestrictViolation) as e:
             # PostgreSQL 18 reports ON DELETE RESTRICT as its own error; earlier versions as a foreign key violation
@@ -360,18 +429,54 @@ def _get_user(cur: Any, user_id: UUID, *, lock: bool = False) -> dict[str, Any]:
     return _user_row(row)
 
 
-def get_me(conn: Any, user_id: UUID) -> dict[str, Any]:
-    """The user, with the project the web interface last worked in: None once they can no longer reach it (removed
-    from it, or a role without projects:AccessAll), so the web interface asks them to choose again."""
-    with conn.cursor() as cur:
-        user = _get_user(cur, user_id)
-        cur.execute(
-            "SELECT u.active_project FROM auth.users u JOIN auth.project_access pa "
-            "ON pa.user_id = u.id AND pa.project = u.active_project WHERE u.id = %s",
-            (user_id,),
+# The caller's projects now: phase and dates, when their access ends, and their permissions there
+_MY_PROJECTS = """
+    SELECT p.name, p.id, p.phase, p.ends_at, p.raw_expunge_at,
+           (SELECT max(eg.access_ends_at) FROM auth.effective_grants eg
+            WHERE eg.user_id = %(user)s AND eg.project = p.name),
+           ARRAY(SELECT pa.permission FROM auth.project_access pa
+                 WHERE pa.user_id = %(user)s AND pa.project = p.name ORDER BY pa.permission)
+    FROM project_lifecycle p
+    WHERE p.name IN (SELECT project FROM auth.project_access WHERE user_id = %(user)s)
+      AND (%(limit)s::text[] IS NULL OR p.name = ANY(%(limit)s::text[]))
+    ORDER BY p.phase <> 'active', lower(p.name)
+"""
+
+
+def my_projects(cur: Any, user_id: UUID, limit: tuple[str, ...] | None) -> list[dict[str, Any]]:
+    """Every project the user has access to now (within LIMIT), with what they may do there."""
+    cur.execute(_MY_PROJECTS, {"user": user_id, "limit": list(limit) if limit is not None else None})
+    projects = []
+    for name, project_id, phase, ends_at, raw_expunge_at, access_ends_at, permissions in cur.fetchall():
+        projects.append(
+            {
+                "name": name,
+                "id": project_id,
+                "phase": phase,
+                "ends_at": ends_at,
+                "raw_expunge_at": raw_expunge_at,
+                "access_ends_at": access_ends_at,
+                "permissions": list(permissions),
+                "assistants_missing": [p.value for p in ASSISTANT_READS if p.value not in permissions],
+            }
         )
+    return projects
+
+
+def get_me(conn: Any, principal: Principal) -> dict[str, Any]:
+    """The user, with their projects and the project the web interface last worked in: None once they can no longer
+    reach it (a grant ended or was revoked, the project ended), so the web interface asks them to choose again."""
+    with conn.cursor() as cur:
+        user = _get_user(cur, principal.user_id)
+        projects = my_projects(cur, principal.user_id, principal.token_projects)
+        cur.execute("SELECT active_project FROM auth.users WHERE id = %s", (principal.user_id,))
         row = cur.fetchone()
-    return {**user, "active_project": row[0] if row else None}
+    active = row[0] if row else None
+    return {
+        **user,
+        "active_project": active if any(p["name"] == active for p in projects) else None,
+        "projects": projects,
+    }
 
 
 def set_active_project(conn: Any, principal: Principal, project: str | None) -> None:
@@ -380,7 +485,8 @@ def set_active_project(conn: Any, principal: Principal, project: str | None) -> 
     with conn.cursor() as cur:
         if project is not None:
             cur.execute(
-                "SELECT 1 FROM auth.project_access WHERE user_id = %s AND project = %s", (principal.user_id, project)
+                "SELECT 1 FROM auth.project_access WHERE user_id = %s AND project = %s LIMIT 1",
+                (principal.user_id, project),
             )
             if cur.fetchone() is None:
                 raise HTTPException(status_code=404, detail="Project not found")
@@ -388,17 +494,20 @@ def set_active_project(conn: Any, principal: Principal, project: str | None) -> 
 
 
 def _assignable_role(cur: Any, principal: Principal, role_name: str) -> UUID:
-    """The id of a role the caller may hand out (all of its permissions are ones the caller holds)."""
+    """The id of a system role the caller may hand out (all of its permissions are ones the caller holds)."""
     cur.execute(
         """
         SELECT r.id, COALESCE(ARRAY(SELECT permission FROM auth.role_permissions WHERE role_id = r.id), '{}')
-        FROM auth.roles r WHERE r.name = %s
+        FROM auth.roles r WHERE r.name = %s AND r.kind = 'system'
         """,
         (role_name,),
     )
     row = cur.fetchone()
     if row is None:
-        raise HTTPException(status_code=422, detail=f"Unknown role: {role_name}")
+        raise HTTPException(
+            status_code=422,
+            detail=f"Unknown system role: {role_name}. Project roles are given through grants in projects.",
+        )
     role_id, permissions = row
     beyond = sorted(set(permissions) - principal.permissions)
     if beyond:
@@ -406,6 +515,32 @@ def _assignable_role(cur: Any, principal: Principal, role_name: str) -> UUID:
             status_code=403, detail=f"You can't assign a role with permissions you don't hold: {role_name}"
         )
     return role_id
+
+
+def has_access_beyond(conn: Any, user_id: UUID, principal: Principal) -> bool:
+    """Whether USER_ID holds a project or tool permission in some project that PRINCIPAL doesn't hold there now."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT project, permission FROM auth.project_access WHERE user_id = %s", (user_id,))
+        held = cur.fetchall()
+    return any(permission not in principal.project_permissions.get(project, ()) for project, permission in held)
+
+
+def account_projects(conn: Any, user_id: UUID, principal: Principal) -> list[dict[str, Any]]:
+    """The projects USER_ID reaches now, with the project and tool permissions held there: those PRINCIPAL reaches
+    too. For the choice of a token's projects: a token for an account can't reach more than its creator does
+    anyway."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT project, array_agg(permission ORDER BY permission) FROM auth.project_access "
+            "WHERE user_id = %s GROUP BY project ORDER BY project",
+            (user_id,),
+        )
+        rows = cur.fetchall()
+    return [
+        {"name": project, "permissions": list(held)}
+        for project, held in rows
+        if project in principal.project_permissions
+    ]
 
 
 def _manageable(principal: Principal, user: dict[str, Any]) -> None:
@@ -535,13 +670,14 @@ def create_token(
         if projects is not None:
             # A check for typos: what the token reaches is decided when it is used, from its owner's projects then
             cur.execute(
-                "SELECT project FROM auth.project_access WHERE user_id = %s AND project = ANY(%s)", (user_id, projects)
+                "SELECT DISTINCT project FROM auth.project_access WHERE user_id = %s AND project = ANY(%s)",
+                (user_id, projects),
             )
             unknown = sorted(set(projects) - {row[0] for row in cur.fetchall()})
             if unknown:
                 raise HTTPException(
                     status_code=422,
-                    detail=f"Not a project the token's owner is assigned to: {', '.join(unknown)}",
+                    detail=f"Not a project the token's owner has access to: {', '.join(unknown)}",
                 )
         cur.execute(
             """

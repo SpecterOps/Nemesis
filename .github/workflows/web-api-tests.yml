@@ -1,7 +1,7 @@
 name: Web API Tests
 
-# The web_api unit tests, then the tests that need a real PostgreSQL: row-level security and the MCP server's tools,
-# project isolation and read-only SQL role (tests/test_rls_integration.py, tests/mcp/test_mcp_integration_*.py).
+# The web_api unit tests, then the tests that need a real PostgreSQL: row-level security and the MCP server's tools
+# and project isolation (tests/test_rls_integration.py, tests/mcp/test_mcp_integration_*.py).
 # The database is a throwaway service container loaded with infra/postgres/01-schema.sql; its passwords are literals
 # that exist only for this job.
 
@@ -75,13 +75,12 @@ jobs:
           uv python install 3.13
           uv sync --frozen --group dev
 
-      # The roles' passwords are set by init scripts the service container cannot run; set them here instead
+      # nemesis_api's password is set by an init script the service container cannot run; set it here instead
       - name: Load the database schema
         working-directory: .
         run: |
           psql -q -v ON_ERROR_STOP=1 -f infra/postgres/01-schema.sql
-          psql -q -v ON_ERROR_STOP=1 -c "ALTER ROLE nemesis_api WITH PASSWORD 'api-test-pw'" \
-            -c "ALTER ROLE chatbot_readonly WITH PASSWORD 'chatbot-test-pw'"
+          psql -q -v ON_ERROR_STOP=1 -c "ALTER ROLE nemesis_api WITH PASSWORD 'api-test-pw'"
 
       # With the NEMESIS_TEST_POSTGRES_* URLs set, the database tests run here too; -rs lists any skip and its reason
       - name: Tests

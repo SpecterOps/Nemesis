@@ -67,7 +67,7 @@ async def run_cobaltstrike_connector(config: Config, logger: logging.Logger, dry
     except PreflightError:
         raise  # its message says what to do; the command reports it without a traceback
     except Exception as e:
-        logger.exception(f"Error running connector: {e}")
+        logger.exception(f"Error running connector: {type(e).__name__}")
         raise
     finally:
         logger.info("Shutting down")
@@ -80,7 +80,7 @@ async def setup_cobaltstrike_monitor(
     base_url = str(cobaltstrike_config.url)
     username = cobaltstrike_config.credential.username
     password = cobaltstrike_config.credential.password
-    logger.info(f"Connecting to Cobalt Strike at {base_url}")
+    logger.info("Connecting to Cobalt Strike")
     async with CobaltStrikeClient(
         base_url=base_url,
         verify_ssl=config.validate_https_certs,
@@ -108,7 +108,7 @@ async def setup_cobaltstrike_monitor(
             cobaltstrike_config.project,
             cobaltstrike_config.agent_id,
         )
-        logger.info("Cobalt Strike connector state for %s: %s", base_url, state_path.resolve())
+        logger.info("Cobalt Strike connector state database opened")
 
         # Initialize processor with the client
         nemesis_file_processor = CobaltStrikeDownloadProcessor(
@@ -118,7 +118,6 @@ async def setup_cobaltstrike_monitor(
             agent_id=cobaltstrike_config.agent_id,
             cobalt_strike=cobaltstrike_client,
             max_file_size=config.nemesis.max_file_size,
-            expiration_days=config.nemesis.expiration_days,
         )
 
         monitor = CobaltStrikeDownloadMonitor(
@@ -129,11 +128,11 @@ async def setup_cobaltstrike_monitor(
         )
 
         # Start the manager
-        logger.info(f"Starting Cobalt Strike download monitor for {base_url}")
+        logger.info("Starting Cobalt Strike download monitor")
         try:
             await monitor.start()
         except Exception as e:
-            logger.exception("Cobalt Strike monitor failed for %s: %s", base_url, e)
+            logger.exception("Cobalt Strike monitor failed: %s", type(e).__name__)
             raise
         finally:
             nemesis_file_processor.close()

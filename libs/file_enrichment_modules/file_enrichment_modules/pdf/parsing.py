@@ -153,7 +153,7 @@ def _get_pdf_version(doc: fitz.Document, file_path: str) -> str | None:
             if header.startswith(b"%PDF-"):
                 return header[5:8].decode("ascii")
     except Exception as e:
-        logger.debug(f"Could not extract PDF version: {e}")
+        logger.debug(f"Could not extract PDF version: {type(e).__name__}")
 
     return None
 
@@ -238,7 +238,7 @@ def _extract_basic_metadata(doc: fitz.Document) -> dict[str, Any]:
         metadata["modified"] = _parse_pdf_date(meta.get("modDate"))
 
     except Exception as e:
-        logger.debug(f"Error extracting basic metadata: {e}")
+        logger.debug(f"Error extracting basic metadata: {type(e).__name__}")
 
     return metadata
 
@@ -261,7 +261,7 @@ def _extract_page_info(doc: fitz.Document) -> dict[str, Any]:
             page_info["page_size"] = {"width": round(rect.width, 2), "height": round(rect.height, 2), "unit": "points"}
             page_info["page_rotation"] = first_page.rotation
     except Exception as e:
-        logger.debug(f"Error extracting page info: {e}")
+        logger.debug(f"Error extracting page info: {type(e).__name__}")
 
     return page_info
 
@@ -302,7 +302,7 @@ def _detect_pdf_a(doc: fitz.Document) -> bool:
         if xmp:
             return _xmp_declares_pdf_a(xmp)
     except Exception as e:
-        logger.debug(f"Error detecting PDF/A: {e}")
+        logger.debug(f"Error detecting PDF/A: {type(e).__name__}")
 
     return False
 
@@ -321,7 +321,7 @@ def _detect_table_of_contents(doc: fitz.Document) -> bool:
         return bool(toc)
     except Exception as e:
         # get_toc() raises ValueError on encrypted PDFs
-        logger.debug(f"Error detecting TOC: {e}")
+        logger.debug(f"Error detecting TOC: {type(e).__name__}")
 
     return False
 
@@ -340,7 +340,7 @@ def _extract_xmp_metadata(doc: fitz.Document) -> dict[str, Any] | None:
         if xmp_meta:
             return parse_xmp_to_structured_data(xmp_meta)
     except Exception as e:
-        logger.debug(f"Error extracting XMP metadata: {e}")
+        logger.debug(f"Error extracting XMP metadata: {type(e).__name__}")
 
     return None
 
@@ -362,7 +362,7 @@ def _count_images(doc: fitz.Document) -> int:
         return total_images
     except Exception as e:
         # get_page_images() raises ValueError on encrypted PDFs
-        logger.debug(f"Error counting images: {e}")
+        logger.debug(f"Error counting images: {type(e).__name__}")
 
     return 0
 
@@ -399,7 +399,7 @@ def _extract_embedded_files(doc: fitz.Document) -> list[dict[str, Any]]:
                     # If we can't get info, at least record the name
                     embedded_files.append({"name": name})
     except Exception as e:
-        logger.debug(f"Error extracting embedded files: {e}")
+        logger.debug(f"Error extracting embedded files: {type(e).__name__}")
 
     return embedded_files
 
@@ -419,7 +419,7 @@ def _detect_signatures(doc: fitz.Document) -> bool:
         sigflags = doc.get_sigflags()
         return sigflags > 0 and bool(sigflags & 1)
     except Exception as e:
-        logger.debug(f"Error detecting signatures: {e}")
+        logger.debug(f"Error detecting signatures: {type(e).__name__}")
 
     return False
 
@@ -438,7 +438,7 @@ def _get_encrypt_dict(doc: fitz.Document) -> str | None:
         if kind == "xref":
             return doc.xref_object(int(value.split()[0]), compressed=True)
     except Exception as e:
-        logger.debug(f"Error reading /Encrypt from the trailer: {e}")
+        logger.debug(f"Error reading /Encrypt from the trailer: {type(e).__name__}")
     return None
 
 
@@ -645,7 +645,7 @@ def _extract_encryption_info(doc: fitz.Document, file_path: str, encrypt_dict: s
             try:
                 encryption_info["encryption_hash"] = _hash_from_encrypt_dict(doc, encrypt_dict)
             except Exception as e:
-                logger.debug(f"Failed to build encryption hash from the /Encrypt dictionary: {e}")
+                logger.debug(f"Failed to build encryption hash from the /Encrypt dictionary: {type(e).__name__}")
 
         if not encryption_info["encryption_hash"]:
             parser = PdfParser(file_path)
@@ -654,7 +654,7 @@ def _extract_encryption_info(doc: fitz.Document, file_path: str, encrypt_dict: s
                 if hash_value:
                     encryption_info["encryption_hash"] = hash_value.strip()
             except Exception as e:
-                logger.debug(f"Failed to extract encryption hash: {e}")
+                logger.debug(f"Failed to extract encryption hash: {type(e).__name__}")
 
         # Extract encryption method from metadata if available, else describe the /Encrypt dictionary
         if doc.metadata and doc.metadata.get("encryption"):
@@ -663,7 +663,7 @@ def _extract_encryption_info(doc: fitz.Document, file_path: str, encrypt_dict: s
             encryption_info["encryption_method"] = _describe_encryption(encrypt_dict)
 
     except Exception as e:
-        logger.debug(f"Error extracting encryption info: {e}")
+        logger.debug(f"Error extracting encryption info: {type(e).__name__}")
 
     return encryption_info
 
@@ -726,13 +726,13 @@ def parse_pdf_file(file_path: str) -> dict[str, Any]:
             doc = fitz.open(file_path)
         except fitz.FileDataError as e:
             # Handle corrupted, truncated, or invalid PDF files
-            logger.warning(f"Unable to open PDF file (corrupted/truncated/invalid): {file_path}", exc_info=False)
+            logger.warning("Unable to open PDF file (corrupted/truncated/invalid)", error=type(e).__name__)
             parsed_data["error"] = f"Corrupted or invalid PDF file: {str(e)}"
             parsed_data["parse_status"] = "failed_to_open"
             return parsed_data
         except Exception as e:
             # Handle other file opening errors
-            logger.error(f"Unexpected error opening PDF file: {file_path}", exc_info=True)
+            logger.error("Unexpected error opening PDF file", exc_info=True)
             parsed_data["error"] = f"Failed to open PDF: {str(e)}"
             parsed_data["parse_status"] = "failed_to_open"
             return parsed_data
@@ -747,7 +747,7 @@ def parse_pdf_file(file_path: str) -> dict[str, Any]:
             parsed_data["has_embedded_files"] = doc.embfile_count() > 0
             parsed_data["is_repaired"] = doc.is_repaired
         except Exception as e:
-            logger.debug(f"Error extracting basic PDF properties: {e}")
+            logger.debug(f"Error extracting basic PDF properties: {type(e).__name__}")
 
         # Extract document-level properties (works for both encrypted and unencrypted)
         try:
@@ -755,7 +755,7 @@ def parse_pdf_file(file_path: str) -> dict[str, Any]:
             parsed_data["page_mode"] = doc.pagemode if doc.pagemode else None
             parsed_data["language"] = doc.language if doc.language else None
         except Exception as e:
-            logger.debug(f"Error extracting document properties: {e}")
+            logger.debug(f"Error extracting document properties: {type(e).__name__}")
 
         # Extract signatures (works for both encrypted and unencrypted)
         parsed_data["has_signatures"] = _detect_signatures(doc)
@@ -803,7 +803,7 @@ def parse_pdf_file(file_path: str) -> dict[str, Any]:
         parsed_data["parse_status"] = "success"
 
     except Exception as e:
-        logger.exception(message="Unexpected error parsing PDF", path=file_path)
+        logger.exception("Unexpected error parsing PDF")
         parsed_data["error"] = f"Error parsing PDF file: {str(e)}"
         parsed_data["parse_status"] = "failed"
 

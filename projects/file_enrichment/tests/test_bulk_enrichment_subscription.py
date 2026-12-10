@@ -30,7 +30,7 @@ def event(**data):
         "traceid": "t",
         "traceparent": "t",
         "tracestate": "",
-        "data": {"enrichment_name": "yara", "object_id": OBJECT_ID, **data},
+        "data": {"enrichment_name": "yara", "object_id": OBJECT_ID, "project": "p", **data},
     }
 
 

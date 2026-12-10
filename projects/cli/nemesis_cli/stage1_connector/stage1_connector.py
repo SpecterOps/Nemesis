@@ -65,7 +65,7 @@ async def run_outflank_connector(config: Config, logger: logging.Logger, dry_run
     except PreflightError:
         raise  # its message says what to do; the command reports it without a traceback
     except Exception as e:
-        logger.exception(f"Error running connector: {e}")
+        logger.exception(f"Error running connector: {type(e).__name__}")
         raise
     finally:
         logger.info("Shutting down")
@@ -79,9 +79,9 @@ async def setup_outflank_monitor(
     username = outflank_config.credential.username
     password = outflank_config.credential.password
 
-    logger.info(f"Connecting to Outflank C2 at {base_url}")
+    logger.info("Connecting to Outflank C2")
     if outflank_config.downloads_dir_path:
-        logger.info(f"Using upload path: {outflank_config.downloads_dir_path}")
+        logger.info("Reading downloads from the configured downloads folder")
 
     async with OutflankC2Client(
         base_url=base_url,
@@ -91,7 +91,7 @@ async def setup_outflank_monitor(
     ) as outflank_client:
         # Authenticate
         if not await outflank_client.authenticate(username, password):
-            # logger.error(f"Authentication failed for {base_url}")
+            # logger.error("Authentication to the C2 server failed")
             raise Exception(f"Authentication failed for {base_url}")
 
         project = await outflank_client.get_project_info()
@@ -105,7 +105,7 @@ async def setup_outflank_monitor(
         state_path = collector_state_path(
             config.cache_db_path, "outflank", base_url, project["name"], outflank_config.agent_id
         )
-        logger.info("Outflank connector state for %s: %s", base_url, state_path.resolve())
+        logger.info("Outflank connector state database opened")
 
         # Initialize processor with the client
         if outflank_config.downloads_dir_path:
@@ -116,7 +116,6 @@ async def setup_outflank_monitor(
                 project["name"],
                 agent_id=outflank_config.agent_id,
                 max_file_size=config.nemesis.max_file_size,
-                expiration_days=config.nemesis.expiration_days,
                 outflank_downloads_dir_path=outflank_config.downloads_dir_path,
             )
         else:
@@ -127,7 +126,6 @@ async def setup_outflank_monitor(
                 project["name"],
                 agent_id=outflank_config.agent_id,
                 max_file_size=config.nemesis.max_file_size,
-                expiration_days=config.nemesis.expiration_days,
                 outflank=outflank_client,
             )
 
@@ -139,7 +137,7 @@ async def setup_outflank_monitor(
         )
 
         # Start the manager
-        logger.info(f"Starting Outflank download monitor for {base_url}")
+        logger.info("Starting Outflank download monitor")
         try:
             await monitor.start()
         finally:
@@ -149,7 +147,7 @@ async def setup_outflank_monitor(
 # async def setup_mythic_manager(mythic_config: MythicConfig, config: Config, logger: logging.Logger):
 #     """Set up and run a single Mythic C2 manager instance"""
 #     base_url = str(mythic_config.url)
-#     logger.info(f"Connecting to Mythic C2 at {base_url}")
+#     logger.info("Connecting to Mythic C2")
 
 #     async with MythicC2Client(
 #         base_url=base_url,
@@ -172,5 +170,5 @@ async def setup_outflank_monitor(
 #         )
 
 #         # Start the manager
-#         logger.info(f"Starting Mythic download manager for {base_url}")
+#         logger.info("Starting Mythic download manager")
 #         await manager.start()

@@ -10,6 +10,8 @@ import (
 	"github.com/praetorian-inc/titus"
 	"github.com/praetorian-inc/titus/pkg/rule"
 	"github.com/praetorian-inc/titus/pkg/types"
+	"github.com/praetorian-inc/titus/pkg/validator"
+	"github.com/specterops/nemesis/titus-scanner/internal/logsafe"
 	"gopkg.in/yaml.v3"
 )
 
@@ -41,13 +43,13 @@ type ValidationConfig struct {
 // custom rules found in the given directory. Rules whose IDs appear in
 // disabledRules are excluded before the scanner is created. Returns a fully
 // configured titus.Scanner ready to scan content.
-func LoadAllRules(customRulesDir string, valCfg ValidationConfig, disabledRules []string) (*titus.Scanner, int, error) {
+func LoadAllRules(customRulesDir string, disabledRules []string) (*titus.Scanner, int, error) {
 	allRules, err := LoadRules(customRulesDir, disabledRules)
 	if err != nil {
 		return nil, 0, err
 	}
 
-	scanner, err := CreateScanner(allRules, valCfg)
+	scanner, err := CreateScanner(allRules)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -70,7 +72,7 @@ func LoadRules(customRulesDir string, disabledRules []string) ([]*types.Rule, er
 	// Load custom rules from directory
 	customRules := loadCustomRulesFromDirectory(customRulesDir)
 	if len(customRules) > 0 {
-		slog.Info("Loaded custom rules", "count", len(customRules), "dir", customRulesDir)
+		slog.Info("Loaded custom rules", "count", len(customRules))
 	}
 
 	// Merge: builtin + custom
@@ -100,23 +102,30 @@ func LoadRules(customRulesDir string, disabledRules []string) ([]*types.Rule, er
 	return allRules, nil
 }
 
-// CreateScanner builds a titus.Scanner from a rule set and validation config.
-func CreateScanner(allRules []*types.Rule, valCfg ValidationConfig) (*titus.Scanner, error) {
-	opts := []titus.Option{titus.WithRules(allRules)}
-	if valCfg.EnableValidation {
-		opts = append(opts, titus.WithValidation())
-		if valCfg.ValidationWorkers > 0 {
-			opts = append(opts, titus.WithValidationWorkers(valCfg.ValidationWorkers))
-		}
-		slog.Info("Secret validation enabled", "workers", valCfg.ValidationWorkers)
-	}
-
-	scanner, err := titus.NewScanner(opts...)
+// CreateScanner builds a titus.Scanner from a rule set. It never validates: validation is decided per message
+// (NewValidationEngine, scanner.Options.Validator).
+func CreateScanner(allRules []*types.Rule) (*titus.Scanner, error) {
+	scanner, err := titus.NewScanner(titus.WithRules(allRules))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create Titus scanner: %w", err)
 	}
 
 	return scanner, nil
+}
+
+// NewValidationEngine is the engine that checks found secrets against their providers' APIs, shared by every scanner,
+// or nil when validation is off for the deployment (ENABLE_VALIDATION). It runs for a scan only when the message
+// allows it (the project's secret validation switch).
+func NewValidationEngine(valCfg ValidationConfig) *validator.Engine {
+	if !valCfg.EnableValidation {
+		return nil
+	}
+	workers := valCfg.ValidationWorkers
+	if workers <= 0 {
+		workers = 4
+	}
+	slog.Info("Secret validation enabled for projects that allow it", "workers", workers)
+	return validator.NewDefaultEngine(workers)
 }
 
 // loadCustomRulesFromDirectory walks the given directory for .yaml and .yml files,
@@ -125,15 +134,15 @@ func loadCustomRulesFromDirectory(dir string) []*types.Rule {
 	info, err := os.Stat(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			slog.Info("Custom rules directory does not exist, using builtin rules only", "dir", dir)
+			slog.Info("Custom rules directory does not exist, using builtin rules only")
 		} else {
-			slog.Warn("Failed to stat custom rules directory", "dir", dir, "error", err)
+			slog.Warn("Failed to stat custom rules directory", "error_class", logsafe.ErrorClass(err))
 		}
 		return nil
 	}
 
 	if !info.IsDir() {
-		slog.Warn("Custom rules path is not a directory", "dir", dir)
+		slog.Warn("Custom rules path is not a directory")
 		return nil
 	}
 
@@ -141,7 +150,7 @@ func loadCustomRulesFromDirectory(dir string) []*types.Rule {
 
 	err = filepath.Walk(dir, func(path string, fi os.FileInfo, walkErr error) error {
 		if walkErr != nil {
-			slog.Warn("Error walking custom rules directory", "path", path, "error", walkErr)
+			slog.Warn("Error walking custom rules directory", "error_class", logsafe.ErrorClass(walkErr))
 			return nil
 		}
 
@@ -156,7 +165,7 @@ func loadCustomRulesFromDirectory(dir string) []*types.Rule {
 
 		rules, parseErr := parseCustomRulesFile(path)
 		if parseErr != nil {
-			slog.Warn("Failed to load custom rules from file", "path", path, "error", parseErr)
+			slog.Warn("Failed to load custom rules from a file", "error_class", logsafe.ErrorClass(parseErr))
 			return nil
 		}
 
@@ -165,7 +174,7 @@ func loadCustomRulesFromDirectory(dir string) []*types.Rule {
 	})
 
 	if err != nil {
-		slog.Warn("Error walking custom rules directory", "dir", dir, "error", err)
+		slog.Warn("Error walking custom rules directory", "error_class", logsafe.ErrorClass(err))
 	}
 
 	return allRules
@@ -191,7 +200,6 @@ func parseCustomRulesFile(path string) ([]*types.Rule, error) {
 			slog.Warn("Skipping custom rule with empty pattern",
 				"name", def.Name,
 				"id", def.ID,
-				"file", path,
 			)
 			continue
 		}
@@ -213,12 +221,10 @@ func parseCustomRulesFile(path string) ([]*types.Rule, error) {
 		slog.Debug("Loaded custom rule",
 			"name", def.Name,
 			"id", def.ID,
-			"file", path,
 		)
 	}
 
 	slog.Info("Loaded custom rules from file",
-		"path", path,
 		"rules_loaded", len(rules),
 		"rules_in_file", len(rulesFile.Rules),
 	)

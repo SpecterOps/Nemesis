@@ -126,13 +126,3 @@ def test_an_upload_that_never_came_expires_and_its_token_is_cleared(pg, monkeypa
     ended = asyncio.run(expiry.expire_once({}))
     assert ids[0] in [a.id for a in ended]
     assert statuses(ids)[ids[0]] == ("expired", None)
-
-
-def test_a_database_without_the_table_is_survived(pg, monkeypatch):
-    """The table missing (an older database): expire_due fails with UndefinedTable, which the pass logs once."""
-    missing = f"mcp_actions_missing_{uuid.uuid4().hex[:8]}"
-    monkeypatch.setattr(actions, "_DUE", actions._DUE.replace("mcp_actions", missing))
-    state: dict = {}
-    assert asyncio.run(expiry.expire_once(state)) == []
-    assert state["no_table"] is True
-    assert asyncio.run(expiry.expire_once(state)) == []

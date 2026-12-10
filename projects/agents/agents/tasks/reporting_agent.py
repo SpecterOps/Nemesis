@@ -102,7 +102,7 @@ Be concise, factual, and focus on risk impact rather than detection methods."""
                 return self.system_prompt
 
         except Exception as e:
-            logger.warning("Error managing prompt, using default", agent_name=self.name, error=str(e))
+            logger.warning("Error managing prompt, using default", agent_name=self.name, error=type(e).__name__)
             return self.system_prompt
 
     async def execute(self, ctx: WorkflowActivityContext, activity_input: dict) -> dict:
@@ -111,7 +111,7 @@ Be concise, factual, and focus on risk impact rather than detection methods."""
         report_type = activity_input.get("report_type", "source")
         source_name = activity_input.get("source_name", "Unknown")
 
-        logger.debug("reporting_agent started", report_type=report_type, source_name=source_name)
+        logger.debug("reporting_agent started", report_type=report_type)
 
         model = ModelManager.get_model()
 
@@ -164,7 +164,6 @@ Be concise, factual, and focus on risk impact rather than detection methods."""
             logger.debug(
                 "Report synthesis completed",
                 report_type=report_type,
-                source_name=source_name,
                 total_tokens=result.usage.total_tokens,
                 request_tokens=result.usage.input_tokens,
                 response_tokens=result.usage.output_tokens,
@@ -185,7 +184,7 @@ Be concise, factual, and focus on risk impact rather than detection methods."""
             }
 
         except Exception as e:
-            logger.exception("Report synthesis failed", report_type=report_type, source_name=source_name, error=str(e))
+            logger.exception("Report synthesis failed", report_type=report_type, error=type(e).__name__)
             return {"success": False, "error": str(e)}
 
     def _build_source_prompt(self, source_name: str, report_data: dict) -> str:

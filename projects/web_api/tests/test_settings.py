@@ -5,8 +5,8 @@ from common.env_hints import service_env_hints
 from common.settings import SettingsError, load_settings
 from web_api.settings import DiskSpaceSettings, Settings
 
-NAMES = ("DEFAULT_EXPIRATION_DAYS", "MOUNTED_CONTAINER_PATH", "CLEANUP_CONTAINERS_AFTER_PROCESSING",
-         "DISK_SPACE_ALERTS_ENABLED", "DISK_SPACE_ALERT_THRESHOLD_PERCENT")  # fmt: skip
+NAMES = ("DEFAULT_RAW_RETENTION_DAYS", "DEFAULT_RETAINED_RETENTION_DAYS", "MOUNTED_CONTAINER_PATH",
+         "CLEANUP_CONTAINERS_AFTER_PROCESSING", "DISK_SPACE_ALERTS_ENABLED", "DISK_SPACE_ALERT_THRESHOLD_PERCENT")  # fmt: skip
 
 
 @pytest.fixture(autouse=True)
@@ -17,9 +17,8 @@ def clean(monkeypatch):
 
 def test_defaults():
     s = load_settings(Settings)
-    assert (s.default_expiration_days, s.mounted_container_path, s.cleanup_containers_after_processing) == (
-        100, "/mounted-containers", True,
-    )  # fmt: skip
+    assert (s.mounted_container_path, s.cleanup_containers_after_processing) == ("/mounted-containers", True)
+    assert (s.default_raw_retention_days, s.default_retained_retention_days) == (90, 365)
     assert s.temp_container_path == "/tmp/containers"
 
 
@@ -30,7 +29,12 @@ def test_one_mounted_container_path_without_a_trailing_slash(monkeypatch, value,
 
 
 @pytest.mark.parametrize(
-    ("name", "value"), [("DEFAULT_EXPIRATION_DAYS", "soon"), ("CLEANUP_CONTAINERS_AFTER_PROCESSING", "perhaps")]
+    ("name", "value"),
+    [
+        ("DEFAULT_RAW_RETENTION_DAYS", "soon"),
+        ("DEFAULT_RETAINED_RETENTION_DAYS", "0"),
+        ("CLEANUP_CONTAINERS_AFTER_PROCESSING", "perhaps"),
+    ],
 )
 def test_a_bad_value_names_its_variable(monkeypatch, name, value):
     monkeypatch.setenv(name, value)
@@ -44,8 +48,8 @@ def test_disk_space_values_stay_text_so_invalid_ones_disable_alerts(monkeypatch)
 
 
 def test_mistyped_names():
-    assert service_env_hints(Settings, {"DEFAULT_EXPIRATION_DAY": "3"}) == [
-        "DEFAULT_EXPIRATION_DAY is not read: did you mean DEFAULT_EXPIRATION_DAYS?"
+    assert service_env_hints(Settings, {"DEFAULT_RAW_RETENTION_DAY": "3"}) == [
+        "DEFAULT_RAW_RETENTION_DAY is not read: did you mean DEFAULT_RAW_RETENTION_DAYS?"
     ]
 
 

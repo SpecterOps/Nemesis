@@ -6,7 +6,7 @@ input is generated in `generators.py`: nothing is read from disk or downloaded.
 | File | Purpose |
 | --- | --- |
 | `generators.py` | Reusable builders: ZipCrypto zip with mixed members, nested zips, a docm with a real `vbaProject.bin` (minimal compound file + MS-OVBA streams) and no `docProps/core.xml`, an agile-encrypted docx, an RC4-encrypted PDF, KeePass 1.x/KDBX 3/KDBX 4 headers, native and .NET PE32+ images, a fake GitHub token, text ending in the base64 DPAPI signature, a YARA marker and a condition-only rule |
-| `nemesis_client.py` | Upload, manual enrichments, YARA reload (REST API) and workflow/enrichment/finding lookups (Hasura) |
+| `nemesis_client.py` | Upload and manual enrichments (REST API); YARA rules and workflow/enrichment/finding lookups (Hasura) |
 | `test_stack.py` | The smoke tests; skipped unless `NEMESIS_SMOKE_URL` is set |
 | `test_generators.py` | Offline checks that the generators produce valid files (no stack needed) |
 
@@ -20,15 +20,17 @@ input is generated in `generators.py`: nothing is read from disk or downloaded.
 | `test_encrypted_docx_yields_hash_finding` / `test_encrypted_pdf_yields_hash_finding` | `encrypted_office_document` / `encrypted_pdf` findings with a crackable hash |
 | `test_keepass_database_finding[kdb1,kdbx3,kdbx4]` | `encrypted_kdbx` finding and the right `format` / `major_version` |
 | `test_pe_dotnet_detection[native,dotnet]` | `pe` reports `is_dotnet` false / true (with the metadata version) |
-| `test_condition_only_yara_rule_alerts_once` | A rule without strings, added through Hasura and reloaded, yields exactly one `yara_match` finding |
+| `test_dotnet_service_analyzes_a_managed_assembly` | The .NET service reads the assembly from the object store and its `dotnet_service` result is stored |
+| `test_condition_only_yara_rule_alerts_once` | A rule without strings, added through Hasura and picked up by the workers on their own, yields exactly one `yara_match` finding |
+| `test_yara_rule_that_does_not_compile_records_its_error` | A rule that does not compile gets its error in `yara_rules.compile_error`; disabling the rule clears it |
 | `test_fake_github_token_yields_titus_finding` | Titus reports the token as a credential |
 | `test_dpapi_signature_at_end_of_file_does_not_hang` | A file ending in the DPAPI base64 signature finishes its workflow, with `dpapi_blob` run and not failed |
 
 Each test uses its own files in a project named `smoke-<timestamp>-<random>`, so tests are independent. The run
-creates that project and archives it when it ends (a project that holds data can't be deleted). A run takes
+creates that project and deletes its data when it ends (a project that holds data can't be deleted). A run takes
 about a minute, most of it the nested-archive test.
 
-The YARA test leaves its rule behind **disabled**: through Hasura, users can insert and
+The YARA tests leave their rules behind **disabled**: through Hasura, users can insert and
 update YARA rules but not delete them. Delete `nemesis_smoke_*` rules from the Hasura console if they bother you.
 
 ## Running
@@ -87,6 +89,6 @@ $PY -m pytest tests/smoke -v
 | `NEMESIS_SMOKE_TIMEOUT` | `180` | Seconds to wait for a workflow to finish |
 | `NEMESIS_SMOKE_ASYNC_TIMEOUT` | `120` | Seconds to wait for asynchronous results (extracted files, Titus findings) |
 | `NEMESIS_SMOKE_MAX_NESTING` | `8` | The stack's `MAX_EXTRACTION_NESTING_LEVEL` |
-| `NEMESIS_SMOKE_YARA_RELOAD_WAIT` | `5` | Seconds to let a YARA reload settle before uploading the marker |
+| `NEMESIS_SMOKE_YARA_TIMEOUT` | `60` | Seconds for a new or changed YARA rule to take effect (and its compile status to appear) |
 
 Only the offline generator checks: `$PY -m pytest tests/smoke/test_generators.py`.

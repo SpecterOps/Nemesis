@@ -23,10 +23,11 @@ async def test_replayed_store_keeps_one_row(monkeypatch):
     object_id, transform_id = uuid.uuid4(), uuid.uuid4()
     try:
         async with pool.acquire() as conn:
+            await conn.execute("INSERT INTO projects (name) VALUES ('docconv-test') ON CONFLICT DO NOTHING")
             await conn.execute(
-                "INSERT INTO files_enriched (object_id, agent_id, source, project, timestamp, expiration, path,"
+                "INSERT INTO files_enriched (object_id, agent_id, source, project, timestamp, path,"
                 " file_name, size, magic_type, mime_type, is_plaintext, is_container, hashes)"
-                " VALUES ($1, 'a', 'host://x', 'docconv-test', now(), now(), '/x/a.docx', 'a.docx', 1, 'doc',"
+                " VALUES ($1, 'a', 'host://x', 'docconv-test', now(), '/x/a.docx', 'a.docx', 1, 'doc',"
                 " 'application/msword', false, false, $2)",
                 object_id,
                 '{"md5": "0", "sha1": "0", "sha256": "0"}',

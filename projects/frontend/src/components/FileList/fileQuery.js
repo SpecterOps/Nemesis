@@ -61,6 +61,38 @@ export const buildFilesWhere = ({ fileType, source, path, objectId, tag, viewSta
   return and.length === 1 ? and[0] : { _and: and };
 };
 
+const FILE_TYPES = ['all', 'plaintext', 'binary', 'source', 'office', 'config'];
+const VIEW_STATES = ['unviewed', 'unviewed_by_me', 'all'];
+
+/**
+ * The Files list's filters, sort and page, which all live in the URL. Without findings:List (CAN_LIST_FINDINGS
+ * false) the findings filter and sort are ignored: the counts are hidden from the user (null), so they'd filter out
+ * every file and sort nothing.
+ * @param {URLSearchParams} searchParams
+ * @param {boolean} canListFindings
+ */
+export const readFilesUrlState = (searchParams, canListFindings) => {
+  const type = searchParams.get('type');
+  const viewState = searchParams.get('view_state');
+  const sortColumn = searchParams.get('sort_column');
+  const page = parseInt(searchParams.get('page') || '1', 10);
+  const sortable = sortColumn !== null && FILE_SORT_COLUMNS.includes(sortColumn) && (canListFindings || sortColumn !== 'findings');
+  return {
+    filters: {
+      fileType: type !== null && FILE_TYPES.includes(type) ? type : 'all',
+      source: searchParams.get('source') || '',
+      path: searchParams.get('path') || '',
+      objectId: searchParams.get('object_id') || '',
+      tag: searchParams.get('tag') || '',
+      viewState: viewState !== null && VIEW_STATES.includes(viewState) ? viewState : 'all',
+      onlyWithFindings: canListFindings && searchParams.get('findings') === 'true',
+    },
+    sortColumn: sortable ? sortColumn : 'timestamp',
+    sortDirection: searchParams.get('sort_direction') === 'asc' ? 'asc' : 'desc',
+    page: Number.isFinite(page) && page > 0 ? page : 1,
+  };
+};
+
 /**
  * Order-by list for a sort column; always ends with object_id so paging is stable
  * @param {string | null | undefined} column
@@ -77,7 +109,8 @@ export const buildFilesOrderBy = (column, direction) => {
     case 'path':
       return [{ [column]: dir }, tie];
     case 'findings':
-      return [{ findings_count: dir }, tie];
+      // The count is null where the user can't list findings in the file's project: those files go last either way
+      return [{ findings_count: `${dir}_nulls_last` }, tie];
     case 'timestamp':
     default:
       return [{ timestamp: dir }, tie];

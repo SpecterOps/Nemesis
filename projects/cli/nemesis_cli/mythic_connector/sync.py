@@ -141,9 +141,7 @@ class SyncService:
             raise
         except Exception as e:
             logger.exception(
-                "Mythic initialization failed for %s (project %s): %s",
-                self.cfg.mythic.url,
-                self.cfg.project,
+                "Mythic initialization failed: %s",
                 type(e).__name__,
             )
             raise

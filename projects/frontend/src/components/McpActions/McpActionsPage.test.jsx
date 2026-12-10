@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // The approval page against a stubbed API: listing, states, paging, filters, deciding (one and many), and the
-// untrusted text in an action shown as text, never as markup or links.
+// untrusted text in an action shown as text, never as markup or links. The decision controls follow
+// mcp:ApproveActions in the active project.
 import assert from 'node:assert/strict';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -14,6 +15,12 @@ import { onDecision } from './mcpActionsApi.js';
 vi.mock('@/utils/api', async (importOriginal) => ({
   ...(await importOriginal()),
   apiJson: vi.fn(),
+}));
+
+// What the signed-in user holds in the active project
+const me = vi.hoisted(() => ({ held: /** @type {string[]} */ ([]) }));
+vi.mock('@/contexts/UserContext', () => ({
+  useUser: () => ({ project: 'red-team', can: (/** @type {string[]} */ ...names) => names.every((n) => me.held.includes(n)) }),
 }));
 
 const OBJECT_ID = '11111111-2222-3333-4444-555555555555';
@@ -99,6 +106,7 @@ function renderPage(url = '/mcp-actions') {
 }
 
 beforeEach(() => {
+  me.held = ['mcp:ApproveActions'];
   vi.mocked(apiJson).mockReset();
   // The page logs the failures these tests cause on purpose
   vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -220,6 +228,16 @@ describe('deciding one action', () => {
     const other = screen.getByTestId('action-4');
     assert.equal(within(other).queryByRole('button', { name: /Approve|Reject/ }), null);
     assert.equal(within(other).queryByRole('checkbox'), null);
+  });
+
+  it('shows no decision controls without mcp:ApproveActions, whatever the server says', async () => {
+    me.held = ['findings:Create', 'findings:Triage'];
+    serve(pageOf([action(), action({ id: 4 })]));
+    renderPage();
+    await screen.findByTestId('action-5');
+    assert.equal(screen.queryByRole('button', { name: /Approve|Reject/ }), null);
+    assert.equal(screen.queryByRole('checkbox'), null);
+    screen.getByText('Tag the file with interesting', { selector: '[data-testid="action-5"] *' });
   });
 
   it('approves without a note after confirming, then refreshes the list and the badge', async () => {

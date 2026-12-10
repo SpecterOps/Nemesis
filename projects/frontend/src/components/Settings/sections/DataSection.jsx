@@ -7,7 +7,7 @@ import Dialog from '@/components/ui/dialog';
 import { apiJson } from '@/utils/api';
 import { reportFailure } from '@/utils/failure';
 
-// Deleting every file and result (system:Cleanup). How long new uploads are kept is each user's own preference.
+// Deleting every file and result (system:Reset). Each project's own data is deleted from its page in Settings.
 const DataSection = () => {
   // New state variables for delete functionality
   const [showDeleteConfirmation, setShowDeleteConfirmation] = useState(false);
@@ -22,8 +22,7 @@ const DataSection = () => {
     setDeleteError(null);
 
     try {
-      // Call the trigger-cleanup endpoint with "all" option
-      await apiJson('/api/system/cleanup', { method: 'POST', body: { expiration: 'all' } });
+      await apiJson('/api/system/cleanup', { method: 'POST' });
 
       setDeleteStatus('success');
       setShowDeleteConfirmation(false);

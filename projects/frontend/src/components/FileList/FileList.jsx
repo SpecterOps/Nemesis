@@ -9,7 +9,7 @@ import { toFailure } from '@/utils/failure';
 import { AlertTriangle, ChevronDown, Eye, Search, Tag, X } from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { FILES_PAGE_SIZE, FILE_SORT_COLUMNS, buildFilesOrderBy, buildFilesWhere } from './fileQuery';
+import { FILES_PAGE_SIZE, buildFilesOrderBy, buildFilesWhere, readFilesUrlState } from './fileQuery';
 import BulkActionBar from './BulkActionBar';
 import PaginationControls from './PaginationControls';
 import { keyboardFocusedElement } from '@/utils/inputModality';
@@ -41,11 +41,13 @@ const stopPropagation = (/** @type {React.SyntheticEvent} */ e) => e.stopPropaga
 /**
  * @param {{
  *   file: any, index: number, isTriageMode: boolean, isSelected: boolean, isChecked: boolean,
- *   onRowClick: (e: any, file: any, index: number) => void, username: string,
+ *   onRowClick: (e: any, file: any, index: number) => void, username: string, showFindings: boolean,
  * }} props
  */
-const FileRow = ({ file, index, isTriageMode, isSelected, isChecked, onRowClick, username }) => {
-  const findingsCount = file.findings_count || 0;
+export const FileRow = ({ file, index, isTriageMode, isSelected, isChecked, onRowClick, username, showFindings }) => {
+  // Null where the user can't list the file project's findings
+  /** @type {number | null} */
+  const findingsCount = typeof file.findings_count === 'number' ? file.findings_count : null;
   const isActive = isTriageMode && isSelected;
   return (
     // Keyboard access to rows is the page-level handler (t, arrows, ArrowRight opens), not per-row focus
@@ -89,11 +91,11 @@ const FileRow = ({ file, index, isTriageMode, isSelected, isChecked, onRowClick,
           </span>
         </Tooltip>
       </div>
-      <div className="px-2 flex-shrink-0 w-12 text-sm flex items-center justify-center h-full text-center">
-        <span className={`inline-flex items-center justify-center min-w-[24px] h-6 px-2 rounded-full text-xs ${findingsCount > 0 ? 'bg-red-100 dark:bg-red-900/20 text-red-600 dark:text-red-400' : 'bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-400'}`}>
-          {findingsCount}
+      {showFindings && <div className="px-2 flex-shrink-0 w-12 text-sm flex items-center justify-center h-full text-center">
+        <span className={`inline-flex items-center justify-center min-w-[24px] h-6 px-2 rounded-full text-xs ${findingsCount !== null && findingsCount > 0 ? 'bg-red-100 dark:bg-red-900/20 text-red-600 dark:text-red-400' : 'bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-400'}`}>
+          {findingsCount ?? '–'}
         </span>
-      </div>
+      </div>}
       <div className="px-6 flex-grow text-sm text-gray-500 dark:text-gray-400 truncate text-left relative">
         {!file.files_view_histories?.some((/** @type {{username: string}} */ h) => h.username === username) && (
           <div className="absolute left top-1/2 transform -translate-y-1/2 w-1.5 h-1.5 bg-blue-400 opacity-60 rounded-full" title="Unviewed by you"></div>
@@ -136,32 +138,6 @@ const SIGNAL_QUERIES = [
   'subscription FileViewsChanged { files_view_history_aggregate { aggregate { max { id } } } }',
 ];
 
-const FILE_TYPES = ['all', 'plaintext', 'binary', 'source', 'office', 'config'];
-const VIEW_STATES = ['unviewed', 'unviewed_by_me', 'all'];
-
-// Filters, sort and page all live in the URL
-/** @param {URLSearchParams} searchParams */
-const readUrlState = (searchParams) => {
-  const type = searchParams.get('type');
-  const viewState = searchParams.get('view_state');
-  const sortColumn = searchParams.get('sort_column');
-  const page = parseInt(searchParams.get('page') || '1', 10);
-  return {
-    filters: {
-      fileType: type !== null && FILE_TYPES.includes(type) ? type : 'all',
-      source: searchParams.get('source') || '',
-      path: searchParams.get('path') || '',
-      objectId: searchParams.get('object_id') || '',
-      tag: searchParams.get('tag') || '',
-      viewState: viewState !== null && VIEW_STATES.includes(viewState) ? viewState : 'all',
-      onlyWithFindings: searchParams.get('findings') === 'true',
-    },
-    sortColumn: sortColumn !== null && FILE_SORT_COLUMNS.includes(sortColumn) ? sortColumn : 'timestamp',
-    sortDirection: searchParams.get('sort_direction') === 'asc' ? 'asc' : 'desc',
-    page: Number.isFinite(page) && page > 0 ? page : 1,
-  };
-};
-
 // Text filter box that updates its (server-side) filter after a short pause in typing
 /**
  * @param {{ value: string, onChange: (value: string) => void }
@@ -195,9 +171,15 @@ const FileList = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { username } = useUser();
+  const { username, can } = useUser();
+  // Findings are their own tool, and marking files viewed an action of their own: shown only to those who hold them
+  const canListFindings = can('findings:List');
+  const canMarkViewed = can('files:MarkViewed');
+  const canMarkViewedRef = useRef(canMarkViewed);
+  // eslint-disable-next-line react-hooks/refs -- latest-value ref read by the window key handler and recordFileViews
+  canMarkViewedRef.current = canMarkViewed;
 
-  const { filters, sortColumn, sortDirection, page: urlPage } = readUrlState(searchParams);
+  const { filters, sortColumn, sortDirection, page: urlPage } = readFilesUrlState(searchParams, canListFindings);
   const queryKey = JSON.stringify([filters, sortColumn, sortDirection, username]);
   const filtersRef = useRef(filters);
   // eslint-disable-next-line react-hooks/refs -- latest-value ref read by stable callbacks
@@ -323,7 +305,8 @@ const FileList = () => {
 
   const recordFileViews = useCallback((/** @type {string[]} */ objectIds) => {
     const ids = [...new Set(objectIds)];
-    if (ids.length === 0) return;
+    // Marking files viewed takes files:MarkViewed
+    if (ids.length === 0 || !canMarkViewedRef.current) return;
     ids.forEach((id) => pendingViews.current.set(id, { doneAt: null }));
     const drop = dropsWhenViewed(filtersRef.current.viewState);
     const idSet = new Set(ids);
@@ -508,6 +491,7 @@ const FileList = () => {
             }
             break;
           case 'v':
+            if (!canMarkViewedRef.current) break;
             if (n.allSelected) {
               keyState.current.viewAllResults();
             } else if (n.checked.size > 0) {
@@ -567,7 +551,7 @@ const FileList = () => {
             </select>
           </div>
 
-          <Tooltip content={filters.onlyWithFindings ? "Click to show all files" : "Click to show only files with findings"}>
+          {canListFindings && <Tooltip content={filters.onlyWithFindings ? "Click to show all files" : "Click to show only files with findings"}>
             <button
               className="flex items-center space-x-2 px-3 py-2 border dark:border-gray-700 rounded hover:bg-gray-100 dark:hover:bg-gray-700"
               onClick={() => setFilter('findings', filters.onlyWithFindings ? '' : 'true')}
@@ -577,7 +561,7 @@ const FileList = () => {
                 (Findings) {filters.onlyWithFindings ? "Files With Findings" : "All Files"}
               </span>
             </button>
-          </Tooltip>
+          </Tooltip>}
 
           <div className="flex items-center space-x-2">
             <Search className="w-5 h-5 text-gray-500 dark:text-gray-400" />
@@ -736,7 +720,7 @@ const FileList = () => {
             >
               Magic Type
             </SortableHeader>
-            <SortableHeader
+            {canListFindings && <SortableHeader
               column="findings"
               currentSort={sortColumn}
               currentDirection={sortDirection}
@@ -744,7 +728,7 @@ const FileList = () => {
               className="flex-shrink-0 w-12 justify-center"
             >
               Findings
-            </SortableHeader>
+            </SortableHeader>}
             <SortableHeader
               column="path"
               currentSort={sortColumn}
@@ -773,6 +757,7 @@ const FileList = () => {
                     isChecked={isTriageMode && (allSelected || selectedFiles.has(file.object_id))}
                     onRowClick={handleRowClick}
                     username={username}
+                    showFindings={canListFindings}
                   />
                 ))}
               </div>

@@ -62,7 +62,6 @@ class MythicConfig:
 class NemesisConfig:
     url: ParseResult
     credential: TokenCredential
-    expiration_days: int
     max_file_size: int
     # PEM bundle of CAs to trust for Nemesis instead of the system store; None uses the system store.
     ca_file: str | None = None
@@ -88,7 +87,6 @@ class NemesisConfig:
         return cls(
             url=url_value,
             credential=TokenCredential(token=data["credential"]["token"]),
-            expiration_days=data["expiration_days"],
             max_file_size=data["max_file_size"],
             ca_file=data.get("ca_file"),
         )
@@ -219,7 +217,6 @@ class _Mythic(_Section):
 class _Nemesis(_Section):
     url: str | list[str]
     credential: Annotated[_NemesisCredential, BeforeValidator(reject_password_credential)]
-    expiration_days: WholeNumber = 100
     max_file_size: WholeNumber = 1_000_000_000
     ca_file: str | None = None
 

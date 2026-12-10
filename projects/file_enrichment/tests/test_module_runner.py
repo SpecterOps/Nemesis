@@ -298,6 +298,7 @@ def activity(monkeypatch, tmp_path):
     download.__aenter__.return_value = temp_file
     monkeypatch.setattr(global_vars, "storage", SimpleNamespace(download=MagicMock(return_value=download)))
     monkeypatch.setattr(global_vars, "asyncpg_pool", None)
+    monkeypatch.setattr(enrichment_modules, "project_of", AsyncMock(return_value="p"))
     record = AsyncMock()
     mark = AsyncMock()
     earlier = AsyncMock(return_value=set())
@@ -306,7 +307,7 @@ def activity(monkeypatch, tmp_path):
     monkeypatch.setattr(enrichment_modules, "load_modules_finished_in_earlier_attempt", earlier)
     stored = []
     monkeypatch.setattr(
-        enrichment_modules, "store_enrichment_results", AsyncMock(side_effect=lambda o, m, r: stored.append(m))
+        enrichment_modules, "store_enrichment_results", AsyncMock(side_effect=lambda o, m, r, p: stored.append(m))
     )
     monkeypatch.setattr(enrichment_modules, "PROCESS_TIMEOUT_SECONDS", 0.2)
     monkeypatch.setattr(enrichment_modules, "SHOULD_PROCESS_TIMEOUT_SECONDS", 0.2)
@@ -354,6 +355,8 @@ async def test_timed_out_module_is_reported_and_the_others_still_run(activity):
     failure = next(c for c in activity.record.await_args_list if c.args[1:] == ("evtx",))
     assert failure.kwargs == {"failure": ["evtx:evtx.process timed out after 0.2s"]}
     activity.download.__aexit__.assert_awaited_once()
+    # The download names the file's project: its object is stored and encrypted under it
+    assert global_vars.storage.download.call_args.kwargs == {"project": "p"}
 
 
 @pytest.mark.asyncio

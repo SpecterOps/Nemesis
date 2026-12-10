@@ -40,6 +40,8 @@ async def pool():
 @pytest_asyncio.fixture
 async def project(pool):
     name = f"pgtest-{uuid4().hex[:12]}"
+    async with pool.acquire() as conn:
+        await conn.executemany("INSERT INTO projects (name) VALUES ($1)", [(name,), (f"{name}-other",)])
     yield name
     async with pool.acquire() as conn:
         for table in ("dpapi.masterkeys", "dpapi.domain_backup_keys", "dpapi.system_credentials"):

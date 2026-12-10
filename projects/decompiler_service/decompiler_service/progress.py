@@ -81,5 +81,7 @@ class Heartbeat:
             await self.pool.execute(_UPDATE_PLACEHOLDER, self.request.object_id, self.placeholder_id, json.dumps(patch))
         except (asyncpg.PostgresError, OSError) as e:
             logger.warning(
-                "Could not update the decompilation's progress", object_id=self.request.object_id, error=str(e)
+                "Could not update the decompilation's progress",
+                object_id=self.request.object_id,
+                error=type(e).__name__,
             )

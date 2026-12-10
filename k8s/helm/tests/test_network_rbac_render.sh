@@ -160,6 +160,14 @@ expected = [
     ("gotenberg", "web-api", 50002), ("gotenberg", "file-enrichment", 50002),
     ("gotenberg", "document-conversion", 50002), ("gotenberg", "agents", 50002),
     ("file-enrichment", "file-enrichment", 50002), ("document-conversion", "document-conversion", 50002),
+    # Object keys: every service that reads or writes objects asks web-api
+    ("web-api", "file-enrichment", 50002), ("web-api", "document-conversion", 50002),
+    ("web-api", "decompiler-service", 50002), ("web-api", "agents", 50002), ("web-api", "titus-scanner", 50002),
+    ("web-api", "dotnet-service", 50002),
+    # Project expunge: housekeeping calls every service that holds workflows or scratch files
+    ("web-api", "housekeeping", 50002), ("file-enrichment", "housekeeping", 50002),
+    ("document-conversion", "housekeeping", 50002), ("decompiler-service", "housekeeping", 50002),
+    ("agents", "housekeeping", 50002),
     # observability
     ("file-enrichment", "prometheus", 9090), ("gotenberg", "prometheus", 9464), ("file-enrichment", "prometheus", 8001),
     ("otel-collector", "file-enrichment", 4317), ("otel-collector", "gotenberg", 4317), ("tempo", "otel-collector", 4317),
@@ -177,7 +185,8 @@ forbidden = [
     ("pgbouncer", "gotenberg", 5432), ("rabbitmq", "gotenberg", 5672),
     ("seaweedfs", "gotenberg", 8333), ("seaweedfs", "loki", 8333), ("seaweedfs", "web-api", 9333), ("seaweedfs", "web-api", 8080),
     ("seaweedfs", "web-api", 8888), ("hasura", "file-enrichment", 8080), ("hasura", "gotenberg", 8080),
-    ("web-api", "gotenberg", 50002), ("agents", "file-enrichment", 50002), ("web-api", "document-conversion", 50002),
+    ("web-api", "gotenberg", 50002), ("agents", "file-enrichment", 50002), ("web-api", "alerting", 50002),
+    ("housekeeping", "file-enrichment", 50002), ("alerting", "housekeeping", 50002),
     ("file-enrichment", "web-api", 8001), ("litellm", "file-enrichment", 4000), ("postgres", TRAEFIK, 5432),
 ]
 for target, src, port in forbidden:

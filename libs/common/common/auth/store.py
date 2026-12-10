@@ -3,6 +3,7 @@
 Plain functions over a psycopg connection, so every service resolves a token the same way.
 """
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -12,7 +13,7 @@ from common.logger import get_logger
 
 logger = get_logger(__name__)
 
-# The user behind a token, with the permissions of their role. A disabled user resolves to nothing.
+# The user behind a token, with the (system) permissions of their role. A disabled user resolves to nothing.
 _PRINCIPAL_COLUMNS = """
     u.id, u.username, u.kind, r.name,
     COALESCE(ARRAY(SELECT rp.permission FROM auth.role_permissions rp WHERE rp.role_id = u.role_id), '{}')
@@ -111,11 +112,32 @@ def resolve_token(conn: Any, token: str, audience: str | None = None) -> Princip
     )
 
 
+# The project and tool permissions a user's grants give now, per project (auth.project_access applies every rule:
+# grants in force, the project's phase, the tools switched on), within a credential's project limit
+_PROJECT_PERMISSIONS_SQL = """
+    SELECT project, array_agg(permission ORDER BY permission)
+    FROM auth.project_access
+    WHERE user_id = %(user)s AND (%(limit)s::text[] IS NULL OR project = ANY(%(limit)s::text[]))
+    GROUP BY project
+"""
+
+
+def load_project_permissions(conn: Any, principal: Principal) -> Principal:
+    """PRINCIPAL with `project_permissions` read from the database, within its token's project limit."""
+    limit = list(principal.token_projects) if principal.token_projects is not None else None
+    with conn.cursor() as cur:
+        cur.execute(_PROJECT_PERMISSIONS_SQL, {"user": principal.user_id, "limit": limit})
+        rows = cur.fetchall()
+    return replace(principal, project_permissions={project: frozenset(held) for project, held in rows})
+
+
 def mint_delegated_token(conn: Any, principal: Principal, audience: str, ttl: timedelta = DELEGATED_TOKEN_TTL) -> str:
     """A short-lived token with which the service AUDIENCE acts as PRINCIPAL's user: the user's permissions and
-    projects as they are when it is used, within the project limit of the credential the user presented."""
+    projects as they are when it is used, within the project limit of the request: the credential's limit, narrowed
+    to the active project when the request names one."""
     token = new_token(TokenKind.DELEGATED)
-    projects = list(principal.token_projects) if principal.token_projects is not None else None
+    limit = principal.project_limit
+    projects = list(limit) if limit is not None else None
     with conn.cursor() as cur:
         cur.execute("DELETE FROM auth.delegated_tokens WHERE expires_at < now()")
         cur.execute(
@@ -143,16 +165,16 @@ def resolve_user(
     token_projects: tuple[str, ...] | None = None,
 ) -> Principal | None:
     """The principal USER_ID acts as now, for work done later on their behalf without a token in hand (an MCP action
-    an operator approved): the role, its permissions and the user's projects as they are at this moment, within
-    TOKEN_PROJECTS (the project limit of the credential the user presented when they asked). None when the user is
-    disabled or gone: the same rule a token lookup applies."""
+    an operator approved): their system role, and the permissions their grants give in each project at this moment,
+    within TOKEN_PROJECTS (the project limit of the credential the user presented when they asked). None when the
+    user is disabled or gone: the same rule a token lookup applies."""
     with conn.cursor() as cur:
         cur.execute(_USER_SQL, (user_id,))
         row = cur.fetchone()
     if row is None:
         return None
     found_id, username, user_kind, role, permissions = row
-    return Principal(
+    principal = Principal(
         user_id=found_id,
         username=username,
         kind=user_kind,
@@ -162,6 +184,7 @@ def resolve_user(
         credential_id=credential_id,
         token_projects=tuple(token_projects) if token_projects is not None else None,
     )
+    return load_project_permissions(conn, principal)
 
 
 _IDENTITY_SQL = f"""
@@ -189,7 +212,7 @@ def resolve_identity(conn: Any, identity: ExternalIdentity) -> Principal | None:
         if identity.role_from_provider:
             role_id = None
             if identity.role is not None:
-                cur.execute("SELECT id FROM auth.roles WHERE name = %s", (identity.role,))
+                cur.execute("SELECT id FROM auth.roles WHERE name = %s AND kind = 'system'", (identity.role,))
                 row = cur.fetchone()
                 if row is None:
                     # As at sign-in: a typo in the map must not let anyone in with less (or no) access unnoticed

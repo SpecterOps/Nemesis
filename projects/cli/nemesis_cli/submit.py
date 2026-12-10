@@ -155,7 +155,7 @@ class UploadTracker:
             logger.info("\nFailed Uploads:")
             logger.info("─" * 40)
             for path, error in self.get_failures():
-                logger.warning(f"• {path}: {error}")
+                print(f"• {path}: {error}", file=sys.stderr)  # to the person running the command
 
 
 def parse_filters(
@@ -369,7 +369,7 @@ def submit_main(
             sys.exit(1)
 
     except SubmissionRefused as e:
-        logger.error(str(e))  # noqa: TRY400  # the message says what to do; no traceback
+        print(e, file=sys.stderr)  # the message says what to do (to the person running it, not a log line)
         sys.exit(1)
     except Exception as e:
         click.echo(f"Error: {str(e)}", err=True)
@@ -579,14 +579,14 @@ def stream_files(paths: list[Path], recursive: bool, file_queue: Queue, max_file
                             logger.info(f"Reached maximum file limit of {max_files}")
                             return total_files
                 except PermissionError:
-                    logger.warning(f"Cannot access: {item}")
+                    print(f"Cannot access: {item}", file=sys.stderr)
                 except Exception as e:
-                    logger.warning(f"Error with {item}: {str(e)}")
+                    print(f"Error with {item}: {type(e).__name__}", file=sys.stderr)
 
         except PermissionError:
-            logger.exception(f"Cannot access path: {path}")
+            print(f"Cannot access path: {path}", file=sys.stderr)
         except Exception as e:
-            logger.exception(f"Error with path {path}: {str(e)}")
+            print(f"Error with path {path}: {type(e).__name__}", file=sys.stderr)
 
     return total_files
 
@@ -617,7 +617,9 @@ TOKEN_REFUSED = (
     "Authentication failed: the token was not accepted (wrong, expired or revoked). "
     "Sign in again with `nemesis login`, or pass an API token with --token or NEMESIS_API_TOKEN."
 )
-PROJECT_HELP = "Managers create projects and assign people to them under Settings > Projects."
+PROJECT_HELP = "Projects are created, and access to them given, under Settings > Projects."
+# What a project grant must give to submit data to it
+UPLOAD_PERMISSION = "files:Upload"
 
 
 def _check_request(
@@ -636,7 +638,7 @@ def _check_request(
         logger.error(connection_error_message(host_port, e))  # noqa: TRY400  # the message says what to do; no traceback
         return None
     except httpx.HTTPError as e:
-        logger.error(f"Error when {what}: {type(e).__name__}: {e}")  # noqa: TRY400  # the message says what to do; no traceback
+        logger.error(f"Error when {what}: {type(e).__name__}")  # noqa: TRY400  # the message says what to do; no traceback
         return None
     if response.status_code == 401:
         raise SubmissionRefused(TOKEN_REFUSED)
@@ -670,11 +672,12 @@ def validate_project(
     project: str,
     timeout: httpx.Timeout = AUTH_CHECK_TIMEOUT,
 ) -> bool:
-    """Check, before uploading, that ``project`` exists, the token reaches it and it isn't archived.
+    """Check, before uploading, that ``project`` exists, the token reaches it, its owner may upload there and it is
+    active.
 
     GET /api/projects answers any authenticated caller with the projects they can reach (a token limited to some
-    projects sees only those). Returns True if the project takes data, False (after logging why) when there was no
-    usable answer. Raises SubmissionRefused when the project is missing, out of reach or archived.
+    projects sees only those), each with the permissions the caller holds there now. Returns True if the project takes data, False (after logging why) when there was no
+    usable answer. Raises SubmissionRefused when the project is missing, out of reach or has ended.
     """
     response = _check_request(client, host_port, "/api/projects", token, timeout, "looking up the project")
     if response is None:
@@ -686,7 +689,7 @@ def validate_project(
         return False
     found = projects.get(project)
     if found is None:
-        active = sorted(name for name, p in projects.items() if not p.get("archived"))
+        active = sorted(name for name, p in projects.items() if p.get("phase") == "active" and _may_upload(p))
         reachable = (
             f"Projects this token can submit to: {', '.join(active)}."
             if active
@@ -695,12 +698,21 @@ def validate_project(
         raise SubmissionRefused(
             f"Project '{project}' does not exist or this token can't reach it. {reachable} {PROJECT_HELP}"
         )
-    if found.get("archived"):
+    if found.get("phase") != "active":
         raise SubmissionRefused(
-            f"Project '{project}' is archived and takes no new data. Reopen it under Settings > Projects, or "
-            "submit to another project."
+            f"Project '{project}' has ended and takes no new data. Extend its end date under Settings > Projects, "
+            "or submit to another project."
+        )
+    if not _may_upload(found):
+        raise SubmissionRefused(
+            f"This token's account may not submit files to project '{project}' (it needs {UPLOAD_PERMISSION} "
+            f"there). {PROJECT_HELP}"
         )
     return True
+
+
+def _may_upload(project: dict) -> bool:
+    return UPLOAD_PERMISSION in (project.get("permissions") or [])
 
 
 def check_access(
@@ -797,8 +809,6 @@ def create_metadata(
     metadata: dict = {
         "agent_id": agent_id,
         "project": project,
-        # "timestamp": datetime.now(UTC).isoformat(), # these have defaults in the submission API now
-        # "expiration": datetime.now(UTC).replace(year=datetime.now().year + 1).isoformat(),
         "path": str(path),
     }
     if source:
@@ -811,7 +821,7 @@ def create_metadata(
         try:
             metadata.update(local_file_details(local_path))
         except OSError as e:
-            logger.warning(f"Could not read times/ownership of {local_path}: {e}")
+            logger.warning(f"Could not read a file's times/ownership: {type(e).__name__}")
     return metadata
 
 
@@ -947,8 +957,7 @@ def upload_file(
             if _is_retryable_status(response.status_code) and not last_try:
                 delay = _retry_delay(attempt, response)
                 logger.debug(
-                    f"HTTP {response.status_code} on attempt {attempt + 1}/{max_attempts} for {file_path}, "
-                    f"retrying in {delay:g}s"
+                    f"HTTP {response.status_code} on attempt {attempt + 1}/{max_attempts}, retrying in {delay:g}s"
                 )
                 _backoff_sleep(delay)
                 continue
@@ -964,7 +973,7 @@ def upload_file(
             if status == 401:
                 return False, UploadRefused(f"Upload failed: {file_path} - HTTP 401: {TOKEN_REFUSED}"), 0
             error_msg = f"Upload failed: {file_path} - {describe_status(e.response)}"
-            # Refused, not broken: the project doesn't exist, isn't the caller's or is archived, or the token lacks
+            # Refused, not broken: the project doesn't exist, isn't the caller's or has ended, or the token lacks
             # the permission. Nemesis says which, and every other upload would be refused the same way.
             if status in (403, 409):
                 return False, UploadRefused(error_msg), 0
@@ -974,10 +983,7 @@ def upload_file(
                 return False, f"Upload failed: {file_path} - {connection_error_message(host_port, e)}", 0
             if not last_try:
                 delay = _retry_delay(attempt)
-                logger.debug(
-                    f"{type(e).__name__} on attempt {attempt + 1}/{max_attempts} for {file_path}, "
-                    f"retrying in {delay:g}s: {e}"
-                )
+                logger.debug(f"{type(e).__name__} on attempt {attempt + 1}/{max_attempts}, retrying in {delay:g}s")
                 _backoff_sleep(delay)
                 continue
             return False, f"Upload failed after {max_attempts} attempts: {file_path} - {type(e).__name__}: {e}", 0
@@ -1022,7 +1028,7 @@ def concurrent_worker(
         if success:
             tracker.add_success(file_path, bytes_uploaded)
             if verbose:
-                logger.debug(f"✓ {file_path} submission #{submission_num} ({bytes_uploaded:,} bytes)")
+                print(f"✓ {file_path} submission #{submission_num} ({bytes_uploaded:,} bytes)", file=sys.stderr)
         else:
             tracker.add_failure(file_path, error)
             if isinstance(error, UploadRefused):
@@ -1033,7 +1039,7 @@ def concurrent_worker(
                     logger.error(f"✗ {error}")
             elif error:
                 error_queue.put(error)
-                logger.warning(f"✗ {file_path} submission #{submission_num}: {error}")
+                print(f"✗ {file_path} submission #{submission_num}: {error}", file=sys.stderr)
 
         progress_bar.update(1)
         progress_bar.set_description(

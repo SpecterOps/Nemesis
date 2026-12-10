@@ -112,7 +112,8 @@ def test_a_token_the_provider_would_not_vouch_for_is_refused_and_the_reason_logg
     monkeypatch.setattr(provider, "logger", log)
 
     assert provider.external_identity(JWT) is None
-    assert log.warning.call_args.kwargs["reason"].endswith("aud")
+    # The kind of failure only: the provider's messages can quote URLs and claim values
+    assert log.warning.call_args.kwargs["reason"] == "OidcError"
     assert JWT not in str(log.warning.call_args)
 
 

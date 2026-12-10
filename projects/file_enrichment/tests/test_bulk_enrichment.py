@@ -109,9 +109,10 @@ def modules(monkeypatch, tmp_path):
     monkeypatch.setattr(enrichment_modules, "record_module_outcome", tracking.record_module_outcome)
     monkeypatch.setattr(enrichment_modules, "mark_module_started", tracking.mark_module_started)
     monkeypatch.setattr(global_vars, "asyncpg_pool", None)
+    monkeypatch.setattr(enrichment_modules, "project_of", AsyncMock(return_value="p"))
     stored = []
     monkeypatch.setattr(
-        enrichment_modules, "store_enrichment_results", AsyncMock(side_effect=lambda o, m, r: stored.append(m))
+        enrichment_modules, "store_enrichment_results", AsyncMock(side_effect=lambda o, m, r, p: stored.append(m))
     )
     loaded_state = SimpleNamespace(
         loaded=loaded, stored=stored, tracking=tracking, temp_file=temp_file, download=download

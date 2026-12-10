@@ -229,12 +229,12 @@ class ParquetFileParser(EnrichmentModule):
             skip_reason = self._csv_skip_reason(file_metadata, os.path.getsize(file_path))
             truncated = None
             if skip_reason:
-                logger.warning("Skipping Parquet CSV export", file_name=file_enriched.file_name, reason=skip_reason)
+                logger.warning("Skipping Parquet CSV export", object_id=file_enriched.object_id, reason=skip_reason)
             else:
                 with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="") as tmp_csv:
                     truncated = self._write_csv(data_file, header, tmp_csv)
                     tmp_csv.flush()
-                    csv_id = await self.storage.upload_file(tmp_csv.name)
+                    csv_id = await self.storage.upload_file(tmp_csv.name, project=file_enriched.project)
 
                     transforms.append(
                         Transform(
@@ -247,7 +247,7 @@ class ParquetFileParser(EnrichmentModule):
                         )
                     )
                 if truncated:
-                    logger.warning("Parquet CSV export truncated", file_name=file_enriched.file_name, reason=truncated)
+                    logger.warning("Parquet CSV export truncated", object_id=file_enriched.object_id, reason=truncated)
 
             report_lines.append("\n## CSV Export")
             if skip_reason:
@@ -261,7 +261,7 @@ class ParquetFileParser(EnrichmentModule):
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as tmp_report:
                 tmp_report.write("\n".join(report_lines))
                 tmp_report.flush()
-                report_id = await self.storage.upload_file(tmp_report.name)
+                report_id = await self.storage.upload_file(tmp_report.name, project=file_enriched.project)
 
                 transforms.insert(
                     0,
@@ -280,7 +280,7 @@ class ParquetFileParser(EnrichmentModule):
             return enrichment_result
 
         except Exception:
-            logger.exception(message=f"Error analyzing Parquet file for {file_enriched.file_name}")
+            logger.exception("Error analyzing Parquet file", object_id=file_enriched.object_id)
             return None
 
     async def process(self, object_id: UUID, file_path: str | None = None) -> EnrichmentResult | None:
@@ -300,7 +300,7 @@ class ParquetFileParser(EnrichmentModule):
             if file_path:
                 return await self._analyze_parquet(file_path, file_enriched)
             else:
-                async with self.storage.download(file_enriched.object_id) as temp_file:
+                async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
                     return await self._analyze_parquet(temp_file.name, file_enriched)
 
         except Exception:

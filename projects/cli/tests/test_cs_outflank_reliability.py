@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -77,7 +77,7 @@ def writer(data=b"data"):
 class Harness:
     """One processor of either kind, with a mocked C2 client and Nemesis client."""
 
-    def __init__(self, kind, tmp_path, *, max_file_size=None, expiration_days=100):
+    def __init__(self, kind, tmp_path, *, max_file_size=None):
         self.kind = kind
         self.nemesis = MagicMock()
         self.nemesis.post_file = AsyncMock(return_value=accepted())
@@ -90,7 +90,6 @@ class Harness:
                 "proj",
                 cobalt_strike=self.c2,
                 max_file_size=max_file_size,
-                expiration_days=expiration_days,
             )
             self.owner = SimpleNamespace(computer="ws01", bid="b1")
         else:
@@ -100,7 +99,6 @@ class Harness:
                 "proj",
                 outflank=self.c2,
                 max_file_size=max_file_size,
-                expiration_days=expiration_days,
             )
             self.owner = SimpleNamespace(hostname="ws01", uid="i1")
 
@@ -420,16 +418,14 @@ async def test_client_download_enforces_max_bytes(tmp_path, client_cls):
 
 
 @pytest.mark.asyncio
-async def test_metadata_uses_collection_time_and_expiration_days(tmp_path):
+async def test_metadata_uses_collection_time(tmp_path):
     for kind in ("cobaltstrike", "outflank"):
         (tmp_path / kind).mkdir()
-        h = make_harness(tmp_path / kind, kind, expiration_days=30)
+        h = make_harness(tmp_path / kind, kind)
         try:
             await h.process(h.download())
             metadata = h.nemesis.post_file.await_args.args[1]
             assert metadata.timestamp == COLLECTED
-            assert metadata.expiration - datetime.now(UTC) > timedelta(days=29)
-            assert metadata.expiration - datetime.now(UTC) <= timedelta(days=30)
             assert metadata.path == "C:\\Users\\bob\\a.txt"
             assert metadata.source == "host://ws01"
         finally:

@@ -43,6 +43,9 @@ namespace ILSpyDecompilerService.Tests
         [Fact]
         public void MissingObjectOrBucketIsPermanent()
         {
+            Assert.True(DeliveryPolicy.IsPermanent(new NoObjectKeyException()));
+            Assert.True(DeliveryPolicy.IsPermanent(new ProjectClosedException()));
+            Assert.False(DeliveryPolicy.IsPermanent(new KeyServiceException("down")));
             Assert.True(DeliveryPolicy.IsPermanent(new ObjectNotFoundException("x")));
             Assert.True(DeliveryPolicy.IsPermanent(new BucketNotFoundException("b", "x")));
             Assert.True(DeliveryPolicy.IsPermanent(new InvalidOperationException("wrapped", new ObjectNotFoundException("x"))));
@@ -106,7 +109,19 @@ namespace ILSpyDecompilerService.Tests
 
         public void Dispose() => _listener.Close();
 
-        private static DecompilerController Controller(string s3Endpoint)
+        /// <summary>Answers every project with a key, or throws <see cref="Error"/>.</summary>
+        internal sealed class FakeKeys : IObjectKeySource
+        {
+            public Exception? Error { get; init; }
+            public Task<ObjectKey> GetAsync(string project, bool write, CancellationToken cancellationToken = default)
+            {
+                if (Error != null)
+                    return Task.FromException<ObjectKey>(Error);
+                return Task.FromResult(new ObjectKey("0b9c1c7e-6a59-4c4b-9d4e-3a3f1d2b7c11", new byte[32], true));
+            }
+        }
+
+        private static DecompilerController Controller(string s3Endpoint, IObjectKeySource? keys = null)
         {
             Environment.SetEnvironmentVariable("S3_ENDPOINT", s3Endpoint);
             Environment.SetEnvironmentVariable("S3_ACCESS_KEY", "a");
@@ -117,6 +132,7 @@ namespace ILSpyDecompilerService.Tests
                 NullLogger<DecompilerController>.Instance,
                 new DaprClientBuilder().Build(),
                 new S3StorageService(NullLogger<S3StorageService>.Instance),
+                keys ?? new FakeKeys(),
                 new DecompilerEngine(NullLogger<DecompilerEngine>.Instance),
                 new AssemblyAnalysisService(NullLogger<AssemblyAnalysisService>.Instance),
                 config);
@@ -131,16 +147,44 @@ namespace ILSpyDecompilerService.Tests
         [Theory]
         [InlineData(null)]
         [InlineData("")]
-        public async Task MissingObjectIdIsDropped(string objectId)
+        public async Task MissingObjectIdIsDropped(string? objectId)
         {
-            var result = await Controller("http://127.0.0.1:1").ProcessDecompilationRequest(new InputMessage { ObjectId = objectId });
+            var result = await Controller("http://127.0.0.1:1").ProcessDecompilationRequest(new InputMessage { ObjectId = objectId, Project = "alpha" });
             AssertDropped(result);
+        }
+
+        [Theory]
+        [InlineData(null)]
+        [InlineData("")]
+        public async Task MissingProjectIsDropped(string? project)
+        {
+            var result = await Controller("http://127.0.0.1:1").ProcessDecompilationRequest(new InputMessage { ObjectId = "x", Project = project });
+            AssertDropped(result);
+        }
+
+        [Fact]
+        public async Task ClosedOrExpungedProjectIsDropped()
+        {
+            foreach (var error in new Exception[] { new NoObjectKeyException(), new ProjectClosedException() })
+            {
+                var result = await Controller("http://127.0.0.1:1", new FakeKeys { Error = error })
+                    .ProcessDecompilationRequest(new InputMessage { ObjectId = "x", Project = "alpha" });
+                AssertDropped(result);
+            }
+        }
+
+        [Fact]
+        public async Task KeyServiceOutageIsRetried()
+        {
+            var result = await Controller("http://127.0.0.1:1", new FakeKeys { Error = new KeyServiceException("down") })
+                .ProcessDecompilationRequest(new InputMessage { ObjectId = "x", Project = "alpha" });
+            Assert.Equal(500, Assert.IsType<ObjectResult>(result).StatusCode);
         }
 
         [Fact]
         public async Task DeletedObjectIsDropped()
         {
-            var result = await Controller(Start()).ProcessDecompilationRequest(new InputMessage { ObjectId = "gone" });
+            var result = await Controller(Start()).ProcessDecompilationRequest(new InputMessage { ObjectId = "gone", Project = "alpha" });
             AssertDropped(result);
         }
 
@@ -148,7 +192,7 @@ namespace ILSpyDecompilerService.Tests
         public async Task StorageOutageIsRetried()
         {
             using var failing = new FailingS3();
-            var result = await Controller(failing.Endpoint).ProcessDecompilationRequest(new InputMessage { ObjectId = "x" });
+            var result = await Controller(failing.Endpoint).ProcessDecompilationRequest(new InputMessage { ObjectId = "x", Project = "alpha" });
             var error = Assert.IsType<ObjectResult>(result);
             Assert.Equal(500, error.StatusCode);
         }

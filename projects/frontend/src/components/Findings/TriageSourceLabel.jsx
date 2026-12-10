@@ -1,7 +1,10 @@
 // What follows the username of a triage entry: "(Automated)" for the built-in triage agent, a "via MCP" badge for an AI
-// client's triage through the MCP server (linking to the MCP action that wrote it), nothing for a person's.
+// client's triage through the MCP server (linking to the MCP action that wrote it for who can open the MCP Actions
+// page: mcp:ApproveActions in the active project), nothing for a person's.
 import { Plug } from 'lucide-react';
 import { Link } from 'react-router-dom';
+
+import { useUser } from '@/contexts/UserContext';
 
 import { mcpActionHref, triageActionId, triageSource } from './triageSource';
 
@@ -12,12 +15,21 @@ export const MCP_BADGE_CLASS =
 
 /** @param {{ entry: TriageEntry }} props */
 const TriageSourceLabel = ({ entry }) => {
+  const { can } = useUser();
   const source = triageSource(entry);
   if (source === 'automated') {
     return <span className="ml-2 text-xs text-gray-500 dark:text-gray-400">(Automated)</span>;
   }
   const actionId = triageActionId(entry);
   if (source !== 'mcp' || actionId === null) return null;
+  if (!can('mcp:ApproveActions')) {
+    return (
+      <span className={MCP_BADGE_CLASS} title="Triaged by an AI client through the MCP server">
+        <Plug className="w-3 h-3" aria-hidden="true" />
+        via MCP (action #{actionId})
+      </span>
+    );
+  }
   return (
     <Link
       to={mcpActionHref(actionId)}

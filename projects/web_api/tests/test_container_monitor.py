@@ -5,6 +5,7 @@ LargeContainerProcessor is mocked; no Dapr/S3/PostgreSQL calls are made.
 
 from queue import Queue
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import UUID
 
 import pytest
 from web_api import container_monitor
@@ -98,8 +99,13 @@ def test_handler_queues_container_with_valid_config(tmp_path):
 # --- ContainerMonitor processing ---------------------------------------------------------
 
 
+PROJECT_ID = "6f1c1c55-0000-4000-8000-000000000001"
+
+
 @pytest.fixture
-def monitor(tmp_path):
+def monitor(tmp_path, monkeypatch):
+    # Processed containers are kept per project, in a folder named by the project's ID
+    monkeypatch.setattr(container_monitor, "_project_folder", lambda project: PROJECT_ID if project == "p" else "x")
     mon = ContainerMonitor.__new__(ContainerMonitor)
     mon.mounted_path = tmp_path
     mon.completed_path = tmp_path / "completed"
@@ -142,28 +148,28 @@ def _run_once(monitor, disk, outcome, cleanup=True):
 def test_successful_extraction_deletes_source_when_cleanup_enabled(monitor, disk):
     _run_once(monitor, disk, {"success": True, "processed_files": 3})
     assert not disk.exists()
-    assert not (monitor.failed_path / "disk.dd").exists()
+    assert not (monitor.failed_path / PROJECT_ID / "disk.dd").exists()
 
 
 def test_successful_extraction_moves_to_completed_when_cleanup_disabled(monitor, disk):
     _run_once(monitor, disk, {"success": True, "processed_files": 3}, cleanup=False)
     assert not disk.exists()
-    assert (monitor.completed_path / "disk.dd").read_bytes() == b"evidence"
+    assert (monitor.completed_path / PROJECT_ID / "disk.dd").read_bytes() == b"evidence"
 
 
 def test_zero_files_extracted_keeps_source_in_failed_folder(monitor, disk):
     _run_once(monitor, disk, {"success": False, "processed_files": 0, "error_message": "No files"})
-    assert (monitor.failed_path / "disk.dd").read_bytes() == b"evidence"
+    assert (monitor.failed_path / PROJECT_ID / "disk.dd").read_bytes() == b"evidence"
 
 
 def test_result_without_success_flag_is_not_deleted(monitor, disk):
     _run_once(monitor, disk, {"processed_files": 5})
-    assert (monitor.failed_path / "disk.dd").exists()
+    assert (monitor.failed_path / PROJECT_ID / "disk.dd").exists()
 
 
 def test_extraction_error_keeps_source_in_failed_folder(monitor, disk):
     _run_once(monitor, disk, ContainerExtractionError("no filesystem"))
-    assert (monitor.failed_path / "disk.dd").read_bytes() == b"evidence"
+    assert (monitor.failed_path / PROJECT_ID / "disk.dd").read_bytes() == b"evidence"
 
 
 def test_unexpected_error_leaves_source_in_place(monitor, disk):
@@ -172,11 +178,24 @@ def test_unexpected_error_leaves_source_in_place(monitor, disk):
 
 
 def test_failed_folder_name_conflict_gets_counter(monitor, disk):
-    monitor.failed_path.mkdir()
-    (monitor.failed_path / "disk.dd").write_bytes(b"older")
+    folder = monitor.failed_path / PROJECT_ID
+    folder.mkdir(parents=True)
+    (folder / "disk.dd").write_bytes(b"older")
     _run_once(monitor, disk, {"success": False})
-    assert (monitor.failed_path / "disk.dd").read_bytes() == b"older"
-    assert (monitor.failed_path / "disk_1.dd").read_bytes() == b"evidence"
+    assert (folder / "disk.dd").read_bytes() == b"older"
+    assert (folder / "disk_1.dd").read_bytes() == b"evidence"
+
+
+def test_an_expunged_projects_processed_containers_are_removed(tmp_path):
+    for folder in ("completed", "failed"):
+        for project in (PROJECT_ID, "other"):
+            (tmp_path / folder / project).mkdir(parents=True)
+            (tmp_path / folder / project / "disk.dd").write_bytes(b"x")
+    assert container_monitor.remove_project_containers(UUID(PROJECT_ID), tmp_path) is False  # nothing left
+    assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*.dd")) == [
+        "completed/other/disk.dd",
+        "failed/other/disk.dd",
+    ]
 
 
 def test_scan_existing_skips_failed_and_completed(monitor, tmp_path):
