@@ -1,7 +1,7 @@
 // src/components/ui/dialog.jsx
 
-/** @param {{ open: boolean, onOpenChange: (open: boolean) => void, children?: import('react').ReactNode }} props */
-const Dialog = ({ open, onOpenChange, children }) => {
+/** @param {{ open: boolean, onOpenChange: (open: boolean) => void, className?: string, children?: import('react').ReactNode }} props */
+const Dialog = ({ open, onOpenChange, className = 'w-96', children }) => {
   if (!open) return null;
 
   return (
@@ -19,7 +19,7 @@ const Dialog = ({ open, onOpenChange, children }) => {
       <div
         role="dialog"
         aria-modal="true"
-        className="bg-white dark:bg-gray-800 rounded-lg p-6 w-96 mx-4 shadow-xl"
+        className={`bg-white dark:bg-gray-800 rounded-lg p-6 ${className} max-w-full mx-4 shadow-xl`}
       >
         {children}
       </div>

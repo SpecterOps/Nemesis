@@ -200,6 +200,26 @@ besides its item: `target_language` for a file agent (the translator).
 - **Who sees which batch.** As for runs: a caller with `agents:Run` sees the batches in their projects (within their
   API token's project limit, and only the active project's in the web interface); another is answered 404.
 
+**In the web interface.** With the LLM services, `agents:Run` and an active project, **Run agent on...** is offered in three
+places: in triage mode on the Files list and on the Findings list once rows are picked (the batch is those rows, by id;
+"all results" selected is not offered, because the list's filters are not the batch's), and twice on a source's report
+(**Run agent on files...** and **Run agent on findings...**, the whole source as a `source` filter). The dialog lists the
+agents that take that input and are enabled and runnable; one that is paused or disabled, or whose permissions you lack,
+is shown disabled with the reason. A filter selection can be narrowed (files: path prefix, extensions, MIME types, tags,
+findings or not; findings: categories, minimum severity, untriaged only, latest triage), the translator asks for its
+target language, and "Run again" is `rerun`. **Preview** shows what the dry run answers: how many matched, were skipped
+(already succeeded), were not visible and would run, the worst-case tokens and price (or that the price is unavailable,
+with the reason), and a warning when the count is over `AGENT_MAX_BATCH_SIZE`; **Start the batch** is enabled only for a
+preview of the current form that would create runs within the limit, and opens the batch's page. A refusal (403, 409,
+422) is shown as text and nothing is created.
+
+The **Batches** link on the Agent Runs page lists the batches you may see (filters for the agent and status, paging). A
+batch's page shows its status (for a `stopped` batch the reason, and that resuming the agent continues it), a progress
+bar of its runs by status, who started it, the project and the selection as text, the first failed runs (each links to
+its run, with its error), a link to the batch's runs (Agent Runs filtered by `batch_id`) and **Cancel batch**, which
+reports how many queued runs were cancelled and how many are still running, or the refusal. The page is read again
+every few seconds until the batch is completed or cancelled.
+
 Not in this version: starting a batch through MCP (`run_agent` starts one run), and combining a batch's results into
 one report (run a second agent over the source afterwards).
 

@@ -40,6 +40,8 @@ import LoginPage from '@/components/Auth/LoginPage';
 import { useWaitingActionCount } from '@/components/McpActions/useWaitingActionCount';
 
 // Pages load on first visit (each is its own chunk; Monaco, sql.js, charts etc. only load where used)
+const AgentBatchDetail = lazy(() => import('./components/AgentBatches/AgentBatchDetail'));
+const AgentBatchesPage = lazy(() => import('./components/AgentBatches/AgentBatchesPage'));
 const AgentRunDetail = lazy(() => import('./components/AgentRuns/AgentRunDetail'));
 const AgentRunsPage = lazy(() => import('./components/AgentRuns/AgentRunsPage'));
 const ChatbotPage = lazy(() => import('./components/Chatbot/ChatbotPage'));
@@ -97,7 +99,9 @@ const NavItem = ({ item, isCollapsed, onClose }) => {
 
   const itemPath = item.path.split('?')[0];
   const isActive = location.pathname === itemPath
-    || (['/settings', '/upload', '/agent-runs'].includes(itemPath) && location.pathname.startsWith(`${itemPath}/`));
+    || (['/settings', '/upload', '/agent-runs'].includes(itemPath) && location.pathname.startsWith(`${itemPath}/`))
+    // The batches belong to the Agent Runs entry
+    || (itemPath === '/agent-runs' && (location.pathname === '/agent-batches' || location.pathname.startsWith('/agent-batches/')));
   const isFindingsItem = item.id === 'findings';
   const count = item.count ?? 0;
   const busy = item.busy ?? 0;
@@ -540,6 +544,8 @@ const Shell = () => {
                     <Route path="/chatbot" element={<LlmOnly><Needs permission="chatbot:Use" what="the chatbot"><ChatbotPage /></Needs></LlmOnly>} />
                     <Route path="/agent-runs" element={<LlmOnly><Needs permission="agents:Run" what="agent runs"><AgentRunsPage /></Needs></LlmOnly>} />
                     <Route path="/agent-runs/:runId" element={<LlmOnly><Needs permission="agents:Run" what="agent runs"><AgentRunDetail /></Needs></LlmOnly>} />
+                    <Route path="/agent-batches" element={<LlmOnly><Needs permission="agents:Run" what="agent batches"><AgentBatchesPage /></Needs></LlmOnly>} />
+                    <Route path="/agent-batches/:batchId" element={<LlmOnly><Needs permission="agents:Run" what="agent batches"><AgentBatchDetail /></Needs></LlmOnly>} />
                     <Route path="/reporting" element={<Needs permission="reports:Read" what="reports"><ReportingPage /></Needs>} />
                     <Route path="/reporting/source/:sourceName" element={<Needs permission="reports:Read" what="reports"><SourceReportPage /></Needs>} />
                     <Route path="/reporting/system" element={<Needs permission="reports:Read" what="reports"><SystemReportPage /></Needs>} />

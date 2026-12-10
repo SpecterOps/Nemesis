@@ -60,6 +60,14 @@ beforeEach(() => {
 });
 
 describe('the runs list', () => {
+  it('shows only the runs of a batch from the address, linking to the batch', async () => {
+    vi.mocked(apiJson).mockResolvedValue({ runs: [summary()], limit: 50, offset: 0, has_more: false });
+    renderAt('/agent-runs?batch_id=b-1');
+    await screen.findAllByRole('row');
+    assert.equal(vi.mocked(apiJson).mock.calls[0][0], '/api/agent-runs?batch_id=b-1&limit=50');
+    assert.equal(screen.getByRole('link', { name: 'Open the batch' }).getAttribute('href'), '/agent-batches/b-1');
+  });
+
   it('lists the runs with their status, who started them and what they were about', async () => {
     vi.mocked(apiJson).mockResolvedValue({
       runs: [

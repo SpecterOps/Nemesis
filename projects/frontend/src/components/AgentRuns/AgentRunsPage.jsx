@@ -1,6 +1,6 @@
 // The agent runs: every run the caller may see (the active project's), newest first, with filters and paging. A row
 // opens the run (AgentRunDetail). The page needs the LLM services and agents:Run (App.jsx); the server filters.
-import { ListChecks, RefreshCw } from 'lucide-react';
+import { Layers, ListChecks, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 
@@ -12,6 +12,7 @@ import { apiJson } from '@/utils/api';
 import { reportFailure } from '@/utils/failure';
 
 import { formatDuration, PAGE_SIZE, RUN_STATUSES, runPagePath, runsPath, startedBy, statusLabel } from './agentRunModel.js';
+import { batchPagePath } from '@/components/AgentBatches/batchModel.js';
 import StatusBadge from './StatusBadge';
 
 /** @typedef {import('./agentRunModel.js').AgentRunPage} AgentRunPage */
@@ -28,6 +29,7 @@ const AgentRunsPage = () => {
   const agent = searchParams.get('agent') ?? '';
   const status = searchParams.get('status') ?? '';
   const objectId = searchParams.get('object_id') ?? '';
+  const batchId = searchParams.get('batch_id') ?? '';
   const offset = offsetOf(searchParams.get('offset'));
   // The agent field, applied on submit
   const [agentInput, setAgentInput] = useState(agent);
@@ -43,7 +45,7 @@ const AgentRunsPage = () => {
     setLoading(true);
     void (async () => {
       try {
-        const answer = /** @type {AgentRunPage} */ (await apiJson(runsPath({ agent, status, objectId, offset })));
+        const answer = /** @type {AgentRunPage} */ (await apiJson(runsPath({ agent, status, objectId, batchId, offset })));
         if (cancelled) return;
         setPage(answer);
         setError(null);
@@ -56,7 +58,7 @@ const AgentRunsPage = () => {
     return () => {
       cancelled = true;
     };
-  }, [agent, status, objectId, offset, reloadTick]);
+  }, [agent, status, objectId, batchId, offset, reloadTick]);
 
   // Change the filters (and so go back to the first page)
   const setFilters = useCallback(
@@ -88,9 +90,15 @@ const AgentRunsPage = () => {
         icon={ListChecks}
         description="Each run of an agent: who started it, what it was about, how it went and what it cost. A run with no project is shown only to whoever started it and to holders of projects:AccessAll."
         actions={
-          <Button size="sm" icon={RefreshCw} onClick={() => setReloadTick((n) => n + 1)} disabled={loading}>
-            Refresh
-          </Button>
+          <span className="flex gap-2">
+            <Link to="/agent-batches" className="inline-flex items-center gap-2 px-3 py-1 rounded text-sm bg-gray-200 hover:bg-gray-300 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-800 dark:text-gray-200">
+              <Layers className="w-4 h-4" aria-hidden="true" />
+              Batches
+            </Link>
+            <Button size="sm" icon={RefreshCw} onClick={() => setReloadTick((n) => n + 1)} disabled={loading}>
+              Refresh
+            </Button>
+          </span>
         }
       >
         <form
@@ -124,6 +132,14 @@ const AgentRunsPage = () => {
           <p role="status" className="flex flex-wrap items-center gap-2 rounded-md bg-blue-50 dark:bg-blue-900/20 p-3 text-sm text-blue-800 dark:text-blue-200">
             Showing only the runs about one file.
             <button type="button" className="underline" onClick={() => setFilters({ object_id: '' })}>Show all runs</button>
+          </p>
+        )}
+
+        {batchId && (
+          <p role="status" className="flex flex-wrap items-center gap-2 rounded-md bg-blue-50 dark:bg-blue-900/20 p-3 text-sm text-blue-800 dark:text-blue-200">
+            Showing only the runs of one batch.
+            <Link to={batchPagePath(batchId)} className="underline">Open the batch</Link>
+            <button type="button" className="underline" onClick={() => setFilters({ batch_id: '' })}>Show all runs</button>
           </p>
         )}
 

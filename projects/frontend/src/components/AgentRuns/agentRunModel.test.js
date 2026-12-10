@@ -6,6 +6,10 @@ import {
 } from './agentRunModel.js';
 
 describe('runsPath', () => {
+  it('filters by batch', () => {
+    assert.equal(runsPath({ batchId: 'b-1' }), '/api/agent-runs?batch_id=b-1&limit=50');
+  });
+
   it('names the filters that are set and the page, leaving blanks out', () => {
     assert.equal(runsPath({}), '/api/agent-runs?limit=50');
     assert.equal(

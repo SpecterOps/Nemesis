@@ -59,13 +59,14 @@ export const statusLabel = (status) => status.replace(/_/g, ' ');
 
 /**
  * The path of a list request: the filters that are set, then the page. A blank filter is left out.
- * @param {{ agent?: string, status?: string, objectId?: string, offset?: number, limit?: number }} query
+ * @param {{ agent?: string, status?: string, objectId?: string, batchId?: string, offset?: number, limit?: number }} query
  */
-export function runsPath({ agent, status, objectId, offset = 0, limit = PAGE_SIZE }) {
+export function runsPath({ agent, status, objectId, batchId, offset = 0, limit = PAGE_SIZE }) {
   const params = new URLSearchParams();
   if (agent?.trim()) params.set('agent', agent.trim());
   if (status) params.set('status', status);
   if (objectId) params.set('object_id', objectId);
+  if (batchId) params.set('batch_id', batchId);
   params.set('limit', String(limit));
   if (offset > 0) params.set('offset', String(offset));
   return `/api/agent-runs?${params}`;

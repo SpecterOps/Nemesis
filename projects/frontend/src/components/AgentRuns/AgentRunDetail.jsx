@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 
 import { Button, formatDate, Panel } from '@/components/Access/shared';
+import { batchPagePath } from '@/components/AgentBatches/batchModel.js';
 import { findingHref } from '@/components/McpActions/actionModel.js';
 import ErrorNotice, { noticeActionClass } from '@/components/shared/ErrorNotice';
 import { LoadingState } from '@/components/shared/LoadingSpinner';
@@ -156,7 +157,7 @@ const RunView = ({ runId }) => {
           {run.parent_run_id && (
             <Field label="Launched by run"><Link to={runPagePath(run.parent_run_id)} className="text-blue-600 dark:text-blue-400 hover:underline">{run.parent_run_id}</Link></Field>
           )}
-          {run.batch_id && <Field label="Batch">{run.batch_id}</Field>}
+          {run.batch_id && <Field label="Batch"><Link to={batchPagePath(run.batch_id)} className="text-blue-600 dark:text-blue-400 hover:underline">{run.batch_id}</Link></Field>}
           <Field label="Created">{formatDate(run.created_at)}</Field>
           <Field label="Run began">{run.started_at ? formatDate(run.started_at) : 'not yet'}</Field>
           <Field label="Finished">{run.finished_at ? formatDate(run.finished_at) : 'not yet'}</Field>
