@@ -16,7 +16,6 @@ spec:
   # (WORKFLOW_MAX_CONCURRENT_* in libs/common/common/workflows/setup.py).
   workflow:
     # Dapr purges a finished workflow's state itself, after these delays (one Scheduler job per instance).
-    # The app-side WorkflowPurger still runs as a safety net; it treats an already-purged instance as done.
     stateRetentionPolicy:
       completed: "60s"
       terminated: "60s"

@@ -19,8 +19,8 @@ from common.queues import (
 )
 from common.tracing import setup_tracing
 from common.workflows.setup import set_workflow_runtime_loop, wf_runtime
+from common.workflows.timeouts import WorkflowTimeoutSweeper, register_timeout_job, timeout_job_router
 from common.workflows.tracking_service import WorkflowTrackingService
-from common.workflows.workflow_purger import WorkflowPurger
 from dapr.aio.clients import DaprClient
 from dapr.ext.fastapi import DaprApp
 from dapr.ext.workflow.aio import DaprWorkflowClient as AsyncDaprWorkflowClient
@@ -51,11 +51,6 @@ max_workflow_execution_time = get_settings().max_workflow_execution_time  # seco
 
 logger.info(f"max_workflow_execution_time: {max_workflow_execution_time}")
 
-# Workflow purge interval in seconds
-# Dapr purges finished workflows itself (stateRetentionPolicy); this sweep handles timeouts and the DB bookkeeping
-workflow_purge_interval = get_settings().workflow_purge_interval_seconds
-workflow_purge_grace_seconds = get_settings().workflow_purge_grace_seconds
-
 
 async def cancel_task(task: asyncio.Task | None, task_name: str) -> None:
     """Cancel an asyncio task gracefully.
@@ -79,7 +74,7 @@ set_workflow_runtime_loop(g_loop)
 
 
 async def report_timed_out_workflow(instance_id: str) -> None:
-    """Report a workflow the purger timed out as finished-but-failed (for container progress tracking)."""
+    """Report a workflow the timeout sweep ended as finished-but-failed (for container progress tracking)."""
     await publish_workflow_completion(instance_id, completed=False)
 
 
@@ -130,8 +125,6 @@ async def lifespan(app: FastAPI):
             pool=global_vars.asyncpg_pool,
         )
 
-        logger.info("Workflow purger initialized")
-
         # Use async context manager for WorkflowManager
         wf_manager = await stack.enter_async_context(
             WorkflowManager(
@@ -146,18 +139,16 @@ async def lifespan(app: FastAPI):
 
             background_dpapi_task = asyncio.create_task(dpapi_background_monitor(app.state.dpapi_manager))
 
-            purger = WorkflowPurger(
+            # Dapr purges finished workflows itself (stateRetentionPolicy); a Dapr job ends the overdue ones
+            app.state.workflow_timeout_sweeper = WorkflowTimeoutSweeper(
                 "file_enrichment",
                 global_vars.asyncpg_pool,
                 workflow_client,
                 max_execution_time=max_workflow_execution_time,
-                batch_size=50,
-                interval_seconds=workflow_purge_interval,
-                purge_grace_seconds=workflow_purge_grace_seconds,
                 # A timed-out container child still counts toward its container's progress (web_api)
                 on_timeout=report_timed_out_workflow,
             )
-            cleanup_dapr_workflow_state_task = asyncio.create_task(purger.run())
+            register_timeout_job_task = asyncio.create_task(register_timeout_job(dapr_client))
 
             pool_stats_logger_task = asyncio.create_task(
                 pool_stats_logger(global_vars.asyncpg_pool, logger, interval=30)
@@ -180,7 +171,7 @@ async def lifespan(app: FastAPI):
             # Cancel background tasks
             await cancel_task(background_dpapi_task, "masterkey watcher task")
             await cancel_task(postgres_notify_listener_task, "PostgreSQL NOTIFY listener")
-            await cancel_task(cleanup_dapr_workflow_state_task, "Dapr workflow state purger")
+            await cancel_task(register_timeout_job_task, "workflow timeout job registration")
             await cancel_task(pool_stats_logger_task, "DB pool stats logger")
 
 
@@ -200,3 +191,4 @@ dapr_app.subscribe(pubsub=DECOMPILER_PUBSUB, topic=DECOMPILE_OUTPUT_TOPIC)(exter
 app.include_router(dpapi_router)
 app.include_router(enrichments_router)
 app.include_router(health_router)
+app.include_router(timeout_job_router)
