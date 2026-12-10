@@ -2550,6 +2550,79 @@ async def rerun_agent_run(run_id: UUID = Path(..., description="The run's ID")):
     return await _agents_forward("POST", f"/agent-runs/{run_id}/rerun")
 
 
+# Batches (plan §7.1): many runs of one agent in the caller's active project, acting as the caller. As for a start,
+# web-api checks agents:Run and the agents service the agent's run_permission, its writes and the caller's projects.
+@app.post(
+    "/agents/{name}/batches",
+    dependencies=_AGENTS_READ,
+    tags=["agents"],
+    summary="Start or preview an agent batch",
+    description='Body `{"selection": {...}, "input": {...}, "rerun": false, "dry_run": false}`. Runs the agent on '
+    "every file (object_id agents: source, path_prefix, extensions, mime_types, tags, has_findings, or object_ids) "
+    "or finding (finding_id agents: source, categories, min_severity, untriaged_only, triage_values, or "
+    "finding_ids) of the active project (required) that the caller can see, acting as the caller. Items this agent "
+    "already succeeded on are skipped unless rerun. With dry_run (200): matched, skipped_done, not_visible, "
+    "would_create, over_limit against AGENT_MAX_BATCH_SIZE and the worst-case spend (price null with the reason "
+    "when LiteLLM's prices can't be read); nothing is created. Without (201): batch_id and total. 422 for an agent "
+    "that takes other input, a bad selection, no active project, too many items or nothing to run; 403 without the "
+    "project or the agent's permissions; 409 while the agent is disabled or paused.",
+    status_code=201,
+)
+async def create_agent_batch(
+    name: str = Path(..., description=AGENT_NAME_DOC),
+    body: dict = Body(..., description="The selection, the runs' shared input, rerun and dry_run"),
+):
+    return await _agents_forward("POST", f"/agents/{_agent_name(name)}/batches", json_body=body)
+
+
+@app.get(
+    "/agent-batches",
+    dependencies=_AGENTS_READ,
+    tags=["agents"],
+    summary="List agent batches",
+    description="The batches the caller may see (their projects', the active project's in the web interface, within "
+    "their token's limit), newest first, with their status (running, completed, cancelled, or stopped while the "
+    "agent can't run, with the reason) and their runs counted by status. Needs agents:Run.",
+)
+async def list_agent_batches(
+    agent: str | None = Query(default=None, max_length=64, description="Only this agent's batches"),
+    status: str | None = Query(
+        default=None, max_length=16, description="Only batches in this status: running, completed, cancelled, stopped"
+    ),
+    limit: int = Query(
+        default=50, ge=1, le=200, description="At most this many batches (has_more says if there are more)"
+    ),
+    offset: int = Query(default=0, ge=0, description="Skip this many batches"),
+):
+    query = {"agent": agent, "status": status, "limit": limit, "offset": offset}
+    params = urllib.parse.urlencode({k: str(v) for k, v in query.items() if v is not None})
+    return await _agents_forward("GET", f"/agent-batches?{params}")
+
+
+@app.get(
+    "/agent-batches/{batch_id}",
+    dependencies=_AGENTS_READ,
+    tags=["agents"],
+    summary="Get an agent batch",
+    description="One batch: its selection, status, runs counted by status and its first failed runs (run id, error "
+    "kind, error); 404 when the caller may not see it. Needs agents:Run.",
+)
+async def get_agent_batch(batch_id: UUID = Path(..., description="The batch's ID")):
+    return await _agents_forward("GET", f"/agent-batches/{batch_id}")
+
+
+@app.post(
+    "/agent-batches/{batch_id}/cancel",
+    dependencies=_AGENTS_READ,
+    tags=["agents"],
+    summary="Cancel an agent batch",
+    description="Cancel a batch the caller can see, with its agent's run_permission: its queued runs are cancelled "
+    "and its running ones finish (409 once it was cancelled or has completed).",
+)
+async def cancel_agent_batch(batch_id: UUID = Path(..., description="The batch's ID")):
+    return await _agents_forward("POST", f"/agent-batches/{batch_id}/cancel")
+
+
 @app.post(
     "/chatbot/stream",
     dependencies=[Depends(require(Permission.CHATBOT_USE)), Depends(require_llm)],

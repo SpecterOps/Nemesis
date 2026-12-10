@@ -103,6 +103,10 @@ def test_routes_declare_the_expected_permissions():
         "/agent-runs/{run_id}": (Permission.AGENTS_RUN,),
         "/agent-runs/{run_id}/cancel": (Permission.AGENTS_RUN,),
         "/agent-runs/{run_id}/rerun": (Permission.AGENTS_RUN,),
+        "/agents/{name}/batches": (Permission.AGENTS_RUN,),
+        "/agent-batches": (Permission.AGENTS_RUN,),
+        "/agent-batches/{batch_id}": (Permission.AGENTS_RUN,),
+        "/agent-batches/{batch_id}/cancel": (Permission.AGENTS_RUN,),
     }
 
 
@@ -130,7 +134,8 @@ def test_the_control_routes_declare_the_permissions_of_plan_11():
 
 
 def _calls(route: APIRoute):
-    url = route.path.replace("{name}", "some-agent").replace("{run_id}", str(UUID(int=9)))
+    url = route.path.replace("{name}", "some-agent")
+    url = url.replace("{run_id}", str(UUID(int=9))).replace("{batch_id}", str(UUID(int=10)))
     return [(method, url) for method in sorted(route.methods)]
 
 

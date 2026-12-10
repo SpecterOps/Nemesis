@@ -55,17 +55,26 @@ _ACCOUNT: LiteralString = "SELECT id, kind, disabled, role_id FROM auth.users WH
 
 _SLOTS: LiteralString = "SELECT count(*) FROM agent_runs WHERE agent_name = %s AND status IN ('queued', 'running')"
 
-# The findings a finding trigger matches that have no run yet (see the module docs); the caller limits and orders them
-_MATCHING_FINDINGS: LiteralString = """
-    SELECT f.finding_id, e.project
-    FROM findings f
-    JOIN files_enriched e ON e.object_id = f.object_id
-    WHERE e.project IN (SELECT pa.project FROM auth.project_access pa WHERE pa.user_id = %(account)s)
-      AND (cardinality(%(categories)s::text[]) = 0 OR f.category = ANY (%(categories)s::text[]))
+# What a finding trigger's `categories`, `min_severity` and `untriaged_only` mean, for the finding `f` (batches.py
+# selects findings with the same words)
+FINDING_FILTER: LiteralString = """
+      (cardinality(%(categories)s::text[]) = 0 OR f.category = ANY (%(categories)s::text[]))
       AND (%(min_severity)s::int IS NULL OR f.severity >= %(min_severity)s::int)
       AND (NOT %(untriaged_only)s OR (
           f.triage_id IS NULL
           AND NOT EXISTS (SELECT 1 FROM findings_triage_history h WHERE h.finding_id = f.finding_id)))
+"""
+
+# The findings a finding trigger matches that have no run yet (see the module docs); the caller limits and orders them
+_MATCHING_FINDINGS: LiteralString = (
+    """
+    SELECT f.finding_id, e.project
+    FROM findings f
+    JOIN files_enriched e ON e.object_id = f.object_id
+    WHERE e.project IN (SELECT pa.project FROM auth.project_access pa WHERE pa.user_id = %(account)s)
+      AND """  # noqa: S608  # LiteralString parts; values are parameters
+    + FINDING_FILTER
+    + """
       AND f.origin_name <> 'agent:' || %(agent)s
       AND NOT EXISTS (
           SELECT 1 FROM agent_runs r WHERE r.agent_name = %(agent)s AND r.trigger_key = 'finding:' || f.finding_id
@@ -73,6 +82,7 @@ _MATCHING_FINDINGS: LiteralString = """
     ORDER BY f.finding_id
     LIMIT %(limit)s
 """
+)
 
 
 @dataclass

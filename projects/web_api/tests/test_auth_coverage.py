@@ -169,6 +169,10 @@ def test_data_wiping_and_account_routes_need_their_own_permissions():
         ("GET", "/agent-runs/{run_id}"),
         ("POST", "/agent-runs/{run_id}/cancel"),
         ("POST", "/agent-runs/{run_id}/rerun"),
+        ("POST", "/agents/{name}/batches"),
+        ("GET", "/agent-batches"),
+        ("GET", "/agent-batches/{batch_id}"),
+        ("POST", "/agent-batches/{batch_id}/cancel"),
     ):
         assert declared[run] == {Permission.AGENTS_RUN}, run
     assert declared[("POST", "/auth/operations")] == {Permission.SYSTEM_OPERATE}

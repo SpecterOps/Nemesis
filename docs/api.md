@@ -10,6 +10,51 @@ This documentation is automatically generated from the OpenAPI specification.
 
 ## Agents
 
+### `GET /agent-batches`
+
+List agent batches
+
+The batches the caller may see (their projects', the active project's in the web interface, within their token's limit), newest first, with their status (running, completed, cancelled, or stopped while the agent can't run, with the reason) and their runs counted by status. Needs agents:Run.
+
+**Parameters:**
+
+- `agent` (unknown, optional): Only this agent's batches
+- `status` (unknown, optional): Only batches in this status: running, completed, cancelled, stopped
+- `limit` (integer, optional): At most this many batches (has_more says if there are more)
+- `offset` (integer, optional): Skip this many batches
+
+**Returns:** 200 on success
+
+---
+
+### `GET /agent-batches/{batch_id}`
+
+Get an agent batch
+
+One batch: its selection, status, runs counted by status and its first failed runs (run id, error kind, error); 404 when the caller may not see it. Needs agents:Run.
+
+**Parameters:**
+
+- `batch_id` (string, **required**): The batch's ID
+
+**Returns:** 200 on success
+
+---
+
+### `POST /agent-batches/{batch_id}/cancel`
+
+Cancel an agent batch
+
+Cancel a batch the caller can see, with its agent's run_permission: its queued runs are cancelled and its running ones finish (409 once it was cancelled or has completed).
+
+**Parameters:**
+
+- `batch_id` (string, **required**): The batch's ID
+
+**Returns:** 200 on success
+
+---
+
 ### `GET /agent-runs`
 
 List agent runs
@@ -185,6 +230,22 @@ Body `{"paused": true, "reason": "..."}`. While on, no agent run starts; queued 
 **Request Body:** JSON object
 
 **Returns:** 200 on success
+
+---
+
+### `POST /agents/{name}/batches`
+
+Start or preview an agent batch
+
+Body `{"selection": {...}, "input": {...}, "rerun": false, "dry_run": false}`. Runs the agent on every file (object_id agents: source, path_prefix, extensions, mime_types, tags, has_findings, or object_ids) or finding (finding_id agents: source, categories, min_severity, untriaged_only, triage_values, or finding_ids) of the active project (required) that the caller can see, acting as the caller. Items this agent already succeeded on are skipped unless rerun. With dry_run (200): matched, skipped_done, not_visible, would_create, over_limit against AGENT_MAX_BATCH_SIZE and the worst-case spend (price null with the reason when LiteLLM's prices can't be read); nothing is created. Without (201): batch_id and total. 422 for an agent that takes other input, a bad selection, no active project, too many items or nothing to run; 403 without the project or the agent's permissions; 409 while the agent is disabled or paused.
+
+**Parameters:**
+
+- `name` (string, **required**): The agent's name (its definition's slug)
+
+**Request Body:** JSON object
+
+**Returns:** 201 on success
 
 ---
 

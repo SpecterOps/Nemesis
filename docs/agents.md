@@ -99,6 +99,9 @@ as the caller and the caller's active project (`X-Nemesis-Project`); the agents 
 | `POST /agents/{name}/runs` | `agents:Run`, and the agent's `run_permission` | Start a run as the caller (below) |
 | `GET /agent-runs` (filters `agent`, `status`, `object_id`, `finding_id`, `batch_id`; `limit`, `offset`), `GET /agent-runs/{id}` | `agents:Run` | The runs the caller may see (below); the list leaves out each run's snapshot, input, output and tool calls, which its detail has |
 | `POST /agent-runs/{id}/cancel`, `POST /agent-runs/{id}/rerun` | `agents:Run`, the agent's `run_permission`, and sight of the run | Cancel a queued or running run (409 once it ended), or start it again as a new run with the same input, file, finding and project, acting as the person re-running it |
+| `POST /agents/{name}/batches` (`dry_run` for the preview) | `agents:Run`, the agent's `run_permission` and the permissions its writes need | Run the agent on every file or finding of the active project that a selection matches ([Batches](#batches)) |
+| `GET /agent-batches` (filters `agent`, `status`; `limit`, `offset`), `GET /agent-batches/{id}` | `agents:Run` | The batches the caller may see (in their projects, as for runs), with their status, their runs counted by status and, in the detail, the first failed runs |
+| `POST /agent-batches/{id}/cancel` | `agents:Run`, the agent's `run_permission`, and sight of the batch | Cancel the batch's queued runs; running ones finish |
 
 **The global pause.** Either source pauses every agent: the `AGENTS_PAUSED` setting or the switch. Switching the
 switch off doesn't lift the setting. While paused, no run is claimed and no trigger queues one; a run started by hand
@@ -142,6 +145,63 @@ run the caller can't see is answered 404, as one that doesn't exist.
 **Resuming a paused agent.** An agent the breaker or a spent budget paused stays paused, with the reason shown, until
 someone with `settings:Manage` resumes it. Resuming a spent agent before its budget period has turned over pauses it
 again at its next run.
+
+### Batches
+
+A batch runs one agent on many files or findings at once ("everything from this host that matches"): one request
+creates one ordinary run per item, and every limit, retry and budget above applies to each of them. Only agents that
+take a file (`input_kind` `object_id`) or a finding (`finding_id`) can be batched; any other agent is refused (422).
+The body of `POST /api/agents/{name}/batches` is `{"selection": {...}, "input": {...}, "rerun": false, "dry_run":
+false}`:
+
+| The agent takes | `selection` (every field given must match; a list matches any of its values) |
+| --- | --- |
+| a file | `source`, `path_prefix`, `extensions` (with or without the dot, any case), `mime_types` (any case), `tags` (any of them), `has_findings` (true or false); or an explicit `object_ids` list |
+| a finding | `source`, `categories`, `min_severity`, `untriaged_only` (never triaged), `triage_values` (the latest triage: `true_positive`, `false_positive`, `needs_review`, `not_triaged`, `error`); or an explicit `finding_ids` list |
+
+The words are the `file` and `finding` triggers' (plus `source`, `path_prefix` and `triage_values`). An explicit list
+takes no filter beside it, and an empty selection matches everything in the project. `input` is what every run shares
+besides its item: `target_language` for a file agent (the translator).
+
+- **It runs as you, in your active project.** The active project is required (422 without one; 403 if it isn't one of
+  yours, or is outside your API token's project limit). The selection only matches items in that project that you can
+  see, and every run acts as you within your token's limit, so it can do no more than you could. Explicit ids in
+  another project, that you can't see or that don't exist are left out and only counted (`not_visible`), never named.
+  Starting a batch is refused up front, like a run, when you lack the agent's `run_permission` or a permission its
+  writes need (403), and while the agent is disabled or paused (409).
+- **Preview first.** With `"dry_run": true` nothing is created, and the answer (200) says how many items match
+  (`matched`), how many are skipped (`skipped_done`), how many explicit ids were left out (`not_visible`), how many runs
+  it would create (`would_create`), whether that is over the cap (`over_limit`, `max_batch_size`), and the worst-case
+  spend: `worst_case.tokens` is the runs times the agent's token limit per run (`max_total_tokens`, per attempt; a
+  retry after a transient error could add to it), and `worst_case.price` prices that at the model's dearest token
+  (input or output) from LiteLLM's `/model/info`. Reading prices needs LiteLLM's admin key: in `single` key mode with
+  only `LITELLM_API_KEY` (a LiteLLM you don't run), or when LiteLLM can't be read or has no price for the model,
+  `price` is `null` and `price_unavailable` says why; the preview still answers. The preview counts with the same query
+  as the create, so it creates what the preview said (unless files or findings arrived in between).
+- **The size cap.** A batch that would create more than `AGENT_MAX_BATCH_SIZE` runs (1000; `nemesis.toml` `[llm]`, or
+  the Helm values) is refused (422, with the preview's counts) and nothing is created: narrow the selection. A
+  selection with nothing to run is refused the same way.
+- **Done items.** Items this agent already has a `succeeded` run for (from any batch or start) are skipped, unless the
+  request sets `"rerun": true`. Re-running an agent that writes a transform replaces its earlier transform. Creating
+  the same request twice makes two batches; within one batch an item gets one run.
+- **Pacing.** A batch's runs are queued at batch priority: runs a person waits on and triggered runs (the finding
+  validator's triage) are claimed first, so a large batch never holds up triage. They run within the agent's
+  `max_concurrent_runs` and `AGENTS_MAX_CONCURRENT_RUNS`, and are exempt from `max_runs_per_hour`, which is there to
+  stop trigger storms; the size cap and the agent's budget bound a batch instead.
+- **Status.** `running` while runs are queued or running; `completed` once none is; `cancelled` once cancelled; and
+  `stopped`, with `stopped_reason`, while runs are queued but the agent can't run them: it is paused (the breaker, a
+  spent budget), disabled or deleted, or every agent is paused. Its queued runs wait, and the batch is `running` again
+  once the agent is resumed (or cancel it). The counts per run status (`runs`) come from the batch's runs; the detail
+  (`GET /api/agent-batches/{id}`) also lists the first 20 failed runs with their error kind and error, and the runs
+  themselves are listed by `GET /api/agent-runs?batch_id=`.
+- **Cancel.** `POST /api/agent-batches/{id}/cancel` cancels the batch's queued runs and lets running ones finish; it
+  needs the agent's `run_permission` and sight of the batch, and is refused (409) once the batch was cancelled or has
+  completed.
+- **Who sees which batch.** As for runs: a caller with `agents:Run` sees the batches in their projects (within their
+  API token's project limit, and only the active project's in the web interface); another is answered 404.
+
+Not in this version: starting a batch through MCP (`run_agent` starts one run), and combining a batch's results into
+one report (run a second agent over the source afterwards).
 
 ### How a run is built
 

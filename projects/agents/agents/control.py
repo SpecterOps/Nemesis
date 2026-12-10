@@ -199,6 +199,27 @@ def parse_run_input(defn: AgentDefinition, raw: Any, max_text_bytes: int) -> Run
     return RunInput(report)
 
 
+def extra_input(defn: AgentDefinition, raw: Any) -> dict[str, Any]:
+    """RAW as the input every run of a batch of DEFN shares: only the values its input kind takes besides the item
+    itself (`target_language` for a file agent). Raises RunInputError naming what is wrong."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise RunInputError("input must be an object")
+    allowed = _EXTRA_INPUT[defn.input_kind]
+    unknown = sorted(set(raw) - allowed)
+    if unknown:
+        takes = ", ".join(sorted(allowed)) or "nothing"
+        raise RunInputError(
+            f"A batch's input for {defn.display_name} takes {takes} (the items come from the selection), "
+            f"not {', '.join(unknown)}"
+        )
+    extras: dict[str, Any] = {}
+    if raw.get("target_language") is not None:
+        extras["target_language"] = _text(raw["target_language"], "target_language", MAX_TARGET_LANGUAGE_CHARS)
+    return extras
+
+
 # --- what the definitions routes answer ---
 
 

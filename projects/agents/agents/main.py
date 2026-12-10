@@ -16,7 +16,7 @@ from uuid import UUID
 import asyncpg
 import psycopg
 import structlog
-from agents import control, definitions, limits, runs, wakeup
+from agents import batches, control, definitions, limits, runs, wakeup
 from agents.helpers import get_litellm_token
 from agents.keys import AgentKeys, DaprKeyStore, KeyMode, key_mode
 from agents.model_manager import ModelManager
@@ -737,6 +737,141 @@ async def rerun_agent_run(run_id: UUID, principal: Principal = RunsAgents):
         raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
     logger.info("Agent run re-run", run_id=created.run_id, rerun_of=run_id, agent=defn.name, user=principal.username)
     return {"run_id": str(created.run_id), "rerun_of": str(run_id), "status": runs.QUEUED, "done": False}
+
+
+# --- batches (plan §7.1): many runs of one agent, as the starter, in their active project ---
+
+
+class BatchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    selection: dict[str, Any] = Field(default_factory=dict)  # batches.FileSelection or FindingSelection
+    input: dict[str, Any] = Field(default_factory=dict)  # what every run's input holds besides its item
+    rerun: bool = False  # also the items this agent already succeeded on
+    dry_run: bool = False  # only say what it would do
+
+
+async def _model_price(model: str) -> batches.Price:
+    """MODEL's dearest token price from LiteLLM, or why it is unknown (tests replace this)."""
+    return await batches.model_price(model, load_settings(LlmSettings))
+
+
+# web-api checks agents:Run; the agent's run_permission and the permissions its writes need are checked here
+@app.post("/agents/{name}/batches", status_code=201)
+async def create_agent_batch(name: str, request: BatchRequest, principal: Principal = RunsAgents):
+    """Run agent NAME on every file or finding of the caller's active project that the selection matches, acting as
+    the caller. With dry_run: how many match, are skipped (already succeeded, unless rerun) and would run, whether
+    that is over AGENT_MAX_BATCH_SIZE, and the worst-case spend; nothing is created. Without: the batch and its
+    queued runs (201). 422 for an agent that can't be batched, a bad selection, no active project, too many items or
+    nothing to run; 403 for a project that isn't the caller's, or without the agent's permissions; 409 while the
+    agent is disabled or paused."""
+    defn = await _definition(name, principal)
+    try:
+        selection = batches.parse_selection(defn, request.selection)
+        extras = control.extra_input(defn, request.input)
+    except (batches.SelectionError, control.RunInputError) as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    project = principal.active_project
+    if project is None:
+        raise HTTPException(
+            status_code=422, detail="A batch runs in one project: name the active project (X-Nemesis-Project)"
+        )
+    settings = _runtime().settings
+    async with _connect() as conn:
+        if not await batches.project_visible(conn, principal, project):
+            raise HTTPException(
+                status_code=403, detail=f"Project '{project}' does not exist or you are not assigned to it"
+            )
+        if request.dry_run:
+            plan = await batches.preview(conn, defn, settings, principal, project, selection, rerun=request.rerun)
+            price = await _model_price(defn.model) if plan.would_create else batches.Price(0.0)
+            answer = {
+                "agent": defn.name,
+                "project": project,
+                "dry_run": True,
+                **plan.as_dict(),
+                "worst_case": batches.worst_case(defn, settings, plan, price),
+            }
+            return JSONResponse(answer, status_code=200)
+        try:
+            created = await batches.create(
+                conn, defn, settings, principal, project, selection, input=extras, rerun=request.rerun
+            )
+        except batches.BatchRefused as e:
+            return JSONResponse({"detail": str(e), **e.plan.as_dict()}, status_code=422)
+    logger.info(
+        "Agent batch created", agent=name, batch_id=created.batch_id, runs=created.total, user=principal.username
+    )
+    return {
+        "batch_id": str(created.batch_id),
+        "agent": defn.name,
+        "project": project,
+        "total": created.total,
+        "status": batches.RUNNING,
+        **created.plan.as_dict(),
+    }
+
+
+@app.get("/agent-batches")
+async def list_agent_batches(
+    principal: Principal = RunsAgents,
+    agent: str | None = Query(default=None, max_length=64),
+    status: str | None = Query(default=None, max_length=16),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+):
+    """The batches the caller may see (in their projects, within their token's limit), newest first, with their status
+    and their runs counted by status."""
+    if status is not None and status not in batches.STATUSES:
+        raise HTTPException(status_code=422, detail=f"status must be one of {', '.join(sorted(batches.STATUSES))}")
+    async with _connect() as conn:
+        pause = (await limits.global_pause(conn, _runtime().settings)).describe()
+        rows = await batches.list_batches(
+            conn, principal, global_pause=pause, agent=agent, status=status, limit=limit + 1, offset=offset
+        )
+    return {"batches": rows[:limit], "limit": limit, "offset": offset, "has_more": len(rows) > limit}
+
+
+@app.get("/agent-batches/{batch_id}")
+async def get_agent_batch(batch_id: UUID, principal: Principal = RunsAgents):
+    """One batch: its status, its runs counted by status and its first failed runs (run id, error kind, error). 404
+    when there is none or the caller may not see it (the same answer)."""
+    async with _connect() as conn:
+        pause = (await limits.global_pause(conn, _runtime().settings)).describe()
+        batch = await batches.get_batch(conn, principal, batch_id, global_pause=pause)
+    if batch is None:
+        raise HTTPException(status_code=404, detail=f"Batch {batch_id} not found")
+    return batch
+
+
+# As for a run, web-api checks agents:Run and the batch's agent's run_permission is checked here
+@app.post("/agent-batches/{batch_id}/cancel")
+async def cancel_agent_batch(batch_id: UUID, principal: Principal = RunsAgents):
+    """Cancel a batch the caller can see, with its agent's run_permission: its queued runs are cancelled and its
+    running ones finish. 404 when it can't be seen; 409 when it was cancelled or has completed."""
+    async with _connect() as conn:
+        pause = (await limits.global_pause(conn, _runtime().settings)).describe()
+        batch = await batches.get_batch(conn, principal, batch_id, global_pause=pause)
+        if batch is None:
+            raise HTTPException(status_code=404, detail=f"Batch {batch_id} not found")
+        defn = await definitions.load(conn, batch["agent_name"])
+        permission = defn.run_permission if defn else await batches.run_permission(conn, batch_id)
+        permission = permission or Permission.AGENTS_RUN.value
+        if not principal.has(Permission(permission)):
+            raise HTTPException(
+                status_code=403,
+                detail=f"Cancelling a {batch['agent_name']} batch needs {permission}. Missing permission: {permission}",
+            )
+        try:
+            result = await batches.cancel(conn, principal, batch_id)
+        except batches.AlreadyEnded as e:
+            raise HTTPException(status_code=409, detail=str(e)) from e
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"Batch {batch_id} not found")
+    logger.info(
+        "Agent batch cancelled", batch_id=batch_id, agent=batch["agent_name"], user=principal.username, **result
+    )
+    return {"batch_id": str(batch_id), "status": batches.CANCELLED, **result}
 
 
 # The routes that start the file agents keep their old answer ({success, run_id, message}); the run's ID is now an

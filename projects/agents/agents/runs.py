@@ -259,7 +259,7 @@ async def still_mine(conn: AsyncConnection, run_id: UUID, worker_id: str) -> boo
 # --- what a caller may see ---
 
 
-async def _name_caller(conn: AsyncConnection, principal: Principal) -> None:
+async def name_caller(conn: AsyncConnection, principal: Principal) -> None:
     """Name PRINCIPAL for the current transaction, as common.auth.scoped.set_caller does on a sync connection: the
     settings auth.current_projects() reads."""
     limit = principal.project_limit
@@ -337,7 +337,7 @@ async def list_runs(
         "offset": max(0, offset),
     }
     async with conn.transaction():
-        await _name_caller(conn, principal)
+        await name_caller(conn, principal)
         async with conn.cursor(row_factory=dict_row) as cur:
             await cur.execute(_LIST, params)
             return await cur.fetchall()
@@ -346,7 +346,7 @@ async def list_runs(
 async def get_run(conn: AsyncConnection, principal: Principal, run_id: UUID) -> dict[str, Any] | None:
     """The run RUN_ID, or None when there is none or PRINCIPAL may not see it (the same answer)."""
     async with conn.transaction():
-        await _name_caller(conn, principal)
+        await name_caller(conn, principal)
         async with conn.cursor(row_factory=dict_row) as cur:
             await cur.execute(_GET, {**_visibility(principal), "id": run_id})
             return await cur.fetchone()
@@ -377,7 +377,7 @@ async def cancel_run(conn: AsyncConnection, run_id: UUID, principal: Principal |
     params: dict[str, Any] = {"id": run_id, "scoped": principal is not None, **visibility}
     async with conn.transaction():
         if principal is not None:
-            await _name_caller(conn, principal)
+            await name_caller(conn, principal)
         cur = await conn.execute(_CANCEL, params)
         row = await cur.fetchone()
     return row[0] if row else None

@@ -273,6 +273,14 @@ EDITOR = (Permission.AGENTS_RUN, Permission.SETTINGS_MANAGE)
         ("GET", f"/agent-runs/{RUN}", f"/agent-runs/{RUN}", None),
         ("POST", f"/agent-runs/{RUN}/cancel", f"/agent-runs/{RUN}/cancel", None),
         ("POST", f"/agent-runs/{RUN}/rerun", f"/agent-runs/{RUN}/rerun", None),
+        (
+            "POST",
+            "/agents/translator/batches",
+            "/agents/translator/batches",
+            {"selection": {"extensions": ["docx"]}, "dry_run": True},
+        ),
+        ("GET", f"/agent-batches/{RUN}", f"/agent-batches/{RUN}", None),
+        ("POST", f"/agent-batches/{RUN}/cancel", f"/agent-batches/{RUN}/cancel", None),
     ],
 )
 def test_each_control_route_goes_out_as_the_caller_with_the_active_project(
@@ -297,6 +305,37 @@ def test_a_start_may_wait_for_its_run(as_user, pool, upstream):
     with signed_in_as(make_principal(Permission.AGENTS_RUN)):
         as_user.post("/agents/translator/runs", json={"input": {"object_id": OID}, "wait_seconds": 60})
     assert upstream.call_args.kwargs["timeout"] == main.AGENT_START_TIMEOUT > 60
+
+
+def test_the_batches_list_forwards_its_filters_and_checks_them(as_user, pool, upstream):
+    with signed_in_as(make_principal(Permission.AGENTS_RUN, active_project="alpha")):
+        response = as_user.get("/agent-batches", params={"agent": "translator", "status": "stopped"})
+        assert response.status_code == 200
+        assert upstream.call_args.args[1] == (
+            f"{main.AGENTS_APP_URL}/agent-batches?agent=translator&status=stopped&limit=50&offset=0"
+        )
+        assert upstream.call_args.kwargs["headers"]["X-Nemesis-Project"] == "alpha"
+        assert as_user.get("/agent-batches", params={"limit": 500}).status_code == 422
+        assert as_user.get("/agent-batches/not-a-uuid").status_code == 422
+        assert as_user.post("/agent-batches/not-a-uuid/cancel").status_code == 422
+    assert upstream.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        (200, {"dry_run": True, "matched": 3, "would_create": 3, "worst_case": {"price": None}}),
+        (201, {"batch_id": RUN, "total": 3, "status": "running"}),
+        (403, {"detail": "Project 'beta' does not exist or you are not assigned to it"}),
+        (409, {"detail": "Text Translator is paused: Budget spent"}),
+        (422, {"detail": "The selection would start 1200 runs", "would_create": 1200, "over_limit": True}),
+    ],
+)
+def test_a_batchs_answer_passes_through(as_user, pool, upstream, status, body):
+    upstream.return_value = answer(status, body)
+    with signed_in_as(make_principal(Permission.AGENTS_RUN, active_project="alpha")):
+        response = as_user.post("/agents/translator/batches", json={"selection": {}})
+    assert response.status_code == status and response.json() == body
 
 
 def test_the_runs_list_forwards_its_filters(as_user, pool, upstream):
@@ -347,6 +386,7 @@ def test_a_name_that_is_not_an_agents_never_reaches_the_agents_service(as_user, 
     with signed_in_as(make_principal(*EDITOR)):
         assert as_user.get(f"/agents/definitions/{name}").status_code == 404
         assert as_user.post(f"/agents/{name}/runs", json={"input": {}}).status_code == 404
+        assert as_user.post(f"/agents/{name}/batches", json={"selection": {}}).status_code == 404
     upstream.assert_not_called()
 
 
@@ -357,6 +397,8 @@ def test_a_name_that_is_not_an_agents_never_reaches_the_agents_service(as_user, 
         ("PUT", "/agents/pause", Permission.AGENTS_RUN),
         ("POST", "/agents/translator/runs", Permission.SETTINGS_MANAGE),
         ("GET", "/agent-runs", Permission.SETTINGS_MANAGE),
+        ("POST", "/agents/translator/batches", Permission.SETTINGS_MANAGE),
+        ("GET", "/agent-batches", Permission.SETTINGS_MANAGE),
     ],
 )
 def test_a_control_route_mints_no_token_without_its_permission(as_user, pool, upstream, method, path, held):
@@ -371,4 +413,5 @@ def test_the_control_routes_are_refused_without_the_llm_services(as_user, pool, 
     with signed_in_as(make_principal(*EDITOR)):
         assert as_user.get("/agents/definitions").status_code == 404
         assert as_user.get("/agent-runs").status_code == 404
+        assert as_user.get("/agent-batches").status_code == 404
     upstream.assert_not_called()
