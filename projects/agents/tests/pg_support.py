@@ -34,6 +34,7 @@ async def connect():
 
 async def reset(conn: psycopg.AsyncConnection) -> None:
     await conn.execute("TRUNCATE agent_runs, agent_batches, agent_spend, agent_definitions CASCADE")
+    await conn.execute("DELETE FROM agent_global_pause")
     await conn.execute("DELETE FROM findings WHERE origin_name LIKE 'agents-test-%' OR origin_name LIKE 'agent:%'")
     await conn.execute("DELETE FROM files_enriched WHERE source LIKE 'agents-test-%'")
     await conn.execute("DELETE FROM auth.users WHERE username LIKE 'agents-test-%'")

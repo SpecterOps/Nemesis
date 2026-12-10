@@ -48,6 +48,7 @@ from agents.schemas import (
 )
 from agents.settings import TaskSettings
 from agents.triage_text import fit_triage_text
+from common.auth.permissions import Permission
 from common.helpers import jsonb_dumps
 from common.models import FileObject, FindingCategory, FindingOrigin, Transform
 from common.settings import load_settings
@@ -457,10 +458,12 @@ def register() -> None:
     hooks.register_input_builder("finding_triage", finding_triage)
     hooks.register_input_builder("report_data", report_data)
     hooks.register_input_builder("translation_text", translation_text)
-    hooks.register_output_handler("triage", triage)
+    hooks.register_output_handler("triage", triage, [Permission.FINDINGS_TRIAGE])
     hooks.register_failure_handler("triage", triage_failed)
-    hooks.register_output_handler("translation", translation)
-    hooks.register_output_handler("credential_analysis", credential_analysis)
+    hooks.register_output_handler("translation", translation, [Permission.TRANSFORMS_CREATE])
+    hooks.register_output_handler(
+        "credential_analysis", credential_analysis, [Permission.TRANSFORMS_CREATE, Permission.FINDINGS_CREATE]
+    )
 
 
 register()

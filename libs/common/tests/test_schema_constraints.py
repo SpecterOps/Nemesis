@@ -175,7 +175,7 @@ def test_nemesis_api_may_add_tag_names():
 
 # --- the agents' tables: the owner only ------------------------------------------------------------------------------
 
-AGENT_TABLES = ("agent_definitions", "agent_runs", "agent_batches", "agent_spend")
+AGENT_TABLES = ("agent_definitions", "agent_runs", "agent_batches", "agent_spend", "agent_global_pause")
 
 
 def test_agent_runs_statuses_priorities_and_error_kinds_are_checked():
@@ -235,13 +235,19 @@ def test_the_agent_tables_have_row_level_security_no_policy_and_no_grant_but_the
         assert not re.search(rf"CREATE POLICY \w+ ON {table}\b", SCHEMA)
         assert not re.search(rf"GRANT [^;]*\bON (TABLE )?[^;]*\b{table}\b", SCHEMA), table
     revoke = (
-        "REVOKE ALL ON agent_definitions, agent_runs, agent_batches, agent_spend\n"
+        "REVOKE ALL ON agent_definitions, agent_runs, agent_batches, agent_spend, agent_global_pause\n"
         "    FROM PUBLIC, nemesis_api, mcp_readonly, chatbot_readonly;"
     )
     revoke_sequence = (
         "REVOKE ALL ON SEQUENCE agent_spend_id_seq FROM PUBLIC, nemesis_api, mcp_readonly, chatbot_readonly;"
     )
     assert SCHEMA.index(revoke) > last_grant and SCHEMA.index(revoke_sequence) > last_grant
+
+
+def test_the_global_agent_pause_is_one_row():
+    pause = table_columns("agent_global_pause")
+    assert "CHECK (id = 1)" in pause["id"]
+    assert "NOT NULL DEFAULT FALSE" in pause["paused"]
 
 
 def test_agent_definitions_keep_their_updated_at():

@@ -37,6 +37,7 @@ SUCCEEDED, FAILED, CANCELLED, BUDGET_EXCEEDED, SKIPPED = (
     "skipped",
 )
 FINAL_STATUSES = frozenset({SUCCEEDED, FAILED, BUDGET_EXCEEDED, SKIPPED})
+STATUSES = frozenset({QUEUED, RUNNING, CANCELLED}) | FINAL_STATUSES
 ERROR_KINDS = frozenset({"transient", "model", "limit", "tool", "internal"})
 
 # Who is waiting: 0 a person (manual, run_agent, chat), 1 a trigger, 2 a batch

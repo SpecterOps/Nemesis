@@ -13,7 +13,9 @@ except the values in TRUSTED_VALUES. It raises NothingToDo when there is nothing
 **An output handler** is `async (run, output, ctx) -> dict | None`: it writes what the run's output means, as today
 (Phase 1: a direct write; Phase 3 moves it to MCP tools, D11). What it returns is recorded on the run as one entry of
 `tool_calls`. It runs inside the runner after the model calls, so a failure ends the run as `tool` without a retry,
-and the model calls are not made again.
+and the model calls are not made again. Each handler is registered with the permissions its writes need
+(`HANDLER_PERMISSIONS`): a run acts as the person who started it, so starting one (or re-running it) is refused up front
+when that person lacks one of them (plan §9), instead of the run spending tokens and failing at its handler.
 
 **A failure handler** is `async (run, outcome, ctx) -> None`, registered under an output handler's name: it runs once
 a run of an agent with that output handler has ended for good as `failed` or `budget_exceeded` (not when it is retried,
@@ -26,7 +28,7 @@ until step 4 or Phase 3 (a definition naming it fails before any model call).
 
 import json
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -34,6 +36,7 @@ from uuid import UUID
 import structlog
 from agents import task_io
 from agents.settings import RuntimeSettings
+from common.auth.permissions import Permission
 from psycopg.rows import dict_row
 
 if TYPE_CHECKING:
@@ -60,6 +63,8 @@ RAW_DATA_CHARS = 20_000
 INPUT_BUILDERS: dict[str, Hook] = {}
 OUTPUT_HANDLERS: dict[str, Hook] = {}
 FAILURE_HANDLERS: dict[str, Hook] = {}  # by output handler name
+# The permissions each output handler's writes need, by its name (empty: it writes nothing)
+HANDLER_PERMISSIONS: dict[str, frozenset[Permission]] = {}
 # A built-in agent may name a Pydantic class instead of a JSON Schema for its output: the schema's
 # `x-nemesis-output-type` key holds the name registered here
 OUTPUT_TYPES: dict[str, type] = {}
@@ -111,8 +116,15 @@ def register_input_builder(name: str, hook: Hook) -> None:
     INPUT_BUILDERS[name] = hook
 
 
-def register_output_handler(name: str, hook: Hook) -> None:
+def register_output_handler(name: str, hook: Hook, permissions: Iterable[Permission] = ()) -> None:
+    """Register HOOK as the output handler NAME, whose writes need PERMISSIONS (checked when a run is started)."""
     OUTPUT_HANDLERS[name] = hook
+    HANDLER_PERMISSIONS[name] = frozenset(permissions)
+
+
+def handler_permissions(name: str) -> frozenset[Permission]:
+    """The permissions the output handler NAME's writes need (none for an unknown name: validation refuses it)."""
+    return HANDLER_PERMISSIONS.get(name, frozenset())
 
 
 def register_failure_handler(output_handler: str, hook: Hook) -> None:
@@ -255,5 +267,5 @@ register_input_builder("none", _nothing)
 register_input_builder("file_text", file_text)
 register_input_builder("finding_summary", finding_summary)
 register_output_handler("none", _nothing)
-register_output_handler("transform", transform)
-register_output_handler("findings", _placeholder("output_handler", "findings"))
+register_output_handler("transform", transform, [Permission.TRANSFORMS_CREATE])
+register_output_handler("findings", _placeholder("output_handler", "findings"), [Permission.FINDINGS_CREATE])

@@ -10,7 +10,8 @@ Each pass:
    `next_attempt_at` has passed and that have attempts left, of enabled, unpaused agents under their
    `max_concurrent_runs` (and, in single-key mode, their budget), within AGENTS_MAX_CONCURRENT_RUNS across every
    replica, by priority then age, FOR UPDATE SKIP LOCKED; and sets them running, spends an attempt, and takes the
-   lease. Nothing is claimed while AGENTS_PAUSED is set.
+   lease. Nothing is claimed while the global pause is on: the AGENTS_PAUSED setting, or the switch every replica
+   shares (agent_global_pause, read in the claim's own statement).
 
 Each claimed run is an asyncio task calling the injected `execute(run)` (the runner, step 3b), which returns a
 `RunOutcome` or raises (classified by limits.classify). A transient failure with attempts left is queued again after
@@ -63,6 +64,7 @@ _CLAIM: LiteralString = (
                COALESCE((d.limits ->> 'max_concurrent_runs')::int, %(default_concurrency)s) - COALESCE(r.n, 0) AS free
         FROM agent_definitions d LEFT JOIN running r ON r.agent_name = d.name
         WHERE d.enabled AND d.paused_reason IS NULL
+          AND NOT EXISTS (SELECT 1 FROM agent_global_pause g WHERE g.paused)
           AND (NOT %(enforce_budget)s OR COALESCE((
                 SELECT sum(s.cost) FROM agent_spend s
                 WHERE s.agent_name = d.name AND s.created_at > CURRENT_TIMESTAMP - """  # noqa: S608  # LiteralString parts

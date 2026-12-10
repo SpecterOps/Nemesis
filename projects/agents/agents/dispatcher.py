@@ -17,7 +17,7 @@ selects the findings that match the trigger and have no run of this agent yet, a
   the next ones follow at once.
 
 An agent whose service account is missing, disabled, not a service account or without a role starts nothing; so does a
-disabled or paused agent and the global pause. `dispatch_status(name)` says why, for the agents page (step 4).
+disabled or paused agent and the global pause (the AGENTS_PAUSED setting or the switch, read at each pass). `dispatch_status(name)` says why, for the agents page (step 4).
 
 Wake-ups: `Dispatcher.wake()` runs a pass now (thread-safe); the loop also passes every TICK_SECONDS. The handlers for
 the pub/sub topics (`on_finding_alert`, `on_workflow_completed`, `on_mcp_action_decided`, `on_run_request`) only call
@@ -194,6 +194,7 @@ class Dispatcher:
         created: dict[str, int] = {}
         seen: set[str] = set()
         async with self.connect() as conn:
+            paused = (await limits.global_pause(conn, self.settings)).describe()
             cur = await conn.execute("SELECT name FROM agent_definitions ORDER BY name")
             names = [row[0] for row in await cur.fetchall()]
             for name in names:
@@ -209,7 +210,7 @@ class Dispatcher:
                 if defn is None or not any(isinstance(t, FindingTrigger) for t in defn.triggers):
                     continue
                 seen.add(name)
-                count = await self._dispatch_agent(conn, defn)
+                count = await self._dispatch_agent(conn, defn, paused)
                 if count:
                     created[name] = count
         for stale in set(self.statuses) - seen:
@@ -223,9 +224,9 @@ class Dispatcher:
         if not can_dispatch and (previous is None or previous.reason != reason):
             logger.warning("An agent's triggers start nothing", agent=agent, reason=reason)
 
-    async def _dispatch_agent(self, conn: AsyncConnection, defn: AgentDefinition) -> int:
-        if limits.globally_paused(self.settings):
-            self._record(defn.name, False, "All agents are paused (AGENTS_PAUSED)")
+    async def _dispatch_agent(self, conn: AsyncConnection, defn: AgentDefinition, paused: str | None) -> int:
+        if paused is not None:  # the global pause (the setting or the switch)
+            self._record(defn.name, False, paused)
             return 0
         if not defn.enabled:
             self._record(defn.name, False, "The agent is disabled")

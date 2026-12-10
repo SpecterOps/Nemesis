@@ -58,13 +58,76 @@ the inference budget:
   `AGENT_MAX_DEPTH` (2) bounds agents launching agents, and `AGENT_MAX_BATCH_SIZE` (1000) one batch.
 - **The breaker.** After `AGENT_BREAKER_THRESHOLD` failed runs in a row (5), the agent is paused with the reason. It
   stays paused until someone resumes it; its count starts again from there.
-- **The global pause.** With `AGENTS_PAUSED` set to `true`, no agent run starts. Queued runs wait.
+- **The global pause.** With `AGENTS_PAUSED` set to `true`, or the pause switch on (`PUT /api/agents/pause`, see
+  [Controlling the agents](#controlling-the-agents)), no agent run starts. Queued runs wait.
 - **Budgets.** Each agent has a budget, `AGENT_MAX_BUDGET` US dollars per `AGENT_BUDGET_DURATION` ($10 per `30d`)
   unless its definition sets its own, within `LLM_MAX_BUDGET` for all agents together. A spent agent is paused with
   the reason. How the budget is kept depends on the LiteLLM key mode below.
 - **Leases and shutdown.** A worker holds a run for `AGENT_LEASE_SECONDS` (120) without renewing it before another
   may take it up. On stop, running runs get `AGENT_SHUTDOWN_GRACE_SECONDS` (8, within Docker Compose's 10 second stop
   timeout) to end; the rest are run again at the next start.
+
+### Controlling the agents
+
+The agents, their runs and the global pause are managed through web-api (`/api/...`, [API docs](api.md#agents)),
+which checks the caller's permission, then forwards the request to the agents service with a two-minute token acting
+as the caller and the caller's active project (`X-Nemesis-Project`); the agents service checks again and its answer
+(status code and error) comes back as it is.
+
+| Route | Needs | Does |
+| --- | --- | --- |
+| `GET /agents/definitions`, `GET /agents/definitions/{name}` | `agents:Run` | Each definition with what is in effect (limits and budget with the defaults filled in, the write policy after the untrusted-read rule, the permissions its writes need), its status (enabled, why it is paused, the global pause, why its triggers start nothing), its spend over its budget period (from LiteLLM per key, or from the spend recorded per run with one key) and its runs (queued, running, and how many of those that ended in the last 24 hours failed) |
+| `POST /agents/definitions`, `PUT /agents/definitions/{name}` | `settings:Manage` | Save a definition. Every problem is listed (422, `problems`). A new one is UI-defined: it may name only the generic hooks (`none`, `file_text`, `finding_summary`; `none`, `transform`, `findings`). An edited built-in keeps the edit instead of its default. Naming or changing the `service_account` triggered runs act as also needs `users:Manage`, since those runs act with that account's permissions and projects |
+| `DELETE /agents/definitions/{name}` | `settings:Manage` | Delete a UI-defined agent (its runs stay). A built-in one can't be deleted (409): disable it, or reset it |
+| `POST /agents/definitions/{name}/reset` | `settings:Manage` | A built-in agent back to its default, which it follows again at every start |
+| `POST /agents/definitions/{name}/resume` | `settings:Manage` | Clear the agent's pause (after `AGENT_BREAKER_THRESHOLD` failed runs in a row, or a spent budget); its count of failed runs starts again from here |
+| `GET /agents/pause` / `PUT /agents/pause` (`{"paused": true, "reason": "..."}`) | `agents:Run` / `settings:Manage` | The global pause switch, shared by every replica of the agents service |
+| `POST /agents/{name}/runs` | `agents:Run`, and the agent's `run_permission` | Start a run as the caller (below) |
+| `GET /agent-runs` (filters `agent`, `status`, `object_id`, `finding_id`, `batch_id`; `limit`, `offset`), `GET /agent-runs/{id}` | `agents:Run` | The runs the caller may see (below); the list leaves out each run's snapshot, input, output and tool calls, which its detail has |
+| `POST /agent-runs/{id}/cancel`, `POST /agent-runs/{id}/rerun` | `agents:Run`, the agent's `run_permission`, and sight of the run | Cancel a queued or running run (409 once it ended), or start it again as a new run with the same input, file, finding and project, acting as the person re-running it |
+
+**The global pause.** Either source pauses every agent: the `AGENTS_PAUSED` setting or the switch. Switching the
+switch off doesn't lift the setting. While paused, no run is claimed and no trigger queues one; a run started by hand
+is still queued, and waits.
+
+**Starting a run.** The body is `{"input": {...}, "wait_seconds": ...}`, where the input is what the agent's
+`input_kind` takes:
+
+| `input_kind` | Input | The run works in |
+| --- | --- | --- |
+| `object_id` | `object_id` (and `target_language`) | the file's project; 404 unless the caller can see the file |
+| `finding_id` | `finding_id` | the finding's project; 404 unless the caller can see it |
+| `source` | `source` | the caller's active project, which is required |
+| `text` | `text` (at most `AGENT_MAX_TEXT_BYTES`; and `target_language`) | the active project, or none |
+| `report_data` | `report_data` (and `report_type`, `source_name`, `max_tokens`) | the active project, or none |
+
+With `wait_seconds` (at most 60) the answer waits for the run to end and carries its output (or error) and usage;
+otherwise, or if it is still going, it carries the `run_id` to follow. A disabled or paused agent takes no run (409).
+
+**The up-front refusal.** A run acts as the person who starts it, so its results are written as them. Starting or
+re-running an agent whose writes need a permission the caller lacks is refused before any run is created (403, naming
+the missing permission), instead of letting the run spend tokens and fail when it writes:
+
+| Output handler | Its writes need |
+| --- | --- |
+| `none` | nothing |
+| `transform`, `translation` (summaries, translations) | `transforms:Create` |
+| `credential_analysis` | `transforms:Create` and `findings:Create` |
+| `triage` (finding triage) | `findings:Triage` |
+| `findings` | `findings:Create` |
+
+The old routes that start the file agents (`/agents/text_summarizer`, `/agents/llm_credential_analysis`,
+`/agents/translate`) are refused the same way.
+
+**Who sees which runs.** A caller with `agents:Run` sees the runs in their projects (within their API token's
+project limit, and only the active project's in the web interface). A run with no project (a report, or text started
+without an active project) may carry data from several projects: only the person who started it and holders of
+`projects:AccessAll` see it, and never through an API token limited to projects, **not even its starter's own**. A
+run the caller can't see is answered 404, as one that doesn't exist.
+
+**Resuming a paused agent.** An agent the breaker or a spent budget paused stays paused, with the reason shown, until
+someone with `settings:Manage` resumes it. Resuming a spent agent before its budget period has turned over pauses it
+again at its next run.
 
 ### How a run is built
 

@@ -559,7 +559,7 @@ def test_mcp_readonly_is_granted_exactly_the_allowed_list_and_nothing_else():
     # No dpapi, auth, settings or workflow tables
     for forbidden in (
         "dpapi.", "auth.", "agent_prompts", "alert_settings", "workflows", "yara_rules", "mcp_actions",
-        "agent_definitions", "agent_runs", "agent_batches", "agent_spend",
+        "agent_definitions", "agent_runs", "agent_batches", "agent_spend", "agent_global_pause",
     ):  # fmt: skip
         assert not any(forbidden in t for t in tables), forbidden
 

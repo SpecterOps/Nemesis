@@ -479,11 +479,16 @@ _RESET = sql.SQL(
 ).format(_COLS, _PARAMS, _SET_EXCLUDED)
 
 
-async def load(conn: AsyncConnection, name: str) -> AgentDefinition | None:
-    """The definition NAME, or None."""
+async def load_row(conn: AsyncConnection, name: str) -> dict[str, Any] | None:
+    """The stored row NAME as it is, unvalidated (for showing a row that no longer passes), or None."""
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(sql.SQL("{} WHERE name = %s").format(_SELECT), (name,))
-        row = await cur.fetchone()
+        return await cur.fetchone()
+
+
+async def load(conn: AsyncConnection, name: str) -> AgentDefinition | None:
+    """The definition NAME, or None."""
+    row = await load_row(conn, name)
     return from_row(row) if row else None
 
 

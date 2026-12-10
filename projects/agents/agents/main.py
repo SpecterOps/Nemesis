@@ -16,20 +16,21 @@ from uuid import UUID
 import asyncpg
 import psycopg
 import structlog
-from agents import definitions, runs
+from agents import control, definitions, limits, runs, wakeup
 from agents.helpers import get_litellm_token
 from agents.keys import AgentKeys, DaprKeyStore, KeyMode, key_mode
 from agents.model_manager import ModelManager
 from agents.phoenix_cost_sync import sync_pricing_to_phoenix
 from agents.prompt_manager import PromptManager
 from agents.runtime import Runtime, build_runtime
-from agents.settings import LlmSettings, PhoenixSettings, RuntimeSettings, Settings, get_settings
+from agents.settings import LlmSettings, PhoenixSettings, RuntimeSettings, Settings, TaskSettings, get_settings
 from agents.task_io import get_storage
 from agents.worker import connect_with
 from common.auth.access import file_visible
 from common.auth.deps import Authenticator, bind_caller, internal, public, require
 from common.auth.permissions import Permission
 from common.auth.principal import Principal
+from common.auth.scoped import set_caller
 from common.auth.tokens import AGENTS_AUDIENCE
 from common.db import get_postgres_connection_str
 from common.env_hints import warn_unknown_env
@@ -38,8 +39,9 @@ from common.log_safety import mask
 from common.queues import ALERTING_FINDING_ALERT_TOPIC, MCP_ACTION_DECIDED_TOPIC, WORKFLOW_MONITOR_COMPLETED_TOPIC
 from common.settings import load_settings
 from dapr.ext.fastapi import DaprApp
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Body, Depends, FastAPI, HTTPException, Query
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
 
 from .logger import configure_logging
 
@@ -171,6 +173,7 @@ app = FastAPI(lifespan=lifespan, dependencies=[Depends(authenticator), Depends(b
 dapr_app = DaprApp(app)
 
 RunsAgents = Depends(require(Permission.AGENTS_RUN))
+ManagesSettings = Depends(require(Permission.SETTINGS_MANAGE))
 
 
 def _runtime() -> Runtime:
@@ -205,19 +208,79 @@ async def requested_file(request: dict, principal: Principal) -> tuple[UUID, str
     return object_id, project
 
 
+def _max_text_bytes() -> int:
+    """The most text a start request may send (AGENT_MAX_TEXT_BYTES, as much as an agent reads from a file)."""
+    return load_settings(TaskSettings).agent_max_text_bytes
+
+
+def _visible_finding_project(principal: Principal, finding_id: int) -> str | None:
+    """The project of finding FINDING_ID when PRINCIPAL can see it (its file is in one of the caller's projects, within
+    its token and active project), else None."""
+    with psycopg.connect(get_postgres_connection_str()) as conn:
+        set_caller(conn, principal)
+        row = conn.execute(
+            "SELECT e.project FROM findings f JOIN files_enriched e ON e.object_id = f.object_id "
+            "WHERE f.finding_id = %s AND e.project = ANY (auth.current_projects())",
+            (finding_id,),
+        ).fetchone()
+    return row[0] if row else None
+
+
+def _project_visible(principal: Principal, project: str) -> bool:
+    """Whether PROJECT is one of PRINCIPAL's projects (within its token)."""
+    with psycopg.connect(get_postgres_connection_str()) as conn:
+        set_caller(conn, principal)
+        row = conn.execute("SELECT %s = ANY (auth.current_projects())", (project,)).fetchone()
+    return bool(row and row[0])
+
+
+async def _run_target(
+    defn: definitions.AgentDefinition, raw: Any, principal: Principal
+) -> tuple[control.RunInput, str | None]:
+    """A start request's input for DEFN, checked (422), and the project the run works in: its file's or finding's
+    (404 unless the caller can see it, the same answer as for one that doesn't exist); for a source, the caller's
+    active project (required: a source's name is unique only within a project); for text and report data, the active
+    project, or none. A project the caller names as active must be one of theirs (403)."""
+    try:
+        run_input = control.parse_run_input(defn, raw, _max_text_bytes())
+    except control.RunInputError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    if run_input.object_id is not None:
+        visible, project = await asyncio.to_thread(_visible_file_project, principal, run_input.object_id)
+        if not visible:
+            raise HTTPException(status_code=404, detail=f"File {run_input.object_id} not found")
+        return run_input, project
+    if run_input.finding_id is not None:
+        project = await asyncio.to_thread(_visible_finding_project, principal, run_input.finding_id)
+        if project is None:
+            raise HTTPException(status_code=404, detail=f"Finding {run_input.finding_id} not found")
+        return run_input, project
+    project = principal.active_project
+    if project is None:
+        if run_input.source is not None:
+            raise HTTPException(
+                status_code=422, detail="A source belongs to a project: name the active project (X-Nemesis-Project)"
+            )
+        return run_input, None
+    if not await asyncio.to_thread(_project_visible, principal, project):
+        raise HTTPException(status_code=403, detail=f"Project '{project}' does not exist or you are not assigned to it")
+    return run_input, project
+
+
 async def _definition(name: str, principal: Principal) -> definitions.AgentDefinition:
-    """NAME's definition, checked for the caller: 404 when there is none, 403 without its run_permission, 409 while
-    it is disabled or paused."""
+    """NAME's definition, checked for the caller before any run is created: 404 when there is none; 403 without its
+    run_permission or without a permission its output handler's writes need (the run writes as the caller: the
+    up-front refusal, plan §9), naming the missing permission; 409 while it is disabled or paused."""
     async with _connect() as conn:
         defn = await definitions.load(conn, name)
     if defn is None:
         raise HTTPException(status_code=404, detail=f"No agent named {name}")
-    if not principal.has(Permission(defn.run_permission)):
-        raise HTTPException(status_code=403, detail=f"Running {defn.display_name} needs {defn.run_permission}")
-    if not defn.enabled:
-        raise HTTPException(status_code=409, detail=f"{defn.display_name} is disabled")
-    if defn.paused_reason:
-        raise HTTPException(status_code=409, detail=f"{defn.display_name} is paused: {defn.paused_reason}")
+    refusal = control.run_refusal(defn, principal)
+    if refusal is not None:
+        raise HTTPException(status_code=403, detail=refusal)
+    reason = control.not_runnable(defn)
+    if reason is not None:
+        raise HTTPException(status_code=409, detail=reason)
     return defn
 
 
@@ -228,10 +291,13 @@ async def start_run(
     input: dict[str, Any],  # noqa: A002  (the run's input)
     object_id: UUID | None = None,
     project: str | None = None,
+    finding_id: int | None = None,
+    defn: definitions.AgentDefinition | None = None,
 ) -> UUID:
     """Queue a run of agent NAME acting as PRINCIPAL (its user, its token's project limit), at a person's priority,
-    and wake the worker. Returns the run's ID."""
-    defn = await _definition(name, principal)
+    and wake the worker. DEFN: NAME's definition, already checked with _definition. Returns the run's ID."""
+    if defn is None:
+        defn = await _definition(name, principal)
     settings = _runtime().settings
     async with _connect() as conn:
         created = await runs.create_run(
@@ -244,6 +310,7 @@ async def start_run(
             project=project,
             input=input,
             object_id=object_id,
+            finding_id=finding_id,
             trigger_type="manual",
             priority=runs.PRIORITY_PERSON,
         )
@@ -330,6 +397,346 @@ async def get_llm_spend_data():
             "error": str(e),
             "timestamp": datetime.now(UTC).isoformat(),
         }
+
+
+# --- the control surface (plan §11): definitions, the global pause, runs ---
+# Reading needs agents:Run; changing a definition, resuming an agent and the global pause need settings:Manage. A run
+# is started, cancelled or re-run with the agent's run_permission and sight of the run (runs.list_runs' rule).
+
+
+def _problems(error: definitions.DefinitionError) -> JSONResponse:
+    """422 for a definition that can't be saved: every problem, in `problems` and in words in `detail`."""
+    detail = f"The definition can't be saved: {'; '.join(error.problems)}"
+    return JSONResponse({"detail": detail, "problems": error.problems}, status_code=422)
+
+
+async def _views(conn, names: list[str]) -> list[dict[str, Any]]:
+    """The definitions NAMES as the agents page shows them (control.definition_view)."""
+    rt = _runtime()
+    pause = await limits.global_pause(conn, rt.settings)
+    counts = await control.run_counts(conn, names)
+    views = []
+    for name in names:
+        row = await definitions.load_row(conn, name)
+        if row is None:
+            continue
+        try:
+            defn = definitions.from_row(row)
+        except definitions.DefinitionError as e:
+            views.append(control.invalid_definition_view(row, e))
+            continue
+        views.append(
+            await control.definition_view(
+                conn,
+                defn,
+                rt.settings,
+                pause=pause,
+                counts=counts[name],
+                dispatch=rt.dispatcher.dispatch_status(name),
+                keys=rt.keys,
+            )
+        )
+    return views
+
+
+async def _view(name: str) -> dict[str, Any]:
+    async with _connect() as conn:
+        views = await _views(conn, [name])
+    if not views:
+        raise HTTPException(status_code=404, detail=f"No agent named {name}")
+    return views[0]
+
+
+@app.get("/agents/definitions", dependencies=[RunsAgents])
+async def list_agent_definitions():
+    """Every agent definition, by name, with what is in effect, its status, spend and recent runs."""
+    async with _connect() as conn:
+        cur = await conn.execute("SELECT name FROM agent_definitions ORDER BY name")
+        names = [row[0] for row in await cur.fetchall()]
+        views = await _views(conn, names)
+    return {"definitions": views, "recent_window_hours": control.RECENT_WINDOW_HOURS}
+
+
+@app.get("/agents/definitions/{name}", dependencies=[RunsAgents])
+async def get_agent_definition(name: str):
+    """One definition, as the list shows it (404 when there is none)."""
+    return await _view(name)
+
+
+@app.post("/agents/definitions", status_code=201)
+async def create_agent_definition(body: Any = Body(...), principal: Principal = ManagesSettings):
+    """Save a new, UI-defined agent (never built-in; only the generic hooks). 422 with every problem; 409 when the
+    name is taken."""
+    try:
+        defn = control.editor_definition(body)
+    except definitions.DefinitionError as e:
+        return _problems(e)
+    refusal = control.service_account_refusal(principal, None, defn.service_account)
+    if refusal is not None:
+        raise HTTPException(status_code=403, detail=refusal)
+    async with _connect() as conn:
+        try:
+            await definitions.create(conn, defn, username=principal.username)
+        except definitions.DefinitionError as e:
+            return _problems(e)
+        except definitions.DefinitionExists as e:
+            raise HTTPException(status_code=409, detail=str(e)) from e
+    logger.info("Agent definition created", agent=defn.name, user=principal.username)
+    return await _view(defn.name)
+
+
+@app.put("/agents/definitions/{name}")
+async def update_agent_definition(name: str, body: Any = Body(...), principal: Principal = ManagesSettings):
+    """Save the definition NAME (a built-in one then keeps the edit over its seed). Whether it is built-in and why it is
+    paused are kept. 404 when there is none; 422 with every problem."""
+    async with _connect() as conn:
+        stored = await definitions.load_row(conn, name)
+        if stored is None:
+            raise HTTPException(status_code=404, detail=f"No agent named {name}")
+        try:
+            defn = control.editor_definition(body, name, builtin=stored["builtin"])
+        except definitions.DefinitionError as e:
+            return _problems(e)
+        refusal = control.service_account_refusal(principal, stored["service_account"], defn.service_account)
+        if refusal is not None:
+            raise HTTPException(status_code=403, detail=refusal)
+        try:
+            await definitions.update(conn, defn, username=principal.username)
+        except definitions.DefinitionError as e:
+            return _problems(e)
+        except definitions.DefinitionNotFound as e:
+            raise HTTPException(status_code=404, detail=f"No agent named {name}") from e
+    logger.info("Agent definition saved", agent=name, user=principal.username)
+    wakeup.notify()  # enabled again, or a new limit: the worker and dispatcher look now
+    return await _view(name)
+
+
+@app.delete("/agents/definitions/{name}")
+async def delete_agent_definition(name: str, principal: Principal = ManagesSettings):
+    """Delete a UI-defined agent (its runs keep their snapshots). A built-in agent can't be deleted: disable it, or
+    reset it to its default (409)."""
+    async with _connect() as conn:
+        stored = await definitions.load_row(conn, name)
+        if stored is None:
+            raise HTTPException(status_code=404, detail=f"No agent named {name}")
+        if stored["builtin"]:
+            raise HTTPException(
+                status_code=409,
+                detail=f"{stored['display_name']} is built in and can't be deleted: disable it, or reset it to its default",
+            )
+        await definitions.delete(conn, name)
+    logger.info("Agent definition deleted", agent=name, user=principal.username)
+    return {"deleted": name}
+
+
+@app.post("/agents/definitions/{name}/reset")
+async def reset_agent_definition(name: str, principal: Principal = ManagesSettings):
+    """Restore a built-in agent to its seed and mark it unedited (updated_by null), so it follows the seed again. Why it
+    is paused is kept (resume clears it). 404 when there is no such agent; 409 for one that isn't built in."""
+    rt = _runtime()
+    async with _connect() as conn:
+        stored = await definitions.load_row(conn, name)
+        if stored is not None and not stored["builtin"]:
+            raise HTTPException(
+                status_code=409, detail=f"{name} is not a built-in agent: there is no default to reset to"
+            )
+        if stored is None and not any(seed.name == name for seed in rt.seeds):
+            raise HTTPException(status_code=404, detail=f"No agent named {name}")
+        await definitions.reset_to_default(conn, name, rt.seeds)
+    logger.info("Agent definition reset to its default", agent=name, user=principal.username)
+    wakeup.notify()
+    return await _view(name)
+
+
+@app.post("/agents/definitions/{name}/resume")
+async def resume_agent(name: str, principal: Principal = ManagesSettings):
+    """Clear the agent's pause (the breaker's or a spent budget's); its count of failed runs starts again from now.
+    `resumed` says whether it was paused. 404 when there is no such agent."""
+    async with _connect() as conn:
+        if await definitions.load_row(conn, name) is None:
+            raise HTTPException(status_code=404, detail=f"No agent named {name}")
+        resumed = await limits.resume(conn, name)
+    if resumed:
+        logger.info("Agent resumed", agent=name, user=principal.username)
+        wakeup.notify()
+    return {**(await _view(name)), "resumed": resumed}
+
+
+class PauseRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    paused: bool
+    reason: str | None = Field(default=None, max_length=1000)
+
+
+def _pause_answer(pause: limits.GlobalPause) -> dict[str, Any]:
+    return {
+        "paused": pause.paused,
+        "reason": pause.describe(),
+        "setting": pause.setting,
+        "switch": {
+            "paused": pause.switch,
+            "reason": pause.reason,
+            "updated_by": pause.updated_by,
+            "updated_at": pause.updated_at.isoformat() if pause.updated_at else None,
+        },
+    }
+
+
+@app.get("/agents/pause", dependencies=[RunsAgents])
+async def get_global_pause():
+    """The global pause: on while the AGENTS_PAUSED setting or the switch is (either one pauses every agent)."""
+    async with _connect() as conn:
+        return _pause_answer(await limits.global_pause(conn, _runtime().settings))
+
+
+@app.put("/agents/pause")
+async def set_global_pause(request: PauseRequest, principal: Principal = ManagesSettings):
+    """Switch the global pause on or off, for every replica. Queued runs wait while it is on. Switching it off doesn't
+    lift AGENTS_PAUSED: while that is set, every agent stays paused."""
+    async with _connect() as conn:
+        pause = await limits.set_global_pause(
+            conn, _runtime().settings, paused=request.paused, reason=request.reason, username=principal.username
+        )
+    logger.warning("Global agent pause switched", paused=request.paused, user=principal.username)
+    if not pause.paused:
+        wakeup.notify()
+    return _pause_answer(pause)
+
+
+class StartRunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    input: dict[str, Any] = Field(default_factory=dict)
+    # Wait up to this long for the run to end, and answer with its output if it did
+    wait_seconds: float | None = Field(default=None, ge=0, le=control.MAX_WAIT_SECONDS)
+
+
+async def _wait_for(run_id: UUID, principal: Principal, seconds: float) -> dict[str, Any]:
+    """The start answer once the run ends, or as it stands after SECONDS."""
+    deadline = time.monotonic() + seconds
+    while True:
+        async with _connect() as conn:
+            row = await runs.get_run(conn, principal, run_id)
+        if row is None or control.run_done(row["status"]) or time.monotonic() >= deadline:
+            return control.start_answer(run_id, row)
+        await asyncio.sleep(control.WAIT_POLL_SECONDS)
+
+
+# web-api checks agents:Run, the one permission every start needs; the agent's own run_permission (and the
+# permissions its writes need) are checked here, where the definition is
+@app.post("/agents/{name}/runs", status_code=201)
+async def start_agent_run(name: str, request: StartRunRequest, principal: Principal = RunsAgents):
+    """Start a run of agent NAME acting as the caller, with the input its input_kind takes. With wait_seconds (at most
+    60), wait for it to end and answer with its output; otherwise, or when it is still going, with its run_id."""
+    defn = await _definition(name, principal)
+    run_input, project = await _run_target(defn, request.input, principal)
+    run_id = await start_run(
+        name,
+        principal,
+        input=run_input.input,
+        object_id=run_input.object_id,
+        finding_id=run_input.finding_id,
+        project=project,
+        defn=defn,
+    )
+    if request.wait_seconds:
+        return await _wait_for(run_id, principal, request.wait_seconds)
+    return {"run_id": str(run_id), "status": runs.QUEUED, "done": False}
+
+
+@app.get("/agent-runs")
+async def list_agent_runs(
+    principal: Principal = RunsAgents,
+    agent: str | None = Query(default=None, max_length=64),
+    status: str | None = Query(default=None, max_length=16),
+    object_id: UUID | None = None,
+    finding_id: int | None = Query(default=None, ge=1),
+    batch_id: UUID | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+):
+    """The runs the caller may see (in their projects; a run with no project only to whoever started it and to holders
+    of projects:AccessAll, and never through a token limited to projects), newest first, without their snapshot,
+    input, output and tool calls."""
+    if status is not None and status not in runs.STATUSES:
+        raise HTTPException(status_code=422, detail=f"status must be one of {', '.join(sorted(runs.STATUSES))}")
+    async with _connect() as conn:
+        rows = await runs.list_runs(
+            conn,
+            principal,
+            agent=agent,
+            status=status,
+            object_id=object_id,
+            finding_id=finding_id,
+            batch_id=batch_id,
+            limit=limit + 1,
+            offset=offset,
+        )
+    return {
+        "runs": [control.run_summary(row) for row in rows[:limit]],
+        "limit": limit,
+        "offset": offset,
+        "has_more": len(rows) > limit,
+    }
+
+
+@app.get("/agent-runs/{run_id}")
+async def get_agent_run(run_id: UUID, principal: Principal = RunsAgents):
+    """One run in full; 404 when there is none or the caller may not see it (the same answer)."""
+    async with _connect() as conn:
+        row = await runs.get_run(conn, principal, run_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
+    return row
+
+
+async def _seen_run(conn, run_id: UUID, principal: Principal) -> dict[str, Any]:
+    row = await runs.get_run(conn, principal, run_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
+    return row
+
+
+# As for a start, web-api checks agents:Run and the run's agent's run_permission is checked here
+@app.post("/agent-runs/{run_id}/cancel")
+async def cancel_agent_run(run_id: UUID, principal: Principal = RunsAgents):
+    """Cancel a queued or running run the caller can see, with its agent's run_permission. 404 when it can't be seen;
+    409 when it has already ended."""
+    async with _connect() as conn:
+        row = await _seen_run(conn, run_id, principal)
+        defn = await definitions.load(conn, row["agent_name"])
+        permission = defn.run_permission if defn else row["definition_snapshot"].get("run_permission")
+        if not principal.has(Permission(permission or Permission.AGENTS_RUN.value)):
+            raise HTTPException(
+                status_code=403,
+                detail=f"Cancelling a {row['agent_name']} run needs {permission}. Missing permission: {permission}",
+            )
+        was = await runs.cancel_run(conn, run_id, principal)
+    if was is None:
+        raise HTTPException(status_code=409, detail=f"Run {run_id} has already ended ({row['status']})")
+    logger.info("Agent run cancelled", run_id=run_id, agent=row["agent_name"], user=principal.username)
+    return {"run_id": str(run_id), "status": runs.CANCELLED, "was": was}
+
+
+@app.post("/agent-runs/{run_id}/rerun", status_code=201)
+async def rerun_agent_run(run_id: UUID, principal: Principal = RunsAgents):
+    """Start a run the caller can see again, as a new run with the same input, file, finding and project, acting as the
+    caller (the re-runner) with the agent's current definition. Checked as a start: the agent's run_permission and the
+    permissions its writes need (403), not disabled or paused (409). 404 when the run can't be seen or its agent is
+    gone."""
+    async with _connect() as conn:
+        row = await _seen_run(conn, run_id, principal)
+    defn = await _definition(row["agent_name"], principal)
+    async with _connect() as conn:
+        try:
+            created = await runs.rerun(conn, run_id, principal, _runtime().settings)
+        except definitions.DefinitionNotFound as e:
+            raise HTTPException(status_code=404, detail=f"No agent named {row['agent_name']}") from e
+    if created is None:
+        raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
+    logger.info("Agent run re-run", run_id=created.run_id, rerun_of=run_id, agent=defn.name, user=principal.username)
+    return {"run_id": str(created.run_id), "rerun_of": str(run_id), "status": runs.QUEUED, "done": False}
 
 
 # The routes that start the file agents keep their old answer ({success, run_id, message}); the run's ID is now an

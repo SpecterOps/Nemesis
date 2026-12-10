@@ -41,7 +41,7 @@ UNGRANTED = [
     "symbol_stores", "container_processing", "dapr_state", "dapr_metadata", "chromium.state_keys",
     "chromium.chrome_keys", "auth.users", "auth.api_tokens", "auth.sessions", "auth.project_members",
     "dpapi.masterkeys", "dpapi.domain_backup_keys", "dpapi.system_credentials", "mcp_actions",
-    "agent_definitions", "agent_runs", "agent_batches", "agent_spend",
+    "agent_definitions", "agent_runs", "agent_batches", "agent_spend", "agent_global_pause",
 ]  # fmt: skip
 SESSION_LOCKS = [
     "pg_advisory_lock(bigint)", "pg_advisory_lock(integer, integer)", "pg_advisory_lock_shared(bigint)",

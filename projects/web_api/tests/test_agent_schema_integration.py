@@ -22,7 +22,7 @@ pytestmark = pytest.mark.skipif(
     not (OWNER_URL and API_URL), reason="set NEMESIS_TEST_POSTGRES_URL and NEMESIS_TEST_POSTGRES_API_URL to run"
 )
 
-AGENT_TABLES = ("agent_definitions", "agent_runs", "agent_batches", "agent_spend")
+AGENT_TABLES = ("agent_definitions", "agent_runs", "agent_batches", "agent_spend", "agent_global_pause")
 
 
 @pytest.fixture
@@ -140,6 +140,7 @@ def test_the_tables_have_every_planned_column(db):
         "status", "created_at",
     }  # fmt: skip
     assert columns["agent_spend"] == {"id", "agent_name", "run_id", "cost", "created_at"}
+    assert columns["agent_global_pause"] == {"id", "paused", "reason", "updated_by", "updated_at"}
     assert "content_expired_at" in columns["mcp_actions"]
 
 
@@ -347,6 +348,11 @@ def test_the_api_role_can_neither_read_nor_write_the_agent_tables(table):
 def test_the_sql_tools_role_cannot_read_the_agent_tables(table):
     with psycopg.connect(MCP_URL, autocommit=True) as conn, pytest.raises(InsufficientPrivilege):
         conn.execute(f"SELECT count(*) FROM {table}")
+
+
+def test_the_global_pause_switch_is_one_row(db):
+    db.execute("INSERT INTO agent_global_pause (paused, reason) VALUES (true, 'outage') ON CONFLICT (id) DO NOTHING")
+    refused(db, CheckViolation, "INSERT INTO agent_global_pause (id, paused) VALUES (2, true)")
 
 
 def test_the_agent_tables_have_row_level_security_and_no_policy(db):

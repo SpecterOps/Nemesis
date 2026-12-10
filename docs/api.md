@@ -8,6 +8,203 @@ This documentation is automatically generated from the OpenAPI specification.
 
 ---
 
+## Agents
+
+### `GET /agent-runs`
+
+List agent runs
+
+The runs the caller may see, newest first: those in their projects (the active project's), and a run with no project only to whoever started it and to holders of projects:AccessAll, never through a token limited to projects. Needs agents:Run.
+
+**Parameters:**
+
+- `agent` (unknown, optional): Only this agent's runs
+- `status` (unknown, optional): Only runs in this status: queued, running, succeeded, failed, cancelled, budget_exceeded, skipped
+- `object_id` (unknown, optional): Only runs about this file
+- `finding_id` (unknown, optional): Only runs about this finding
+- `batch_id` (unknown, optional): Only runs of this batch
+- `limit` (integer, optional): At most this many runs (has_more says if there are more)
+- `offset` (integer, optional): Skip this many runs
+
+**Returns:** 200 on success
+
+---
+
+### `GET /agent-runs/{run_id}`
+
+Get an agent run
+
+One run in full (input, output, attempts, usage, error, tool calls); 404 when the caller may not see it. Needs agents:Run.
+
+**Parameters:**
+
+- `run_id` (string, **required**): The run's ID
+
+**Returns:** 200 on success
+
+---
+
+### `POST /agent-runs/{run_id}/cancel`
+
+Cancel an agent run
+
+Cancel a queued or running run the caller can see, with its agent's run_permission (409 once it has ended).
+
+**Parameters:**
+
+- `run_id` (string, **required**): The run's ID
+
+**Returns:** 200 on success
+
+---
+
+### `POST /agent-runs/{run_id}/rerun`
+
+Re-run an agent run
+
+Start a run the caller can see again, acting as the caller, checked as a start.
+
+**Parameters:**
+
+- `run_id` (string, **required**): The run's ID
+
+**Returns:** 201 on success
+
+---
+
+### `GET /agents/definitions`
+
+List agent definitions
+
+Every agent definition with its effective limits, budget and write policy, its status (enabled, paused and why, the global pause, the dispatcher's last word), its spend over its budget period and its runs (queued, running, and the failure rate of those that ended in the last 24 hours). Needs agents:Run.
+
+**Returns:** 200 on success
+
+---
+
+### `POST /agents/definitions`
+
+Create an agent definition
+
+Save a new, UI-defined agent (generic hooks only); 422 lists every problem in `problems`, 409 when the name is taken. Naming a service_account also needs users:Manage. Needs settings:Manage.
+
+**Request Body:** JSON object
+
+**Returns:** 200 on success
+
+---
+
+### `DELETE /agents/definitions/{name}`
+
+Delete an agent definition
+
+Delete a UI-defined agent; a built-in one can't be deleted (409): disable or reset it. Needs settings:Manage.
+
+**Parameters:**
+
+- `name` (string, **required**): The agent's name (its definition's slug)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /agents/definitions/{name}`
+
+Get an agent definition
+
+One agent definition, as the list shows it. Needs agents:Run.
+
+**Parameters:**
+
+- `name` (string, **required**): The agent's name (its definition's slug)
+
+**Returns:** 200 on success
+
+---
+
+### `PUT /agents/definitions/{name}`
+
+Save an agent definition
+
+Save the definition (a built-in one keeps the edit over its default); 422 lists every problem in `problems`. Changing its service_account also needs users:Manage. Needs settings:Manage.
+
+**Parameters:**
+
+- `name` (string, **required**): The agent's name (its definition's slug)
+
+**Request Body:** JSON object
+
+**Returns:** 200 on success
+
+---
+
+### `POST /agents/definitions/{name}/reset`
+
+Reset a built-in agent to its default
+
+Restore a built-in agent's definition to its default, which it then follows again (409 for an agent that isn't built in). Needs settings:Manage.
+
+**Parameters:**
+
+- `name` (string, **required**): The agent's name (its definition's slug)
+
+**Returns:** 200 on success
+
+---
+
+### `POST /agents/definitions/{name}/resume`
+
+Resume a paused agent
+
+Clear the agent's pause (after failed runs in a row, or a spent budget); `resumed` says whether it was paused. Needs settings:Manage.
+
+**Parameters:**
+
+- `name` (string, **required**): The agent's name (its definition's slug)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /agents/pause`
+
+Get the global agent pause
+
+Whether every agent is paused: by the AGENTS_PAUSED setting or by the switch (either one). Needs agents:Run.
+
+**Returns:** 200 on success
+
+---
+
+### `PUT /agents/pause`
+
+Switch the global agent pause
+
+Body `{"paused": true, "reason": "..."}`. While on, no agent run starts; queued runs wait. It doesn't lift AGENTS_PAUSED. Needs settings:Manage.
+
+**Request Body:** JSON object
+
+**Returns:** 200 on success
+
+---
+
+### `POST /agents/{name}/runs`
+
+Start an agent run
+
+Body `{"input": {...}, "wait_seconds": optional, at most 60}`. The input is what the agent's input_kind takes: object_id (and target_language), finding_id, source (in the active project), text, or report_data. The run acts as the caller. Refused (403, naming it) when the caller lacks the agent's run_permission or a permission its writes need; 409 while the agent is disabled or paused.
+
+**Parameters:**
+
+- `name` (string, **required**): The agent's name (its definition's slug)
+
+**Request Body:** JSON object
+
+**Returns:** 201 on success
+
+---
+
+
 ## Auth
 
 ### `POST /auth/cli/authorize`

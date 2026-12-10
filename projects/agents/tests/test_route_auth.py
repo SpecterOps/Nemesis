@@ -93,7 +93,81 @@ def test_routes_declare_the_expected_permissions():
         "/agents/translate": (Permission.AGENTS_RUN,),
         "/agents/report_generator": (Permission.REPORTS_READ,),
         "/agents/chatbot/stream": (Permission.CHATBOT_USE,),
+        "/agents/definitions": (Permission.SETTINGS_MANAGE,),  # POST; GET below
+        "/agents/definitions/{name}": (Permission.SETTINGS_MANAGE,),  # PUT and DELETE; GET below
+        "/agents/definitions/{name}/reset": (Permission.SETTINGS_MANAGE,),
+        "/agents/definitions/{name}/resume": (Permission.SETTINGS_MANAGE,),
+        "/agents/pause": (Permission.SETTINGS_MANAGE,),  # PUT; GET below
+        "/agents/{name}/runs": (Permission.AGENTS_RUN,),
+        "/agent-runs": (Permission.AGENTS_RUN,),
+        "/agent-runs/{run_id}": (Permission.AGENTS_RUN,),
+        "/agent-runs/{run_id}/cancel": (Permission.AGENTS_RUN,),
+        "/agent-runs/{run_id}/rerun": (Permission.AGENTS_RUN,),
     }
+
+
+def test_the_control_routes_declare_the_permissions_of_plan_11():
+    """Reading needs agents:Run; changing a definition, resuming and the global pause need settings:Manage."""
+    declared = {
+        (method, route.path): route_permissions(route)
+        for route in agents_main.app.routes
+        if isinstance(route, APIRoute)
+        for method in route.methods
+    }
+    reads = [("GET", "/agents/definitions"), ("GET", "/agents/definitions/{name}"), ("GET", "/agents/pause")]
+    writes = [
+        ("POST", "/agents/definitions"),
+        ("PUT", "/agents/definitions/{name}"),
+        ("DELETE", "/agents/definitions/{name}"),
+        ("POST", "/agents/definitions/{name}/reset"),
+        ("POST", "/agents/definitions/{name}/resume"),
+        ("PUT", "/agents/pause"),
+    ]
+    for key in reads:
+        assert declared[key] == (Permission.AGENTS_RUN,), key
+    for key in writes:
+        assert declared[key] == (Permission.SETTINGS_MANAGE,), key
+
+
+def _calls(route: APIRoute):
+    url = route.path.replace("{name}", "some-agent").replace("{run_id}", str(UUID(int=9)))
+    return [(method, url) for method in sorted(route.methods)]
+
+
+def _guarded_routes():
+    return [
+        route
+        for route in agents_main.app.routes
+        if isinstance(route, APIRoute) and route_permissions(route) is not None
+    ]
+
+
+@pytest.mark.parametrize("route", _guarded_routes(), ids=lambda r: f"{','.join(sorted(r.methods))} {r.path}")
+def test_every_route_refuses_an_anonymous_caller(monkeypatch, spawned, route):
+    connect = MagicMock()
+    monkeypatch.setattr(agents_main.psycopg, "connect", connect)
+    opened = MagicMock()
+    monkeypatch.setattr(agents_main, "_connect", opened)
+    with calling_as(None) as client:
+        for method, url in _calls(route):
+            assert client.request(method, url, json={}).status_code == 401, (method, url)
+    connect.assert_not_called()
+    opened.assert_not_called()
+    spawned.assert_not_awaited()
+
+
+@pytest.mark.parametrize("route", _guarded_routes(), ids=lambda r: f"{','.join(sorted(r.methods))} {r.path}")
+def test_every_route_refuses_a_caller_without_its_permission(monkeypatch, spawned, route):
+    opened = MagicMock()
+    monkeypatch.setattr(agents_main, "_connect", opened)
+    for missing in route_permissions(route) or ():
+        with calling_as(principal(*(set(Permission) - {missing}))) as client:
+            for method, url in _calls(route):
+                response = client.request(method, url, json={})
+                assert response.status_code == 403, (method, url, missing)
+                assert missing.value in response.json()["detail"]
+    opened.assert_not_called()
+    spawned.assert_not_awaited()
 
 
 def test_the_service_accepts_tokens_minted_for_it():

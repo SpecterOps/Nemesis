@@ -8,7 +8,8 @@
 - The breaker (layer 5): `trip_breaker_if_failing` pauses an agent after N consecutive failed runs, `pause` and
   `resume` set and clear `paused_reason`, `pause_spent_agents` pauses agents over budget in single-key mode, and
   `hourly_allowance` is what the dispatcher may still create this hour under `max_runs_per_hour`.
-- The global pause is the AGENTS_PAUSED setting (`globally_paused`).
+- The global pause: the AGENTS_PAUSED setting (`globally_paused`) or the switch in `agent_global_pause`, shared by
+  every replica (`global_pause`, `set_global_pause`). Either one pauses every agent.
 
 Exception types are those of the locked versions: pydantic-ai 1.107.10, openai 3.55.1, httpx 0.28.1.
 """
@@ -18,6 +19,7 @@ import json
 import re
 from collections.abc import Awaitable, Iterator
 from dataclasses import dataclass
+from datetime import datetime
 from typing import LiteralString
 
 import httpx
@@ -179,7 +181,65 @@ async def run_with_timeout[T](awaitable: Awaitable[T], seconds: float) -> T:
 
 
 def globally_paused(settings: RuntimeSettings) -> bool:
+    """The AGENTS_PAUSED setting (the switch is read with global_pause)."""
     return settings.agents_paused
+
+
+@dataclass(frozen=True)
+class GlobalPause:
+    """The global pause: on when the AGENTS_PAUSED setting or the switch is (either one pauses every agent)."""
+
+    setting: bool  # AGENTS_PAUSED
+    switch: bool  # agent_global_pause, set through PUT /agents/pause
+    reason: str | None = None  # the switch's
+    updated_by: str | None = None
+    updated_at: datetime | None = None
+
+    @property
+    def paused(self) -> bool:
+        return self.setting or self.switch
+
+    def describe(self) -> str | None:
+        """Why every agent is paused, or None."""
+        if self.setting:
+            return "All agents are paused (AGENTS_PAUSED)"
+        if self.switch:
+            return "All agents are paused" + (f": {self.reason}" if self.reason else "")
+        return None
+
+
+# The switch's row, when it has one (no row: off). The claim reads the same row in its own statement (worker.py).
+GLOBAL_PAUSE_SWITCH: LiteralString = (
+    "SELECT paused, reason, updated_by, updated_at FROM agent_global_pause WHERE id = 1"
+)
+
+_SET_GLOBAL_PAUSE: LiteralString = """
+    INSERT INTO agent_global_pause (id, paused, reason, updated_by, updated_at)
+    VALUES (1, %(paused)s, %(reason)s, %(updated_by)s, CURRENT_TIMESTAMP)
+    ON CONFLICT (id) DO UPDATE SET paused = EXCLUDED.paused, reason = EXCLUDED.reason,
+        updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at
+"""
+
+
+async def global_pause(conn: AsyncConnection, settings: RuntimeSettings) -> GlobalPause:
+    """The global pause as it is now: the setting, and the switch every replica shares."""
+    cur = await conn.execute(GLOBAL_PAUSE_SWITCH)
+    row = await cur.fetchone()
+    if row is None:
+        return GlobalPause(setting=settings.agents_paused, switch=False)
+    paused, reason, updated_by, updated_at = row
+    return GlobalPause(settings.agents_paused, bool(paused), reason, updated_by, updated_at)
+
+
+async def set_global_pause(
+    conn: AsyncConnection, settings: RuntimeSettings, *, paused: bool, reason: str | None, username: str
+) -> GlobalPause:
+    """Switch the global pause on or off (with REASON), as USERNAME. The AGENTS_PAUSED setting is not changed: while
+    it is set, every agent stays paused whatever the switch says."""
+    await conn.execute(
+        _SET_GLOBAL_PAUSE, {"paused": paused, "reason": reason if paused else None, "updated_by": username}
+    )
+    return await global_pause(conn, settings)
 
 
 # --- the breaker and the agent's pause (paused_reason) ---

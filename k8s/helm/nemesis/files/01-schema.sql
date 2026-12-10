@@ -503,6 +503,16 @@ CREATE TABLE IF NOT EXISTS agent_spend (
 CREATE INDEX IF NOT EXISTS idx_agent_spend_agent_created ON agent_spend (agent_name, created_at);
 CREATE INDEX IF NOT EXISTS idx_agent_spend_created ON agent_spend (created_at);
 
+-- The global pause switch (PUT /agents/pause): one row, shared by every replica of the runtime. While it is on, or the
+-- AGENTS_PAUSED setting is set, no run is claimed and no trigger queues one; queued runs wait. No row: off.
+CREATE TABLE IF NOT EXISTS agent_global_pause (
+    id INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    paused BOOLEAN NOT NULL DEFAULT FALSE,
+    reason TEXT,
+    updated_by VARCHAR(255),  -- who last switched it
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- An action outlives the run that asked for it: deleting the run clears agent_run_id
 DO $$ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_mcp_actions_agent_run_id') THEN
@@ -1885,6 +1895,7 @@ ALTER TABLE agent_definitions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE agent_runs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE agent_batches ENABLE ROW LEVEL SECURITY;
 ALTER TABLE agent_spend ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON agent_definitions, agent_runs, agent_batches, agent_spend
+ALTER TABLE agent_global_pause ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON agent_definitions, agent_runs, agent_batches, agent_spend, agent_global_pause
     FROM PUBLIC, nemesis_api, mcp_readonly, chatbot_readonly;
 REVOKE ALL ON SEQUENCE agent_spend_id_seq FROM PUBLIC, nemesis_api, mcp_readonly, chatbot_readonly;

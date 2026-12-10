@@ -40,6 +40,16 @@ ANY_PROJECT = {
     ("GET", "/queues/{queue_name}"),
     ("GET", "/agents"),
     ("GET", "/agents/spend-data"),
+    # the agents' definitions and the global pause hold no project's data (runs do: they are not here)
+    ("GET", "/agents/definitions"),
+    ("POST", "/agents/definitions"),
+    ("GET", "/agents/definitions/{name}"),
+    ("PUT", "/agents/definitions/{name}"),
+    ("DELETE", "/agents/definitions/{name}"),
+    ("POST", "/agents/definitions/{name}/reset"),
+    ("POST", "/agents/definitions/{name}/resume"),
+    ("GET", "/agents/pause"),
+    ("PUT", "/agents/pause"),
     ("POST", "/system/yara/reload"),
     ("POST", "/system/cleanup"),
     ("GET", "/system/health"),
@@ -140,6 +150,27 @@ def test_data_wiping_and_account_routes_need_their_own_permissions():
     assert declared[("POST", "/files")] == {Permission.FILES_UPLOAD}
     assert declared[("GET", "/files/{object_id}")] == {Permission.FILES_READ}
     assert declared[("POST", "/chatbot/stream")] == {Permission.CHATBOT_USE}
+    # the agents' control surface (plan §11): reading needs agents:Run, changing needs settings:Manage; starting,
+    # cancelling and re-running need agents:Run here, and the agent's run_permission in the agents service
+    for read in (("GET", "/agents/definitions"), ("GET", "/agents/definitions/{name}"), ("GET", "/agents/pause")):
+        assert declared[read] == {Permission.AGENTS_RUN}, read
+    for write in (
+        ("POST", "/agents/definitions"),
+        ("PUT", "/agents/definitions/{name}"),
+        ("DELETE", "/agents/definitions/{name}"),
+        ("POST", "/agents/definitions/{name}/reset"),
+        ("POST", "/agents/definitions/{name}/resume"),
+        ("PUT", "/agents/pause"),
+    ):
+        assert declared[write] == {Permission.SETTINGS_MANAGE}, write
+    for run in (
+        ("POST", "/agents/{name}/runs"),
+        ("GET", "/agent-runs"),
+        ("GET", "/agent-runs/{run_id}"),
+        ("POST", "/agent-runs/{run_id}/cancel"),
+        ("POST", "/agent-runs/{run_id}/rerun"),
+    ):
+        assert declared[run] == {Permission.AGENTS_RUN}, run
     assert declared[("POST", "/auth/operations")] == {Permission.SYSTEM_OPERATE}
     assert declared[("POST", "/enrichments/{enrichment_name}/bulk")] == {
         Permission.ENRICHMENTS_RUN,

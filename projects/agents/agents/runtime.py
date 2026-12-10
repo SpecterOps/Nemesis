@@ -32,6 +32,7 @@ class Runtime:
     worker: Worker
     dispatcher: Dispatcher
     seeds: list[definitions.AgentDefinition] = field(default_factory=list)
+    keys: ModelKeys | None = None  # the agents' LiteLLM keys (keys.AgentKeys), for each agent's spend
     started: bool = False
 
     async def start(self) -> None:
@@ -97,4 +98,5 @@ def build_runtime(
         worker=worker,
         dispatcher=dispatcher,
         seeds=definitions.load_seed_files() if seeds is None else seeds,
+        keys=keys,
     )

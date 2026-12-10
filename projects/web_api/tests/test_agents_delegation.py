@@ -142,9 +142,12 @@ def test_no_call_to_the_agents_service_bypasses_the_delegated_token():
     from pathlib import Path
 
     source = Path(main.__file__).read_text()
-    assert source.count("invoke/agents/") == 1  # the definition of AGENTS_URL
-    # ... which is used by _agents_request and by the streaming chatbot (next to its own _agents_headers call)
-    assert source.count("AGENTS_URL}") == 2
+    assert source.count("invoke/agents/") == 1  # the definition of AGENTS_APP_URL
+    # ... which is used by AGENTS_URL and by _agents_call (which adds the token for _agents_request and the control
+    # routes), and AGENTS_URL by the streaming chatbot (next to its own _agents_headers call)
+    assert source.count("AGENTS_APP_URL}") == 2
+    assert source.count("AGENTS_URL}") == 1
+    assert source.count("_http_request(") == 3  # its definition, _dapr_request and _agents_call
 
 
 # --- the chatbot ---------------------------------------------------------------------------------------------
@@ -238,3 +241,134 @@ def test_the_chatbot_answers_from_the_callers_active_project(as_user, pool, monk
         response = as_user.post("/chatbot/stream", json={"message": "hi", "project": "beta"})
     assert response.status_code == 200
     assert seen["body"]["project"] == active
+
+
+# --- the control surface (plan §11) is forwarded as the caller, and its answers pass through ------------------
+
+
+def answer(status: int, body=None, text: str | None = None) -> httpx.Response:
+    request = httpx.Request("GET", "http://x")
+    if text is not None:
+        return httpx.Response(status, text=text, request=request)
+    return httpx.Response(status, json=body if body is not None else {}, request=request)
+
+
+RUN = "00000000-0000-0000-0000-0000000000cd"
+EDITOR = (Permission.AGENTS_RUN, Permission.SETTINGS_MANAGE)
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "agents_path", "body"),
+    [
+        ("GET", "/agents/definitions", "/agents/definitions", None),
+        ("POST", "/agents/definitions", "/agents/definitions", {"name": "notes"}),
+        ("GET", "/agents/definitions/translator", "/agents/definitions/translator", None),
+        ("PUT", "/agents/definitions/translator", "/agents/definitions/translator", {"system_prompt": "x"}),
+        ("DELETE", "/agents/definitions/notes", "/agents/definitions/notes", None),
+        ("POST", "/agents/definitions/translator/reset", "/agents/definitions/translator/reset", None),
+        ("POST", "/agents/definitions/translator/resume", "/agents/definitions/translator/resume", None),
+        ("GET", "/agents/pause", "/agents/pause", None),
+        ("PUT", "/agents/pause", "/agents/pause", {"paused": True, "reason": "outage"}),
+        ("POST", "/agents/translator/runs", "/agents/translator/runs", {"input": {"object_id": OID}}),
+        ("GET", f"/agent-runs/{RUN}", f"/agent-runs/{RUN}", None),
+        ("POST", f"/agent-runs/{RUN}/cancel", f"/agent-runs/{RUN}/cancel", None),
+        ("POST", f"/agent-runs/{RUN}/rerun", f"/agent-runs/{RUN}/rerun", None),
+    ],
+)
+def test_each_control_route_goes_out_as_the_caller_with_the_active_project(
+    as_user, pool, upstream, method, path, agents_path, body
+):
+    who = make_principal(*EDITOR, active_project="alpha")
+    upstream.return_value = answer(200, {"ok": True})
+    with signed_in_as(who):
+        response = as_user.request(method, path, json=body)
+    assert response.status_code == 200 and response.json() == {"ok": True}
+    call = upstream.call_args
+    assert call.args == (method, f"{main.AGENTS_APP_URL}{agents_path}")
+    assert call.kwargs["json_body"] == body
+    headers = call.kwargs["headers"]
+    assert headers["X-Nemesis-Project"] == "alpha"
+    token = headers["Authorization"].split(" ")[1]
+    assert token_kind(token) is TokenKind.DELEGATED
+    assert stored_token(pool) == (token_hash(token), who.user_id, "agents", None)
+
+
+def test_a_start_may_wait_for_its_run(as_user, pool, upstream):
+    with signed_in_as(make_principal(Permission.AGENTS_RUN)):
+        as_user.post("/agents/translator/runs", json={"input": {"object_id": OID}, "wait_seconds": 60})
+    assert upstream.call_args.kwargs["timeout"] == main.AGENT_START_TIMEOUT > 60
+
+
+def test_the_runs_list_forwards_its_filters(as_user, pool, upstream):
+    with signed_in_as(make_principal(Permission.AGENTS_RUN)):
+        response = as_user.get("/agent-runs", params={"agent": "translator", "status": "failed", "object_id": OID})
+        assert response.status_code == 200
+        url = upstream.call_args.args[1]
+        assert (
+            url == f"{main.AGENTS_APP_URL}/agent-runs?agent=translator&status=failed&object_id={OID}&limit=50&offset=0"
+        )
+        assert as_user.get("/agent-runs", params={"limit": 500}).status_code == 422
+        assert as_user.get("/agent-runs", params={"object_id": "nope"}).status_code == 422
+    assert upstream.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        (403, {"detail": "Credential Analyzer writes its results as you. Missing permission: findings:Create"}),
+        (404, {"detail": "File x not found"}),
+        (409, {"detail": "Text Translator is paused: Budget spent"}),
+        (422, {"detail": "The definition can't be saved: a; b", "problems": ["a", "b"]}),
+        (201, {"run_id": RUN, "status": "queued", "done": False}),
+        (503, {"detail": "The agent runtime is not running"}),
+    ],
+)
+def test_the_agents_services_answer_passes_through(as_user, pool, upstream, status, body):
+    upstream.return_value = answer(status, body)
+    with signed_in_as(make_principal(*EDITOR)):
+        response = as_user.post("/agents/credential-analyzer/runs", json={"input": {"object_id": OID}})
+    assert response.status_code == status and response.json() == body
+
+
+def test_an_unreachable_agents_service_is_503_and_garbage_is_502(as_user, pool, upstream):
+    with signed_in_as(make_principal(*EDITOR)):
+        upstream.return_value = answer(500, text="ERR_DIRECT_INVOKE: app not found")
+        assert as_user.get("/agents/definitions").status_code == 503
+        upstream.return_value = answer(200, text="<html>")
+        assert as_user.get("/agents/definitions").status_code == 502
+        upstream.side_effect = httpx.ConnectError("refused")
+        assert as_user.get("/agents/definitions").status_code == 503
+        upstream.side_effect = httpx.ReadTimeout("slow")
+        assert as_user.get("/agents/definitions").status_code == 504
+
+
+@pytest.mark.parametrize("name", ["UPPER", "has space", "-leading", "x" * 65, "a.b"])
+def test_a_name_that_is_not_an_agents_never_reaches_the_agents_service(as_user, pool, upstream, name):
+    with signed_in_as(make_principal(*EDITOR)):
+        assert as_user.get(f"/agents/definitions/{name}").status_code == 404
+        assert as_user.post(f"/agents/{name}/runs", json={"input": {}}).status_code == 404
+    upstream.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "held"),
+    [
+        ("PUT", "/agents/definitions/translator", Permission.AGENTS_RUN),
+        ("PUT", "/agents/pause", Permission.AGENTS_RUN),
+        ("POST", "/agents/translator/runs", Permission.SETTINGS_MANAGE),
+        ("GET", "/agent-runs", Permission.SETTINGS_MANAGE),
+    ],
+)
+def test_a_control_route_mints_no_token_without_its_permission(as_user, pool, upstream, method, path, held):
+    with signed_in_as(make_principal(held)):
+        assert as_user.request(method, path, json={}).status_code == 403
+    pool.cursor.execute.assert_not_called()
+    upstream.assert_not_called()
+
+
+def test_the_control_routes_are_refused_without_the_llm_services(as_user, pool, upstream, monkeypatch):
+    monkeypatch.setattr(main, "llm_enabled", lambda: False)
+    with signed_in_as(make_principal(*EDITOR)):
+        assert as_user.get("/agents/definitions").status_code == 404
+        assert as_user.get("/agent-runs").status_code == 404
+    upstream.assert_not_called()
