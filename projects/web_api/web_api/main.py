@@ -2355,7 +2355,8 @@ async def list_agent_definitions():
     tags=["agents"],
     summary="Create an agent definition",
     description="Save a new, UI-defined agent (generic hooks only); 422 lists every problem in `problems`, 409 when "
-    "the name is taken. Naming a service_account also needs users:Manage. Needs settings:Manage.",
+    "the name is taken or the service_account has active API tokens. Naming a service_account also needs "
+    "users:Manage. Needs settings:Manage.",
 )
 @any_project
 async def create_agent_definition(body: dict = Body(..., description="The agent definition")):
@@ -2380,7 +2381,8 @@ async def get_agent_definition(name: str = Path(..., description=AGENT_NAME_DOC)
     tags=["agents"],
     summary="Save an agent definition",
     description="Save the definition (a built-in one keeps the edit over its default); 422 lists every problem in "
-    "`problems`. Changing its service_account also needs users:Manage. Needs settings:Manage.",
+    "`problems`; 409 when its service_account has active API tokens. Changing its service_account also needs "
+    "users:Manage. Needs settings:Manage.",
 )
 @any_project
 async def update_agent_definition(

@@ -22,6 +22,11 @@ a run of an agent with that output handler has ended for good as `failed` or `bu
 cancelled or refused by the access check), for writes that must happen whatever the outcome (triage's `not_triaged`
 row, which alerting waits for).
 
+**A cancel handler** is `async (run, connect) -> None` (run: a CancelledRun), registered under an output handler's
+name: it runs after a person cancels a run of an agent with that output handler, by itself or with its batch, whether
+the run was queued or running (`on_cancelled`), for what a cancelled run owes another service (triage hands the
+finding's alert back to alerting). A run that had already ended is not cancelled and gets none.
+
 `none` does nothing; `file_text`, `finding_summary` and `transform` are here; the `findings` handler is a placeholder
 until step 4 or Phase 3 (a definition naming it fails before any model call).
 """
@@ -63,6 +68,7 @@ RAW_DATA_CHARS = 20_000
 INPUT_BUILDERS: dict[str, Hook] = {}
 OUTPUT_HANDLERS: dict[str, Hook] = {}
 FAILURE_HANDLERS: dict[str, Hook] = {}  # by output handler name
+CANCEL_HANDLERS: dict[str, Hook] = {}  # by output handler name
 # The permissions each output handler's writes need, by its name (empty: it writes nothing)
 HANDLER_PERMISSIONS: dict[str, frozenset[Permission]] = {}
 # A built-in agent may name a Pydantic class instead of a JSON Schema for its output: the schema's
@@ -131,8 +137,51 @@ def register_failure_handler(output_handler: str, hook: Hook) -> None:
     FAILURE_HANDLERS[output_handler] = hook
 
 
+def register_cancel_handler(output_handler: str, hook: Hook) -> None:
+    CANCEL_HANDLERS[output_handler] = hook
+
+
 def register_output_type(name: str, cls: type) -> None:
     OUTPUT_TYPES[name] = cls
+
+
+@dataclass(frozen=True)
+class CancelledRun:
+    """A run a person cancelled: what its cancel handler needs (its definition snapshot's output handler)."""
+
+    id: UUID
+    agent_name: str
+    output_handler: str
+    finding_id: int | None = None
+    object_id: UUID | None = None
+
+    @classmethod
+    def from_row(cls, row: dict[str, Any]) -> "CancelledRun":
+        """From an agent_runs row with id, agent_name, definition_snapshot, finding_id and object_id."""
+        snapshot = row.get("definition_snapshot")
+        handler = snapshot.get("output_handler") if isinstance(snapshot, dict) else None
+        return cls(
+            id=row["id"],
+            agent_name=row["agent_name"],
+            output_handler=handler if isinstance(handler, str) else "none",
+            finding_id=row.get("finding_id"),
+            object_id=row.get("object_id"),
+        )
+
+
+async def on_cancelled(
+    cancelled: Iterable[CancelledRun], connect: Callable[[], "AbstractAsyncContextManager[AsyncConnection]"]
+) -> None:
+    """Run the cancel handler of each CANCELLED run's output handler, if it has one, once the cancel is committed. A
+    failure is logged: the runs are cancelled whatever their handlers do."""
+    for run in cancelled:
+        handler = CANCEL_HANDLERS.get(run.output_handler)
+        if handler is None:
+            continue
+        try:
+            await handler(run, connect)
+        except Exception:
+            logger.exception("An agent's cancel handler failed", run_id=run.id, agent=run.agent_name)
 
 
 # --- input builders ---

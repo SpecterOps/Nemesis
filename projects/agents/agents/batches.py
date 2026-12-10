@@ -21,7 +21,8 @@
 - **Status**, computed on read (`batch_status`): `cancelled` is stored; otherwise `completed` once no run is queued
   or running, `stopped` while runs are queued and the agent can't run them (paused, disabled, deleted, or the global
   pause), else `running`. Progress is counted from `agent_runs` by `batch_id`.
-- **Cancel** cancels the queued runs and lets running ones finish.
+- **Cancel** cancels the queued runs and lets running ones finish; the cancelled runs' cancel handlers then run
+  (hooks.on_cancelled: a triage run hands its finding's alert back to alerting).
 - **Worst-case spend** (`model_price`): the items times the agent's per-run token limit, priced from LiteLLM's
   `/model/info` when its admin key is configured; otherwise the price is unknown, with the reason.
 
@@ -38,6 +39,7 @@ import httpx
 from agents import wakeup
 from agents.definitions import AgentDefinition, InputKind, effective_limits
 from agents.dispatcher import FINDING_FILTER
+from agents.hooks import CancelledRun
 from agents.litellm_startup import litellm_auth_headers
 from agents.runs import PRIORITY_BATCH, name_caller
 from agents.settings import LlmSettings, RuntimeSettings
@@ -570,11 +572,20 @@ _LOCK_BATCH: LiteralString = """
 _CANCEL_QUEUED: LiteralString = """
     UPDATE agent_runs SET status = 'cancelled', finished_at = CURRENT_TIMESTAMP
     WHERE batch_id = %(id)s AND status = 'queued'
-    RETURNING id
+    RETURNING id, agent_name, definition_snapshot, finding_id, object_id
 """
 
 
-async def cancel(conn: AsyncConnection, principal: Principal, batch_id: UUID) -> dict[str, int] | None:
+@dataclass(frozen=True)
+class Cancelled:
+    """What cancelling a batch did: the queued runs it cancelled (for their cancel handlers, hooks.on_cancelled) and
+    how many runs it left running."""
+
+    cancelled: list[CancelledRun]
+    still_running: int
+
+
+async def cancel(conn: AsyncConnection, principal: Principal, batch_id: UUID) -> Cancelled | None:
     """Cancel BATCH_ID: its queued runs are cancelled, its running ones finish, and it is `cancelled`. None when
     PRINCIPAL may not see it; AlreadyEnded when it was cancelled or has nothing queued or running."""
     async with conn.transaction():
@@ -595,9 +606,10 @@ async def cancel(conn: AsyncConnection, principal: Principal, batch_id: UUID) ->
         if queued + running == 0:
             raise AlreadyEnded(f"Batch {batch_id} has completed")
         await conn.execute("UPDATE agent_batches SET status = 'cancelled' WHERE id = %s", (batch_id,))
-        cur = await conn.execute(_CANCEL_QUEUED, {"id": batch_id})
-        cancelled = len(await cur.fetchall())
-    return {"cancelled_runs": cancelled, "still_running": running}
+        async with conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute(_CANCEL_QUEUED, {"id": batch_id})
+            cancelled = [CancelledRun.from_row(row) for row in await cur.fetchall()]
+    return Cancelled(cancelled=cancelled, still_running=running)
 
 
 # --- worst-case spend ---

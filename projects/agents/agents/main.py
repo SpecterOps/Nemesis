@@ -16,7 +16,7 @@ from uuid import UUID
 import asyncpg
 import psycopg
 import structlog
-from agents import batches, control, definitions, limits, runs, wakeup
+from agents import batches, control, definitions, hooks, limits, runs, wakeup
 from agents.helpers import get_litellm_token
 from agents.keys import AgentKeys, DaprKeyStore, KeyMode, key_mode
 from agents.model_manager import ModelManager
@@ -466,7 +466,7 @@ async def get_agent_definition(name: str):
 @app.post("/agents/definitions", status_code=201)
 async def create_agent_definition(body: Any = Body(...), principal: Principal = ManagesSettings):
     """Save a new, UI-defined agent (never built-in; only the generic hooks). 422 with every problem; 409 when the
-    name is taken."""
+    name is taken or its service account has active API tokens."""
     try:
         defn = control.editor_definition(body)
     except definitions.DefinitionError as e:
@@ -479,7 +479,7 @@ async def create_agent_definition(body: Any = Body(...), principal: Principal = 
             await definitions.create(conn, defn, username=principal.username)
         except definitions.DefinitionError as e:
             return _problems(e)
-        except definitions.DefinitionExists as e:
+        except (definitions.DefinitionExists, definitions.AccountHasTokens) as e:
             raise HTTPException(status_code=409, detail=str(e)) from e
     logger.info("Agent definition created", agent=defn.name, user=principal.username)
     return await _view(defn.name)
@@ -488,7 +488,8 @@ async def create_agent_definition(body: Any = Body(...), principal: Principal = 
 @app.put("/agents/definitions/{name}")
 async def update_agent_definition(name: str, body: Any = Body(...), principal: Principal = ManagesSettings):
     """Save the definition NAME (a built-in one then keeps the edit over its seed). Whether it is built-in and why it is
-    paused are kept. 404 when there is none; 422 with every problem."""
+    paused are kept. 404 when there is none; 422 with every problem; 409 when its service account has active API
+    tokens."""
     async with _connect() as conn:
         stored = await definitions.load_row(conn, name)
         if stored is None:
@@ -506,6 +507,8 @@ async def update_agent_definition(name: str, body: Any = Body(...), principal: P
             return _problems(e)
         except definitions.DefinitionNotFound as e:
             raise HTTPException(status_code=404, detail=f"No agent named {name}") from e
+        except definitions.AccountHasTokens as e:
+            raise HTTPException(status_code=409, detail=str(e)) from e
     logger.info("Agent definition saved", agent=name, user=principal.username)
     wakeup.notify()  # enabled again, or a new limit: the worker and dispatcher look now
     return await _view(name)
@@ -716,6 +719,7 @@ async def cancel_agent_run(run_id: UUID, principal: Principal = RunsAgents):
     if was is None:
         raise HTTPException(status_code=409, detail=f"Run {run_id} has already ended ({row['status']})")
     logger.info("Agent run cancelled", run_id=run_id, agent=row["agent_name"], user=principal.username)
+    await hooks.on_cancelled([hooks.CancelledRun.from_row(row)], _connect)  # e.g. triage hands its alert back
     return {"run_id": str(run_id), "status": runs.CANCELLED, "was": was}
 
 
@@ -868,10 +872,12 @@ async def cancel_agent_batch(batch_id: UUID, principal: Principal = RunsAgents):
             raise HTTPException(status_code=409, detail=str(e)) from e
     if result is None:
         raise HTTPException(status_code=404, detail=f"Batch {batch_id} not found")
+    counts = {"cancelled_runs": len(result.cancelled), "still_running": result.still_running}
     logger.info(
-        "Agent batch cancelled", batch_id=batch_id, agent=batch["agent_name"], user=principal.username, **result
+        "Agent batch cancelled", batch_id=batch_id, agent=batch["agent_name"], user=principal.username, **counts
     )
-    return {"batch_id": str(batch_id), "status": batches.CANCELLED, **result}
+    await hooks.on_cancelled(result.cancelled, _connect)
+    return {"batch_id": str(batch_id), "status": batches.CANCELLED, **counts}
 
 
 # The routes that start the file agents keep their old answer ({success, run_id, message}); the run's ID is now an

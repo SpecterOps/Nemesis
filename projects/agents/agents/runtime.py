@@ -36,10 +36,17 @@ class Runtime:
     started: bool = False
 
     async def start(self) -> None:
-        """Seed the built-in definitions, then start the worker and the dispatcher."""
+        """Seed the built-in definitions, revoke the API tokens of the agents' service accounts (plan D17), then start
+        the worker and the dispatcher."""
         async with self.connect() as conn:
             seeded = await definitions.seed_builtins(conn, self.seeds)
-        logger.info("Built-in agent definitions seeded", **seeded)
+            logger.info("Built-in agent definitions seeded", **seeded)
+            for username, token_id in await definitions.revoke_agent_account_tokens(conn):
+                logger.warning(
+                    "Revoked an API token of an agent's service account: it can't have any",
+                    username=username,
+                    token_id=str(token_id),
+                )
         await self.worker.start()
         await self.dispatcher.start()
         self.started = True

@@ -123,7 +123,11 @@ otherwise, or if it is still going, it carries the `run_id` to follow. A disable
 
 **The up-front refusal.** A run acts as the person who starts it, so its results are written as them. Starting or
 re-running an agent whose writes need a permission the caller lacks is refused before any run is created (403, naming
-the missing permission), instead of letting the run spend tokens and fail when it writes:
+the missing permission), instead of letting the run spend tokens and fail when it writes. This is a breaking change
+for custom roles: `agents:Run` alone no longer gets summaries, translations or credential analyses written, so a
+custom role that holds `agents:Run` but not `transforms:Create` (or, for the credential analyzer, `findings:Create`)
+can no longer start those agents. Add the permissions the agent writes with to the role (the built-in Operator role
+and above have them):
 
 | Output handler | Its writes need |
 | --- | --- |
@@ -196,7 +200,8 @@ besides its item: `target_language` for a file agent (the translator).
   themselves are listed by `GET /api/agent-runs?batch_id=`.
 - **Cancel.** `POST /api/agent-batches/{id}/cancel` cancels the batch's queued runs and lets running ones finish; it
   needs the agent's `run_permission` and sight of the batch, and is refused (409) once the batch was cancelled or has
-  completed.
+  completed. A cancelled triage run writes no triage row and hands the finding's alert back to alerting, as a single
+  cancelled run does ([Finding Validator](#finding-validator)).
 - **Who sees which batch.** As for runs: a caller with `agents:Run` sees the batches in their projects (within their
   API token's project limit, and only the active project's in the web interface); another is answered 404.
 
@@ -276,6 +281,13 @@ A request LiteLLM refuses because a budget is spent is **never retried**, whatev
 
 ### Triggers
 
+**An agent's service account takes no API tokens.** The triggered runs act as the definition's `service_account`,
+so a token for that account would act with its role wherever it reaches, outside any agent. web-api refuses to create
+an API token for an account an agent definition names, or for `triage-agent` (409: create a separate service account
+for the tool instead), a definition can't be saved naming an account that has active tokens (409: revoke them under
+Settings > Accounts first), and every start of the agents service revokes the active tokens such accounts still have,
+logging each by account and token id ([Authentication](authentication.md#the-agents-service-account)).
+
 An enabled, unpaused agent with a `finding` trigger gets a run for each finding that matches the trigger's
 `categories`, `min_severity` and `untriaged_only` (never triaged), unless it has had a run for that finding before
 (whatever became of it: a failed run stays failed until a person re-runs it) or created the finding itself. Each run
@@ -343,7 +355,7 @@ Clicking the finding will give more details along with the risk statement if app
 
 It runs on every new finding that has never been triaged, except the categories "extracted_hash", "yara_match" and "extracted_data", each finding as its own run (several at once, within the concurrency limits above). Each run acts as the `triage-agent` service account, and only in the projects that account can reach ([Authentication](authentication.md#the-agents-service-account)): web-api gives it the built-in Agent role once; an administrator can take projects away from it on the accounts page, and that project's findings are then left untriaged. Its decisions are recorded under `triage-agent`.
 
-Every outcome leaves a triage row, so alerting (which holds an alert until the finding's LLM triage) is never left waiting:
+Alerting holds a finding's alert until its LLM triage: every outcome either leaves a triage row (alerting then alerts on the decision) or, for a cancel, hands the alert back, so alerting is never left waiting:
 
 | Outcome                                                                     | Triage row                                          |
 | --------------------------------------------------------------------------- | --------------------------------------------------- |
@@ -353,6 +365,7 @@ Every outcome leaves a triage row, so alerting (which holds an alert until the f
 | the run failed for good (bad output, a limit, configuration, a failed retry, budget spent, its worker lost) | `not_triaged`, "Validation error: ..." |
 | a transient failure with an attempt left                                    | none yet: the run is retried                        |
 | refused because `triage-agent` can no longer reach the finding's project    | none                                                |
+| cancelled by a person (queued or running, by itself or with its batch)      | none: the finding stays untriaged, and alerting sends its alert now as an untriaged finding, noting "LLM triage was cancelled" (unless another triage run of the finding is still queued or running, or it has been triaged since) |
 
 The consensus counts only the agent's own decisions (not a person's, nor one an outside MCP client made).
 

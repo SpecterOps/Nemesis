@@ -4,6 +4,9 @@
 ALERTING_PUBSUB = "alerting"
 ALERTING_NEW_ALERT_TOPIC = "new_alert"
 ALERTING_FINDING_ALERT_TOPIC = "finding_alert"  # A new finding to alert on (alerting builds the message)
+# agents -> alerting: a triage run of a finding was cancelled, so alerting sends the alert it held for LLM triage
+# (FindingTriageCancelled)
+ALERTING_TRIAGE_CANCELLED_TOPIC = "finding_triage_cancelled"
 
 DOCUMENT_CONVERSION_PUBSUB = "document-conversion"
 DOCUMENT_CONVERSION_INPUT_TOPIC = "document_conversion_input"

@@ -5,8 +5,9 @@ Each keeps what the agent it replaces wrote (Phase 1: direct writes as the datab
 Phase 3 moves them to MCP tools):
 
 - `finding-validator`: builder `finding_triage` (the finding's summary, or the consensus of the file's other findings
-  with no model call), handler `triage` (one findings_triage_history row, username `triage-agent`, `automated`), and
-  the failure handler that writes a `not_triaged` row when the run fails for good, so alerting is never left waiting.
+  with no model call), handler `triage` (one findings_triage_history row, username `triage-agent`, `automated`), the
+  failure handler that writes a `not_triaged` row when the run fails for good, and the cancel handler that hands the
+  finding back to alerting when a person cancels the run, so alerting is never left waiting.
 - `translator`: builder `translation_text` (the file's text, English unless the run names a language) and handler
   `translation` (a `text_translation` transform per target language).
 - `credential-analyzer`: handler `credential_analysis` (an `llm_extracted_credentials` transform, and a finding when
@@ -25,7 +26,10 @@ Which run outcomes write a triage row (`not_triaged` for the ones that would oth
 | error on its last attempt, budget refused, worker lost)    |                                                      |
 | a transient error with an attempt left                     | none: the run is retried                             |
 | refused by the access check (the account lost the project) | none: it may not touch the finding                   |
-| cancelled                                                  | none                                                 |
+| cancelled (queued or running, by itself or with its batch) | none: alerting is told to send the finding's alert   |
+|                                                            | as an untriaged finding (FindingTriageCancelled),    |
+|                                                            | unless another triage run of it is still queued or   |
+|                                                            | running                                              |
 """
 
 import asyncio
@@ -36,7 +40,7 @@ from uuid import UUID
 import psycopg
 import structlog
 from agents import hooks, task_io
-from agents.hooks import HookContext, InputError, NothingToDo
+from agents.hooks import CancelledRun, HookContext, InputError, NothingToDo
 from agents.schemas import (
     CredentialAnalysisResponse,
     CredentialWithContext,
@@ -50,13 +54,15 @@ from agents.settings import TaskSettings
 from agents.triage_text import fit_triage_text
 from common.auth.permissions import Permission
 from common.helpers import jsonb_dumps
-from common.models import FileObject, FindingCategory, FindingOrigin, Transform
+from common.models import FileObject, FindingCategory, FindingOrigin, FindingTriageCancelled, Transform
+from common.queues import ALERTING_PUBSUB, ALERTING_TRIAGE_CANCELLED_TOPIC
 from common.settings import load_settings
 from common.transforms_store import delete_unused_transform_files_psycopg, replace_module_transforms_psycopg
+from dapr.aio.clients import DaprClient
 from psycopg.rows import dict_row
 
 if TYPE_CHECKING:
-    from agents.worker import ClaimedRun, RunOutcome
+    from agents.worker import ClaimedRun, Connect, RunOutcome
 
 logger = structlog.get_logger(module=__name__)
 
@@ -223,6 +229,63 @@ async def triage_failed(run: "ClaimedRun", outcome: "RunOutcome", ctx: HookConte
     validation failed."""
     error = outcome.error or outcome.error_kind or outcome.status
     await write_triage(ctx, run, TriageCategory.NOT_TRIAGED.value, f"Validation error: {error}", 0.0)
+
+
+# A cancelled triage run's message to alerting: tried this many times, this long apart (doubling), before it is logged
+# as lost
+RELEASE_ATTEMPTS = 3
+RELEASE_RETRY_SECONDS = 1.0
+
+# Another triage run of the finding that may still write its row (alerting then alerts on that row)
+_OTHER_ACTIVE_TRIAGE: LiteralString = """
+    SELECT 1 FROM agent_runs
+    WHERE finding_id = %s AND id <> %s AND status IN ('queued', 'running')
+      AND definition_snapshot->>'output_handler' = 'triage'
+    LIMIT 1
+"""
+
+
+async def publish_triage_cancelled(finding_id: int) -> None:
+    """Tell alerting (topic finding_triage_cancelled) that no triage row will come for FINDING_ID from this run."""
+    async with DaprClient() as client:
+        await client.publish_event(
+            pubsub_name=ALERTING_PUBSUB,
+            topic_name=ALERTING_TRIAGE_CANCELLED_TOPIC,
+            data=FindingTriageCancelled(finding_id=finding_id).model_dump_json(),
+            data_content_type="application/json",
+        )
+
+
+async def triage_cancelled(run: CancelledRun, connect: "Connect") -> None:
+    """A triage run a person cancelled writes no triage row, so alerting, which holds a finding's alert until its triage
+    row, is told to send it now as an untriaged finding. Not while another triage run of the finding is queued or
+    running: that run's row (or its own cancel) releases the alert."""
+    if run.finding_id is None:
+        return
+    async with connect() as conn:
+        cur = await conn.execute(_OTHER_ACTIVE_TRIAGE, (run.finding_id, run.id))
+        if await cur.fetchone() is not None:
+            logger.info("Triage run cancelled; another triage run of the finding is pending", run_id=run.id)
+            return
+    delay = RELEASE_RETRY_SECONDS
+    for attempt in range(1, RELEASE_ATTEMPTS + 1):
+        try:
+            await publish_triage_cancelled(run.finding_id)
+        except Exception:
+            if attempt == RELEASE_ATTEMPTS:
+                logger.exception(
+                    "Could not tell alerting that a triage run was cancelled: the finding's alert stays held",
+                    run_id=run.id,
+                    finding_id=run.finding_id,
+                )
+                return
+            await asyncio.sleep(delay)
+            delay *= 2
+        else:
+            logger.info(
+                "Triage run cancelled: alerting sends the finding's alert", run_id=run.id, finding_id=run.finding_id
+            )
+            return
 
 
 # --- translator ---
@@ -460,6 +523,7 @@ def register() -> None:
     hooks.register_input_builder("translation_text", translation_text)
     hooks.register_output_handler("triage", triage, [Permission.FINDINGS_TRIAGE])
     hooks.register_failure_handler("triage", triage_failed)
+    hooks.register_cancel_handler("triage", triage_cancelled)
     hooks.register_output_handler("translation", translation, [Permission.TRANSFORMS_CREATE])
     hooks.register_output_handler(
         "credential_analysis", credential_analysis, [Permission.TRANSFORMS_CREATE, Permission.FINDINGS_CREATE]

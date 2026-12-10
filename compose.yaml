@@ -1756,6 +1756,9 @@ services:
       # the events only wake its dispatcher
       - ./infra/dapr/components/pubsub/agents.yaml:/dapr/components/agents.yaml:ro
       - ./infra/dapr/components/pubsub/mcp.yaml:/dapr/components/mcp.yaml:ro
+      # Publishes only: finding_triage_cancelled (component alerting) hands a cancelled triage run's finding back to
+      # alerting. It subscribes to nothing through this component (its consumerID is alerting's)
+      - ./infra/dapr/components/pubsub/alerting.yaml:/dapr/components/alerting.yaml:ro
       - ./infra/dapr/configuration/:/dapr/configuration/
     environment:
       # Required on every call to this sidecar's API (the app sends it too)

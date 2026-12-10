@@ -9,9 +9,10 @@ Two rules keep a holder of users:Manage or roles:Manage from raising their own a
 """
 
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, LiteralString
 from uuid import UUID
 
+from common.auth.agent_accounts import AGENT_ACCOUNT_NAMES, AGENT_ACCOUNTS_LOCK, BUILTIN_AGENT_ACCOUNT, token_refusal
 from common.auth.permissions import ADMIN, AGENT, BUILTIN_ROLES, validate_permissions
 from common.auth.principal import Principal
 from common.auth.tokens import TokenKind, new_token, token_hash
@@ -31,7 +32,7 @@ ACCOUNT_LOCKOUT = "15 minutes"
 _SEED_LOCK = "SELECT pg_advisory_xact_lock(hashtext('nemesis_auth_seed'))"
 
 # The service account the built-in agents' triggered runs act as (seeded by infra/postgres/01-schema.sql)
-AGENT_SERVICE_ACCOUNT = "triage-agent"
+AGENT_SERVICE_ACCOUNT = BUILTIN_AGENT_ACCOUNT
 
 
 # --- startup -------------------------------------------------------------------------------------------------
@@ -525,6 +526,14 @@ _TOKEN_SELECT = """
 """
 
 
+# The user's username when they are an agent's service account (no row otherwise)
+_AGENT_ACCOUNT: LiteralString = (
+    "SELECT username FROM auth.users WHERE id = %(id)s AND lower(username) IN ("  # noqa: S608  (literal parts)
+    + AGENT_ACCOUNT_NAMES
+    + ")"
+)
+
+
 def _token_row(row: tuple) -> dict[str, Any]:
     return {
         "id": row[0],
@@ -546,9 +555,17 @@ def list_tokens(conn: Any, user_id: UUID) -> list[dict[str, Any]]:
 def create_token(
     conn: Any, user_id: UUID, name: str, projects: list[str] | None, expires_at: datetime | None
 ) -> dict[str, Any]:
-    """A new API token for the user. The result's `token` is the only time the token itself is available."""
+    """A new API token for the user. The result's `token` is the only time the token itself is available.
+
+    409 for an agent's service account (common.auth.agent_accounts): the lock keeps a definition that names the account
+    from being saved until this transaction ends, and the agents service refuses that save while the token is active."""
     token = new_token(TokenKind.API)
     with conn.cursor() as cur:
+        cur.execute(AGENT_ACCOUNTS_LOCK)
+        cur.execute(_AGENT_ACCOUNT, {"id": user_id, "agent_account": BUILTIN_AGENT_ACCOUNT})
+        agent_account = cur.fetchone()
+        if agent_account is not None:
+            raise HTTPException(status_code=409, detail=token_refusal(agent_account[0]))
         if projects is not None:
             # A check for typos: what the token reaches is decided when it is used, from its owner's projects then
             cur.execute(

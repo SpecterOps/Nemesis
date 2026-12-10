@@ -21,11 +21,13 @@ from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any, Literal, LiteralString
+from uuid import UUID
 
 import yaml
 from agents import hooks
 from agents.mcp_catalog import CONTENT_TOOLS, MCP_SERVERS, UNTRUSTED_AUTO_TOOLS
 from agents.settings import BUDGET_DURATION_PATTERN, RuntimeSettings
+from common.auth.agent_accounts import ACTIVE_TOKEN, AGENT_ACCOUNT_NAMES, AGENT_ACCOUNTS_LOCK, BUILTIN_AGENT_ACCOUNT
 from common.auth.permissions import Permission
 from jsonschema import SchemaError
 from jsonschema.validators import Draft202012Validator
@@ -441,6 +443,10 @@ class DefinitionExists(ValueError):
     pass
 
 
+class AccountHasTokens(ValueError):
+    """The definition names a service account that has active API tokens (plan D17): 409."""
+
+
 def _values(defn: AgentDefinition) -> dict[str, Any]:
     data = defn.model_dump(mode="json", include=set(_COLUMNS))
     for column in _JSON_COLUMNS:
@@ -500,12 +506,51 @@ async def list_definitions(conn: AsyncConnection) -> list[AgentDefinition]:
     return [from_row(row) for row in rows]
 
 
+# --- an agent's service account takes no API tokens (plan D17, common.auth.agent_accounts) ---
+
+_ACTIVE_TOKENS: LiteralString = (
+    "SELECT count(*) FROM auth.api_tokens t JOIN auth.users u ON u.id = t.user_id "  # noqa: S608  (literal parts)
+    "WHERE lower(u.username) = lower(%s) AND " + ACTIVE_TOKEN
+)
+_REVOKE_AGENT_ACCOUNT_TOKENS: LiteralString = (
+    "UPDATE auth.api_tokens t SET revoked_at = now() FROM auth.users u "  # noqa: S608  (literal parts)
+    "WHERE u.id = t.user_id AND " + ACTIVE_TOKEN + " AND lower(u.username) IN (" + AGENT_ACCOUNT_NAMES + ") "
+    "RETURNING u.username, t.id"
+)
+
+
+async def _refuse_account_with_tokens(cur: Any, service_account: str | None) -> None:
+    """AccountHasTokens when SERVICE_ACCOUNT has active API tokens. Takes the lock web-api's token creation takes, so
+    no token is created for the account until the caller's transaction ends."""
+    if service_account is None:
+        return
+    await cur.execute(AGENT_ACCOUNTS_LOCK)
+    await cur.execute(_ACTIVE_TOKENS, (service_account,))
+    row = await cur.fetchone()
+    if row and row[0]:
+        raise AccountHasTokens(
+            f"{service_account} has active API tokens, and the service account an agent acts as can't have any: "
+            "revoke them under Settings > Accounts, or name another service account"
+        )
+
+
+async def revoke_agent_account_tokens(conn: AsyncConnection) -> list[tuple[str, UUID]]:
+    """Revoke the active API tokens of every agent's service account (every account a definition names, and
+    triage-agent), as a revocation in the web interface does (revoked_at). Returns (username, token id) for each."""
+    async with conn.transaction():
+        await conn.execute(AGENT_ACCOUNTS_LOCK)
+        cur = await conn.execute(_REVOKE_AGENT_ACCOUNT_TOKENS, {"agent_account": BUILTIN_AGENT_ACCOUNT})
+        return [(row[0], row[1]) for row in await cur.fetchall()]
+
+
 async def create(conn: AsyncConnection, defn: AgentDefinition, *, username: str) -> AgentDefinition:
     """Save a new, UI-defined definition (never built-in), edited by USERNAME. DefinitionExists if the name is
-    taken; DefinitionError if it doesn't pass as a UI-defined one."""
+    taken; DefinitionError if it doesn't pass as a UI-defined one; AccountHasTokens if its service account has active
+    API tokens."""
     defn = parse_definition({**defn.model_dump(), "builtin": False, "paused_reason": None})
     async with conn.transaction():
         async with conn.cursor() as cur:
+            await _refuse_account_with_tokens(cur, defn.service_account)
             await cur.execute("SELECT 1 FROM agent_definitions WHERE name = %s FOR UPDATE", (defn.name,))
             if await cur.fetchone():
                 raise DefinitionExists(f"An agent named {defn.name!r} exists")
@@ -517,9 +562,11 @@ async def create(conn: AsyncConnection, defn: AgentDefinition, *, username: str)
 
 async def update(conn: AsyncConnection, defn: AgentDefinition, *, username: str) -> AgentDefinition:
     """Save DEFN over the stored row of its name, edited by USERNAME (so a built-in row stops taking its seed).
-    Whether the row is built-in, and why it is paused, are kept. DefinitionNotFound if there is none."""
+    Whether the row is built-in, and why it is paused, are kept. DefinitionNotFound if there is none; AccountHasTokens
+    if its service account has active API tokens."""
     async with conn.transaction():
         async with conn.cursor() as cur:
+            await _refuse_account_with_tokens(cur, defn.service_account)
             await cur.execute("SELECT builtin FROM agent_definitions WHERE name = %s FOR UPDATE", (defn.name,))
             row = await cur.fetchone()
             if row is None:

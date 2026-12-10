@@ -453,35 +453,53 @@ def test_delete_user_deletes():
 # --- API tokens ----------------------------------------------------------------------------------------------
 
 
+# The lock and the agent-account check come first: no rows from either is an account no agent acts as
+NOT_AN_AGENT_ACCOUNT = [[], []]
+
+
 def test_create_token_returns_the_token_once_and_stores_its_hash():
     expires = NOW + timedelta(days=30)
-    conn, pool = conn_for([[("alpha",)], [(RID, "ci", ["alpha"], NOW, expires, None, None)]])
+    conn, pool = conn_for([*NOT_AN_AGENT_ACCOUNT, [("alpha",)], [(RID, "ci", ["alpha"], NOW, expires, None, None)]])
 
     created = service.create_token(conn, UID, " ci ", ["alpha"], expires)
 
     token = created["token"]
     assert token_kind(token) is TokenKind.API
-    assert pool.executed[0][1] == (UID, ["alpha"])  # the owner's projects are checked first
-    params = pool.executed[1][1]
+    assert pool.executed[2][1] == (UID, ["alpha"])  # the owner's projects are checked first
+    params = pool.executed[3][1]
     assert params == (token_hash(token), UID, "ci", ["alpha"], expires)
     assert created["projects"] == ["alpha"] and created["expires_at"] == expires
 
 
 def test_create_token_without_a_project_list_checks_nothing():
-    conn, pool = conn_for([[(RID, "ci", None, NOW, None, None, None)]])
+    conn, pool = conn_for([*NOT_AN_AGENT_ACCOUNT, [(RID, "ci", None, NOW, None, None, None)]])
     assert service.create_token(conn, UID, "ci", None, None)["projects"] is None
-    assert len(pool.executed) == 1
+    assert len(pool.executed) == 3
 
 
 def test_create_token_rejects_a_project_its_owner_is_not_assigned_to():
-    conn, pool = conn_for([[("alpha",)]])
+    conn, pool = conn_for([*NOT_AN_AGENT_ACCOUNT, [("alpha",)]])
     with pytest.raises(HTTPException) as e:
         service.create_token(conn, UID, "ci", ["alpha", "beta", "typo"], None)
     assert e.value.status_code == 422 and "beta, typo" in e.value.detail
-    assert len(pool.executed) == 1  # nothing was stored
+    assert len(pool.executed) == 3  # nothing was stored
     # Checked against the owner's projects (auth.project_access: every project for holders of projects:AccessAll)
-    sql, params = pool.executed[0]
+    sql, params = pool.executed[2]
     assert "FROM auth.project_access WHERE user_id = %s" in sql and params == (UID, ["alpha", "beta", "typo"])
+
+
+def test_create_token_refuses_an_account_an_agent_acts_as():
+    conn, pool = conn_for([[], [("Triage-Agent",)]])
+    with pytest.raises(HTTPException) as e:
+        service.create_token(conn, UID, "ci", None, None)
+    assert e.value.status_code == 409
+    assert "Triage-Agent" in e.value.detail and "separate service account" in e.value.detail
+    statements = sql_of(pool)
+    assert len(statements) == 2  # nothing was stored
+    # Serialized with the agents service's definition saves, then checked against every definition, case-insensitively
+    assert "pg_advisory_xact_lock(hashtext('nemesis_agent_service_accounts'))" in statements[0]
+    assert "lower(username) IN (" in statements[1] and "lower(service_account) FROM agent_definitions" in statements[1]
+    assert pool.executed[1][1] == {"id": UID, "agent_account": "triage-agent"}
 
 
 def test_list_tokens_never_includes_token_material():
