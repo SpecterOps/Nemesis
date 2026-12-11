@@ -227,3 +227,20 @@ def test_url_reaches_compose_with_one_trailing_slash(url):
     """compose appends paths to NEMESIS_URL (Grafana's root URL is ${NEMESIS_URL}grafana)."""
     setting = next(s for s in registry.SETTINGS if s.env == "NEMESIS_URL")
     assert registry.render(setting, url) == "https://nemesis.example.com/"
+
+
+@pytest.mark.parametrize("providers", [[], ["slack"], ["slack", "discord"]])
+def test_project_alert_provider_allowlist_reaches_compose(providers):
+    config = validate_tables(
+        {
+            "alerts": {
+                "project_providers": providers,
+                "project_servers": {"matrix": {"work": "https://matrix.example.com"}},
+            }
+        },
+        "test",
+        REPO,
+    )
+    env = settings_environment(config, {})
+    assert env["PROJECT_ALERT_PROVIDERS"] == ",".join(providers)
+    assert json.loads(env["PROJECT_ALERT_SERVERS"]) == {"matrix": {"work": "https://matrix.example.com"}}

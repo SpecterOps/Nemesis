@@ -32,7 +32,6 @@ class Permission(StrEnum):
     ROLES_MANAGE = "roles:Manage"
     TOKENS_MANAGE = "tokens:Manage"  # the caller's own API tokens
     CONNECTORS_MANAGE = "connectors:Manage"
-    MCP_RUN_SQL = "mcp:RunSql"  # the MCP server's read-only SQL tool (docs/mcp.md)
     # Through the MCP server's write tools only (docs/mcp.md), so nothing uses them while MCP_ENABLE_WRITE_TOOLS is off
     FINDINGS_CREATE = "findings:Create"  # raise a finding on a file
     TRANSFORMS_CREATE = "transforms:Create"  # attach a document (a translation, a summary) to a file
@@ -46,7 +45,6 @@ class Permission(StrEnum):
 # - users:Manage sets passwords and issues service-account tokens for accounts in any project.
 # - projects:Manage creates projects, whose names are unique across every project: a creator who couldn't see them
 #   all would learn the names of projects that aren't theirs from the refusals.
-# - mcp:RunSql: the MCP server's SQL tool reads every project until it can be confined to the caller's (docs/mcp.md).
 REQUIRES_ALL_PROJECTS = frozenset(
     {
         Permission.CHATBOT_USE,
@@ -54,7 +52,6 @@ REQUIRES_ALL_PROJECTS = frozenset(
         Permission.SYSTEM_CLEANUP,
         Permission.USERS_MANAGE,
         Permission.PROJECTS_MANAGE,
-        Permission.MCP_RUN_SQL,
     }
 )
 
@@ -105,7 +102,6 @@ _MANAGER = _OPERATOR | {
     Permission.CHATBOT_USE,
     Permission.YARA_MANAGE,
     Permission.SYSTEM_READ,
-    Permission.MCP_RUN_SQL,
     Permission.ACTIONS_APPROVE,
 }
 

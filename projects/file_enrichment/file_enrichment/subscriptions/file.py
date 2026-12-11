@@ -85,7 +85,7 @@ async def stop_workflow_slots():
 
 
 def completion_timeout_seconds() -> float:
-    """How long a slot may be held: the purger terminates running workflows after the max execution time, so this
+    """How long a slot may be held: the timeout sweep terminates running workflows after the max execution time, so this
     only guards against a workflow that never reports a terminal state."""
     return 2 * global_vars.max_workflow_execution_time + 300
 

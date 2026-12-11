@@ -183,6 +183,8 @@ class TestHandleFindingTriageCancelled:
         assert "- *Rule name:* AWS API Credentials (`np.aws.6`)\n" in alert.body
         assert "- *Note:* LLM triage was cancelled\n" in alert.body
         assert f"{URL}findings?object_id={OBJECT_ID}" in alert.body
+        # Routed like any finding alert: to the finding's project destination, if it has one
+        assert self.send.await_args.kwargs == {"object_id": OBJECT_ID}
 
     @pytest.mark.asyncio
     async def test_a_duplicate_message_sends_nothing(self):

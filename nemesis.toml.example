@@ -23,9 +23,6 @@ session_ttl_hours = 8   # hours a sign-in lasts
 # Development only: let the identity provider and connectors use plain http:// URLs (anyone on the network path can
 # then read their secrets and users' tokens, and sign in as anyone). Keep false.
 allow_http_auth = false
-# The MCP server's read-only SQL tool (run_readonly_sql), and how long one statement may run (100 to 55000 ms)
-mcp_sql_tool = true
-mcp_sql_timeout_ms = 15000
 # Whether the MCP server has write tools, and the most characters one tool result holds (1000 or more)
 mcp_write_tools = false
 mcp_output_char_budget = 20000
@@ -128,6 +125,9 @@ ocr_languages = "eng"
 # Apprise URLs (https://github.com/caronc/apprise/wiki#notification-services; add "?tag=feedback" to route user
 # feedback to one). Also allow the hosts they call in [egress] alerting.
 apprise_urls = []
+# Providers project managers may configure, and named HTTPS servers for self-hosted providers.
+project_providers = []
+project_servers = {}
 # The web UI warns while free space on a SeaweedFS data disk is below this percentage (read from the metrics URL).
 disk_space_alerts_enabled = true
 disk_space_alert_threshold_percent = 5

@@ -220,8 +220,6 @@ class WorkflowConcurrencySettings(ServiceSettings):
 
     max_parallel_workflows: PositiveInt
     max_workflow_execution_time: PositiveInt = 300
-    workflow_purge_interval_seconds: PositiveInt = 30
-    workflow_purge_grace_seconds: PositiveInt = 60
 
 
 # Variables compose or Helm set on a service container that no service settings read, and why

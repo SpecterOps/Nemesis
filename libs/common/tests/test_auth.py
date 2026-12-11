@@ -100,7 +100,7 @@ def test_the_agent_role_reads_triages_and_annotates_in_every_project_and_nothing
     }
     assert validate_permissions({p.value for p in agent.permissions}) == agent.permissions
     assert "service account" in agent.description
-    # Nothing that administers, uploads, reads credentials, runs SQL or approves other callers' writes
+    # Nothing that administers, uploads, reads credentials or approves other callers' writes
     for permission in (
         Permission.FILES_UPLOAD,
         Permission.CREDENTIALS_READ,
@@ -108,7 +108,6 @@ def test_the_agent_role_reads_triages_and_annotates_in_every_project_and_nothing
         Permission.USERS_MANAGE,
         Permission.ROLES_MANAGE,
         Permission.SYSTEM_CLEANUP,
-        Permission.MCP_RUN_SQL,
         Permission.ACTIONS_APPROVE,
         Permission.CHATBOT_USE,
     ):
@@ -134,15 +133,8 @@ def test_operator_is_limited_to_assigned_projects_and_cannot_administer():
         Permission.ROLES_MANAGE,
         Permission.SYSTEM_CLEANUP,
         Permission.CHATBOT_USE,
-        Permission.MCP_RUN_SQL,
     ):
         assert permission not in operator
-
-
-def test_manager_and_admin_may_run_mcp_sql():
-    roles = {role.name: role.permissions for role in BUILTIN_ROLES}
-    assert Permission.MCP_RUN_SQL in roles[MANAGER]
-    assert Permission.MCP_RUN_SQL in roles[ADMIN]
 
 
 def test_the_mcp_write_permissions_are_placed_by_role():
@@ -173,18 +165,11 @@ def test_validate_permissions_rejects_unknown_names():
 
 
 @pytest.mark.parametrize(
-    "permission", ["chatbot:Use", "system:Operate", "system:Cleanup", "users:Manage", "projects:Manage", "mcp:RunSql"]
+    "permission", ["chatbot:Use", "system:Operate", "system:Cleanup", "users:Manage", "projects:Manage"]
 )
 def test_validate_permissions_rejects_unscoped_permission_without_all_projects(permission):
     with pytest.raises(ValueError, match=rf"{permission}.*projects:AccessAll"):
         validate_permissions([permission, "files:Read", "findings:Read", "credentials:Read"])
-
-
-def test_mcp_sql_needs_only_all_projects_next_to_it():
-    assert validate_permissions(["mcp:RunSql", "projects:AccessAll"]) == {
-        Permission.MCP_RUN_SQL,
-        Permission.PROJECTS_ACCESS_ALL,
-    }
 
 
 def test_the_chatbot_needs_every_read_permission_its_tools_use():
@@ -196,7 +181,7 @@ def test_the_chatbot_needs_every_read_permission_its_tools_use():
 
 
 @pytest.mark.parametrize(
-    "permission", ["chatbot:Use", "system:Operate", "system:Cleanup", "users:Manage", "projects:Manage", "mcp:RunSql"]
+    "permission", ["chatbot:Use", "system:Operate", "system:Cleanup", "users:Manage", "projects:Manage"]
 )
 def test_a_token_limited_to_some_projects_cant_use_a_permission_that_reaches_every_project(permission):
     unlimited = Principal(UUID(int=1), "admin", "user", ADMIN, frozenset(Permission), TokenKind.API, "t")
@@ -810,10 +795,6 @@ def test_scoped_connection_str_swaps_only_the_login():
     assert (
         scoped_connection_str(owner, "p@ss/word")
         == "postgresql://nemesis_api:p%40ss%2Fword@postgres:5432/enrichment?sslmode=disable"
-    )
-    assert (
-        scoped_connection_str(owner, "x", role="mcp_readonly")
-        == "postgresql://mcp_readonly:x@postgres:5432/enrichment?sslmode=disable"
     )
     with pytest.raises(ValueError, match="connection string"):
         scoped_connection_str("postgres:5432/enrichment", "x")

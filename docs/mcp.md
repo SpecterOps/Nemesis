@@ -1,7 +1,7 @@
 # MCP Server
 
 !!! info "What is available"
-    The **read tools** and the **SQL tool** are available. So are seven **write tools** (`triage_finding`, `tag_file`, `create_finding`, `add_transform`, `run_enrichment`, `submit_dpapi_credential`, `start_decompile`), which exist only while `MCP_ENABLE_WRITE_TOOLS` is on and go through the **approval queue** (with `get_action`, the `/api/mcp-actions` routes and the MCP Actions page in the web interface). **Agent control** (`run_agent`) is planned and does not exist yet. Three [prompts](#prompts) (slash commands in clients that show them) are available. Every tool, option and setting below that is not available yet is marked **Planned**. The chatbot does not use this server yet; it still uses its own query tools (see [Replacing the chatbot's old tools](#replacing-the-chatbots-old-tools)).
+    The **read tools** are available. So are seven **write tools** (`triage_finding`, `tag_file`, `create_finding`, `add_transform`, `run_enrichment`, `submit_dpapi_credential`, `start_decompile`), which exist only while `MCP_ENABLE_WRITE_TOOLS` is on and go through the **approval queue** (with `get_action`, the `/api/mcp-actions` routes and the MCP Actions page in the web interface). **Agent control** (`run_agent`) is planned and does not exist yet. Three [prompts](#prompts) (slash commands in clients that show them) are available. Every tool, option and setting below that is not available yet is marked **Planned**. The chatbot does not use this server yet; it still uses its own query tools (see [Replacing the chatbot's old tools](#replacing-the-chatbots-old-tools)).
 
 Nemesis serves a [Model Context Protocol](https://modelcontextprotocol.io) server so that an AI client (Claude Code, Claude Desktop, or an agent you wrote) can search and read the data in Nemesis. It is part of `web_api`, so it is always on and does not need the `--llm` profile.
 
@@ -10,7 +10,6 @@ Nemesis serves a [Model Context Protocol](https://modelcontextprotocol.io) serve
 - [Tools](#tools)
 - [Shared behaviour](#shared-behaviour)
 - [The tools one by one](#the-tools-one-by-one)
-- [The SQL tool](#the-sql-tool)
 - [Resources](#resources)
 - [Write tools and approval](#write-tools-and-approval)
 - [Content from files is data, not instructions](#content-from-files-is-data-not-instructions)
@@ -55,7 +54,7 @@ Two optional headers:
 
 A client is the user (or service account) whose token it holds. The rules are the ones in [authentication.md](./authentication.md), applied on every tool call:
 
-- **Projects.** The client reads only the data of the token owner's projects. The database enforces this, not the tools. A token limited to some projects is limited here too, and `X-Nemesis-Project` narrows further. The one exception is [the SQL tool](#the-sql-tool), which reads every project.
+- **Projects.** The client reads only the data of the token owner's projects. The database enforces this, not the tools. A token limited to some projects is limited here too, and `X-Nemesis-Project` narrows further.
 - **Permissions.** Each tool needs a permission (see the table below). A tool the token owner lacks the permission for is not listed to the client, and is refused with `Unknown tool` if called anyway.
 - **Changes apply at once.** Roles, project membership and disabled accounts are read on every request.
 - **If the filtering breaks, nothing is listed.** The tool list is filtered per caller by a hook in the MCP SDK that the SDK marks provisional. If an SDK update changes it so that the server no longer recognises its shape, the server lists no tools at all, not every tool. Calls to tools are still refused for a caller without the permission (this is checked again inside each tool call).
@@ -73,7 +72,7 @@ A client that also has a shell and the token can call the Nemesis REST API direc
 | Tool | What it does | Permission | Status |
 |---|---|---|---|
 | `get_overview` | A picture of the instance: your projects, top sources, file and finding totals | `files:Read`; finding totals need `findings:Read` | Available, with an optional `dpapi` section (counts only; needs `credentials:Read`) |
-| `get_reference` | Reference material by topic: a usage guide, enrichment module names, the decompilers, the kinds of extracted data, the SQL schema | `files:Read` | Available. The `agents` topic is **Planned** |
+| `get_reference` | Reference material by topic: a usage guide, enrichment module names, the decompilers, the kinds of extracted data | `files:Read` | Available. The `agents` topic is **Planned** |
 | `browse` | Walk sources and their folder trees like a directory listing | `files:Read` | Available |
 | `search_files` | Find files by name, path, extension, hash, MIME type, tag, or by what an enrichment module found in them | `files:Read` | Available |
 | `search_content` | Full-text search inside extracted file text, returning snippets | `files:Read` | Available |
@@ -83,7 +82,6 @@ A client that also has a shell and the token can call the Nemesis REST API direc
 | `get_finding` | One finding in full, with its triage history | `findings:Read` | Available |
 | `read_file` | A slice of a file's text by character offset, or of its bytes (`hex`, `base64`, `strings`) by byte offset; a zip's member listing, and a slice of one member | `files:Read` | Available |
 | `get_enrichment` | One enrichment module's JSON result for a file, optionally a sub-path of it | `files:Read` | Available |
-| `run_readonly_sql` | One read-only SQL statement, for questions the other tools don't answer. See [The SQL tool](#the-sql-tool) | `mcp:RunSql`, with more conditions | Available |
 | `get_action` | What became of a write the caller made earlier (see [Write tools and approval](#write-tools-and-approval)) | Any signed-in caller, own actions only | Available while `MCP_ENABLE_WRITE_TOOLS` is on; not registered while it is off |
 
 ### Write tools
@@ -122,9 +120,9 @@ These rules hold for every tool unless a tool says otherwise.
     - **Rows.** If a page of rows does not fit, whole rows are dropped from its end until the response fits, and a note says so (`Output limit: showing N of M rows on this page; …`). The data block always holds whole rows and parses as JSON, `returned` is the number of rows in it, and `next_cursor` continues after the last row shown, so following it delivers every row once. A first row that alone is longer than the limit is shown with its values cut shorter (a note says to how many characters); a row that does not fit even then is left out with a note. `group_by` answers and the SQL tool have no cursor: their note says what to do instead (group by fewer columns or narrow the filters; select fewer columns or page with `ORDER BY` and `LIMIT`/`OFFSET`).
     - **Sections of `get_file`, `get_finding` and `get_overview`.** Each section gets a share of the limit. A section that does not fit is cut at a whole line: a table keeps whole rows and is closed so it still parses, and a marker line after it says how many lines were left out and how to fetch the rest. A section that is one long line (a file record, a finding's data) is cut inside the text, with the same kind of marker.
     - **Text slices** (`read_file`, `get_enrichment`) are sized to fit, so they are not cut.
-- **Cell cuts.** One value in a row is cut at 300 characters (`…[+N chars]`); snippets from `search_content` at 600, the SQL tool's cells at 1,000, the fields of `get_finding` at 1,000 (the finding's own fields) or 1,500 (triage history).
+- **Cell cuts.** One value in a row is cut at 300 characters (`…[+N chars]`); snippets from `search_content` at 600, the fields of `get_finding` at 1,000 (the finding's own fields) or 1,500 (triage history).
 - **Statement time limit.** Every database statement of a read tool runs in a read-only transaction and is stopped after 10 seconds, which is not configurable. A search that is too expensive fails with a timeout error: narrow the filters.
-- **Request time limit and body size.** web_api answers `504` (`Request timeout`) to a request on `/api/mcp` that runs longer than 60 seconds, whatever the tool is doing; that is why `MCP_SQL_TIMEOUT_MS` stops at 55,000. A request body over 4 MiB (the MCP SDK's default, which Nemesis does not change) is refused with `413`.
+- **Request time limit and body size.** web_api answers `504` (`Request timeout`) to a request on `/api/mcp` that runs longer than 60 seconds, whatever the tool is doing. A request body over 4 MiB (the MCP SDK's default, which Nemesis does not change) is refused with `413`.
 - **Text matches run without their index.** Row-level security hides other projects' rows by adding the policy's conditions to every query, and PostgreSQL will not use an index for a caller's condition whose operator is not marked leakproof (it could raise an error that reveals a hidden row) when a policy condition applies to the same table. The operators behind `search_content`'s word match (`@@`), the `hash` filter of `search_files` (jsonb `@>`) and the case-insensitive *contains* filters on `path` (`ILIKE`) are not marked leakproof, so each is evaluated on every row the caller can see rather than through its text-search, JSON or trigram index. Results are correct; the cost grows with the amount of data the caller can see. In particular, a `search_content` query reads the text of every file the caller can see, and on a large deployment it can reach the 10 second limit. The REST API's searches, which run as the same database role, have the same property. This has not been measured at production scale; in a test database of 300,000 one-chunk files the `search_content` query took about 0.6 to 0.9 seconds with row-level security and a few milliseconds without it. Narrowing with `project`, `source` or time filters does not remove the cost. The measurements and the remedies considered are in [Performance Tuning](performance.md#text-hash-and-path-searches-do-not-use-their-indexes).
 - **Text filters.** `source`, `path` and the other text filters are *contains* matches, case-insensitive, and `%`, `_` and `\` in your text mean themselves (no wildcards). `project` and `agent_id` are exact matches. Blank text counts as not given. A time without a zone is read as UTC, and `start_time` after `end_time` is an error.
 - **Time filters** mean different things per tool; see the table below.
@@ -169,7 +167,6 @@ Parameters: `topic`, and `name` to narrow it to one section, table, module or ki
 | Topic | Content |
 |---|---|
 | `guide` | What Nemesis holds, the entities, the recommended order of tools, the shared filters, polling, and why file content is data |
-| `schema` | Tables and columns that `run_readonly_sql` can read, with comments. Offered only to callers who can use that tool, and only while it is on |
 | `enrichment_modules` | The modules the enrichment service runs. Other services (secret scanning, .NET analysis) write results under module names of their own that are not in this list; `search_files(group_by=["enrichment_module"])` lists every module name that has results in your projects, and any of them works in `get_enrichment` and `search_files(enrichment_module=…)`. With `name`, a name the service does not run is an error that says it may still have results from another service (the check does not look at stored results). Needs the enrichment service: if it is down you get an error that says so |
 | `decompilers` | The decompilers the decompiler service offers: name, display name, whether it is installed, the version if known, the file formats it loads, and its options with their choices and defaults (the same list as `GET /api/decompilers`). For a caller who has `start_decompile` it also says these are that tool's valid `decompiler` and `options` values; for anyone else it doesn't name the tool. `name` narrows to one; an unknown name is an error listing the valid ones. If the decompiler service is down you get an error that says so; the tool list does not change |
 | `extracted_data_kinds` | Each `search_extracted_data` kind with its fields, filters, sorts and `group_by` names. A kind you lack the permission for is marked unavailable |
@@ -436,42 +433,9 @@ Parameters: `object_id` (a PE, ELF or Mach-O file), `decompiler` (one of the nam
 - **Not idempotent.** While a run is queued or running a second call is refused; once it has finished, the same call starts a new run, which replaces the earlier output of that decompiler on the file. It is additive in that it replaces only that decompiler's own earlier output, so it is annotated `destructiveHint: false`.
 - **The approval page** shows a summary written by the server: `Decompile one file with <decompiler>`, plus `, with symbols from the symbol stores` when `resolve_symbols` is on.
 
-## The SQL tool
-
-`run_readonly_sql` runs one read-only statement as a dedicated database role, `mcp_readonly`, for questions the other tools don't answer. Read `get_reference(topic="schema")` first: it lists the tables and columns the role can read.
-
-**Who gets it.** The tool is listed and callable only when all of these hold:
-
-- the caller has `mcp:RunSql`, `files:Read`, `findings:Read`, `credentials:Read` and `projects:AccessAll` (the built-in Manager and Admin roles);
-- the caller's token is not limited to some projects;
-- `MCP_ENABLE_SQL_TOOL` is `true` (the default);
-- `MCP_DB_PASSWORD` is set and the database has the `mcp_readonly` role. Without the password the tool answers with an error that says it is not set up.
-
-**It reads every project.** `mcp_readonly` is not narrowed by a project: it sees every row of every project, and neither a token's project list nor `X-Nemesis-Project` limits it. That is why it is only offered to callers who may see every project. A user limited to some projects does not get this tool and uses the other tools instead. Confining arbitrary SQL to the caller's projects was considered and left out: every query shape a caller can write would have to be held back by row policies alone, and such queries would also run without their indexes (see [Known Limitations](performance.md#known-limitations)).
-
-**What it can read.** Fourteen tables: `files_enriched`, `enrichments`, `transforms`, `findings`, `findings_triage_history`, `plaintext_content`, `file_linkings`, `file_listings`, `projects`, `file_tags`, `chromium.logins`, `chromium.cookies`, `chromium.history` and `chromium.downloads`. That includes recovered browser passwords and cookie values. It cannot read the account, token or session tables, DPAPI tables, settings, prompts, workflows or YARA rules. It cannot write, create temporary tables or take session-level advisory locks.
-
-**What it does.**
-
-- One statement per call (`SELECT`, `WITH`, `EXPLAIN` or `SHOW`; a single trailing semicolon is dropped). Two statements are refused. The statement is at most 20,000 characters.
-- `limit` is the most rows to return: 100 by default, at most 1,000. Rows beyond it are not read, and a note (`truncated: the statement returned more than limit=…`) says the result was truncated. A statement that returns no rows gives an empty table with no column names. One value in a row is cut at 1,000 characters, and the whole result is held to the output size cap: rows that do not fit are dropped from the end, and since this tool has no cursor the note says to select fewer or shorter columns, add `WHERE`, or fetch the rest in parts with `ORDER BY` and `LIMIT`/`OFFSET`.
-- Each call runs in its own read-only transaction that is always rolled back, and the connection's session is then cleared (`DISCARD ALL`: a `PREPARE`, `LISTEN` or session setting does not reach the next call); a connection that cannot be cleared is closed, not reused.
-- A statement is cancelled after `MCP_SQL_TIMEOUT_MS` (15 seconds by default, 100 to 55,000). The role also has a 2-second lock timeout, a 1 GB limit on temporary files, and at most 20 connections; each web-api replica runs at most 2 statements at once, and a third call waits up to 5 seconds, then is told the tool is busy.
-- The database's own error messages are shown inside the data block, because they can quote values.
-
-**Known limits.**
-
-- A single very large value is loaded into web-api's memory before it is cut to the cell limit.
-- A statement can raise its own `work_mem` for itself.
-- Everyone who can use the tool shares one database role. In `pg_stat_activity` the role sees the full text of other `mcp_readonly` sessions' running statements (another user's SQL tool call) and can cancel them with `pg_cancel_backend`; other roles' sessions, web-api's own queries among them, show their query text as `<insufficient privilege>`. (Checked on PostgreSQL 18.7 with the real schema.)
-- PostgreSQL's public statistics views are readable too, `pg_stat_statements` among them: every caller of the tool can see the normalized text of statements earlier SQL tool calls ran (constants are replaced by `$1`, `$2`…), and how often and how long; other roles' statements show as `<insufficient privilege>`. They are not in the `schema` topic, which lists Nemesis tables only.
-- The SQL text (cut to 4,000 characters) is written to the web-api log with the username, so anything you put in a statement ends up in the log. Secrets that appear in query results are not logged.
-- A database created before this tool existed has no `mcp_readonly` role (see [Settings](#settings)); the tool then reports that it cannot reach the database.
-- Index use at scale has not been measured: a broad statement on a large instance may run into the time limit.
-
 ## Resources
 
-The reference topics are also published as MCP resources, `nemesis://guide`, `nemesis://schema`, `nemesis://enrichment_modules`, `nemesis://decompilers` and `nemesis://extracted_data_kinds`, for clients that attach resources to a conversation. They are the same text `get_reference` returns. The list and each read are filtered like the tools: a caller who may not call `get_reference` (it needs `files:Read`) gets an empty list and cannot read any of them, and `nemesis://schema` is listed and readable only for callers who can use the SQL tool and only while it is on. An unknown resource and one you may not read give the same `Unknown resource` error.
+The reference topics are also published as MCP resources, `nemesis://guide`, `nemesis://enrichment_modules`, `nemesis://decompilers` and `nemesis://extracted_data_kinds`, for clients that attach resources to a conversation. They are the same text `get_reference` returns. The list and each read are filtered like the tools: a caller who may not call `get_reference` (it needs `files:Read`) gets an empty list and cannot read any of them. An unknown resource and one you may not read give the same `Unknown resource` error.
 
 ## Prompts
 
@@ -541,7 +505,7 @@ The routes behind it:
 - **Secrets.** A tool can mark arguments as secret (a password, a key). They are stored while the action waits (the write needs them), shown as `********` in every answer and in the log, and removed from the record once the action is over (executed, failed, rejected, expired or denied).
 - **Events.** When an action is over (executed, failed, rejected or expired), web-api publishes `mcp_action_decided` on the `mcp` Dapr pub/sub component, with `action_id`, `status` and `agent_run_id`. Nothing subscribes yet. A publish that fails is logged and changes nothing.
 
-The records are kept, and deleting a user, project, file or finding leaves them (a triage entry an action wrote points back at it, and that action can't be deleted while the entry exists). Their content is not: `DEFAULT_EXPIRATION_DAYS` after an action was decided (executed, failed, rejected, expired or denied), housekeeping clears its arguments, summary, decision note, result, error and what it started, since these can hold text from files long deleted. Who asked (user, credential, client, agent), the tool, policy, status, project, who decided and every time are kept, and `content_expired_at` says when the content went. The MCP Actions page then shows the action as **Details expired**, the REST routes return the empty arguments and an `[expired]` summary with `content_expired_at` set, and `get_action` says the details expired. Actions still waiting (pending, or waiting for an upload) are never touched. Only web-api reads the table, as the database owner; no other database role (including the SQL tool's) can read it, and Hasura does not track it.
+The records are kept, and deleting a user, project, file or finding leaves them (a triage entry an action wrote points back at it, and that action can't be deleted while the entry exists). Their content is not: `DEFAULT_EXPIRATION_DAYS` after an action was decided (executed, failed, rejected, expired or denied), housekeeping clears its arguments, summary, decision note, result, error and what it started, since these can hold text from files long deleted. Who asked (user, credential, client, agent), the tool, policy, status, project, who decided and every time are kept, and `content_expired_at` says when the content went. The MCP Actions page then shows the action as **Details expired**, the REST routes return the empty arguments and an `[expired]` summary with `content_expired_at` set, and `get_action` says the details expired. Actions still waiting (pending, or waiting for an upload) are never touched. Only web-api reads the table, as the database owner; no other database role can read it, and Hasura does not track it.
 
 ### What the queue does not protect against
 
@@ -565,7 +529,6 @@ Every tool call is logged once by web-api, as a structured record named `mcp_too
 - **Arguments are logged as given,** each cut at 200 characters, except that the value of an argument whose name looks like a secret (token, password, cookie, authorization, key and similar) is masked. So search terms and filters appear in the log.
 - **For a write tool,** the record also has the policy the call met (`auto`, `approve`, `deny`) and its `action_id`. A tool's secret arguments are logged as `********`, also in the record of a call the argument check refused. Approvals, rejections and finished actions are logged as `mcp_action_decided` and `mcp_action_finished`, with the action id, the tool and the approver's username, never the arguments.
 - **Never logged:** the result text, the bearer token, or the credential's id.
-- `run_readonly_sql` writes a second record, `run_readonly_sql`, with the username, the statement (up to 4,000 characters), the row count or SQLSTATE, and the duration.
 
 Requests refused with `401`, and calls to a tool the caller may not see that the list filter refuses before the tool's own check, are not in this log.
 
@@ -575,9 +538,6 @@ Set these like any other Nemesis setting: in `nemesis.toml` with the [`nemesis` 
 
 | Setting | `nemesis.toml` | Helm | Default | Meaning |
 |---|---|---|---|---|
-| `MCP_ENABLE_SQL_TOOL` | `mcp_sql_tool` | `webApi.env.mcpEnableSqlTool` | `true` | Whether `run_readonly_sql` exists. When off, the tool and the `schema` topic are gone |
-| `MCP_SQL_TIMEOUT_MS` | `mcp_sql_timeout_ms` | `webApi.env.mcpSqlTimeoutMs` | `15000` | Statement timeout for the SQL tool, 100 to 55000 |
-| `MCP_DB_PASSWORD` | (generated secret) | `credentials.mcpDbPassword` | generated | Password of `mcp_readonly`, the SQL tool's database role |
 | `MCP_ENABLE_WRITE_TOOLS` | `mcp_write_tools` | `webApi.env.mcpEnableWriteTools` | `false` | Master switch for write tools. When off, no write tool and no `get_action` is registered for anyone, and queued actions can't be approved |
 | `MCP_EXTERNAL_WRITE_POLICY` | `mcp_write_policy` | `webApi.env.mcpExternalWritePolicy` | `default` | What an outside client's write does: `default` (per tool), `approve` (every write waits) or `auto` (every write runs at once). See [The policy for outside clients](#the-policy-for-outside-clients) |
 | `MCP_ACTION_TTL_HOURS` | `mcp_action_ttl_hours` | `webApi.env.mcpActionTtlHours` | `72` | Hours a write waits for approval before it expires, 1 to 8760 |
@@ -590,11 +550,9 @@ Set these like any other Nemesis setting: in `nemesis.toml` with the [`nemesis` 
 
 (`MCP_MAX_RESULTS` is a different setting: it belongs to the chatbot.)
 
-**Upgrading an existing deployment.** The SQL tool's database role is created by the database's start-up script, which Postgres runs only when its data volume is first created.
+**Upgrading an existing deployment.** The database's start-up script, which creates its tables, runs only when its data volume is first created.
 
-- Add the line `MCP_DB_PASSWORD="<32_CHAR_RANDOM_STRING>"` to an existing `.env` (copy it from `env.example`). The CLI replaces that placeholder with a generated password but does not add missing lines, and `nemesis start` stops with the setting's name if the line is missing.
-- A database that already exists does not get the role. Until it does, `run_readonly_sql` answers that it cannot reach the database; the rest of MCP is unaffected.
-- The same goes for the approval queue's table, `mcp_actions`, and the `findings_triage_history.action_id` column: a database created before them doesn't have them. The read tools are unaffected; the `/api/mcp-actions` routes fail, and so would `get_action` and any write, so leave `MCP_ENABLE_WRITE_TOOLS` off on such a database.
+- The approval queue's table, `mcp_actions`, and the `findings_triage_history.action_id` column are created by it: a database created before them doesn't have them. The read tools are unaffected; the `/api/mcp-actions` routes fail, and so would `get_action` and any write, so leave `MCP_ENABLE_WRITE_TOOLS` off on such a database.
 - With `.env` and `tools/nemesis-ctl.sh`, add the lines `MCP_EXTERNAL_WRITE_POLICY`, `MCP_ACTION_TTL_HOURS`, `MCP_MAX_PENDING_ACTIONS`, `MCP_INLINE_TEXT_CHARS`, `MCP_MAX_TRANSFORM_BYTES`, `MCP_UPLOAD_TTL_SECONDS` and `MCP_MAX_ZIP_BYTES` from `env.example`: Compose refuses to start web-api without them, naming the missing setting.
 
 ## Rate limit

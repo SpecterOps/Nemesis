@@ -1,9 +1,9 @@
 """The agents' tables (agent_definitions, agent_runs, agent_batches, agent_spend) and the built-in Agent role, checked
 against a real PostgreSQL loaded with infra/postgres/01-schema.sql.
 
-Skipped unless NEMESIS_TEST_POSTGRES_URL (the database owner) and NEMESIS_TEST_POSTGRES_API_URL (nemesis_api) are set;
-the SQL tool's role is checked too when NEMESIS_TEST_POSTGRES_MCP_URL is set. Each test works inside one transaction
-that is rolled back, so nothing it writes is kept and it can run against a development database.
+Skipped unless NEMESIS_TEST_POSTGRES_URL (the database owner) and NEMESIS_TEST_POSTGRES_API_URL (nemesis_api) are set.
+Each test works inside one transaction that is rolled back, so nothing it writes is kept and it can run against a
+development database.
 """
 
 import os
@@ -16,7 +16,6 @@ from web_api.auth import service
 
 OWNER_URL = os.environ.get("NEMESIS_TEST_POSTGRES_URL")
 API_URL = os.environ.get("NEMESIS_TEST_POSTGRES_API_URL")
-MCP_URL = os.environ.get("NEMESIS_TEST_POSTGRES_MCP_URL")
 
 pytestmark = pytest.mark.skipif(
     not (OWNER_URL and API_URL), reason="set NEMESIS_TEST_POSTGRES_URL and NEMESIS_TEST_POSTGRES_API_URL to run"
@@ -341,13 +340,6 @@ def test_the_api_role_can_neither_read_nor_write_the_agent_tables(table):
         if table == "agent_spend":
             with pytest.raises(InsufficientPrivilege):
                 conn.execute("SELECT nextval('agent_spend_id_seq')")
-
-
-@pytest.mark.skipif(not MCP_URL, reason="set NEMESIS_TEST_POSTGRES_MCP_URL to run")
-@pytest.mark.parametrize("table", AGENT_TABLES)
-def test_the_sql_tools_role_cannot_read_the_agent_tables(table):
-    with psycopg.connect(MCP_URL, autocommit=True) as conn, pytest.raises(InsufficientPrivilege):
-        conn.execute(f"SELECT count(*) FROM {table}")
 
 
 def test_the_global_pause_switch_is_one_row(db):

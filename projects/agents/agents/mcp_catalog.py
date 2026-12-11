@@ -23,7 +23,6 @@ NEMESIS_TOOLS: dict[str, ToolKind] = {
     "search_findings": "R",
     "get_finding": "R",
     "search_extracted_data": "R",
-    "run_readonly_sql": "R",
     "get_action": "R",
     "create_finding": "W",
     "triage_finding": "W",
@@ -39,7 +38,7 @@ MCP_SERVERS: dict[str, dict[str, ToolKind]] = {NEMESIS_SERVER: NEMESIS_TOOLS}
 
 # Tools that return file-derived content (D12, plan §9): an agent with any of them receives untrusted text
 CONTENT_TOOLS: frozenset[str] = frozenset(
-    {"read_file", "search_content", "get_enrichment", "get_finding", "search_extracted_data", "run_readonly_sql"}
+    {"read_file", "search_content", "get_enrichment", "get_finding", "search_extracted_data"}
 )
 
 # Additive writes that stay `auto` for an agent that receives file-derived content (plan §9)

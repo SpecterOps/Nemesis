@@ -1,6 +1,6 @@
 """Aggregate statistics over the `workflows` table for /workflows/status.
 
-The workflows table keeps one row per enrichment workflow (rows are only flagged is_purged), so it
+The workflows table keeps one row per enrichment workflow (rows stay after Dapr purges the workflow's state), so it
 grows to millions of rows. The dashboard polls /workflows/status every few seconds, so:
 - counts, min/max/avg runtime and per-status counts come from ONE grouped scan;
 - runtime percentiles need a full sort, so they are computed with a single ordered-set aggregate

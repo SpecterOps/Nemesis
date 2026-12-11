@@ -63,7 +63,7 @@ def ask(client, tokens, name, arguments, principal=EVERYTHING):
 
 def test_every_registered_tool_refuses_an_unknown_argument_and_lists_its_parameters(server_and_client, tokens, ran):
     server, client = server_and_client
-    assert {"search_content", "search_files", "search_extracted_data", "run_readonly_sql"} <= set(server.arguments)
+    assert {"search_content", "search_files", "search_extracted_data"} <= set(server.arguments)
     for name, expected in server.arguments.items():
         text, error = ask(client, tokens, name, {"bogus_param": 1})
         assert error, name
@@ -156,7 +156,6 @@ def test_a_refused_call_is_logged_with_its_outcome_and_the_unknown_names(server_
         ("search_content", {"query": "q" * 501}, "query must be text of at most 500 characters"),
         ("get_finding", {"finding_id": 0}, "finding_id must be a whole number from 1 to"),
         ("read_file", {"object_id": "x", "offset": -1}, "offset must be a whole number of at least 0"),
-        ("run_readonly_sql", {"sql": "select 1", "limit": 1001}, "limit must be a whole number from 1 to 1000"),
     ],
 )
 def test_a_bad_value_gets_a_short_message_naming_the_parameter_and_its_shape(

@@ -11,6 +11,7 @@ CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
 CREATE TABLE IF NOT EXISTS projects (
     name VARCHAR(255) PRIMARY KEY CHECK (btrim(name) <> '' AND name = btrim(name)),
     description TEXT NOT NULL DEFAULT '',
+    alert_apprise_url TEXT CHECK (length(alert_apprise_url) BETWEEN 1 AND 8192),
     archived BOOLEAN NOT NULL DEFAULT FALSE,  -- kept and readable, but takes no new data
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -888,18 +889,16 @@ CREATE TABLE IF NOT EXISTS workflows (
     enrichments_failure TEXT[] DEFAULT '{}',
     status TEXT NOT NULL CHECK (status IN ('SCHEDULED', 'RUNNING', 'COMPLETED', 'FAILED', 'TIMEOUT')),
     runtime_seconds REAL,
-    start_time TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-    is_purged BOOLEAN NOT NULL DEFAULT false
+    start_time TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
 -- Used by subscription handlers (noseyparker, dotnet) for workflow updates by object_id
 -- Partial index: only indexes active workflows to reduce size and write overhead
 CREATE INDEX IF NOT EXISTS idx_workflows_object_id_active ON workflows(object_id) WHERE status IN ('SCHEDULED', 'RUNNING');
 
--- Index for workflow purger queries (workflow_purger.py)
--- Optimizes queries that find non-scheduled workflows needing purge verification
--- Partial index: only indexes non-scheduled workflows to minimize size and write overhead
-CREATE INDEX IF NOT EXISTS idx_workflows_purge_candidates ON workflows(status, is_purged, start_time) WHERE status != 'SCHEDULED';
+-- The workflow timeout sweep (common/workflows/timeouts.py) reads the running workflows oldest first
+-- Partial index: only running workflows, so it stays small
+CREATE INDEX IF NOT EXISTS idx_workflows_running_start ON workflows(start_time, wf_id) WHERE status = 'RUNNING';
 
 
 -----------------------
@@ -1772,7 +1771,28 @@ ALTER TABLE projects ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS project_access ON projects;
 CREATE POLICY project_access ON projects FOR SELECT TO nemesis_api
     USING (name = ANY ((SELECT auth.current_projects())::text[]));
-GRANT SELECT ON projects TO nemesis_api;
+REVOKE SELECT ON projects FROM nemesis_api;
+GRANT SELECT (name, description, archived, created_at, updated_at) ON projects TO nemesis_api;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'nemesis_alerting') THEN
+        CREATE ROLE nemesis_alerting LOGIN;
+    END IF;
+END
+$$;
+
+CREATE OR REPLACE FUNCTION auth.project_alert_destination(file_id UUID)
+RETURNS TABLE (apprise_url TEXT)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog
+AS $$
+    SELECT p.alert_apprise_url FROM public.files_enriched f
+    JOIN public.projects p ON p.name = f.project
+    WHERE f.object_id = file_id
+$$;
+REVOKE ALL ON FUNCTION auth.project_alert_destination(UUID) FROM PUBLIC;
+GRANT USAGE ON SCHEMA auth TO nemesis_alerting;
+GRANT EXECUTE ON FUNCTION auth.project_alert_destination(UUID) TO nemesis_alerting;
 
 -- The chatbot's read-only role reads every project. Row-level security denies a role that no policy names, so
 -- without these chatbot_readonly would see no rows in the tables it was granted. web-api allows the chatbot only
@@ -1805,80 +1825,6 @@ GRANT SELECT, INSERT ON file_tags TO nemesis_api;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA public, chromium, dpapi TO nemesis_api;
 
 -----------------------
--- READ-ONLY SQL FOR THE MCP SERVER (run_readonly_sql)
------------------------
--- web-api's MCP tool run_readonly_sql (docs/mcp.md) runs SQL that a model wrote, as mcp_readonly. What this role is
--- granted is the control: SELECT on the tables listed here and nothing else (no dpapi or auth schema, no settings,
--- prompts, workflows or YARA rules), no CREATE anywhere, no temporary tables, no session advisory locks. The role
--- settings below are defaults a session could change: web-api also sets them for each call's transaction, which it
--- always rolls back.
--- It reads every project: web-api offers the tool only to callers who may see every project (mcp:RunSql requires
--- projects:AccessAll).
--- The role has no password here (so it can't log in): 05-mcp-password.sh sets one from MCP_DB_PASSWORD.
-DO $$
-BEGIN
-    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'mcp_readonly') THEN
-        CREATE ROLE mcp_readonly LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS
-            CONNECTION LIMIT 20;
-    END IF;
-END
-$$;
-
-ALTER ROLE mcp_readonly SET default_transaction_read_only = on;
-ALTER ROLE mcp_readonly SET statement_timeout = '15s';
-ALTER ROLE mcp_readonly SET lock_timeout = '2s';
-ALTER ROLE mcp_readonly SET idle_in_transaction_session_timeout = '60s';
-ALTER ROLE mcp_readonly SET search_path = public;
--- Disk a statement may spill to (sorts, hashes); only a superuser can raise it
-ALTER ROLE mcp_readonly SET temp_file_limit = '1GB';
-
-GRANT CONNECT ON DATABASE enrichment TO mcp_readonly;
-GRANT USAGE ON SCHEMA public, chromium TO mcp_readonly;
-GRANT SELECT ON
-    files_enriched, enrichments, transforms, findings, findings_triage_history, plaintext_content,
-    file_linkings, file_listings, projects, file_tags,
-    chromium.logins, chromium.cookies, chromium.history, chromium.downloads
-TO mcp_readonly;
-
--- Every role may create temporary tables (PUBLIC holds TEMPORARY on a new database), and revoking it from one role
--- alone doesn't take it away. So PUBLIC loses it, and the other login roles get it back.
-REVOKE TEMPORARY ON DATABASE enrichment FROM PUBLIC;
-GRANT TEMPORARY ON DATABASE enrichment TO nemesis_api, chatbot_readonly;
-
--- A session-level advisory lock outlives the transaction (a rollback doesn't release it) and, behind pgbouncer in
--- transaction mode, the client: a statement could hold a lock the services take (e.g. web-api's account setup) for
--- as long as the server connection lives. PUBLIC loses the functions that take one; transaction-level locks stay.
-REVOKE EXECUTE ON FUNCTION
-    pg_advisory_lock(bigint), pg_advisory_lock(integer, integer),
-    pg_advisory_lock_shared(bigint), pg_advisory_lock_shared(integer, integer),
-    pg_try_advisory_lock(bigint), pg_try_advisory_lock(integer, integer),
-    pg_try_advisory_lock_shared(bigint), pg_try_advisory_lock_shared(integer, integer)
-FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION
-    pg_advisory_lock(bigint), pg_advisory_lock(integer, integer),
-    pg_advisory_lock_shared(bigint), pg_advisory_lock_shared(integer, integer),
-    pg_try_advisory_lock(bigint), pg_try_advisory_lock(integer, integer),
-    pg_try_advisory_lock_shared(bigint), pg_try_advisory_lock_shared(integer, integer)
-TO nemesis_api, chatbot_readonly;
-
--- Row-level security denies a role no policy names. These tables have policies for nemesis_api only; mcp_readonly
--- reads all of their rows. (file_tags has no row-level security.)
-DO $$
-DECLARE
-    t regclass;
-BEGIN
-    FOREACH t IN ARRAY ARRAY[
-        'files_enriched', 'enrichments', 'transforms', 'findings', 'findings_triage_history', 'plaintext_content',
-        'file_linkings', 'file_listings', 'projects',
-        'chromium.logins', 'chromium.cookies', 'chromium.history', 'chromium.downloads'
-    ]::regclass[] LOOP
-        EXECUTE format('DROP POLICY IF EXISTS mcp_read_all ON %s', t);
-        EXECUTE format('CREATE POLICY mcp_read_all ON %s FOR SELECT TO mcp_readonly USING (true)', t);
-    END LOOP;
-END
-$$;
-
------------------------
 -- MCP ACTIONS AND AGENTS: THE OWNER ONLY
 -----------------------
 -- mcp_actions (above) is read and written by web-api's MCP server as the owner, which row-level security does not
@@ -1886,16 +1832,16 @@ $$;
 -- that is ever granted the table by mistake still reads no row. Last in this file, after the grants on every
 -- sequence above.
 ALTER TABLE mcp_actions ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON mcp_actions FROM PUBLIC, nemesis_api, mcp_readonly, chatbot_readonly;
-REVOKE ALL ON SEQUENCE mcp_actions_id_seq FROM PUBLIC, nemesis_api, mcp_readonly, chatbot_readonly;
+REVOKE ALL ON mcp_actions FROM PUBLIC, nemesis_api, chatbot_readonly;
+REVOKE ALL ON SEQUENCE mcp_actions_id_seq FROM PUBLIC, nemesis_api, chatbot_readonly;
 
 -- The agents' tables (AGENTS, above) the same way: the runtime and housekeeping use them as the owner. They hold model
--- input and output of every project, so neither the API's role nor the SQL tool's may read them.
+-- input and output of every project, so the API's role may not read them.
 ALTER TABLE agent_definitions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE agent_runs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE agent_batches ENABLE ROW LEVEL SECURITY;
 ALTER TABLE agent_spend ENABLE ROW LEVEL SECURITY;
 ALTER TABLE agent_global_pause ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON agent_definitions, agent_runs, agent_batches, agent_spend, agent_global_pause
-    FROM PUBLIC, nemesis_api, mcp_readonly, chatbot_readonly;
-REVOKE ALL ON SEQUENCE agent_spend_id_seq FROM PUBLIC, nemesis_api, mcp_readonly, chatbot_readonly;
+    FROM PUBLIC, nemesis_api, chatbot_readonly;
+REVOKE ALL ON SEQUENCE agent_spend_id_seq FROM PUBLIC, nemesis_api, chatbot_readonly;

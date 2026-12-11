@@ -131,6 +131,7 @@ class TestHandleFindingAlert:
         monkeypatch.setattr(alerting_main, "left_to_llm_triage", AsyncMock(return_value=False))
         assert await alerting_main.handle_finding_alert(_event(finding(rule_name="AWS"))) == {}
         (alert,) = self.send.await_args.args
+        assert self.send.await_args.kwargs == {"object_id": OBJECT_ID}
         assert alert.title == "titus_secret" and "- *Rule name:* AWS\n" in alert.body
 
     @pytest.mark.asyncio

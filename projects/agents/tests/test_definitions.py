@@ -242,12 +242,6 @@ W = ("triage_finding", "tag_file", "add_transform", "create_finding")
             {"triage_finding": "approve", "tag_file": "auto", "add_transform": "auto", "create_finding": "approve"},
         ),
         (("get_finding",), "none", False, {**dict.fromkeys(W, "approve"), "tag_file": "auto", "add_transform": "auto"}),
-        (
-            ("run_readonly_sql",),
-            "none",
-            False,
-            {**dict.fromkeys(W, "approve"), "tag_file": "auto", "add_transform": "auto"},
-        ),
         # An input builder other than none counts as file-derived content
         (
             ("search_files",),

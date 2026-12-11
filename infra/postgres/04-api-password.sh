@@ -13,3 +13,11 @@ EOSQL
 else
   echo "NEMESIS_API_DB_PASSWORD is not set: nemesis_api gets no password and can't log in" >&2
 fi
+
+if [ -n "${NEMESIS_ALERTING_DB_PASSWORD:-}" ]; then
+  psql -v ON_ERROR_STOP=1 -v alerting_password="$NEMESIS_ALERTING_DB_PASSWORD" --username "$POSTGRES_USER" \
+    --dbname "${POSTGRES_DB:-$POSTGRES_USER}" <<'EOSQL'
+SET pg_stat_statements.track_utility = off;
+ALTER ROLE nemesis_alerting WITH PASSWORD :'alerting_password';
+EOSQL
+fi

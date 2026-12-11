@@ -27,3 +27,62 @@ False positives are a fact of life, and types of files on your operation may cre
 Here alerting can be enabled/disabled, and specific filters can be used to only allow alerts with specific criteria to be delivered.
 
 If [LLM Agents](./agents.md) are enabled, the **LLM Triage Values to Alert On** will allow you to filter on whether findings were true positives or not. A finding's alert then waits for its LLM triage (except the categories triage skips, which alert at once). If someone cancels that triage run, the finding stays untriaged and its alert is sent at once as an untriaged finding, with the note "LLM triage was cancelled", so a cancel never swallows an alert ([Finding Validator](./agents.md#finding-validator)).
+
+## Project alert destinations
+
+Deployment administrators choose the providers project managers can configure. The default provider list is empty.
+
+```toml
+[alerts]
+project_providers = ["slack", "discord"]
+```
+
+For the environment-file deployment, set `PROJECT_ALERT_PROVIDERS="slack,discord"`. For Helm, set `alerting.env.projectProviders` to the list. Supported values are `slack`, `discord`, `pushover`, `matrix`, `mattermost`, `signal`, `telegram`, `gotify`, and `whatsapp`. Set the alerting proxy's destination allowlist for the enabled providers. Slack webhooks use `hooks.slack.com`, Slack OAuth uses `slack.com`, and Discord uses `discord.com`.
+
+Matrix, Mattermost, Signal API, and Gotify also need a named server. In TOML, set `project_servers = { matrix = { work = "https://matrix.example.org" } }` within `[alerts]`. For the environment-file deployment, set `PROJECT_ALERT_SERVERS='{"matrix":{"work":"https://matrix.example.org"}}'`. In Helm, set `alerting.env.projectServers` to the same map. Include each server host in the alerting proxy allowlist. Configure a public HTTPS endpoint. Matrix uses the supplied homeserver directly and supports unencrypted rooms for this feature.
+
+In **Settings → Projects**, select an alert provider while creating a project or open **Alert destination** for an existing project. Slack accepts the exact incoming webhook URL from Slack, its three component tokens, or an OAuth token and a channel. Nemesis stores the destination in PostgreSQL and only shows whether it is configured. Choose **Shared default** and save to clear a project override.
+
+Immediate and LLM-triaged finding alerts, and the alerts a cancelled triage run releases, use the project destination. If a configured provider or server is disabled, delivery stops for that project until it is re-enabled, replaced, or cleared. Projects with no override use the shared default. User feedback keeps its own routing. If you tried the draft tagged-channel selector, re-enter the destination using the provider form.
+
+Project deliveries use only the configured HTTPS hostname and port for that destination. Nemesis disables redirects and sends every request through the authenticated alerting proxy, which checks the hostname allowlist and the resolved address at connection time. Matrix uses the approved homeserver directly with discovery disabled.
+
+### Examples for supported providers
+
+The deployment provider list controls which forms appear in **Settings → Projects**. The proxy uses a separate hostname allowlist. For example, enable Slack webhooks and Discord with the following TOML. Add `slack.com` if a project will use Slack OAuth.
+
+```toml
+[alerts]
+project_providers = ["slack", "discord"]
+
+[egress]
+alerting = ["hooks.slack.com", "discord.com"]
+```
+
+For an environment-file deployment, the equivalent settings are `PROJECT_ALERT_PROVIDERS="slack,discord"` and `EGRESS_PROXY_ALERTING_ALLOW="hooks.slack.com,discord.com"`. In Helm, set `alerting.env.projectProviders` to the provider list and `egressProxy.allow.alerting` to the comma-separated hostnames. Include hosts used by shared alerts and feedback in the same proxy allowlist.
+
+Use the following examples when filling out a project's destination. Replace the example tokens, IDs, phone numbers, and server addresses with your own values.
+
+| Provider setting | Example project fields | Proxy hostname |
+|---|---|---|
+| `slack` | **Paste incoming webhook** with `https://hooks.slack.com/services/T12345678/B12345678/ExampleWebhookToken123`, or **Enter webhook tokens** with those three path segments as Token A, Token B, and Token C | `hooks.slack.com` |
+| `slack` | **OAuth token** with `xoxb-12345-example` and channel `#security-alerts` or channel ID `C12345678` | `slack.com` |
+| `discord` | **Webhook** with ID `123456789012345678` and token `ExampleDiscordWebhookToken123`. These are the two segments after `/api/webhooks/` in the Discord webhook URL. | `discord.com` |
+| `pushover` | **Application** with a Pushover user or group key, your application's API token, and optionally a device such as `work-phone` | `api.pushover.net` |
+| `matrix` | **Access token** with server `work`, your Matrix access token, and room alias `#alerts:matrix.example.org`. You can also choose **Username and password** and use a room ID such as `!exampleRoom:matrix.example.org`. | `matrix.example.org` |
+| `mattermost` | **Webhook** with server `work` and the token after `/hooks/` in the Mattermost webhook URL. For **Bot token**, supply the bot's token and a channel ID such as `abcdefghijklmnopqrstuvwxyz`. | `mattermost.example.org` |
+| `signal` | **Relay** with server `work`, sender `+12025550120`, and recipient `+12025550121`. If the relay requires HTTP Basic authentication, supply its username and password. | `signal.example.org` |
+| `telegram` | **Bot** with a BotFather token such as `123456789:ExampleTelegramBotToken123` and chat ID `-1001234567890` | `api.telegram.org` |
+| `gotify` | **Application** with server `work` and your Gotify application token | `gotify.example.org` |
+| `whatsapp` | **WhatsApp Cloud** with your access token, sender phone-number ID `123456789012345`, and recipient `+12025550121`. If your setup uses a WhatsApp message template, enter its name and language, such as `finding_alert` and `en_US`. | `graph.facebook.com` |
+
+This TOML example registers the named servers used in the table. Merge the entries into your existing configuration, keeping the hostnames needed by all active alert destinations.
+
+```toml
+[alerts]
+project_providers = ["matrix", "mattermost", "signal", "gotify"]
+project_servers = { matrix = { work = "https://matrix.example.org" }, mattermost = { work = "https://mattermost.example.org" }, signal = { work = "https://signal.example.org" }, gotify = { work = "https://gotify.example.org" } }
+
+[egress]
+alerting = ["matrix.example.org", "mattermost.example.org", "signal.example.org", "gotify.example.org"]
+```

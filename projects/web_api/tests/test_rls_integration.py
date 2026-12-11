@@ -660,6 +660,7 @@ def test_the_scoped_role_cannot_read_connectors_or_anyones_credentials(world):
 
 
 def test_a_connection_is_stored_sealed_used_by_its_owner_only_and_gone_with_the_user_or_connector(world, monkeypatch):
+    from contextlib import nullcontext
     from types import SimpleNamespace
 
     from web_api.connectors import sealing
@@ -679,12 +680,12 @@ def test_a_connection_is_stored_sealed_used_by_its_owner_only_and_gone_with_the_
     stored = owner.execute("SELECT secret FROM auth.user_connections WHERE connector_id = %s", (cid,)).fetchall()
     assert len(stored) == 1 and b"operator-token" not in bytes(stored[0][0])
     with owner.transaction():
-        assert connectors.usable_connection(owner, None, users["operator"], cid) == {
+        assert connectors.usable_connection(lambda: nullcontext(owner), None, users["operator"], cid) == {
             "name": name,
             "url": "https://mcp.example.test/mcp",
             "token": "operator-token",
         }
-        assert connectors.usable_connection(owner, None, users["manager"], cid) is None
+        assert connectors.usable_connection(lambda: nullcontext(owner), None, users["manager"], cid) is None
         assert connectors.connected_ids(owner, users["manager"]) == []
         listed = {
             c["name"]: c["connected"]
@@ -695,7 +696,7 @@ def test_a_connection_is_stored_sealed_used_by_its_owner_only_and_gone_with_the_
     # Switched off: listed for nobody but its managers, and not used
     with owner.transaction():
         connectors.update_connector(owner, users["admin"], cid, {"enabled": False})
-        assert connectors.usable_connection(owner, None, users["operator"], cid) is None
+        assert connectors.usable_connection(lambda: nullcontext(owner), None, users["operator"], cid) is None
         assert name not in [
             c["name"] for c in connectors.list_connectors(owner, users["operator"], include_disabled=False)
         ]

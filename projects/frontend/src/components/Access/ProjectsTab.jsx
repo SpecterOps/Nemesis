@@ -72,11 +72,101 @@ const Members = ({ project, onChange }) => {
   );
 };
 
+/** @typedef {{ provider: string, label: string, servers: string[], modes: Array<{mode: string, label: string, fields: Array<{name: string, label: string, secret: boolean, required: boolean}>}> }} AlertProvider */
+
+/** @param {{ options: AlertProvider[] }} props */
+const DestinationFields = ({ options }) => {
+  const [provider, setProvider] = useState('');
+  const [mode, setMode] = useState('');
+  const selected = options.find((option) => option.provider === provider);
+  const selectedMode = selected?.modes.find((option) => option.mode === mode);
+  return (
+    <fieldset className="space-y-2">
+      <label className={labelClass}>
+        Alert provider
+        <select className={inputClass} name="alert_provider" value={provider} onChange={(event) => {
+          const value = event.target.value;
+          setProvider(value);
+          setMode(options.find((option) => option.provider === value)?.modes[0]?.mode ?? '');
+        }}>
+          <option value="">Shared default</option>
+          {options.map((option) => <option key={option.provider} value={option.provider}>{option.label}</option>)}
+        </select>
+      </label>
+      {selected && (
+        <div key={provider} className="space-y-2">
+          <label className={labelClass}>
+            Configuration method
+            <select className={inputClass} name="alert_mode" value={mode} onChange={(event) => setMode(event.target.value)}>
+              {selected.modes.map((method) => <option key={method.mode} value={method.mode}>{method.label}</option>)}
+            </select>
+          </label>
+          {selected.servers.length > 0 && (
+            <label className={labelClass}>
+              Server
+              <select className={inputClass} name="alert_server" required defaultValue="">
+                <option value="" disabled>Select a server</option>
+                {selected.servers.map((server) => <option key={server} value={server}>{server}</option>)}
+              </select>
+            </label>
+          )}
+          <div key={mode}>
+            {selectedMode?.fields.map((field) => (
+              <label key={field.name} className={labelClass}>
+                {field.label}
+                <input className={inputClass} name={`alert_field_${field.name}`}
+                  type={field.secret ? 'password' : 'text'} required={field.required} maxLength={512}
+                  autoComplete={field.secret ? 'new-password' : 'off'} spellCheck={false} />
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
+    </fieldset>
+  );
+};
+
+/** @param {HTMLFormElement} form */
+const readDestination = (form) => {
+  const data = new FormData(form);
+  const provider = data.get('alert_provider');
+  if (!provider) return null;
+  const fields = Object.fromEntries(
+    [...data.entries()].filter(([key, value]) => key.startsWith('alert_field_') && value !== '')
+      .map(([key, value]) => [key.slice('alert_field_'.length), value]),
+  );
+  return { provider, mode: data.get('alert_mode'), server: data.get('alert_server'), fields };
+};
+
+/** @param {{ project: string, options: AlertProvider[], onSaved: () => Promise<void> }} props */
+const AlertEditor = ({ project, options, onSaved }) => {
+  const action = useAction();
+  /** @param {import('react').FormEvent<HTMLFormElement>} event */
+  const save = async (event) => {
+    event.preventDefault();
+    const alert_destination = readDestination(event.currentTarget);
+    await action.run("Couldn't save the alert destination", async () => {
+      await apiJson(projectPath(project), { method: 'PATCH', body: { alert_destination } });
+      await onSaved();
+    });
+  };
+  return (
+    <form onSubmit={(event) => void save(event)} className="space-y-2 border-t pt-3 dark:border-gray-700">
+      {action.error && <ErrorNotice message={action.error.message} details={action.error.details} />}
+      <DestinationFields options={options} />
+      <Button size="sm" kind="primary" type="submit" disabled={action.busy}>Save alert destination</Button>
+    </form>
+  );
+};
+
 const ProjectsTab = () => {
   const { can } = useAuth();
   const { reloadProjects } = useUser();
   const manage = can('projects:Manage');
   const projects = useRows('/api/projects', "Couldn't load the projects");
+  const providers = useRows(manage ? '/api/projects/alert-destination-options' : null, "Couldn't load alert providers");
+  const [alertProject, setAlertProject] = useState(/** @type {string | null} */ (null));
+  const [createFieldsVersion, setCreateFieldsVersion] = useState(0);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [open, setOpen] = useState(/** @type {string | null} */ (null));
@@ -88,16 +178,18 @@ const ProjectsTab = () => {
     await Promise.all([projects.reload(), reloadProjects()]);
   };
 
-  /** @param {import('react').FormEvent} e */
+  /** @param {import('react').FormEvent<HTMLFormElement>} e */
   const create = async (e) => {
     e.preventDefault();
+    const alert_destination = readDestination(e.currentTarget);
     const ok = await action.run("Couldn't create the project", async () => {
-      await apiJson('/api/projects', { method: 'POST', body: { name: name.trim(), description: description.trim() } });
+      await apiJson('/api/projects', { method: 'POST', body: { name: name.trim(), description: description.trim(), alert_destination } });
       await reload();
     });
     if (ok) {
       setName('');
       setDescription('');
+      setCreateFieldsVersion((version) => version + 1);
     }
   };
 
@@ -119,6 +211,7 @@ const ProjectsTab = () => {
     void action.run(`Couldn't delete ${project}`, async () => {
       await apiJson(projectPath(project), { method: 'DELETE' });
       if (open === project) setOpen(null);
+      if (alertProject === project) setAlertProject(null);
       await reload();
     });
   };
@@ -130,7 +223,8 @@ const ProjectsTab = () => {
       {confirm.dialog}
       {manage && (
         <Panel title="New project" icon={FolderPlus}>
-          <form onSubmit={(e) => void create(e)} className="flex flex-wrap items-end gap-3">
+          <form onSubmit={(e) => void create(e)} className="space-y-3">
+            <div className="flex flex-wrap gap-3">
             <div className="flex-1 min-w-48">
               <label htmlFor="project-name" className={labelClass}>Name</label>
               <input id="project-name" value={name} onChange={(e) => setName(e.target.value)} className={inputClass} placeholder="ASSESS-123" required maxLength={255} />
@@ -139,6 +233,9 @@ const ProjectsTab = () => {
               <label htmlFor="project-description" className={labelClass}>Description</label>
               <input id="project-description" value={description} onChange={(e) => setDescription(e.target.value)} className={inputClass} maxLength={2000} />
             </div>
+            </div>
+            {providers.error && <ErrorNotice message={providers.error.message} details={providers.error.details} />}
+            {providers.rows.length > 0 && <DestinationFields key={createFieldsVersion} options={providers.rows} />}
             <Button kind="primary" type="submit" disabled={action.busy || !name.trim()}>Create</Button>
           </form>
         </Panel>
@@ -161,11 +258,15 @@ const ProjectsTab = () => {
                     {p.archived && <span className="ml-2 text-xs px-2 py-0.5 rounded-full bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300">Archived</span>}
                   </p>
                   <p className="text-sm text-gray-600 dark:text-gray-400">
-                    {p.description || 'No description'} · {p.members} {p.members === 1 ? 'member' : 'members'}
+                    {p.description || 'No description'} · {p.members} {p.members === 1 ? 'member' : 'members'} · {p.alert_destination_configured ? 'Project alert destination configured' : 'Shared alert destination'}
                   </p>
                 </div>
                 {manage && (
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
+                    {(providers.rows.length > 0 || p.alert_destination_configured) && (
+                      <Button size="sm" aria-expanded={alertProject === p.name}
+                        onClick={() => setAlertProject(alertProject === p.name ? null : p.name)}>Alert destination</Button>
+                    )}
                     <Button size="sm" onClick={() => setOpen(open === p.name ? null : p.name)} aria-expanded={open === p.name}>Members</Button>
                     <Button size="sm" disabled={action.busy} onClick={() => void update(p.name, { archived: !p.archived })}>
                       {p.archived ? 'Reopen' : 'Archive'}
@@ -174,6 +275,12 @@ const ProjectsTab = () => {
                   </div>
                 )}
               </div>
+              {manage && alertProject === p.name && (
+                <AlertEditor project={p.name} options={providers.rows} onSaved={async () => {
+                  setAlertProject(null);
+                  await reload();
+                }} />
+              )}
               {manage && open === p.name && <Members project={p.name} onChange={projects.reload} />}
             </li>
           ))}
