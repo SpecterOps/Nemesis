@@ -66,6 +66,9 @@ credentials:
   # The one LiteLLM key of the agents' "single" key mode (llm.agents.env.agentLitellmKeyMode), e.g. for a remote
   # LiteLLM (llm.agents.env.litellmApiUrl). Not generated: empty unless set
   litellmApiKey: ""
+  # The key of the upstream LiteLLM the bundled one chains to (llm.litellm.env.upstreamLitellmApiBase; only the bundled
+  # LiteLLM gets it). Not generated: empty unless set
+  upstreamLitellmApiKey: ""
   hasura:
     # Leave empty to generate a random secret on install (kept across upgrades); read it back with
     #   kubectl get secret nemesis-secrets -n <namespace> -o jsonpath='{.data.HASURA_ADMIN_SECRET}' | base64 -d
@@ -319,6 +322,11 @@ llm:
       awsSecretAccessKey: ""
       awsSessionToken: ""
       awsRegionName: us-east-1
+      # The upstream LiteLLM's base URL (e.g. https://litellm.example.com/v1) for a model list that chains to it
+      # through os.environ/UPSTREAM_LITELLM_API_BASE (the key: credentials.upstreamLitellmApiKey). The chart's
+      # litellm-config is inline and serves Bedrock; this sets the environment only. Not used unless that config
+      # (or a model added in the LiteLLM UI) refers to it
+      upstreamLitellmApiBase: ""
     resources:
       requests:
         cpu: 100m

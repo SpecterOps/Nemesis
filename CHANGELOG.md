@@ -51,6 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Agent batches ([docs](docs/agents.md#batches)): `POST /agents/{name}/batches` runs a file or finding agent on everything in the active project that a selection matches (the trigger words plus source, path prefix and triage values, or explicit ids), as the caller and only on what they can see; `dry_run` previews the counts and the worst-case spend (priced from LiteLLM when its admin key is set), items the agent already succeeded on are skipped unless `rerun`, and more than `AGENT_MAX_BATCH_SIZE` runs is refused. `GET /agent-batches`, `GET /agent-batches/{id}` (status `running`, `completed`, `cancelled` or `stopped` while the agent is paused, progress per run status, the first failures) and `POST /agent-batches/{id}/cancel`. Batch runs queue behind triage and are exempt from `max_runs_per_hour`
 - UI for the agents ([docs](docs/agents.md#agent-settings)): Settings > Agents shows each agent's status, runs, failure rate and spend, edits its definition (JSON), resets, resumes and deletes agents, and has the global pause switch with a banner that names the source; a new **Agent Runs** page lists runs (filters, paging) and shows a run's output, error, usage and tool calls with cancel and run again
 - UI for agent batches ([docs](docs/agents.md#batches)): **Run agent on...** from the picked rows of the Files and Findings lists and from a source's report previews a batch (counts, worst-case tokens and price) before starting it, and a batch page (reached from Agent Runs) shows progress, failures and cancel
+- The bundled LiteLLM can chain to another LiteLLM: `[llm] litellm_config`, `upstream_litellm_api_base` and the `upstream_litellm_api_key` secret (`LITELLM_CONFIG_FILE`, `UPSTREAM_LITELLM_API_BASE`, `UPSTREAM_LITELLM_API_KEY`), with `infra/litellm/config.upstream.example.yml` as the model list to copy ([docs](docs/agents.md#chaining-to-another-litellm))
 
 ### Changed
 
@@ -175,6 +176,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Replacing a file's transforms by module is shared code, `common.transforms_store`, used by enrichment and by the MCP `add_transform`
 - Services call Dapr (secrets, state, publishing, workflows) through its async clients, not blocking calls on worker threads
 - The agents project no longer depends on `gql`, `websockets` or Dapr's workflow extension
+- Commit and push hooks refuse an added line that looks like an API key (`sk-...`) or holds a string of a local denylist kept inside `.git`; `tools/check-secret-denylist.sh --history` scans every commit
 
 ## [2.2.3]
 

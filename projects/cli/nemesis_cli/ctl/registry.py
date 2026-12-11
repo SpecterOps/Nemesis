@@ -125,6 +125,8 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("AGENT_SHUTDOWN_GRACE_SECONDS", "llm", "agent_shutdown_grace_seconds", INT),
     Setting("AGENT_LITELLM_KEY_MODE", "llm", "agent_litellm_key_mode", CHOICE, choices=("auto", "per_agent", "single")),
     Setting("LITELLM_API_URL", "llm", "litellm_url", TEXT),
+    Setting("LITELLM_CONFIG_FILE", "llm", "litellm_config", TEXT, "the bundled LiteLLM's config file (a path)"),
+    Setting("UPSTREAM_LITELLM_API_BASE", "llm", "upstream_litellm_api_base", TEXT, empty_ok=True),
     # [titus]
     Setting("TITUS_MAX_CONCURRENT_FILES", "titus", "max_concurrent_files", INT, minimum=1),
     Setting("MAX_FILE_SIZE_MB", "titus", "max_file_size_mb", INT, minimum=1),
@@ -172,8 +174,8 @@ def keys_of(table: str) -> dict[str, Setting]:
 
 
 # Secrets: generated into .env on the first start (env.example's <N_CHAR_RANDOM_STRING> values), or set in
-# nemesis.toml's [secrets] table (key: the variable's name in lower case), which wins. AWS_*, OIDC_CLIENT_SECRET and
-# LITELLM_API_KEY have no generated value: empty unless set.
+# nemesis.toml's [secrets] table (key: the variable's name in lower case), which wins. AWS_*, OIDC_CLIENT_SECRET,
+# LITELLM_API_KEY and UPSTREAM_LITELLM_API_KEY have no generated value: empty unless set.
 SECRETS: tuple[str, ...] = (
     "NEMESIS_PASSWORD",
     "S3_SECRET_KEY",
@@ -201,12 +203,14 @@ SECRETS: tuple[str, ...] = (
     "AWS_SECRET_ACCESS_KEY",
     "OIDC_CLIENT_SECRET",
     "LITELLM_API_KEY",
+    "UPSTREAM_LITELLM_API_KEY",
 )
 OPTIONAL_SECRETS = (
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
     "OIDC_CLIENT_SECRET",
     "LITELLM_API_KEY",
+    "UPSTREAM_LITELLM_API_KEY",
 )  # empty unless set
 
 

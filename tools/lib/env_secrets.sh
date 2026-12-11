@@ -365,6 +365,8 @@ export_placeholders_for_compose_down() {
       *_MEMORY) export "${name}=1g" ;;
       # A volume source: the named volume compose.yaml declares for it
       MOUNTED_CONTAINER_PATH) export "${name}=empty-mounted-containers" ;;
+      # A bind mount's source: a path, since a bare name is a named volume
+      LITELLM_CONFIG_FILE) export "${name}=./unused-by-compose-down" ;;
       *) export "${name}=unused-by-compose-down" ;;
     esac
   done

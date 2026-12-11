@@ -208,6 +208,13 @@ if [ "$LLM" = "true" ]; then
     echo "Error: PHOENIX_ENABLED must be 'true' or 'false', got '$phoenix_enabled'." >&2
     exit 1
   fi
+  # LiteLLM's config file (relative to this directory) must exist: a local one is gitignored (docs/agents.md)
+  litellm_config="${LITELLM_CONFIG_FILE:-$(env_file_value .env LITELLM_CONFIG_FILE)}"
+  if [ "$ACTION" = "start" ] && [ -n "$litellm_config" ] && [ ! -f "$litellm_config" ]; then
+    echo "Error: LiteLLM's config file ${litellm_config} (LITELLM_CONFIG_FILE) does not exist." >&2
+    echo "To chain to another LiteLLM, copy infra/litellm/config.upstream.example.yml to it (docs/agents.md)." >&2
+    exit 1
+  fi
 fi
 
 if [ "$STORAGE_SEAWEEDFS" = "true" ]; then

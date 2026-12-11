@@ -659,6 +659,12 @@ agent_litellm_key_mode = "auto"              # per_agent, single, or auto (per_a
 # LiteLLM's address: point it at a remote LiteLLM (then also set agent_litellm_key_mode = "single" and the
 # litellm_api_key secret, that LiteLLM's key)
 litellm_url = "http://litellm:4000"
+# The bundled LiteLLM's config file (relative to the deployment directory). To serve its models from another LiteLLM, copy
+# infra/litellm/config.upstream.example.yml to infra/litellm/config.local.yml (gitignored) and point this at it, then set
+# upstream_litellm_api_base (e.g. "https://litellm.example.com/v1") and the upstream_litellm_api_key secret
+# (docs/agents.md#chaining-to-another-litellm)
+litellm_config = "./infra/litellm/config.yml"
+upstream_litellm_api_base = ""
 
 [titus]
 max_concurrent_files = 2
@@ -746,4 +752,5 @@ rabbitmq_user = "nemesis"
 # aws_secret_access_key = "..."
 # oidc_client_secret = "..."
 # litellm_api_key = "..."           # the agents' one LiteLLM key (agent_litellm_key_mode = "single")
+# upstream_litellm_api_key = "..."  # the key of the LiteLLM the bundled one chains to (upstream_litellm_api_base)
 """

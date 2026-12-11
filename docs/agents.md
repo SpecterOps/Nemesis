@@ -341,6 +341,47 @@ The agents can use a LiteLLM gateway outside Nemesis (one your organisation alre
   for the agents), so run the gateway as a container on that network. With Helm, the NetworkPolicies do not restrict
   the agents' egress.
 
+### Chaining to another LiteLLM
+
+The bundled LiteLLM can serve its `default` model from another LiteLLM gateway (any OpenAI-compatible endpoint), with the
+gateway's address and key kept out of git. This differs from [a LiteLLM you don't run](#a-litellm-you-dont-run): the
+agents still talk to the bundled LiteLLM, which forwards the model calls to the upstream.
+
+1. Copy `infra/litellm/config.upstream.example.yml` to `infra/litellm/config.local.yml` (git ignores it) and set
+   `model` to `openai/` plus the model's name on the upstream. The file reads the upstream's address and key from the
+   environment (`os.environ/UPSTREAM_LITELLM_API_BASE` and `os.environ/UPSTREAM_LITELLM_API_KEY`), so neither is written
+   in it.
+2. Tell Nemesis to use that file, and give it the upstream's address and key, in `nemesis.toml` (or `.env`, with
+   `tools/nemesis-ctl.sh`). Both are git-ignored; the values here are placeholders:
+
+   ```toml
+   [llm]
+   litellm_config = "./infra/litellm/config.local.yml"             # LITELLM_CONFIG_FILE
+   upstream_litellm_api_base = "https://litellm.example.com/v1"    # UPSTREAM_LITELLM_API_BASE
+
+   [secrets]
+   upstream_litellm_api_key = "sk-..."                             # UPSTREAM_LITELLM_API_KEY
+
+   [egress]
+   llm = ["litellm.example.com"]
+   ports = [443, 4000]                                             # only if the upstream is not on 443 or 80
+   ```
+
+   Start fails, naming the file, if `litellm_config` points at a file that doesn't exist.
+3. Allow the upstream's host in `[egress] llm` ([network.md](network.md#the-egress-proxy)); the bundled LiteLLM reaches
+   it only through the egress proxy. For a port other than 443 or 80, add it to `[egress] ports` (`EGRESS_PROXY_ALLOWED_PORTS`
+   with `tools/nemesis-ctl.sh`): that list applies to every role, not just LLM. An upstream at a private address is
+   refused like any other private destination.
+4. Start with `--llm`. Only the bundled LiteLLM gets the two variables; no other service does.
+
+**Pricing.** LiteLLM prices a call from its model cost map. A model it doesn't know (the upstream's own name for a model)
+has no price, and LiteLLM then records every call as $0, so the agents' budgets and spend never trip. Give the model its
+prices in the config's `model_info` (`input_cost_per_token` and `output_cost_per_token`, USD per token), as the example
+does.
+
+**Keys and budgets keep working.** The agents still authenticate to the bundled LiteLLM, which issues each agent's key
+and budget (`per_agent` mode) and records the spend; the upstream sees only the one key you gave it.
+
 ## Agent Details
 
 ### Finding Validator

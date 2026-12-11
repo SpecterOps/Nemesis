@@ -205,3 +205,6 @@ infra/dapr/pki/*
 
 # Local planning notes
 /plans/
+
+# A local LiteLLM config (an upstream's model list; see infra/litellm/config.upstream.example.yml)
+infra/litellm/config.local.yml

@@ -441,6 +441,8 @@ def placeholders_for_compose_down(
     def placeholder(name: str) -> str:
         if name == "MOUNTED_CONTAINER_PATH":  # a volume source: the named volume compose.yaml declares for it
             return "empty-mounted-containers"
+        if name == "LITELLM_CONFIG_FILE":  # a bind mount's source: a path, since a bare name is a named volume
+            return "./unused-by-compose-down"
         return next((value for suffix, value in typed.items() if name.endswith(suffix)), "unused-by-compose-down")
 
     return {name: placeholder(name) for name, non_empty in sorted(required.items()) if missing(name, non_empty)}

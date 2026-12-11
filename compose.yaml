@@ -1795,6 +1795,9 @@ services:
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID?AWS_ACCESS_KEY_ID must be set}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY?AWS_SECRET_ACCESS_KEY must be set}
       AWS_REGION_NAME: ${AWS_REGION_NAME:?AWS_REGION_NAME must be set}
+      # The upstream LiteLLM a local config file (LITELLM_CONFIG_FILE) chains to; empty unless set (docs/agents.md)
+      UPSTREAM_LITELLM_API_BASE: ${UPSTREAM_LITELLM_API_BASE?UPSTREAM_LITELLM_API_BASE must be set}
+      UPSTREAM_LITELLM_API_KEY: ${UPSTREAM_LITELLM_API_KEY?UPSTREAM_LITELLM_API_KEY must be set}
       LITELLM_MASTER_KEY: sk-${LITELLM_ADMIN_PASSWORD:?LITELLM_ADMIN_PASSWORD must be set}
       LITELLM_SALT_KEY: ${LITELLM_SALT_KEY:?LITELLM_SALT_KEY must be set}
       SERVER_ROOT_PATH: /llm
@@ -1815,7 +1818,7 @@ services:
       # Use the model cost map bundled with LiteLLM instead of fetching it from GitHub at startup
       LITELLM_LOCAL_MODEL_COST_MAP: "True"
     volumes:
-      - ./infra/litellm/config.yml:/app/config.yml:ro
+      - ${LITELLM_CONFIG_FILE:?LITELLM_CONFIG_FILE must be set}:/app/config.yml:ro
     # LiteLLM appends /llm/login to this URL. Trim the deployment URL's trailing slash before starting it.
     entrypoint:
       - /bin/sh
