@@ -578,6 +578,12 @@ async def test_the_credential_analyzer_writes_todays_transform_and_finding(world
         assert finding[:5] == ("credential", "llm_extracted_credentials", "ai_agent", "credential_analyzer", 8)
         assert finding[5] == found
         assert finding[6] == [{"type": "finding_summary", "object_id": None, "metadata": {"summary": report}}]
+        # Already claimed for alerting: a re-enrichment of the file must not alert it again (its triage alerts it)
+        cur = await world.conn.execute(
+            "SELECT alerted_at IS NOT NULL FROM findings WHERE object_id = %s AND finding_name = 'llm_extracted_credentials'",
+            (world.file_a,),
+        )
+        assert await cur.fetchone() == (True,)
 
         # Again: the transform is replaced, and the same finding is not added twice
         await runner_for(model, storage).execute(run)

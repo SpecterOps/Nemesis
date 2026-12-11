@@ -334,9 +334,12 @@ CREDENTIALS_FINDING_NAME = "llm_extracted_credentials"
 CREDENTIALS_ORIGIN_NAME = "credential_analyzer"  # Phase 3 changes it to agent:credential-analyzer
 CREDENTIALS_SEVERITY = 8
 
+# alerted_at is set on insert, as MCP create_finding does: the finding's alert comes from its LLM triage, and a NULL
+# would let file_enrichment's claim (activities/publish_findings.py) alert it again when the file is re-enriched
 _INSERT_FINDING: LiteralString = """
-    INSERT INTO findings (category, finding_name, origin_type, origin_name, object_id, severity, raw_data, data)
-    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+    INSERT INTO findings (category, finding_name, origin_type, origin_name, object_id, severity, raw_data, data,
+                          alerted_at)
+    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, now())
     ON CONFLICT DO NOTHING
 """
 
