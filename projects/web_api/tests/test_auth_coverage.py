@@ -50,6 +50,11 @@ ANY_PROJECT_PREFIXES = (
     "/workspaces",
     "/tools",
     "/connectors",
+    # Shared settings, the same for every project
+    "/data/yara-rules",
+    "/data/agent-prompts",
+    "/data/alert-settings",
+    "/data/symbol-stores",
 )
 ANY_PROJECT = {
     ("GET", "/files/{object_id}/project"),  # which of the user's projects a linked file is in, to offer switching

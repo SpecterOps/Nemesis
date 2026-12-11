@@ -16,7 +16,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 import psycopg
-from common.auth.deps import caller, require, require_any
+from common.auth.deps import any_project, caller, require, require_any
 from common.auth.permissions import Permission
 from common.auth.principal import Principal
 from common.logger import get_logger
@@ -650,6 +650,7 @@ _YARA_LIST = "SELECT name, source, enabled, alert_enabled, compile_error, create
     dependencies=[Depends(require_any(Permission.FILES_VIEW, Permission.YARA_MANAGE))],
     summary="The Yara rules (without their text)",
 )
+@any_project
 async def yara_rules() -> list[dict[str, Any]]:
     return await _run(lambda conn: _fetch_all(conn, _YARA_LIST + " ORDER BY name"))
 
@@ -659,6 +660,7 @@ async def yara_rules() -> list[dict[str, Any]]:
     dependencies=[Depends(require_any(Permission.FILES_VIEW, Permission.YARA_MANAGE))],
     summary="A Yara rule, with its text",
 )
+@any_project
 async def yara_rule(name: str) -> dict[str, Any]:
     def work(conn: Any) -> dict[str, Any]:
         row = _fetch_one(conn, "SELECT name, content FROM yara_rules WHERE name = %s", (name,))
@@ -678,6 +680,7 @@ class NewYaraRule(BaseModel):
 
 
 @router.post("/yara-rules", dependencies=[Depends(require(Permission.YARA_MANAGE))], summary="Add a Yara rule")
+@any_project
 async def add_yara_rule(body: NewYaraRule) -> dict[str, Any]:
     def work(conn: Any) -> dict[str, Any]:
         try:
@@ -704,6 +707,7 @@ class YaraRuleChange(BaseModel):
 @router.patch(
     "/yara-rules/{name}", dependencies=[Depends(require(Permission.YARA_MANAGE))], summary="Change a Yara rule"
 )
+@any_project
 async def change_yara_rule(name: str, body: YaraRuleChange) -> dict[str, int]:
     changes = body.model_dump(exclude_none=True)
     if not changes:
@@ -732,6 +736,7 @@ async def change_yara_rule(name: str, body: YaraRuleChange) -> dict[str, int]:
     dependencies=[Depends(require_any(Permission.ASSISTANTS_CHAT, Permission.SETTINGS_MANAGE))],
     summary="An agent's prompt",
 )
+@any_project
 async def agent_prompt(name: str) -> dict[str, Any] | None:
     return await _run(
         lambda conn: _fetch_one(
@@ -750,6 +755,7 @@ class AgentPrompt(BaseModel):
     dependencies=[Depends(require(Permission.SETTINGS_MANAGE))],
     summary="Set an agent's prompt",
 )
+@any_project
 async def put_agent_prompt(name: str, body: AgentPrompt) -> dict[str, str]:
     def work(conn: Any) -> dict[str, str]:
         conn.execute(
@@ -777,6 +783,7 @@ _ALERT_SETTINGS = (
 @router.get(
     "/alert-settings", dependencies=[Depends(require(Permission.SETTINGS_MANAGE))], summary="The alert settings"
 )
+@any_project
 async def alert_settings() -> dict[str, Any] | None:
     return await _run(
         lambda conn: _fetch_one(conn, f"SELECT {', '.join(_ALERT_SETTINGS)} FROM alert_settings WHERE id = 1")  # noqa: S608
@@ -799,6 +806,7 @@ class AlertSettings(BaseModel):
     summary="Change the alert settings",
     description="Only the settings given change.",
 )
+@any_project
 async def change_alert_settings(body: AlertSettings) -> dict[str, Any]:
     changes = body.model_dump(exclude_none=True)
     if not changes:
@@ -820,6 +828,7 @@ _STORE_FIELDS = (
 
 
 @router.get("/symbol-stores", dependencies=[Depends(require(Permission.SETTINGS_MANAGE))], summary="The symbol stores")
+@any_project
 async def symbol_stores() -> list[dict[str, Any]]:
     return await _run(
         lambda conn: _fetch_all(conn, f"SELECT {_STORE_FIELDS} FROM symbol_stores ORDER BY priority, name")  # noqa: S608
@@ -850,6 +859,7 @@ def _store_check(e: psycopg.errors.CheckViolation) -> HTTPException:
 @router.post(
     "/symbol-stores", dependencies=[Depends(require(Permission.SETTINGS_MANAGE))], summary="Add a symbol store"
 )
+@any_project
 async def add_symbol_store(body: SymbolStore) -> dict[str, Any]:
     def work(conn: Any) -> dict[str, Any]:
         try:
@@ -874,6 +884,7 @@ async def add_symbol_store(body: SymbolStore) -> dict[str, Any]:
     dependencies=[Depends(require(Permission.SETTINGS_MANAGE))],
     summary="Change a symbol store",
 )
+@any_project
 async def change_symbol_store(name: str, body: SymbolStoreChange) -> dict[str, Any]:
     changes = body.model_dump(exclude_unset=True)
     if "auth_secret" in changes and changes["auth_secret"] == "":
@@ -905,6 +916,7 @@ async def change_symbol_store(name: str, body: SymbolStoreChange) -> dict[str, A
     dependencies=[Depends(require(Permission.SETTINGS_MANAGE))],
     summary="Delete a symbol store",
 )
+@any_project
 async def delete_symbol_store(name: str) -> Response:
     def work(conn: Any) -> None:
         with conn.cursor() as cur:
