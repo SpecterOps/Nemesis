@@ -80,12 +80,18 @@ spec:
                 secretKeyRef:
                   name: nemesis-secrets
                   key: POSTGRES_PASSWORD
-            # 04-api-password.sh sets the password of nemesis_api (web-api's project-limited role) from it
+            # 04-api-password.sh sets the passwords of nemesis_api (web-api's project-limited role) and
+            # nemesis_alerting (the alerting service's) from them
             - name: NEMESIS_API_DB_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: nemesis-secrets
                   key: NEMESIS_API_DB_PASSWORD
+            - name: NEMESIS_ALERTING_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: nemesis-secrets
+                  key: NEMESIS_ALERTING_DB_PASSWORD
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql

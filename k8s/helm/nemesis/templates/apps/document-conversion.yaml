@@ -82,11 +82,6 @@ spec:
             {{- include "nemesis.postgresEnv" . | nindent 12 }}
             {{- include "nemesis.s3Env" (dict "context" . "service" "document-conversion") | nindent 12 }}
             {{- include "nemesis.rabbitmqEnv" . | nindent 12 }}
-            - name: HASURA_ADMIN_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: nemesis-secrets
-                  key: HASURA_ADMIN_SECRET
           volumeMounts:
             - name: tika-config
               mountPath: /tika-config.json

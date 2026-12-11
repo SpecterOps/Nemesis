@@ -14,7 +14,8 @@ from agents import expunge
 from agents.agent_manager import agent_manager
 from agents.agent_runs import new_run_id, record_run, run_agent_job
 from agents.finding_data import extract_summary_from_triage_request
-from agents.helpers import check_triage_consensus, fetch_finding_details, get_litellm_token
+from agents.findings_db import check_triage_consensus, finding_details, insert_triage, pending_finding_ids
+from agents.helpers import get_litellm_token
 from agents.model_manager import ModelManager
 from agents.phoenix_cost_sync import sync_pricing_to_phoenix
 from agents.prompt_manager import PromptManager
@@ -37,7 +38,6 @@ from common.env_hints import warn_unknown_env
 from common.helpers import as_uuid, jsonable
 from common.settings import load_settings
 from common.workspaces import CONNECTORS
-from dapr.aio.clients import DaprClient
 
 # from dapr.ext.fastapi import DaprApp # needed if we're doing pub/sub
 from dapr.ext.workflow import DaprWorkflowContext, WorkflowRuntime
@@ -45,9 +45,6 @@ from dapr.ext.workflow.aio import DaprWorkflowClient
 from dapr.ext.workflow.logger.options import LoggerOptions
 from dapr.ext.workflow.workflow_activity_context import WorkflowActivityContext
 from fastapi import Depends, FastAPI, HTTPException
-from gql import Client, gql
-from gql.transport.requests import RequestsHTTPTransport
-from gql.transport.websockets import WebsocketsTransport
 
 from .logger import WORKFLOW_CLIENT_LOG_LEVEL, WORKFLOW_RUNTIME_LOG_LEVEL, configure_logging
 
@@ -65,16 +62,6 @@ TRIAGE_AGENT_USERNAME = "triage-agent"
 
 workflow_runtime = WorkflowRuntime(logger_options=LoggerOptions(log_level=WORKFLOW_RUNTIME_LOG_LEVEL))
 
-hasura_admin_secret = ""  # read from Dapr in the lifespan, before the workflow runtime and subscription start
-
-
-async def load_hasura_admin_secret() -> str:
-    async with DaprClient() as client:
-        secret = await client.get_secret(store_name="nemesis-secret-store", key="HASURA_ADMIN_SECRET")
-    logger.info("[agents] HASURA_ADMIN_SECRET retrieved")
-    return secret.secret["HASURA_ADMIN_SECRET"]
-
-
 # Configuration
 dapr_port = get_settings().dapr_http_port
 gotenberg_url = f"http://localhost:{dapr_port}/v1.0/invoke/gotenberg/method/forms/libreoffice/convert"
@@ -83,12 +70,10 @@ gotenberg_url = f"http://localhost:{dapr_port}/v1.0/invoke/gotenberg/method/form
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Lifespan manager for FastAPI - handles startup and shutdown events"""
-    global workflow_runtime, workflow_client, litellm_model, hasura_admin_secret
+    global workflow_runtime, workflow_client, litellm_model
     get_settings()  # a bad value stops the service here, naming the variable
     warn_unknown_env(Settings, logger)
     try:
-        hasura_admin_secret = await load_hasura_admin_secret()
-
         # setup the LiteLLM connection/token (if available)
         litellm_token = await get_litellm_token()
 
@@ -145,9 +130,9 @@ async def lifespan(app: FastAPI):
         agent_manager.initialize_agent_prompts()
         logger.info("Agent prompts initialized in database")
 
-        # Start findings subscription
-        app.state.findings_subscription = asyncio.create_task(handle_findings_subscription())
-        logger.debug("Started findings subscription handler")
+        # Start looking for findings to triage
+        app.state.findings_subscription = asyncio.create_task(poll_untriaged_findings())
+        logger.debug("Started polling for untriaged findings")
 
     except Exception:
         logger.exception(message="Error initializing service")
@@ -223,17 +208,7 @@ def check_consensus_activity(ctx: WorkflowActivityContext, activity_input: dict)
         object_id = activity_input["object_id"]
         threshold = activity_input.get("threshold", 3)
 
-        transport = RequestsHTTPTransport(
-            url="http://hasura:8080/v1/graphql",
-            headers={"x-hasura-admin-secret": hasura_admin_secret},
-        )
-
-        with Client(
-            transport=transport,
-            fetch_schema_from_transport=True,
-        ) as session:
-            consensus = check_triage_consensus(session, object_id, threshold)
-            return consensus
+        return check_triage_consensus(get_postgres_connection_str(), object_id, threshold)
 
     except Exception:
         logger.exception(message=f"Error checking consensus for object {activity_input.get('object_id')}")
@@ -242,49 +217,20 @@ def check_consensus_activity(ctx: WorkflowActivityContext, activity_input: dict)
 
 @workflow_runtime.activity
 def insert_triage_result(ctx: WorkflowActivityContext, activity_input: dict):
-    """Insert triage result into Hasura via GraphQL mutation."""
+    """Record the triage result in the finding's triage history."""
     try:
         triage_result = activity_input["triage_result"]
         finding_id = activity_input["finding_id"]
 
-        INSERT_TRIAGE = gql("""
-            mutation InsertTriage($finding_id: bigint!, $username: String!, $value: String!, $explanation: String!, $confidence: Float!, $true_positive_context: String, $automated: Boolean!) {
-                insert_findings_triage_history_one(object: {
-                    finding_id: $finding_id,
-                    username: $username,
-                    value: $value,
-                    explanation: $explanation,
-                    confidence: $confidence,
-                    true_positive_context: $true_positive_context,
-                    automated: $automated
-                }) {
-                    id
-                }
-            }
-        """)
-
-        transport = RequestsHTTPTransport(
-            url="http://hasura:8080/v1/graphql",
-            headers={"x-hasura-admin-secret": hasura_admin_secret},
+        insert_triage(
+            get_postgres_connection_str(),
+            finding_id,
+            TRIAGE_AGENT_USERNAME,
+            triage_result["decision"],
+            fit_triage_text(triage_result["explanation"], "explanation", finding_id),
+            triage_result["confidence"],
+            fit_triage_text(triage_result.get("true_positive_context"), "true_positive_context", finding_id),
         )
-
-        with Client(
-            transport=transport,
-            fetch_schema_from_transport=True,
-        ) as session:
-            variable_values = {
-                "finding_id": finding_id,
-                "username": TRIAGE_AGENT_USERNAME,
-                "value": triage_result["decision"],
-                "explanation": fit_triage_text(triage_result["explanation"], "explanation", finding_id),
-                "confidence": triage_result["confidence"],
-                "true_positive_context": fit_triage_text(
-                    triage_result.get("true_positive_context"), "true_positive_context", finding_id
-                ),
-                "automated": True,
-            }
-
-            session.execute(INSERT_TRIAGE, variable_values=variable_values)
 
         logger.debug(
             f"Inserted triage result for finding {finding_id}",
@@ -460,93 +406,59 @@ async def run_triage_workflow(triage_request: TriageRequest, finding_id: int, ob
     return True
 
 
-# A skipped finding stays untriaged, so the subscription keeps listing it: it is looked at again after this long
-# (the assistants may have been switched on since)
+# How often the database is asked for findings no one has triaged yet, and how many are taken each round
+TRIAGE_POLL_SECONDS = 5.0
+TRIAGE_POLL_BATCH = 100
+# A finding looked at stays listed while it is untriaged (skipped: its project is closed or the AI assistants are off
+# for it; no model answered; or it failed): it is looked at again after this long, not every round
 TRIAGE_RECHECK_SECONDS = 300
 
 
-async def handle_findings_subscription():
-    """Sets up and handles subscription to findings table in Hasura"""
+async def triage_pending_findings(conninfo: str, recent: dict[int, float]) -> None:
+    """One round: run the triage workflow of each untriaged finding, one at a time. `recent` maps a finding looked at
+    to when it may be looked at again (event-loop time)."""
+    now = asyncio.get_running_loop().time()
+    for finding_id in [f for f, until in recent.items() if until <= now]:
+        del recent[finding_id]
 
-    SUBSCRIPTION = gql("""
-        subscription NewFindingIds {
-            findings(
-                where: {
-                    triage_id: {_is_null: true},
-                    category: {_nin: ["extracted_hash", "yara_match", "extracted_data"]},
-                    finding_triage_histories_aggregate: {count: {predicate: {_eq: 0}}}
-                },
-                order_by: {created_at: desc}
-            ) {
-                finding_id
-            }
-        }
-    """)
+    for finding_id in await pending_finding_ids(conninfo, list(recent), TRIAGE_POLL_BATCH):
+        logger.info(f"Processing finding ID: {finding_id}")
+        try:
+            details = await finding_details(conninfo, finding_id)
+            if details:
+                triage_request = TriageRequest(
+                    finding_id=finding_id,
+                    finding_name=details["finding_name"],
+                    category=details["category"],
+                    severity=details["severity"],
+                    object_id=details["object_id"],
+                    origin_type=details["origin_type"],
+                    origin_name=details["origin_name"],
+                    data=details.get("data") or [],
+                    raw_data=details["raw_data"],
+                    file_path=details["file_path"],
+                )
+                await run_triage_workflow(triage_request, finding_id, details["object_id"])
+            else:
+                logger.warning(f"No details found for finding ID {finding_id}")
+        except Exception:
+            logger.exception(message=f"Error running workflow for finding {finding_id}")
+        recent[finding_id] = asyncio.get_running_loop().time() + TRIAGE_RECHECK_SECONDS
 
-    # finding_id -> when to look at a skipped finding again (event-loop time)
-    skipped: dict[int, float] = {}
 
+async def poll_untriaged_findings() -> None:
+    """Triage the findings no one has triaged yet, as they appear."""
+    recent: dict[int, float] = {}
+    conninfo = None
     while True:
         try:
-            transport = WebsocketsTransport(
-                url="ws://hasura:8080/v1/graphql",
-                headers={"x-hasura-admin-secret": hasura_admin_secret},
-                connect_args={"max_size": 20 * 1024 * 1024},
-            )
-
-            async with Client(
-                transport=transport,
-                fetch_schema_from_transport=True,
-            ) as session:
-                async for result in session.subscribe(SUBSCRIPTION):
-                    if result is None:
-                        continue
-
-                    findings_list = result.get("findings", [])
-                    now = asyncio.get_running_loop().time()
-                    listed = {finding["finding_id"] for finding in findings_list}
-                    for finding_id in [f for f, until in skipped.items() if f not in listed or until <= now]:
-                        del skipped[finding_id]
-
-                    for finding in findings_list:
-                        finding_id = finding["finding_id"]
-                        if finding_id in skipped:
-                            continue
-                        logger.info(f"Processing finding ID: {finding_id}")
-
-                        finding_details = await fetch_finding_details(session, finding_id)
-
-                        if not finding_details:
-                            continue
-
-                        file_path = finding_details["files_enriched"]["path"]
-                        object_id = finding_details["files_enriched"]["object_id"]
-
-                        try:
-                            triage_request = TriageRequest(
-                                finding_id=finding_id,
-                                finding_name=finding_details["finding_name"],
-                                category=finding_details["category"],
-                                severity=finding_details["severity"],
-                                object_id=object_id,
-                                origin_type=finding_details["origin_type"],
-                                origin_name=finding_details["origin_name"],
-                                data=finding_details.get("data") or [],
-                                raw_data=finding_details["raw_data"],
-                                file_path=file_path,
-                            )
-
-                            if not await run_triage_workflow(triage_request, finding_id, object_id):
-                                skipped[finding_id] = now + TRIAGE_RECHECK_SECONDS
-
-                        except Exception:
-                            logger.exception(message=f"Error running workflow for finding {finding_id}")
-
-                        del finding_details
-
+            if conninfo is None:
+                conninfo = await asyncio.to_thread(get_postgres_connection_str)
+            await triage_pending_findings(conninfo, recent)
         except Exception:
-            logger.exception(message="Error in findings subscription, reconnecting in 5 seconds...")
-            await asyncio.sleep(5)
+            conninfo = None  # read again: the database may have moved
+            logger.exception(message="Error looking for untriaged findings, retrying")
+        await asyncio.sleep(TRIAGE_POLL_SECONDS)
 
 
 # For those who run the agents and those who edit their prompts

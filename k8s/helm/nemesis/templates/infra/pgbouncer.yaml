@@ -67,6 +67,7 @@ spec:
         # Restart on config/credential changes (nemesis_api's password: auth_query lookups)
         checksum/config: {{ printf "%s-%s-%s-%s" .Values.postgres.database .Values.credentials.postgres.user (include "nemesis.postgresPassword" .) (toYaml .Values.pgbouncer) | sha256sum }}
         checksum/api: {{ include "nemesis.apiDbPassword" . | sha256sum }}
+        checksum/alerting: {{ include "nemesis.alertingDbPassword" . | sha256sum }}
     spec:
       {{- include "nemesis.podDns" $ | nindent 6 }}
       automountServiceAccountToken: false

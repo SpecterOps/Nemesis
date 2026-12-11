@@ -45,6 +45,9 @@ credentials:
   # Password of nemesis_api, the Postgres role web-api runs each request's queries as, and the chatbot (llm.enabled)
   # its data tools (it sees only the rows the signed-in user can access)
   apiDbPassword: ""
+  # Password of nemesis_alerting, the Postgres role the alerting service logs in as (it reads only what an alert says,
+  # of the projects whose alerts are on). Leave empty to generate one on install (kept across upgrades)
+  alertingDbPassword: ""
   # Key web-api encrypts the connectors' stored credentials with (tokens, client secrets). Leave empty to generate
   # one on install (kept across upgrades). Never change it once connectors are set up: their credentials become
   # unreadable and each one has to be connected again

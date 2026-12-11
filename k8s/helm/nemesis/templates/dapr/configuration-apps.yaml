@@ -36,8 +36,8 @@ metadata:
   labels:
     {{- include "nemesis.labels" . | nindent 4 }}
 spec:
-  {{- /* The database: whether a project's alerts are switched on (alerting/project_switch.py) */}}
-  {{- include "nemesis.daprSecretsApiScopes" (concat (include "nemesis.daprDbSecrets" . | fromJsonArray) (list "HASURA_ADMIN_SECRET")) | nindent 2 }}
+  {{- /* None: alerting logs in to the database as nemesis_alerting, with a password of its own */}}
+  {{- include "nemesis.daprSecretsApiScopes" (list) | nindent 2 }}
   {{- include "nemesis.daprAccessControl" (dict "context" . "apps" (list "alerting")) | nindent 2 }}
   metric:
     enabled: true

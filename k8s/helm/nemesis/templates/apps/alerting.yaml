@@ -53,7 +53,18 @@ spec:
               value: {{ .Values.alerting.env.appriseUrls | quote }}
             # Notifications go out through the egress proxy (role alerting: egressProxy.allow.alerting)
             {{- include "nemesis.egressProxyEnv" (dict "context" . "role" "alerting") | nindent 12 }}
-            {{- include "nemesis.postgresEnv" . | nindent 12 }}
+            # The database, as nemesis_alerting: only the alerting schema's functions (alerting/database.py)
+            - name: POSTGRES_HOST
+              value: "pgbouncer"
+            - name: POSTGRES_PORT
+              value: {{ .Values.postgres.port | quote }}
+            - name: POSTGRES_DB
+              value: {{ .Values.postgres.database | quote }}
+            - name: NEMESIS_ALERTING_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: nemesis-secrets
+                  key: NEMESIS_ALERTING_DB_PASSWORD
           readinessProbe:
             httpGet:
               path: /healthz

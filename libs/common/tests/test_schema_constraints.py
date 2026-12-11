@@ -159,15 +159,33 @@ def test_mcp_actions_has_row_level_security_no_policy_and_no_grant_but_the_owner
     assert "ALTER TABLE mcp_actions ENABLE ROW LEVEL SECURITY;" in SCHEMA
     assert not re.search(r"CREATE POLICY \w+ ON mcp_actions\b", SCHEMA)
     assert not re.search(r"GRANT [^;]*\bON (TABLE )?mcp_actions\b", SCHEMA)
-    revoke = "REVOKE ALL ON mcp_actions FROM PUBLIC, nemesis_api;"
-    revoke_sequence = "REVOKE ALL ON SEQUENCE mcp_actions_id_seq FROM PUBLIC, nemesis_api;"
+    revoke = "REVOKE ALL ON mcp_actions FROM PUBLIC, nemesis_api, nemesis_alerting;"
+    revoke_sequence = "REVOKE ALL ON SEQUENCE mcp_actions_id_seq FROM PUBLIC, nemesis_api, nemesis_alerting;"
     # after every blanket grant (ALL TABLES / ALL SEQUENCES) that could have reached it
     last_grant = max(m.start() for m in re.finditer(r"GRANT [^;]* ON ALL (TABLES|SEQUENCES) IN SCHEMA", SCHEMA))
     assert SCHEMA.index(revoke) > last_grant and SCHEMA.index(revoke_sequence) > last_grant
 
 
 def test_a_triage_entry_points_at_the_mcp_action_that_wrote_it():
-    assert table_columns("findings_triage_history")["action_id"] == "action_id BIGINT REFERENCES mcp_actions(id)"
+    assert (
+        table_columns("findings_triage_history")["action_id"].rstrip(",")
+        == "action_id BIGINT REFERENCES mcp_actions(id)"
+    )
+
+
+def test_the_alerting_role_is_granted_only_its_functions():
+    """nemesis_alerting (the alerting service) reads and writes through the alerting schema's functions only."""
+    grants = re.findall(r"GRANT ([^;]*) TO nemesis_alerting;", SCHEMA)
+    assert grants == [
+        "CONNECT ON DATABASE enrichment",
+        "USAGE ON SCHEMA alerting",
+        "EXECUTE ON ALL FUNCTIONS IN SCHEMA alerting",
+    ]
+    assert "REVOKE ALL ON ALL FUNCTIONS IN SCHEMA alerting FROM PUBLIC;" in SCHEMA
+    functions = re.findall(
+        r"CREATE OR REPLACE FUNCTION alerting\.\w+\([^)]*\)[^$]*?SECURITY DEFINER SET search_path", SCHEMA
+    )
+    assert len(functions) == len(re.findall(r"CREATE OR REPLACE FUNCTION alerting\.", SCHEMA)) == 7
 
 
 def test_nemesis_api_may_add_tag_names():

@@ -73,8 +73,8 @@ secrets = find(full, "Secret", "nemesis-secrets")["stringData"]
 # --- #2: no public default credentials; generated ones are long and consistent everywhere ---
 for default in ("Qwerty12345", "pass456", "admin123"):
     check(f"no {default} anywhere in the rendered chart", default not in text)
-GENERATED = ("POSTGRES_PASSWORD", "RABBITMQ_PASSWORD", "S3_SECRET_KEY", "NEMESIS_API_DB_PASSWORD", "NEMESIS_SECRETS_KEY",
-             "RABBITMQ_UI_TOKEN_KEY")
+GENERATED = ("POSTGRES_PASSWORD", "RABBITMQ_PASSWORD", "S3_SECRET_KEY", "NEMESIS_API_DB_PASSWORD",
+             "NEMESIS_ALERTING_DB_PASSWORD", "NEMESIS_SECRETS_KEY", "RABBITMQ_UI_TOKEN_KEY")
 for name in GENERATED:
     check(f"{name} is generated (48 random characters)", len(secrets[name]) == 48 and secrets[name].isalnum())
 check("generated credentials differ from each other", len({secrets[n] for n in GENERATED}) == len(GENERATED))
@@ -94,7 +94,7 @@ dapr_file = json.loads(find(full, "Secret", "nemesis-dapr-secrets")["stringData"
 check("Dapr secrets file has the same Postgres password", dapr_file["POSTGRES_PASSWORD"] == secrets["POSTGRES_PASSWORD"])
 check("Dapr secrets file has the same RabbitMQ password", dapr_file["RABBITMQ_PASSWORD"] == secrets["RABBITMQ_PASSWORD"])
 check("Dapr secrets file drops what no app reads through Dapr (the S3 keys are in each app's environment)",
-      not {"NEMESIS_API_DB_PASSWORD", "S3_ACCESS_KEY", "S3_SECRET_KEY"} & set(dapr_file)
+      not {"NEMESIS_API_DB_PASSWORD", "NEMESIS_ALERTING_DB_PASSWORD", "S3_ACCESS_KEY", "S3_SECRET_KEY"} & set(dapr_file)
       and not any(k.startswith("S3_") for k in dapr_file))
 check("state store URL carries the generated password",
       unquote(urlsplit(dapr_file["POSTGRES_STATESTORE_URL"]).password) == secrets["POSTGRES_PASSWORD"])
@@ -116,6 +116,11 @@ def from_secret(env, name, secret="nemesis-secrets", key=None):
 
 pg_env = env_of(full, "Deployment", "postgres", "postgres")
 check("postgres gets NEMESIS_API_DB_PASSWORD from the secret", from_secret(pg_env, "NEMESIS_API_DB_PASSWORD"))
+check("postgres gets NEMESIS_ALERTING_DB_PASSWORD from the secret", from_secret(pg_env, "NEMESIS_ALERTING_DB_PASSWORD"))
+alerting_env = env_of(full, "Deployment", "alerting", "alerting")
+check("alerting gets NEMESIS_ALERTING_DB_PASSWORD from the secret, and not the owner's credentials",
+      from_secret(alerting_env, "NEMESIS_ALERTING_DB_PASSWORD")
+      and not {"POSTGRES_USER", "POSTGRES_PASSWORD", "HASURA_ADMIN_SECRET"} & set(alerting_env))
 agents_env = env_of(full, "Deployment", "agents", "agents")
 check("agents (the chatbot's data tools) gets NEMESIS_API_DB_PASSWORD from the secret (not a literal)",
       from_secret(agents_env, "NEMESIS_API_DB_PASSWORD"))
@@ -142,8 +147,8 @@ ALLOWED = {
     "file-enrichment": PG,
     "document-conversion": PG,
     "housekeeping": PG | {"RABBITMQ_USER", "RABBITMQ_PASSWORD"},
-    "alerting": PG | {"HASURA_ADMIN_SECRET"},
-    "agents": PG | {"HASURA_ADMIN_SECRET", "LITELLM_ADMIN_KEY"},
+    "alerting": set(),  # it logs in to the database as nemesis_alerting, with its own password
+    "agents": PG | {"LITELLM_ADMIN_KEY"},
     "titus-scanner": set(),
     "dotnet-service": set(),
     "decompiler-service": PG,
@@ -233,7 +238,14 @@ for name, objs in (("full", full), ("minimal", docs("minimal.yaml"))):
         annotations(d)["dapr.io/app-id"] for d in dapr_pods
         if "HASURA_ADMIN_SECRET" in (configs[annotations(d)["dapr.io/config"]]["spec"]["secrets"]["scopes"][0].get("allowedSecrets") or [])
     }
-    check(f"{name}: only alerting and agents may read the Hasura admin secret", readers <= {"alerting", "agents"})
+    check(f"{name}: no app may read the Hasura admin secret", readers == set())
+    holders = {
+        d["metadata"]["name"] for d in pods(objs)
+        for c in d["spec"]["template"]["spec"]["containers"] + d["spec"]["template"]["spec"].get("initContainers", [])
+        for e in c.get("env", [])
+        if e.get("valueFrom", {}).get("secretKeyRef", {}).get("key") == "HASURA_ADMIN_SECRET"
+    }
+    check(f"{name}: only Hasura holds its admin secret", holders <= {"hasura"})
     check(f"{name}: no Service exposes a Dapr API port",
           not any(p.get("port") in (3500, 50001) for d in objs if d["kind"] == "Service" for p in d["spec"].get("ports", [])))
     # No app may operate on another app's workflows: one policy whose rules allow nothing, for the

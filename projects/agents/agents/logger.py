@@ -73,12 +73,6 @@ def configure_logging():
     logging.getLogger("openai").setLevel(logging.WARN)
     logging.getLogger("openai._base_client").setLevel(logging.WARN)
     logging.getLogger("anthropic").setLevel(logging.WARN)
-    logging.getLogger("websockets").setLevel(logging.WARN)
-    logging.getLogger("websockets.client").setLevel(logging.WARN)
-    logging.getLogger("gql").setLevel(logging.WARN)
-    logging.getLogger("gql.transport").setLevel(logging.WARN)
-    logging.getLogger("gql.transport.websockets").setLevel(logging.WARN)
-    logging.getLogger("gql.dsl").setLevel(logging.WARN)
 
     # Configure structlog to use the same handler
     structlog.configure(

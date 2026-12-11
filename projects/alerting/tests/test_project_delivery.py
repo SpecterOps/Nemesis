@@ -188,37 +188,25 @@ async def test_delivery_uses_proxy_even_with_parent_bypass(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_triaged_finding_routes_the_alert_by_its_project(monkeypatch):
-    import asyncio
-    from unittest.mock import MagicMock
-
-    async def subscription(_query):
-        yield {
-            "findings_triage_history": [
-                {
-                    "id": 1,
-                    "finding_id": 2,
-                    "value": "true_positive",
-                    "finding": {
-                        "finding_name": "Finding",
-                        "object_id": "1d6a3f4e-0000-4000-8000-000000000001",
-                        "files_enriched": {"path": "/a", "project_id": str(PROJECT_ID)},
-                    },
-                }
-            ]
-        }
-        raise asyncio.CancelledError
-
-    client = MagicMock()
-    client.return_value.__aenter__.return_value.subscribe = subscription
+    triage = {
+        "triage_id": 1,
+        "finding_id": 2,
+        "value": "true_positive",
+        "confidence": 0.9,
+        "finding_name": "Finding",
+        "object_id": "1d6a3f4e-0000-4000-8000-000000000001",
+        "category": "credential",
+        "severity": 7,
+        "origin_name": "module",
+        "file_path": "/a",
+        "project_id": PROJECT_ID,
+    }
     send = AsyncMock(return_value="sent")
-    monkeypatch.setattr(service, "Client", client)
-    monkeypatch.setattr(service, "WebsocketsTransport", MagicMock())
+    monkeypatch.setattr(service, "claim_triaged_findings", AsyncMock(return_value=[triage]))
     monkeypatch.setattr(service, "send_alert_with_retries", send)
-    monkeypatch.setattr(service, "alerts_on", AsyncMock(return_value=True))
     monkeypatch.setattr(service, "alert_settings", {"llm_triage_values_to_alert": ["true_positive"]})
-    with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(service.handle_findings_triage_subscription(), timeout=2)
-    assert send.await_args.kwargs == {"project_id": str(PROJECT_ID)}
+    await service.send_triaged_findings()
+    assert send.await_args.kwargs == {"project_id": PROJECT_ID}
 
 
 def test_worker_pins_https_authority_proxy_and_tls(monkeypatch):

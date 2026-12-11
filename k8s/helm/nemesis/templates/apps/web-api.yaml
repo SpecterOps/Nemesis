@@ -160,11 +160,6 @@ spec:
             {{- include "nemesis.postgresEnv" . | nindent 12 }}
             {{- include "nemesis.s3Env" (dict "context" . "service" "web-api") | nindent 12 }}
             {{- include "nemesis.rabbitmqEnv" . | nindent 12 }}
-            - name: HASURA_ADMIN_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: nemesis-secrets
-                  key: HASURA_ADMIN_SECRET
             {{- if .Values.mountedContainers.enabled }}
             - name: CLEANUP_CONTAINERS_AFTER_PROCESSING
               value: {{ .Values.mountedContainers.cleanupAfterProcessing | quote }}

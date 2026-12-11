@@ -30,8 +30,8 @@ ALLOWED_SECRETS = {
     "file-enrichment": PG,
     "document-conversion": PG,
     "housekeeping": PG | {"RABBITMQ_USER", "RABBITMQ_PASSWORD"},
-    "alerting": PG | {"HASURA_ADMIN_SECRET"},
-    "agents": PG | {"HASURA_ADMIN_SECRET", "LITELLM_ADMIN_KEY"},
+    "alerting": set(),  # it logs in to the database as nemesis_alerting, with its own password
+    "agents": PG | {"LITELLM_ADMIN_KEY"},
     "titus-scanner": set(),
     "dotnet-service": set(),
     "decompiler-service": PG,
@@ -237,13 +237,15 @@ def test_the_invoke_callers_match_the_code_and_helm():
     assert helm_ops == INVOKE_OPERATIONS
 
 
-def test_only_alerting_and_agents_may_read_the_hasura_admin_secret():
-    readers = {app for app, allowed in ALLOWED_SECRETS.items() if "HASURA_ADMIN_SECRET" in allowed}
-    assert readers == {"alerting", "agents"}
-    sidecars_with_it = {
-        _flag(svc["command"], "--app-id") for svc in _sidecars().values() if "HASURA_ADMIN_SECRET" in _env(svc)
+def test_only_hasura_holds_its_admin_secret():
+    """No service reads it (they use the database); it works on the public GraphQL endpoint and never expires."""
+    assert not any("HASURA_ADMIN_SECRET" in allowed for allowed in ALLOWED_SECRETS.values())
+    holders = {
+        name
+        for name, svc in _services().items()
+        if any("HASURA_ADMIN_SECRET" in f"{key}={value}" for key, value in _env(svc).items())
     }
-    assert sidecars_with_it <= readers
+    assert holders == {"hasura"}
 
 
 def test_every_app_sends_the_token_and_gotenberg_gets_none():

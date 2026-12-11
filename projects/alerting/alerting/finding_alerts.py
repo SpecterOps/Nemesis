@@ -2,12 +2,13 @@
 
 file_enrichment claims each new finding once (findings.alerted_at) and publishes a FindingAlert; this module turns it
 into the Alert the Apprise path sends, unless the agents service (LLM triage) is up and handles that category (triage
-then alerts through the findings_triage_history subscription).
+then alerts once the triage result is in: build_triage_alert, from alerting.claim_triaged_findings).
 """
 
 import asyncio
 import time
 from collections.abc import Callable
+from typing import Any
 
 import aiohttp
 from common.dapr_auth import dapr_api_headers
@@ -49,6 +50,32 @@ def build_finding_alert(finding: FindingAlert, nemesis_url: str) -> Alert:
         category=finding.category,
         severity=finding.severity,
         file_path=finding.file_path,
+    )
+
+
+def build_triage_alert(triage: dict[str, Any], nemesis_url: str) -> Alert:
+    """The alert for a finding LLM triage has decided on: a row of alerting.claim_triaged_findings(). `nemesis_url`
+    ends with "/"."""
+    category, severity, file_path = triage["category"], triage["severity"], triage["file_path"]
+    lines = []
+    if category and severity is not None:
+        lines.append(f"- *Category:* {category} / *Severity:* {severity}")
+    if file_path:
+        lines.append(f"- *File Path:* {sanitize_file_path(file_path)}")
+    if triage["confidence"] is not None:
+        lines.append(f"- *Triage Value:* {triage['value']} (*Confidence:* {triage['confidence']:.2f})")
+    object_id = triage["object_id"]
+    lines.append(
+        f"*<{nemesis_url}findings?object_id={object_id}|View Finding in Nemesis>* / "
+        f"*<{nemesis_url}files?object_id={object_id}|View File in Nemesis>*"
+    )
+    return Alert(
+        title=triage["finding_name"] or "Unknown Finding",
+        body="\n".join(lines),
+        service=triage["origin_name"],
+        category=category,
+        severity=severity,
+        file_path=file_path,
     )
 
 

@@ -153,7 +153,6 @@ expected = [
     ("seaweedfs", "file-enrichment", 8333), ("seaweedfs", "web-api", 8333), ("seaweedfs", "titus-scanner", 8333),
     ("seaweedfs", "dotnet-service", 8333),
     ("seaweedfs", "housekeeping", 8333), ("seaweedfs", "prometheus", 9324), ("seaweedfs", "web-api", 9324),
-    ("hasura", "alerting", 8080), ("hasura", "agents", 8080),
     # Dapr service invocation (internal gRPC)
     ("file-enrichment", "web-api", 50002), ("housekeeping", "web-api", 50002), ("alerting", "web-api", 50002),
     ("agents", "web-api", 50002), ("agents", "alerting", 50002),
@@ -185,6 +184,7 @@ forbidden = [
     ("pgbouncer", "gotenberg", 5432), ("rabbitmq", "gotenberg", 5672),
     ("seaweedfs", "gotenberg", 8333), ("seaweedfs", "loki", 8333), ("seaweedfs", "web-api", 9333), ("seaweedfs", "web-api", 8080),
     ("seaweedfs", "web-api", 8888), ("hasura", "file-enrichment", 8080), ("hasura", "gotenberg", 8080),
+    ("hasura", "agents", 8080), ("hasura", "alerting", 8080), ("hasura", "web-api", 8080),
     ("web-api", "gotenberg", 50002), ("agents", "file-enrichment", 50002), ("web-api", "alerting", 50002),
     ("housekeeping", "file-enrichment", 50002), ("alerting", "housekeeping", 50002),
     ("file-enrichment", "web-api", 8001), ("litellm", "file-enrichment", 4000), ("postgres", TRAEFIK, 5432),

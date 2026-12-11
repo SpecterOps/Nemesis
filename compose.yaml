@@ -731,6 +731,11 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:?LOG_LEVEL must be set}
       # enabled with --profile llm (nemesis-ctl sets it): LLM triage decides on findings; disabled, they alert at once
       NEMESIS_LLM: ${NEMESIS_LLM:-disabled}
+      # The database, as nemesis_alerting: only the alerting schema's functions (alerting/database.py)
+      POSTGRES_HOST: ${POSTGRES_HOST:?POSTGRES_HOST must be set}
+      POSTGRES_PORT: ${POSTGRES_PORT:?POSTGRES_PORT must be set}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB must be set}
+      NEMESIS_ALERTING_DB_PASSWORD: ${NEMESIS_ALERTING_DB_PASSWORD:?NEMESIS_ALERTING_DB_PASSWORD must be set}
       # Notifications (Apprise, over HTTP(S) via requests) go out through egress-proxy, role alerting; allow their
       # destinations with EGRESS_PROXY_ALERTING_ALLOW. The sidecar (gRPC/HTTP on loopback) is in NO_PROXY.
       HTTPS_PROXY: *egress-proxy-alerting
@@ -743,7 +748,6 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
       rabbitmq: { condition: service_healthy }
-      hasura: { condition: service_healthy }
       egress-proxy: { condition: service_started }
     healthcheck: &healthcheck-python-svc
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:8000/healthz"]
@@ -803,14 +807,6 @@ services:
       - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
-      - HASURA_ADMIN_SECRET=${HASURA_ADMIN_SECRET:?HASURA_ADMIN_SECRET must be set}
-      # The database, where alerting reads whether a project's alerts are switched on (alerting/project_switch.py)
-      - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
-      - POSTGRES_HOST=${POSTGRES_HOST:?POSTGRES_HOST must be set}
-      - POSTGRES_PORT=${POSTGRES_PORT:?POSTGRES_PORT must be set}
-      - POSTGRES_DB=${POSTGRES_DB:?POSTGRES_DB must be set}
-      - POSTGRES_PARAMETERS=${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
     depends_on:
       sentry: { condition: service_started }
       alerting: { condition: service_started }
@@ -1239,8 +1235,10 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB must be set}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER must be set}
-      # 04-api-password.sh sets the password of nemesis_api (web-api's project-limited role) from it
+      # 04-api-password.sh sets the passwords of nemesis_api (web-api's project-limited role) and nemesis_alerting
+      # (the alerting service's) from them
       NEMESIS_API_DB_PASSWORD: ${NEMESIS_API_DB_PASSWORD:?NEMESIS_API_DB_PASSWORD must be set}
+      NEMESIS_ALERTING_DB_PASSWORD: ${NEMESIS_ALERTING_DB_PASSWORD:?NEMESIS_ALERTING_DB_PASSWORD must be set}
     volumes:
       - ./infra/postgres:/docker-entrypoint-initdb.d:ro
       - postgres_data:/var/lib/postgresql
@@ -1280,8 +1278,8 @@ services:
       HASURA_GRAPHQL_BASE_PATH: "/hasura"
       HASURA_GRAPHQL_DATABASE_URL: postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}
       # Off: the console needs the admin secret, which also works on the public GraphQL endpoint (over HTTP and inside
-      # websocket messages, where the proxy can't refuse it) and never expires, so nobody but the services may hold
-      # it. The development environment turns the console on (compose.override.yaml).
+      # websocket messages, where the proxy can't refuse it) and never expires, so only Hasura holds it: no service
+      # uses it. The development environment turns the console on (compose.override.yaml).
       HASURA_GRAPHQL_ENABLE_CONSOLE: "false"
       HASURA_GRAPHQL_ENABLE_METADATA_SYNC: "true"
       HASURA_GRAPHQL_ENABLE_TELEMETRY: "false"
@@ -1294,7 +1292,6 @@ services:
       # A request without the admin secret is a user's: Hasura asks web-api who it is (forwarding the request's
       # Authorization header) and refuses it without a valid token. Every user gets the role `user`, whose
       # permissions in infra/hasura/metadata/tables.yaml show only their projects; no SQL/metadata API.
-      # Services keep using the admin secret on hasura:8080.
       HASURA_GRAPHQL_AUTH_HOOK: http://web-api:8000/auth/hasura
       HASURA_GRAPHQL_AUTH_HOOK_MODE: GET
       # The UI reaches Hasura from the same origin (/hasura via Traefik), and scripts aren't browsers, so
@@ -1720,7 +1717,6 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
       rabbitmq: { condition: service_healthy }
-      hasura: { condition: service_healthy }
       litellm: { condition: service_healthy }
     healthcheck: *healthcheck-python-svc
   agents-dapr:
@@ -1784,7 +1780,6 @@ services:
       - POSTGRES_PORT=${POSTGRES_PORT:?POSTGRES_PORT must be set}
       - POSTGRES_DB=${POSTGRES_DB:?POSTGRES_DB must be set}
       - POSTGRES_PARAMETERS=${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
-      - HASURA_ADMIN_SECRET=${HASURA_ADMIN_SECRET:?HASURA_ADMIN_SECRET must be set}
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
     depends_on:
       sentry: { condition: service_started }

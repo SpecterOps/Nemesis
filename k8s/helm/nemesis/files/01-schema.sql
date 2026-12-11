@@ -278,8 +278,13 @@ CREATE TABLE IF NOT EXISTS findings_triage_history (
     timestamp TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     -- The MCP action that wrote this entry (NULL: written in the web interface, through the API or by a built-in
     -- agent). Kept as long as the entry is: an action an entry points at can't be deleted
-    action_id BIGINT REFERENCES mcp_actions(id)
+    action_id BIGINT REFERENCES mcp_actions(id),
+    -- When alerting claimed this LLM triage (automated) entry to alert on it, so each is alerted once
+    -- (alerting.claim_triaged_findings below)
+    alerted_at TIMESTAMP WITH TIME ZONE
 );
+CREATE INDEX IF NOT EXISTS idx_findings_triage_history_unalerted ON findings_triage_history (id)
+    WHERE automated AND alerted_at IS NULL;
 
 
 -- Add foreign key constraints if they don't exist
@@ -586,6 +591,7 @@ CREATE TABLE IF NOT EXISTS alert_settings (
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT single_row_check CHECK (id = 1)
 );
+INSERT INTO alert_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
 
 
 -----------------------
@@ -2038,6 +2044,119 @@ END
 $$;
 
 -----------------------
+-- THE ALERTING SERVICE
+-----------------------
+-- alerting sends findings and feedback to alert channels outside Nemesis. It logs in as nemesis_alerting, which is
+-- granted no table: it may only call the functions of the alerting schema, which hand it what an alert says, of the
+-- projects whose alerts may go out now (alerting.alerts_on). Feedback and LLM triage entries of a project whose
+-- alerts are off are marked handled and never handed over; those of a closed project are left for its deletion.
+-- 'alerts' is common.workspaces.ALERTS (projects/alerting/tests/test_alerting_schema.py checks it).
+-- The role has no password here (so it can't log in): 04-api-password.sh sets one from NEMESIS_ALERTING_DB_PASSWORD.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'nemesis_alerting') THEN
+        CREATE USER nemesis_alerting;
+    END IF;
+END
+$$;
+CREATE SCHEMA IF NOT EXISTS alerting;
+REVOKE ALL ON SCHEMA alerting FROM PUBLIC;
+GRANT CONNECT ON DATABASE enrichment TO nemesis_alerting;
+GRANT USAGE ON SCHEMA alerting TO nemesis_alerting;
+
+-- Whether alerts may go out for project P: switched on for the deployment and in the project, and the project still
+-- holds its data (the rule of common.auth.access.switched_on)
+CREATE OR REPLACE FUNCTION alerting.alerts_on(p uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+    SELECT COALESCE((SELECT ts.enabled FROM auth.tool_settings ts WHERE ts.tool = 'alerts'), FALSE)
+       AND COALESCE((SELECT pt.enabled FROM auth.project_tools pt WHERE pt.project_id = p AND pt.tool = 'alerts'), FALSE)
+       AND COALESCE((SELECT pr.state = 'active' FROM projects pr WHERE pr.id = p), FALSE)
+$$;
+
+-- The name of project P, for an alert's text; NULL unless its alerts may go out
+CREATE OR REPLACE FUNCTION alerting.project_name(p uuid) RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+    SELECT pr.name FROM projects pr WHERE pr.id = p AND alerting.alerts_on(p)
+$$;
+
+-- The Apprise URL project P's finding alerts go to instead of the deployment's channels; NULL when it has none
+CREATE OR REPLACE FUNCTION alerting.alert_destination(p uuid) RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+    SELECT d.apprise_url FROM auth.project_alert_destinations d WHERE d.project_id = p
+$$;
+
+-- The alert settings (the Settings page's filters)
+CREATE OR REPLACE FUNCTION alerting.alert_settings()
+RETURNS TABLE (alerting_enabled boolean, minimum_severity integer, category_excluded text[], category_included text[],
+               file_path_excluded_regex text[], file_path_included_regex text[], llm_triage_values_to_alert text[])
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+    SELECT s.alerting_enabled, s.minimum_severity, s.category_excluded, s.category_included,
+           s.file_path_excluded_regex, s.file_path_included_regex, s.llm_triage_values_to_alert
+    FROM alert_settings s WHERE s.id = 1
+$$;
+
+-- File feedback not alerted on yet, oldest first, at most MAX_ROWS
+CREATE OR REPLACE FUNCTION alerting.pending_feedback(max_rows integer)
+RETURNS TABLE (object_id uuid, project_id uuid, username text, missing_parser boolean, missing_file_viewer boolean,
+               sensitive_info_not_detected boolean)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+#variable_conflict use_column
+BEGIN
+    UPDATE files_feedback ff SET alert_sent = true
+    FROM projects pr
+    WHERE ff.alert_sent = false AND pr.id = ff.project_id AND pr.state = 'active'
+      AND NOT alerting.alerts_on(ff.project_id);
+    RETURN QUERY
+        SELECT ff.object_id, ff.project_id, ff.username::text, ff.missing_parser, ff.missing_file_viewer,
+               ff.sensitive_info_not_detected
+        FROM files_feedback ff
+        WHERE ff.alert_sent = false AND alerting.alerts_on(ff.project_id)
+        ORDER BY ff."timestamp", ff.object_id
+        LIMIT max_rows;
+END
+$$;
+
+-- Marks the feedback on file OBJECT alerted on; false when there was none pending
+CREATE OR REPLACE FUNCTION alerting.mark_feedback_sent(object uuid) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+BEGIN
+    UPDATE files_feedback ff SET alert_sent = true
+    WHERE ff.object_id = object AND ff.alert_sent = false AND alerting.alerts_on(ff.project_id);
+    RETURN FOUND;
+END
+$$;
+
+-- Claims LLM triage entries not alerted on yet, oldest first, at most MAX_ROWS (each is claimed once, by one
+-- caller), and returns those of projects whose alerts may go out, with what the alert says of the finding
+CREATE OR REPLACE FUNCTION alerting.claim_triaged_findings(max_rows integer)
+RETURNS TABLE (triage_id bigint, finding_id bigint, value text, confidence real, finding_name text,
+               object_id uuid, category text, severity integer, origin_name text, file_path text, project_id uuid)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+#variable_conflict use_column
+BEGIN
+    RETURN QUERY
+        WITH claimed AS (
+            UPDATE findings_triage_history h SET alerted_at = now()
+            WHERE h.id IN (
+                SELECT h2.id FROM findings_triage_history h2 JOIN projects pr ON pr.id = h2.project_id
+                WHERE h2.automated AND h2.alerted_at IS NULL AND pr.state = 'active'
+                ORDER BY h2.id
+                LIMIT max_rows
+                FOR UPDATE OF h2 SKIP LOCKED)
+            RETURNING h.id, h.finding_id, h.value, h.confidence, h.project_id)
+        SELECT c.id, c.finding_id, c.value::text, c.confidence, f.finding_name::text, f.object_id,
+               f.category::text, f.severity, f.origin_name::text, f.file_path, c.project_id
+        FROM claimed c JOIN findings f ON f.finding_id = c.finding_id
+        WHERE alerting.alerts_on(c.project_id)
+        ORDER BY c.id;
+END
+$$;
+
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA alerting FROM PUBLIC;
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA alerting TO nemesis_alerting;
+
+
+-----------------------
 -- MCP ACTIONS: THE OWNER ONLY
 -----------------------
 -- mcp_actions (above) is read and written by web-api's MCP server as the owner, which row-level security does not
@@ -2045,5 +2164,5 @@ $$;
 -- that is ever granted the table by mistake still reads no row. Last in this file, after the grants on every
 -- sequence above.
 ALTER TABLE mcp_actions ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON mcp_actions FROM PUBLIC, nemesis_api;
-REVOKE ALL ON SEQUENCE mcp_actions_id_seq FROM PUBLIC, nemesis_api;
+REVOKE ALL ON mcp_actions FROM PUBLIC, nemesis_api, nemesis_alerting;
+REVOKE ALL ON SEQUENCE mcp_actions_id_seq FROM PUBLIC, nemesis_api, nemesis_alerting;

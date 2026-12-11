@@ -528,6 +528,11 @@ every template gets the same value.
 {{- include "nemesis.generatedSecret" (dict "context" . "name" "NEMESIS_API_DB_PASSWORD" "value" .Values.credentials.apiDbPassword "path" "credentials.apiDbPassword") -}}
 {{- end }}
 
+{{/* Password of nemesis_alerting, the Postgres role the alerting service logs in as (credentials.alertingDbPassword) */}}
+{{- define "nemesis.alertingDbPassword" -}}
+{{- include "nemesis.generatedSecret" (dict "context" . "name" "NEMESIS_ALERTING_DB_PASSWORD" "value" .Values.credentials.alertingDbPassword "path" "credentials.alertingDbPassword") -}}
+{{- end }}
+
 {{/* Key web-api encrypts the connectors' stored credentials with (credentials.secretsKey; generated when empty) */}}
 {{- define "nemesis.secretsKey" -}}
 {{- include "nemesis.generatedSecret" (dict "context" . "name" "NEMESIS_SECRETS_KEY" "value" .Values.credentials.secretsKey "path" "credentials.secretsKey") -}}

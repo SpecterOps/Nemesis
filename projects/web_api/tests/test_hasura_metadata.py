@@ -260,7 +260,7 @@ def test_every_project_data_table_is_filtered_by_the_database():
         t
         for t in project_tables()
         if f"ALTER TABLE {t} ENABLE ROW LEVEL SECURITY;" in sql
-        and f"REVOKE ALL ON {t} FROM PUBLIC, nemesis_api;" in sql
+        and f"REVOKE ALL ON {t} FROM PUBLIC, nemesis_api, nemesis_alerting;" in sql
     }
     assert owner_only == {"mcp_actions"}
     missing = [t for t in project_tables() if (t if "." in t else f"public.{t}") not in rules and t not in owner_only]

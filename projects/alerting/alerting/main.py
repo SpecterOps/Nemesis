@@ -4,17 +4,26 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import apprise
-import common.helpers as helpers
+from alerting.database import (
+    alerts_on,
+    claim_triaged_findings,
+    close_pool,
+    mark_feedback_sent,
+    pending_feedback,
+    read_alert_destination,
+    read_alert_settings,
+    read_project_name,
+)
 from alerting.finding_alerts import (
     LLM_STATUS_TTL_SECONDS,
     build_finding_alert,
+    build_triage_alert,
     is_llm_enabled,
     left_to_llm_triage,
     llm_deployed,
 )
 from alerting.mentions import neutralize_mentions
 from alerting.project_delivery import deliver_project_alert
-from alerting.project_switch import alerts_on, close_pool, read_alert_destination, read_project_name
 from alerting.settings import AppriseSettings, Settings, get_settings
 from common.env_hints import warn_unknown_env
 from common.logger import get_logger
@@ -26,13 +35,8 @@ from common.queues import (
     ALERTING_PUBSUB,
 )
 from common.settings import load_settings
-from dapr.aio.clients import DaprClient
 from dapr.ext.fastapi import DaprApp
 from fastapi import FastAPI, HTTPException
-from gql import Client, gql
-from gql.client import SyncClientSession
-from gql.transport.requests import RequestsHTTPTransport
-from gql.transport.websockets import WebsocketsTransport
 from pydantic import BaseModel
 
 logger = get_logger(__name__)
@@ -70,24 +74,13 @@ alert_semaphore = asyncio.Semaphore(MAX_CONCURRENT_ALERTS)
 nemesis_url = get_settings().nemesis_url  # ends with "/"
 
 
-# Read from Dapr by start_background_services, before anything that talks to Hasura starts
-hasura_admin_secret = ""
-SECRET_RETRY_SECONDS = 5
-
-
-async def load_hasura_admin_secret() -> None:
-    """Read the Hasura admin secret from the Dapr secret store, retrying until the store answers."""
-    global hasura_admin_secret
-    while True:
-        try:
-            async with DaprClient() as client:
-                secret = await client.get_secret(store_name="nemesis-secret-store", key="HASURA_ADMIN_SECRET")
-            hasura_admin_secret = secret.secret["HASURA_ADMIN_SECRET"]
-            logger.info("[alerting] HASURA_ADMIN_SECRET retrieved")
-            return
-        except Exception:
-            logger.exception(f"Could not read HASURA_ADMIN_SECRET from Dapr, retrying in {SECRET_RETRY_SECONDS}s")
-            await asyncio.sleep(SECRET_RETRY_SECONDS)
+# How often new file feedback and LLM triage results are looked for, and the alert settings read again; how many
+# feedback or triage entries one round takes
+FEEDBACK_POLL_SECONDS = 5.0
+TRIAGE_POLL_SECONDS = 5.0
+SETTINGS_POLL_SECONDS = 10.0
+POLL_BATCH = 50
+SETTINGS_DEFAULTS = dict(alert_settings)
 
 
 def process_apprise_url(url):
@@ -100,80 +93,25 @@ def process_apprise_url(url):
     return (match.group(1).strip("'\""), match.group(2))
 
 
+def apply_alert_settings(row: dict[str, Any]) -> bool:
+    """Puts ROW (from alerting.alert_settings()) in effect, a default for each value it lacks; True when anything
+    changed."""
+    new = {key: default if row.get(key) is None else row[key] for key, default in SETTINGS_DEFAULTS.items()}
+    if new == alert_settings:
+        return False
+    alert_settings.update(new)
+    return True
+
+
 async def load_alert_settings():
-    """Load alert settings from database, creating defaults if none exist."""
-    global alert_settings
-
-    QUERY_SETTINGS = gql("""
-        query GetAlertSettings {
-            alert_settings(limit: 1) {
-                alerting_enabled
-                minimum_severity
-                category_excluded
-                category_included
-                file_path_excluded_regex
-                file_path_included_regex
-                llm_triage_values_to_alert
-            }
-        }
-    """)
-
-    INSERT_DEFAULT_SETTINGS = gql("""
-        mutation InsertDefaultSettings {
-            insert_alert_settings_one(object: {
-                id: 1,
-                alerting_enabled: true,
-                minimum_severity: 4,
-                category_excluded: [],
-                category_included: [],
-                file_path_excluded_regex: [],
-                file_path_included_regex: [],
-                llm_triage_values_to_alert: ["true_positive"]
-            }, on_conflict: {
-                constraint: alert_settings_pkey,
-                update_columns: []
-            }) {
-                id
-            }
-        }
-    """)
-
+    """Load the alert settings from the database; the defaults stay when they can't be read."""
     try:
-        transport = RequestsHTTPTransport(
-            url="http://hasura:8080/v1/graphql", headers={"x-hasura-admin-secret": hasura_admin_secret}
-        )
-
-        with Client(transport=transport, fetch_schema_from_transport=False) as session:
-            assert isinstance(session, SyncClientSession)
-            # Try to fetch existing settings
-            result = session.execute(QUERY_SETTINGS)
-            settings_list = result.get("alert_settings", [])
-
-            if not settings_list:
-                # No settings exist, insert defaults
-                logger.info("No alert settings found, creating defaults")
-                session.execute(INSERT_DEFAULT_SETTINGS)
-                # Fetch the newly created settings
-                result = session.execute(QUERY_SETTINGS)
-                settings_list = result.get("alert_settings", [])
-
-            if settings_list:
-                settings = settings_list[0]
-                alert_settings.update(
-                    {
-                        "alerting_enabled": settings.get("alerting_enabled", True),
-                        "minimum_severity": settings.get("minimum_severity", 4),
-                        "category_excluded": settings.get("category_excluded", []),
-                        "category_included": settings.get("category_included", []),
-                        "file_path_excluded_regex": settings.get("file_path_excluded_regex", []),
-                        "file_path_included_regex": settings.get("file_path_included_regex", []),
-                        "llm_triage_values_to_alert": settings.get("llm_triage_values_to_alert", ["true_positive"]),
-                    }
-                )
-                logger.info("Alert settings loaded")
-            else:
-                logger.warning("Failed to load alert settings, using defaults")
-
+        row = await read_alert_settings()
+        if row is None:
+            logger.warning("No alert settings in the database, using defaults")
+            return
+        apply_alert_settings(row)
+        logger.info("Alert settings loaded")
     except Exception as e:
         logger.exception("Error loading alert settings, using defaults", error=type(e).__name__)
 
@@ -203,7 +141,7 @@ async def lifespan(app: FastAPI):
 
         is_initialized = True
 
-        # Nothing here may wait on other services (Hasura, the agents service): the Dapr sidecar subscribes this app
+        # Nothing here may wait on other services (the database, the agents service): the Dapr sidecar subscribes this app
         # to its topics only once the app is listening, and until then RabbitMQ discards what is published to them
         # (on a fresh deploy the subscription queues don't exist yet). Settings and LLM detection load in the
         # background; alert handlers wait for the settings.
@@ -228,17 +166,15 @@ def _start_background(coro) -> asyncio.Task:
 
 
 async def start_background_services() -> None:
-    """Read the Hasura admin secret and load the alert settings, then start the Hasura subscriptions and (with the LLM
-    services) the LLM availability watch. Until the settings are loaded, alerts wait (at most SETTINGS_WAIT_SECONDS)."""
+    """Load the alert settings, then start the pollers (settings, feedback) and (with the LLM services) the LLM
+    availability watch. Until the settings are loaded, alerts wait (at most SETTINGS_WAIT_SECONDS)."""
     try:
-        await load_hasura_admin_secret()
         await load_alert_settings()  # falls back to the defaults on failure
     finally:
         settings_loaded.set()
-    _start_background(handle_alert_settings_subscription())
-    logger.info("Started alert settings subscription handler")
-    _start_background(handle_feedback_subscription())
-    logger.info("Started feedback subscription handler")
+    _start_background(poll_alert_settings())
+    _start_background(poll_feedback())
+    logger.info("Watching the alert settings and file feedback")
     if llm_deployed():
         _start_background(watch_llm_availability())
     else:
@@ -246,16 +182,16 @@ async def start_background_services() -> None:
 
 
 async def watch_llm_availability() -> None:
-    """Track whether the agents service is up; start the triage subscription once it is (also when it starts later)."""
+    """Track whether the agents service is up; start the triage poller once it is (also when it starts later)."""
     global llm_enabled
     triage_started = False
     while True:
         try:
             llm_enabled = await is_llm_enabled()
             if llm_enabled and not triage_started:
-                _start_background(handle_findings_triage_subscription())
+                _start_background(poll_triaged_findings())
                 triage_started = True
-                logger.info("Started findings triage subscription handler")
+                logger.info("Watching LLM triage results")
         except Exception:
             logger.exception(message="Error checking LLM availability")
         await asyncio.sleep(LLM_STATUS_TTL_SECONDS)
@@ -282,60 +218,16 @@ class TestAlert(BaseModel):
     tag: str | None = None
 
 
-async def handle_alert_settings_subscription():
-    """Sets up and handles subscription to alert_settings table in Hasura"""
-    global alert_settings
-
-    SUBSCRIPTION = gql("""
-        subscription AlertSettings {
-            alert_settings {
-                alerting_enabled
-                minimum_severity
-                category_excluded
-                category_included
-                file_path_excluded_regex
-                file_path_included_regex
-                llm_triage_values_to_alert
-                updated_at
-            }
-        }
-    """)
-
+async def poll_alert_settings() -> None:
+    """Re-reads the alert settings every SETTINGS_POLL_SECONDS (the Settings page changes them)."""
     while True:
+        await asyncio.sleep(SETTINGS_POLL_SECONDS)
         try:
-            transport = WebsocketsTransport(
-                url="ws://hasura:8080/v1/graphql", headers={"x-hasura-admin-secret": hasura_admin_secret}
-            )
-
-            async with Client(
-                transport=transport,
-                fetch_schema_from_transport=False,
-            ) as session:
-                async for result in session.subscribe(SUBSCRIPTION):
-                    if result is None:
-                        continue
-
-                    settings_list = result.get("alert_settings", [])
-                    if not settings_list:
-                        continue
-
-                    settings = settings_list[0]
-                    alert_settings.update(
-                        {
-                            "alerting_enabled": settings.get("alerting_enabled", True),
-                            "minimum_severity": settings.get("minimum_severity", 4),
-                            "category_excluded": settings.get("category_excluded", []),
-                            "category_included": settings.get("category_included", []),
-                            "file_path_excluded_regex": settings.get("file_path_excluded_regex", []),
-                            "file_path_included_regex": settings.get("file_path_included_regex", []),
-                            "llm_triage_values_to_alert": settings.get("llm_triage_values_to_alert", ["true_positive"]),
-                        }
-                    )
-                    logger.info("Alert settings updated")
-
-        except Exception:
-            logger.exception(message="Error in alert settings subscription, reconnecting in 5 seconds...")
-            await asyncio.sleep(5)
+            row = await read_alert_settings()
+            if row is not None and apply_alert_settings(row):
+                logger.info("Alert settings updated")
+        except Exception as e:
+            logger.warning("Could not read the alert settings", error=type(e).__name__)
 
 
 def build_feedback_message(feedback: dict, base_url: str, project_name: str | None = None) -> str:
@@ -355,233 +247,66 @@ def build_feedback_message(feedback: dict, base_url: str, project_name: str | No
     return "\n".join(message_parts)
 
 
-async def handle_feedback_subscription():
-    """Sets up and handles subscription to files_feedback table in Hasura"""
-    SUBSCRIPTION = gql("""
-        subscription FilesFeedback {
-            files_feedback(where: {alert_sent: {_eq: false}}) {
-                object_id
-                username
-                automated
-                missing_parser
-                missing_file_viewer
-                sensitive_info_not_detected
-                timestamp
-                files_enriched {
-                    project_id
-                }
-            }
-        }
-    """)
+async def send_pending_feedback() -> None:
+    """One round: an alert for each file feedback not alerted on yet (the database hands over only those of projects
+    whose alerts are on). Feedback sent, or filtered out by the alert settings, is marked handled; feedback that could
+    not be sent is tried again next round."""
+    for feedback in await pending_feedback(POLL_BATCH):
+        body = build_feedback_message(feedback, nemesis_url, await read_project_name(feedback["project_id"]))
+        logger.info("Nemesis feedback")
+        result = await send_alert_with_retries(
+            Alert(title="Nemesis Feedback", body=body, tag="feedback", service="feedback")
+        )
+        if result == "failed":
+            logger.error("Failed to send feedback notification through Apprise after retries")
+            continue
+        try:
+            await mark_feedback_sent(feedback["object_id"])
+        except Exception as e:
+            logger.exception("Failed to update alert_sent status", error=type(e).__name__)
 
-    UPDATE_ALERT_SENT = gql("""
-        mutation UpdateAlertSent($object_id: uuid!) {
-            update_files_feedback(
-                where: {object_id: {_eq: $object_id}},
-                _set: {alert_sent: true}
-            ) {
-                affected_rows
-            }
-        }
-    """)
 
+async def poll_feedback() -> None:
+    """Sends the alerts for new file feedback, looking for it every FEEDBACK_POLL_SECONDS."""
     while True:
         try:
-            transport = WebsocketsTransport(
-                url="ws://hasura:8080/v1/graphql", headers={"x-hasura-admin-secret": hasura_admin_secret}
-            )
-
-            async with Client(
-                transport=transport,
-                fetch_schema_from_transport=False,  # Disable schema fetching to avoid large payload
-            ) as session:
-                async for result in session.subscribe(SUBSCRIPTION):
-                    if result is None:
-                        continue
-
-                    feedback_list = result.get("files_feedback", [])
-                    if not feedback_list:
-                        continue
-
-                    feedback = feedback_list[0]
-
-                    project_id = (feedback.get("files_enriched") or {}).get("project_id")
-                    if not await alerts_on(project_id):
-                        # Not sent: alerts are off for the file's project. Marked handled all the same, or it would
-                        # hold up the feedback behind it.
-                        await session.execute(UPDATE_ALERT_SENT, variable_values={"object_id": feedback["object_id"]})
-                        continue
-
-                    body = build_feedback_message(feedback, nemesis_url, await read_project_name(project_id))
-
-                    logger.info("Nemesis feedback")
-
-                    # Create an Alert object and process it through the rate-limited handler
-                    alert = Alert(title="Nemesis Feedback", body=body, tag="feedback", service="feedback")
-
-                    # Use the send_alert function but handle the result specifically for feedback
-                    result = await send_alert_with_retries(alert)
-
-                    if result == "sent":
-                        # Mark alert as sent in database
-                        try:
-                            await session.execute(
-                                UPDATE_ALERT_SENT, variable_values={"object_id": feedback["object_id"]}
-                            )
-                        except Exception as e:
-                            logger.exception("Failed to update alert_sent status", error=type(e).__name__)
-                    elif result == "failed":
-                        logger.error("Failed to send feedback notification through Apprise after retries")
-
+            await send_pending_feedback()
         except Exception:
-            logger.exception(message="Error in feedback subscription, reconnecting in 5 seconds...")
-            await asyncio.sleep(5)
+            logger.exception(message="Error sending feedback alerts")
+        await asyncio.sleep(FEEDBACK_POLL_SECONDS)
 
 
-async def handle_findings_triage_subscription():
-    """Sets up and handles subscription to findings_triage_history table in Hasura for LLM-triaged findings."""
-    global alert_settings
+async def send_triaged_findings() -> None:
+    """One round: claims the new LLM triage results (each once) and alerts on those whose triage value the alert
+    settings ask for (the database hands over only those of projects whose alerts are on)."""
+    for triage in await claim_triaged_findings(POLL_BATCH):
+        triage_value = triage["value"]
+        llm_triage_values = alert_settings.get("llm_triage_values_to_alert", ["true_positive"])
+        if triage_value not in llm_triage_values:
+            logger.debug(
+                f"Skipping alert for finding - triage value '{triage_value}' not in configured list",
+                finding_id=triage["finding_id"],
+                configured_values=llm_triage_values,
+            )
+            continue
+        logger.info(
+            "Processing LLM-triaged finding alert",
+            finding_id=triage["finding_id"],
+            triage_value=triage_value,
+            category=triage["category"],
+            severity=triage["severity"],
+        )
+        await send_alert_with_retries(build_triage_alert(triage, nemesis_url), project_id=triage["project_id"])
 
-    SUBSCRIPTION = gql("""
-        subscription FindingsTriage {
-            findings_triage_history(
-                where: {automated: {_eq: true}},
-                order_by: {timestamp: desc}
-            ) {
-                id
-                finding_id
-                value
-                explanation
-                confidence
-                true_positive_context
-                timestamp
-                finding {
-                    finding_name
-                    object_id
-                    category
-                    severity
-                    data
-                    origin_type
-                    origin_name
-                    files_enriched {
-                        path
-                        object_id
-                        project_id
-                    }
-                }
-            }
-        }
-    """)
 
-    # Track which triage IDs we've already processed to avoid duplicates
-    processed_triage_ids = set()
-
+async def poll_triaged_findings() -> None:
+    """Sends the alerts for LLM-triaged findings, looking for new triage results every TRIAGE_POLL_SECONDS."""
     while True:
         try:
-            transport = WebsocketsTransport(
-                url="ws://hasura:8080/v1/graphql", headers={"x-hasura-admin-secret": hasura_admin_secret}
-            )
-
-            async with Client(
-                transport=transport,
-                fetch_schema_from_transport=False,
-            ) as session:
-                async for result in session.subscribe(SUBSCRIPTION):
-                    if result is None:
-                        continue
-
-                    triage_list = result.get("findings_triage_history", [])
-                    if not triage_list:
-                        continue
-
-                    for triage in triage_list:
-                        triage_id = triage["id"]
-
-                        # Skip if we've already processed this triage
-                        if triage_id in processed_triage_ids:
-                            continue
-
-                        triage_value = triage["value"]
-                        llm_triage_values = alert_settings.get("llm_triage_values_to_alert", ["true_positive"])
-
-                        # Only alert if triage value is in configured list
-                        if triage_value not in llm_triage_values:
-                            logger.debug(
-                                f"Skipping alert for finding - triage value '{triage_value}' not in configured list",
-                                finding_id=triage["finding_id"],
-                                configured_values=llm_triage_values,
-                            )
-                            processed_triage_ids.add(triage_id)
-                            continue
-
-                        finding = triage.get("finding")
-                        if not finding:
-                            logger.warning(f"No finding data for triage ID {triage_id}")
-                            processed_triage_ids.add(triage_id)
-                            continue
-
-                        # Extract finding details
-                        finding_name = finding.get("finding_name", "Unknown Finding")
-                        category = finding.get("category")
-                        severity = finding.get("severity")
-                        origin_name = finding.get("origin_name")
-                        file_enriched = finding.get("files_enriched")
-                        project_id = file_enriched.get("project_id") if file_enriched else None
-                        if not await alerts_on(project_id):
-                            processed_triage_ids.add(triage_id)  # alerts are off for the finding's project
-                            continue
-                        file_path = file_enriched.get("path") if file_enriched else None
-
-                        object_id = finding["object_id"]
-
-                        # Build alert body using Slack markdown format
-                        body_parts = []
-                        if category and severity is not None:
-                            body_parts.append(f"- *Category:* {category} / *Severity:* {severity}")
-                        if file_path:
-                            body_parts.append(f"- *File Path:* {helpers.sanitize_file_path(file_path)}")
-                        if triage.get("confidence") is not None:
-                            body_parts.append(
-                                f"- *Triage Value:* {triage_value} (*Confidence:* {triage['confidence']:.2f})"
-                            )
-
-                        # Add links to finding and file using Slack format
-                        if file_enriched:
-                            nemesis_finding_url = f"{nemesis_url}findings?object_id={object_id}"
-                            nemesis_file_url = f"{nemesis_url}files?object_id={object_id}"
-                            body_parts.append(
-                                f"*<{nemesis_finding_url}|View Finding in Nemesis>* / *<{nemesis_file_url}|View File in Nemesis>*"
-                            )
-
-                        body = "\n".join(body_parts)
-
-                        # Create alert with all required fields for filtering
-                        alert = Alert(
-                            title=finding_name,
-                            body=body,
-                            service=origin_name,
-                            category=category,
-                            severity=severity,
-                            file_path=file_path,
-                        )
-
-                        logger.info(
-                            "Processing LLM-triaged finding alert",
-                            finding_id=triage["finding_id"],
-                            triage_value=triage_value,
-                            category=category,
-                            severity=severity,
-                        )
-
-                        # Send alert through normal filtering and rate limiting
-                        await send_alert_with_retries(alert, project_id=project_id)
-
-                        # Mark as processed
-                        processed_triage_ids.add(triage_id)
-
+            await send_triaged_findings()
         except Exception:
-            logger.exception(message="Error in findings triage subscription, reconnecting in 5 seconds...")
-            await asyncio.sleep(5)
+            logger.exception(message="Error sending LLM triage alerts")
+        await asyncio.sleep(TRIAGE_POLL_SECONDS)
 
 
 @app.post("/test/alert")
