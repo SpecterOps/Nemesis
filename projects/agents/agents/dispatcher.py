@@ -7,8 +7,10 @@ selects the findings that match the trigger and have no run of this agent yet, a
 
 - the trigger's `categories`, `min_severity` and `untriaged_only` (never triaged: no `triage_id` and no triage history
   entry, the rule of the Hasura subscription it replaces), oldest finding first;
-- no `agent_runs` row with `trigger_key = 'finding:<id>'` for this agent, whatever became of it (layer 4 of §6: a
-  failed run stays failed until a person re-runs it), and a unique index backs this when two replicas pass at once;
+- no `agent_runs` row of this agent for the finding (its `finding_id`: a run of any trigger type, a manual, rerun or
+  batch run too) and none with `trigger_key = 'finding:<id>'`, whatever became of it (layer 4 of §6: a failed or
+  cancelled run stays so until a person re-runs it); the unique index on the trigger key backs this when two replicas
+  pass at once;
 - not a finding this agent created (`origin_name = 'agent:<name>'`);
 - only findings in projects the service account can access: `auth.project_access`, the view that holds a member's
   projects, and every project for an account whose role has projects:AccessAll, and nothing for a disabled account;
@@ -77,7 +79,9 @@ _MATCHING_FINDINGS: LiteralString = (
     + """
       AND f.origin_name <> 'agent:' || %(agent)s
       AND NOT EXISTS (
-          SELECT 1 FROM agent_runs r WHERE r.agent_name = %(agent)s AND r.trigger_key = 'finding:' || f.finding_id
+          SELECT 1 FROM agent_runs r
+          WHERE r.agent_name = %(agent)s
+            AND (r.finding_id = f.finding_id OR r.trigger_key = 'finding:' || f.finding_id)
       )
     ORDER BY f.finding_id
     LIMIT %(limit)s

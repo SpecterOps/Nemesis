@@ -55,6 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The default token limit of one agent run is 300,000 (`AGENT_MAX_TOTAL_TOKENS`, was 1,000,000); set it in `[llm] agent_max_total_tokens` or per agent with `limits.max_total_tokens`
 - The web interface explains errors in plain words, with the underlying error under **Details**, and logs them to the browser console; web-api logs failed AI and decompiler requests. A failed download, AI action or decompilation can be dismissed
 - UI: the logo opens the dashboard (no Dashboard link); Files leads the sidebar; Containers is now **Container Upload**, a tab of **File Upload**, which shows a badge while containers are being processed
 - The low-storage warning stays hidden when storage can't be checked
@@ -122,6 +123,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A finding an agent had already been run on by hand, in a rerun or in a batch was triggered again; a run of any kind now keeps the agent's finding trigger from starting another
 - The built-in agents asked for a temperature of 0.2 or 0.3, which current Claude models refuse (a 400: only their default is accepted); they now send none, and a definition sets one only for a model that takes it
 - A run LiteLLM refused recorded only "400 Bad Request"; its error now carries LiteLLM's message (shortened, key-like strings masked)
 - The agents called LiteLLM at `http://litellm:4000` whatever `LITELLM_API_URL` said; they now use it (a LiteLLM you don't run), Phoenix's pricing sync included

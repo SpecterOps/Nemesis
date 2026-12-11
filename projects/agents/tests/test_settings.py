@@ -92,7 +92,7 @@ def test_runtime_defaults():
         50,
         600,
     )
-    assert (s.agent_max_attempts, s.agent_max_total_tokens) == (2, 1_000_000)
+    assert (s.agent_max_attempts, s.agent_max_total_tokens) == (2, 300_000)
     assert (s.agent_max_concurrent_runs, s.agent_max_runs_per_hour) == (2, 500)
     assert (s.agent_max_budget, s.agent_budget_duration) == (10, "30d")
     assert (s.agent_breaker_threshold, s.agent_lease_seconds, s.agent_shutdown_grace_seconds) == (5, 120, 8)

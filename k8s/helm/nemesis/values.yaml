@@ -292,7 +292,7 @@ llm:
       agentToolLoopMaxRequests: "30"
       agentToolLoopMaxToolCalls: "50"
       agentToolLoopTimeoutSeconds: "600"
-      agentMaxTotalTokens: "1000000"
+      agentMaxTotalTokens: "300000"
       agentMaxConcurrentRuns: "2"
       agentMaxRunsPerHour: "500"
       agentMaxBudget: "10"

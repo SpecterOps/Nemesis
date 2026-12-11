@@ -307,7 +307,7 @@ def test_receives_untrusted_content():
 def test_a_single_shot_agent_takes_the_single_shot_defaults(settings):
     limits = effective_limits(parse_definition(base()), settings)
     assert (limits.max_requests, limits.timeout_seconds, limits.max_tool_calls) == (3, 60, None)
-    assert (limits.max_attempts, limits.max_total_tokens) == (2, 1_000_000)
+    assert (limits.max_attempts, limits.max_total_tokens) == (2, 300_000)
     assert (limits.max_concurrent_runs, limits.max_runs_per_hour) == (2, 500)
 
 

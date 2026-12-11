@@ -82,7 +82,7 @@ class RuntimeSettings(ServiceSettings):
     agent_tool_loop_max_requests: PositiveInt = 30
     agent_tool_loop_max_tool_calls: PositiveInt = 50
     agent_tool_loop_timeout_seconds: PositiveInt = 600
-    agent_max_total_tokens: PositiveInt = 1_000_000  # input and output tokens of one attempt
+    agent_max_total_tokens: PositiveInt = 300_000  # input and output tokens of one attempt
     agent_max_concurrent_runs: PositiveInt = 2  # runs of one agent in flight
     agent_max_runs_per_hour: PositiveInt = 500  # runs one agent's triggers may create in an hour (batches exempt)
     # Defaults for a definition's `budget`: USD per period

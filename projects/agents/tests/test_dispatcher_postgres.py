@@ -133,6 +133,46 @@ async def test_a_failed_run_is_not_created_again(conn):
     assert [r[2] for r in await run_rows(conn)] == ["failed"]  # it stays failed until a person re-runs it
 
 
+async def add_run(conn, agent, finding_id, project=PROJECT_A, *, status, trigger_type, trigger_key=None):
+    """A run of AGENT on the finding, as a person's manual run, a rerun or a batch makes it (no `finding:<id>` key)."""
+    await conn.execute(
+        "INSERT INTO agent_runs (agent_name, definition_snapshot, trigger_type, trigger_key, started_by, "
+        "principal_user_id, project, finding_id, status) VALUES (%s, '{}', %s, %s, 'someone', gen_random_uuid(), %s, "
+        "%s, %s)",
+        (agent, trigger_type, trigger_key, project, finding_id, status),
+    )
+
+
+@pytest.mark.parametrize(
+    ("status", "trigger_type"),
+    [("cancelled", "manual"), ("failed", "manual"), ("succeeded", "batch"), ("queued", "manual")],
+)
+async def test_a_finding_the_agent_has_run_on_by_hand_or_in_a_batch_is_not_triggered(conn, status, trigger_type):
+    _, _, file_a = await setup(conn)
+    finding = await add_finding(conn, file_a)
+    await add_run(conn, "validator", finding, status=status, trigger_type=trigger_type)
+    assert await dispatcher().dispatch_once() == {}
+    assert len(await run_rows(conn)) == 1  # only the manual or batch run
+
+
+async def test_a_run_of_another_agent_does_not_keep_a_finding_from_this_one(conn):
+    _, _, file_a = await setup(conn)
+    other = await store_definition(conn, definition("other-agent"))
+    finding = await add_finding(conn, file_a)
+    await add_run(conn, other.name, finding, status="succeeded", trigger_type="manual")
+    assert await dispatcher().dispatch_once() == {"validator": 1}
+    assert [r[0] for r in await run_rows(conn)] == [finding]
+
+
+async def test_a_finding_with_a_manual_run_is_skipped_and_the_next_one_gets_its_run(conn):
+    _, _, file_a = await setup(conn)
+    handled = await add_finding(conn, file_a)
+    fresh = await add_finding(conn, file_a)
+    await add_run(conn, "validator", handled, status="cancelled", trigger_type="manual")
+    assert await dispatcher().dispatch_once() == {"validator": 1}
+    assert [(r[0], r[3]) for r in await run_rows(conn)] == [(handled, "manual"), (fresh, "finding")]
+
+
 async def test_findings_that_arrived_while_the_runtime_was_down_are_picked_up_on_the_next_pass(conn):
     _, _, file_a = await setup(conn, limits={"max_concurrent_runs": 50})
     before = await add_finding(conn, file_a)

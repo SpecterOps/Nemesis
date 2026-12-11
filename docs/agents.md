@@ -65,7 +65,9 @@ the inference budget:
 - **Per-run limits.** An agent without tools gets `AGENT_SINGLE_SHOT_MAX_REQUESTS` model requests (3) and
   `AGENT_SINGLE_SHOT_TIMEOUT_SECONDS` (60); an agent with tools `AGENT_TOOL_LOOP_MAX_REQUESTS` (30),
   `AGENT_TOOL_LOOP_MAX_TOOL_CALLS` (50) and `AGENT_TOOL_LOOP_TIMEOUT_SECONDS` (600). Every run is held to
-  `AGENT_MAX_TOTAL_TOKENS` (1,000,000 input and output tokens per attempt). An agent's definition can set its own.
+  `AGENT_MAX_TOTAL_TOKENS` (300,000 input and output tokens per attempt). Raise or lower it for every agent in
+  `nemesis.toml` (`[llm] agent_max_total_tokens`; `AGENT_MAX_TOTAL_TOKENS` in `.env`; `llm.agents.env.agentMaxTotalTokens`
+  in the Helm values), or for one agent with `limits.max_total_tokens` in its definition.
 - **Concurrency.** At most `AGENTS_MAX_CONCURRENT_RUNS` runs (4) are in flight across every agent and replica, and at
   most `AGENT_MAX_CONCURRENT_RUNS` (2) of one agent. Runs a person is waiting on go first, then triggered runs, then
   batch runs. An agent's triggers start at most `AGENT_MAX_RUNS_PER_HOUR` runs (500) an hour; batches are exempt.
@@ -290,7 +292,8 @@ logging each by account and token id ([Authentication](authentication.md#the-age
 
 An enabled, unpaused agent with a `finding` trigger gets a run for each finding that matches the trigger's
 `categories`, `min_severity` and `untriaged_only` (never triaged), unless it has had a run for that finding before
-(whatever became of it: a failed run stays failed until a person re-runs it) or created the finding itself. Each run
+(of any kind, a manual, rerun or batch run too, and whatever became of it: a failed or cancelled run stays so until a
+person re-runs it) or created the finding itself. Each run
 is queued at trigger priority, acts as the definition's service account, and works in the finding's project. Only
 findings in projects the service account can access start runs: its memberships, or every project when its role has
 `projects:AccessAll`. An administrator keeps a project's findings away from the model by taking the project away from
