@@ -1,7 +1,7 @@
 # projects/agents/agents/main.py
 import asyncio
 from collections.abc import Coroutine
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -33,6 +33,7 @@ from common.auth.deps import Authenticator, bind_caller, public, require, requir
 from common.auth.permissions import Permission
 from common.auth.principal import Principal
 from common.auth.tokens import AGENTS_AUDIENCE
+from common.change_signal import Listening, listen_for_changes
 from common.db import get_postgres_connection_str
 from common.env_hints import warn_unknown_env
 from common.helpers import as_uuid, jsonable
@@ -131,8 +132,8 @@ async def lifespan(app: FastAPI):
         logger.info("Agent prompts initialized in database")
 
         # Start looking for findings to triage
-        app.state.findings_subscription = asyncio.create_task(poll_untriaged_findings())
-        logger.debug("Started polling for untriaged findings")
+        app.state.findings_subscription = asyncio.create_task(triage_untriaged_findings())
+        logger.debug("Started triaging untriaged findings")
 
     except Exception:
         logger.exception(message="Error initializing service")
@@ -145,6 +146,12 @@ async def lifespan(app: FastAPI):
         logger.info("Starting service shutdown cleanup")
 
         # PromptManager cleanup no longer needed with sync operations
+
+        # Stops the database listener with it
+        if findings_task := getattr(app.state, "findings_subscription", None):
+            findings_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await findings_task
 
         await expunge.close_pool()
 
@@ -406,22 +413,27 @@ async def run_triage_workflow(triage_request: TriageRequest, finding_id: int, ob
     return True
 
 
-# How often the database is asked for findings no one has triaged yet, and how many are taken each round
-TRIAGE_POLL_SECONDS = 5.0
+# How long a round waits for a wake-up before looking anyway: long while wake-ups arrive (a safety net for a missed
+# one), short while they don't. How many findings are taken each round.
+TRIAGE_SWEEP_SECONDS = 60.0
+TRIAGE_FALLBACK_SECONDS = 5.0
 TRIAGE_POLL_BATCH = 100
+# Rounds start at least this far apart, however fast the wake-ups come (every write of an upload sends one)
+TRIAGE_MIN_SECONDS_BETWEEN_ROUNDS = 1.0
 # A finding looked at stays listed while it is untriaged (skipped: its project is closed or the AI assistants are off
 # for it; no model answered; or it failed): it is looked at again after this long, not every round
 TRIAGE_RECHECK_SECONDS = 300
 
 
-async def triage_pending_findings(conninfo: str, recent: dict[int, float]) -> None:
-    """One round: run the triage workflow of each untriaged finding, one at a time. `recent` maps a finding looked at
-    to when it may be looked at again (event-loop time)."""
+async def triage_pending_findings(conninfo: str, recent: dict[int, float]) -> int:
+    """One round: run the triage workflow of each untriaged finding, one at a time; returns how many it took. `recent`
+    maps a finding looked at to when it may be looked at again (event-loop time)."""
     now = asyncio.get_running_loop().time()
     for finding_id in [f for f, until in recent.items() if until <= now]:
         del recent[finding_id]
 
-    for finding_id in await pending_finding_ids(conninfo, list(recent), TRIAGE_POLL_BATCH):
+    taken = await pending_finding_ids(conninfo, list(recent), TRIAGE_POLL_BATCH)
+    for finding_id in taken:
         logger.info(f"Processing finding ID: {finding_id}")
         try:
             details = await finding_details(conninfo, finding_id)
@@ -444,21 +456,38 @@ async def triage_pending_findings(conninfo: str, recent: dict[int, float]) -> No
         except Exception:
             logger.exception(message=f"Error running workflow for finding {finding_id}")
         recent[finding_id] = asyncio.get_running_loop().time() + TRIAGE_RECHECK_SECONDS
+    return len(taken)
 
 
-async def poll_untriaged_findings() -> None:
-    """Triage the findings no one has triaged yet, as they appear."""
+async def triage_untriaged_findings() -> None:
+    """Triage the findings no one has triaged yet, as they appear: a round at each database wake-up, and on a timer."""
     recent: dict[int, float] = {}
     conninfo = None
-    while True:
-        try:
-            if conninfo is None:
-                conninfo = await asyncio.to_thread(get_postgres_connection_str)
-            await triage_pending_findings(conninfo, recent)
-        except Exception:
-            conninfo = None  # read again: the database may have moved
-            logger.exception(message="Error looking for untriaged findings, retrying")
-        await asyncio.sleep(TRIAGE_POLL_SECONDS)
+    wake = asyncio.Event()
+    state = Listening()
+    listener = asyncio.create_task(listen_for_changes(get_postgres_connection_str, wake.set, state))
+    try:
+        while True:
+            wake.clear()  # before the round: a wake-up during it means another round right after
+            started = asyncio.get_running_loop().time()
+            taken = 0
+            try:
+                if conninfo is None:
+                    conninfo = await asyncio.to_thread(get_postgres_connection_str)
+                taken = await triage_pending_findings(conninfo, recent)
+            except Exception:
+                conninfo = None  # read again: the database may have moved
+                logger.exception(message="Error looking for untriaged findings, retrying")
+            if taken >= TRIAGE_POLL_BATCH:
+                continue  # a full batch: more may be pending
+            with suppress(TimeoutError):
+                await asyncio.wait_for(wake.wait(), TRIAGE_SWEEP_SECONDS if state.hears else TRIAGE_FALLBACK_SECONDS)
+            between = started + TRIAGE_MIN_SECONDS_BETWEEN_ROUNDS - asyncio.get_running_loop().time()
+            await asyncio.sleep(max(0.0, between))
+    finally:
+        listener.cancel()
+        with suppress(asyncio.CancelledError):
+            await listener
 
 
 # For those who run the agents and those who edit their prompts

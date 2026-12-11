@@ -99,6 +99,7 @@ from web_api.connectors.routes import connections_for
 from web_api.connectors.routes import router as connectors_router
 from web_api.container_monitor import get_monitor, remove_project_containers, start_monitor, stop_monitor
 from web_api.cross_site import CrossSiteRequestBlocker
+from web_api.data.change_stream import change_hub
 from web_api.data.routes import router as data_router
 from web_api.db import get_db_pool, user_db, user_db_any_project
 from web_api.errors import ServiceError, add_service_error_handler
@@ -192,6 +193,7 @@ async def lifespan(app: FastAPI):
         yield
 
     # Shutdown
+    await change_hub.stop()
     try:
         if monitor_started:
             await stop_monitor()

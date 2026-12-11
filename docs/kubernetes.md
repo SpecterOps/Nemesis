@@ -233,7 +233,7 @@ PgBouncer sits between all services (including Dapr sidecars) and PostgreSQL, mu
 - **Max client connections:** 500 (configurable in `values.yaml`)
 - **Default pool size:** 20 real PostgreSQL connections
 
-All services connect to `pgbouncer:5432` instead of `postgres:5432`. The `postgres` service remains unchanged and is only accessed by PgBouncer directly.
+All services connect to `pgbouncer:5432` instead of `postgres:5432`. Besides PgBouncer, web-api and agents each hold one connection to `postgres` itself (`POSTGRES_LISTEN_HOST`): they `LISTEN` there for the wake-ups behind live updates, which transaction pooling doesn't deliver. The LLM services' own databases and the Postgres exporter also connect directly.
 
 ### Network Policies and Service Accounts
 

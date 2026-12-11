@@ -162,6 +162,15 @@ Common environment variables for services that need DB access
 {{- end }}
 
 {{/*
+POSTGRES_LISTEN_HOST for the services that LISTEN for changes: the PostgreSQL service itself, as LISTEN doesn't pass
+PgBouncer (transaction mode)
+*/}}
+{{- define "nemesis.postgresListenEnv" -}}
+- name: POSTGRES_LISTEN_HOST
+  value: "postgres"
+{{- end }}
+
+{{/*
 The services with their own identity in the bundled SeaweedFS (files/seaweedfs-entrypoint.sh, which gives each only
 the actions it needs), as JSON
 */}}

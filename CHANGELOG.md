@@ -58,6 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Connectors: the chatbot can use outside MCP servers as the asking user (OAuth or a pasted token)
 - [Scripting](docs/scripting.md) docs: the REST API from your own code with an API token
 - Grafana searches traces (Explore, Tempo data source); **Help > Grafana Dashboard > Traces**
+- Live updates without polling: `GET /api/data/changes/stream` sends the change markers as they move (server-sent events), each caller only their own projects'; the web interface reloads from it and finding triage starts on it ([docs](docs/scripting.md#following-new-data))
 - Docker Compose: the Dapr sidecars and Scheduler use mTLS, each sidecar with a certificate for its own app ID only (Sentry, per-deployment CA and tokens in `infra/dapr/pki`); no app may operate on another app's workflows (Compose and Helm); each app may be invoked only by its callers; web-api's sidecar token is its own secret, `DAPR_APP_API_TOKEN` ([docs](docs/network.md#dapr-sidecar-identities))
 - Each service has its own S3 identity in the bundled SeaweedFS, allowed only what it does on the bucket; SeaweedFS serves only S3 and metrics on the network ([docs](docs/network.md#object-store-identities))
 - External integrations, switched like tools: alert notifications (on in new projects), secret validation and connectors (both off in new projects); each sends a project's data out only while on for the deployment and in the project ([docs](docs/data_lifecycle.md#what-leaves-nemesis))
@@ -133,7 +134,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `name` on file downloads (`GET /files/{object_id}?name=`): the client names the saved file, so no file name travels in a URL
 - `filename` of workflows: the column, and the field in `/workflows/status` and `/workflows/failed`; a workflow is identified by its id and object id
 - `POST /system/yara/reload` and the Yara page's **Reload Yara Engine** button: saved rules apply on their own
-- Hasura and its GraphQL API (`/hasura`), console and `HASURA_ADMIN_SECRET`: the web interface reads and changes data through web-api's `/api/data` routes, as the signed-in user under row-level security, and polls `/api/data/changes` for live updates ([docs](docs/scripting.md))
+- Hasura and its GraphQL API (`/hasura`), console and `HASURA_ADMIN_SECRET`: the web interface reads and changes data through web-api's `/api/data` routes, as the signed-in user under row-level security ([docs](docs/scripting.md))
 
 ### Fixed
 

@@ -290,6 +290,8 @@ postgres:
 !!! warning
     The Helm chart does not currently support external database configuration out of the box. You would need to modify the `_helpers.tpl` connection string template and disable the in-cluster PostgreSQL StatefulSet. This is an advanced modification.
 
+Live updates rely on PostgreSQL `LISTEN`/`NOTIFY`, which works on RDS and Aurora but not through a pooling proxy (PgBouncer in transaction mode, RDS Proxy) or on a read replica. web-api and agents therefore open one extra connection each to `POSTGRES_LISTEN_HOST`, which must name the writer instance itself. If notifications don't arrive, both log an error and fall back to checking on a timer.
+
 ### RabbitMQ to Amazon MQ
 
 Amazon MQ supports RabbitMQ as a broker engine. Create an Amazon MQ broker and update the Dapr pub/sub component connection strings in the Helm chart's `dapr/` templates.

@@ -144,7 +144,7 @@ expected = [
     ("pgbouncer", "web-api", 5432), ("pgbouncer", "file-enrichment", 5432),
     ("pgbouncer", "titus-scanner", 5432), ("pgbouncer", "agents", 5432), ("pgbouncer", "housekeeping", 5432),
     ("postgres", "pgbouncer", 5432), ("postgres", "litellm", 5432), ("postgres", "phoenix", 5432),
-    ("postgres", "postgres-exporter", 5432), ("postgres", "agents", 5432),
+    ("postgres", "postgres-exporter", 5432), ("postgres", "agents", 5432), ("postgres", "web-api", 5432),
     ("rabbitmq", "file-enrichment", 5672), ("rabbitmq", "web-api", 5672), ("rabbitmq", "dotnet-service", 5672),
     ("rabbitmq", "titus-scanner", 5672), ("rabbitmq", "document-conversion", 5672), ("rabbitmq", "alerting", 5672),
     ("rabbitmq", KEDA, 5672), ("rabbitmq", "web-api", 15672), ("rabbitmq", "prometheus", 15692),

@@ -172,8 +172,7 @@ request is refused with 403 and nothing is recorded.
 
 `GET /api/data/changes` returns markers of the latest changes in your projects: the newest file's `created_at`
 (`files`), the highest `finding_id` (`findings`), the latest triage entry and file view (`triage`, `views`), and the
-number of containers being processed (`active_containers`). The web interface asks for it every 3 seconds and reloads
-what it shows when a marker moves. A script can do the same:
+number of containers being processed (`active_containers`). A script can ask for it on a timer:
 
 ```python
 import time
@@ -198,6 +197,20 @@ while True:
         )
         print(new)
         last = max([last, *(f["finding_id"] for f in new)])
+```
+
+`GET /api/data/changes/stream` sends the same markers as they move, without asking: a
+[server-sent event](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events) stream with a `changes` event
+when it opens and one each time a marker has moved for you (at most one a second). The web interface reloads what it
+shows from it. The stream ends when your access does or the server restarts: connect again.
+
+```python
+import json
+
+with nemesis.stream("GET", "/data/changes/stream", timeout=None) as stream:
+    for line in stream.iter_lines():
+        if line.startswith("data:"):
+            print(json.loads(line[5:]))  # {"files": ..., "findings": ..., "triage": ..., ...}
 ```
 
 ## When a request is refused

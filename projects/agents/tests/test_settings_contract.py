@@ -9,13 +9,23 @@ POSTGRES = (
 )
 
 
+LISTEN = (
+    "Helm's services reach Postgres through PgBouncer, which doesn't deliver notifications, so Helm names the server "
+    "for LISTEN; compose connects to the server itself"
+)
+
+
 def test_settings_match_compose_and_helm():
     assert_settings_contract(
         Settings,
         "agents",
         "agents",
-        one_sided=dict.fromkeys(("POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_DB", "POSTGRES_PARAMETERS"), POSTGRES),
+        one_sided={
+            **dict.fromkeys(("POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_DB", "POSTGRES_PARAMETERS"), POSTGRES),
+            "POSTGRES_LISTEN_HOST": LISTEN,
+        },
         per_deployment={
+            "POSTGRES_LISTEN_HOST": LISTEN,
             "POSTGRES_HOST": POSTGRES,
             "PHOENIX_SQL_DATABASE_URL": "built from the deployment's Postgres credentials",
         },

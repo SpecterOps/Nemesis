@@ -5,6 +5,7 @@ for mistyped names."""
 import json
 from typing import Annotated, Literal
 
+from common.change_signal import ChangeSignalSettings
 from common.project_alerts import ProjectAlertSettings
 from common.settings import (
     DaprSettings,
@@ -167,6 +168,7 @@ class Settings(
     LlmSettings,
     DaprSettings,
     DbPoolSettings,
+    ChangeSignalSettings,
     StorageSettings,
     DiskSpaceSettings,
     UploadSettings,

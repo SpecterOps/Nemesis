@@ -7,6 +7,7 @@ PHOENIX_OUTPUT_COST_PER_TOKEN, which phoenix_cost_sync writes into its own envir
 
 from typing import Annotated
 
+from common.change_signal import ChangeSignalSettings
 from common.settings import (
     DaprSettings,
     DbPoolSettings,
@@ -61,6 +62,7 @@ class Settings(
     TracingSettings,
     DaprSettings,
     DbPoolSettings,
+    ChangeSignalSettings,
     StorageSettings,
     LlmSettings,
     PhoenixSettings,

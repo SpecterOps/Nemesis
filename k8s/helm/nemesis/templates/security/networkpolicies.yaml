@@ -24,7 +24,8 @@ control plane (dapr-system) and are never dialed by it. The sidecar API ports (3
 {{- $bundledStore := eq .Values.storage.backend "seaweedfs" }}
 {{- $amqpClients := list "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "alerting" "housekeeping" }}
 {{- if $llm }}{{ $amqpClients = append $amqpClients "agents" }}{{ end }}
-{{- $pgDirect := list "pgbouncer" }}
+{{- /* Reach postgres itself: pgbouncer, and web-api and agents for LISTEN (which doesn't pass pgbouncer) */ -}}
+{{- $pgDirect := list "pgbouncer" "web-api" }}
 {{- if $llm }}{{ $pgDirect = concat $pgDirect (list "litellm" "phoenix" "agents") }}{{ end }}
 {{- if $mon }}{{ $pgDirect = append $pgDirect "postgres-exporter" }}{{ end }}
 {{- $prom := ternary (list "prometheus") (list) $mon }}

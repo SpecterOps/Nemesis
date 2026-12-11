@@ -158,6 +158,7 @@ spec:
             - name: SEAWEEDFS_METRICS_URL
               value: {{ .Values.webApi.env.seaweedfsMetricsUrl | quote }}
             {{- include "nemesis.postgresEnv" . | nindent 12 }}
+            {{- include "nemesis.postgresListenEnv" . | nindent 12 }}
             {{- include "nemesis.s3Env" (dict "context" . "service" "web-api") | nindent 12 }}
             {{- include "nemesis.rabbitmqEnv" . | nindent 12 }}
             {{- if .Values.mountedContainers.enabled }}

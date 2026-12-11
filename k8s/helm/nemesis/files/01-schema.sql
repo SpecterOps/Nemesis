@@ -908,6 +908,36 @@ CREATE TABLE IF NOT EXISTS container_processing (
 );
 
 
+------------------------
+-- Change wake-ups
+------------------------
+-- Tell listeners that something the web interface or the triage agent watches was written (common/change_signal.py).
+-- The notification is empty on purpose: any database login may LISTEN, so it must not say what was written, where or
+-- for which project. Whoever hears it asks for what it may see with its own queries (web-api's
+-- GET /data/changes/stream runs the caller's, under row-level security).
+--
+-- Postgres commits the transactions that notified one at a time, so a NOTIFY in every write would make the writers
+-- queue behind each other (measured: 32 writers, a tenth of the inserts per second). Only one transaction at a time
+-- notifies, the one holding the advisory lock; those that write meanwhile say nothing. One that commits after the
+-- notifier therefore goes unannounced: listeners look once more shortly after a wake-up, and on a timer.
+CREATE FUNCTION notify_changes() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF pg_try_advisory_xact_lock(7308332045427569509) THEN  -- any number, used for nothing else
+        NOTIFY nemesis_changes;
+    END IF;
+    RETURN NULL;
+END
+$$;
+
+CREATE TRIGGER notify_changes AFTER INSERT ON files_enriched FOR EACH STATEMENT EXECUTE FUNCTION notify_changes();
+CREATE TRIGGER notify_changes AFTER INSERT ON findings FOR EACH STATEMENT EXECUTE FUNCTION notify_changes();
+CREATE TRIGGER notify_changes AFTER INSERT ON findings_triage_history
+    FOR EACH STATEMENT EXECUTE FUNCTION notify_changes();
+CREATE TRIGGER notify_changes AFTER INSERT ON files_view_history FOR EACH STATEMENT EXECUTE FUNCTION notify_changes();
+-- A container's progress counters change with every file: only its start, its end and its status are of interest
+CREATE TRIGGER notify_changes AFTER INSERT OR DELETE OR UPDATE OF status ON container_processing
+    FOR EACH STATEMENT EXECUTE FUNCTION notify_changes();
+
 -- Create phoenix database
 CREATE DATABASE phoenix;
 

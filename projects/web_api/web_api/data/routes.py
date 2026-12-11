@@ -10,20 +10,25 @@ The lists (files, findings, the credential tables, containers, file links) take 
 """
 
 import asyncio
-from collections.abc import Callable
+import json
+from collections.abc import AsyncGenerator, Callable
 from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
 import psycopg
-from common.auth.deps import any_project, caller, require, require_any
+from common.auth.deps import any_project, bound_caller, caller, require, require_any
 from common.auth.permissions import Permission
 from common.auth.principal import Principal
 from common.logger import get_logger
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.encoders import jsonable_encoder
 from psycopg import sql
 from psycopg.rows import dict_row
 from pydantic import BaseModel, Field
+from sse_starlette import EventSourceResponse, ServerSentEvent
+from web_api.auth.deps import authenticator
+from web_api.data.change_stream import MIN_SECONDS_BETWEEN_LOOKS, change_hub
 from web_api.data.query import QueryError, count_query, rows_query, summary_queries
 from web_api.data.tables import TABLES, Listed, resolve
 from web_api.db import user_db
@@ -174,7 +179,8 @@ async def table_summary(table: str, body: SummaryRequest) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# What changed: the web interface asks every few seconds and reloads what it shows when a value moves
+# What changed: the web interface reloads what it shows when a value moves. It is told over the stream; the plain
+# route answers once, for scripts
 
 _CHANGES = """
     SELECT (SELECT max(created_at) FROM files_enriched) AS files,
@@ -195,6 +201,62 @@ _CHANGES = """
 )
 async def changes() -> dict[str, Any]:
     return await _run(lambda conn: _fetch_one(conn, _CHANGES))
+
+
+# Streams of this worker looking at the same moment (a wake-up reaches all of them at once): the rest wait their
+# turn, so they never take every database connection and worker thread from the other requests
+_LOOKS_AT_ONCE = 4
+_looks = asyncio.Semaphore(_LOOKS_AT_ONCE)
+# A comment line this often keeps proxies from closing a quiet stream, and tells the client it is alive
+STREAM_PING_SECONDS = 15
+
+
+def _changes_as_caller_now(request: Request) -> dict[str, Any] | None:
+    """(blocking) The markers as a new request of the stream's caller would get them now: the caller is
+    authenticated again (HTTPException once the session, the account or the access to the active project ended), and
+    the query runs as them."""
+    request.app.dependency_overrides.get(authenticator, authenticator)(request)
+    with bound_caller(request.state.principal):
+        return _read(lambda conn: _fetch_one(conn, _CHANGES))
+
+
+async def _change_events(request: Request) -> AsyncGenerator[ServerSentEvent]:
+    """The caller's markers now, then again whenever they have moved. Ends when the caller is refused or the
+    database can't be asked: the client connects again, and is then answered like any request."""
+    change_hub.start()
+    loop = asyncio.get_running_loop()
+    sent = None
+    while True:
+        signal = change_hub.signal
+        looked_at = loop.time()
+        try:
+            async with _looks:
+                markers = await asyncio.to_thread(_changes_as_caller_now, request)
+        except HTTPException:
+            return
+        except Exception as e:
+            logger.warning("Ending a change stream: its markers can't be read", error_type=type(e).__name__)
+            return
+        data = json.dumps(jsonable_encoder(markers), separators=(",", ":"))
+        if data != sent:
+            sent = data
+            yield ServerSentEvent(data=data, event="changes")
+        await change_hub.wait(signal)
+        await asyncio.sleep(max(0.0, looked_at + MIN_SECONDS_BETWEEN_LOOKS - loop.time()))
+
+
+@router.get(
+    "/changes/stream",
+    dependencies=[Depends(require())],
+    response_class=EventSourceResponse,
+    summary="The markers of the latest changes, as they move",
+    description="A server-sent event stream (text/event-stream). A `changes` event carries what GET /data/changes "
+    "answers: one when the stream opens, then one each time a value has moved for the caller (at most one a second). "
+    "Comment lines keep a quiet stream open. The stream ends when the caller's access does, or the server restarts: "
+    "connect again.",
+)
+async def changes_stream(request: Request) -> EventSourceResponse:
+    return EventSourceResponse(_change_events(request), ping=STREAM_PING_SECONDS, send_timeout=30)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
