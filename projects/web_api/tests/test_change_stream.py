@@ -3,6 +3,7 @@ their markers moved, and the stream ends when they are refused."""
 
 import asyncio
 import json
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -10,7 +11,9 @@ import web_api.data.change_stream as change_stream
 import web_api.data.routes as data_routes
 from auth_helpers import make_principal, signed_in_as
 from common.auth.deps import caller
+from common.projects import DEFAULT_PROJECT_ID
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 from web_api.auth.deps import authenticator
 from web_api.main import app
 
@@ -136,3 +139,17 @@ async def test_a_wake_up_reaches_every_waiting_stream():
     hub.wake()
     await asyncio.wait_for(asyncio.gather(*waiting), 1)
     assert hub.signal is not signal and not hub.signal.is_set()
+
+
+@pytest.mark.asyncio
+async def test_a_timestamp_is_written_as_the_plain_route_writes_it(hub, monkeypatch):
+    moment = datetime(2026, 12, 11, 19, 4, 30, 950857, tzinfo=UTC)
+    answers(monkeypatch, {"files": moment, "findings": None})
+    stream = data_routes._change_events(SimpleNamespace())
+    event = await asyncio.wait_for(anext(stream), 2)
+    with signed_in_as(make_principal()):
+        monkeypatch.setattr(data_routes, "_run", lambda fn: asyncio.sleep(0, {"files": moment, "findings": None}))
+        plain = TestClient(app).get("/data/changes", headers={"X-Nemesis-Project": str(DEFAULT_PROJECT_ID)})
+    assert plain.status_code == 200 and event.data == plain.text
+    assert json.loads(event.data) == {"files": "2026-12-11T19:04:30.950857Z", "findings": None}
+    await stream.aclose()

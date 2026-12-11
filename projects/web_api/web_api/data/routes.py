@@ -10,7 +10,6 @@ The lists (files, findings, the credential tables, containers, file links) take 
 """
 
 import asyncio
-import json
 from collections.abc import AsyncGenerator, Callable
 from datetime import datetime
 from typing import Any, Literal
@@ -22,10 +21,9 @@ from common.auth.permissions import Permission
 from common.auth.principal import Principal
 from common.logger import get_logger
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from fastapi.encoders import jsonable_encoder
 from psycopg import sql
 from psycopg.rows import dict_row
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, TypeAdapter
 from sse_starlette import EventSourceResponse, ServerSentEvent
 from web_api.auth.deps import authenticator
 from web_api.data.change_stream import MIN_SECONDS_BETWEEN_LOOKS, change_hub
@@ -209,6 +207,8 @@ _LOOKS_AT_ONCE = 4
 _looks = asyncio.Semaphore(_LOOKS_AT_ONCE)
 # A comment line this often keeps proxies from closing a quiet stream, and tells the client it is alive
 STREAM_PING_SECONDS = 15
+# Written as the response of GET /data/changes is (a timestamp ends in Z): a client may compare the two
+_MARKERS_JSON = TypeAdapter(dict[str, Any] | None)
 
 
 def _changes_as_caller_now(request: Request) -> dict[str, Any] | None:
@@ -237,7 +237,7 @@ async def _change_events(request: Request) -> AsyncGenerator[ServerSentEvent]:
         except Exception as e:
             logger.warning("Ending a change stream: its markers can't be read", error_type=type(e).__name__)
             return
-        data = json.dumps(jsonable_encoder(markers), separators=(",", ":"))
+        data = _MARKERS_JSON.dump_json(markers).decode()
         if data != sent:
             sent = data
             yield ServerSentEvent(data=data, event="changes")
