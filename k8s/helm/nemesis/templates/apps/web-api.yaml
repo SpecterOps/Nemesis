@@ -52,6 +52,11 @@ spec:
                 secretKeyRef:
                   name: nemesis-secrets
                   key: NEMESIS_PASSWORD
+            # The alert providers a project may send its finding alerts to
+            - name: PROJECT_ALERT_PROVIDERS
+              value: {{ join "," .Values.alerting.env.projectProviders | quote }}
+            - name: PROJECT_ALERT_SERVERS
+              value: {{ .Values.alerting.env.projectServers | toJson | quote }}
             # Password of nemesis_api, the database role a request's queries run as
             - name: NEMESIS_API_DB_PASSWORD
               valueFrom:

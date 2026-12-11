@@ -748,6 +748,8 @@ alerting:
     config: alerting-config
   env:
     appriseUrls: ""
+    projectProviders: []
+    projectServers: {}
   resources:
     requests:
       cpu: 100m

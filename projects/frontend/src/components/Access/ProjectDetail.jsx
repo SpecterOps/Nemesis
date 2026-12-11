@@ -1,6 +1,7 @@
 import { useState } from 'react';
 
 import GrantHistory from './GrantHistory';
+import AlertDestination from './AlertDestination';
 import GrantsPanel from './GrantsPanel';
 import ProjectSettings from './ProjectSettings';
 import ProjectTools from './ProjectTools';
@@ -33,7 +34,12 @@ const ProjectDetail = ({ project, onChanged, seesAll = false }) => {
         {current === 'access' && (
           <GrantsPanel project={project} projectEnd={project.ends_at} manage={held.has('project:ManageMembers')} onChanged={() => void onChanged()} />
         )}
-        {current === 'tools' && <ProjectTools projectId={project.id} manage={held.has('project:ManageTools')} />}
+        {current === 'tools' && (
+          <div className="space-y-4">
+            <ProjectTools projectId={project.id} manage={held.has('project:ManageTools')} />
+            <AlertDestination project={project} manage={held.has('project:ManageTools')} onChanged={onChanged} />
+          </div>
+        )}
         {current === 'settings' && <ProjectSettings project={project} onSaved={onChanged} />}
         {current === 'history' && <GrantHistory projectId={project.id} />}
       </div>

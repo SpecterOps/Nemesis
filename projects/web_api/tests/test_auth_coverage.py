@@ -162,6 +162,8 @@ ANY_OF = {
         Permission.PROJECTS_MANAGE_GLOBAL_ACCESS,
         Permission.PROJECTS_CREATE,
     ),
+    # The alert providers a project may use (no project data): for project creators and tool managers
+    ("GET", "/projects/alert-destination-options"): (Permission.PROJECTS_CREATE, Permission.PROJECT_MANAGE_TOOLS),
     # The dashboard's counts: each covers only the rows the caller may read
     ("GET", "/reports/dashboard-stats"): (Permission.FILES_LIST, Permission.FINDINGS_LIST),
 }

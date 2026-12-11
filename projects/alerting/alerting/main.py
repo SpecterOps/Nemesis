@@ -13,11 +13,13 @@ from alerting.finding_alerts import (
     llm_deployed,
 )
 from alerting.mentions import neutralize_mentions
-from alerting.project_switch import alerts_on, close_pool, read_project_name
+from alerting.project_delivery import deliver_project_alert
+from alerting.project_switch import alerts_on, close_pool, read_alert_destination, read_project_name
 from alerting.settings import AppriseSettings, Settings, get_settings
 from common.env_hints import warn_unknown_env
 from common.logger import get_logger
 from common.models import Alert, CloudEvent, FindingAlert
+from common.project_alerts import destination_authority, get_project_alert_policy
 from common.queues import (
     ALERTING_FINDING_ALERT_TOPIC,
     ALERTING_NEW_ALERT_TOPIC,
@@ -182,6 +184,7 @@ async def lifespan(app: FastAPI):
     global is_initialized
     # Variables that look meant for this service but aren't read as written (typos, wrong case or underscores)
     warn_unknown_env(Settings, logger)
+    get_project_alert_policy()
 
     try:
         apprise_urls = load_settings(AppriseSettings).apprise_urls
@@ -454,6 +457,7 @@ async def handle_findings_triage_subscription():
                 timestamp
                 finding {
                     finding_name
+                    object_id
                     category
                     severity
                     data
@@ -522,12 +526,13 @@ async def handle_findings_triage_subscription():
                         severity = finding.get("severity")
                         origin_name = finding.get("origin_name")
                         file_enriched = finding.get("files_enriched")
-                        if not await alerts_on(file_enriched.get("project_id") if file_enriched else None):
+                        project_id = file_enriched.get("project_id") if file_enriched else None
+                        if not await alerts_on(project_id):
                             processed_triage_ids.add(triage_id)  # alerts are off for the finding's project
                             continue
                         file_path = file_enriched.get("path") if file_enriched else None
 
-                        object_id = file_enriched.get("object_id") if file_enriched else None
+                        object_id = finding["object_id"]
 
                         # Build alert body using Slack markdown format
                         body_parts = []
@@ -541,7 +546,7 @@ async def handle_findings_triage_subscription():
                             )
 
                         # Add links to finding and file using Slack format
-                        if object_id:
+                        if file_enriched:
                             nemesis_finding_url = f"{nemesis_url}findings?object_id={object_id}"
                             nemesis_file_url = f"{nemesis_url}files?object_id={object_id}"
                             body_parts.append(
@@ -569,7 +574,7 @@ async def handle_findings_triage_subscription():
                         )
 
                         # Send alert through normal filtering and rate limiting
-                        await send_alert_with_retries(alert)
+                        await send_alert_with_retries(alert, project_id=project_id)
 
                         # Mark as processed
                         processed_triage_ids.add(triage_id)
@@ -677,12 +682,14 @@ def should_filter_alert(alert: Alert) -> tuple[bool, str]:
     return False, "Alert passes all filters"
 
 
-async def send_alert_with_retries(alert) -> str:
+async def send_alert_with_retries(alert: Alert, *, project_id: object = None) -> str:
     """
     Send an alert with retry logic, respecting the semaphore limit.
 
     Args:
         alert: The Alert object to send
+        project_id: The project of a finding alert: it goes to the project's own destination when it has one,
+            else to the deployment's channels
 
     Returns:
         str: "sent" if successfully sent, "filtered" if filtered out, "failed" if delivery failed
@@ -717,10 +724,29 @@ async def send_alert_with_retries(alert) -> str:
 
     # Acquire semaphore to limit concurrent alerts
     async with alert_semaphore:
+        url = None
+        authority = None
+        if project_id is not None:
+            try:
+                url = await read_alert_destination(project_id)
+            except Exception as e:
+                # Not sent to the deployment's channels instead: the project chose where its alerts go
+                logger.warning("Could not read the project's alert destination", error=type(e).__name__)
+                return "failed"
+            if url is not None:
+                authority = destination_authority(url, get_project_alert_policy())
+                if authority is None:
+                    logger.warning("Project alert destination is unavailable", project_id=str(project_id))
+                    return "failed"
+
         retry_count = 0
         while retry_count < MAX_ALERT_RETRIES:
             try:
-                success = await apobj.async_notify(**kwargs)
+                if url is None:
+                    success = await apobj.async_notify(**kwargs)
+                else:
+                    assert authority is not None
+                    success = await deliver_project_alert(url, authority, title, body or "")
                 if success:
                     logger.info("Alert sent successfully")
                     return "sent"
@@ -776,7 +802,7 @@ async def handle_finding_alert(event: CloudEvent[FindingAlert]):
             logger.debug("Leaving finding to LLM triage", finding_id=finding.finding_id, category=str(finding.category))
             return {}
 
-        result = await send_alert_with_retries(build_finding_alert(finding, nemesis_url))
+        result = await send_alert_with_retries(build_finding_alert(finding, nemesis_url), project_id=finding.project_id)
         if result == "failed":
             logger.error("Finding alert could not be delivered after maximum retries", finding_id=finding.finding_id)
         return {}

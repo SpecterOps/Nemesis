@@ -21,6 +21,7 @@
  * @property {number} members grants in the project that are not revoked (global access grants not counted)
  * @property {string[]} permissions the project and tool permissions the caller holds there now
  * @property {string | null} access_ends_at when the caller's access ends (null: they have none now)
+ * @property {boolean} [alert_destination_configured] whether its finding alerts go to a destination of its own
  */
 
 const DAY_MS = 24 * 60 * 60 * 1000;

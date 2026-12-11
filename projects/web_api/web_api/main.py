@@ -65,6 +65,7 @@ from common.object_keys import (
     ProjectClosedError,
     key_response,
 )
+from common.project_alerts import get_project_alert_policy
 from common.project_expunge import expunge_router
 from common.queues import (
     DECOMPILE_REQUEST_TOPIC,
@@ -82,6 +83,8 @@ from common.workspaces import ASSISTANTS, CONNECTORS
 from dapr.aio.clients import DaprClient
 from dapr.ext.fastapi import DaprApp
 from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Path, Query, Request, UploadFile
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ValidationError
 from starlette.concurrency import run_in_threadpool
@@ -145,6 +148,7 @@ DAPR_PORT = get_settings().dapr_http_port
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Manage application lifespan events"""
+    get_project_alert_policy()
     # Variables that look meant for this service but aren't read as written (typos, wrong case or underscores)
     warn_unknown_env(Settings, logger)
     # In the background (never delays startup); the reference keeps the task alive
@@ -356,6 +360,21 @@ async def require_assistants_on(project_id: UUID | None = None) -> None:
 # without an active project (it has none until the user chooses one)
 for _router in (auth_router, operations_router, connectors_router):
     any_project_routes(_router)
+
+
+# The requests that may carry an alert provider's credentials: their validation errors leave out what was sent
+_ALERT_DESTINATION_ROUTES = {("POST", "/projects"), ("PUT", "/projects/{project_id}/alert-destination")}
+
+
+@app.exception_handler(RequestValidationError)
+async def redact_project_validation(request: Request, exc: RequestValidationError) -> Response:
+    route = request.scope.get("route")
+    if (request.method, getattr(route, "path", "")) in _ALERT_DESTINATION_ROUTES:
+        errors = [{"loc": e.get("loc"), "msg": e.get("msg"), "type": e.get("type")} for e in exc.errors()]
+        return JSONResponse(status_code=422, content={"detail": errors})
+    return await request_validation_exception_handler(request, exc)
+
+
 app.include_router(auth_router)
 app.include_router(operations_router)
 # Connectors are for the agents (the chatbot): there are none without the LLM services

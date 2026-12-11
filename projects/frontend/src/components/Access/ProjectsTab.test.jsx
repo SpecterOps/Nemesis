@@ -420,6 +420,34 @@ describe('creating a project', () => {
     assert.deepEqual(sent[0].body.tools, { files: false, assistants: false });
   });
 
+  it('sends an alert destination when one is chosen, and none otherwise', async () => {
+    const discord = {
+      provider: 'discord', label: 'Discord', servers: [], modes: [{ mode: 'webhook', label: 'Webhook', fields: [
+        { name: 'webhook_id', label: 'Webhook ID', secret: false, required: true },
+        { name: 'token', label: 'Token', secret: true, required: true },
+      ] }],
+    };
+    serve([], undefined, { '/api/projects/alert-destination-options': [discord] });
+    render(<ProjectsTab />);
+    await addProject();
+    fill('Name', 'beta');
+    await userEvent.click(screen.getByRole('button', { name: 'Create' }));
+    await waitFor(() => assert.equal(sent.length, 1));
+    assert.equal(sent[0].body.alert_destination, undefined);
+
+    serve([], undefined, { '/api/projects/alert-destination-options': [discord] });
+    await addProject();
+    fill('Name', 'gamma');
+    fill('Send finding alerts to', 'discord', /** @type {HTMLElement} */ (over()));
+    fill('Webhook ID', '1234');
+    fill('Token', 'secret');
+    await userEvent.click(screen.getByRole('button', { name: 'Create' }));
+    await waitFor(() => assert.equal(sent.length, 1));
+    assert.deepEqual(sent[0].body.alert_destination, {
+      provider: 'discord', mode: 'webhook', server: null, fields: { webhook_id: '1234', token: 'secret' },
+    });
+  });
+
   it('offers the first Lead from /people to a creator who manages no project and no accounts', async () => {
     me.managesMembers = false;
     const people = [{ id: 'u1', username: 'lee', display_name: 'Lee', kind: 'user', role: 'Operator', disabled: false }];
@@ -488,7 +516,7 @@ describe('creating a project', () => {
       method: 'POST',
       body: {
         name: 'beta', description: 'Second', starts_at: startOfDay(day(3)), ends_at: endOfDay(day(30)),
-        raw_retention_days: 90, lead: undefined, tools: undefined,
+        raw_retention_days: 90, lead: undefined, tools: undefined, alert_destination: undefined,
       },
     });
     assert.deepEqual(Object.keys(JSON.parse(JSON.stringify(sent[0].body))), ['name', 'description', 'starts_at', 'ends_at', 'raw_retention_days']);

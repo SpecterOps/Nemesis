@@ -12,7 +12,10 @@ def test_settings_match_compose_and_helm():
         Settings,
         "alerting",
         "alerting",
-        per_deployment={"NEMESIS_URL": "the deployment's URL (required in .env, nemesis.url in Helm)"},
+        per_deployment={
+            "NEMESIS_URL": "the deployment's URL (required in .env, nemesis.url in Helm)",
+            "POSTGRES_HOST": "Compose uses PostgreSQL directly and Helm uses PgBouncer",
+        },
         code_only=dict.fromkeys(
             ("ALERT_SETTINGS_WAIT_SECONDS", "MAX_ALERT_RETRIES", "MAX_CONCURRENT_ALERTS", "RETRY_DELAY_SECONDS"),
             TUNING,

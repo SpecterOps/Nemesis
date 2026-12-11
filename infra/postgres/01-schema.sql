@@ -1656,6 +1656,24 @@ CREATE TABLE IF NOT EXISTS auth.project_tools (
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (project_id, tool)
 );
+-- Where a project's finding alerts go instead of the deployment's channels: an Apprise URL built by web-api from an
+-- allowed provider (common.project_alerts). Write-only: it holds the provider's credentials, so no API role reads
+-- it; web-api writes it and the alerting service reads it, both as the owner.
+CREATE TABLE IF NOT EXISTS auth.project_alert_destinations (
+    project_id UUID NOT NULL PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    apprise_url TEXT NOT NULL CHECK (length(apprise_url) BETWEEN 1 AND 8192),
+    updated_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+-- No alert goes out once a project's data is being deleted: its destination (the provider's credentials) goes then
+CREATE OR REPLACE FUNCTION auth.drop_alert_destination() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    DELETE FROM auth.project_alert_destinations WHERE project_id = NEW.id;
+    RETURN NULL;
+END $$;
+DROP TRIGGER IF EXISTS drop_alert_destination ON projects;
+CREATE TRIGGER drop_alert_destination AFTER UPDATE OF state ON projects
+    FOR EACH ROW WHEN (NEW.state <> 'active') EXECUTE FUNCTION auth.drop_alert_destination();
 
 -- Row filters compare a table's project with the caller's projects
 CREATE INDEX IF NOT EXISTS idx_files_project ON files (project_id);

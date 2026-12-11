@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from common.models2.api import UTCDatetime, ensure_utc_datetime
+from common.project_alerts import DestinationInput
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from web_api.auth.passwords import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH
 
@@ -246,6 +247,9 @@ class ProjectResponse(BaseModel):
     members: int = Field(description="Grants in this project that are not revoked (global access grants not counted)")
     permissions: list[str] = Field(description="The project and tool permissions the caller holds there now")
     access_ends_at: datetime | None = Field(description="When the caller's access ends (null: they have none now)")
+    alert_destination_configured: bool = Field(
+        description="Whether the project's finding alerts go to its own destination instead of the deployment's"
+    )
 
 
 # No longer than the retained data is kept (projects.RETAINED_RETENTION_DAYS)
@@ -268,6 +272,11 @@ class CreateProjectRequest(_Strict):
         None,
         description="Tools switched on or off in the project (GET /workspaces lists them). Tools left out take their "
         "default: on, unless the tool sends data outside Nemesis.",
+    )
+    alert_destination: DestinationInput | None = Field(
+        None,
+        description="Where the project's finding alerts go instead of the deployment's channels (GET "
+        "/projects/alert-destination-options lists the providers). Write-only: never shown again",
     )
 
 

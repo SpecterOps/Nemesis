@@ -6,6 +6,7 @@ nemesis.toml.example (config.EXAMPLE_CONFIG) gives each one its default, the sam
 [symbols], [storage]) are read in config.py; the entries here for those tables are their plain extra keys.
 """
 
+import json
 import math
 from dataclasses import dataclass
 
@@ -32,6 +33,8 @@ class Setting:
     def name(self) -> str:
         return f"{self.table}.{self.key}"
 
+
+JSON_MAP = "json_map"
 
 _LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
 _DAPR_LOG_LEVELS = ("debug", "info", "warn", "error")
@@ -94,6 +97,15 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("TIKA_USE_OCR", "processing", "ocr", BOOL, false_value=""),
     Setting("TIKA_OCR_LANGUAGES", "processing", "ocr_languages", TEXT),
     # [alerts]
+    Setting(
+        "PROJECT_ALERT_PROVIDERS",
+        "alerts",
+        "project_providers",
+        LIST,
+        empty_ok=True,
+        choices=("slack", "discord", "pushover", "matrix", "mattermost", "signal", "telegram", "gotify", "whatsapp"),
+    ),
+    Setting("PROJECT_ALERT_SERVERS", "alerts", "project_servers", JSON_MAP),
     Setting("APPRISE_URLS", "alerts", "apprise_urls", LIST, empty_ok=True),
     Setting("DISK_SPACE_ALERTS_ENABLED", "alerts", "disk_space_alerts_enabled", BOOL),
     Setting("DISK_SPACE_ALERT_THRESHOLD_PERCENT", "alerts", "disk_space_alert_threshold_percent", NUMBER, maximum=100),
@@ -211,7 +223,16 @@ def check(setting: Setting, value: object) -> str | None:
             return "a list of non-empty strings"
         if any("," in v for v in value):
             return "a list of strings without commas"
+        if setting.choices and any(v not in setting.choices for v in value):
+            return f"a list containing only {', '.join(setting.choices)}"
         return None if value or setting.empty_ok else "a non-empty list"
+    if kind == JSON_MAP:
+        if isinstance(value, dict) and all(
+            isinstance(servers, dict) and all(isinstance(url, str) for url in servers.values())
+            for servers in value.values()
+        ):
+            return None
+        return "a map of provider names to named server URLs"
     if kind == PORTS:
         if not isinstance(value, list) or not all(
             isinstance(p, int) and not isinstance(p, bool) and 1 <= p <= 65535 for p in value
@@ -227,6 +248,8 @@ def render(setting: Setting, value: object) -> str:
         return "true" if value else setting.false_value
     if setting.kind in (LIST, PORTS):
         return ",".join(str(v) for v in value)  # ty: ignore[not-iterable]
+    if setting.kind == JSON_MAP:
+        return json.dumps(value)
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
     if setting.trailing_slash:
@@ -254,4 +277,6 @@ def parse(setting: Setting, raw: str) -> object:
     if kind in (LIST, PORTS):
         items = [item.strip() for item in raw.split(",") if item.strip()]
         return [int(item) for item in items] if kind == PORTS else items
+    if kind == JSON_MAP:
+        return json.loads(raw)
     return raw if kind == TEXT else raw.strip()

@@ -81,9 +81,16 @@ _PROJECT_DATA = (
     Table("project_keys", Retention.RAW, own_step=True),
 )
 
-# What stays of a project: its row, the record of its deletion, who had access (grants and their history) and its
-# tool switches
-_SHELL = ("projects", "project_expunge_runs", "auth.grants", "auth.grant_events", "auth.project_tools")
+# What stays of a project: its row, the record of its deletion, who had access (grants and their history), its
+# tool switches and where its finding alerts go
+_SHELL = (
+    "projects",
+    "project_expunge_runs",
+    "auth.grants",
+    "auth.grant_events",
+    "auth.project_tools",
+    "auth.project_alert_destinations",
+)
 
 _GLOBAL = (
     "file_tags",

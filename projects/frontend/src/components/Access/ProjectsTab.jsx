@@ -11,6 +11,7 @@ import {
 } from '@/utils/projectLifecycle';
 
 import { personLabel, projectPagePath, startOfDay } from './access';
+import { ALERT_OPTIONS, DestinationFields, readDestination } from './AlertDestination';
 import ProjectDetail from './ProjectDetail';
 import { LifetimeFields, parseDays, RETENTION_PROBLEM } from './ProjectSettings';
 import { Badge, Button, inputClass, labelClass, Panel, requiredLabelClass, useAction, useRows } from './shared';
@@ -48,12 +49,14 @@ const NewProject = ({ onCreated, onClose }) => {
   const workspaces = useRows('/api/workspaces', "Couldn't load the tools");
   // The first Lead is chosen from /people, open to those who may create projects
   const people = useRows('/api/people', "Couldn't load the accounts");
+  const alertProviders = useRows(ALERT_OPTIONS, "Couldn't load the alert providers");
   const tools = { ...defaultTools(workspaces.rows), ...toolChoices };
-  const failure = action.error ?? workspaces.error ?? people.error;
+  const failure = action.error ?? workspaces.error ?? people.error ?? alertProviders.error;
 
-  /** @param {import('react').FormEvent} e */
+  /** @param {import('react').FormEvent<HTMLFormElement>} e */
   const create = async (e) => {
     e.preventDefault();
+    const alertDestination = readDestination(e.currentTarget);
     const endsAt = endOfDay(draft.endDate);
     const raw = parseDays(draft.raw);
     const startsAt = startOfDay(draft.startDate);
@@ -77,6 +80,7 @@ const NewProject = ({ onCreated, onClose }) => {
           raw_retention_days: raw,
           lead: draft.lead || undefined,
           tools: Object.keys(tools).length > 0 ? tools : undefined,
+          alert_destination: alertDestination ?? undefined,
         },
       });
       await onCreated(project);
@@ -126,6 +130,11 @@ const NewProject = ({ onCreated, onClose }) => {
               checked={(t) => tools[t.name] ?? false} onToggle={(t, on) => setToolChoices({ ...toolChoices, [t.name]: on })}
             />
           </fieldset>
+        )}
+        {alertProviders.rows.length > 0 && (
+          <div className="max-w-md">
+            <DestinationFields options={/** @type {import('./AlertDestination').AlertProvider[]} */ (alertProviders.rows)} />
+          </div>
         )}
         {/* Always in view, with what is wrong beside the buttons: the list of tools is longer than the window. Held
             at the very bottom (-bottom-1, over the form's p-1), so nothing shows through below it while scrolling */}

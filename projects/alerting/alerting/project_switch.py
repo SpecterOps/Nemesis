@@ -1,4 +1,4 @@
-"""Whether a project's alerts may be sent out, and the project's name for their text.
+"""Whether a project's alerts may be sent out, where its finding alerts go, and the project's name for their text.
 
 Alerts carry project data (finding names, file paths) to the deployment's alert channels, outside Nemesis. They go
 out only for projects whose alert notifications are switched on, for the deployment and in the project
@@ -54,6 +54,17 @@ async def read_project_name(project_id: object) -> str | None:
     except Exception as e:
         logger.warning("Could not read the project's name", error=type(e).__name__)
         return None
+
+
+async def read_alert_destination(project_id: object) -> str | None:
+    """The Apprise URL project PROJECT_ID's finding alerts go to instead of the deployment's channels; None when it
+    has none. Raises when the database can't answer."""
+    parsed = parse_project_id(project_id)
+    if parsed is None:
+        return None
+    return await (await _get_pool()).fetchval(
+        "SELECT apprise_url FROM auth.project_alert_destinations WHERE project_id = $1", parsed
+    )
 
 
 async def close_pool() -> None:

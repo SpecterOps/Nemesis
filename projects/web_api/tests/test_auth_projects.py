@@ -47,7 +47,8 @@ def conn_for(results):
 
 
 def project_row(name="alpha", ends_at=FUTURE, raw=90, retained=365, phase="active"):
-    """A row of projects._PROJECT_SELECT: project_lifecycle's columns, then members, permissions, access_ends_at."""
+    """A row of projects._PROJECT_SELECT: project_lifecycle's columns, then members, permissions, access_ends_at and
+    whether it has its own alert destination."""
     return (
         PID,
         name,
@@ -63,12 +64,19 @@ def project_row(name="alpha", ends_at=FUTURE, raw=90, retained=365, phase="activ
         2,
         ["files:List", "project:View"],
         ends_at,
+        False,
     )
 
 
 def test_the_row_helper_matches_the_selected_columns():
     row = projects._project_row(project_row())
-    assert set(row) == {*projects._PROJECT_COLUMNS, "members", "permissions", "access_ends_at"}
+    assert set(row) == {
+        *projects._PROJECT_COLUMNS,
+        "members",
+        "permissions",
+        "access_ends_at",
+        "alert_destination_configured",
+    }
     assert (row["name"], row["phase"], row["members"], row["permissions"]) == (
         "alpha",
         "active",
@@ -728,6 +736,7 @@ def test_create_project_uses_the_deployments_retention_unless_told(test_client, 
             UID,
             {"files": False},
             None,
+            None,
         )
         body = {"name": "alpha", "ends_at": ENDS, "raw_retention_days": 365}
         assert test_client.post("/projects", json=body).status_code == 201
@@ -1172,3 +1181,99 @@ def test_changing_only_a_grants_role_leaves_its_dates_alone():
     )
     grants.update_grant(conn, PM, ALPHA, grant_id, {"role_id": RID})
     assert updated_ends(pool) == overtaken
+
+
+# --- a project's alert destination ---------------------------------------------------------------------------
+
+SECRET = "example-secret-abcdef"
+DISCORD = {"provider": "discord", "mode": "webhook", "fields": {"webhook_id": "1234", "token": SECRET}}
+
+
+@pytest.fixture
+def discord_allowed(monkeypatch):
+    from common.project_alerts import Policy
+
+    monkeypatch.setattr(access_routes, "get_project_alert_policy", lambda: Policy(("discord",), {}))
+
+
+def test_create_project_stores_its_alert_destination():
+    conn, pool = conn_for([[(PID,)], *([[]] * len(SWITCHES)), [], [project_row()]])
+    projects.create_project(conn, CREATOR, "alpha", "", FUTURE, 90, alert_apprise_url="discord://1/x")
+    (params,) = [params for sql, params in pool.executed if "INSERT INTO auth.project_alert_destinations" in sql]
+    assert params == (PID, "discord://1/x", CREATOR.user_id)
+
+
+def test_create_project_builds_the_destination_and_never_echoes_it(test_client, svc, discord_allowed):
+    svc.projects.create_project.return_value = project(alert_destination_configured=True)
+    with signed_in_as(CREATOR):
+        response = test_client.post("/projects", json={"name": "alpha", "ends_at": ENDS, "alert_destination": DISCORD})
+    assert response.status_code == 201 and response.json()["alert_destination_configured"] is True
+    assert SECRET not in response.text
+    assert svc.projects.create_project.call_args.args[-1] == f"discord://1234/{SECRET}?footer=no"
+
+
+@pytest.mark.parametrize(
+    "destination",
+    [
+        {**DISCORD, "provider": "slack"},  # not allowed in this deployment
+        {**DISCORD, "fields": {"webhook_id": "not-a-number", "token": SECRET}},
+        {**DISCORD, "fields": {SECRET: SECRET}},
+        {**DISCORD, "extra": SECRET},
+    ],
+)
+def test_a_refused_destination_never_echoes_what_was_sent(test_client, svc, discord_allowed, destination):
+    with signed_in_as(CREATOR):
+        response = test_client.post(
+            "/projects", json={"name": "alpha", "ends_at": ENDS, "alert_destination": destination}
+        )
+    assert response.status_code == 422 and SECRET not in response.text
+    svc.projects.create_project.assert_not_called()
+
+
+def test_setting_a_projects_destination_needs_manage_tools_there(test_client, svc, discord_allowed):
+    svc.projects.set_alert_destination.return_value = project(alert_destination_configured=True)
+    lead = make_principal(Permission.PROJECT_MANAGE_TOOLS, projects=(ALPHA, PLACEHOLDER_PROJECT))
+    with signed_in_as(lead):
+        response = test_client.put(f"/projects/{ALPHA}/alert-destination", json=DISCORD)
+        assert response.status_code == 200 and SECRET not in response.text
+        assert svc.projects.set_alert_destination.call_args.args[1:] == (
+            lead,
+            ALPHA,
+            f"discord://1234/{SECRET}?footer=no",
+        )
+        assert test_client.delete(f"/projects/{ALPHA}/alert-destination").status_code == 200
+        assert svc.projects.set_alert_destination.call_args.args[1:] == (lead, ALPHA, None)
+    with signed_in_as(make_principal(Permission.PROJECT_MANAGE_DATES, projects=(ALPHA,))):
+        assert test_client.put(f"/projects/{ALPHA}/alert-destination", json=DISCORD).status_code == 403
+        assert test_client.delete(f"/projects/{ALPHA}/alert-destination").status_code == 403
+
+
+def test_a_wrong_destination_for_a_project_never_echoes_what_was_sent(test_client, svc, discord_allowed):
+    with signed_in_as(LEAD):
+        response = test_client.put(f"/projects/{ALPHA}/alert-destination", json={**DISCORD, "extra": SECRET})
+    assert response.status_code == 422 and SECRET not in response.text
+    svc.projects.set_alert_destination.assert_not_called()
+
+
+def test_the_alert_providers_are_listed_to_creators_and_tool_managers(test_client, svc, discord_allowed):
+    with signed_in_as(CREATOR):
+        response = test_client.get("/projects/alert-destination-options")
+    assert response.status_code == 200 and [p["provider"] for p in response.json()] == ["discord"]
+    with signed_in_as(make_principal(Permission.PROJECT_VIEW, projects=(ALPHA,))):
+        assert test_client.get("/projects/alert-destination-options").status_code == 403
+
+
+@pytest.mark.parametrize(("apprise_url", "statement"), [("discord://1/x", "INSERT"), (None, "DELETE")])
+def test_set_alert_destination_replaces_or_removes_it(apprise_url, statement):
+    conn, pool = conn_for([[], [project_row()], [], [project_row()]])
+    projects.set_alert_destination(conn, LEAD, ALPHA, apprise_url)
+    (sql,) = [sql for sql, _ in pool.executed if "auth.project_alert_destinations" in sql and "EXISTS" not in sql]
+    assert sql.strip().startswith(statement)
+
+
+@pytest.mark.parametrize("apprise_url", ["discord://1/x", None])
+def test_the_destination_cannot_change_once_the_data_is_being_deleted(apprise_url):
+    conn, _ = conn_for([[], [project_row(phase="expunging_raw")]])
+    with pytest.raises(HTTPException) as e:
+        projects.set_alert_destination(conn, LEAD, ALPHA, apprise_url)
+    assert e.value.status_code == 409

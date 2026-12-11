@@ -13,6 +13,7 @@ import pytest
 from common.models import CloudEvent, FindingAlert
 
 OBJECT_ID = UUID("8c4ad9b5-3c1a-4c55-9f5e-1f8f2a6e0c11")
+PROJECT_ID = UUID("3f2a9c4e-1b7d-4e8a-9c6f-2d5b8a1e7c30")
 URL = "https://nemesis.example/"
 SEP = "⎯" * 38
 LINKS = (
@@ -24,7 +25,7 @@ LINKS = (
 def finding(**over) -> FindingAlert:
     fields = {
         "finding_id": 1,
-        "project_id": UUID("3f2a9c4e-1b7d-4e8a-9c6f-2d5b8a1e7c30"),
+        "project_id": PROJECT_ID,
         "finding_name": "titus_secret",
         "category": "credential",
         "severity": 7,
@@ -142,6 +143,7 @@ class TestHandleFindingAlert:
         monkeypatch.setattr(alerting_main, "left_to_llm_triage", AsyncMock(return_value=False))
         assert await alerting_main.handle_finding_alert(_event(finding(rule_name="AWS"))) == {}
         (alert,) = self.send.await_args.args
+        assert self.send.await_args.kwargs == {"project_id": PROJECT_ID}
         assert alert.title == "titus_secret" and "- *Rule name:* AWS\n" in alert.body
 
     @pytest.mark.asyncio

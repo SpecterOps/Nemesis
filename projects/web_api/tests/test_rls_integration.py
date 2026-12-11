@@ -823,7 +823,7 @@ def test_the_scoped_role_cannot_read_accounts_grants_or_name_its_own_projects(wo
     for table in (
         "auth.users", "auth.sessions", "auth.api_tokens", "auth.grants", "auth.grant_events", "auth.groups",
         "auth.group_members", "auth.tool_settings", "auth.project_tools", "auth.project_access",
-        "auth.effective_grants",
+        "auth.effective_grants", "auth.project_alert_destinations",
     ):  # fmt: skip
         with pytest.raises(InsufficientPrivilege):
             with api.transaction():

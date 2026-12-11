@@ -44,7 +44,8 @@ _PROJECT_SELECT = f"""
            ARRAY(SELECT pa.permission FROM auth.project_access pa
                  WHERE pa.user_id = %(user)s AND pa.project_id = p.id ORDER BY pa.permission),
            (SELECT max(eg.access_ends_at) FROM auth.effective_grants eg
-            WHERE eg.user_id = %(user)s AND eg.project_id = p.id)
+            WHERE eg.user_id = %(user)s AND eg.project_id = p.id),
+           EXISTS (SELECT 1 FROM auth.project_alert_destinations d WHERE d.project_id = p.id)
     FROM project_lifecycle p
 """  # noqa: S608  # constant column names
 
@@ -59,6 +60,7 @@ def _project_row(row: tuple) -> dict[str, Any]:
         "members": row[n],
         "permissions": list(row[n + 1]),
         "access_ends_at": row[n + 2],
+        "alert_destination_configured": row[n + 3],
     }
 
 
@@ -165,8 +167,10 @@ def create_project(
     lead: UUID | None = None,
     tools: dict[str, bool] | None = None,
     starts_at: datetime | None = None,
+    alert_apprise_url: str | None = None,
 ) -> dict[str, Any]:
-    """A new project, with its tool switches and (LEAD) a first Lead. STARTS_AT (None: now) is a date on record. The creator gets no access by creating it:
+    """A new project, with its tool switches, (LEAD) a first Lead and (ALERT_APPRISE_URL) where its finding alerts
+    go. STARTS_AT (None: now) is a date on record. The creator gets no access by creating it:
     access is by grant (a global access grant reaches it at once)."""
     if principal.token_project_ids is not None:
         # The new project isn't in the token's list, so the token couldn't use or manage what it made
@@ -191,6 +195,11 @@ def create_project(
             cur.execute(
                 "INSERT INTO auth.project_tools (project_id, tool, enabled, updated_by) VALUES (%s, %s, %s, %s)",
                 (project_id, tool, enabled, principal.user_id),
+            )
+        if alert_apprise_url is not None:
+            cur.execute(
+                "INSERT INTO auth.project_alert_destinations (project_id, apprise_url, updated_by) VALUES (%s, %s, %s)",
+                (project_id, alert_apprise_url, principal.user_id),
             )
         if lead is not None:
             # Naming oneself the Lead is a self-grant: allowed only to a creator whom global access grants already give
@@ -351,6 +360,30 @@ def set_project_tool(
             (project_id, tool, enabled, principal.user_id),
         )
     return list_project_tools(conn, project_id)
+
+
+def set_alert_destination(conn: Any, principal: Principal, project_id: UUID, apprise_url: str | None) -> dict[str, Any]:
+    """Send the project's finding alerts to APPRISE_URL instead of the deployment's channels; None: back to the
+    deployment's. The URL is never read back (it holds the provider's credentials)."""
+    with conn.cursor() as cur:
+        project = get_project(cur, principal, project_id, lock=True, write=True)
+        # Once the data is being deleted no alert goes out, and the destination is gone (auth.drop_alert_destination)
+        if project["phase"] not in _DATES_OPEN:
+            raise HTTPException(
+                status_code=409, detail="The project's data is being deleted or is gone: it can no longer change"
+            )
+        if apprise_url is None:
+            cur.execute("DELETE FROM auth.project_alert_destinations WHERE project_id = %s", (project_id,))
+        else:
+            cur.execute(
+                """
+                INSERT INTO auth.project_alert_destinations (project_id, apprise_url, updated_by) VALUES (%s, %s, %s)
+                ON CONFLICT (project_id) DO UPDATE
+                SET apprise_url = EXCLUDED.apprise_url, updated_by = EXCLUDED.updated_by, updated_at = now()
+                """,
+                (project_id, apprise_url, principal.user_id),
+            )
+        return get_project(cur, principal, project_id)
 
 
 def list_tools(conn: Any) -> list[dict[str, Any]]:

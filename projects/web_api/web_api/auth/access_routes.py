@@ -14,7 +14,8 @@ from uuid import UUID
 from common.auth.deps import require, require_any, require_in_project
 from common.auth.permissions import Permission
 from common.auth.principal import Principal
-from fastapi import APIRouter, Depends, Query, Response
+from common.project_alerts import DestinationInput, build_destination, get_project_alert_policy
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from web_api.auth import grants, groups, projects
 from web_api.auth.deps import CurrentPrincipal
 from web_api.auth.models import (
@@ -109,6 +110,27 @@ def list_projects(
 
 
 @router.get(
+    "/projects/alert-destination-options",
+    tags=["projects"],
+    summary="The alert providers a project's finding alerts may go to",
+    description="The providers the deployment allows (PROJECT_ALERT_PROVIDERS), each with its configuration "
+    "methods, their fields and, for a self-hosted provider, its approved servers (PROJECT_ALERT_SERVERS). For those "
+    "who create projects or switch a project's tools.",
+    dependencies=[Depends(require_any(Permission.PROJECTS_CREATE, Permission.PROJECT_MANAGE_TOOLS))],
+)
+def alert_destination_options() -> list[dict]:
+    return get_project_alert_policy().catalog()
+
+
+def _apprise_url(destination: DestinationInput) -> str:
+    """The Apprise URL for DESTINATION, built only from an allowed provider's template; 422 otherwise."""
+    try:
+        return build_destination(destination, get_project_alert_policy())
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from None
+
+
+@router.get(
     "/system/project-expunges",
     tags=["projects"],
     summary="Expunges that need attention",
@@ -136,6 +158,7 @@ def list_expunge_problems() -> list[dict]:
     dependencies=[Depends(require(Permission.PROJECTS_CREATE))],
 )
 def create_project(body: CreateProjectRequest, principal: CurrentPrincipal) -> dict:
+    url = None if body.alert_destination is None else _apprise_url(body.alert_destination)
     settings = get_settings()
     raw = settings.default_raw_retention_days if body.raw_retention_days is None else body.raw_retention_days
     with get_db_pool().connection() as conn:
@@ -149,6 +172,7 @@ def create_project(body: CreateProjectRequest, principal: CurrentPrincipal) -> d
             body.lead,
             body.tools,
             body.starts_at,
+            url,
         )
 
 
@@ -232,6 +256,33 @@ def list_project_tools(project_id: UUID) -> list[dict]:
 def set_project_tool(project_id: UUID, tool: str, body: SetToolRequest, principal: CurrentPrincipal) -> list[dict]:
     with get_db_pool().connection() as conn:
         return projects.set_project_tool(conn, principal, project_id, tool, body.enabled)
+
+
+@router.put(
+    "/projects/{project_id}/alert-destination",
+    tags=["projects"],
+    summary="Send a project's finding alerts to its own destination",
+    description="Instead of the deployment's alert channels, while alert notifications are on in the project. The "
+    "destination is write-only: it is never shown again, only whether one is set. Needs project:ManageTools.",
+    response_model=ProjectResponse,
+    dependencies=_TOOLS,
+)
+def set_alert_destination(project_id: UUID, body: DestinationInput, principal: CurrentPrincipal) -> dict:
+    url = _apprise_url(body)
+    with get_db_pool().connection() as conn:
+        return projects.set_alert_destination(conn, principal, project_id, url)
+
+
+@router.delete(
+    "/projects/{project_id}/alert-destination",
+    tags=["projects"],
+    summary="Send a project's finding alerts to the deployment's channels again",
+    response_model=ProjectResponse,
+    dependencies=_TOOLS,
+)
+def clear_alert_destination(project_id: UUID, principal: CurrentPrincipal) -> dict:
+    with get_db_pool().connection() as conn:
+        return projects.set_alert_destination(conn, principal, project_id, None)
 
 
 # --- a project's grants --------------------------------------------------------------------------------------
