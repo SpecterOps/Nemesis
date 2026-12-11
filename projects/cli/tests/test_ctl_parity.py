@@ -268,14 +268,6 @@ def test_same_docker_calls_and_env(tmp_path, stub_path, args):
     assert bash["calls"]  # the stub was actually reached
 
 
-@pytest.mark.parametrize("args", [["start", "prod", "--seed"], ["stop", "dev", "--seed"]], ids=" ".join)
-def test_script_seeds_the_development_accounts_on_a_dev_start_only(tmp_path, stub_path, args):
-    proc, calls, _ = run_script(tmp_path, stub_path, args)
-    assert proc.returncode == 1
-    assert "--seed flag can only be used with 'start dev'" in proc.stderr
-    assert calls == ""
-
-
 def test_same_result_with_phoenix_env(tmp_path, stub_path):
     env = env_template("")
     bash, py = run_both(
@@ -898,6 +890,71 @@ def run_services(tmp_path, stub_path, args, **kwargs):
 def compose_calls(calls: str, subcommand: str) -> list[str]:
     """The recorded docker calls (without their variables) that run SUBCOMMAND."""
     return [line for line in calls.splitlines() if line.startswith("docker ") and f" {subcommand}" in line]
+
+
+@pytest.mark.parametrize("environment", ["dev", "prod"])
+def test_script_clears_volumes_before_starting(tmp_path, stub_path, environment):
+    settings = alternate_env(tmp_path / "reset.env")
+    proc, calls, _ = run_script(
+        tmp_path,
+        stub_path,
+        ["start", environment, "--clear-volumes", "--build", "--monitoring", "--env-file", str(settings)],
+    )
+    assert proc.returncode == 0, proc.stderr
+    commands = [line for line in calls.splitlines() if line.startswith("docker ")]
+    down, up, *watch = commands
+    assert all(f"--env-file {settings} --profile monitoring" in command for command in commands)
+    assert "--profile pii --profile ocr" in down
+    assert down.endswith(" down --volumes --remove-orphans")
+    assert "--profile pii" not in up and "--profile ocr" not in up
+    assert up.endswith(" up --build -d --remove-orphans")
+    if environment == "dev":
+        assert len(watch) == 1 and watch[0].endswith(" watch --no-up")
+    else:
+        assert watch == [] and "-f compose.prod.build.yaml" in up
+
+
+def test_script_clear_volumes_limits_reset_to_selected_services(tmp_path, stub_path):
+    config = tmp_path / "stub-config.yaml"
+    config.write_text(STUB_CONFIG)
+    proc, calls, _ = run_script(
+        tmp_path,
+        stub_path,
+        ["start", "prod", "web-api", "scheduler", "--clear-volumes"],
+        extra_env={"STUB_SERVICES": STUB_SERVICES, "STUB_CONFIG": str(config)},
+    )
+    assert proc.returncode == 0, proc.stderr
+    list_services, config_query, remove, delete, start = [
+        line for line in calls.splitlines() if line.startswith("docker ")
+    ]
+    assert list_services.endswith(" config --services")
+    assert " --profile \\*" in config_query and config_query.endswith(" config")
+    assert remove.endswith(" rm --stop --force --volumes web-api web-api-dapr scheduler")
+    assert delete == "docker volume rm --force nemesis_web_api_cache"
+    assert start.endswith(" up -d web-api web-api-dapr scheduler")
+
+
+@pytest.mark.parametrize("action", ["stop", "clean"])
+def test_script_rejects_clear_volumes_without_start(tmp_path, stub_path, action):
+    proc, calls, _ = run_script(tmp_path, stub_path, [action, "prod", "--clear-volumes"])
+    assert proc.returncode == 1
+    assert "--clear-volumes flag can only be used with the 'start' action" in proc.stderr
+    assert calls == ""
+
+
+@pytest.mark.parametrize("args", [["start", "prod", "--seed"], ["stop", "dev", "--seed"]], ids=" ".join)
+def test_script_seeds_the_development_accounts_on_a_dev_start_only(tmp_path, stub_path, args):
+    proc, calls, _ = run_script(tmp_path, stub_path, args)
+    assert proc.returncode == 1
+    assert "--seed flag can only be used with 'start dev'" in proc.stderr
+    assert calls == ""
+
+
+def test_script_does_not_start_if_clearing_volumes_fails(tmp_path, stub_path):
+    proc, calls, _ = run_script(tmp_path, stub_path, ["start", "prod", "--clear-volumes"], extra_env={"STUB_EXIT": "3"})
+    assert proc.returncode == 3
+    assert len(compose_calls(calls, "down")) == 1
+    assert compose_calls(calls, "up") == []
 
 
 def test_both_start_only_the_services_named_with_their_sidecars(tmp_path, stub_path):
