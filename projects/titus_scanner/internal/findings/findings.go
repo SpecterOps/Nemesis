@@ -261,13 +261,13 @@ func Summary(m models.MatchInfo, findingID string, now time.Time) string {
 
 // Build turns a scan's matches into the result file-enrichment stores: every match is kept in the results, and each
 // becomes a finding except expired JWTs.
-func Build(objectID, project, workflowID string, matches []models.MatchInfo, stats models.ScanStats, now time.Time) models.TitusEnrichmentResult {
+func Build(objectID, projectID, workflowID string, matches []models.MatchInfo, stats models.ScanStats, now time.Time) models.TitusEnrichmentResult {
 	if matches == nil {
 		matches = []models.MatchInfo{}
 	}
 	result := models.TitusEnrichmentResult{
 		ObjectID:   objectID,
-		Project:    project,
+		ProjectID:  projectID,
 		ModuleName: models.TitusModuleName,
 		WorkflowID: workflowID,
 		Results:    models.TitusResults{Matches: matches, Stats: stats},

@@ -23,9 +23,9 @@ vi.mock('@/contexts/UserContext', () => ({
   useUser: () => {
     const can = (/** @type {string[]} */ ...names) => me.hasProject && names.every((n) => me.held.includes(n));
     return {
-      project: me.hasProject ? 'red-team' : '',
+      projectId: me.hasProject ? 'id-red-team' : '',
       activeProject: me.hasProject
-        ? { name: 'red-team', phase: 'active', ends_at: '2030-01-02T00:00:00Z', access_ends_at: '2029-06-01T00:00:00Z', permissions: me.held }
+        ? { id: 'id-red-team', name: 'red-team', phase: 'active', ends_at: '2030-01-02T00:00:00Z', access_ends_at: '2029-06-01T00:00:00Z', permissions: me.held }
         : undefined,
       can,
       canInSomeProject: can,
@@ -85,7 +85,7 @@ describe('the dashboard', () => {
     await Promise.resolve();
     assert.deepEqual(asked(), []);
     assert.equal(vi.mocked(apiFetch).mock.calls.length, 0);
-    assert.deepEqual(vi.mocked(useWaitingActionCount).mock.calls.at(-1), [false, 'red-team']);
+    assert.deepEqual(vi.mocked(useWaitingActionCount).mock.calls.at(-1), [false, 'id-red-team']);
   });
 
   it('shows the files and the workflows with files:List, not the findings or the queues', async () => {
@@ -132,7 +132,7 @@ describe('the dashboard', () => {
     render(<StatsOverview />);
     screen.getByText('MCP Actions Waiting');
     screen.getByText('3');
-    assert.deepEqual(vi.mocked(useWaitingActionCount).mock.calls.at(-1), [true, 'red-team']);
+    assert.deepEqual(vi.mocked(useWaitingActionCount).mock.calls.at(-1), [true, 'id-red-team']);
     assert.equal(screen.queryByText(/doesn't include its files/), null);
   });
 

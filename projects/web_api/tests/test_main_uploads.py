@@ -9,6 +9,7 @@ from uuid import UUID
 
 import pytest
 import web_api.main as main
+from conftest import TEST_PROJECT
 from fastapi import HTTPException
 from minio.error import S3Error
 
@@ -16,7 +17,7 @@ OBJECT_ID = uuid.uuid4()
 
 
 def _metadata(**overrides) -> str:
-    data = {"agent_id": "agent123", "project": "proj1", "path": "C:\\Users\\bob\\file.txt"}
+    data = {"agent_id": "agent123", "project_id": str(TEST_PROJECT), "path": "C:\\Users\\bob\\file.txt"}
     data.update(overrides)
     return json.dumps(data)
 
@@ -49,7 +50,7 @@ class TestUploadFile:
         upload_storage.delete_object.assert_not_called()
 
     def test_validation_error_returns_400_without_uploading(self, client, upload_storage, submit_mock):
-        response = _post_file(client, json.dumps({"project": "p", "path": "/x"}))  # agent_id missing
+        response = _post_file(client, json.dumps({"project_id": str(TEST_PROJECT), "path": "/x"}))  # agent_id missing
         assert response.status_code == 400
         assert any("agent_id" in err["loc"] for err in response.json()["detail"])
         upload_storage.upload_uploadfile.assert_not_called()
@@ -71,7 +72,6 @@ class TestUploadFile:
     @pytest.mark.parametrize(
         ("field", "value"),
         [
-            ("project", "p" * 256),
             ("agent_id", "a" * 256),
             ("source", "s" * 1001),
             ("path", "/dir/" + "f" * 256),
@@ -84,8 +84,15 @@ class TestUploadFile:
         assert "too long" in detail or "at most" in detail
         upload_storage.upload_uploadfile.assert_not_called()
 
+    @pytest.mark.parametrize("project", [{"project_id": "proj1"}, {"project_id": None}, {"project": "proj1"}])
+    def test_the_project_is_named_by_its_id(self, client, upload_storage, submit_mock, project):
+        metadata = {"agent_id": "a", "path": "/x", **project}
+        response = _post_file(client, json.dumps(metadata))
+        assert response.status_code == 400
+        upload_storage.upload_uploadfile.assert_not_called()
+
     def test_metadata_at_limit_accepted(self, client, upload_storage, submit_mock):
-        response = _post_file(client, _metadata(project="p" * 255, agent_id="a" * 255, path="/d/" + "f" * 255))
+        response = _post_file(client, _metadata(agent_id="a" * 255, path="/d/" + "f" * 255))
         assert response.status_code == 200
 
     @pytest.mark.parametrize(
@@ -109,13 +116,13 @@ class TestUploadFile:
         submit_mock.side_effect = RuntimeError("pubsub down")
         response = _post_file(client, _metadata())
         assert response.status_code == 500
-        upload_storage.delete_object.assert_called_once_with(OBJECT_ID, project="proj1")
+        upload_storage.delete_object.assert_called_once_with(OBJECT_ID, project_id=TEST_PROJECT)
 
     def test_submit_http_error_deletes_object_and_keeps_status(self, client, upload_storage, submit_mock):
         submit_mock.side_effect = HTTPException(status_code=400, detail="missing")
         response = _post_file(client, _metadata())
         assert response.status_code == 400
-        upload_storage.delete_object.assert_called_once_with(OBJECT_ID, project="proj1")
+        upload_storage.delete_object.assert_called_once_with(OBJECT_ID, project_id=TEST_PROJECT)
 
     def test_orphan_delete_failure_does_not_mask_error(self, client, upload_storage, submit_mock):
         submit_mock.side_effect = RuntimeError("pubsub down")
@@ -136,7 +143,7 @@ class TestSubmitFile:
             object_id=OBJECT_ID,
             agent_id="a",
             source="host://ws01",
-            project="p",
+            project_id=TEST_PROJECT,
             timestamp=datetime.now(UTC),
             path="/x",
         )

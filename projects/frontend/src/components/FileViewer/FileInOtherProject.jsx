@@ -11,16 +11,19 @@ import { apiFetch } from '@/utils/api';
  * @param {{ objectId: string, children: import('react').ReactNode }} props
  */
 const FileInOtherProject = ({ objectId, children }) => {
-  const { project, setProject } = useUser();
-  const [other, setOther] = useState(/** @type {string | null | undefined} */ (undefined));
+  const { projectId, projectName, setProjectId } = useUser();
+  // The project the file is in (GET /files/{object_id}/project), when it isn't the active one
+  const [other, setOther] = useState(/** @type {{ id: string, name: string } | null | undefined} */ (undefined));
 
   useEffect(() => {
     let cancelled = false;
     void (async () => {
       try {
         const response = await apiFetch(`/api/files/${encodeURIComponent(objectId)}/project`);
-        const found = response.ok ? (await response.json()).project : null;
-        if (!cancelled) setOther(found && found !== project ? found : null);
+        const body = /** @type {{ project_id?: unknown, project_name?: unknown } | null} */ (response.ok ? await response.json() : null);
+        const id = typeof body?.project_id === 'string' ? body.project_id : '';
+        const name = typeof body?.project_name === 'string' ? body.project_name : id;
+        if (!cancelled) setOther(id && id !== projectId ? { id, name } : null);
       } catch {
         if (!cancelled) setOther(null);
       }
@@ -28,7 +31,7 @@ const FileInOtherProject = ({ objectId, children }) => {
     return () => {
       cancelled = true;
     };
-  }, [objectId, project]);
+  }, [objectId, projectId]);
 
   if (other === undefined) return null;
   if (other === null) return children;
@@ -36,15 +39,15 @@ const FileInOtherProject = ({ objectId, children }) => {
     <div className="p-4 bg-blue-50 dark:bg-blue-900/20 rounded-lg flex flex-wrap items-center gap-3">
       <FolderOpen className="w-5 h-5 text-blue-600 dark:text-blue-400" aria-hidden="true" />
       <p className="text-sm text-gray-800 dark:text-gray-200">
-        This file is in the project <span className="font-semibold">{other}</span>, not in the active project{' '}
-        <span className="font-semibold">{project}</span>.
+        This file is in the project <span className="font-semibold">{other.name}</span>, not in the active project{' '}
+        <span className="font-semibold">{projectName}</span>.
       </p>
       <button
         type="button"
-        onClick={() => setProject(other)}
+        onClick={() => setProjectId(other.id)}
         className="px-3 py-1.5 text-sm rounded-md bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white"
       >
-        Switch to {other}
+        Switch to {other.name}
       </button>
     </div>
   );

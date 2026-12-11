@@ -4,6 +4,7 @@ import os
 import sqlite3
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import UUID
 
 import pytest
 from chromium import cookies, logins
@@ -12,8 +13,10 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from tests.test_stored_undecrypted_retry import InsertPool
 
+PROJECT_A = UUID("00000000-0000-0000-0000-00000000000a")
+
 KEY = b"K" * 32
-FILE = SimpleNamespace(object_id="obj-1", agent_id="agent", source="host://WS01", project="proj", path="/x")
+FILE = SimpleNamespace(object_id="obj-1", agent_id="agent", source="host://WS01", project_id=PROJECT_A, path="/x")
 # Starts like a DPAPI blob but isn't one: detect_encryption_type raises on it
 BAD_DPAPI = b"\x01\x00\x00\x00" + b"\xff" * 8
 

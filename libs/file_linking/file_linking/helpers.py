@@ -5,6 +5,8 @@ This module provides a simple interface for enrichment modules to register
 file relationships they discover during analysis.
 """
 
+from uuid import UUID
+
 import asyncpg
 from common.db import get_postgres_connection_str
 from common.logger import get_logger
@@ -15,7 +17,7 @@ logger = get_logger(__name__)
 
 
 async def add_file_linkings(
-    project: str,
+    project_id: UUID,
     source: str,
     source_file_path: str,
     linked_file_paths: list[str],
@@ -30,7 +32,7 @@ async def add_file_linkings(
     file relationships they discover during analysis.
 
     Args:
-        project: Project the triggering file belongs to (linkings are kept per project)
+        project_id: ID of the project the triggering file belongs to (linkings are kept per project)
         source: Source identifier (typically agent_id)
         source_file_path: Path of the file that triggered the linking
         linked_file_paths: List of file paths to link
@@ -52,7 +54,7 @@ async def add_file_linkings(
         ]
 
         await add_file_linkings(
-            project=file_enriched.project,
+            project_id=file_enriched.project_id,
             source="agent123",
             source_file_path="C:\\malware\\sample.exe",
             linked_file_paths=linked_paths,
@@ -91,7 +93,7 @@ async def add_file_linkings(
 
     try:
         result = await file_linking_engine.add_programmatic_linking(
-            project=project,
+            project_id=project_id,
             source=source,
             source_file_path=source_file_path,
             linked_file_paths=linked_file_paths,
@@ -119,7 +121,7 @@ async def add_file_linkings(
 
 
 async def add_file_linking(
-    project: str,
+    project_id: UUID,
     source: str,
     source_file_path: str,
     linked_file_path: str,
@@ -133,7 +135,7 @@ async def add_file_linking(
     Uses FileLinkingEngine.add_programmatic_linking() which handles placeholder resolution.
 
     Args:
-        project: Project the triggering file belongs to (linkings are kept per project)
+        project_id: ID of the project the triggering file belongs to (linkings are kept per project)
         source: Source identifier
         source_file_path: Path of the source file
         linked_file_path: Path of the linked file
@@ -146,7 +148,7 @@ async def add_file_linking(
     """
     return (
         await add_file_linkings(
-            project=project,
+            project_id=project_id,
             source=source,
             source_file_path=source_file_path,
             linked_file_paths=[linked_file_path],

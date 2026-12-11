@@ -26,7 +26,7 @@ class TestShouldConvertDocument:
             object_id="00000000-0000-0000-0000-000000000123",
             agent_id="test-agent",
             source="host://ws01",
-            project="test-project",
+            project_id="00000000-0000-0000-0000-000000000001",
             timestamp=datetime.now(UTC),
             path="/test/path/file.txt",
             file_name="file.txt",

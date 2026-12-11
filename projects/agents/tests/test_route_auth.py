@@ -15,6 +15,7 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 OID = "00000000-0000-0000-0000-0000000000ab"
+ALPHA, BETA = UUID(int=0xA), UUID(int=0xB)
 FILE_ROUTES = [
     "/agents/text_summarizer",
     "/agents/llm_credential_analysis",
@@ -23,7 +24,7 @@ FILE_ROUTES = [
 ]
 
 
-def principal(*permissions: Permission, projects=("alpha",), **overrides) -> Principal:
+def principal(*permissions: Permission, projects=(ALPHA,), **overrides) -> Principal:
     """A caller holding PERMISSIONS: the system ones through their role, the others through grants in PROJECTS."""
     held = frozenset(p.value for p in permissions)
     system = held & frozenset(p.value for p in SYSTEM_PERMISSIONS)
@@ -35,7 +36,7 @@ def principal(*permissions: Permission, projects=("alpha",), **overrides) -> Pri
         "permissions": system,
         "credential": TokenKind.DELEGATED,
         "credential_id": "a" * 64,
-        "project_permissions": {project: held - system for project in projects if held - system},
+        "project_permissions": {project_id: held - system for project_id in projects if held - system},
     }
     return Principal(**{**values, **overrides})
 
@@ -211,7 +212,7 @@ def chatbot_stream(monkeypatch) -> MagicMock:
     [
         principal(Permission.ASSISTANTS_CHAT),
         # A token limited to a project: the chatbot reads within that limit (row-level security), no refusal
-        principal(Permission.ASSISTANTS_CHAT, token_projects=("alpha",)),
+        principal(Permission.ASSISTANTS_CHAT, token_project_ids=(ALPHA,)),
     ],
 )
 def test_the_chatbot_answers_a_caller_who_may_chat_and_reads_as_them(monkeypatch, who):
@@ -220,7 +221,7 @@ def test_the_chatbot_answers_a_caller_who_may_chat_and_reads_as_them(monkeypatch
         assert client.post("/agents/chatbot/stream", json={"message": "hi"}).json() == {"success": True}
     stream.assert_called_once()
     reader = stream.call_args.args[1]
-    assert reader.user_id == who.user_id and reader.project_limit == ("alpha",)
+    assert reader.user_id == who.user_id and reader.project_limit == (ALPHA,)
 
 
 def test_the_chatbot_reads_only_the_projects_where_the_caller_may_chat(monkeypatch):
@@ -231,13 +232,13 @@ def test_the_chatbot_reads_only_the_projects_where_the_caller_may_chat(monkeypat
     who = principal(
         Permission.ASSISTANTS_CHAT,
         project_permissions={
-            "alpha": frozenset({"assistants:Chat", "files:List"}),
-            "beta": frozenset({"files:List", "findings:List"}),
+            ALPHA: frozenset({"assistants:Chat", "files:List"}),
+            BETA: frozenset({"files:List", "findings:List"}),
         },
     )
     with calling_as(who) as client:
         client.post("/agents/chatbot/stream", json={"message": "hi"})
-    assert stream.call_args.args[1].project_limit == ("alpha",)
+    assert stream.call_args.args[1].project_limit == (ALPHA,)
 
 
 @pytest.mark.parametrize("permission", [Permission.ASSISTANTS_RUN_ANALYSIS, Permission.SETTINGS_MANAGE])

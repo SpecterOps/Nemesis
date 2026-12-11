@@ -136,12 +136,15 @@ def _mapped_role(cur: Any, config: SsoConfig, groups: list[str]) -> UUID | None:
     return row[0]
 
 
-# A role holding one of these is not given to whoever signs in first: its holder can give themselves anything
-NOT_BY_DEFAULT = (
-    Permission.USERS_MANAGE.value,
-    Permission.ROLES_MANAGE.value,
-    Permission.GROUPS_MANAGE.value,
-    Permission.PROJECTS_MANAGE_GLOBAL_ACCESS.value,
+# The only system permissions a role given to whoever signs in first may hold: an Operator's, and creating projects.
+# An allowlist, so that a permission added later is refused until someone decides otherwise. Anything more (seeing
+# every project, as Pm, Manager and Support do; managing accounts, roles, groups or global access, the operations
+# tools, resetting the data, deployment-wide settings) is given to people by name, or through OIDC_GROUP_ROLE_MAP to a
+# provider group.
+BY_DEFAULT = (
+    Permission.TOKENS_MANAGE.value,
+    Permission.CONNECTORS_MANAGE.value,
+    Permission.PROJECTS_CREATE.value,
 )
 
 
@@ -152,20 +155,40 @@ def _default_role(cur: Any, config: SsoConfig) -> UUID | None:
     cur.execute(
         """
         SELECT r.id, EXISTS (SELECT 1 FROM auth.role_permissions p
-                             WHERE p.role_id = r.id AND p.permission = ANY(%s))
+                             WHERE p.role_id = r.id AND p.permission <> ALL(%s))
         FROM auth.roles r WHERE r.name = %s AND r.kind = 'system'
         """,
-        (list(NOT_BY_DEFAULT), config.default_role),
+        (list(BY_DEFAULT), config.default_role),
     )
     row = cur.fetchone()
     if row is None:
         raise SsoDenied("config", f"OIDC_DEFAULT_ROLE names a system role that doesn't exist: {config.default_role!r}")
     if row[1]:
-        # Everyone the provider signs in would administer accounts or access: that is given to people, by name
+        # Everyone the provider signs in would hold it: more than an Operator's and creating projects is given to people
         raise SsoDenied(
-            "config", f"OIDC_DEFAULT_ROLE names a role that manages accounts or access: {config.default_role!r}"
+            "config",
+            f"OIDC_DEFAULT_ROLE names a role with more than {', '.join(BY_DEFAULT)}: {config.default_role!r}",
         )
     return row[0]
+
+
+def config_problems(conn: Any, config: SsoConfig) -> list[str]:
+    """What in OIDC_GROUP_ROLE_MAP and OIDC_DEFAULT_ROLE would refuse sign-ins, read against the roles in the
+    database, for the log at startup (a sign-in that meets one is refused with the reason "config")."""
+    problems = []
+    with conn.cursor() as cur:
+        for role in dict.fromkeys(config.group_roles.values()):
+            cur.execute("SELECT array_agg(kind) FROM auth.roles WHERE name = %s", (role,))
+            row = cur.fetchone()
+            kinds = (row[0] if row else None) or []
+            if "system" not in kinds:
+                kind = "a project role (given by grants in Nemesis)" if kinds else "not a role"
+                problems.append(f"OIDC_GROUP_ROLE_MAP names {role!r}, which is {kind}: it must name system roles")
+        try:
+            _default_role(cur, config)
+        except SsoDenied as e:
+            problems.append(str(e))
+    return problems
 
 
 def _create_user(cur: Any, issuer: str, subject: str, claims: dict[str, Any], role_id: UUID | None) -> UUID:

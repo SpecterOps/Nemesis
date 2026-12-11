@@ -16,7 +16,7 @@ import { SECTIONS } from './SettingsPage';
 const shown = (system, project = [], { llm = true, managesMembers = false } = {}) => {
   const user = /** @type {import('@/contexts/AuthContext').CurrentUser} */ ({
     id: 'u', username: 'u', display_name: '', role: null, permissions: system, has_password: true, sso: false,
-    projects: [/** @type {any} any: only `permissions` is read */ ({ name: 'alpha', permissions: managesMembers ? ['project:ManageMembers'] : [] })],
+    projects: [/** @type {any} any: only `permissions` is read */ ({ id: 'id-alpha', name: 'alpha', permissions: managesMembers ? ['project:ManageMembers'] : [] })],
   });
   const checks = { can: holdsAll(project), canAny: holdsAny(project), canInSomeProject: holdsAll(project), canSystem: holdsAll(system) };
   return SECTIONS.filter((s) => s.show(user, checks, { llm, monitoring: false })).map((s) => s.id);
@@ -35,7 +35,7 @@ describe('the Settings sections', () => {
     ];
     assert.deepEqual(shown(admin), [
       'profile', 'password', 'tokens', 'connections', 'projects', 'global-project-access', 'accounts', 'groups', 'roles', 'tools',
-      'data', 'alerts', 'agents', 'symbol-stores', 'connectors', 'version',
+      'alerts', 'agents', 'connectors', 'symbol-stores', 'data', 'version',
     ]);
   });
 

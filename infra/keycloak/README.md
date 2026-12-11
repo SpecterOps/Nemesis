@@ -29,12 +29,15 @@ The admin console is at `http://idp.nemesis.test:8180` (user `admin`).
   and tell them from ID tokens. They last five minutes, Keycloak's default.
 - Users, all with the password `nemesis-dev-only`:
 
-| User | Group | Role with `compose.dev-idp.yaml` |
+| User | Group | System role with `compose.dev-idp.yaml` |
 |---|---|---|
 | `dev-operator` | `nemesis-operators` | Operator |
-| `dev-manager` | `nemesis-managers` | Manager |
+| `dev-manager` | `nemesis-managers` | Pm |
 | `dev-admin` | `nemesis-admins` | Admin |
 | `dev-outsider` | none | none (signs in, but may do nothing) |
+
+The provider gives system roles only. What someone may do in a project comes from grants of project roles (Lead,
+Operator, ...), which are always given in Nemesis.
 
 ## Use it from Nemesis
 
@@ -87,7 +90,7 @@ verification is off for `https://localhost:7443` only.
 
 1. Open `https://localhost:7443/`. The sign-in page offers "Sign in with Keycloak (dev)" next to the password form.
 2. Choose it and sign in at Keycloak as `dev-manager` (password above). You come back signed in to Nemesis.
-3. Open Settings > Profile: it shows the username, the role Manager, and "Signs in with: single
+3. Open Settings > Profile: it shows the username, the role Pm, and "Signs in with: single
    sign-on". Under **Settings > Accounts**, an administrator sees the new account; it was created by this first sign-in.
 
 Things to try:
@@ -106,15 +109,15 @@ Things to try:
 
 ### 3. Groups decide the role
 
-`compose.dev-idp.yaml` maps `nemesis-admins`, `nemesis-managers` and `nemesis-operators` to Admin, Manager and
-Operator.
+`compose.dev-idp.yaml` maps `nemesis-admins`, `nemesis-managers` and `nemesis-operators` to the system roles Admin,
+Pm and Operator.
 
 1. Sign in as each of `dev-operator`, `dev-manager` and `dev-admin` (a private window per user keeps the Keycloak
    sessions apart). Settings > Profile shows the mapped role, and the navigation shows only what that role may use.
 2. Sign in as `dev-outsider`: the sign-in works, Settings > Profile shows no role, and nothing else is available.
-3. `dev-operator` has the Operator role but sees no files: an operator only reaches assigned projects. As the
-   bootstrap admin, create a project under **Settings > Projects** and add `dev-operator` to it. Projects are always
-   assigned in Nemesis, never by the provider.
+3. `dev-operator` is an Operator but sees no files: a system role reaches no project. As the bootstrap admin, create a
+   project under **Settings > Projects** and give `dev-operator` the project role Operator there. Grants are always
+   given in Nemesis, never by the provider (a Nemesis group that follows a provider group can hold them).
 4. Change a group at the provider: in the Keycloak admin console (`http://idp.nemesis.test:8180`, realm `nemesis-dev`,
    **Users > dev-operator > Groups**), leave `nemesis-operators` and join `nemesis-managers`. The role in Nemesis
    changes at the user's next sign-in, not before.

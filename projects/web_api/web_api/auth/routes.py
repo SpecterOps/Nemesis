@@ -10,9 +10,9 @@ from email.utils import format_datetime
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from common.auth.deps import public, require
+from common.auth.deps import PASSWORD_CHANGE_REQUIRED, open_before_password_change, public, require
 from common.auth.oidc import OidcError, OidcProvider
-from common.auth.permissions import Permission, permission_group, tool_of
+from common.auth.permissions import DESCRIPTIONS, Permission, permission_group, tool_of
 from common.auth.principal import Principal
 from common.auth.tokens import TokenKind
 from common.logger import get_logger
@@ -32,9 +32,11 @@ from web_api.auth.models import (
     CliTokenRequest,
     CliTokenResponse,
     CreatedTokenResponse,
+    CreatedUserResponse,
     CreateRoleRequest,
     CreateTokenRequest,
     CreateUserRequest,
+    GeneratedPasswordResponse,
     LoginRequest,
     MeResponse,
     PermissionResponse,
@@ -167,7 +169,7 @@ def _sso_issuer() -> str:
     return provider.issuer
 
 
-def _sso_config() -> sso.SsoConfig:
+def sso_config() -> sso.SsoConfig:
     settings = get_settings()
     return sso.SsoConfig(
         scopes=settings.oidc_scopes,
@@ -204,7 +206,7 @@ def _cookie_scope(redirect_uri: str) -> tuple[str, bool]:
 )
 @public
 def oidc_login() -> RedirectResponse:
-    provider, config = sso_provider(), _sso_config()
+    provider, config = sso_provider(), sso_config()
     try:
         url, state = sso.start(get_db_pool().connection, provider, config)
     except OidcError:
@@ -236,7 +238,7 @@ def oidc_login() -> RedirectResponse:
 )
 @public
 def oidc_callback(request: Request, state: str = "", code: str = "", error: str = "") -> RedirectResponse:
-    provider, config = sso_provider(), _sso_config()
+    provider, config = sso_provider(), sso_config()
     path, secure = _cookie_scope(config.redirect_uri)
 
     def finish(fragment: str) -> RedirectResponse:
@@ -299,6 +301,7 @@ def sso_token(request: Request, response: Response) -> SessionResponse:
 
 
 @router.post("/auth/logout", tags=["auth"], summary="End the current session", status_code=204, dependencies=_ANY_USER)
+@open_before_password_change
 def logout(principal: CurrentPrincipal) -> Response:
     with get_db_pool().connection() as conn:
         service.logout(conn, principal)
@@ -315,6 +318,7 @@ def logout(principal: CurrentPrincipal) -> Response:
     response_model=MeResponse,
     dependencies=_ANY_USER,
 )
+@open_before_password_change
 def me(principal: CurrentPrincipal) -> dict:
     with get_db_pool().connection() as conn:
         return service.get_me(conn, principal)
@@ -333,7 +337,7 @@ def set_active_project(body: SetActiveProjectRequest, principal: CurrentPrincipa
     if principal.credential is not TokenKind.SESSION:
         raise HTTPException(status_code=403, detail="Sign in to do this: it is a setting of the web interface")
     with get_db_pool().connection() as conn:
-        service.set_active_project(conn, principal, body.project)
+        service.set_active_project(conn, principal, body.project_id)
     return Response(status_code=204)
 
 
@@ -346,8 +350,14 @@ def set_active_project(body: SetActiveProjectRequest, principal: CurrentPrincipa
 )
 @public
 def hasura_session(request: Request, response: Response) -> dict[str, str]:
-    principal = authenticator.resolve(request)  # 401 without a valid token: Hasura then refuses the request
-    if principal.token_projects is not None:
+    try:
+        principal = authenticator.resolve(request)  # 401 without a valid token: Hasura then refuses the request
+    except HTTPException as e:
+        if e.detail != PASSWORD_CHANGE_REQUIRED:
+            raise
+        # Hasura takes only 200 or 401 from its hook
+        raise HTTPException(status_code=401, detail=PASSWORD_CHANGE_REQUIRED) from e
+    if principal.token_project_ids is not None:
         # Hasura's filters know the user, not the token: a token limited to some projects would see all of its
         # owner's. Such tokens use the REST API.
         raise HTTPException(status_code=401, detail="An API token limited to some projects can't use GraphQL")
@@ -359,7 +369,7 @@ def hasura_session(request: Request, response: Response) -> dict[str, str]:
     if principal.expires_at is not None:
         expires = min(expires, principal.expires_at.astimezone(UTC))
     response.headers["Expires"] = format_datetime(expires, usegmt=True)
-    if principal.credential is TokenKind.SESSION and principal.active_project is None:
+    if principal.credential is TokenKind.SESSION and principal.active_project_id is None:
         # The web interface without an active project (none chosen yet): no project's rows, as the REST API refuses
         # such requests. The tables of no project (settings) still answer.
         projects = []
@@ -382,7 +392,16 @@ def hasura_session(request: Request, response: Response) -> dict[str, str]:
     }
 
 
-@router.put("/auth/password", tags=["auth"], summary="Change your password", status_code=204, dependencies=_ANY_USER)
+@router.put(
+    "/auth/password",
+    tags=["auth"],
+    summary="Change your password",
+    description="Signs out your other sessions and CLI sign-ins. A password an administrator generated "
+    "(`password_must_change` in GET /auth/me) must be replaced here before anything else answers.",
+    status_code=204,
+    dependencies=_ANY_USER,
+)
+@open_before_password_change
 def change_password(body: ChangePasswordRequest, principal: CurrentPrincipal) -> Response:
     _interactive(principal)
     with get_db_pool().connection() as conn:
@@ -499,7 +518,7 @@ def revoke_cli_login(login_id: UUID, principal: CurrentPrincipal) -> Response:
     tags=["auth"],
     summary="The permission catalogue",
     description="Every permission, in its group: system permissions (system roles), project permissions and tool "
-    "permissions (project roles), each tool permission with its tool and workspace.",
+    "permissions (project roles), each tool permission with its tool and workspace, and what each allows.",
     response_model=list[PermissionResponse],
     dependencies=_ANY_USER,
 )
@@ -517,6 +536,7 @@ def list_permissions() -> list[PermissionResponse]:
                 tool=tool,
                 workspace=workspace_of.get(tool) if tool else None,
                 read=tool is not None and permission in TOOLS[tool].read_actions,
+                description=DESCRIPTIONS[permission],
             )
         )
     return result
@@ -564,7 +584,14 @@ def list_users() -> list[dict]:
 
 
 @router.post(
-    "/users", tags=["auth"], summary="Create a user", response_model=UserResponse, status_code=201, dependencies=_USERS
+    "/users",
+    tags=["auth"],
+    summary="Create a user",
+    description="A person's local account gets a generated password, in the response this once (`password`): hand "
+    "it to them, and they choose their own at their first sign-in. Nobody sets another person's password.",
+    response_model=CreatedUserResponse,
+    status_code=201,
+    dependencies=_USERS,
 )
 def create_user(body: CreateUserRequest, principal: CurrentPrincipal) -> dict:
     _interactive(principal)
@@ -577,7 +604,6 @@ def create_user(body: CreateUserRequest, principal: CurrentPrincipal) -> dict:
             display_name=body.display_name,
             email=body.email,
             role=body.role,
-            password=body.password,
             sso_issuer=_sso_issuer() if body.sso else None,
         )
 
@@ -597,6 +623,22 @@ def update_user(user_id: UUID, body: UpdateUserRequest, principal: CurrentPrinci
         changes["sso_issuer"] = _sso_issuer()
     with get_db_pool().connection() as conn:
         return service.update_user(conn, principal, user_id, changes)
+
+
+@router.post(
+    "/users/{user_id}/password",
+    tags=["auth"],
+    summary="Reset a user's password",
+    description="Generates a new password for another person's account, in the response this once: hand it to them, "
+    "and they choose their own at their next sign-in. Their sessions, CLI sign-ins and API tokens end. An account "
+    "waiting for its first single sign-on becomes a local one.",
+    response_model=GeneratedPasswordResponse,
+    dependencies=_USERS,
+)
+def reset_password(user_id: UUID, principal: CurrentPrincipal) -> dict:
+    _interactive(principal)
+    with get_db_pool().connection() as conn:
+        return {"password": service.reset_password(conn, principal, user_id)}
 
 
 @router.delete("/users/{user_id}", tags=["auth"], summary="Delete a user", status_code=204, dependencies=_USERS)
@@ -623,7 +665,7 @@ def list_tokens(principal: CurrentPrincipal) -> list[dict]:
     tags=["auth"],
     summary="Create an API token",
     description="The token is in the response and can't be read again. It acts as you, with your current role and "
-    "projects; `projects` limits it further.",
+    "projects; `project_ids` limits it further.",
     response_model=CreatedTokenResponse,
     status_code=201,
     dependencies=_TOKENS,
@@ -631,7 +673,7 @@ def list_tokens(principal: CurrentPrincipal) -> list[dict]:
 def create_token(body: CreateTokenRequest, principal: CurrentPrincipal) -> dict:
     _interactive(principal)
     with get_db_pool().connection() as conn:
-        return service.create_token(conn, principal.user_id, body.name, body.projects, body.expires_at)
+        return service.create_token(conn, principal.user_id, body.name, body.project_ids, body.expires_at)
 
 
 @router.delete(
@@ -690,7 +732,7 @@ def create_service_token(user_id: UUID, body: CreateTokenRequest, principal: Cur
             # Its system permissions, and in each project its grants: a token for it must not reach data the caller
             # can't (a project they don't reach, a tool they don't hold)
             raise HTTPException(status_code=403, detail="You can't create a token with more access than your own")
-        return service.create_token(conn, user_id, body.name, body.projects, body.expires_at)
+        return service.create_token(conn, user_id, body.name, body.project_ids, body.expires_at)
 
 
 @router.delete(

@@ -37,15 +37,28 @@ async def pool():
     await pool.close()
 
 
-@pytest_asyncio.fixture
-async def project(pool):
-    name = f"pgtest-{uuid4().hex[:12]}"
+async def _new_project(pool):
+    """A new project's id, its dpapi rows deleted after."""
     async with pool.acquire() as conn:
-        await conn.executemany("INSERT INTO projects (name) VALUES ($1)", [(name,), (f"{name}-other",)])
-    yield name
+        project_id = await conn.fetchval(
+            "INSERT INTO projects (name) VALUES ($1) RETURNING id", f"pgtest-{uuid4().hex[:12]}"
+        )
+    yield project_id
     async with pool.acquire() as conn:
         for table in ("dpapi.masterkeys", "dpapi.domain_backup_keys", "dpapi.system_credentials"):
-            await conn.execute(f"DELETE FROM {table} WHERE project = $1", name)
+            await conn.execute(f"DELETE FROM {table} WHERE project_id = $1", project_id)
+
+
+@pytest_asyncio.fixture
+async def project_id(pool):
+    async for project_id in _new_project(pool):
+        yield project_id
+
+
+@pytest_asyncio.fixture
+async def other_project_id(pool):
+    async for project_id in _new_project(pool):
+        yield project_id
 
 
 def file_record(get_file_path) -> MasterKey:
@@ -71,50 +84,50 @@ def backup_key(read_file_text, domain_controller: str | None = None) -> DomainBa
     )
 
 
-async def stored(pool, project) -> MasterKey:
-    return (await PostgresMasterKeyRepository(pool).get_masterkeys(guid=MASTERKEY_GUID, project=project))[0]
+async def stored(pool, project_id) -> MasterKey:
+    return (await PostgresMasterKeyRepository(pool).get_masterkeys(guid=MASTERKEY_GUID, project_id=project_id))[0]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("lsass_first", [False, True])
 async def test_file_and_lsass_records_merge_in_either_order(
-    pool, project, get_file_path, blob_without_entropy, lsass_first
+    pool, project_id, get_file_path, blob_without_entropy, lsass_first
 ):
     async with DpapiManager(storage_backend=pool, auto_decrypt=False) as manager:
         records = [file_record(get_file_path), lsass_record()]
         for record in reversed(records) if lsass_first else records:
-            await manager.upsert_masterkey(record, project=project)
+            await manager.upsert_masterkey(record, project_id=project_id)
 
-        mk = await stored(pool, project)
+        mk = await stored(pool, project_id)
         assert mk.plaintext_key == MASTERKEY_BYTES
         assert mk.encrypted_key_usercred == records[0].encrypted_key_usercred
         assert mk.encrypted_key_backup == records[0].encrypted_key_backup
         assert mk.backup_key_guid == records[0].backup_key_guid
         assert mk.masterkey_type == MasterKeyType.USER
-        assert await manager.decrypt_blob(Blob.from_bytes(blob_without_entropy), project=project)
+        assert await manager.decrypt_blob(Blob.from_bytes(blob_without_entropy), project_id=project_id)
 
 
 @pytest.mark.asyncio
-async def test_repository_sql_merges_without_the_manager(pool, project, get_file_path):
+async def test_repository_sql_merges_without_the_manager(pool, project_id, get_file_path):
     """The SQL alone fills NULL columns and lets 'unknown' yield to a known type."""
     repo = PostgresMasterKeyRepository(pool)
-    await repo.upsert_masterkey(lsass_record(), project=project)
-    await repo.upsert_masterkey(file_record(get_file_path), project=project)
+    await repo.upsert_masterkey(lsass_record(), project_id=project_id)
+    await repo.upsert_masterkey(file_record(get_file_path), project_id=project_id)
 
-    mk = await stored(pool, project)
+    mk = await stored(pool, project_id)
     assert mk.plaintext_key == MASTERKEY_BYTES
     assert mk.encrypted_key_usercred is not None
     assert mk.masterkey_type == MasterKeyType.USER
 
 
 @pytest.mark.asyncio
-async def test_repository_sql_never_overwrites_a_conflicting_row(pool, project, get_file_path):
+async def test_repository_sql_never_overwrites_a_conflicting_row(pool, project_id, get_file_path):
     repo = PostgresMasterKeyRepository(pool)
-    await repo.upsert_masterkey(lsass_record(), project=project)
+    await repo.upsert_masterkey(lsass_record(), project_id=project_id)
     conflicting = file_record(get_file_path).model_copy(update={"plaintext_key": b"\x07" * 64})
-    await repo.upsert_masterkey(conflicting, project=project)
+    await repo.upsert_masterkey(conflicting, project_id=project_id)
 
-    mk = await stored(pool, project)
+    mk = await stored(pool, project_id)
     assert mk.plaintext_key == MASTERKEY_BYTES
     # The whole row is left alone, not only the conflicting column
     assert mk.encrypted_key_usercred is None
@@ -122,20 +135,20 @@ async def test_repository_sql_never_overwrites_a_conflicting_row(pool, project, 
 
 
 @pytest.mark.asyncio
-async def test_conflicting_plaintext_is_rejected_and_first_key_kept(pool, project):
+async def test_conflicting_plaintext_is_rejected_and_first_key_kept(pool, project_id):
     async with DpapiManager(storage_backend=pool, auto_decrypt=False) as manager:
-        await manager.upsert_masterkey(lsass_record(), project=project)
+        await manager.upsert_masterkey(lsass_record(), project_id=project_id)
         with pytest.raises(WriteOnceViolationError):
-            await manager.upsert_masterkey(lsass_record(b"\x07" * 64), project=project)
-        assert (await stored(pool, project)).plaintext_key == MASTERKEY_BYTES
+            await manager.upsert_masterkey(lsass_record(b"\x07" * 64), project_id=project_id)
+        assert (await stored(pool, project_id)).plaintext_key == MASTERKEY_BYTES
 
 
 @pytest.mark.asyncio
-async def test_reingest_is_idempotent_and_publishes_nothing(pool, project, get_file_path):
+async def test_reingest_is_idempotent_and_publishes_nothing(pool, project_id, get_file_path):
     async with DpapiManager(storage_backend=pool, auto_decrypt=False) as manager:
-        await manager.upsert_masterkey(file_record(get_file_path), project=project)
-        await manager.upsert_masterkey(lsass_record(), project=project)
-        before = await stored(pool, project)
+        await manager.upsert_masterkey(file_record(get_file_path), project_id=project_id)
+        await manager.upsert_masterkey(lsass_record(), project_id=project_id)
+        before = await stored(pool, project_id)
 
         events = []
 
@@ -144,38 +157,35 @@ async def test_reingest_is_idempotent_and_publishes_nothing(pool, project, get_f
                 events.append(event)
 
         await manager.subscribe(Recorder())  # ty: ignore[invalid-argument-type]
-        await manager.upsert_masterkey(file_record(get_file_path), project=project)
-        await manager.upsert_masterkey(lsass_record(), project=project)
+        await manager.upsert_masterkey(file_record(get_file_path), project_id=project_id)
+        await manager.upsert_masterkey(lsass_record(), project_id=project_id)
 
-        assert await stored(pool, project) == before
+        assert await stored(pool, project_id) == before
         assert events == []
         async with pool.acquire() as conn:
-            assert await conn.fetchval("SELECT count(*) FROM dpapi.masterkeys WHERE project = $1", project) == 1
+            assert await conn.fetchval("SELECT count(*) FROM dpapi.masterkeys WHERE project_id = $1", project_id) == 1
 
 
 @pytest.mark.asyncio
-async def test_masterkeys_do_not_cross_projects(pool, project):
-    other = f"{project}-other"
-    try:
-        async with DpapiManager(storage_backend=pool, auto_decrypt=False) as manager:
-            await manager.upsert_masterkey(lsass_record(), project=project)
-            await manager.upsert_masterkey(lsass_record(b"\x07" * 64), project=other)  # no conflict across projects
-            assert (await stored(pool, project)).plaintext_key == MASTERKEY_BYTES
-            assert (await stored(pool, other)).plaintext_key == b"\x07" * 64
-    finally:
-        async with pool.acquire() as conn:
-            await conn.execute("DELETE FROM dpapi.masterkeys WHERE project = $1", other)
+async def test_masterkeys_do_not_cross_projects(pool, project_id, other_project_id):
+    async with DpapiManager(storage_backend=pool, auto_decrypt=False) as manager:
+        await manager.upsert_masterkey(lsass_record(), project_id=project_id)
+        await manager.upsert_masterkey(
+            lsass_record(b"\x07" * 64), project_id=other_project_id
+        )  # no conflict across projects
+        assert (await stored(pool, project_id)).plaintext_key == MASTERKEY_BYTES
+        assert (await stored(pool, other_project_id)).plaintext_key == b"\x07" * 64
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("key_first", [True, False])
 async def test_backup_key_decrypts_user_masterkey_in_either_order(
-    pool, project, get_file_path, read_file_text, key_first
+    pool, project_id, get_file_path, read_file_text, key_first
 ):
     async with DpapiManager(storage_backend=pool, auto_decrypt=True) as manager:
         steps = [
-            lambda: manager.upsert_domain_backup_key(backup_key(read_file_text), project=project),
-            lambda: manager.upsert_masterkey(file_record(get_file_path), project=project),
+            lambda: manager.upsert_domain_backup_key(backup_key(read_file_text), project_id=project_id),
+            lambda: manager.upsert_masterkey(file_record(get_file_path), project_id=project_id),
         ]
         for step in steps if key_first else reversed(steps):
             await step()
@@ -185,27 +195,29 @@ async def test_backup_key_decrypts_user_masterkey_in_either_order(
             for task in pending:
                 await task
 
-        assert (await stored(pool, project)).plaintext_key == MASTERKEY_BYTES
+        assert (await stored(pool, project_id)).plaintext_key == MASTERKEY_BYTES
 
 
 @pytest.mark.asyncio
-async def test_backup_key_resubmitted_without_domain_controller(pool, project, read_file_text):
+async def test_backup_key_resubmitted_without_domain_controller(pool, project_id, read_file_text):
     """Re-submitting a stored backup key without its DC (or with it, after a submission without) is a no-op that
     keeps the DC; it used to fail on the write-once WHERE returning no row."""
     repo = PostgresDomainBackupKeyRepository(pool)
     async with DpapiManager(storage_backend=pool, auto_decrypt=False) as manager:
-        key_id = await manager.upsert_domain_backup_key(backup_key(read_file_text), project=project)
-        assert await manager.upsert_domain_backup_key(backup_key(read_file_text, "DC01"), project=project) == key_id
-        assert await manager.upsert_domain_backup_key(backup_key(read_file_text), project=project) == key_id
+        key_id = await manager.upsert_domain_backup_key(backup_key(read_file_text), project_id=project_id)
+        assert (
+            await manager.upsert_domain_backup_key(backup_key(read_file_text, "DC01"), project_id=project_id) == key_id
+        )
+        assert await manager.upsert_domain_backup_key(backup_key(read_file_text), project_id=project_id) == key_id
 
-        keys = await repo.get_backup_keys(project=project)
+        keys = await repo.get_backup_keys(project_id=project_id)
         assert [k.domain_controller for k in keys] == ["DC01"]
 
         with pytest.raises(WriteOnceViolationError):
-            await manager.upsert_domain_backup_key(backup_key(read_file_text, "DC02"), project=project)
+            await manager.upsert_domain_backup_key(backup_key(read_file_text, "DC02"), project_id=project_id)
         with pytest.raises(WriteOnceViolationError):
-            await repo.upsert_backup_key(backup_key(read_file_text, "DC02"), project=project)
-        assert [k.domain_controller for k in await repo.get_backup_keys(project=project)] == ["DC01"]
+            await repo.upsert_backup_key(backup_key(read_file_text, "DC02"), project_id=project_id)
+        assert [k.domain_controller for k in await repo.get_backup_keys(project_id=project_id)] == ["DC01"]
 
 
 def provenance_record(plaintext: bytes, source: PlaintextSource, verified: bool = False) -> MasterKey:
@@ -219,15 +231,17 @@ def provenance_record(plaintext: bytes, source: PlaintextSource, verified: bool 
 
 
 @pytest.mark.asyncio
-async def test_repository_sql_lets_a_verified_plaintext_replace_an_unverified_one(pool, project, get_file_path):
+async def test_repository_sql_lets_a_verified_plaintext_replace_an_unverified_one(pool, project_id, get_file_path):
     repo = PostgresMasterKeyRepository(pool)
-    await repo.upsert_masterkey(file_record(get_file_path), project=project)
-    await repo.upsert_masterkey(provenance_record(b"\x07" * 64, PlaintextSource.DOMAIN_BACKUP_KEY), project=project)
+    await repo.upsert_masterkey(file_record(get_file_path), project_id=project_id)
     await repo.upsert_masterkey(
-        provenance_record(MASTERKEY_BYTES, PlaintextSource.CREDENTIAL, verified=True), project=project
+        provenance_record(b"\x07" * 64, PlaintextSource.DOMAIN_BACKUP_KEY), project_id=project_id
+    )
+    await repo.upsert_masterkey(
+        provenance_record(MASTERKEY_BYTES, PlaintextSource.CREDENTIAL, verified=True), project_id=project_id
     )
 
-    mk = await stored(pool, project)
+    mk = await stored(pool, project_id)
     assert mk.plaintext_key == MASTERKEY_BYTES
     assert mk.plaintext_verified is True
     assert mk.plaintext_source == PlaintextSource.CREDENTIAL
@@ -236,44 +250,46 @@ async def test_repository_sql_lets_a_verified_plaintext_replace_an_unverified_on
 
 
 @pytest.mark.asyncio
-async def test_repository_sql_never_lets_unverified_replace_verified(pool, project):
+async def test_repository_sql_never_lets_unverified_replace_verified(pool, project_id):
     repo = PostgresMasterKeyRepository(pool)
     await repo.upsert_masterkey(
-        provenance_record(MASTERKEY_BYTES, PlaintextSource.CREDENTIAL, verified=True), project=project
+        provenance_record(MASTERKEY_BYTES, PlaintextSource.CREDENTIAL, verified=True), project_id=project_id
     )
-    await repo.upsert_masterkey(provenance_record(b"\x07" * 64, PlaintextSource.LSASS), project=project)
-    await repo.upsert_masterkey(provenance_record(b"\x08" * 64, PlaintextSource.DPAPI_SYSTEM, True), project=project)
+    await repo.upsert_masterkey(provenance_record(b"\x07" * 64, PlaintextSource.LSASS), project_id=project_id)
+    await repo.upsert_masterkey(
+        provenance_record(b"\x08" * 64, PlaintextSource.DPAPI_SYSTEM, True), project_id=project_id
+    )
 
-    mk = await stored(pool, project)
+    mk = await stored(pool, project_id)
     assert mk.plaintext_key == MASTERKEY_BYTES
     assert mk.plaintext_source == PlaintextSource.CREDENTIAL
 
 
 @pytest.mark.asyncio
-async def test_repository_sql_promotes_the_same_key_when_verified(pool, project):
+async def test_repository_sql_promotes_the_same_key_when_verified(pool, project_id):
     repo = PostgresMasterKeyRepository(pool)
-    await repo.upsert_masterkey(provenance_record(MASTERKEY_BYTES, PlaintextSource.LSASS), project=project)
-    assert (await stored(pool, project)).plaintext_verified is False
+    await repo.upsert_masterkey(provenance_record(MASTERKEY_BYTES, PlaintextSource.LSASS), project_id=project_id)
+    assert (await stored(pool, project_id)).plaintext_verified is False
     await repo.upsert_masterkey(
-        provenance_record(MASTERKEY_BYTES, PlaintextSource.DPAPI_SYSTEM, verified=True), project=project
+        provenance_record(MASTERKEY_BYTES, PlaintextSource.DPAPI_SYSTEM, verified=True), project_id=project_id
     )
-    await repo.upsert_masterkey(provenance_record(MASTERKEY_BYTES, PlaintextSource.LSASS), project=project)
+    await repo.upsert_masterkey(provenance_record(MASTERKEY_BYTES, PlaintextSource.LSASS), project_id=project_id)
 
-    mk = await stored(pool, project)
+    mk = await stored(pool, project_id)
     assert mk.plaintext_verified is True
     assert mk.plaintext_source == PlaintextSource.DPAPI_SYSTEM
 
 
 @pytest.mark.asyncio
-async def test_schema_refuses_a_verified_row_from_an_unverifiable_source(pool, project):
+async def test_schema_refuses_a_verified_row_from_an_unverifiable_source(pool, project_id):
     import asyncpg
 
     async with pool.acquire() as conn:
         with pytest.raises(asyncpg.CheckViolationError):
             await conn.execute(
-                "INSERT INTO dpapi.masterkeys (project, guid, plaintext_key, plaintext_key_sha1, plaintext_verified,"
+                "INSERT INTO dpapi.masterkeys (project_id, guid, plaintext_key, plaintext_key_sha1, plaintext_verified,"
                 " plaintext_source) VALUES ($1, $2, $3, $4, TRUE, 'lsass')",
-                project,
+                project_id,
                 str(uuid4()),
                 b"\x01" * 64,
                 b"\x02" * 20,

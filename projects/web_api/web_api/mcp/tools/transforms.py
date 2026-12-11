@@ -41,9 +41,9 @@ def upload_url_prefix(nemesis_url: str) -> str:
     return nemesis_url.rstrip("/") + UPLOAD_PATH
 
 
-def _file_project(object_id: UUID) -> str | None:
+def _file_project(object_id: UUID) -> UUID | None:
     with read_connection() as conn, conn.cursor() as cur:
-        cur.execute("SELECT project FROM files_enriched WHERE object_id = %s", (object_id,))
+        cur.execute("SELECT project_id FROM files_enriched WHERE object_id = %s", (object_id,))
         row = cur.fetchone()
     return row[0] if row else None
 
@@ -106,17 +106,17 @@ async def prepare(
             raise ToolError("text holds characters that are not valid Unicode (lone surrogates).") from None
         arguments["text"] = text
         arguments["file_name"] = file_name or attach.default_file_name(kind, variant, shown_as)
-    project = await asyncio.to_thread(_file_project, oid)
-    if project is None:
+    project_id = await asyncio.to_thread(_file_project, oid)
+    if project_id is None:
         raise ToolError(f"Unknown object_id: {oid}")
     if text is not None:
         summary = f"Attach a {shown_as} document ({kind}{', ' + variant if variant else ''}; {len(text)} characters)"
-        return Prepared(arguments, project, summary + " to one file")
+        return Prepared(arguments, project_id, summary + " to one file")
     summary = f"Attach an uploaded {shown_as} document ({kind}{', ' + variant if variant else ''}) to one file"
     max_bytes = settings.mcp_max_transform_bytes
     return Prepared(
         arguments,
-        project,
+        project_id,
         summary,
         upload=Upload(
             url=upload_url_prefix(settings.nemesis_url),

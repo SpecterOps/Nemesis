@@ -20,7 +20,7 @@ vi.mock('@/utils/api', async (importOriginal) => ({
 // What the signed-in user holds in the active project
 const me = vi.hoisted(() => ({ held: /** @type {string[]} */ ([]) }));
 vi.mock('@/contexts/UserContext', () => ({
-  useUser: () => ({ project: 'red-team', can: (/** @type {string[]} */ ...names) => names.every((n) => me.held.includes(n)) }),
+  useUser: () => ({ projectId: 'id-red-team', can: (/** @type {string[]} */ ...names) => names.every((n) => me.held.includes(n)) }),
 }));
 
 const OBJECT_ID = '11111111-2222-3333-4444-555555555555';
@@ -36,11 +36,13 @@ const action = (overrides = {}) => ({
   username: 'alice',
   principal_kind: 'user',
   credential_kind: 'api',
-  token_projects: null,
+  token_project_ids: null,
+  token_project_names: null,
   client_label: 'claude-code',
   agent_name: null,
   agent_run_id: null,
-  project: 'red-team',
+  project_id: 'id-red-team',
+  project_name: 'red-team',
   policy: 'approve',
   status: 'pending',
   running: false,

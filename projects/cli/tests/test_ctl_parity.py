@@ -248,6 +248,7 @@ def run_both(tmp_path, stub_path, args, *, env_content, extra_env=None, toml=Non
         ["start", "dev"],
         ["start", "prod", "--monitoring", "--llm"],
         ["start", "dev", "--llm"],
+        ["start", "dev", "--seed"],
         ["stop", "prod"],
         ["stop", "prod", "--monitoring", "--llm"],
         ["clean", "dev", "--monitoring"],
@@ -260,6 +261,14 @@ def test_same_docker_calls_and_env(tmp_path, stub_path, args):
     assert bash["rc"] == 0
     assert py == bash
     assert bash["calls"]  # the stub was actually reached
+
+
+@pytest.mark.parametrize("args", [["start", "prod", "--seed"], ["stop", "dev", "--seed"]], ids=" ".join)
+def test_script_seeds_the_development_accounts_on_a_dev_start_only(tmp_path, stub_path, args):
+    proc, calls, _ = run_script(tmp_path, stub_path, args)
+    assert proc.returncode == 1
+    assert "--seed flag can only be used with 'start dev'" in proc.stderr
+    assert calls == ""
 
 
 def test_same_result_with_phoenix_env(tmp_path, stub_path):

@@ -149,7 +149,7 @@ class DotNetAnalyzer(EnrichmentModule):
 
             # publish a `dotnet-input` message for the process-heavy decompilation and InspectAssembly analysis in `dotnet_service`
             dotnet_input = DotNetInput(
-                object_id=object_id, file_name=file_enriched.file_name, project=file_enriched.project
+                object_id=object_id, file_name=file_enriched.file_name, project_id=file_enriched.project_id
             )
             async with DaprClient() as client:
                 await client.publish_event(
@@ -165,7 +165,9 @@ class DotNetAnalyzer(EnrichmentModule):
             if file_path:
                 enrichment.results = {"parsed": parse_dotnet_assembly(file_path)}
             else:
-                async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
+                async with self.storage.download(
+                    file_enriched.object_id, project_id=file_enriched.project_id
+                ) as temp_file:
                     enrichment.results = {"parsed": parse_dotnet_assembly(temp_file.name)}
 
             return enrichment

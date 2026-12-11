@@ -21,7 +21,7 @@ def trigger_tables(trigger: str, function: str) -> set[str]:
     ):
         if f"TRIGGER {trigger} " in body and f"{function}()" in body:
             found |= set(re.findall(r"'([a-z_.]+)'", array))
-    single = rf"TRIGGER {trigger} BEFORE [A-Za-z ]+ ON ([a-z_.]+) '?\s*'?FOR EACH ROW EXECUTE FUNCTION {function}\(\)"
+    single = rf"TRIGGER {trigger} BEFORE [A-Za-z_ ]+ ON ([a-z_.]+) '?\s*'?FOR EACH ROW EXECUTE FUNCTION {function}\(\)"
     return found | set(re.findall(single, SCHEMA))
 
 
@@ -33,8 +33,8 @@ def test_every_table_is_declared_once():
 
 @pytest.mark.parametrize("table", PROJECT_DATA, ids=lambda t: t.name)
 def test_project_data_names_its_project(table):
-    column = table_columns(table.name)["project"]
-    assert "NOT NULL" in column and "REFERENCES projects(name)" in column
+    column = table_columns(table.name)["project_id"]
+    assert "NOT NULL" in column and "REFERENCES projects(id)" in column
     assert "ON DELETE" not in column  # a project's data is deleted by housekeeping, never by deleting the project
 
 
@@ -42,7 +42,7 @@ def test_nothing_else_cascades_from_a_project_but_its_shell():
     cascading = set()
     for name in schema_tables():
         match = re.search(rf"CREATE TABLE (?:IF NOT EXISTS )?{re.escape(name)} \((.*?)\n\);", SCHEMA, re.S)
-        if match and re.search(r"REFERENCES projects\(name\) ON DELETE CASCADE", match.group(1)):
+        if match and re.search(r"REFERENCES projects\(id\) ON DELETE CASCADE", match.group(1)):
             cascading.add(name)
     assert cascading <= {t.name for t in TABLES if t.retention is Retention.SHELL}
 
@@ -58,7 +58,7 @@ def test_copied_projects_have_the_trigger_that_copies_them():
     assert trigger_tables("a_set_project", "set_project_from_file") == from_file
     assert trigger_tables("a_set_project", "set_project_from_finding") == from_finding
     # On insert and on any update of the column: Hasura's update permissions cover every column
-    assert SCHEMA.count("TRIGGER a_set_project BEFORE INSERT OR UPDATE OF project ON") == 2
+    assert SCHEMA.count("TRIGGER a_set_project BEFORE INSERT OR UPDATE OF project_id ON") == 2
     assert "TRIGGER a_set_project BEFORE INSERT ON" not in SCHEMA
     for table in (*from_file, *from_finding):
         key = "finding_id" if table in from_finding else "object_id"

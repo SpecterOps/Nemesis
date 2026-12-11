@@ -50,10 +50,10 @@ Each project's files are encrypted in the object store with the project's own 25
 
 ## What makes the deletion complete
 
-- **Every row names its project.** Each table that holds project data has a `project` column. Rows that describe a file or a finding (enrichments, transforms, findings, triage history, extracted text, feedback, view history) take it from that file or finding in the database, whatever the writer sent.
+- **Every row names its project.** Each table that holds project data has a `project_id` column. Rows that describe a file or a finding (enrichments, transforms, findings, triage history, extracted text, feedback, view history) take it from that file or finding in the database, whatever the writer sent.
 - **Every table is declared.** `libs/common/common/data_registry.py` lists each table as project data, as part of what stays of a project (its name, dates, grants, access history and deletion record), or as belonging to the deployment. Housekeeping deletes from that list, and a test fails when the schema has a table the list doesn't.
 - **A claimed project takes no more data.** From the moment deletion starts, the database refuses every insert and update of the project's rows and a new key for it, so processing that was still running can't put back what was deleted. The services acknowledge that project's queued messages without working on them.
-- **Every message names its project.** Each pub/sub message carries `project`, so a project's queued messages can be told apart and removed; a test fails when a message type doesn't. Dead-lettered messages are dropped after 7 days in any case.
+- **Every message names its project.** Each pub/sub message carries `project_id`, so a project's queued messages can be told apart and removed; a test fails when a message type doesn't. Dead-lettered messages are dropped after 7 days in any case.
 - **Every store is declared.** The data registry also lists the stores outside the tables (objects, workflow state, queues, scratch files), and a test fails when housekeeping can't check one of them.
 
 ## Configuration
@@ -71,5 +71,5 @@ Each project's files are encrypted in the object store with the project's own 25
 
 Through web-api:
 
-- `PATCH /api/projects/{name}`: change `ends_at`, `raw_retention_days` (`confirm_name` when the dates are already past)
-- `POST /api/projects/{name}/expunge`: delete the project's data at the next run, whatever its dates (`confirm_name` required)
+- `PATCH /api/projects/{project_id}`: change `ends_at`, `raw_retention_days` (`confirm_name` when the dates are already past)
+- `POST /api/projects/{project_id}/expunge`: delete the project's data at the next run, whatever its dates (`confirm_name` required)

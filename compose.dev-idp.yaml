@@ -19,8 +19,9 @@ services:
       - NEMESIS_ALLOW_HTTP_AUTH=true
       # The realm adds the audience nemesis-api to its access tokens: accept them as API credentials
       - OIDC_ACCEPT_ACCESS_TOKENS=true
-      # The realm's groups; the first entry with a group the user is in gives the role
-      - 'OIDC_GROUP_ROLE_MAP={"nemesis-admins": "Admin", "nemesis-managers": "Manager", "nemesis-operators": "Operator"}'
+      # The realm's groups to system roles; the first entry with a group the user is in gives the role. Project roles
+      # (Lead, Operator, ...) are given by grants in Nemesis, never by the provider
+      - 'OIDC_GROUP_ROLE_MAP={"nemesis-admins": "Admin", "nemesis-managers": "Pm", "nemesis-operators": "Operator"}'
 
 networks:
   dev-idp:

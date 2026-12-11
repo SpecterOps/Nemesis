@@ -88,7 +88,7 @@ rule shadow_file
         else:
             num_bytes = min(file_enriched.size, self.scan_limit)
             file_bytes = await self.storage.download_bytes(
-                file_enriched.object_id, length=num_bytes, project=file_enriched.project
+                file_enriched.object_id, length=num_bytes, project_id=file_enriched.project_id
             )
 
         # Verify shadow file format using YARA
@@ -230,7 +230,9 @@ rule shadow_file
                     tmp_display_file.write(display)
                     tmp_display_file.flush()
 
-                    object_id = await self.storage.upload_file(tmp_display_file.name, project=file_enriched.project)
+                    object_id = await self.storage.upload_file(
+                        tmp_display_file.name, project_id=file_enriched.project_id
+                    )
 
                     displayable_parsed = Transform(
                         type="displayable_parsed",
@@ -266,7 +268,9 @@ rule shadow_file
             if file_path:
                 return await self._analyze_shadow(file_path, file_enriched)
             else:
-                async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
+                async with self.storage.download(
+                    file_enriched.object_id, project_id=file_enriched.project_id
+                ) as temp_file:
                     return await self._analyze_shadow(temp_file.name, file_enriched)
 
         except Exception:

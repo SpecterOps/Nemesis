@@ -1,7 +1,11 @@
 """Cancelling a project's workflows (housekeeping's expunge)."""
 
+from uuid import UUID
+
 import grpc
 import pytest
+
+PROJECT_ID = UUID("a0000000-0000-4000-8000-000000000001")
 
 
 class _RpcError(grpc.RpcError):
@@ -64,10 +68,10 @@ async def test_cancel_project_workflows_terminates_running_and_purges_everything
     )
     pool = _RowsPool([{"wf_id": w} for w in states])
 
-    assert await cancel_project_workflows(pool, client, "alpha", ["W", "X"]) == 0  # ty: ignore[invalid-argument-type]
+    assert await cancel_project_workflows(pool, client, PROJECT_ID, ["W", "X"]) == 0  # ty: ignore[invalid-argument-type]
     sql, args = pool.calls[0]
-    assert "project = $1" in sql and "UPDATE" not in sql  # a closed project's rows can't be changed
-    assert args == ("alpha", ["W.%", "X.%"])
+    assert "project_id = $1" in sql and "UPDATE" not in sql  # a closed project's rows can't be changed
+    assert args == (PROJECT_ID, ["W.%", "X.%"])
     client.terminate_workflow.assert_called_once_with("W.p.1", recursive=True)
     client.wait_for_workflow_completion.assert_awaited_once()
     assert [c.args for c in client.purge_workflow.call_args_list] == [("W.p.1",), ("W.p.2",)]
@@ -89,4 +93,4 @@ async def test_cancel_project_workflows_counts_what_it_could_not_purge():
         RuntimeError("boom"),
     ]
     pool = _RowsPool([{"wf_id": "W.p.1"}, {"wf_id": "W.p.2"}, {"wf_id": "W.p.3"}])
-    assert await cancel_project_workflows(pool, client, "alpha", ["W"]) == 2  # ty: ignore[invalid-argument-type]
+    assert await cancel_project_workflows(pool, client, PROJECT_ID, ["W"]) == 2  # ty: ignore[invalid-argument-type]

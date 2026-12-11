@@ -1,5 +1,6 @@
 """web_api.auth.service and passwords: signing in, lockout, and the rules for managing users, roles and tokens."""
 
+import re
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
 from uuid import UUID
@@ -7,7 +8,6 @@ from uuid import UUID
 import pytest
 from auth_helpers import ADMIN, make_principal
 from common.auth.permissions import Permission
-from common.auth.roles import ADMIN as ADMIN_ROLE
 from common.auth.roles import SEEDED_ROLES
 from common.auth.tokens import TokenKind, token_hash, token_kind
 from common.workspaces import SWITCHES
@@ -15,9 +15,12 @@ from fake_db import FakePool
 from fastapi import HTTPException
 from psycopg.errors import ForeignKeyViolation, RestrictViolation
 from web_api.auth import service
-from web_api.auth.passwords import hash_password, verify_password
+from web_api.auth.passwords import generate_password, hash_password, verify_password
 
 UID = UUID("00000000-0000-0000-0000-0000000000bb")
+ALPHA = UUID("00000000-0000-0000-0000-0000000000a1")
+BETA = UUID("00000000-0000-0000-0000-0000000000b2")
+TYPO = UUID("00000000-0000-0000-0000-0000000000f0")
 RID = UUID("00000000-0000-0000-0000-0000000000cc")
 PASSWORD = "correct horse battery staple"
 HASH = hash_password(PASSWORD)
@@ -39,14 +42,15 @@ def user_row(
     user_id=UID,
     username="bob",
     kind="user",
-    role="Member",
+    role="Operator",
     permissions=("tokens:Manage",),
     disabled=False,
     sso_pending=False,
+    must_change=False,
 ):
     return (
         user_id, username, kind, username, None, role, disabled, not sso_pending, False, False, None, NOW,
-        list(permissions), sso_pending,
+        list(permissions), sso_pending, must_change,
     )  # fmt: skip
 
 
@@ -156,6 +160,13 @@ def test_logout_with_an_api_token_leaves_the_token_alone():
     assert pool.executed == []
 
 
+def test_change_own_password_needs_another_password_than_the_current_one():
+    conn, pool = conn_for([])
+    with pytest.raises(HTTPException) as e:
+        service.change_own_password(conn, ADMIN, PASSWORD, PASSWORD)
+    assert e.value.status_code == 422 and pool.executed == []
+
+
 def test_change_own_password_checks_the_current_one():
     conn, pool = conn_for([[(HASH,)]])
     with pytest.raises(HTTPException) as e:
@@ -169,6 +180,8 @@ def test_change_own_password_signs_out_the_other_sessions():
     service.change_own_password(conn, ADMIN, PASSWORD, "a brand new password")
     new_hash = pool.executed[1][1][0]
     assert verify_password(new_hash, "a brand new password")
+    # A password an administrator generated is replaced: the rest of Nemesis opens to them
+    assert "password_must_change = FALSE" in pool.executed[1][0]
     delete_sql, delete_params = pool.executed[2]
     assert "DELETE FROM auth.sessions" in delete_sql and "token_sha256 <> %s" in delete_sql
     assert delete_params == (ADMIN.user_id, ADMIN.credential_id)
@@ -200,21 +213,21 @@ def test_sync_builtin_roles_writes_the_missing_roles_with_their_permissions_and_
     assert per_project == [(name, tool.default_in_project) for name, tool in SWITCHES.items()]
 
 
-def test_sync_builtin_roles_leaves_existing_roles_alone_except_the_system_role_admin():
-    """Seeded roles can be edited: a restart must not undo that. Admin always holds every system permission."""
+def test_sync_builtin_roles_rewrites_every_seeded_role_as_the_code_defines_it():
+    """Seeded roles can't be edited: each start writes them again, existing ones included."""
     results = [[]]
     for role in SEEDED_ROLES:
-        results.append([])  # already there
-        if role.name == ADMIN_ROLE:
-            results += [[(RID,)], [], *[[] for _ in role.permissions]]
+        results += [[(RID,)], [], *[[] for _ in role.permissions]]
     results += [[]] * (2 * len(SWITCHES))
     conn, pool = conn_for(results)
 
     service.sync_builtin_roles(conn)
 
-    rewritten = {params[0] for sql, params in pool.executed if "DELETE FROM auth.role_permissions" in sql}
-    assert rewritten == {RID}
-    assert any(sql.startswith("UPDATE auth.roles") for sql, _ in pool.executed)
+    upserts = [" ".join(sql.split()) for sql, _ in pool.executed if "INSERT INTO auth.roles" in sql]
+    assert len(upserts) == len(SEEDED_ROLES)
+    assert all("ON CONFLICT (name, kind) DO UPDATE SET description = EXCLUDED.description" in sql for sql in upserts)
+    rewritten = [sql for sql, _ in pool.executed if "DELETE FROM auth.role_permissions" in sql]
+    assert len(rewritten) == len(SEEDED_ROLES)
 
 
 def test_the_bootstrap_admin_gets_a_global_lead_grant_once():
@@ -222,9 +235,9 @@ def test_the_bootstrap_admin_gets_a_global_lead_grant_once():
     service.ensure_bootstrap_admin(conn, "nemesis", PASSWORD)
     sql, params = pool.executed[3]
     statement = " ".join(sql.split())
-    assert statement.startswith("INSERT INTO auth.grants (project, user_id, role_id, retention_access, changed_by)")
+    assert statement.startswith("INSERT INTO auth.grants (project_id, user_id, role_id, retention_access, changed_by)")
     assert "SELECT NULL, u.id, r.id, TRUE" in statement
-    assert "NOT EXISTS (SELECT 1 FROM auth.grants g WHERE g.user_id = u.id AND g.project IS NULL)" in statement
+    assert "NOT EXISTS (SELECT 1 FROM auth.grants g WHERE g.user_id = u.id AND g.project_id IS NULL)" in statement
     assert params == {"user": "nemesis", "role": "Lead", "kind": "project"}
 
 
@@ -332,14 +345,12 @@ def test_the_system_role_admin_cannot_be_changed():
     assert len(pool.executed) == 1
 
 
-def test_other_seeded_roles_can_be_changed():
-    row = role_row(name="Operator", builtin=True, kind="project", permissions=("files:List",))
-    conn, pool = conn_for([[row], [], [], [], [row]])
-    service.update_role(conn, ADMIN, RID, None, ["files:List", "files:View"])
-    assert [p[1] for sql, p in pool.executed if "INSERT INTO auth.role_permissions" in sql] == [
-        "files:List",
-        "files:View",
-    ]
+def test_seeded_roles_cannot_be_changed():
+    conn, pool = conn_for([[role_row(name="Operator", builtin=True, kind="project", permissions=("files:List",))]])
+    with pytest.raises(HTTPException) as e:
+        service.update_role(conn, ADMIN, RID, "mine now", ["files:List", "files:View"])
+    assert e.value.status_code == 409
+    assert len(pool.executed) == 1
 
 
 def test_seeded_roles_cannot_be_deleted():
@@ -381,28 +392,34 @@ def test_unknown_role_is_404():
 # --- users ---------------------------------------------------------------------------------------------------
 
 
-def test_create_user_hashes_the_password_and_assigns_the_role():
-    conn, pool = conn_for([[(RID, ["tokens:Manage"])], [(UID,)], [user_row()]])
+def test_create_user_generates_a_password_its_user_must_change_and_assigns_the_role():
+    conn, pool = conn_for([[(RID, ["tokens:Manage"])], [(UID,)], [user_row(must_change=True)]])
 
-    user = service.create_user(
-        conn, ADMIN, username=" bob ", kind="user", display_name="", email=None, role="Member", password=PASSWORD
-    )
+    user = service.create_user(conn, ADMIN, username=" bob ", kind="user", display_name="", email=None, role="Operator")
 
     params = pool.executed[1][1]
-    assert params[0] == "bob" and params[1] == "user" and params[2] == "bob" and params[5] == RID
-    assert verify_password(params[4], PASSWORD)
-    assert user["username"] == "bob" and "password_hash" not in user
+    assert params[0] == "bob" and params[1] == "user" and params[2] == "bob" and params[6] == RID
+    assert re.fullmatch(r"([A-Za-z2-9]{5}-){3}[A-Za-z2-9]{5}", user["password"])
+    assert verify_password(params[4], user["password"]) and params[5] is True
+    assert user["username"] == "bob" and "password_hash" not in user and user["password_must_change"] is True
+
+
+def test_generated_passwords_differ_and_avoid_lookalike_characters():
+    passwords = {generate_password() for _ in range(200)}
+    assert len(passwords) == 200
+    assert not set("".join(passwords)) & set("0O1lI")
 
 
 def test_create_user_for_single_sign_on_waits_for_the_persons_email_address():
     conn, pool = conn_for([[(RID, ["tokens:Manage"])], [(UID,)], [user_row(sso_pending=True)]])
     user = service.create_user(
-        conn, ADMIN, username="bob", kind="user", display_name="", email=" Bob@Example.test ", role="Member",
-        password=None, sso_issuer="https://idp.example.test",
+        conn, ADMIN, username="bob", kind="user", display_name="", email=" Bob@Example.test ", role="Operator",
+        sso_issuer="https://idp.example.test",
     )  # fmt: skip
     params = pool.executed[1][1]
-    assert params[3] == "Bob@Example.test" and params[4] is None and params[6:] == (True, "https://idp.example.test")
-    assert user["sso_pending"] is True and user["has_password"] is False
+    assert params[3] == "Bob@Example.test" and params[4] is None and params[5] is False
+    assert params[7:] == (True, "https://idp.example.test")
+    assert user["sso_pending"] is True and user["has_password"] is False and user["password"] is None
 
 
 @pytest.mark.parametrize(
@@ -415,22 +432,21 @@ def test_create_user_for_single_sign_on_waits_for_the_persons_email_address():
         {"email": "b\u00f6b@example.test"},
         {"email": "bob@\u0130bm.example"},
         {"email": "a" * 243 + "@example.test"},
-        {"email": "bob@example.test", "password": PASSWORD},
         {"email": "bob@example.test", "kind": "service"},
     ],
 )
 def test_create_user_for_single_sign_on_needs_an_address_and_takes_no_password(fields):
     conn, pool = conn_for([])
-    values = {"username": "bob", "kind": "user", "display_name": "", "email": None, "role": None, "password": None}
+    values = {"username": "bob", "kind": "user", "display_name": "", "email": None, "role": None}
     with pytest.raises(HTTPException) as e:
         service.create_user(conn, ADMIN, **{**values, **fields}, sso_issuer="https://idp.example.test")
     assert e.value.status_code == 422 and pool.executed == []
 
 
-def test_a_password_set_on_a_waiting_account_makes_it_local():
+def test_a_password_reset_on_a_waiting_account_makes_it_local():
     """With a password someone can sign in to it: a single sign-on must no longer be able to take it."""
-    conn, pool = conn_for([[user_row(sso_pending=True)], [], [], [], [], [user_row()]])
-    service.update_user(conn, ADMIN, UID, {"password": PASSWORD})
+    conn, pool = conn_for([[user_row(sso_pending=True)], [], [], [], [], []])
+    service.reset_password(conn, ADMIN, UID)
     sql = next(sql for sql, _ in pool.executed if "password_hash = %s" in sql)
     assert "sso_pending = FALSE, sso_pending_issuer = NULL" in sql
 
@@ -441,7 +457,7 @@ def test_moving_a_local_account_to_single_sign_on_removes_every_way_in():
     )
     service.update_user(conn, ADMIN, UID, {"sso_issuer": "https://idp.example.test"})
     done = sql_of(pool)
-    assert any("password_hash = NULL, sso_pending = TRUE, sso_pending_issuer = %s" in sql for sql in done)
+    assert any("password_hash = NULL, password_must_change = FALSE, sso_pending = TRUE" in sql for sql in done)
     assert any(sql.startswith("DELETE FROM auth.sessions WHERE user_id = %s") for sql in done)
     assert any(sql.startswith("UPDATE auth.api_tokens SET revoked_at = now() WHERE user_id = %s") for sql in done)
     assert any(sql.startswith("UPDATE auth.cli_logins SET revoked_at") for sql in done)
@@ -453,7 +469,6 @@ def test_moving_a_local_account_to_single_sign_on_removes_every_way_in():
     [
         ({"email": None}, {}, 422),
         ({"email": "b\u00f6b@example.test"}, {}, 422),
-        ({"email": "bob@example.test"}, {"password": PASSWORD}, 422),
         ({"email": "bob@example.test", "kind": "service"}, {}, 409),
         ({"email": "bob@example.test", "sso": True}, {}, 409),
         ({"email": "bob@example.test", "sso_pending": True}, {}, 409),
@@ -479,7 +494,6 @@ def test_a_service_account_has_no_email_address():
             display_name="",
             email="ci@example.test",
             role=None,
-            password=None,
         )
     assert e.value.status_code == 422 and pool.executed == []
     conn, pool = conn_for([[local_user_row(kind="service")]])
@@ -500,9 +514,7 @@ def test_create_user_refuses_a_role_beyond_the_callers_permissions():
     caller = make_principal(Permission.USERS_MANAGE, Permission.TOKENS_MANAGE)
     conn, pool = conn_for([[(RID, ["tokens:Manage", "roles:Manage"])]])
     with pytest.raises(HTTPException) as e:
-        service.create_user(
-            conn, caller, username="eve", kind="user", display_name="", email=None, role="Admin", password=PASSWORD
-        )
+        service.create_user(conn, caller, username="eve", kind="user", display_name="", email=None, role="Admin")
     assert e.value.status_code == 403
     assert len(pool.executed) == 1  # nothing was written
 
@@ -510,32 +522,35 @@ def test_create_user_refuses_a_role_beyond_the_callers_permissions():
 def test_create_user_refuses_an_unknown_role():
     conn, _ = conn_for([[]])
     with pytest.raises(HTTPException) as e:
-        service.create_user(
-            conn, ADMIN, username="eve", kind="user", display_name="", email=None, role="Ghost", password=PASSWORD
-        )
+        service.create_user(conn, ADMIN, username="eve", kind="user", display_name="", email=None, role="Ghost")
     assert e.value.status_code == 422
 
 
-def test_a_service_account_cannot_be_given_a_password():
-    conn, pool = conn_for([])
+def test_a_service_account_gets_no_password():
+    conn, pool = conn_for([[(UID,)], [user_row(kind="service")]])
+    user = service.create_user(conn, ADMIN, username="bot", kind="service", display_name="", email=None, role=None)
+    params = pool.executed[0][1]
+    assert params[4] is None and params[5] is False and user["password"] is None
+    conn, pool = conn_for([[local_user_row(kind="service")]])
     with pytest.raises(HTTPException) as e:
-        service.create_user(
-            conn, ADMIN, username="bot", kind="service", display_name="", email=None, role=None, password=PASSWORD
-        )
-    assert e.value.status_code == 422
-    assert pool.executed == []
+        service.reset_password(conn, ADMIN, UID)
+    assert e.value.status_code == 422 and len(pool.executed) == 1
 
 
 def test_update_user_cannot_touch_an_account_with_more_access_than_the_caller():
     caller = make_principal(Permission.USERS_MANAGE)
-    conn, pool = conn_for([[user_row(permissions=("users:Manage", "roles:Manage"))]])
-    with pytest.raises(HTTPException) as e:
-        service.update_user(conn, caller, UID, {"password": "a brand new password"})
-    assert e.value.status_code == 403
-    assert len(pool.executed) == 1
+    for change in (
+        lambda conn: service.update_user(conn, caller, UID, {"disabled": True}),
+        lambda conn: service.reset_password(conn, caller, UID),
+    ):
+        conn, pool = conn_for([[user_row(permissions=("users:Manage", "roles:Manage"))]])
+        with pytest.raises(HTTPException) as e:
+            change(conn)
+        assert e.value.status_code == 403
+        assert len(pool.executed) == 1
 
 
-@pytest.mark.parametrize("changes", [{"disabled": True}, {"role": "Member"}, {"role": None}])
+@pytest.mark.parametrize("changes", [{"disabled": True}, {"role": "Operator"}, {"role": None}])
 def test_update_user_refuses_disabling_or_re_roling_yourself(changes):
     conn, pool = conn_for([[user_row(user_id=ADMIN.user_id, permissions=())]])
     with pytest.raises(HTTPException) as e:
@@ -553,27 +568,40 @@ def test_disabling_a_user_ends_their_sessions_and_removes_their_connections_to_o
     statements = sql_of(pool)
     assert "SET disabled = %s" in statements[1]
     assert statements[2].startswith("DELETE FROM auth.sessions WHERE user_id = %s")
-    assert pool.executed[2][1] == (UID, "")
+    assert pool.executed[2][1] == (UID,)
     assert statements[3].startswith("UPDATE auth.cli_logins SET revoked_at = now()")
     assert statements[4] == "DELETE FROM auth.user_connections WHERE user_id = %s" and pool.executed[4][1] == (UID,)
 
 
 def test_enabling_a_user_or_resetting_a_password_leaves_their_connections():
-    for changes, writes in (({"disabled": False}, 1), ({"password": "a brand new password"}, 4)):
-        conn, pool = conn_for([[user_row()], *([[]] * writes), [user_row()]])
-        service.update_user(conn, ADMIN, UID, changes)
-        assert not [sql for sql in sql_of(pool) if "user_connections" in sql]
+    conn, pool = conn_for([[user_row()], [], [user_row()]])
+    service.update_user(conn, ADMIN, UID, {"disabled": False})
+    assert not [sql for sql in sql_of(pool) if "user_connections" in sql]
+    conn, pool = conn_for([[user_row()], [], [], [], [], []])
+    service.reset_password(conn, ADMIN, UID)
+    assert not [sql for sql in sql_of(pool) if "user_connections" in sql]
 
 
-def test_resetting_a_password_clears_the_lock_and_ends_their_sessions():
-    conn, pool = conn_for([[user_row()], [], [], [], [], [user_row()]])
-    service.update_user(conn, ADMIN, UID, {"password": "a brand new password"})
+def test_resetting_a_password_generates_one_to_change_clears_the_lock_and_ends_every_way_in():
+    conn, pool = conn_for([[user_row()], [], [], [], [], []])
+    password = service.reset_password(conn, ADMIN, UID)
     sql, params = pool.executed[1]
+    assert "password_must_change = TRUE" in sql
     assert "failed_logins = 0, locked_until = NULL" in " ".join(sql.split())
-    assert verify_password(params[0], "a brand new password")
+    assert verify_password(params[0], password)
     assert pool.executed[2] == ("DELETE FROM auth.login_failures WHERE user_id = %s", (UID,))
-    assert "DELETE FROM auth.sessions" in pool.executed[3][0]
+    assert pool.executed[3] == ("DELETE FROM auth.sessions WHERE user_id = %s", (UID,))
     assert "UPDATE auth.cli_logins SET revoked_at" in pool.executed[4][0]
+    # Whoever knew the old password may have made API tokens with it
+    assert pool.executed[5][0].startswith("UPDATE auth.api_tokens SET revoked_at = now() WHERE user_id = %s")
+    assert pool.executed[5][1] == (UID,)
+
+
+def test_nobody_resets_their_own_password():
+    conn, pool = conn_for([[user_row(user_id=ADMIN.user_id, permissions=())]])
+    with pytest.raises(HTTPException) as e:
+        service.reset_password(conn, ADMIN, ADMIN.user_id)
+    assert e.value.status_code == 409 and len(pool.executed) == 1
 
 
 def test_removing_a_role_sets_it_to_null():
@@ -606,40 +634,43 @@ def test_delete_user_deletes():
 
 def test_create_token_returns_the_token_once_and_stores_its_hash():
     expires = NOW + timedelta(days=30)
-    conn, pool = conn_for([[("alpha",)], [(RID, "ci", ["alpha"], NOW, expires, None, None)]])
+    conn, pool = conn_for([[(ALPHA,)], [(RID,)], [(RID, "ci", [ALPHA], ["alpha"], NOW, expires, None, None)]])
 
-    created = service.create_token(conn, UID, " ci ", ["alpha"], expires)
+    created = service.create_token(conn, UID, " ci ", [ALPHA], expires)
 
     token = created["token"]
     assert token_kind(token) is TokenKind.API
-    assert pool.executed[0][1] == (UID, ["alpha"])  # the owner's projects are checked first
+    assert pool.executed[0][1] == (UID, [ALPHA])  # the owner's projects are checked first
     params = pool.executed[1][1]
-    assert params == (token_hash(token), UID, "ci", ["alpha"], expires)
-    assert created["projects"] == ["alpha"] and created["expires_at"] == expires
+    assert params == (token_hash(token), UID, "ci", [ALPHA], expires)
+    assert pool.executed[2][1] == (RID,)  # read back with its project names
+    assert created["project_ids"] == [ALPHA] and created["project_names"] == ["alpha"]
+    assert created["expires_at"] == expires
 
 
 def test_create_token_without_a_project_list_checks_nothing():
-    conn, pool = conn_for([[(RID, "ci", None, NOW, None, None, None)]])
-    assert service.create_token(conn, UID, "ci", None, None)["projects"] is None
-    assert len(pool.executed) == 1
+    conn, pool = conn_for([[(RID,)], [(RID, "ci", None, None, NOW, None, None, None)]])
+    created = service.create_token(conn, UID, "ci", None, None)
+    assert created["project_ids"] is None and created["project_names"] is None
+    assert len(pool.executed) == 2
 
 
 def test_create_token_rejects_a_project_its_owner_is_not_assigned_to():
-    conn, pool = conn_for([[("alpha",)]])
+    conn, pool = conn_for([[(ALPHA,)]])
     with pytest.raises(HTTPException) as e:
-        service.create_token(conn, UID, "ci", ["alpha", "beta", "typo"], None)
-    assert e.value.status_code == 422 and "beta, typo" in e.value.detail
+        service.create_token(conn, UID, "ci", [ALPHA, BETA, TYPO], None)
+    assert e.value.status_code == 422 and f"{BETA}, {TYPO}" in e.value.detail
     assert len(pool.executed) == 1  # nothing was stored
     # Checked against the owner's projects (auth.project_access: where their grants give them access now)
     sql, params = pool.executed[0]
-    assert "FROM auth.project_access WHERE user_id = %s" in sql and params == (UID, ["alpha", "beta", "typo"])
+    assert "FROM auth.project_access WHERE user_id = %s" in sql and params == (UID, [ALPHA, BETA, TYPO])
 
 
 def test_list_tokens_never_includes_token_material():
-    conn, pool = conn_for([[(RID, "ci", None, NOW, None, None, None)]])
+    conn, pool = conn_for([[(RID, "ci", None, None, NOW, None, None, None)]])
     (listed,) = service.list_tokens(conn, UID)
     assert "token" not in listed and "token_sha256" not in pool.executed[0][0]
-    assert listed["projects"] is None
+    assert listed["project_ids"] is None
 
 
 def test_revoke_token_is_scoped_to_its_owner():
@@ -694,41 +725,41 @@ def test_a_role_assigned_to_users_cannot_be_deleted(error):
 
 def test_get_me_names_the_active_project_only_while_the_user_reaches_it():
     ends = NOW + timedelta(days=30)
-    mine = [("alpha", RID, "active", ends, ends, ends, ["files:List", "assistants:Chat"])]
-    conn, pool = conn_for([[user_row()], mine, [("alpha",)]])
+    mine = [(ALPHA, "alpha", "active", ends, ends, ends, ["files:List", "assistants:Chat"])]
+    conn, pool = conn_for([[user_row()], mine, [(ALPHA,)]])
     me = service.get_me(conn, make_principal())
-    assert me["active_project"] == "alpha"
+    assert me["active_project_id"] == ALPHA
     (alpha,) = me["projects"]
-    assert (alpha["name"], alpha["phase"], alpha["access_ends_at"]) == ("alpha", "active", ends)
+    assert (alpha["id"], alpha["name"], alpha["phase"], alpha["access_ends_at"]) == (ALPHA, "alpha", "active", ends)
     # The chatbot reads what the caller may read: it says which reads they miss there
     assert "files:List" not in alpha["assistants_missing"] and "findings:List" in alpha["assistants_missing"]
     assert "auth.project_access" in sql_of(pool)[1]
     # Their grant ended, or was revoked: not among their projects, so the web interface asks again
-    conn, _ = conn_for([[user_row()], [], [("alpha",)]])
-    assert service.get_me(conn, make_principal())["active_project"] is None
+    conn, _ = conn_for([[user_row()], [], [(ALPHA,)]])
+    assert service.get_me(conn, make_principal())["active_project_id"] is None
 
 
 def test_get_me_keeps_to_the_tokens_projects():
     conn, pool = conn_for([[user_row()], [], [(None,)]])
-    service.get_me(conn, make_principal(credential=TokenKind.API, token_projects=("alpha",)))
-    assert pool.executed[1][1]["limit"] == ["alpha"]
+    service.get_me(conn, make_principal(credential=TokenKind.API, token_project_ids=(ALPHA,)))
+    assert pool.executed[1][1]["limit"] == [ALPHA]
 
 
 def test_set_active_project_checks_all_of_the_users_projects_not_the_requests():
     """The request still names the project being left: its header must not narrow the check."""
-    caller = make_principal(active_project="alpha")
+    caller = make_principal(active_project_id=ALPHA)
     conn, pool = conn_for([[(1,)], []])
-    service.set_active_project(conn, caller, "beta")
+    service.set_active_project(conn, caller, BETA)
     check, update = pool.executed
-    assert "auth.project_access WHERE user_id = %s AND project = %s" in check[0]
-    assert check[1] == (caller.user_id, "beta")
-    assert update[1] == ("beta", caller.user_id)
+    assert "auth.project_access WHERE user_id = %s AND project_id = %s" in check[0]
+    assert check[1] == (caller.user_id, BETA)
+    assert "SET active_project_id = %s" in update[0] and update[1] == (BETA, caller.user_id)
 
 
 def test_set_active_project_refuses_a_project_the_user_cannot_reach():
     conn, pool = conn_for([[]])
     with pytest.raises(HTTPException) as e:
-        service.set_active_project(conn, make_principal(), "secret")
+        service.set_active_project(conn, make_principal(), TYPO)
     assert e.value.status_code == 404
     assert len(pool.executed) == 1  # nothing written
 
@@ -743,8 +774,10 @@ def test_set_active_project_none_forgets_the_choice():
 def test_an_accounts_projects_are_those_the_caller_reaches_too():
     """The choices for a token's projects: an account's projects the caller also reaches (a token for it can't reach
     more than its creator does)."""
-    rows = [("alpha", ["files:List"]), ("secret", ["files:List", "files:View"])]
-    caller = make_principal(Permission.USERS_MANAGE, Permission.FILES_LIST, projects=("alpha",))
+    rows = [(ALPHA, "alpha", ["files:List"]), (TYPO, "secret", ["files:List", "files:View"])]
+    caller = make_principal(Permission.USERS_MANAGE, Permission.FILES_LIST, projects=(ALPHA,))
     conn, pool = conn_for([rows])
-    assert service.account_projects(conn, UID, caller) == [{"name": "alpha", "permissions": ["files:List"]}]
+    assert service.account_projects(conn, UID, caller) == [
+        {"id": ALPHA, "name": "alpha", "permissions": ["files:List"]}
+    ]
     assert "auth.project_access" in sql_of(pool)[0]

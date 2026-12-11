@@ -38,6 +38,9 @@ class AuthSettings(ServiceSettings):
 
     nemesis_user: str = "nemesis"  # the bootstrap admin, rewritten from these two at every start
     nemesis_password: str = ""
+    # Development environment only (`start dev --seed`): also write an account per role, its name as its password
+    # (admin:admin, ..., lead:lead), and example projects that show what each role sees (web_api.auth.devseed)
+    nemesis_dev_accounts: bool = False
     nemesis_local_login: bool = True  # false: refuse password sign-in (single sign-on only)
     nemesis_session_ttl_hours: PositiveInt = 8  # a sign-in lasts this long; there is no renewal
     nemesis_api_db_password: str = ""  # of nemesis_api, the database role a request's queries run as

@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack
 from typing import Any
+from uuid import UUID
 
 import httpx
 import structlog
@@ -105,9 +106,9 @@ class ChatbotRequest(BaseModel):
     # The asking user's own connections to other MCP servers. web-api fills this in from what the user has
     # connected; it is never taken from the user's request.
     connections: list[Connection] = []
-    # The project the user works in (the web interface's active project), filled in by web-api: the Nemesis data
-    # tools answer from it only. None: all of the data.
-    project: str | None = Field(default=None, min_length=1, max_length=255)
+    # The ID of the project the user works in (the web interface's active project), filled in by web-api: the Nemesis
+    # data tools answer from it only. None: all of the data.
+    project_id: UUID | None = None
 
 
 class ChatbotAgent(BaseAgent):
@@ -137,7 +138,7 @@ When answering questions:
 4. For large result sets, summarize counts and key details
 5. Use case-insensitive pattern matching for host/source filters
 6. Be brief - users want facts, not explanations unless they explicitly request them
-7. Don't return the "project" field to users
+7. Don't return the "project_id" field to users
 
 Query Guidelines:
 - Use a `limit` of {max_results} for maximum results
@@ -230,7 +231,7 @@ This order ensures you check the most relevant credential sources first before f
 
             # The Nemesis data tools, reading as the asking user (row-level security decides what they see)
             connect = scoped_connect(load_settings(ChatbotSettings).nemesis_api_db_password)
-            data_tools = nemesis_data_toolset(principal, request.project, connect)
+            data_tools = nemesis_data_toolset(principal, request.project_id, connect)
 
             async with AsyncExitStack() as connectors:
                 # The asking user's connectors, with that user's credentials

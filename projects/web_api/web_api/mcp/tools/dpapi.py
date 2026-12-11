@@ -11,7 +11,7 @@ it must not have ended; then
 file-enrichment uses the credential on that project's masterkeys (and Chromium keys) only.
 
 One project per call, as the route: a credential is stored for, and only decrypts data in, the project it names.
-`project` may be left out when the request has an active project (X-Nemesis-Project) or the caller may submit DPAPI
+`project_id` may be left out when the request has an active project (X-Nemesis-Project) or the caller may submit DPAPI
 credentials in exactly one project; otherwise the call must name it.
 
 The secret is `value` for every credential type (a password, a hash, a key, PVK data, or the GUID:key pairs of
@@ -30,16 +30,17 @@ before it answers. The route waits at most 30 seconds for it, so one call (and o
 import asyncio
 from collections.abc import Mapping
 from typing import Annotated, Any
+from uuid import UUID
 
 from common.auth.deps import caller
 from common.auth.permissions import Permission
 from common.logger import get_logger
-from common.models2.api import MAX_PROJECT_LENGTH
 from common.models2.dpapi import DpapiCredentialRequest
 from fastapi import HTTPException
-from pydantic import Field, TypeAdapter, ValidationError
+from pydantic import BeforeValidator, Field, TypeAdapter, ValidationError
 from web_api.mcp.actions import SECRET_MASK, Execution, Performed, Prepared, WriteTool
 from web_api.mcp.db import read_connection
+from web_api.mcp.filters import blank_none
 from web_api.mcp.server import NemesisMcp, write_annotations
 
 from mcp.server.mcpserver.exceptions import ToolError
@@ -101,23 +102,24 @@ def _invalid(e: ValidationError, credential_type: str, secrets: list[str]) -> To
     return ToolError(f"Invalid credential: {shown}.")
 
 
-def _project(name: str | None) -> tuple[str | None, str | None]:
-    """The project the credential is for, looked up as the caller (blocking): (name, None), or (None, why not). NAME
-    None: the caller's one project where they may submit DPAPI credentials (the active project when the request has
-    one). Whether they may submit there, and whether it still takes data, is checked next (actions.check_project)."""
-    if name is not None:
+def _project(project_id: UUID | None) -> tuple[UUID | None, str | None]:
+    """The project the credential is for, looked up as the caller (blocking): (id, None), or (None, why not).
+    PROJECT_ID None: the caller's one project where they may submit DPAPI credentials (the active project when the
+    request has one). Whether they may submit there, and whether it still takes data, is checked next
+    (actions.check_project)."""
+    if project_id is not None:
         with read_connection() as conn:
-            rows = conn.execute("SELECT name FROM projects WHERE name = %s", (name,)).fetchall()
+            rows = conn.execute("SELECT id FROM projects WHERE id = %s", (project_id,)).fetchall()
         if not rows:
             return None, "Unknown project: it does not exist or you have no access to it (get_overview lists yours)."
-        return str(rows[0][0]), None
+        return rows[0][0], None
     candidates = caller().projects_with(Permission.CREDENTIALS_SUBMIT_DPAPI)
     if not candidates:
         return None, "You may submit DPAPI credentials in no project you can reach."
     if len(candidates) > 1:
         return None, (
             "You can submit DPAPI credentials in more than one project: name the one the credential is for with "
-            "project (get_overview lists yours). A credential unlocks only its own project's data."
+            "project_id (get_overview lists yours). A credential unlocks only its own project's data."
         )
     return candidates[0], None
 
@@ -135,9 +137,10 @@ async def prepare(
             )
         ),
     ],
-    project: Annotated[
-        str | None,
-        Field(description="Defaults to your active or only project.", max_length=255),
+    project_id: Annotated[
+        UUID | None,
+        BeforeValidator(blank_none),
+        Field(description="The project's id. Defaults to your active or only project."),
     ] = None,
     user_sid: Annotated[str | None, Field(description="Account SID (password, cred_key_* types)")] = None,
     guid: Annotated[str | None, Field(description="For domain_backup_key")] = None,
@@ -157,13 +160,10 @@ async def prepare(
         raise ToolError(f"value must be text for type {type}.")
     elif len(value) > MAX_VALUE_CHARS:
         raise ToolError(f"value is {len(value)} characters, over this tool's limit of {MAX_VALUE_CHARS}.")
-    if project is not None and not (0 < len(project) <= MAX_PROJECT_LENGTH and project.strip()):
-        raise ToolError("project must be a project's name.")
-
-    found, problem = await asyncio.to_thread(_project, project)
+    found, problem = await asyncio.to_thread(_project, project_id)
     if found is None:
         raise ToolError(problem or "Unknown project.")
-    body: dict[str, Any] = {"type": type, "project": found, "value": value}
+    body: dict[str, Any] = {"type": type, "project_id": str(found), "value": value}
     optional = {
         "user_sid": user_sid,
         "guid": guid,
@@ -206,14 +206,14 @@ def _failure(e: HTTPException) -> str:
     return f"file-enrichment could not process the credential (HTTP {e.status_code})."
 
 
-def _summary(credential_type: str, project: str, answer: Any) -> dict[str, Any]:
+def _summary(credential_type: str, project_id: UUID, answer: Any) -> dict[str, Any]:
     """What the call did, in counts: never key material, GUIDs or anything else the answer echoes."""
     outcome = answer.get("result") if isinstance(answer, Mapping) else None
     outcome = outcome if isinstance(outcome, Mapping) else {}
     status = answer.get("status") if isinstance(answer, Mapping) else None
     done: dict[str, Any] = {
         "type": credential_type,
-        "project": project,
+        "project_id": str(project_id),
         "status": status if status in ("success", "partial") else "unknown",
     }
     if credential_type in PASSWORD_TYPES:
@@ -249,7 +249,7 @@ async def perform(execution: Execution, arguments: dict[str, Any]) -> Performed:
         # Not left to the action flow, which logs the traceback: an exception's text could repeat the secret
         logger.warning("submit_dpapi_credential failed unexpectedly", error_type=type(e).__name__)
         raise ToolError(UNEXPECTED) from None
-    return Performed(_summary(request.type, request.project, answer))
+    return Performed(_summary(request.type, request.project_id, answer))
 
 
 TOOL = WriteTool(NAME, prepare, perform, secret_arguments=frozenset({SECRET}))

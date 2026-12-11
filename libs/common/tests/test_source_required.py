@@ -9,6 +9,7 @@ import pytest
 from common import data_issues
 from common.models import File
 from common.models2.api import UNKNOWN_SOURCE, FileMetadata, is_known_source
+from common.projects import DEFAULT_PROJECT_ID
 from pydantic import ValidationError
 
 REPO = Path(__file__).resolve().parents[3]
@@ -24,7 +25,7 @@ def issues(monkeypatch):
 
 def metadata(**overrides) -> FileMetadata:
     now = datetime.now(UTC)
-    fields = {"agent_id": "a", "project": "p", "path": "/x", "timestamp": now}
+    fields = {"agent_id": "a", "project_id": str(DEFAULT_PROJECT_ID), "path": "/x", "timestamp": now}
     return FileMetadata(**(fields | overrides))
 
 
@@ -55,7 +56,7 @@ def test_file_requires_non_blank_source(value):
     fields = {
         "object_id": uuid4(),
         "agent_id": "a",
-        "project": "p",
+        "project_id": str(DEFAULT_PROJECT_ID),
         "path": "/x",
         "timestamp": now,
     }
@@ -124,9 +125,9 @@ def test_listings_and_linkings_never_hold_unknown_source(table):
     "table", ["chromium.history", "chromium.downloads", "chromium.state_keys", "chromium.logins", "chromium.cookies"]
 )
 def test_chromium_uniqueness_excludes_unknown_source(table):
-    assert "UNIQUE (project, source" not in table_body(table)
+    assert "UNIQUE (project_id, source" not in table_body(table)
     pattern = (
-        rf"CREATE UNIQUE INDEX IF NOT EXISTS \w+ ON {re.escape(table)} \(project, source[^)]*\)\n"
+        rf"CREATE UNIQUE INDEX IF NOT EXISTS \w+ ON {re.escape(table)} \(project_id, source[^)]*\)\n"
         rf"\s+(?:NULLS NOT DISTINCT )?WHERE source <> '{re.escape(UNKNOWN_SOURCE)}';"
     )
     assert re.search(pattern, SCHEMA), table

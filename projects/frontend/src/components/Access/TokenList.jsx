@@ -4,15 +4,15 @@ import ErrorNotice from '@/components/shared/ErrorNotice';
 import ProjectMultiSelect from '@/components/shared/ProjectMultiSelect';
 import { apiJson } from '@/utils/api';
 
-import { Button, cellClass, CopyButton, formatDate, headClass, inputClass, labelClass, useAction, useConfirm, useRows } from './shared';
+import { Button, cellClass, CopyButton, DateInput, formatDate, headClass, inputClass, labelClass, useAction, useConfirm, useRows } from './shared';
 
 import { defaultExpiry } from './tokenExpiry.js';
 
 /**
  * API tokens at `path` ('/api/tokens' for your own, '/api/users/{id}/tokens' for a service account): list, create
- * (the token is shown once), revoke. A token can be limited to `projects`, the owner's (default: the signed-in
- * user's; null while they load).
- * @param {{ path: string, projects?: { name: string, phase?: string }[] | null }} props
+ * (the token is shown once), revoke. A token can be limited to some of `projects`, the owner's (default: the
+ * signed-in user's; null while they load): picked by name, sent by id.
+ * @param {{ path: string, projects?: { id: string, name: string, phase?: string }[] | null }} props
  */
 const TokenList = ({ path, projects }) => {
   const tokens = useRows(path, "Couldn't load the API tokens");
@@ -27,9 +27,9 @@ const TokenList = ({ path, projects }) => {
   const create = async (e) => {
     e.preventDefault();
     const ok = await action.run("Couldn't create the token", async () => {
-      /** @type {{ name: string, projects?: string[], expires_at?: string }} */
+      /** @type {{ name: string, project_ids?: string[], expires_at?: string }} */
       const body = { name: name.trim() };
-      if (limit.length) body.projects = limit;
+      if (limit.length) body.project_ids = limit;
       // The end of the chosen day, in this browser's time zone
       if (expires) body.expires_at = new Date(`${expires}T23:59:59`).toISOString();
       setCreated(await apiJson(path, { method: 'POST', body }));
@@ -94,7 +94,7 @@ const TokenList = ({ path, projects }) => {
         </div>
         <div>
           <label htmlFor={`token-expires-${path}`} className={labelClass}>Expires (optional)</label>
-          <input id={`token-expires-${path}`} type="date" value={expires} onChange={(e) => setExpires(e.target.value)} className={inputClass} />
+          <DateInput id={`token-expires-${path}`} value={expires} onChange={(e) => setExpires(e.target.value)} />
         </div>
         <Button kind="primary" type="submit" disabled={action.busy || !name.trim()}>Create token</Button>
       </form>
@@ -120,7 +120,7 @@ const TokenList = ({ path, projects }) => {
               {tokens.rows.map((t) => (
                 <tr key={t.id} className={t.revoked_at ? 'opacity-60' : ''}>
                   <td className={cellClass}>{t.name}{t.revoked_at && ' (revoked)'}</td>
-                  <td className={cellClass}>{t.projects ? t.projects.join(', ') : 'All of the owner’s'}</td>
+                  <td className={cellClass}>{t.project_ids ? (t.project_names ?? t.project_ids).join(', ') : 'All of the owner’s'}</td>
                   <td className={cellClass}>{formatDate(t.created_at)}</td>
                   <td className={cellClass}>{t.expires_at ? formatDate(t.expires_at) : 'Never'}</td>
                   <td className={cellClass}>{formatDate(t.last_used_at)}</td>

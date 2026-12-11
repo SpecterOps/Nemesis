@@ -16,12 +16,15 @@ from nemesis_dpapi.storage_in_memory import InMemoryMasterKeyRepository
 from nemesis_dpapi.storage_postgres import PostgresMasterKeyRepository
 from nemesis_dpapi.validation import merge_masterkey
 
+PROJECT_A = UUID("00000000-0000-0000-0000-00000000000a")
+PROJECT_B = UUID("00000000-0000-0000-0000-00000000000b")
+
 # Real vector (see test_core.py): masterkey_domain.bin has this GUID and plaintext; it decrypts blob_without_entropy.bin
 MASTERKEY_GUID = UUID("ed93694f-5a6d-46e2-b821-219f2c0ecd4d")
 MASTERKEY_BYTES = bytes.fromhex(
     "36BD60CB9E7E52433169DB00E93ED0A82D3C30C65D948BD8596FB32C267671020B02026B0AE03479DD18374ADBDD7658F45CCE6ED2A45319EFF7A96C411C85F5"
 )
-PROJECT = "proj-a"
+PROJECT = PROJECT_A
 
 
 class RecordingObserver(DpapiObserver):
@@ -51,13 +54,13 @@ def lsass_record() -> MasterKey:
 
 
 async def assert_merged_and_decrypts(manager: DpapiManager, file_record: MasterKey, blob_without_entropy: bytes):
-    stored = (await manager.get_masterkeys(guid=MASTERKEY_GUID, project=PROJECT))[0]
+    stored = (await manager.get_masterkeys(guid=MASTERKEY_GUID, project_id=PROJECT))[0]
     assert stored.plaintext_key == MASTERKEY_BYTES
     assert stored.encrypted_key_usercred == file_record.encrypted_key_usercred
     assert stored.encrypted_key_backup == file_record.encrypted_key_backup
     assert stored.backup_key_guid == file_record.backup_key_guid
     assert stored.masterkey_type == MasterKeyType.USER
-    plaintext = await manager.decrypt_blob(Blob.from_bytes(blob_without_entropy), project=PROJECT)
+    plaintext = await manager.decrypt_blob(Blob.from_bytes(blob_without_entropy), project_id=PROJECT)
     assert plaintext
 
 
@@ -69,8 +72,8 @@ async def test_masterkey_file_then_lsass_plaintext_merges(get_file_path, blob_wi
         observer = RecordingObserver()
         await manager.subscribe(observer)
 
-        await manager.upsert_masterkey(file_record, project=PROJECT)
-        await manager.upsert_masterkey(lsass_record(), project=PROJECT)
+        await manager.upsert_masterkey(file_record, project_id=PROJECT)
+        await manager.upsert_masterkey(lsass_record(), project_id=PROJECT)
 
         await assert_merged_and_decrypts(manager, file_record, blob_without_entropy)
         assert [type(e) for e in observer.events] == [NewEncryptedMasterKeyEvent, NewPlaintextMasterKeyEvent]
@@ -83,8 +86,8 @@ async def test_lsass_plaintext_then_masterkey_file_merges(get_file_path, blob_wi
         observer = RecordingObserver()
         await manager.subscribe(observer)
 
-        await manager.upsert_masterkey(lsass_record(), project=PROJECT)
-        await manager.upsert_masterkey(file_record, project=PROJECT)
+        await manager.upsert_masterkey(lsass_record(), project_id=PROJECT)
+        await manager.upsert_masterkey(file_record, project_id=PROJECT)
 
         await assert_merged_and_decrypts(manager, file_record, blob_without_entropy)
         # The plaintext was announced once; the encrypted half of an unverified key is announced so that the
@@ -99,10 +102,10 @@ async def test_same_masterkey_file_twice_is_idempotent(get_file_path):
         observer = RecordingObserver()
         await manager.subscribe(observer)
 
-        await manager.upsert_masterkey(file_record, project=PROJECT)
-        await manager.upsert_masterkey(file_record, project=PROJECT)
+        await manager.upsert_masterkey(file_record, project_id=PROJECT)
+        await manager.upsert_masterkey(file_record, project_id=PROJECT)
 
-        stored = await manager.get_masterkeys(guid=MASTERKEY_GUID, project=PROJECT)
+        stored = await manager.get_masterkeys(guid=MASTERKEY_GUID, project_id=PROJECT)
         assert stored == [file_record]
         assert len(observer.events) == 1
 
@@ -110,40 +113,40 @@ async def test_same_masterkey_file_twice_is_idempotent(get_file_path):
 @pytest.mark.asyncio
 async def test_same_lsass_plaintext_twice_is_idempotent():
     async with DpapiManager(storage_backend="memory", auto_decrypt=False) as manager:
-        await manager.upsert_masterkey(lsass_record(), project=PROJECT)
-        await manager.upsert_masterkey(lsass_record(), project=PROJECT)
+        await manager.upsert_masterkey(lsass_record(), project_id=PROJECT)
+        await manager.upsert_masterkey(lsass_record(), project_id=PROJECT)
 
-        stored = (await manager.get_masterkeys(guid=MASTERKEY_GUID, project=PROJECT))[0]
+        stored = (await manager.get_masterkeys(guid=MASTERKEY_GUID, project_id=PROJECT))[0]
         assert stored.plaintext_key == MASTERKEY_BYTES
 
 
 @pytest.mark.asyncio
 async def test_conflicting_plaintext_is_rejected_and_first_kept(get_file_path):
     async with DpapiManager(storage_backend="memory", auto_decrypt=False) as manager:
-        await manager.upsert_masterkey(masterkey_file_record(get_file_path), project=PROJECT)
-        await manager.upsert_masterkey(lsass_record(), project=PROJECT)
+        await manager.upsert_masterkey(masterkey_file_record(get_file_path), project_id=PROJECT)
+        await manager.upsert_masterkey(lsass_record(), project_id=PROJECT)
 
         forged = MasterKey(guid=MASTERKEY_GUID, masterkey_type=MasterKeyType.UNKNOWN, plaintext_key=b"\x41" * 64)
         with pytest.raises(WriteOnceViolationError) as exc_info:
-            await manager.upsert_masterkey(forged, project=PROJECT)
+            await manager.upsert_masterkey(forged, project_id=PROJECT)
 
         assert exc_info.value.fields == ["plaintext_key"]
         assert exc_info.value.plaintext_conflict is not None
         assert exc_info.value.plaintext_conflict.replaced is False
-        stored = (await manager.get_masterkeys(guid=MASTERKEY_GUID, project=PROJECT))[0]
+        stored = (await manager.get_masterkeys(guid=MASTERKEY_GUID, project_id=PROJECT))[0]
         assert stored.plaintext_key == MASTERKEY_BYTES
 
 
 @pytest.mark.asyncio
 async def test_conflicting_sha1_only_is_rejected():
     async with DpapiManager(storage_backend="memory", auto_decrypt=False) as manager:
-        await manager.upsert_masterkey(lsass_record(), project=PROJECT)
+        await manager.upsert_masterkey(lsass_record(), project_id=PROJECT)
 
         sha1_only = MasterKey(
             guid=MASTERKEY_GUID, masterkey_type=MasterKeyType.UNKNOWN, plaintext_key_sha1=b"\x01" * 20
         )
         with pytest.raises(WriteOnceViolationError) as exc_info:
-            await manager.upsert_masterkey(sha1_only, project=PROJECT)
+            await manager.upsert_masterkey(sha1_only, project_id=PROJECT)
         assert exc_info.value.fields == ["plaintext_key"]
 
 
@@ -151,16 +154,16 @@ async def test_conflicting_sha1_only_is_rejected():
 async def test_conflicting_encrypted_key_still_first_write_wins(get_file_path):
     file_record = masterkey_file_record(get_file_path)
     async with DpapiManager(storage_backend="memory", auto_decrypt=False) as manager:
-        await manager.upsert_masterkey(file_record, project=PROJECT)
+        await manager.upsert_masterkey(file_record, project_id=PROJECT)
 
         planted = file_record.model_copy(
             update={"encrypted_key_usercred": b"\x00" * len(file_record.encrypted_key_usercred)}
         )
         with pytest.raises(WriteOnceViolationError) as exc_info:
-            await manager.upsert_masterkey(planted, project=PROJECT)
+            await manager.upsert_masterkey(planted, project_id=PROJECT)
         assert exc_info.value.fields == ["encrypted_key_usercred"]
 
-        stored = (await manager.get_masterkeys(guid=MASTERKEY_GUID, project=PROJECT))[0]
+        stored = (await manager.get_masterkeys(guid=MASTERKEY_GUID, project_id=PROJECT))[0]
         assert stored.encrypted_key_usercred == file_record.encrypted_key_usercred
 
 
@@ -168,13 +171,13 @@ async def test_conflicting_encrypted_key_still_first_write_wins(get_file_path):
 async def test_unknown_type_does_not_override_known_type():
     guid = uuid4()
     async with DpapiManager(storage_backend="memory", auto_decrypt=False) as manager:
-        await manager.upsert_masterkey(MasterKey(guid=guid, masterkey_type=MasterKeyType.SYSTEM), project=PROJECT)
+        await manager.upsert_masterkey(MasterKey(guid=guid, masterkey_type=MasterKeyType.SYSTEM), project_id=PROJECT)
         await manager.upsert_masterkey(
             MasterKey(guid=guid, masterkey_type=MasterKeyType.UNKNOWN, plaintext_key=MASTERKEY_BYTES),
-            project=PROJECT,
+            project_id=PROJECT,
         )
 
-        stored = (await manager.get_masterkeys(guid=guid, project=PROJECT))[0]
+        stored = (await manager.get_masterkeys(guid=guid, project_id=PROJECT))[0]
         assert stored.masterkey_type == MasterKeyType.SYSTEM
         assert stored.plaintext_key == MASTERKEY_BYTES
 
@@ -182,11 +185,11 @@ async def test_unknown_type_does_not_override_known_type():
 @pytest.mark.asyncio
 async def test_merge_is_scoped_to_project(get_file_path):
     async with DpapiManager(storage_backend="memory", auto_decrypt=False) as manager:
-        await manager.upsert_masterkey(masterkey_file_record(get_file_path), project=PROJECT)
-        await manager.upsert_masterkey(lsass_record(), project="proj-b")
+        await manager.upsert_masterkey(masterkey_file_record(get_file_path), project_id=PROJECT)
+        await manager.upsert_masterkey(lsass_record(), project_id=PROJECT_B)
 
-        stored_a = (await manager.get_masterkeys(guid=MASTERKEY_GUID, project=PROJECT))[0]
-        stored_b = (await manager.get_masterkeys(guid=MASTERKEY_GUID, project="proj-b"))[0]
+        stored_a = (await manager.get_masterkeys(guid=MASTERKEY_GUID, project_id=PROJECT))[0]
+        stored_b = (await manager.get_masterkeys(guid=MASTERKEY_GUID, project_id=PROJECT_B))[0]
         assert stored_a.plaintext_key is None
         assert stored_b.encrypted_key_usercred is None
         assert stored_b.masterkey_type == MasterKeyType.UNKNOWN
@@ -228,19 +231,19 @@ async def test_in_memory_repository_merges_directly():
     repo = InMemoryMasterKeyRepository()
     guid = uuid4()
     await repo.upsert_masterkey(
-        MasterKey(guid=guid, masterkey_type=MasterKeyType.USER, encrypted_key_usercred=b"enc"), project=PROJECT
+        MasterKey(guid=guid, masterkey_type=MasterKeyType.USER, encrypted_key_usercred=b"enc"), project_id=PROJECT
     )
     await repo.upsert_masterkey(
-        MasterKey(guid=guid, masterkey_type=MasterKeyType.UNKNOWN, plaintext_key=b"pt"), project=PROJECT
+        MasterKey(guid=guid, masterkey_type=MasterKeyType.UNKNOWN, plaintext_key=b"pt"), project_id=PROJECT
     )
-    stored = (await repo.get_masterkeys(guid=guid, project=PROJECT))[0]
+    stored = (await repo.get_masterkeys(guid=guid, project_id=PROJECT))[0]
     assert stored.encrypted_key_usercred == b"enc"
     assert stored.plaintext_key == b"pt"
     assert stored.masterkey_type == MasterKeyType.USER
 
     with pytest.raises(WriteOnceViolationError):
         await repo.upsert_masterkey(
-            MasterKey(guid=guid, masterkey_type=MasterKeyType.UNKNOWN, plaintext_key=b"other"), project=PROJECT
+            MasterKey(guid=guid, masterkey_type=MasterKeyType.UNKNOWN, plaintext_key=b"other"), project_id=PROJECT
         )
 
 
@@ -253,7 +256,7 @@ async def test_postgres_upsert_merges_with_coalesce():
     pool.acquire.return_value.__aenter__ = AsyncMock(return_value=conn)
     pool.acquire.return_value.__aexit__ = AsyncMock(return_value=None)
 
-    await PostgresMasterKeyRepository(pool).upsert_masterkey(lsass_record(), project=PROJECT)
+    await PostgresMasterKeyRepository(pool).upsert_masterkey(lsass_record(), project_id=PROJECT)
 
     sql, *params = conn.execute.await_args.args
     for column in ("encrypted_key_usercred", "encrypted_key_backup"):

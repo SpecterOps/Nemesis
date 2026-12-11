@@ -118,7 +118,7 @@ The document is encrypted. Attempt to crack it using the following hash:
             if file_path:
                 return await self._analyze_pdf(file_path, file_enriched)
             else:
-                async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as file:
+                async with self.storage.download(file_enriched.object_id, project_id=file_enriched.project_id) as file:
                     return await self._analyze_pdf(file.name, file_enriched)
 
         except Exception:

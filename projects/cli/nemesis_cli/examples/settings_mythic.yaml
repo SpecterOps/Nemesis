@@ -1,3 +1,4 @@
+# Nemesis project to upload to, by name or id; a name is looked up once at start
 project: "ASSESS-TEST"
 
 mythic:

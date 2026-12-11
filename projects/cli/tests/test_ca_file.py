@@ -4,6 +4,7 @@ import ssl
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
+from uuid import UUID
 
 import certifi
 import pytest
@@ -112,7 +113,7 @@ class TestSubmit:
         target = tmp_path / "file.txt"
         target.write_text("data")
         with (
-            patch("nemesis_cli.submit.check_access", return_value=True),
+            patch("nemesis_cli.submit.check_access", return_value=UUID("6d4f2c1e-8b3a-4f5d-9e7c-1a2b3c4d5e6f")),
             patch("nemesis_cli.submit.create_http_client") as mock_client,
             patch("nemesis_cli.submit.upload_file", return_value=(True, None, 4)),
         ):
@@ -124,7 +125,7 @@ class TestSubmit:
         target = tmp_path / "file.txt"
         target.write_text("data")
         with (
-            patch("nemesis_cli.submit.check_access", return_value=False),
+            patch("nemesis_cli.submit.check_access", return_value=None),
             patch("nemesis_cli.submit.create_http_client") as mock_client,
             patch("nemesis_cli.submit.logger") as mock_logger,
         ):
@@ -178,7 +179,7 @@ class TestMonitor:
         handler.submit_path(Path("/tmp/new.txt"))
         assert mock_submit.call_args.kwargs["ca_file"] == str(ca_file)
 
-    @patch("nemesis_cli.monitor.preflight_access", return_value=True)
+    @patch("nemesis_cli.monitor.preflight_access", return_value=UUID("6d4f2c1e-8b3a-4f5d-9e7c-1a2b3c4d5e6f"))
     @patch("nemesis_cli.monitor.Observer")
     @patch("nemesis_cli.monitor.time.sleep", side_effect=KeyboardInterrupt)
     @patch("nemesis_cli.monitor.submit_files", return_value=True)

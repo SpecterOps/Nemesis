@@ -41,36 +41,38 @@ class NoQueues:
 async def pool(monkeypatch):
     pool = await asyncpg.create_pool(DSN, min_size=1, max_size=2)
     async with pool.acquire() as conn:
-        await conn.execute("DELETE FROM dpapi.domain_backup_keys WHERE project LIKE 'hk-test-%'")
-        await conn.execute("DELETE FROM project_keys WHERE project LIKE 'hk-test-%'")
+        test_ids = "project_id IN (SELECT id FROM projects WHERE name LIKE 'hk-test-%')"
+        await conn.execute(f"DELETE FROM dpapi.domain_backup_keys WHERE {test_ids}")  # noqa: S608  # constant
+        await conn.execute(f"DELETE FROM project_keys WHERE {test_ids}")  # noqa: S608  # constant
         await conn.execute("DELETE FROM dapr_state WHERE key LIKE 'hk-test-%'")
-        await conn.execute("DELETE FROM files WHERE project LIKE 'hk-test-%'")
+        await conn.execute(f"DELETE FROM files WHERE {test_ids}")  # noqa: S608  # constant
         await conn.execute("DELETE FROM projects WHERE name LIKE 'hk-test-%'")  # its expunge runs go with it
         for name, ended_days_ago, retention in ((DUE, 10, 5), (EXTENDED, 10, 30), (LIVE, -30, 5)):
-            await conn.execute(
+            project_id = await conn.fetchval(
                 "INSERT INTO projects (name, starts_at, ends_at, raw_retention_days, retained_retention_days) "
-                "VALUES ($1, $2, $3, $4, $4)",
+                "VALUES ($1, $2, $3, $4, $4) RETURNING id",
                 name,
                 NOW - timedelta(days=100),
                 NOW - timedelta(days=ended_days_ago),
                 retention,
             )
             await conn.execute(
-                "INSERT INTO files (object_id, agent_id, source, project, timestamp, path) "
+                "INSERT INTO files (object_id, agent_id, source, project_id, timestamp, path) "
                 "VALUES ($1, 'agent', 'host://test', $2, $3, '/x')",
                 uuid.uuid4(),
-                name,
+                project_id,
                 NOW,
             )
             await conn.execute(
-                "INSERT INTO dpapi.domain_backup_keys (project, guid, key_data) VALUES ($1, $2, $3)",
-                name,
+                "INSERT INTO dpapi.domain_backup_keys (project_id, guid, key_data) VALUES ($1, $2, $3)",
+                project_id,
                 str(uuid.uuid4()),
                 b"key",
             )
-            await conn.execute("INSERT INTO project_keys (project, wrapped_key) VALUES ($1, $2)", name, b"wrapped")
+            await conn.execute(
+                "INSERT INTO project_keys (project_id, wrapped_key) VALUES ($1, $2)", project_id, b"wrapped"
+            )
             # A workflow's state, under a key that carries the project's id
-            project_id = await conn.fetchval("SELECT id FROM projects WHERE name = $1", name)
             await conn.execute(
                 "INSERT INTO dapr_state (key, value) VALUES ($1, $2)",
                 f"hk-test-wf||ENRICH.{project_id}.x||state",
@@ -79,7 +81,7 @@ async def pool(monkeypatch):
     storage = AsyncMock()
     storage.delete_project_objects.return_value = (0, 0)
     storage.project_has_objects.return_value = False
-    monkeypatch.setattr(hk, "invoke_expunge", lambda app_id, project, project_id, port: ExpungeResult())
+    monkeypatch.setattr(hk, "invoke_expunge", lambda app_id, project_id, port: ExpungeResult())
     monkeypatch.setattr(hk, "_management", AsyncMock(return_value=NoQueues()))
     monkeypatch.setattr(hk, "get_settings", lambda: SimpleNamespace(llm_enabled=False, dapr_http_port=3500))
     monkeypatch.setattr(hk, "OBJECT_SETTLE_SECONDS", 0)
@@ -96,9 +98,9 @@ async def snapshot(pool) -> dict[str, tuple]:
         rows = await conn.fetch(
             """
             SELECT name, state,
-                   (SELECT count(*) FROM files f WHERE f.project = p.name) AS files,
-                   (SELECT count(*) FROM dpapi.domain_backup_keys k WHERE k.project = p.name) AS keys,
-                   (SELECT count(*) FROM project_keys o WHERE o.project = p.name) AS object_keys,
+                   (SELECT count(*) FROM files f WHERE f.project_id = p.id) AS files,
+                   (SELECT count(*) FROM dpapi.domain_backup_keys k WHERE k.project_id = p.id) AS keys,
+                   (SELECT count(*) FROM project_keys o WHERE o.project_id = p.id) AS object_keys,
                    (SELECT count(*) FROM dapr_state d WHERE d.key LIKE '%' || p.id::text || '%') AS workflow_state
             FROM projects p WHERE name LIKE 'hk-test-%'
             """
@@ -106,6 +108,10 @@ async def snapshot(pool) -> dict[str, tuple]:
     return {r["name"]: (r["state"], r["files"], r["keys"], r["object_keys"], r["workflow_state"]) for r in rows}
 
 
+# A project's raw-stage expunge run, by the project's name
+RUN_BY_NAME = (
+    "SELECT * FROM project_expunge_runs WHERE project_id = (SELECT id FROM projects WHERE name = $1) AND stage = 'raw'"
+)
 KEPT = ("active", 1, 1, 1, 1)
 GONE = (0, 0, 0, 0)
 
@@ -116,7 +122,7 @@ async def test_only_the_project_past_its_retention_is_expunged(pool):
     # One run goes through every step and verifies the stage
     assert await snapshot(pool) == {DUE: ("raw_expunged", *GONE), EXTENDED: KEPT, LIVE: KEPT}
     async with pool.acquire() as conn:
-        run = await conn.fetchrow("SELECT * FROM project_expunge_runs WHERE project = $1 AND stage = 'raw'", DUE)
+        run = await conn.fetchrow(RUN_BY_NAME, DUE)
     assert run["verified_at"] is not None and run["finished_at"] is not None
     assert run["step"] == hk.STEP_DONE and run["attempts"] == 1 and run["last_error_class"] is None
     async with pool.acquire() as conn:
@@ -133,7 +139,7 @@ async def test_a_failed_step_is_resumed_on_the_next_run(pool):
     hk.storage.delete_project_objects.return_value = (1, 1)
     await hk.run_cleanup_job()
     async with pool.acquire() as conn:
-        run = await conn.fetchrow("SELECT * FROM project_expunge_runs WHERE project = $1 AND stage = 'raw'", DUE)
+        run = await conn.fetchrow(RUN_BY_NAME, DUE)
     assert (run["step"], run["last_error_class"], run["verified_at"]) == ("objects", "ObjectsRemain", None)
     # The steps before it are done; the key is kept until the objects are gone
     assert await snapshot(pool) == {DUE: ("expunging_raw", 0, 0, 1, 0), EXTENDED: KEPT, LIVE: KEPT}
@@ -142,7 +148,7 @@ async def test_a_failed_step_is_resumed_on_the_next_run(pool):
     await hk.run_cleanup_job()
     assert (await snapshot(pool))[DUE] == ("raw_expunged", *GONE)
     async with pool.acquire() as conn:
-        run = await conn.fetchrow("SELECT * FROM project_expunge_runs WHERE project = $1 AND stage = 'raw'", DUE)
+        run = await conn.fetchrow(RUN_BY_NAME, DUE)
     assert run["attempts"] == 2 and run["verified_at"] is not None and run["last_error_class"] is None
 
 
@@ -153,7 +159,7 @@ async def test_a_project_locked_by_another_run_is_left_alone(pool):
         project_id = await conn.fetchval("SELECT id FROM projects WHERE name = $1", DUE)
         await conn.execute("SELECT pg_advisory_lock($1)", hk._lock_key(project_id))
         try:
-            assert await hk.expunge_project(DUE, project_id, "raw") is False
+            assert await hk.expunge_project(project_id, "raw") is False
         finally:
             await conn.execute("SELECT pg_advisory_unlock($1)", hk._lock_key(project_id))
     assert (await snapshot(pool))[DUE] == ("expunging_raw", 1, 1, 1, 1)
@@ -167,8 +173,8 @@ async def test_an_expunged_project_takes_no_more_data_nor_a_new_key(pool):
     async with pool.acquire() as conn:
         with pytest.raises(asyncpg.PostgresError) as late:  # work that was still running writes a result
             await conn.execute(
-                "INSERT INTO files (object_id, agent_id, source, project, timestamp, path) "
-                "VALUES ($1, 'agent', 'host://test', $2, now(), '/late')",
+                "INSERT INTO files (object_id, agent_id, source, project_id, timestamp, path) "
+                "SELECT $1, 'agent', 'host://test', id, now(), '/late' FROM projects WHERE name = $2",
                 uuid.uuid4(),
                 DUE,
             )
@@ -176,14 +182,18 @@ async def test_an_expunged_project_takes_no_more_data_nor_a_new_key(pool):
         assert DUE not in str(late.value)  # the message ends up in logs
         # A project that has only ended still takes the results of work in progress
         await conn.execute(
-            "INSERT INTO files (object_id, agent_id, source, project, timestamp, path) "
-            "VALUES ($1, 'agent', 'host://test', $2, now(), '/late')",
+            "INSERT INTO files (object_id, agent_id, source, project_id, timestamp, path) "
+            "SELECT $1, 'agent', 'host://test', id, now(), '/late' FROM projects WHERE name = $2",
             uuid.uuid4(),
             EXTENDED,
         )
         # Nor can a new object key be made for it: its objects stay unreadable
         with pytest.raises(asyncpg.PostgresError) as key:
-            await conn.execute("INSERT INTO project_keys (project, wrapped_key) VALUES ($1, $2)", DUE, b"wrapped")
+            await conn.execute(
+                "INSERT INTO project_keys (project_id, wrapped_key) SELECT id, $2 FROM projects WHERE name = $1",
+                DUE,
+                b"wrapped",
+            )
         assert is_closed_project_error(key.value)
 
 

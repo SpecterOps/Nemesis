@@ -12,6 +12,7 @@ from decompiler_service import main
 from decompiler_service.runner import WrongProjectError
 
 OID = "00000000-0000-0000-0000-0000000000aa"
+PROJECT_ID = "00000000-0000-0000-0000-0000000000bb"
 
 
 def event(data):
@@ -26,7 +27,7 @@ def event(data):
 def wired(monkeypatch):
     result = DecompilerEnrichmentResult.model_validate(
         {
-            "object_id": OID, "project": "p1", "module_name": "decompiler", "decompiler": "kuna", "status": "completed",
+            "object_id": OID, "project_id": PROJECT_ID, "module_name": "decompiler", "decompiler": "kuna", "status": "completed",
             "transforms": [{"type": "decompilation", "object_id": OID, "metadata": {
                 "decompiler": "kuna", "status": "completed", "file_name": "a.zip", "display_title": "t"}}],
         }
@@ -40,7 +41,9 @@ def wired(monkeypatch):
 @pytest.mark.asyncio
 async def test_result_is_published(wired):
     runner, dapr = wired
-    status = await main.decompile_request_handler(event({"object_id": OID, "project": "p1", "decompiler": "kuna"}))
+    status = await main.decompile_request_handler(
+        event({"object_id": OID, "project_id": PROJECT_ID, "decompiler": "kuna"})
+    )
     assert status == main.SUCCESS
     (request,) = runner.run.await_args.args
     assert request.resolve_symbols is True
@@ -54,10 +57,11 @@ async def test_result_is_published(wired):
     "data",
     [
         None,
-        {"object_id": "nope", "project": "p1", "decompiler": "kuna"},
-        {"object_id": OID, "project": "p1", "decompiler": "../x"},
-        {"object_id": OID, "project": "p1"},
-        {"object_id": OID, "decompiler": "kuna"},  # no project
+        {"object_id": "nope", "project_id": PROJECT_ID, "decompiler": "kuna"},
+        {"object_id": OID, "project_id": PROJECT_ID, "decompiler": "../x"},
+        {"object_id": OID, "project_id": PROJECT_ID},
+        {"object_id": OID, "decompiler": "kuna"},  # no project_id
+        {"object_id": OID, "project_id": "p1", "decompiler": "kuna"},  # not a project ID
     ],
 )
 async def test_malformed_requests_are_dropped(wired, data):
@@ -72,7 +76,7 @@ async def test_transient_failure_raises(wired):
     runner, dapr = wired
     runner.run.side_effect = ConnectionError("storage down")
     with pytest.raises(ConnectionError):
-        await main.decompile_request_handler(event({"object_id": OID, "project": "p1", "decompiler": "kuna"}))
+        await main.decompile_request_handler(event({"object_id": OID, "project_id": PROJECT_ID, "decompiler": "kuna"}))
     dapr.publish_event.assert_not_awaited()
 
 
@@ -104,17 +108,17 @@ class _ClosedProject(Exception):
 async def test_work_for_a_closed_or_wrong_project_is_dropped(wired, error):
     runner, dapr = wired
     runner.run.side_effect = error
-    assert await main.decompile_request_handler(event({"object_id": OID, "project": "p1", "decompiler": "kuna"})) == (
-        main.DROP
-    )
+    assert await main.decompile_request_handler(
+        event({"object_id": OID, "project_id": PROJECT_ID, "decompiler": "kuna"})
+    ) == (main.DROP)
     dapr.publish_event.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_the_published_result_names_the_project(wired):
+async def test_the_published_result_carries_the_project_id(wired):
     _, dapr = wired
-    await main.decompile_request_handler(event({"object_id": OID, "project": "p1", "decompiler": "kuna"}))
-    assert json.loads(dapr.publish_event.await_args.kwargs["data"])["project"] == "p1"
+    await main.decompile_request_handler(event({"object_id": OID, "project_id": PROJECT_ID, "decompiler": "kuna"}))
+    assert json.loads(dapr.publish_event.await_args.kwargs["data"])["project_id"] == PROJECT_ID
 
 
 def test_the_expunge_route_is_mounted():

@@ -30,13 +30,13 @@ logger = get_logger(__name__)
 # Upsert of one row; a re-ingest never replaces a decrypted value with an undecrypted one (audit #26)
 COOKIES_UPSERT_SQL = """
 INSERT INTO chromium.cookies
-(originating_object_id, agent_id, source, project, username, browser,
+(originating_object_id, agent_id, source, project_id, username, browser,
  host_key, name, path, creation_utc, expires_utc, last_access_utc,
  last_update_utc, is_secure, is_httponly, is_persistent, samesite,
  source_port, encryption_type, masterkey_guid, state_key_id,
  is_decrypted, value_enc, value_dec, db_meta_version)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
-ON CONFLICT (project, source, username, browser, host_key, name, path) WHERE source <> 'unknown://unknown'
+ON CONFLICT (project_id, source, username, browser, host_key, name, path) WHERE source <> 'unknown://unknown'
 DO UPDATE SET
     host_key = EXCLUDED.host_key,
     name = EXCLUDED.name,
@@ -91,7 +91,7 @@ async def process_chromium_cookies(
         else:
             db_path = (
                 await stack.enter_async_context(
-                    StorageMinio().download(file_enriched.object_id, project=file_enriched.project)
+                    StorageMinio().download(file_enriched.object_id, project_id=file_enriched.project_id)
                 )
             ).name
 
@@ -204,7 +204,7 @@ async def _insert_cookies(
             if masterkey_guid and dpapi_manager:
                 try:
                     value_dec_bytes = await dpapi_manager.decrypt_blob(
-                        Blob.from_bytes(encrypted_value), project=file_enriched.project
+                        Blob.from_bytes(encrypted_value), project_id=file_enriched.project_id
                     )
                     if value_dec_bytes is not None:  # an empty value decrypts to b""
                         value_dec = value_dec_bytes.decode("utf-8", errors="replace")
@@ -218,7 +218,7 @@ async def _insert_cookies(
                 # Try primary approach: get state key based on username/browser
                 if username:  # Only try primary approach if username was extracted
                     state_key_id = await get_state_key_id(
-                        file_enriched.source, username, browser, asyncpg_pool, project=file_enriched.project
+                        file_enriched.source, username, browser, asyncpg_pool, project_id=file_enriched.project_id
                     )
                     if state_key_id:
                         # Retrieve the pre-processed state key for decryption
@@ -254,7 +254,7 @@ async def _insert_cookies(
                         file_enriched.source,
                         encryption_type,
                         asyncpg_pool,
-                        project=file_enriched.project,
+                        project_id=file_enriched.project_id,
                     )
                     if backup_decrypted_bytes is not None and backup_state_key_id:
                         backup_decrypted_bytes = cookie_value_from_plaintext(
@@ -271,7 +271,7 @@ async def _insert_cookies(
                 file_enriched.object_id,
                 file_enriched.agent_id,
                 file_enriched.source,
-                file_enriched.project,
+                file_enriched.project_id,
                 username,
                 browser,
                 host_key,
@@ -315,7 +315,7 @@ async def _insert_cookies(
                     browser,
                     dpapi_manager,
                     asyncpg_pool,
-                    project=file_enriched.project,
+                    project_id=file_enriched.project_id,
                 )
             except Exception as e:
                 logger.warning("Failed to retry cookies stored undecrypted", error=type(e).__name__)

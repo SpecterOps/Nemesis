@@ -39,7 +39,7 @@ async def start_workflow_with_concurrency_control(file_enriched: FileEnriched, *
         object_id = file_enriched.object_id
         instance_id = await global_vars.tracking_service.register_workflow(
             object_id=object_id,
-            project=file_enriched.project,
+            project_id=file_enriched.project_id,
         )
 
         # Add to active workflows tracking

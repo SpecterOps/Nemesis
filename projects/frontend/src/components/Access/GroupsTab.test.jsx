@@ -24,8 +24,8 @@ const GROUPS = [
   { id: 'g1', name: 'Red team', description: 'Operators', oidc_group: null, members: 1, created_at: '2026-01-01T00:00:00Z' },
   { id: 'g2', name: 'Research', description: '', oidc_group: 'nemesis-research', members: 2, created_at: '2026-01-01T00:00:00Z' },
 ];
-const LEE = { id: 'u1', username: 'lee', display_name: 'Lee', kind: 'user', role: 'Member', disabled: false };
-const KIM = { id: 'u2', username: 'kim', display_name: '', kind: 'user', role: 'Member', disabled: false };
+const LEE = { id: 'u1', username: 'lee', display_name: 'Lee', kind: 'user', role: 'Operator', disabled: false };
+const KIM = { id: 'u2', username: 'kim', display_name: '', kind: 'user', role: 'Operator', disabled: false };
 
 /** @type {{ path: string, method: string, body: any }[]} any: each request has its own body */
 let sent;

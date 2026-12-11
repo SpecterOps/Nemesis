@@ -16,7 +16,7 @@ logger = get_logger(__name__)
 # Single source of truth for file_enriched query (using psycopg style with %s placeholders)
 _FILE_ENRICHED_SELECT_QUERY = """
     SELECT
-        object_id, agent_id, source, project, timestamp,
+        object_id, agent_id, source, project_id, timestamp,
         path, file_name, extension, size, magic_type, mime_type,
         is_plaintext, is_container, originating_object_id, originating_container_id,
         nesting_level, file_creation_time, file_access_time,

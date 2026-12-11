@@ -19,7 +19,7 @@ from file_enrichment.module_runner import (
     ModuleRunner,
     ModuleTimeoutError,
 )
-from file_enrichment.transforms_store import delete_unused_transform_files, file_project, store_enrichment_result
+from file_enrichment.transforms_store import delete_unused_transform_files, file_project_id, store_enrichment_result
 
 logger = get_logger(__name__)
 
@@ -74,9 +74,9 @@ async def run_enrichment_modules(ctx: WorkflowActivityContext, activity_input: d
                 # Download file as a separate span
                 with tracer.start_as_current_span("download_file") as download_span:
                     set_object_id_attribute(download_span, object_id)
-                    project = await project_of(object_id)
+                    project_id = await project_of(object_id)
                     temp_file = await cleanup.enter_async_context(
-                        global_vars.storage.download(object_id, project=project)
+                        global_vars.storage.download(object_id, project_id=project_id)
                     )
                     file_size = os.path.getsize(temp_file.name)  # noqa: ASYNC240  # a stat of a local file just written
                     download_span.set_attribute("file_size", file_size)
@@ -122,7 +122,7 @@ async def run_enrichment_modules(ctx: WorkflowActivityContext, activity_input: d
 
                             if result:
                                 # Store enrichment result directly in database
-                                await store_enrichment_results(object_id, module_name, result, project)
+                                await store_enrichment_results(object_id, module_name, result, project_id)
 
                                 results.append((module_name, {"status": "success", "module": module_name}))
                                 logger.debug("Module completed successfully with results", module_name=module_name)
@@ -372,18 +372,18 @@ async def record_module_outcome(
         logger.warning("Could not record module outcome", module_name=module_name, instance_id=workflow_id)
 
 
-async def project_of(object_id: UUID) -> str:
-    """The file's project: its object is stored (and encrypted) under it."""
+async def project_of(object_id: UUID) -> UUID:
+    """The file's project ID: its object is stored (and encrypted) under it."""
     assert global_vars.asyncpg_pool is not None
-    return await file_project(global_vars.asyncpg_pool, object_id)
+    return await file_project_id(global_vars.asyncpg_pool, object_id)
 
 
-async def store_enrichment_results(object_id: UUID, module_name: str, result: EnrichmentResult, project: str):
-    """Store enrichment results, transforms, and findings in the database (PROJECT: the file's)."""
+async def store_enrichment_results(object_id: UUID, module_name: str, result: EnrichmentResult, project_id: UUID):
+    """Store enrichment results, transforms, and findings in the database (PROJECT_ID: the file's)."""
     assert global_vars.asyncpg_pool is not None
     async with global_vars.asyncpg_pool.acquire() as conn:
         async with conn.transaction():
             replaced_files = await store_enrichment_result(conn, object_id, module_name, result)
 
     # Outside the transaction: the rows are committed, so a failed delete only leaves a file behind
-    await delete_unused_transform_files(global_vars.asyncpg_pool, global_vars.storage, replaced_files, project)
+    await delete_unused_transform_files(global_vars.asyncpg_pool, global_vars.storage, replaced_files, project_id)

@@ -54,9 +54,10 @@ GUIDE_SECTIONS: dict[str, str] = {
 Nemesis collects files from offensive security assessments, enriches them (parsers and scanners), and records
 findings. You can search all of it. Start with get_overview, then narrow with the search tools.""",
     "entities": """\
-- project: a body of work; you see only the projects your account may access. source: where a file came from
+- project (id, a UUID; name): a body of work; you see only the projects your account may access, and get_overview
+  lists them. Tools take and return a project by its id (project_id). source: where a file came from
   (usually a host, e.g. host://WS01). agent_id: which collector submitted it.
-- file (object_id, a UUID): path, source, project, hashes, size, mime type, tags. Its derived data:
+- file (object_id, a UUID): path, source, project_id, hashes, size, mime type, tags. Its derived data:
   - enrichment: one module's JSON result for the file (get_enrichment; the enrichment_modules topic lists the
     modules the enrichment service runs, and other services add results under names of their own).
   - transform (transform_id, with its own transform_object_id): a file derived from this one (extracted text,
@@ -74,7 +75,7 @@ Use group_by on a search tool to count (e.g. findings per category) instead of p
 narrow filter over a long page.""",
     "filters": """\
 Search tools share these filters (a tool lists the ones it takes):
-- project: exactly this project. source, path: contain this text, case-insensitive; % and _ are literal.
+- project_id: exactly this project (its id). source, path: contain this text, case-insensitive; % and _ are literal.
 - agent_id: exactly this collector.
 - start_time, end_time: the file's own timestamp (findings: when raised; browser records: when the record was
   created), inclusive. ISO 8601, UTC if no zone.
@@ -128,12 +129,12 @@ class ExtractedKind:
     table: str
     summary: str
     url_or_host: str  # the column the shared url_or_host filter matches
-    fields: str  # what a row returns (after source, project and the originating file's id and path)
+    fields: str  # what a row returns (after source, project_id and the originating file's id and path)
     filters: tuple[str, ...]  # kind-specific filters
     group_by: tuple[str, ...]
     sort: tuple[str, ...]  # the first is the default
     needs: Permission | None = None
-    shared: str = "project, source, agent_id, start_time, end_time, username, browser, url_or_host"  # the shared filters that apply to this kind
+    shared: str = "project_id, source, agent_id, start_time, end_time, username, browser, url_or_host"  # the shared filters that apply to this kind
     time: str = ""  # the column start_time and end_time compare with
 
 
@@ -148,7 +149,7 @@ EXTRACTED_DATA_KINDS: dict[str, ExtractedKind] = {
             "is_decrypted, encryption_type, date_created, date_last_used, times_used"
         ),
         filters=("decrypted_only: only logins whose password was decrypted (is_decrypted true)",),
-        group_by=("source", "project", "browser", "username", "encryption_type", "is_decrypted"),
+        group_by=("source", "project_id", "browser", "username", "encryption_type", "is_decrypted"),
         sort=("date_last_used", "times_used", "date_created"),
         needs=Permission.CREDENTIALS_VIEW_CHROMIUM,
         time="date_created",
@@ -166,7 +167,7 @@ EXTRACTED_DATA_KINDS: dict[str, ExtractedKind] = {
             "decrypted_only: only cookies whose value was decrypted (is_decrypted true)",
             "not_expired: only cookies that have not expired (no expiry counts as not expired)",
         ),
-        group_by=("source", "project", "browser", "username", "host_key", "encryption_type", "is_decrypted"),
+        group_by=("source", "project_id", "browser", "username", "host_key", "encryption_type", "is_decrypted"),
         sort=("last_access_utc", "expires_utc", "creation_utc"),
         needs=Permission.CREDENTIALS_VIEW_CHROMIUM,
         time="creation_utc",
@@ -177,9 +178,9 @@ EXTRACTED_DATA_KINDS: dict[str, ExtractedKind] = {
         url_or_host="url",
         fields="username, browser, url, title, visit_count, last_visit_time",
         filters=("name: page title contains (case-insensitive)",),
-        group_by=("source", "project", "browser", "username", "host"),
+        group_by=("source", "project_id", "browser", "username", "host"),
         sort=("last_visit_time", "visit_count"),
-        shared="project, source, agent_id, start_time, end_time, username, browser, url_or_host",
+        shared="project_id, source, agent_id, start_time, end_time, username, browser, url_or_host",
         needs=Permission.CREDENTIALS_VIEW_CHROMIUM,
         time="last_visit_time",
     ),
@@ -189,9 +190,9 @@ EXTRACTED_DATA_KINDS: dict[str, ExtractedKind] = {
         url_or_host="url",
         fields="username, browser, url, download_path, start_time, end_time, total_bytes",
         filters=("path (shared filter): the download_path contains (case-insensitive)",),
-        group_by=("source", "project", "browser", "username", "host"),
+        group_by=("source", "project_id", "browser", "username", "host"),
         sort=("start_time", "end_time", "total_bytes"),
-        shared="project, source, agent_id, start_time, end_time, path, username, browser, url_or_host",
+        shared="project_id, source, agent_id, start_time, end_time, path, username, browser, url_or_host",
         needs=Permission.CREDENTIALS_VIEW_CHROMIUM,
         time="start_time",
     ),
@@ -210,9 +211,9 @@ EXTRACTED_DATA_KINDS: dict[str, ExtractedKind] = {
             "status: needs_to_be_collected, not_exists, collected or not_wanted",
             "path (shared filter): the listed path contains (case-insensitive)",
         ),
-        group_by=("source", "project", "status"),
+        group_by=("source", "project_id", "status"),
         sort=("updated_at", "created_at", "path"),
-        shared="project, source, start_time, end_time, path (no agent_id, username, browser or url_or_host)",
+        shared="project_id, source, start_time, end_time, path (no agent_id, username, browser or url_or_host)",
         time="updated_at",
     ),
 }
@@ -231,7 +232,7 @@ async def _extracted_data_kinds(ctx: ReferenceContext, name: str | None) -> str:
         if unavailable and spec.needs is not None:
             lines.append(f"UNAVAILABLE to you: needs the {spec.needs.value} permission.")
         lines += [
-            "Every row also has source, project and the originating file (object_id and path).",
+            "Every row also has source, project_id and the originating file (object_id and path).",
             f"fields: {spec.fields}",
             f"url_or_host matches: {spec.url_or_host}",
             f"shared filters: {spec.shared}",

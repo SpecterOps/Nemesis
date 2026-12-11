@@ -53,7 +53,7 @@ async def get_basic_analysis(ctx: WorkflowActivityContext, file_dict: dict) -> N
 
     logger.info("Executing activity: get_basic_analysis", object_id=object_id)
 
-    async with global_vars.storage.download(object_id, project=file_dict["project"]) as file:
+    async with global_vars.storage.download(object_id, project_id=as_uuid(file_dict["project_id"])) as file:
         # Hashing and libmagic read the whole file: off the service loop
         file_enriched_dict = await asyncio.to_thread(process_basic_analysis, file.name, file_dict)
     await save_file_enriched_to_db(file_enriched_dict)
@@ -135,7 +135,7 @@ async def save_file_enriched_to_db(file_enriched: dict) -> None:
             # Convert field names to match database schema
             insert_query = """
                 INSERT INTO files_enriched (
-                    object_id, agent_id, source, project, timestamp, path,
+                    object_id, agent_id, source, project_id, timestamp, path,
                     file_name, extension, size, magic_type, mime_type,
                     is_plaintext, is_container, originating_object_id, originating_container_id,
                     nesting_level, file_creation_time, file_access_time,
@@ -147,7 +147,7 @@ async def save_file_enriched_to_db(file_enriched: dict) -> None:
                 ON CONFLICT (object_id) DO UPDATE SET
                     agent_id = EXCLUDED.agent_id,
                     source = EXCLUDED.source,
-                    project = EXCLUDED.project,
+                    project_id = EXCLUDED.project_id,
                     timestamp = EXCLUDED.timestamp,
                     path = EXCLUDED.path,
                     file_name = EXCLUDED.file_name,
@@ -173,7 +173,7 @@ async def save_file_enriched_to_db(file_enriched: dict) -> None:
                 file_enriched["object_id"],
                 file_enriched.get("agent_id"),
                 file_enriched.get("source"),
-                file_enriched.get("project"),
+                as_uuid(file_enriched["project_id"]),
                 parse_timestamp(file_enriched.get("timestamp")),
                 file_enriched.get("path"),
                 file_enriched.get("file_name"),

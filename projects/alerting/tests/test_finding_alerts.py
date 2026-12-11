@@ -24,7 +24,7 @@ LINKS = (
 def finding(**over) -> FindingAlert:
     fields = {
         "finding_id": 1,
-        "project": "assessment-1",
+        "project_id": UUID("3f2a9c4e-1b7d-4e8a-9c6f-2d5b8a1e7c30"),
         "finding_name": "titus_secret",
         "category": "credential",
         "severity": 7,
@@ -134,7 +134,7 @@ class TestHandleFindingAlert:
         self.alerts_on.return_value = False
         monkeypatch.setattr(alerting_main, "left_to_llm_triage", AsyncMock(return_value=False))
         assert await alerting_main.handle_finding_alert(_event(finding())) == {}
-        self.alerts_on.assert_awaited_once_with("assessment-1")
+        self.alerts_on.assert_awaited_once_with(UUID("3f2a9c4e-1b7d-4e8a-9c6f-2d5b8a1e7c30"))
         self.send.assert_not_awaited()
 
     @pytest.mark.asyncio

@@ -7,20 +7,20 @@ import Dialog from '@/components/ui/dialog';
 import { useUser } from '@/contexts/UserContext';
 import { apiJson } from '@/utils/api';
 import {
-  deletionText, endOfDay, endText, formatDay, phaseLabel, toDateInput,
+  DEFAULT_RAW_RETENTION_DAYS, deletionText, endOfDay, endText, formatDay, monthAfter, phaseLabel, toDateInput,
 } from '@/utils/projectLifecycle';
 
 import { personLabel, startOfDay } from './access';
 import ProjectDetail from './ProjectDetail';
 import { LifetimeFields, parseDays, RETENTION_PROBLEM } from './ProjectSettings';
-import { Badge, Button, inputClass, labelClass, Panel, useAction, useRows } from './shared';
+import { Badge, Button, inputClass, labelClass, Panel, requiredLabelClass, useAction, useRows } from './shared';
 import ToolSections from './ToolSections';
 
 /** @typedef {import('@/utils/projectLifecycle').Project} Project */
 /** @typedef {import('./access').WorkspaceInfo} WorkspaceInfo */
 /** @typedef {import('./access').Person} Person */
 
-const NEW_PROJECT = { name: '', description: '', startDate: '', endDate: '', raw: '', lead: '' };
+const NEW_PROJECT = { name: '', description: '', startDate: '', endDate: '', raw: String(DEFAULT_RAW_RETENTION_DAYS), lead: '' };
 
 /**
  * The tools a new project starts with, by name: each tool's default (on, unless it sends data outside Nemesis).
@@ -35,8 +35,12 @@ export const defaultTools = (workspaces) =>
  * @param {{ onCreated: (project: Project) => Promise<void>, onClose: () => void }} props
  */
 const NewProject = ({ onCreated, onClose }) => {
-  // A project starts today unless another day is chosen
-  const [draft, setDraft] = useState(() => ({ ...NEW_PROJECT, startDate: toDateInput(new Date().toISOString()) }));
+  // A project starts today unless another day is chosen, and ends a month after its start unless another day is
+  // chosen after the start
+  const [draft, setDraft] = useState(() => {
+    const startDate = toDateInput(new Date().toISOString());
+    return { ...NEW_PROJECT, startDate, endDate: monthAfter(startDate) };
+  });
   // The tools ticked by the user; the defaults for those left alone
   const [toolChoices, setToolChoices] = useState(/** @type {Record<string, boolean>} */ ({}));
   const [problem, setProblem] = useState('');
@@ -45,6 +49,7 @@ const NewProject = ({ onCreated, onClose }) => {
   // The first Lead is chosen from /people, open to those who may create projects
   const people = useRows('/api/people', "Couldn't load the accounts");
   const tools = { ...defaultTools(workspaces.rows), ...toolChoices };
+  const failure = action.error ?? workspaces.error ?? people.error;
 
   /** @param {import('react').FormEvent} e */
   const create = async (e) => {
@@ -82,10 +87,13 @@ const NewProject = ({ onCreated, onClose }) => {
   return (
     <Dialog open onOpenChange={onClose} size="lg">
       <form onSubmit={(e) => void create(e)} noValidate aria-label="New project" className="space-y-3 max-h-[80vh] overflow-y-auto p-1">
-        <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">New project</h2>
+        <div className="flex items-baseline justify-between gap-3">
+          <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">New project</h2>
+          <p className="text-xs text-gray-500 dark:text-gray-400"><span className="text-red-500" aria-hidden="true">*</span> Required</p>
+        </div>
         <div className="flex flex-wrap items-end gap-3">
           <div className="flex-1 min-w-48">
-            <label htmlFor="project-name" className={labelClass}>Name</label>
+            <label htmlFor="project-name" className={requiredLabelClass}>Name</label>
             <input id="project-name" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} className={inputClass} placeholder="ASSESS-123" required maxLength={255} />
           </div>
           <div className="flex-[2] min-w-48">
@@ -96,7 +104,9 @@ const NewProject = ({ onCreated, onClose }) => {
         <div className="flex flex-wrap items-end gap-3">
           <LifetimeFields
             ids="project" startDate={draft.startDate} endDate={draft.endDate} raw={draft.raw} placeholders
-            onChange={(field, value) => setDraft({ ...draft, [field]: value })}
+            onChange={(field, value) =>
+              // A new start moves the end to a month after it
+              setDraft({ ...draft, [field]: value, ...(field === 'startDate' && monthAfter(value) ? { endDate: monthAfter(value) } : {}) })}
           />
         </div>
         <div className="max-w-md">
@@ -117,17 +127,17 @@ const NewProject = ({ onCreated, onClose }) => {
             />
           </fieldset>
         )}
-        {problem && <ErrorNotice variant="field" message={problem} />}
-        {(action.error ?? workspaces.error ?? people.error) && (
-          <ErrorNotice
-            message={(action.error ?? workspaces.error ?? people.error)?.message ?? ''}
-            details={(action.error ?? workspaces.error ?? people.error)?.details}
-          />
-        )}
-        {/* Always in view: the list of tools is longer than the window */}
-        <div className="sticky bottom-0 flex justify-end gap-2 pt-3 border-t border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800">
-          <Button kind="primary" type="submit" disabled={action.busy || !draft.name.trim()}>Create</Button>
-          <Button onClick={onClose}>Cancel</Button>
+        {/* Always in view, with what is wrong beside the buttons: the list of tools is longer than the window. Held
+            at the very bottom (-bottom-1, over the form's p-1), so nothing shows through below it while scrolling */}
+        <div className="sticky -bottom-1 flex items-start gap-3 pt-3 pb-1 border-t border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800">
+          <div className="flex-1 min-w-0">
+            {problem && <ErrorNotice variant="field" message={problem} />}
+            {!problem && failure && <ErrorNotice message={failure.message} details={failure.details} />}
+          </div>
+          <div className="flex shrink-0 gap-2">
+            <Button kind="primary" type="submit" disabled={action.busy || !draft.name.trim()}>Create</Button>
+            <Button onClick={onClose}>Cancel</Button>
+          </div>
         </div>
       </form>
     </Dialog>
@@ -137,13 +147,16 @@ const NewProject = ({ onCreated, onClose }) => {
 const ProjectsTab = () => {
   const { reloadProjects, canSystem } = useUser();
   const canCreate = canSystem('projects:Create');
-  const projects = useRows('/api/projects', "Couldn't load the projects");
-  // The project whose page is shown in place of the list: ?open=<name>, so it has an address and the browser's Back
-  // returns to the list (a user who only runs a project is sent straight to theirs)
+  // Holders of projects:ViewAll see every project's details without access to its data, those whose data is being
+  // deleted or is gone included: their dates, grants and history stay on record
+  const seesAll = canSystem('projects:ViewAll');
+  const projects = useRows(seesAll ? '/api/projects?include_closed=true' : '/api/projects', "Couldn't load the projects");
+  // The project whose page is shown in place of the list: ?open=<project id>, so it has an address that survives a
+  // rename and the browser's Back returns to the list (a user who only runs a project is sent straight to theirs)
   const [params, setParams] = useSearchParams();
   const open = params.get('open');
-  /** @param {string | null} name */
-  const setOpen = (name) => setParams(name ? { open: name } : {});
+  /** @param {string | null} projectId */
+  const setOpen = (projectId) => setParams(projectId ? { open: projectId } : {});
   const [adding, setAdding] = useState(false);
   // The project just created, for the notice that says so
   const [created, setCreated] = useState(/** @type {Project | null} */ (null));
@@ -157,7 +170,7 @@ const ProjectsTab = () => {
   const onCreated = async (project) => {
     await reload();
     setCreated(project);
-    setOpen(project.name);
+    setOpen(project.id);
     setAdding(false);
   };
 
@@ -165,12 +178,14 @@ const ProjectsTab = () => {
     <p role="status" className="rounded-md bg-green-50 dark:bg-green-900/30 p-3 text-sm text-green-800 dark:text-green-200">
       Created the project <span className="font-medium">{created.name}</span>.
       {(created.permissions ?? []).length === 0 && (
-        ' Creating a project gives you no access to it, so it isn\'t among your projects. An Admin, or someone with access to it, must give its members access.'
+        seesAll
+          ? ' Creating a project gives you no access to its data. An Admin, or someone who manages its members, must give them access.'
+          : ' Creating a project gives you no access to it, so it isn\'t among your projects. An Admin, or someone with access to it, must give its members access.'
       )}
     </p>
   );
 
-  const shown = open === null ? undefined : /** @type {Project[]} */ (projects.rows).find((p) => p.name === open);
+  const shown = open === null ? undefined : /** @type {Project[]} */ (projects.rows).find((p) => p.id === open);
   if (open !== null && (shown || projects.loading)) {
     return (
       <div className="space-y-4">
@@ -180,8 +195,8 @@ const ProjectsTab = () => {
             title={shown.name} icon={FolderOpen}
             description={`${phaseLabel(shown.phase)} · ${endText(shown)} · Data ${deletionText(shown, 'raw')}${shown.description ? ` · ${shown.description}` : ''}`}
           >
-            {created?.name === shown.name && createdNotice}
-            <ProjectDetail project={shown} onChanged={reload} />
+            {created?.id === shown.id && createdNotice}
+            <ProjectDetail project={shown} onChanged={reload} seesAll={seesAll} />
           </Panel>
         )}
       </div>
@@ -197,7 +212,7 @@ const ProjectsTab = () => {
         actions={canCreate && <Button kind="primary" icon={FolderPlus} onClick={() => { setCreated(null); setAdding(true); }}>Add project</Button>}
       >
         {createdNotice}
-        {open !== null && <ErrorNotice message={`There is no project named ${open}, or you have no access to it.`} />}
+        {open !== null && <ErrorNotice message="That project doesn't exist, or you have no access to it." />}
         {projects.error && <ErrorNotice message={projects.error.message} details={projects.error.details} />}
         {!projects.loading && projects.rows.length === 0 && (
           <p className="text-sm text-gray-600 dark:text-gray-400">
@@ -207,12 +222,15 @@ const ProjectsTab = () => {
         <ul className="divide-y divide-gray-200 dark:divide-gray-700">
           {/** @type {Project[]} */ (projects.rows).map((p) => {
             return (
-              <li key={p.name} className="py-3 space-y-2">
+              <li key={p.id} className="py-3 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0">
                     <p className="font-medium text-gray-900 dark:text-gray-100">
                       {p.name}
                       <Badge>{phaseLabel(p.phase)}</Badge>
+                      {seesAll && (p.permissions ?? []).length === 0 && (
+                        <Badge title="You see this project's details, not its data">Details only</Badge>
+                      )}
                     </p>
                     <p className="text-sm text-gray-600 dark:text-gray-400">
                       {p.description || 'No description'} · {p.members} {p.members === 1 ? 'grant' : 'grants'}
@@ -223,7 +241,7 @@ const ProjectsTab = () => {
                       {p.access_ends_at && ` · Your access ends ${formatDay(p.access_ends_at)}`}
                     </p>
                   </div>
-                  <Button size="sm" onClick={() => setOpen(p.name)} aria-label={`Details of ${p.name}`}>Details</Button>
+                  <Button size="sm" onClick={() => setOpen(p.id)} aria-label={`Details of ${p.name}`}>Details</Button>
                 </div>
               </li>
             );

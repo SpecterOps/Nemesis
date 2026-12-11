@@ -1,16 +1,16 @@
 # The chatbot's Nemesis data tools (agents/tasks/chatbot_tools.py): each statement runs as the asking user, as the
 # database role nemesis_api in a read-only transaction, so row-level security limits it to what that user may read.
-# $1, $2, ... are the parameters in the order they are listed. Every tool takes active_project, which Nemesis sets.
+# $1, $2, ... are the parameters in the order they are listed. Every tool takes active_project_id, which Nemesis sets.
 # Custom SQL tools for querying Nemesis data
 tools:
   # FILES_ENRICHED queries
   count-files:
-    description: Count total files, optionally filtered by project, agent, source, or extension
+    description: Count total files, optionally filtered by project ID, agent, source, or extension
     parameters:
-      - name: project
+      - name: project_id
         type: string
         required: false
-        description: Filter by project name (optional)
+        description: Filter by project ID (optional)
       - name: agent_id
         type: string
         required: false
@@ -23,18 +23,18 @@ tools:
         type: string
         required: false
         description: Filter by file extension (optional)
-      - name: active_project
+      - name: active_project_id
         type: string
         required: false
-        description: Set by Nemesis to the project the user works in; any value given is replaced
+        description: Set by Nemesis to the ID of the project the user works in; any value given is replaced
     statement: |
       SELECT COUNT(*) as file_count
       FROM files_enriched
-      WHERE ($1::text IS NULL OR project = $1)
+      WHERE ($1::uuid IS NULL OR project_id = $1::uuid)
         AND ($2::text IS NULL OR agent_id = $2)
         AND ($3::text IS NULL OR LOWER(source) LIKE LOWER('%' || $3 || '%'))
         AND ($4::text IS NULL OR extension = $4)
-        AND ($5::text IS NULL OR project = $5)
+        AND ($5::uuid IS NULL OR project_id = $5::uuid)
 
   search-files:
     description: Search for files by name, path, or extension with optional filters
@@ -51,10 +51,10 @@ tools:
         type: string
         required: false
         description: Filter by file extension (optional)
-      - name: project
+      - name: project_id
         type: string
         required: false
-        description: Filter by project name (optional)
+        description: Filter by project ID (optional)
       - name: source
         type: string
         required: false
@@ -63,20 +63,20 @@ tools:
         type: integer
         required: false
         description: Maximum number of results (default 100, max 1000)
-      - name: active_project
+      - name: active_project_id
         type: string
         required: false
-        description: Set by Nemesis to the project the user works in; any value given is replaced
+        description: Set by Nemesis to the ID of the project the user works in; any value given is replaced
     statement: |
       SELECT object_id::text, file_name, path, extension, size, magic_type, mime_type,
-             source, agent_id, project, timestamp, originating_object_id::text
+             source, agent_id, project_id, timestamp, originating_object_id::text
       FROM files_enriched
       WHERE ($1::text IS NULL OR LOWER(file_name) LIKE LOWER('%' || $1 || '%'))
         AND ($2::text IS NULL OR LOWER(path) LIKE LOWER('%' || $2 || '%'))
         AND ($3::text IS NULL OR extension = $3)
-        AND ($4::text IS NULL OR project = $4)
+        AND ($4::uuid IS NULL OR project_id = $4::uuid)
         AND ($5::text IS NULL OR LOWER(source) LIKE LOWER('%' || $5 || '%'))
-        AND ($7::text IS NULL OR project = $7)
+        AND ($7::uuid IS NULL OR project_id = $7::uuid)
       ORDER BY timestamp DESC
       LIMIT LEAST(COALESCE($6, 100), 1000)
 
@@ -86,30 +86,30 @@ tools:
       - name: object_id
         type: string
         description: The UUID of the file to retrieve
-      - name: active_project
+      - name: active_project_id
         type: string
         required: false
-        description: Set by Nemesis to the project the user works in; any value given is replaced
+        description: Set by Nemesis to the ID of the project the user works in; any value given is replaced
     statement: |
-      SELECT object_id::text, agent_id, source, project, timestamp, path, file_name,
+      SELECT object_id::text, agent_id, source, project_id, timestamp, path, file_name,
              extension, size, magic_type, mime_type, originating_object_id::text
       FROM files_enriched
       WHERE object_id = $1::uuid
-        AND ($2::text IS NULL OR project = $2)
+        AND ($2::uuid IS NULL OR project_id = $2::uuid)
 
   # ENRICHMENTS queries
   list-enrichment-modules:
     description: List all unique enrichment module names with their usage counts
     parameters:
-      - name: active_project
+      - name: active_project_id
         type: string
         required: false
-        description: Set by Nemesis to the project the user works in; any value given is replaced
+        description: Set by Nemesis to the ID of the project the user works in; any value given is replaced
     statement: |
       SELECT e.module_name, COUNT(*) as usage_count
       FROM enrichments e
       JOIN files_enriched fe ON fe.object_id = e.object_id
-      WHERE ($1::text IS NULL OR fe.project = $1)
+      WHERE ($1::uuid IS NULL OR fe.project_id = $1::uuid)
       GROUP BY e.module_name
       ORDER BY usage_count DESC
 
@@ -119,17 +119,17 @@ tools:
       - name: object_id
         type: string
         description: The UUID of the file
-      - name: active_project
+      - name: active_project_id
         type: string
         required: false
-        description: Set by Nemesis to the project the user works in; any value given is replaced
+        description: Set by Nemesis to the ID of the project the user works in; any value given is replaced
     statement: |
       SELECT e.enrichment_id, e.object_id::text, e.module_name, e.result_data, e.created_at,
              f.file_name, f.path
       FROM enrichments e
       JOIN files_enriched f ON e.object_id = f.object_id
       WHERE e.object_id = $1::uuid
-        AND ($2::text IS NULL OR f.project = $2)
+        AND ($2::uuid IS NULL OR f.project_id = $2::uuid)
       ORDER BY e.created_at DESC
 
   search-enrichments-by-module:
@@ -142,17 +142,17 @@ tools:
         type: integer
         required: false
         description: Maximum number of results (default 100, max 1000)
-      - name: active_project
+      - name: active_project_id
         type: string
         required: false
-        description: Set by Nemesis to the project the user works in; any value given is replaced
+        description: Set by Nemesis to the ID of the project the user works in; any value given is replaced
     statement: |
       SELECT e.object_id::text, e.module_name, e.result_data, e.created_at,
              f.file_name, f.path, f.source
       FROM enrichments e
       JOIN files_enriched f ON e.object_id = f.object_id
       WHERE e.module_name = $1
-        AND ($3::text IS NULL OR f.project = $3)
+        AND ($3::uuid IS NULL OR f.project_id = $3::uuid)
       ORDER BY e.created_at DESC
       LIMIT LEAST(COALESCE($2, 100), 1000)
 
@@ -160,17 +160,17 @@ tools:
   get-unique-findings-categories:
     description: List all unique finding categories with their counts and severity statistics
     parameters:
-      - name: active_project
+      - name: active_project_id
         type: string
         required: false
-        description: Set by Nemesis to the project the user works in; any value given is replaced
+        description: Set by Nemesis to the ID of the project the user works in; any value given is replaced
     statement: |
       SELECT f.category, COUNT(*) as count,
              AVG(f.severity) as avg_severity,
              MAX(f.severity) as max_severity
       FROM findings f
       JOIN files_enriched fe ON f.object_id = fe.object_id
-      WHERE ($1::text IS NULL OR fe.project = $1)
+      WHERE ($1::uuid IS NULL OR fe.project_id = $1::uuid)
       GROUP BY f.category
       ORDER BY count DESC
 
@@ -189,10 +189,10 @@ tools:
         type: string
         required: false
         description: Filter by source (case-insensitive pattern match, optional)
-      - name: active_project
+      - name: active_project_id
         type: string
         required: false
-        description: Set by Nemesis to the project the user works in; any value given is replaced
+        description: Set by Nemesis to the ID of the project the user works in; any value given is replaced
     statement: |
       SELECT COUNT(*) as finding_count
       FROM findings f
@@ -200,7 +200,7 @@ tools:
       WHERE ($1::integer IS NULL OR f.severity >= $1)
         AND ($2::text IS NULL OR $2 = '' OR f.category = $2)
         AND ($3::text IS NULL OR $3 = '' OR LOWER(fe.source) LIKE LOWER('%' || $3 || '%'))
-        AND ($4::text IS NULL OR fe.project = $4)
+        AND ($4::uuid IS NULL OR fe.project_id = $4::uuid)
 
   search-findings:
     description: Search findings with filters for severity, category, and source
@@ -221,20 +221,20 @@ tools:
         type: integer
         required: false
         description: Maximum number of results (default 100, max 1000)
-      - name: active_project
+      - name: active_project_id
         type: string
         required: false
-        description: Set by Nemesis to the project the user works in; any value given is replaced
+        description: Set by Nemesis to the ID of the project the user works in; any value given is replaced
     statement: |
       SELECT f.finding_id, f.finding_name, f.category, f.severity, f.origin_type,
              f.origin_name, f.data, f.created_at,
-             fe.file_name, fe.path, fe.source, fe.agent_id, fe.project
+             fe.file_name, fe.path, fe.source, fe.agent_id, fe.project_id
       FROM findings f
       JOIN files_enriched fe ON f.object_id = fe.object_id
       WHERE ($1::integer IS NULL OR f.severity >= $1)
         AND ($2::text IS NULL OR f.category = $2)
         AND ($3::text IS NULL OR LOWER(fe.source) LIKE LOWER('%' || $3 || '%'))
-        AND ($5::text IS NULL OR fe.project = $5)
+        AND ($5::uuid IS NULL OR fe.project_id = $5::uuid)
       ORDER BY f.severity DESC, f.created_at DESC
       LIMIT LEAST(COALESCE($4, 100), 1000)
 
@@ -244,18 +244,18 @@ tools:
       - name: object_id
         type: string
         description: The UUID of the file
-      - name: active_project
+      - name: active_project_id
         type: string
         required: false
-        description: Set by Nemesis to the project the user works in; any value given is replaced
+        description: Set by Nemesis to the ID of the project the user works in; any value given is replaced
     statement: |
       SELECT f.finding_id, f.finding_name, f.category, f.severity,
              f.origin_type, f.origin_name, f.data, f.created_at,
-             fe.file_name, fe.path, fe.source, fe.agent_id, fe.project
+             fe.file_name, fe.path, fe.source, fe.agent_id, fe.project_id
       FROM findings f
       JOIN files_enriched fe ON f.object_id = fe.object_id
       WHERE f.object_id = $1::uuid
-        AND ($2::text IS NULL OR fe.project = $2)
+        AND ($2::uuid IS NULL OR fe.project_id = $2::uuid)
       ORDER BY f.severity DESC, f.created_at DESC
 
   get-findings-by-category:
@@ -265,10 +265,10 @@ tools:
         type: string
         required: false
         description: Filter by source (case-insensitive pattern match, optional)
-      - name: active_project
+      - name: active_project_id
         type: string
         required: false
-        description: Set by Nemesis to the project the user works in; any value given is replaced
+        description: Set by Nemesis to the ID of the project the user works in; any value given is replaced
     statement: |
       SELECT f.category, COUNT(*) as count,
              AVG(f.severity) as avg_severity,
@@ -276,7 +276,7 @@ tools:
       FROM findings f
       JOIN files_enriched fe ON f.object_id = fe.object_id
       WHERE ($1::text IS NULL OR LOWER(fe.source) LIKE LOWER('%' || $1 || '%'))
-        AND ($2::text IS NULL OR fe.project = $2)
+        AND ($2::uuid IS NULL OR fe.project_id = $2::uuid)
       GROUP BY f.category
       ORDER BY count DESC
 
@@ -295,10 +295,10 @@ tools:
         type: integer
         required: false
         description: Maximum number of results (default 100, max 1000)
-      - name: active_project
+      - name: active_project_id
         type: string
         required: false
-        description: Set by Nemesis to the project the user works in; any value given is replaced
+        description: Set by Nemesis to the ID of the project the user works in; any value given is replaced
     statement: |
       SELECT f.finding_id, f.finding_name, f.category, f.severity,
              fth.value as triage_value, fth.explanation, fth.timestamp as triage_timestamp,
@@ -308,7 +308,7 @@ tools:
       JOIN files_enriched fe ON f.object_id = fe.object_id
       WHERE ($1::text IS NULL OR fth.value = $1)
         AND ($2::text IS NULL OR LOWER(fe.source) LIKE LOWER('%' || $2 || '%'))
-        AND ($4::text IS NULL OR fe.project = $4)
+        AND ($4::uuid IS NULL OR fe.project_id = $4::uuid)
       ORDER BY fth.timestamp DESC
       LIMIT LEAST(COALESCE($3, 100), 1000)
 
@@ -326,20 +326,20 @@ tools:
         type: integer
         required: false
         description: Maximum number of results (default 100, max 1000)
-      - name: active_project
+      - name: active_project_id
         type: string
         required: false
-        description: Set by Nemesis to the project the user works in; any value given is replaced
+        description: Set by Nemesis to the ID of the project the user works in; any value given is replaced
     statement: |
       SELECT f.finding_id, f.finding_name, f.category, f.severity,
              f.origin_type, f.origin_name, f.data, f.created_at,
-             fe.file_name, fe.path, fe.source, fe.agent_id, fe.project
+             fe.file_name, fe.path, fe.source, fe.agent_id, fe.project_id
       FROM findings f
       JOIN files_enriched fe ON f.object_id = fe.object_id
       WHERE f.category = 'credential'
         AND LOWER(f.data::text) LIKE LOWER('%' || $1 || '%')
         AND ($2::text IS NULL OR LOWER(fe.source) LIKE LOWER('%' || $2 || '%'))
-        AND ($4::text IS NULL OR fe.project = $4)
+        AND ($4::uuid IS NULL OR fe.project_id = $4::uuid)
       ORDER BY f.severity DESC, f.created_at DESC
       LIMIT LEAST(COALESCE($3, 100), 1000)
 
@@ -357,20 +357,20 @@ tools:
         type: integer
         required: false
         description: Maximum number of results (default 100, max 1000)
-      - name: active_project
+      - name: active_project_id
         type: string
         required: false
-        description: Set by Nemesis to the project the user works in; any value given is replaced
+        description: Set by Nemesis to the ID of the project the user works in; any value given is replaced
     statement: |
       SELECT origin_url, username_value, password_value_dec, signon_realm,
              date_created, date_last_used, times_used,
-             source, username, browser, agent_id, project
+             source, username, browser, agent_id, project_id
       FROM chromium.logins
       WHERE is_decrypted = true
         AND (LOWER(origin_url) LIKE LOWER('%' || $1 || '%')
              OR LOWER(signon_realm) LIKE LOWER('%' || $1 || '%'))
         AND ($2::text IS NULL OR LOWER(source) LIKE LOWER('%' || $2 || '%'))
-        AND ($4::text IS NULL OR project = $4)
+        AND ($4::uuid IS NULL OR project_id = $4::uuid)
       ORDER BY date_last_used DESC NULLS LAST, times_used DESC
       LIMIT LEAST(COALESCE($3, 100), 1000)
 
@@ -386,16 +386,16 @@ tools:
         type: string
         required: false
         description: Filter by source (case-insensitive pattern match, optional)
-      - name: active_project
+      - name: active_project_id
         type: string
         required: false
-        description: Set by Nemesis to the project the user works in; any value given is replaced
+        description: Set by Nemesis to the ID of the project the user works in; any value given is replaced
     statement: |
       SELECT COUNT(*) as cookie_count
       FROM chromium.cookies
       WHERE ($1::text IS NULL OR LOWER(host_key) LIKE LOWER('%' || $1 || '%'))
         AND ($2::text IS NULL OR LOWER(source) LIKE LOWER('%' || $2 || '%'))
-        AND ($3::text IS NULL OR project = $3)
+        AND ($3::uuid IS NULL OR project_id = $3::uuid)
 
   search-cookies:
     description: Search browser cookies by host, name, or source
@@ -420,19 +420,19 @@ tools:
         type: integer
         required: false
         description: Maximum number of results (default 100, max 1000)
-      - name: active_project
+      - name: active_project_id
         type: string
         required: false
-        description: Set by Nemesis to the project the user works in; any value given is replaced
+        description: Set by Nemesis to the ID of the project the user works in; any value given is replaced
     statement: |
       SELECT host_key, name, path, value_dec, is_decrypted, is_secure, is_httponly,
-             expires_utc, source, username, browser, agent_id, project, originating_object_id::text
+             expires_utc, source, username, browser, agent_id, project_id, originating_object_id::text
       FROM chromium.cookies
       WHERE ($1::text IS NULL OR LOWER(host_key) LIKE LOWER('%' || $1 || '%'))
         AND ($2::text IS NULL OR LOWER(name) LIKE LOWER('%' || $2 || '%'))
         AND ($3::text IS NULL OR LOWER(source) LIKE LOWER('%' || $3 || '%'))
         AND ($4::boolean IS NULL OR is_decrypted = $4)
-        AND ($6::text IS NULL OR project = $6)
+        AND ($6::uuid IS NULL OR project_id = $6::uuid)
       ORDER BY expires_utc DESC NULLS LAST
       LIMIT LEAST(COALESCE($5, 100), 1000)
 
@@ -452,17 +452,17 @@ tools:
         type: boolean
         required: false
         description: Filter by decryption status (optional)
-      - name: active_project
+      - name: active_project_id
         type: string
         required: false
-        description: Set by Nemesis to the project the user works in; any value given is replaced
+        description: Set by Nemesis to the ID of the project the user works in; any value given is replaced
     statement: |
       SELECT COUNT(*) as login_count
       FROM chromium.logins
       WHERE ($1::text IS NULL OR LOWER(origin_url) LIKE LOWER('%' || $1 || '%'))
         AND ($2::text IS NULL OR LOWER(source) LIKE LOWER('%' || $2 || '%'))
         AND ($3::boolean IS NULL OR is_decrypted = $3)
-        AND ($4::text IS NULL OR project = $4)
+        AND ($4::uuid IS NULL OR project_id = $4::uuid)
 
   search-logins:
     description: Search browser saved credentials by URL, username, or source
@@ -487,20 +487,20 @@ tools:
         type: integer
         required: false
         description: Maximum number of results (default 100, max 1000)
-      - name: active_project
+      - name: active_project_id
         type: string
         required: false
-        description: Set by Nemesis to the project the user works in; any value given is replaced
+        description: Set by Nemesis to the ID of the project the user works in; any value given is replaced
     statement: |
       SELECT origin_url, username_value, password_value_dec, signon_realm,
              is_decrypted, date_created, date_last_used, times_used,
-             source, username, browser, agent_id, project, originating_object_id::text
+             source, username, browser, agent_id, project_id, originating_object_id::text
       FROM chromium.logins
       WHERE ($1::text IS NULL OR LOWER(origin_url) LIKE LOWER('%' || $1 || '%'))
         AND ($2::text IS NULL OR LOWER(username_value) LIKE LOWER('%' || $2 || '%'))
         AND ($3::text IS NULL OR LOWER(source) LIKE LOWER('%' || $3 || '%'))
         AND ($4::boolean IS NULL OR is_decrypted = $4)
-        AND ($6::text IS NULL OR project = $6)
+        AND ($6::uuid IS NULL OR project_id = $6::uuid)
       ORDER BY date_last_used DESC NULLS LAST
       LIMIT LEAST(COALESCE($5, 100), 1000)
 
@@ -519,10 +519,10 @@ tools:
         type: string
         required: false
         description: Filter by agent ID pattern using LIKE (optional)
-      - name: project_name
+      - name: project_id
         type: string
         required: false
-        description: Filter by exact project name (optional)
+        description: Filter by project ID (optional)
       - name: start_date
         type: string
         required: false
@@ -539,18 +539,18 @@ tools:
         type: string
         required: false
         description: Filter by source pattern using LIKE (optional)
-      - name: active_project
+      - name: active_project_id
         type: string
         required: false
-        description: Set by Nemesis to the project the user works in; any value given is replaced
+        description: Set by Nemesis to the ID of the project the user works in; any value given is replaced
     statement: |
       SELECT object_id::text, chunk_number, content, file_name, path, extension,
-             project, agent_id, source, timestamp
+             project_id, agent_id, source, timestamp
       FROM public.search_documents(
         $1,
         $2,
         $3,
-        COALESCE($9, $4),
+        COALESCE($9::uuid, $4::uuid),
         $5::timestamp with time zone,
         $6::timestamp with time zone,
         COALESCE($7, 100),

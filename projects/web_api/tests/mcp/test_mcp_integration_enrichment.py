@@ -151,8 +151,8 @@ def args(pg, **overrides) -> dict:
 def workflow(instance_id: str, object_id: str, status: str, success=(), failure=()) -> None:
     with owner() as conn:
         conn.execute(
-            "INSERT INTO workflows (wf_id, object_id, project, status, enrichments_success, enrichments_failure, "
-            "runtime_seconds) VALUES (%s, %s, (SELECT project FROM files_enriched WHERE object_id = %s), %s, %s, %s, 1.25)",
+            "INSERT INTO workflows (wf_id, object_id, project_id, status, enrichments_success, enrichments_failure, "
+            "runtime_seconds) VALUES (%s, %s, (SELECT project_id FROM files_enriched WHERE object_id = %s), %s, %s, %s, 1.25)",
             (instance_id, object_id, object_id, status, list(success), list(failure)),
         )
 
@@ -182,10 +182,12 @@ def test_auto_starts_the_run_through_the_routes_code_and_get_action_follows_the_
     assert result == {"instance_id": instance_id, "object_id": oid, "module_name": "module_one"}
 
     r = action_row(action_id)
-    assert r["status"] == "executed" and r["policy"] == "auto" and r["project"] == pg.world.a.name
+    assert r["status"] == "executed" and r["policy"] == "auto" and str(r["project_id"]) == str(pg.world.a.id)
     assert r["downstream_ref"] == {"instance_id": instance_id}
     assert r["summary"] == f"Run enrichment module module_one on file {oid}"
-    assert EVENTS == [{"action_id": action_id, "project": pg.world.a.name, "status": "executed", "agent_run_id": None}]
+    assert EVENTS == [
+        {"action_id": action_id, "project_id": str(pg.world.a.id), "status": "executed", "agent_run_id": None}
+    ]
 
     # No workflow row yet (file-enrichment writes it): not known, not an error
     out = pg.call("a", "get_action", action_id=action_id)
@@ -217,13 +219,13 @@ def test_the_workflow_section_is_read_as_the_caller(pg, monkeypatch, workflows):
     assert '"workflow": "failed"' in out.data and "IGNORE" not in out.outside_blocks()
     # A workflow in project B is not known to a, and is to b
     with owner() as conn:
-        conn.execute("UPDATE workflows SET project = %s WHERE wf_id = %s", (pg.world.b.name, instance_id))
+        conn.execute("UPDATE workflows SET project_id = %s WHERE wf_id = %s", (str(pg.world.b.id), instance_id))
     try:
         assert asyncio.run(_state_as(who(pg, "a"), instance_id))["workflow"] == "not_known"
         assert asyncio.run(_state_as(who(pg, "b"), instance_id))["workflow"] == "failed"
     finally:
         with owner() as conn:
-            conn.execute("UPDATE workflows SET project = %s WHERE wf_id = %s", (pg.world.a.name, instance_id))
+            conn.execute("UPDATE workflows SET project_id = %s WHERE wf_id = %s", (str(pg.world.a.id), instance_id))
 
 
 async def _state_as(principal, instance_id):
@@ -254,7 +256,9 @@ def test_by_default_it_waits_and_approval_over_rest_starts_it_as_the_caller(pg, 
     r = action_row(action_id)
     assert r["user_id"] == pg.world.users["a"] and r["decided_by"] == f"mcpit-mgr-{pg.world.tag}"
     assert r["downstream_ref"]["instance_id"] == r["result"]["instance_id"]
-    assert EVENTS == [{"action_id": action_id, "project": pg.world.a.name, "status": "executed", "agent_run_id": None}]
+    assert EVENTS == [
+        {"action_id": action_id, "project_id": str(pg.world.a.id), "status": "executed", "agent_run_id": None}
+    ]
 
 
 def test_rejected_starts_nothing(pg):
@@ -283,12 +287,12 @@ def test_a_file_moved_out_of_reach_before_approval_fails_in_the_routes_own_check
     oid = pg.world.a.oid("flat1")
     action_id = queued(pg.call("a", "run_enrichment", **args(pg, object_id=oid)))
     with owner() as conn:
-        conn.execute("UPDATE files_enriched SET project = %s WHERE object_id = %s", (pg.world.b.name, oid))
+        conn.execute("UPDATE files_enriched SET project_id = %s WHERE object_id = %s", (str(pg.world.b.id), oid))
     try:
         done = decide(action_id, who(pg, "admin"))
     finally:
         with owner() as conn:
-            conn.execute("UPDATE files_enriched SET project = %s WHERE object_id = %s", (pg.world.a.name, oid))
+            conn.execute("UPDATE files_enriched SET project_id = %s WHERE object_id = %s", (str(pg.world.a.id), oid))
     assert done.status == "failed" and "file is gone" in done.error
     assert SERVICE.calls == []
 
@@ -334,7 +338,9 @@ def test_a_caller_without_enrichments_run_neither_sees_nor_calls_it(pg):
 def test_perform_as_someone_who_cannot_see_the_file_starts_nothing(pg):
     """perform runs as the action's principal: user b, narrowed to B, can't start a run on A's file whatever the
     stored arguments say (the route's require_object finds nothing as b)."""
-    execution = Execution(action_id=0, principal=who(pg, "b", active_project=pg.world.b.name), project=pg.world.b.name)
+    execution = Execution(
+        action_id=0, principal=who(pg, "b", active_project_id=pg.world.b.id), project_id=pg.world.b.id
+    )
     with auth_deps.bound_caller(execution.principal), pytest.raises(ToolError, match="file is gone"):
         asyncio.run(enrichment.perform(execution, args(pg)))
     assert SERVICE.calls == []

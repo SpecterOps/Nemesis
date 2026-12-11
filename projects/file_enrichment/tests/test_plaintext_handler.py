@@ -6,6 +6,7 @@ import json
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
 
 import pytest
 from common.workflows import setup as wf_setup
@@ -13,6 +14,8 @@ from common.workflows import setup as wf_setup
 with patch("common.storage.StorageS3", MagicMock()):
     import file_enrichment.activities.plaintext_handler as handler
     import file_enrichment.global_vars as global_vars
+
+PROJECT_ID = uuid4()
 
 
 class FakeConn:
@@ -128,8 +131,8 @@ def activity_env(monkeypatch, tmp_path):
     storage = MagicMock()
 
     @asynccontextmanager
-    async def download(_object_id, *, project):
-        assert project == "p"
+    async def download(_object_id, *, project_id):
+        assert project_id == PROJECT_ID
         yield SimpleNamespace(name=str(path))
 
     storage.download = download
@@ -138,7 +141,7 @@ def activity_env(monkeypatch, tmp_path):
     tracking = SimpleNamespace(update_enrichment_results=AsyncMock())
     monkeypatch.setattr(global_vars, "tracking_service", tracking)
 
-    file_enriched = SimpleNamespace(is_plaintext=True, path="/loot/file.txt", project="p")
+    file_enriched = SimpleNamespace(is_plaintext=True, path="/loot/file.txt", project_id=PROJECT_ID)
     monkeypatch.setattr(handler, "get_file_enriched_async", AsyncMock(return_value=file_enriched))
 
     client = MagicMock()
@@ -163,7 +166,7 @@ async def test_happy_path_indexes_and_submits(activity_env, conn):
     assert _chunks(conn) == ["hello � world"]
     activity_env.client.publish_event.assert_awaited_once()
     # Titus fetches the object with its project's key
-    assert json.loads(activity_env.client.publish_event.await_args.kwargs["data"])["project"] == "p"
+    assert json.loads(activity_env.client.publish_event.await_args.kwargs["data"])["project_id"] == str(PROJECT_ID)
 
 
 @pytest.mark.asyncio
@@ -175,7 +178,7 @@ async def test_titus_validates_secrets_only_where_the_project_allows_it(activity
     assert result["titus_submitted"] is True  # an unreadable switch doesn't stop the scan
     published = json.loads(activity_env.client.publish_event.await_args.kwargs["data"])
     assert published["validate_secrets"] is expected
-    assert pool.switch_queries == [("secret_validation", "p")]
+    assert pool.switch_queries == [("secret_validation", PROJECT_ID)]
 
 
 @pytest.mark.asyncio

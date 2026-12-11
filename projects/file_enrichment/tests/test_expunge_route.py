@@ -32,9 +32,13 @@ class FakeConn:
         self.fetched: list[tuple] = []
 
     async def fetchrow(self, query, *args):
-        if self.state is None:
+        if self.state is None or PROJECT_ID not in args:
             return None
         return {"id": PROJECT_ID, "state": self.state}
+
+    async def fetchval(self, query, *args):
+        row = await self.fetchrow(query, *args)
+        return row and row["state"]
 
     async def fetch(self, query, *args):
         self.fetched.append(args)
@@ -99,7 +103,7 @@ def make_client(monkeypatch, tmp_path):
 def post(endpoint, project_id=PROJECT_ID) -> tuple[int, dict]:
     """Call the route as FastAPI would: (status, body)."""
     try:
-        result = asyncio.run(endpoint(ExpungeRequest(project="alpha", project_id=project_id)))
+        result = asyncio.run(endpoint(ExpungeRequest(project_id=project_id)))
     except HTTPException as e:
         return e.status_code, {}
     return 200, result.model_dump()
@@ -116,7 +120,7 @@ def test_an_unknown_project_is_not_found(make_client):
     assert post(client)[0] == 404
 
 
-def test_a_project_id_that_doesnt_match_is_not_found(make_client):
+def test_another_project_id_is_not_found(make_client):
     client, _conn, _workflows = make_client("expunging_raw", [])
     assert post(client, project_id=uuid4())[0] == 404
 
@@ -131,7 +135,7 @@ def test_a_closed_projects_workflows_are_cancelled_and_scratch_removed(make_clie
     assert workflows.terminated == workflows.purged == ["file_enrichment.a", "file_enrichment.b"]
     assert not scratch.exists()
     # Only file-enrichment's own workflows, of that project
-    assert conn.fetched == [("alpha", ["file_enrichment.%"])]
+    assert conn.fetched == [(PROJECT_ID, ["file_enrichment.%"])]
 
 
 def test_what_could_not_be_purged_is_reported(make_client):
@@ -165,8 +169,8 @@ def test_cancel_uses_the_service_pool(monkeypatch):
     monkeypatch.setattr(global_vars, "asyncpg_pool", "pool")
     monkeypatch.setattr(global_vars, "async_workflow_client", "client")
 
-    assert asyncio.run(expunge.cancel_workflows("alpha")) == 0
-    cancel.assert_awaited_once_with("pool", "client", "alpha", ["file_enrichment"])
+    assert asyncio.run(expunge.cancel_workflows(PROJECT_ID)) == 0
+    cancel.assert_awaited_once_with("pool", "client", PROJECT_ID, ["file_enrichment"])
 
 
 @pytest.fixture
@@ -181,7 +185,7 @@ def service_client(monkeypatch):
     return TestClient(app), workflows
 
 
-BODY = {"project": "alpha", "project_id": str(PROJECT_ID)}
+BODY = {"project_id": str(PROJECT_ID)}
 
 
 def test_the_sidecar_can_expunge(service_client):

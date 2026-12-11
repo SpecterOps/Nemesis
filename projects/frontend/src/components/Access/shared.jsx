@@ -14,6 +14,9 @@ import { reportFailure } from '@/utils/failure';
 export const inputClass =
   'w-full px-3 py-2 border rounded-md dark:bg-gray-800 dark:border-gray-600 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-500';
 export const labelClass = 'block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1';
+// The label of a field that must be filled in: a red asterisk after it, drawn by CSS so the label's text (and its
+// name to assistive technology, which hears the field's `required`) stays the same
+export const requiredLabelClass = `${labelClass} after:content-['*'] after:ml-0.5 after:text-red-500`;
 export const cellClass = 'px-3 py-2 text-sm text-gray-900 dark:text-gray-100 align-top';
 export const headClass = 'px-3 py-2 text-left text-xs font-medium text-gray-500 dark:text-gray-400';
 export const successClass = 'text-sm text-green-600 dark:text-green-400';
@@ -199,11 +202,36 @@ export const Badge = ({ tone = 'gray', title, children }) => (
 );
 
 /**
+ * A date field whose whole box opens the browser's date picker (not only its calendar icon).
+ * @param {import('react').InputHTMLAttributes<HTMLInputElement>} props
+ */
+export const DateInput = ({ className = inputClass, onClick, ...props }) => (
+  <input
+    type="date"
+    className={className}
+    onClick={(e) => {
+      onClick?.(e);
+      try {
+        e.currentTarget.showPicker();
+      } catch {
+        // A browser without showPicker, or a field that can't show it now: the field still takes typing
+      }
+    }}
+    {...props}
+  />
+);
+
+/**
  * Tabs over parts of one item (a project's access, tools, settings, history), in the look of the app's other tabs.
  * @param {{ label: string, tabs: { id: string, label: string }[], current: string, onChange: (id: string) => void }} props
  */
 export const TabBar = ({ label, tabs, current, onChange }) => (
-  <div role="tablist" aria-label={label} className="flex gap-6 border-b dark:border-gray-700 overflow-x-auto">
+  // The baseline is an inset shadow, under the tabs' own underline: a border the tabs overlap (-mb-px) would make
+  // the scrolling bar overflow by a pixel and show a vertical scrollbar
+  <div
+    role="tablist" aria-label={label}
+    className="flex gap-6 overflow-x-auto shadow-[inset_0_-1px_0_0_#e5e7eb] dark:shadow-[inset_0_-1px_0_0_#374151]"
+  >
     {tabs.map((tab) => (
       <button
         key={tab.id}
@@ -211,7 +239,7 @@ export const TabBar = ({ label, tabs, current, onChange }) => (
         role="tab"
         aria-selected={tab.id === current}
         onClick={() => onChange(tab.id)}
-        className={`-mb-px py-2 px-1 border-b-2 text-sm font-medium whitespace-nowrap transition-colors ${tab.id === current
+        className={`py-2 px-1 border-b-2 text-sm font-medium whitespace-nowrap transition-colors ${tab.id === current
           ? 'border-blue-500 text-blue-600 dark:text-blue-400'
           : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300 dark:text-gray-400 dark:hover:text-gray-200'}`}
       >

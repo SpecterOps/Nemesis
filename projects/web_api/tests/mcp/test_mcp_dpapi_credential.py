@@ -7,10 +7,11 @@ test_mcp_integration_submit_dpapi.py."""
 import json
 import uuid
 from types import SimpleNamespace
+from uuid import UUID
 
 import pytest
 import web_api.main as main
-from auth_helpers import make_principal
+from auth_helpers import ALPHA_PROJECT_ID, make_principal
 from common.auth.permissions import Permission
 from fake_actions import FakeActions
 from fastapi import FastAPI, HTTPException
@@ -21,6 +22,10 @@ from web_api.mcp import actions, policy
 from web_api.mcp.policy import Policy, ToolKind
 from web_api.mcp.server import NemesisMcp
 from web_api.mcp.tools import dpapi, status
+
+BETA_PROJECT_ID = UUID("00000000-0000-0000-0000-00000000be7a")
+GAMMA_PROJECT_ID = UUID("00000000-0000-0000-0000-00000000c0de")
+OLD_PROJECT_ID = UUID("00000000-0000-0000-0000-00000000001d")
 
 SUBMITTER = make_principal(
     Permission.FILES_LIST, Permission.FILES_VIEW, Permission.CREDENTIALS_SUBMIT_DPAPI, username="alice"
@@ -67,16 +72,16 @@ def flow(monkeypatch):
     lookup answering from PROJECTS and the route's shared function replaced."""
     monkeypatch.setattr(policy, "_external_write_policy", lambda: "default")
     store = FakeActions().install(monkeypatch)
-    projects = SimpleNamespace(reachable=["alpha"])
+    projects = SimpleNamespace(reachable=[ALPHA_PROJECT_ID])
 
-    def lookup(name):
-        if name is None:
+    def lookup(project_id):
+        if project_id is None:
             if len(projects.reachable) != 1:
-                return None, "You can reach more than one project: name the one the credential is for with project"
-            name = projects.reachable[0]
-        if name not in projects.reachable:
+                return None, "You can reach more than one project: name the one the credential is for with project_id"
+            project_id = projects.reachable[0]
+        if project_id not in projects.reachable:
             return None, "Unknown project: it does not exist or you are not assigned to it."
-        return name, None
+        return project_id, None
 
     monkeypatch.setattr(dpapi, "_project", lookup)
     sent: list = []
@@ -131,7 +136,7 @@ def test_its_definition_has_the_routes_fields(flow):
     assert set(tool["inputSchema"]["properties"]) == {
         "type",
         "value",
-        "project",
+        "project_id",
         "user_sid",
         "guid",
         "domain_controller",
@@ -167,8 +172,8 @@ def test_every_credential_type_is_accepted_and_waits_for_approval(flow, kind):
     text, error, logs = flow.do(**VALID[kind])
     assert not error, text
     (row,) = flow.store.rows.values()
-    assert row.status == "pending" and row.project == "alpha"
-    assert row.arguments["type"] == kind and row.arguments["project"] == "alpha"
+    assert row.status == "pending" and row.project_id == ALPHA_PROJECT_ID
+    assert row.arguments["type"] == kind and row.arguments["project_id"] == str(ALPHA_PROJECT_ID)
     assert flow.sent == []
     # The pending action keeps the secret (the write needs it), and nothing shows it
     assert row.arguments["value"] == VALID[kind]["value"]
@@ -224,7 +229,7 @@ def test_an_argument_that_does_not_fit_is_logged_with_the_secret_masked(flow):
     (record,) = [r for r in logs if r["event"] == "mcp_tool_call"]
     assert record["outcome"] == "invalid_arguments" and record["arguments"]["value"] == f"{len(PASSWORD)} chars"
     assert not _leaks(str(logs)) and not _leaks(text)
-    text, error, logs = flow.do(type="password", value=PASSWORD, user_sid=SID, project=7)
+    text, error, logs = flow.do(type="password", value=PASSWORD, user_sid=SID, project_id=7)
     assert error and not _leaks(str(logs)) and not _leaks(text)
 
 
@@ -234,26 +239,28 @@ def test_an_argument_that_does_not_fit_is_logged_with_the_secret_masked(flow):
 def test_the_project_defaults_to_the_callers_one_project(flow):
     flow.do(**VALID["dpapi_system"])
     (row,) = flow.store.rows.values()
-    assert row.project == "alpha" and row.arguments["project"] == "alpha"
+    assert row.project_id == ALPHA_PROJECT_ID and row.arguments["project_id"] == str(ALPHA_PROJECT_ID)
 
 
 def test_a_caller_with_several_projects_must_name_one(flow):
-    flow.projects.reachable = ["alpha", "beta"]
-    both = make_principal(Permission.CREDENTIALS_SUBMIT_DPAPI, projects=("alpha", "beta"))
+    flow.projects.reachable = [ALPHA_PROJECT_ID, BETA_PROJECT_ID]
+    both = make_principal(Permission.CREDENTIALS_SUBMIT_DPAPI, projects=(ALPHA_PROJECT_ID, BETA_PROJECT_ID))
     text, error, _ = flow.do(principal=both, **VALID["dpapi_system"])
     assert error and "more than one project" in text and flow.store.rows == {}
-    text, error, _ = flow.do(principal=both, **VALID["dpapi_system"], project="beta")
+    text, error, _ = flow.do(principal=both, **VALID["dpapi_system"], project_id=str(BETA_PROJECT_ID))
     assert not error
     (row,) = flow.store.rows.values()
-    assert row.project == "beta" and row.arguments["project"] == "beta"
+    assert row.project_id == BETA_PROJECT_ID and row.arguments["project_id"] == str(BETA_PROJECT_ID)
 
 
-@pytest.mark.parametrize(("project", "message"), [("gamma", "Unknown project"), ("old", "has ended")])
-def test_an_unknown_or_ended_project_is_refused_now(flow, project, message):
-    flow.projects.reachable = ["alpha", "old"]
-    flow.store.phases["old"] = "retention"
-    both = make_principal(Permission.CREDENTIALS_SUBMIT_DPAPI, projects=("alpha", "old"))
-    text, error, _ = flow.do(principal=both, **VALID["dpapi_system"], project=project)
+@pytest.mark.parametrize(
+    ("project_id", "message"), [(GAMMA_PROJECT_ID, "Unknown project"), (OLD_PROJECT_ID, "has ended")]
+)
+def test_an_unknown_or_ended_project_is_refused_now(flow, project_id, message):
+    flow.projects.reachable = [ALPHA_PROJECT_ID, OLD_PROJECT_ID]
+    flow.store.phases[OLD_PROJECT_ID] = "retention"
+    both = make_principal(Permission.CREDENTIALS_SUBMIT_DPAPI, projects=(ALPHA_PROJECT_ID, OLD_PROJECT_ID))
+    text, error, _ = flow.do(principal=both, **VALID["dpapi_system"], project_id=str(project_id))
     assert error and message in text and flow.store.rows == {}
 
 
@@ -269,7 +276,12 @@ def test_auto_runs_the_routes_code_with_the_validated_credential_and_clears_the_
     text, error, logs = flow.do(**VALID["password"])
     assert not error, text
     (request,) = flow.sent
-    assert (request.type, request.project, request.value, request.user_sid) == ("password", "alpha", PASSWORD, SID)
+    assert (request.type, str(request.project_id), request.value, request.user_sid) == (
+        "password",
+        str(ALPHA_PROJECT_ID),
+        PASSWORD,
+        SID,
+    )
     (row,) = flow.store.rows.values()
     assert row.status == "executed" and "value" not in row.arguments and row.arguments["user_sid"] == SID
     assert row.result["decryption"].startswith("started in the background")
@@ -287,7 +299,7 @@ def test_masterkey_pairs_come_back_as_counts_only(flow, auto):
     (row,) = flow.store.rows.values()
     assert row.result == {
         "type": "master_key_guid_pair",
-        "project": "alpha",
+        "project_id": str(ALPHA_PROJECT_ID),
         "status": "partial",
         "added": 2,
         "already_stored": 1,
@@ -303,13 +315,13 @@ def test_the_answer_echoed_back_is_never_returned(flow, auto):
     text, error, _ = flow.do(**VALID["chromium_app_bound_key"])
     assert not error and not _leaks(text)
     (row,) = flow.store.rows.values()
-    assert set(row.result) == {"type", "project", "status", "stored", "decryption"}
+    assert set(row.result) == {"type", "project_id", "status", "stored", "decryption"}
 
 
 @pytest.mark.parametrize(
     ("refusal", "message"),
     [
-        (HTTPException(403, "Project 'alpha' does not exist"), "no longer have access"),
+        (HTTPException(403, "Project does not exist"), "no longer have access"),
         (HTTPException(409, "ended"), "has ended"),
         (HTTPException(400, f"Invalid credential format: {PASSWORD}"), "refused the credential"),
         (HTTPException(503, "down"), "not available"),
@@ -340,7 +352,7 @@ def test_stored_arguments_that_no_longer_validate_fail_without_echo():
 
     from mcp.server.mcpserver.exceptions import ToolError
 
-    bad = {"type": "cred_key_ntlm", "project": "alpha", "value": PASSWORD, "user_sid": SID}
+    bad = {"type": "cred_key_ntlm", "project_id": str(ALPHA_PROJECT_ID), "value": PASSWORD, "user_sid": SID}
     with pytest.raises(ToolError) as e:
         asyncio.run(dpapi.perform(SimpleNamespace(), bad))
     assert PASSWORD not in str(e.value)
@@ -359,9 +371,11 @@ def test_the_route_runs_the_shared_function(client, monkeypatch):
     seen: list = []
 
     async def forward(request):
-        seen.append((request.type, request.project))
+        seen.append((request.type, str(request.project_id)))
         return {"status": "success"}
 
     monkeypatch.setattr(main, "forward_dpapi_credential", forward)
-    response = client.post("/dpapi/credentials", json={"type": "dpapi_system", "value": SYSTEM, "project": "proj-a"})
-    assert response.status_code == 200 and seen == [("dpapi_system", "proj-a")]
+    response = client.post(
+        "/dpapi/credentials", json={"type": "dpapi_system", "value": SYSTEM, "project_id": str(ALPHA_PROJECT_ID)}
+    )
+    assert response.status_code == 200 and seen == [("dpapi_system", str(ALPHA_PROJECT_ID))]

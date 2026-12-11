@@ -213,16 +213,16 @@ def test_access_routes_need_their_own_permissions():
         (method, route.path): set(route_permissions(route) or ()) for route in routes() for method in route.methods
     }
     assert declared[("POST", "/projects")] == {Permission.PROJECTS_CREATE}
-    assert declared[("POST", "/projects/{name}/expunge")] == {Permission.PROJECT_MANAGE_LIFECYCLE}
-    assert declared[("GET", "/projects/{name}/grants")] == {Permission.PROJECT_VIEW}
-    assert declared[("POST", "/projects/{name}/grants")] == {Permission.PROJECT_MANAGE_MEMBERS}
-    assert declared[("PATCH", "/projects/{name}/grants/{grant_id}")] == {Permission.PROJECT_MANAGE_MEMBERS}
-    assert declared[("DELETE", "/projects/{name}/grants/{grant_id}")] == {Permission.PROJECT_MANAGE_MEMBERS}
-    assert declared[("PUT", "/projects/{name}/tools/{tool}")] == {Permission.PROJECT_MANAGE_TOOLS}
+    assert declared[("POST", "/projects/{project_id}/expunge")] == {Permission.PROJECT_DELETE_DATA}
+    assert declared[("GET", "/projects/{project_id}/grants")] == {Permission.PROJECT_VIEW}
+    assert declared[("POST", "/projects/{project_id}/grants")] == {Permission.PROJECT_MANAGE_MEMBERS}
+    assert declared[("PATCH", "/projects/{project_id}/grants/{grant_id}")] == {Permission.PROJECT_MANAGE_MEMBERS}
+    assert declared[("DELETE", "/projects/{project_id}/grants/{grant_id}")] == {Permission.PROJECT_MANAGE_MEMBERS}
+    assert declared[("PUT", "/projects/{project_id}/tools/{tool}")] == {Permission.PROJECT_MANAGE_TOOLS}
     assert declared[("POST", "/global-project-access")] == {Permission.PROJECTS_MANAGE_GLOBAL_ACCESS}
     assert declared[("PUT", "/tools/{tool}")] == {Permission.TOOLS_MANAGE_GLOBAL}
     assert declared[("POST", "/groups")] == {Permission.GROUPS_MANAGE}
-    assert ("DELETE", "/projects/{name}") not in declared
+    assert ("DELETE", "/projects/{project_id}") not in declared
 
 
 def test_routes_outside_fastapi_are_exactly_the_reviewed_list():

@@ -1,15 +1,19 @@
 """Routes for projects, grants, groups and tool switches.
 
-Routes under /projects/{name} check the caller's permissions in that project (require_in_project), whatever
+Routes under /projects/{project_id} check the caller's permissions in that project (require_in_project), whatever
 project the request names as active: a project the caller has no access to answers "not found", whether or not it
-exists. The handlers are synchronous (FastAPI runs them in worker threads): each is a few blocking database calls.
+exists. Holders of projects:ViewAll may look at any project, its data excepted (projects.check_unreached): they get
+403 if they would change one, 409 once its data is being deleted or is gone.
+The handlers are synchronous (FastAPI runs them in worker threads): each is a few blocking database calls.
 """
 
+from collections.abc import Callable
 from typing import Annotated
 from uuid import UUID
 
 from common.auth.deps import require, require_any, require_in_project
 from common.auth.permissions import Permission
+from common.auth.principal import Principal
 from fastapi import APIRouter, Depends, Query, Response
 from web_api.auth import grants, groups, projects
 from web_api.auth.deps import CurrentPrincipal
@@ -25,7 +29,6 @@ from web_api.auth.models import (
     GroupResponse,
     GroupSummary,
     PersonResponse,
-    ProjectName,
     ProjectResponse,
     ProjectToolResponse,
     SetToolRequest,
@@ -42,10 +45,24 @@ router = APIRouter()
 _ANY_USER = [Depends(require())]
 _GROUPS = [Depends(require(Permission.GROUPS_MANAGE))]
 _GLOBAL = [Depends(require(Permission.PROJECTS_MANAGE_GLOBAL_ACCESS))]
-_VIEW = [Depends(require_in_project(Permission.PROJECT_VIEW))]
-_MEMBERS = [Depends(require_in_project(Permission.PROJECT_MANAGE_MEMBERS))]
-_TOOLS = [Depends(require_in_project(Permission.PROJECT_MANAGE_TOOLS))]
-_LIFECYCLE = [Depends(require_in_project(Permission.PROJECT_MANAGE_LIFECYCLE))]
+
+
+def _unreached(*, write: bool) -> Callable[[Principal, UUID], Principal]:
+    """For require_in_project: a caller with no access to the project may still look at it when they see every
+    project (projects.check_unreached)."""
+
+    def check(principal: Principal, project_id: UUID) -> Principal:
+        with get_db_pool().connection() as conn, conn.cursor() as cur:
+            projects.check_unreached(cur, principal, project_id, write=write)
+        return principal
+
+    return check
+
+
+_VIEW = [Depends(require_in_project(Permission.PROJECT_VIEW, unreached=_unreached(write=False)))]
+_MEMBERS = [Depends(require_in_project(Permission.PROJECT_MANAGE_MEMBERS, unreached=_unreached(write=True)))]
+_TOOLS = [Depends(require_in_project(Permission.PROJECT_MANAGE_TOOLS, unreached=_unreached(write=True)))]
+_DELETE_DATA = [Depends(require_in_project(Permission.PROJECT_DELETE_DATA, unreached=_unreached(write=True)))]
 # Who picks the subjects of grants: a project's people managers, those who give global access grants, and those who
 # create projects (and name each one's first Lead)
 _PICKS_SUBJECTS = [
@@ -61,6 +78,12 @@ _PICKS_SUBJECTS = [
 HistoryLimit = Annotated[int, Query(ge=1, le=1000, description="At most this many entries, newest first")]
 HistoryBefore = Annotated[int | None, Query(description="Entries older than this id (the last one of a page)")]
 IncludeRevoked = Annotated[bool, Query(description="Revoked grants too")]
+IncludeClosed = Annotated[
+    bool, Query(description="Also projects whose data is being deleted or is gone (projects:ViewAll)")
+]
+ProjectNameFilter = Annotated[
+    str | None, Query(description="Only the project of this name (case-insensitive): resolves a name to its id")
+]
 
 
 # --- projects ------------------------------------------------------------------------------------------------
@@ -69,14 +92,20 @@ IncludeRevoked = Annotated[bool, Query(description="Revoked grants too")]
 @router.get(
     "/projects",
     tags=["projects"],
-    summary="List the projects you have access to",
-    description="Each with the project and tool permissions you hold there now and when your access ends.",
+    summary="List the projects you have access to, or every project",
+    description="Each with the project and tool permissions you hold there now and when your access ends. Holders of "
+    "projects:ViewAll get every project still holding its data, those they have no access to with no permissions "
+    "(their details read-only), and with `include_closed` also the projects whose data is being deleted or is gone, "
+    "which nobody has access to any more: their dates, grants and access history stay on record. `name` narrows "
+    "the list to the project of that name (case-insensitive, at most one), to find a project's id from its name.",
     response_model=list[ProjectResponse],
     dependencies=_ANY_USER,
 )
-def list_projects(principal: CurrentPrincipal) -> list[dict]:
+def list_projects(
+    principal: CurrentPrincipal, include_closed: IncludeClosed = False, name: ProjectNameFilter = None
+) -> list[dict]:
     with get_db_pool().connection() as conn:
-        return projects.list_projects(conn, principal)
+        return projects.list_projects(conn, principal, include_closed=include_closed, name=name)
 
 
 @router.get(
@@ -99,8 +128,9 @@ def list_expunge_problems() -> list[dict]:
     tags=["projects"],
     summary="Create a project",
     description="Data can only be submitted to a project that exists. A project is worked on until its end date, "
-    "kept for its retention, and then its data is deleted. Creating a project gives no access to it: `lead` makes "
-    "someone its first Lead, and global access grants reach it at once.",
+    "kept for its retention, and then its data is deleted. The response carries the project's `id`, which every "
+    "other API takes; the name is a label that can change (unique, case-insensitively: 409). Creating a project "
+    "gives no access to it: `lead` makes someone its first Lead, and global access grants reach it at once.",
     response_model=ProjectResponse,
     status_code=201,
     dependencies=[Depends(require(Permission.PROJECTS_CREATE))],
@@ -123,72 +153,75 @@ def create_project(body: CreateProjectRequest, principal: CurrentPrincipal) -> d
 
 
 @router.get(
-    "/projects/{name}",
+    "/projects/{project_id}",
     tags=["projects"],
     summary="A project",
     response_model=ProjectResponse,
     dependencies=_ANY_USER,
 )
-def get_project(name: ProjectName, principal: CurrentPrincipal) -> dict:
+def get_project(project_id: UUID, principal: CurrentPrincipal) -> dict:
     with get_db_pool().connection() as conn, conn.cursor() as cur:
-        return projects.get_project(cur, principal, name)
+        return projects.get_project(cur, principal, project_id)
 
 
 @router.patch(
-    "/projects/{name}",
+    "/projects/{project_id}",
     tags=["projects"],
-    summary="Describe a project, move its end date and retention",
-    description="Needs project:ManageLifecycle in the project. Everything the project holds follows its dates, and so do grants without an end date of "
-    "their own: there is nothing to update on the data. Dates that are already past delete the data at the next "
-    "cleanup, which takes confirm_name. 409 once the data is being deleted.",
+    summary="Rename or describe a project, move its start and end dates and its retention",
+    description="Needs project:ManageDates in the project (`name` renames it: 409 when another project has that "
+    "name), and project:DeleteData as well for dates that bring the data's deletion forward. Everything the project holds follows its dates, and so do grants without an end date of "
+    "their own: there is nothing to update on the data. The start date is only on record. Dates that are already "
+    "past delete the data at the next cleanup, which takes confirm_name. 409 once the data is being deleted.",
     response_model=ProjectResponse,
     dependencies=_ANY_USER,
 )
-def update_project(name: ProjectName, body: UpdateProjectRequest, principal: CurrentPrincipal) -> dict:
+def update_project(project_id: UUID, body: UpdateProjectRequest, principal: CurrentPrincipal) -> dict:
     with get_db_pool().connection() as conn:
         return projects.update_project(
             conn,
             principal,
-            name,
+            project_id,
             body.description,
             body.ends_at,
             body.raw_retention_days,
             body.confirm_name,
+            starts_at=body.starts_at,
+            name=body.name,
         )
 
 
 @router.post(
-    "/projects/{name}/expunge",
+    "/projects/{project_id}/expunge",
     tags=["projects"],
     summary="Delete a project's data now",
     description="Hands the project to the housekeeping service, which deletes its data at its next run "
     "(CLEANUP_SCHEDULE), whatever the project's dates say. This can't be undone. The project itself stays, "
-    "with its dates, grants and their history.",
+    "with its dates, grants and their history. Needs project:DeleteData.",
     response_model=ProjectResponse,
-    dependencies=_LIFECYCLE,
+    dependencies=_DELETE_DATA,
 )
-def expunge_project(name: ProjectName, body: ExpungeProjectRequest, principal: CurrentPrincipal) -> dict:
+def expunge_project(project_id: UUID, body: ExpungeProjectRequest, principal: CurrentPrincipal) -> dict:
     with get_db_pool().connection() as conn:
-        return projects.expunge_project(conn, principal, name, body.confirm_name)
+        return projects.expunge_project(conn, principal, project_id, body.confirm_name)
 
 
 # --- a project's tools ---------------------------------------------------------------------------------------
 
 
 @router.get(
-    "/projects/{name}/tools",
+    "/projects/{project_id}/tools",
     tags=["projects"],
     summary="The tools switched on in a project",
     response_model=list[ProjectToolResponse],
     dependencies=_VIEW,
 )
-def list_project_tools(name: ProjectName) -> list[dict]:
+def list_project_tools(project_id: UUID) -> list[dict]:
     with get_db_pool().connection() as conn:
-        return projects.list_project_tools(conn, name)
+        return projects.list_project_tools(conn, project_id)
 
 
 @router.put(
-    "/projects/{name}/tools/{tool}",
+    "/projects/{project_id}/tools/{tool}",
     tags=["projects"],
     summary="Switch a tool on or off in a project",
     description="Off, the tool's data is hidden from everyone in the project at once, through every API (it is "
@@ -196,44 +229,44 @@ def list_project_tools(name: ProjectName) -> list[dict]:
     response_model=list[ProjectToolResponse],
     dependencies=_TOOLS,
 )
-def set_project_tool(name: ProjectName, tool: str, body: SetToolRequest, principal: CurrentPrincipal) -> list[dict]:
+def set_project_tool(project_id: UUID, tool: str, body: SetToolRequest, principal: CurrentPrincipal) -> list[dict]:
     with get_db_pool().connection() as conn:
-        return projects.set_project_tool(conn, principal, name, tool, body.enabled)
+        return projects.set_project_tool(conn, principal, project_id, tool, body.enabled)
 
 
 # --- a project's grants --------------------------------------------------------------------------------------
 
 
 @router.get(
-    "/projects/{name}/grants",
+    "/projects/{project_id}/grants",
     tags=["projects"],
     summary="Who has access to a project",
     description="The project's grants, then the global access grants, which reach every project.",
     response_model=list[GrantResponse],
     dependencies=_VIEW,
 )
-def list_project_grants(name: ProjectName, include_revoked: IncludeRevoked = False) -> list[dict]:
+def list_project_grants(project_id: UUID, include_revoked: IncludeRevoked = False) -> list[dict]:
     with get_db_pool().connection() as conn:
-        return grants.list_grants(conn, name, include_revoked)
+        return grants.list_grants(conn, project_id, include_revoked)
 
 
 @router.post(
-    "/projects/{name}/grants",
+    "/projects/{project_id}/grants",
     tags=["projects"],
     summary="Give an account or a group a project role in a project",
     description="Any project role can be given, including ones you don't hold. Your own access (or a group's you "
     "belong to) only changes if you already hold a tool permission in the project. 409 once the project's data is "
-    "being deleted.",
+    "being deleted (only holders of projects:ManageGlobalAccess still see such a project).",
     response_model=GrantResponse,
     status_code=201,
     dependencies=_MEMBERS,
 )
-def create_project_grant(name: ProjectName, body: CreateGrantRequest, principal: CurrentPrincipal) -> dict:
+def create_project_grant(project_id: UUID, body: CreateGrantRequest, principal: CurrentPrincipal) -> dict:
     with get_db_pool().connection() as conn:
         return grants.create_grant(
             conn,
             principal,
-            name,
+            project_id,
             user_id=body.user_id,
             group_id=body.group_id,
             role_id=body.role_id,
@@ -244,21 +277,21 @@ def create_project_grant(name: ProjectName, body: CreateGrantRequest, principal:
 
 
 @router.patch(
-    "/projects/{name}/grants/{grant_id}",
+    "/projects/{project_id}/grants/{grant_id}",
     tags=["projects"],
     summary="Change a grant",
     response_model=GrantResponse,
     dependencies=_MEMBERS,
 )
 def update_project_grant(
-    name: ProjectName, grant_id: UUID, body: UpdateGrantRequest, principal: CurrentPrincipal
+    project_id: UUID, grant_id: UUID, body: UpdateGrantRequest, principal: CurrentPrincipal
 ) -> dict:
     with get_db_pool().connection() as conn:
-        return grants.update_grant(conn, principal, name, grant_id, _grant_changes(body))
+        return grants.update_grant(conn, principal, project_id, grant_id, _grant_changes(body))
 
 
 @router.delete(
-    "/projects/{name}/grants/{grant_id}",
+    "/projects/{project_id}/grants/{grant_id}",
     tags=["projects"],
     summary="Revoke a grant",
     description="Takes effect on the holder's next request, including queries and subscriptions that are already "
@@ -266,14 +299,14 @@ def update_project_grant(
     status_code=204,
     dependencies=_MEMBERS,
 )
-def revoke_project_grant(name: ProjectName, grant_id: UUID, principal: CurrentPrincipal) -> Response:
+def revoke_project_grant(project_id: UUID, grant_id: UUID, principal: CurrentPrincipal) -> Response:
     with get_db_pool().connection() as conn:
-        grants.revoke_grant(conn, principal, name, grant_id)
+        grants.revoke_grant(conn, principal, project_id, grant_id)
     return Response(status_code=204)
 
 
 @router.get(
-    "/projects/{name}/history",
+    "/projects/{project_id}/history",
     tags=["projects"],
     summary="A project's access history",
     description="Every grant given, changed, revoked or removed in the project, newest first, with the names as "
@@ -281,9 +314,9 @@ def revoke_project_grant(name: ProjectName, grant_id: UUID, principal: CurrentPr
     response_model=list[GrantEventResponse],
     dependencies=_VIEW,
 )
-def project_history(name: ProjectName, limit: HistoryLimit = 200, before: HistoryBefore = None) -> list[dict]:
+def project_history(project_id: UUID, limit: HistoryLimit = 200, before: HistoryBefore = None) -> list[dict]:
     with get_db_pool().connection() as conn:
-        return grants.history(conn, name, limit, before)
+        return grants.history(conn, project_id, limit, before)
 
 
 def _grant_changes(body: UpdateGrantRequest) -> dict:

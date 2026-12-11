@@ -33,6 +33,7 @@ from common.models2.api import (
     ensure_utc_datetime,
     is_known_source,
 )
+from common.projects import parse_project_id
 from common.queues import FILES_NEW_FILE_TOPIC, FILES_PUBSUB
 from common.scratch import project_scratch_dir
 from common.storage import StorageS3
@@ -50,11 +51,11 @@ MOUNTED_CONTAINER_PATH = get_settings().mounted_container_path
 # Column limits for container_processing (infra/postgres/01-schema.sql)
 CONTAINER_METADATA_MAX_LENGTHS = {
     "agent_id": MAX_AGENT_ID_LENGTH,
-    "project": MAX_PROJECT_LENGTH,
+    "project": MAX_PROJECT_LENGTH,  # a drop folder's config names its project (container_monitor resolves it)
     "source": MAX_SOURCE_LENGTH,
 }
 ORIGINAL_FILENAME_MAX_LENGTH = 255
-REQUIRED_CONTAINER_METADATA_FIELDS = ("agent_id", "project")
+REQUIRED_CONTAINER_METADATA_FIELDS = ("agent_id",)
 
 # Chunk size used when copying extracted file content to temp files
 EXTRACT_CHUNK_SIZE = 1024 * 1024
@@ -113,11 +114,15 @@ def coerce_metadata_value(field: str, value: Any, required: bool = False) -> str
 
 
 def validate_container_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
-    """Validate/coerce agent_id, project, source and timestamp in-place and return the metadata.
+    """Validate/coerce agent_id, project_id, source and timestamp in-place and return the metadata.
 
     Rejections are logged as rejected_input data issues and raised as ContainerMetadataError.
     """
     try:
+        project_id = parse_project_id(metadata.get("project_id"))
+        if project_id is None:
+            raise ContainerMetadataError("Container metadata field 'project_id' must be a project's id")
+        metadata["project_id"] = project_id
         for field in CONTAINER_METADATA_MAX_LENGTHS:
             if field in metadata or field in REQUIRED_CONTAINER_METADATA_FIELDS:
                 metadata[field] = coerce_metadata_value(
@@ -263,7 +268,7 @@ class BaseContainerExtractor:
     def set_container_info(self, container_id: UUID, file_metadata: dict[str, Any]):
         """Set container processing information.
 
-        Raises ContainerMetadataError if agent_id/project/source are missing, of the wrong type,
+        Raises ContainerMetadataError if agent_id/project_id/source are missing, of the wrong type,
         or too long, so that a bad config fails up front instead of every extracted file failing.
         """
         validate_container_metadata(file_metadata)
@@ -335,7 +340,7 @@ class BaseContainerExtractor:
         file_message = FileModel(
             object_id=object_id,
             agent_id=self.file_metadata["agent_id"],
-            project=self.file_metadata["project"],
+            project_id=self.file_metadata["project_id"],
             source=self.file_metadata["source"],
             timestamp=self.file_metadata["timestamp"],
             path=real_path,
@@ -375,7 +380,7 @@ class BaseContainerExtractor:
         self._pending = []
         # The project's key, asked for once up front: a project that takes no data stops the extraction here
         assert self.file_metadata is not None
-        key = await self.storage.keyring.get(self.file_metadata["project"], write=True)
+        key = await self.storage.keyring.get(self.file_metadata["project_id"], write=True)
         self._scratch_dir = str(project_scratch_dir(key.project_id))
         try:
             await asyncio.to_thread(self._extract, container_file_path)
@@ -451,13 +456,13 @@ class BaseContainerExtractor:
         """
         try:
             assert self.file_metadata is not None
-            project = self.file_metadata["project"]
-            object_id = await self.storage.upload_file(temp_path, project=project)
+            project_id = self.file_metadata["project_id"]
+            object_id = await self.storage.upload_file(temp_path, project_id=project_id)
             try:
                 await self.publish_file_message(file_size, object_id, real_path, details)
             except Exception:
                 try:
-                    deleted = await self.storage.delete_object(object_id, project=project)
+                    deleted = await self.storage.delete_object(object_id, project_id=project_id)
                 except Exception as delete_error:
                     deleted, error = False, type(delete_error).__name__
                 else:
@@ -1045,7 +1050,7 @@ class LargeContainerProcessor:
                         """
                         INSERT INTO container_processing (
                             container_id, container_type, original_filename, original_size,
-                            agent_id, source, project, status, workflows_total,
+                            agent_id, source, project_id, status, workflows_total,
                             processing_started_at
                         ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
@@ -1056,7 +1061,7 @@ class LargeContainerProcessor:
                             file_metadata.get("size", 0),
                             file_metadata.get("agent_id"),
                             file_metadata.get("source"),
-                            file_metadata.get("project"),
+                            file_metadata.get("project_id"),
                             ContainerStatus.PROCESSING,
                             estimated_files,
                             datetime.now(UTC),

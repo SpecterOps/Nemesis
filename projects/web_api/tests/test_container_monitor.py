@@ -27,7 +27,7 @@ def _write_config(tmp_path, text):
 
 def test_parse_config_defaults_without_config(tmp_path):
     meta = parse_config_file(None, tmp_path / "disk.dd")
-    assert meta == {"agent_id": "mounted_container", "project": "unknown", "source": "disk", "file_filters": None}
+    assert meta == {"agent_id": "mounted_container", "project": None, "source": "disk", "file_filters": None}
 
 
 def test_parse_config_coerces_scalar_types(tmp_path):
@@ -104,8 +104,10 @@ PROJECT_ID = "6f1c1c55-0000-4000-8000-000000000001"
 
 @pytest.fixture
 def monitor(tmp_path, monkeypatch):
-    # Processed containers are kept per project, in a folder named by the project's ID
-    monkeypatch.setattr(container_monitor, "_project_folder", lambda project: PROJECT_ID if project == "p" else "x")
+    # The config's "p" is the project of id PROJECT_ID
+    monkeypatch.setattr(
+        container_monitor, "resolve_project", lambda project: UUID(PROJECT_ID) if project == "p" else None
+    )
     mon = ContainerMonitor.__new__(ContainerMonitor)
     mon.mounted_path = tmp_path
     mon.completed_path = tmp_path / "completed"
@@ -175,6 +177,51 @@ def test_extraction_error_keeps_source_in_failed_folder(monitor, disk):
 def test_unexpected_error_leaves_source_in_place(monitor, disk):
     _run_once(monitor, disk, RuntimeError("db down"))
     assert disk.read_bytes() == b"evidence"
+
+
+def test_the_project_is_passed_on_by_its_id(monitor, disk):
+    _run_once(monitor, disk, {"success": True})
+    metadata = monitor.processor.process_container_from_path.call_args.args[2]
+    assert metadata["project_id"] == UUID(PROJECT_ID) and "project" not in metadata
+
+
+def test_a_container_whose_config_names_no_project_is_kept_unprocessed(monitor, disk, monkeypatch):
+    def unknown(project):
+        monitor.running = False
+        return None
+
+    monkeypatch.setattr(container_monitor, "resolve_project", unknown)
+    monitor.container_queue.put({"file_path": disk, "metadata": {"agent_id": "a", "project": "nope"}})
+    with patch.object(container_monitor, "wait_for_file_stability", return_value=True):
+        monitor._process_containers()
+    monitor.processor.process_container_from_path.assert_not_called()
+    assert (monitor.failed_path / "unknown" / "disk.dd").read_bytes() == b"evidence"
+
+
+class _Conn:
+    def __init__(self, rows):
+        self.rows = rows
+        self.executed = []
+
+    def execute(self, sql, params):
+        self.executed.append((sql, params))
+        return MagicMock(fetchone=MagicMock(return_value=self.rows.pop(0) if self.rows else None))
+
+
+@pytest.mark.parametrize(
+    ("project", "sql"),
+    [("Case-1", "lower(name) = lower(%s)"), (PROJECT_ID, "WHERE id = %s")],
+)
+def test_a_config_names_its_project_by_name_any_case_or_by_id(monkeypatch, project, sql):
+    conn = _Conn([(UUID(PROJECT_ID),)])
+    pool = MagicMock()
+    pool.connection.return_value.__enter__.return_value = conn
+    monkeypatch.setattr(container_monitor, "get_db_pool", lambda: pool)
+    assert container_monitor.resolve_project(project) == UUID(PROJECT_ID)
+    ((executed, params),) = conn.executed
+    assert sql in executed
+    assert params == ((UUID(PROJECT_ID),) if project == PROJECT_ID else ("Case-1",))
+    assert container_monitor.resolve_project(None) is None
 
 
 def test_failed_folder_name_conflict_gets_counter(monitor, disk):

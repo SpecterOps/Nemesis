@@ -379,7 +379,7 @@ async def initialize_enrichment_modules(dpapi_manager: DpapiManager) -> list[str
 
 
 # Kept as a reference, not run. files_enriched_dataset does not exist: before this is switched on, the table needs
-# a project column (REFERENCES projects(name)), an entry in common.data_registry and the closed-project trigger, like
+# a project_id column (REFERENCES projects(id)), an entry in common.data_registry and the closed-project trigger, like
 # every store of project data (libs/common/tests/test_schema_constraints.py), so that it is expunged with its project.
 # @workflow_runtime.activity
 # async def extract_and_store_features(ctx, activity_input):
@@ -463,7 +463,7 @@ async def initialize_enrichment_modules(dpapi_manager: DpapiManager) -> list[str
 #                     # Now insert into files_enriched_dataset
 #                     query = """
 #                     INSERT INTO files_enriched_dataset (
-#                         object_id, agent_id, source, project, timestamp,
+#                         object_id, agent_id, source, project_id, timestamp,
 #                         path, file_creation_time, file_access_time, file_modification_time,
 #                         features_version, individual_features, labels
 #                     ) VALUES (
@@ -471,7 +471,7 @@ async def initialize_enrichment_modules(dpapi_manager: DpapiManager) -> list[str
 #                     ) ON CONFLICT (object_id) DO UPDATE SET
 #                         agent_id = EXCLUDED.agent_id,
 #                         source = EXCLUDED.source,
-#                         project = EXCLUDED.project,
+#                         project_id = EXCLUDED.project_id,
 #                         timestamp = EXCLUDED.timestamp,
 #                         path = EXCLUDED.path,
 #                         file_creation_time = EXCLUDED.file_creation_time,
@@ -488,7 +488,7 @@ async def initialize_enrichment_modules(dpapi_manager: DpapiManager) -> list[str
 #                             file_enriched.object_id,
 #                             file_enriched.agent_id,
 #                             file_enriched.source,
-#                             file_enriched.project,
+#                             file_enriched.project_id,
 #                             parse_timestamp(file_enriched.timestamp),
 #                             file_enriched.path,
 #                             creation_time,

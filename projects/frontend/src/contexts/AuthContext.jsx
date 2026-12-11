@@ -14,8 +14,8 @@ import { ssoOutcome } from '@/utils/ssoOutcome';
  * The signed-in user, as GET /api/auth/me returns it: `permissions` are the system permissions of their system role;
  * what they may do in each project is in `projects`
  * @typedef {{ id: string, username: string, kind?: string, display_name: string, role: string | null,
- *   permissions: string[], has_password: boolean, sso: boolean, active_project?: string | null,
- *   projects: MyProject[] }} CurrentUser
+ *   permissions: string[], has_password: boolean, sso: boolean, password_must_change?: boolean,
+ *   active_project_id?: string | null, projects: MyProject[] }} CurrentUser
  */
 /** @typedef {{ local_login: boolean, sso: boolean, sso_name: string }} AuthConfig */
 /** @typedef {'loading' | 'signedIn' | 'signedOut'} AuthStatus */

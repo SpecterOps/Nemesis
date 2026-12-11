@@ -13,7 +13,7 @@ from alerting.finding_alerts import (
     llm_deployed,
 )
 from alerting.mentions import neutralize_mentions
-from alerting.project_switch import alerts_on, close_pool
+from alerting.project_switch import alerts_on, close_pool, read_project_name
 from alerting.settings import AppriseSettings, Settings, get_settings
 from common.env_hints import warn_unknown_env
 from common.logger import get_logger
@@ -335,13 +335,12 @@ async def handle_alert_settings_subscription():
             await asyncio.sleep(5)
 
 
-def build_feedback_message(feedback: dict, base_url: str) -> str:
-    """Markdown body of a file feedback alert: file link, project, user and the reported issues."""
+def build_feedback_message(feedback: dict, base_url: str, project_name: str | None = None) -> str:
+    """Markdown body of a file feedback alert: file link, project (its name), user and the reported issues."""
     object_id = feedback["object_id"]
-    project = (feedback.get("files_enriched") or {}).get("project") or "unknown"
     message_parts = [
         f"*object_id:* <{base_url}files/{object_id}|{object_id}>",
-        f"*project:* {project}",
+        f"*project:* {project_name or 'unknown'}",
         f"*user*: {feedback['username']}",
     ]
     if feedback.get("missing_parser"):
@@ -366,7 +365,7 @@ async def handle_feedback_subscription():
                 sensitive_info_not_detected
                 timestamp
                 files_enriched {
-                    project
+                    project_id
                 }
             }
         }
@@ -403,13 +402,14 @@ async def handle_feedback_subscription():
 
                     feedback = feedback_list[0]
 
-                    if not await alerts_on((feedback.get("files_enriched") or {}).get("project")):
+                    project_id = (feedback.get("files_enriched") or {}).get("project_id")
+                    if not await alerts_on(project_id):
                         # Not sent: alerts are off for the file's project. Marked handled all the same, or it would
                         # hold up the feedback behind it.
                         await session.execute(UPDATE_ALERT_SENT, variable_values={"object_id": feedback["object_id"]})
                         continue
 
-                    body = build_feedback_message(feedback, nemesis_url)
+                    body = build_feedback_message(feedback, nemesis_url, await read_project_name(project_id))
 
                     logger.info("Nemesis feedback")
 
@@ -462,7 +462,7 @@ async def handle_findings_triage_subscription():
                     files_enriched {
                         path
                         object_id
-                        project
+                        project_id
                     }
                 }
             }
@@ -522,7 +522,7 @@ async def handle_findings_triage_subscription():
                         severity = finding.get("severity")
                         origin_name = finding.get("origin_name")
                         file_enriched = finding.get("files_enriched")
-                        if not await alerts_on(file_enriched.get("project") if file_enriched else None):
+                        if not await alerts_on(file_enriched.get("project_id") if file_enriched else None):
                             processed_triage_ids.add(triage_id)  # alerts are off for the finding's project
                             continue
                         file_path = file_enriched.get("path") if file_enriched else None
@@ -768,7 +768,7 @@ async def handle_finding_alert(event: CloudEvent[FindingAlert]):
     """Handler for new findings: alert on them, unless LLM triage handles the finding (it alerts after triage)."""
     finding = event.data
     try:
-        if not await alerts_on(finding.project):
+        if not await alerts_on(finding.project_id):
             logger.debug("Alerts are off for the finding's project", finding_id=finding.finding_id)
             return {}
         await wait_for_settings()

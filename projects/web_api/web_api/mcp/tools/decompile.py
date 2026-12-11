@@ -140,7 +140,7 @@ async def prepare(
         "options": dict(request.options),
     }
     symbols = ", with symbols from the symbol stores" if request.resolve_symbols else ""
-    return Prepared(arguments, request.project, f"Decompile one file with {request.decompiler}{symbols}")
+    return Prepared(arguments, request.project_id, f"Decompile one file with {request.decompiler}{symbols}")
 
 
 async def perform(execution: Execution, arguments: dict[str, Any]) -> Performed:

@@ -21,10 +21,11 @@ Original [InspectAssembly code](https://github.com/matterpreter/OffensiveCSharp/
 
 ## Projects and object encryption
 
-Each `dotnet_input` message names its file's `project` (a message without one is dropped), and the result on
-`dotnet_output` carries the same `project`. Objects are stored under `<project id>/<object id>` and encrypted with the
-project's own key (S3 SSE-C). The service gets the key from web-api through its Dapr sidecar
-(`POST /internal/object-keys`, cached for 60 s); a project whose key is gone (expunged) or that takes no new data
+Each `dotnet_input` message carries its file's `project_id` (the project's UUID; a message without a valid one is
+dropped), and the result on `dotnet_output` carries the same `project_id`. Objects are stored under
+`<project id>/<object id>` and encrypted with the project's own key (S3 SSE-C). The service gets the key from web-api
+through its Dapr sidecar (`POST /internal/object-keys` with `{"project_id": ..., "write": ...}`, cached for 60 s); a
+project whose key is gone (expunged) or that takes no new data
 (being expunged) has its message dropped. Downloads and decompiled sources go under `/tmp/nemesis/<project id>/`,
 which is cleared at startup.
 

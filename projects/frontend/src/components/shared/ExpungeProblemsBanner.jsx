@@ -9,8 +9,8 @@ const POLL_INTERVAL_MS = 10 * 60 * 1000;
  * A project whose data deletion needs attention, as GET /api/system/project-expunges lists it (web_api's
  * ExpungeProblemResponse).
  * @typedef {object} ExpungeProblem
- * @property {string} project
  * @property {string} project_id
+ * @property {string} project_name
  * @property {'raw' | 'retained'} stage
  * @property {string} due_at
  * @property {number} attempts
@@ -30,7 +30,7 @@ export const expungeNotices = (problems) =>
     const why = p.failing
       ? `deleting it has failed ${p.attempts} times in a row${p.last_error_class ? ` (last: ${p.last_error_class})` : ''}`
       : 'housekeeping has not deleted it yet';
-    return `${p.project}: its ${data} was due for deletion on ${formatDay(p.due_at)} and is still stored; ${why}.`;
+    return `${p.project_name}: its ${data} was due for deletion on ${formatDay(p.due_at)} and is still stored; ${why}.`;
   });
 
 /**

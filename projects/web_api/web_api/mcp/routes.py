@@ -50,11 +50,13 @@ class ActionResponse(BaseModel):
     username: str
     principal_kind: str
     credential_kind: str
-    token_projects: list[str] | None
+    token_project_ids: list[UUID] | None
+    token_project_names: list[str] | None  # display only
     client_label: str | None
     agent_name: str | None
     agent_run_id: UUID | None
-    project: str
+    project_id: UUID
+    project_name: str | None  # display only
     policy: str
     status: str
     running: bool  # approved (or auto) and not finished yet: status is still pending
@@ -115,11 +117,13 @@ def _response(action: actions.Action, principal: Principal) -> ActionResponse:
         username=action.username,
         principal_kind=action.principal_kind,
         credential_kind=action.credential_kind,
-        token_projects=list(action.token_projects) if action.token_projects is not None else None,
+        token_project_ids=list(action.token_project_ids) if action.token_project_ids is not None else None,
+        token_project_names=list(action.token_project_names) if action.token_project_names is not None else None,
         client_label=action.client_label,
         agent_name=action.agent_name,
         agent_run_id=action.agent_run_id,
-        project=action.project,
+        project_id=action.project_id,
+        project_name=action.project_name,
         policy=action.policy,
         status=action.status,
         running=action.running,

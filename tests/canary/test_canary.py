@@ -82,6 +82,7 @@ class Markers:
     def __post_init__(self) -> None:
         r = self.run
         self.project = f"canaryproj{r}"
+        self.project_id = ""  # the project's id, once created
         self.name = f"canaryname{r}"
         self.directory = f"canarydir{r}"
         self.user = f"canaryuser{r}"
@@ -140,7 +141,7 @@ def _files(m: Markers) -> list[tuple[str, str, bytes]]:
 
 
 def _upload(nemesis: NemesisClient, m: Markers, file_name: str, path: str, data: bytes) -> str:
-    metadata = {"agent_id": "canary", "source": f"host://{m.host}", "project": m.project, "path": path}
+    metadata = {"agent_id": "canary", "source": f"host://{m.host}", "project_id": m.project_id, "path": path}
     response = nemesis.http.post(
         f"{nemesis.config.api_url}/files",
         files={"file": (file_name, data, "application/octet-stream")},
@@ -157,8 +158,12 @@ def _provoke_errors(nemesis: NemesisClient, m: Markers) -> None:
     missing = uuid.uuid4()
     calls = [
         ("GET", f"/files/{missing}?name={m.name}.txt&download=true", {}),
+        ("GET", f"/files/{missing}?raw=true", {"headers": {"X-Nemesis-Project": m.project_id}}),
+        # A project name where an id belongs: in the header, the path and the metadata (each a 400/422)
         ("GET", f"/files/{missing}?raw=true", {"headers": {"X-Nemesis-Project": m.project}}),
         ("GET", f"/projects/{m.project}-missing/grants", {}),
+        # The lookup of a project by name (how the CLI resolves a typed name)
+        ("GET", f"/projects?name={m.project}", {}),
         (
             "POST",
             "/files",
@@ -173,7 +178,7 @@ def _provoke_errors(nemesis: NemesisClient, m: Markers) -> None:
                     "metadata": json.dumps(
                         {
                             "agent_id": "canary",
-                            "project": m.project + "-missing",
+                            "project_id": m.project + "-missing",
                             "source": f"host://{m.host}",
                             "path": m.path("x"),
                         }
@@ -194,7 +199,7 @@ def _run_assistants(nemesis: NemesisClient, m: Markers, object_id: str) -> None:
         "POST",
         f"{api}/chatbot/stream",
         json={"message": question, "history": [], "use_history": False},
-        headers={"X-Nemesis-Project": m.project},
+        headers={"X-Nemesis-Project": m.project_id},
         timeout=300,
     ) as response:
         for _ in response.iter_bytes():
@@ -340,8 +345,9 @@ def test_no_marker_reaches_logs_or_traces(canary):
     tools = {"assistants": config.llm, "alerts": config.outbound, "secret_validation": config.outbound,
              "mcp_connectors": config.outbound}  # fmt: skip
     ends_at = (datetime.now(UTC) + timedelta(days=1)).isoformat()
-    nemesis._api("POST", "/projects", json={"name": m.project, "description": m.content, "ends_at": ends_at,
-                                            "tools": tools})  # fmt: skip
+    created = nemesis._api("POST", "/projects", json={"name": m.project, "description": m.content,
+                                                      "ends_at": ends_at, "tools": tools})  # fmt: skip
+    m.project_id = created.json()["id"]
     try:
         object_ids = [_upload(nemesis, m, *f) for f in _files(m)]
         _provoke_errors(nemesis, m)
@@ -357,7 +363,7 @@ def test_no_marker_reaches_logs_or_traces(canary):
         hits = list(_search(config, started, m))
     finally:
         try:
-            nemesis.expunge_project(m.project)
+            nemesis.expunge_project(m.project_id, m.project)
         finally:
             nemesis.close()
 

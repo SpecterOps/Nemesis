@@ -1,7 +1,7 @@
 """RabbitMQ's management HTTP API: queue figures (web-api) and removing an expunged project's messages
 (housekeeping).
 
-Pub/sub messages are Dapr CloudEvents whose data names its project (every payload carries ``project``), so the
+Pub/sub messages are Dapr CloudEvents whose data names its project (every payload carries ``project_id``), so the
 messages of one project can be told apart without knowing their topic. A message whose project can't be read is
 never removed: it stays until it is consumed, or until the dead-letter TTL (DLQ_POLICY) drops it.
 
@@ -13,11 +13,13 @@ import json
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote
+from uuid import UUID
 
 import urllib3
 from dapr.aio.clients import DaprClient
 
 from .logger import get_logger
+from .projects import parse_project_id
 
 logger = get_logger(__name__)
 
@@ -63,8 +65,9 @@ def clear_rabbitmq_auth_cache() -> None:
     _auth_header = None
 
 
-def message_project(payload: str | bytes) -> str | None:
-    """The project a pub/sub message names (its CloudEvent data's ``project``), or None when it can't be read."""
+def message_project(payload: str | bytes) -> UUID | None:
+    """The id of the project a pub/sub message names (its CloudEvent data's ``project_id``), or None when it can't be
+    read."""
     try:
         event = json.loads(payload)
     except ValueError:
@@ -77,14 +80,12 @@ def message_project(payload: str | bytes) -> str | None:
             data = json.loads(data)
         except ValueError:
             return None
-    if isinstance(data, dict) and isinstance(data.get("project"), str):
-        return data["project"]
-    # DPAPI events wrap theirs: {"type_name": ..., "evnt": {"project": ...}}
-    if isinstance(data, dict) and isinstance(data.get("evnt"), dict) and isinstance(data["evnt"].get("project"), str):
-        return data["evnt"]["project"]
-    if isinstance(event.get("project"), str):
-        return event["project"]
-    return None
+    if isinstance(data, dict) and "project_id" in data:
+        return parse_project_id(data["project_id"])
+    # DPAPI events wrap theirs: {"type_name": ..., "evnt": {"project_id": ...}}
+    if isinstance(data, dict) and isinstance(data.get("evnt"), dict) and "project_id" in data["evnt"]:
+        return parse_project_id(data["evnt"]["project_id"])
+    return parse_project_id(event.get("project_id"))
 
 
 @dataclass
@@ -180,19 +181,19 @@ class RabbitMQManagement:
             return base64.b64decode(payload)
         return payload.encode() if isinstance(payload, str) else bytes(payload)
 
-    def count_project_messages(self, queue: QueueInfo, project: str) -> int:
-        """How many of the queue's messages name PROJECT (read and put back: for a queue nobody consumes)."""
+    def count_project_messages(self, queue: QueueInfo, project_id: UUID) -> int:
+        """How many of the queue's messages name project PROJECT_ID (read and put back: for a queue nobody consumes)."""
         if queue.messages == 0:
             return 0
         messages = self._get(queue.name, min(queue.messages, DRAIN_LIMIT), requeue=True)
-        return sum(1 for m in messages if message_project(self._payload(m)) == project)
+        return sum(1 for m in messages if message_project(self._payload(m)) == project_id)
 
-    def drain_project(self, queue: QueueInfo, project: str) -> int:
-        """Remove the messages that name PROJECT from a queue nobody consumes (a dead-letter queue, or the queue of a
+    def drain_project(self, queue: QueueInfo, project_id: UUID) -> int:
+        """Remove the messages that name project PROJECT_ID from a queue nobody consumes (a dead-letter queue, or the queue of a
         service that isn't running). Every message is taken off the queue and the others are published back to it
         (same payload and properties), so do this only on a queue without consumers. Returns how many were removed.
         """
-        if self.count_project_messages(queue, project) == 0:
+        if self.count_project_messages(queue, project_id) == 0:
             return 0
         removed = 0
         # Exactly the messages there were: the ones published back go to the end of the queue, after them
@@ -203,7 +204,7 @@ class RabbitMQManagement:
                 break
             left -= len(messages)
             for message in messages:
-                if message_project(self._payload(message)) == project:
+                if message_project(self._payload(message)) == project_id:
                     removed += 1
                     continue
                 self._call(

@@ -6,7 +6,7 @@ projects within their token's limit, each table by its own tool permission (file
 credentials:ViewDpapi, ...) and only while that tool is switched on. The statements filter nothing by caller
 themselves, so a tool can't read past what the caller may read anywhere else.
 
-The project the user works in is passed as every tool's `active_project` argument, set here and never offered to the
+The ID of the project the user works in is passed as every tool's `active_project_id` argument, set here and never offered to the
 model: a question can't reach past the active project.
 """
 
@@ -17,6 +17,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import psycopg
 import structlog
@@ -32,7 +33,7 @@ logger = structlog.get_logger(__name__)
 TOOLS_FILE = Path(__file__).parent.parent / "mcp" / "tools.yaml"
 
 # Every tool takes this argument and keeps to that project when it is given (None: all of the caller's projects)
-ACTIVE_PROJECT_ARG = "active_project"
+ACTIVE_PROJECT_ARG = "active_project_id"
 
 # The most rows a tool call returns, whatever its own limit says; and how long one statement may run
 MAX_TOOL_ROWS = 1000
@@ -67,15 +68,15 @@ class DataTool:
             "additionalProperties": False,
         }
 
-    def bind(self, args: dict[str, Any], project: str | None) -> dict[str, Any]:
-        """The statement's parameters for the model's ARGS, ACTIVE_PROJECT_ARG set to PROJECT whatever was sent.
+    def bind(self, args: dict[str, Any], project_id: UUID | None) -> dict[str, Any]:
+        """The statement's parameters for the model's ARGS, ACTIVE_PROJECT_ARG set to PROJECT_ID whatever was sent.
         ModelRetry for an argument the tool doesn't take, so the model tries again without it."""
         unknown = sorted(set(args) - set(self.parameter_names) - {ACTIVE_PROJECT_ARG})
         if unknown:
             raise ModelRetry(f"{self.name} takes no argument {', '.join(unknown)}")
         values = {name: args.get(name) for name in self.parameter_names}
         if ACTIVE_PROJECT_ARG in values:
-            values[ACTIVE_PROJECT_ARG] = project
+            values[ACTIVE_PROJECT_ARG] = project_id
         return {f"p{i}": value for i, value in enumerate(values.values(), start=1)}
 
 
@@ -123,13 +124,13 @@ def scoped_connect(password: str) -> Connect:
 
 
 def nemesis_data_toolset(
-    principal: Principal, project: str | None, connect: Connect, tools: tuple[DataTool, ...] | None = None
+    principal: Principal, project_id: UUID | None, connect: Connect, tools: tuple[DataTool, ...] | None = None
 ) -> FunctionToolset:
-    """The Nemesis data tools, reading as PRINCIPAL from PROJECT only (all of their projects when None)."""
+    """The Nemesis data tools, reading as PRINCIPAL from project PROJECT_ID only (all of their projects when None)."""
 
     def make(tool: DataTool) -> Tool:
         async def call(**args: Any) -> list[dict]:
-            params = tool.bind(args, project)
+            params = tool.bind(args, project_id)
             return await asyncio.to_thread(run_statement, connect, principal, tool.statement, params)
 
         return Tool.from_schema(call, name=tool.name, description=tool.description, json_schema=tool.json_schema())

@@ -25,6 +25,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 import httpx
@@ -38,6 +39,14 @@ DEFAULT_HASURA_ADMIN_SECRET = os.environ.get("HASURA_ADMIN_SECRET", "")
 DEFAULT_PROJECT = "e2e-test"
 MAX_WAIT_SECONDS = 120
 POLL_INTERVAL_SECONDS = 5
+
+
+def project_filter(project: str) -> dict:
+    """A files_enriched filter for PROJECT, given by id or by name."""
+    try:
+        return {"project_id": {"_eq": str(uuid.UUID(project))}}
+    except ValueError:
+        return {"project": {"name": {"_ilike": project.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")}}}
 
 
 def check_nemesis_health(host: str, username: str, password: str) -> bool:
@@ -203,11 +212,13 @@ def wait_for_enrichment(
     analyzer_name = module_to_analyzer.get(module_name, f"{module_name}_analyzer")
 
     query = """
-    query GetEnrichment($module_name: String!, $finding_origin_name: String!, $project: String!) {
+    query GetEnrichment(
+        $module_name: String!, $finding_origin_name: String!, $in_project: files_enriched_bool_exp!
+    ) {
         enrichments(
             where: {
                 module_name: {_eq: $module_name},
-                files_enriched: {project: {_eq: $project}}
+                files_enriched: $in_project
             },
             order_by: {created_at: desc},
             limit: 1
@@ -220,7 +231,7 @@ def wait_for_enrichment(
         findings(
             where: {
                 origin_name: {_eq: $finding_origin_name},
-                files_enriched: {project: {_eq: $project}}
+                files_enriched: $in_project
             },
             order_by: {created_at: desc},
             limit: 10
@@ -246,7 +257,7 @@ def wait_for_enrichment(
                     "variables": {
                         "module_name": module_name,
                         "finding_origin_name": analyzer_name,
-                        "project": project,
+                        "in_project": project_filter(project),
                     },
                 },
                 auth=(username, password),
@@ -389,7 +400,7 @@ def main():
     parser.add_argument(
         "--project",
         default=DEFAULT_PROJECT,
-        help=f"Project name (default: {DEFAULT_PROJECT})",
+        help=f"Project name or id (default: {DEFAULT_PROJECT})",
     )
     parser.add_argument(
         "--max-wait",

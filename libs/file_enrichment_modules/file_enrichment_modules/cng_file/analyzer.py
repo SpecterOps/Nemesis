@@ -34,13 +34,13 @@ INSERT INTO chromium.chrome_keys (
     originating_object_id,
     agent_id,
     source,
-    project,
+    project_id,
     key_masterkey_guid,
     key_bytes_enc,
     key_bytes_dec,
     key_is_decrypted
 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-ON CONFLICT (project, source, key_masterkey_guid) DO UPDATE SET
+ON CONFLICT (project_id, source, key_masterkey_guid) DO UPDATE SET
     originating_object_id = EXCLUDED.originating_object_id,
     agent_id = EXCLUDED.agent_id,
     key_bytes_enc = EXCLUDED.key_bytes_enc,
@@ -115,7 +115,7 @@ class CngFileAnalyzer(EnrichmentModule):
             with open(file_path, "rb") as f:
                 file_bytes = f.read()
         else:
-            file_bytes = await self.storage.download_bytes(file_enriched.object_id, project=file_enriched.project)
+            file_bytes = await self.storage.download_bytes(file_enriched.object_id, project_id=file_enriched.project_id)
 
         should_run = len(self.yara_rule.scan(file_bytes).matching_rules) > 0
         return should_run
@@ -139,7 +139,9 @@ class CngFileAnalyzer(EnrichmentModule):
                 with open(file_path, "rb") as f:
                     cng_file = parse_cng_stream(f)
             else:
-                async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
+                async with self.storage.download(
+                    file_enriched.object_id, project_id=file_enriched.project_id
+                ) as temp_file:
                     with open(temp_file.name, "rb") as f:
                         cng_file = parse_cng_stream(f)
 
@@ -162,7 +164,7 @@ class CngFileAnalyzer(EnrichmentModule):
             # Attempt to decrypt private properties (DPAPI blob)
             if cng_file.private_properties:
                 logger.info("Attempting to decrypt private properties DPAPI blob...")
-                await self._decrypt_private_properties(cng_file.private_properties, file_enriched.project)
+                await self._decrypt_private_properties(cng_file.private_properties, file_enriched.project_id)
 
             # Attempt to decrypt private key
             private_key_result = None
@@ -193,7 +195,7 @@ class CngFileAnalyzer(EnrichmentModule):
             logger.exception("Error in CNG file processing", object_id=object_id)
             return None
 
-    async def _decrypt_private_properties(self, private_props_blob: bytes, project: str) -> None:
+    async def _decrypt_private_properties(self, private_props_blob: bytes, project_id: UUID) -> None:
         """Attempt to decrypt private properties DPAPI blob.
 
         Args:
@@ -212,7 +214,7 @@ class CngFileAnalyzer(EnrichmentModule):
             # Attempt decryption
             try:
                 decrypted_props = await self.dpapi_manager.decrypt_blob(
-                    blob, entropy=cng_key_properties_entropy, project=project
+                    blob, entropy=cng_key_properties_entropy, project_id=project_id
                 )
                 logger.info(f"Successfully decrypted private properties! Size: {len(decrypted_props)} bytes")
 
@@ -260,7 +262,7 @@ class CngFileAnalyzer(EnrichmentModule):
                     file_enriched.object_id,
                     file_enriched.agent_id,
                     file_enriched.source,
-                    file_enriched.project,
+                    file_enriched.project_id,
                     masterkey_guid,
                     encrypted_bytes,
                     decrypted_bytes,
@@ -281,7 +283,7 @@ class CngFileAnalyzer(EnrichmentModule):
                         file_enriched.source,
                         decrypted_bytes,
                         self.asyncpg_pool,
-                        project=file_enriched.project,
+                        project_id=file_enriched.project_id,
                     )
                     logger.info(
                         "Completed retroactive state_key decryption for newly decrypted chromekey",
@@ -329,7 +331,7 @@ class CngFileAnalyzer(EnrichmentModule):
 
                 try:
                     decrypted_key = await self.dpapi_manager.decrypt_blob(
-                        blob, entropy=cng_key_blob_entropy, project=file_enriched.project
+                        blob, entropy=cng_key_blob_entropy, project_id=file_enriched.project_id
                     )
                     logger.info(f"Successfully decrypted private key! Size: {len(decrypted_key)} bytes")
 
@@ -381,7 +383,7 @@ class CngFileAnalyzer(EnrichmentModule):
                         final_key_material = None
                         try:
                             decrypted_key = await self.dpapi_manager.decrypt_blob(
-                                blob, entropy=cng_key_blob_entropy, project=file_enriched.project
+                                blob, entropy=cng_key_blob_entropy, project_id=file_enriched.project_id
                             )
                             logger.info(
                                 f"Successfully decrypted extracted private key! Size: {len(decrypted_key)} bytes"

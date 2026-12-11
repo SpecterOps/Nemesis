@@ -51,7 +51,7 @@ async def get_action(
     if action is None:
         raise ToolError(f"No action {action_id} of yours was found.")
     data: dict[str, Any] = {
-        "project": action.project,
+        "project_id": str(action.project_id),
         "summary": action.summary,
         "arguments": actions.shown_arguments(action.tool_name, action.arguments),
     }

@@ -11,6 +11,7 @@ Project roles give no system permission: what they give is decided per project, 
 """
 
 import re
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -24,7 +25,7 @@ from common.workspaces import ASSISTANT_READS, SWITCHES
 from fastapi import HTTPException
 from psycopg.errors import ForeignKeyViolation, RestrictViolation, UniqueViolation
 from web_api.auth import cli
-from web_api.auth.passwords import hash_password, needs_rehash, verify_password
+from web_api.auth.passwords import generate_password, hash_password, needs_rehash, verify_password
 
 logger = get_logger(__name__)
 
@@ -33,68 +34,54 @@ LOCKOUT_THRESHOLD = 5  # wrong passwords from one address before that address is
 ACCOUNT_LOCKOUT_THRESHOLD = 50  # from all addresses together, before the account is locked for everyone
 ACCOUNT_LOCKOUT = "15 minutes"
 
-_SEED_LOCK = "SELECT pg_advisory_xact_lock(hashtext('nemesis_auth_seed'))"
+SEED_LOCK = "SELECT pg_advisory_xact_lock(hashtext('nemesis_auth_seed'))"
 
 
 # --- startup -------------------------------------------------------------------------------------------------
 
 
-def visible_projects(conn: Any, principal: Principal) -> list[str]:
+def visible_projects(conn: Any, principal: Principal) -> list[UUID]:
     """The projects PRINCIPAL's request may see: those where the user holds any permission now, within the request's
     project limit. (Which rows of each they see is decided per table and permission.)"""
     limit = principal.project_limit
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT DISTINCT project FROM auth.project_access WHERE user_id = %(user)s "
-            "AND (%(limit)s::text[] IS NULL OR project = ANY(%(limit)s::text[])) ORDER BY project",
+            "SELECT DISTINCT project_id FROM auth.project_access WHERE user_id = %(user)s "
+            "AND (%(limit)s::uuid[] IS NULL OR project_id = ANY(%(limit)s::uuid[])) ORDER BY project_id",
             {"user": principal.user_id, "limit": list(limit) if limit is not None else None},
         )
         return [row[0] for row in cur.fetchall()]
 
 
-def pg_array(values: list[str]) -> str:
-    """VALUES as a Postgres array literal, the form Hasura reads an array session variable in: every element
-    quoted, so commas, braces, quotes and spaces in a project name stay part of it."""
-    quoted = ('"' + v.replace("\\", "\\\\").replace('"', '\\"') + '"' for v in values)
-    return "{" + ",".join(quoted) + "}"
+def pg_array(values: Iterable[UUID]) -> str:
+    """VALUES (project ids) as a Postgres array literal, the form Hasura reads an array session variable in."""
+    return "{" + ",".join(str(UUID(str(v))) for v in values) + "}"
 
 
 def sync_builtin_roles(conn: Any) -> None:
-    """Write the seeded roles that are missing (common.auth.roles), rewrite the system role Admin as the code
-    defines it, and write the tool switches that are missing: every tool on for the deployment, and in each project
+    """Write the seeded roles (common.auth.roles) as the code defines them, at every start: they can't be changed
+    otherwise. And write the tool switches that are missing: every tool on for the deployment, and in each project
     at its default. Several workers may start at once: serialized."""
     with conn.cursor() as cur:
-        cur.execute(_SEED_LOCK)
+        cur.execute(SEED_LOCK)
         for role in SEEDED_ROLES:
             cur.execute(
                 """
                 INSERT INTO auth.roles (name, kind, description, builtin) VALUES (%s, %s, %s, TRUE)
-                ON CONFLICT (name) DO NOTHING
+                ON CONFLICT (name, kind) DO UPDATE SET description = EXCLUDED.description, builtin = TRUE
                 RETURNING id
                 """,
                 (role.name, role.kind, role.description),
             )
-            created = cur.fetchone()
-            if created is not None:
-                _replace_permissions(cur, created[0], [p.value for p in role.permissions])
-            elif role.kind == SYSTEM and role.name == ADMIN:
-                # Always every system permission: the deployment can't lose the role that manages it
-                cur.execute(
-                    "UPDATE auth.roles SET description = %s, builtin = TRUE WHERE name = %s AND kind = 'system' "
-                    "RETURNING id",
-                    (role.description, role.name),
-                )
-                row = cur.fetchone()
-                if row is None:
-                    raise RuntimeError(f"A project role is named {ADMIN}: rename it, the system role needs the name")
-                _replace_permissions(cur, row[0], [p.value for p in role.permissions])
+            (role_id,) = cur.fetchone()
+            _replace_permissions(cur, role_id, [p.value for p in role.permissions])
         # Tools and external integrations start on for the deployment; in projects, what sends data out starts off (but the alerts)
         for tool, spec in SWITCHES.items():
             cur.execute(
                 "INSERT INTO auth.tool_settings (tool, enabled) VALUES (%s, TRUE) ON CONFLICT DO NOTHING", (tool,)
             )
             cur.execute(
-                "INSERT INTO auth.project_tools (project, tool, enabled) SELECT name, %s, %s FROM projects "
+                "INSERT INTO auth.project_tools (project_id, tool, enabled) SELECT id, %s, %s FROM projects "
                 "ON CONFLICT DO NOTHING",
                 (tool, spec.default_in_project),
             )
@@ -110,47 +97,55 @@ def ensure_bootstrap_admin(conn: Any, username: str, password: str) -> None:
     the start goes on): it belongs to someone else, who would otherwise get a password and the Admin role.
     """
     with conn.cursor() as cur:
-        cur.execute(_SEED_LOCK)
-        cur.execute(
-            "SELECT password_hash, kind, oidc_issuer IS NOT NULL OR sso_pending FROM auth.users "
-            "WHERE lower(username) = lower(%s) FOR UPDATE",
-            (username,),
-        )
-        row = cur.fetchone()
-        if row is not None and (row[1] != "user" or row[2]):
+        cur.execute(SEED_LOCK)
+        if not ensure_local_account(cur, username, password, ADMIN, global_role=LEAD):
             logger.error(
                 "NEMESIS_USER names an account that signs in through the identity provider or is a service account: "
                 "it was not made the administrator. Choose another NEMESIS_USER for the local administrator."
             )
-            return
-        current = row[0] if row else None
-        # Keep the stored hash while it still matches: a new hash on every start would be a needless write
-        password_hash = current if current and verify_password(current, password) else hash_password(password)
-        # The WHERE keeps the rule if such an account appeared since it was looked up
+
+
+def ensure_local_account(cur: Any, username: str, password: str, role: str, *, global_role: str | None) -> bool:
+    """Make USERNAME an enabled local account with PASSWORD and the system role ROLE, and the first time, a global
+    access grant of the project role GLOBAL_ROLE (with retention access). False, changing nothing, when the name
+    belongs to an account that signs in through the identity provider or a service account."""
+    cur.execute(
+        "SELECT password_hash, kind, oidc_issuer IS NOT NULL OR sso_pending FROM auth.users "
+        "WHERE lower(username) = lower(%s) FOR UPDATE",
+        (username,),
+    )
+    row = cur.fetchone()
+    if row is not None and (row[1] != "user" or row[2]):
+        return False
+    current = row[0] if row else None
+    # Keep the stored hash while it still matches: a new hash on every start would be a needless write
+    password_hash = current if current and verify_password(current, password) else hash_password(password)
+    # The WHERE keeps the rule if such an account appeared since it was looked up
+    cur.execute(
+        """
+        INSERT INTO auth.users (username, display_name, password_hash, role_id)
+        VALUES (%s, %s, %s, (SELECT id FROM auth.roles WHERE name = %s AND kind = 'system'))
+        ON CONFLICT (lower(username)) DO UPDATE
+        SET password_hash = EXCLUDED.password_hash, role_id = EXCLUDED.role_id, password_must_change = FALSE,
+            disabled = FALSE, failed_logins = 0, locked_until = NULL
+        WHERE auth.users.kind = 'user' AND auth.users.oidc_issuer IS NULL AND NOT auth.users.sso_pending
+        """,
+        (username, username, password_hash, role),
+    )
+    if global_role is not None:
+        # Data access is a grant like anyone's. Given once; revoked, it stays revoked.
         cur.execute(
             """
-            INSERT INTO auth.users (username, display_name, password_hash, role_id)
-            VALUES (%s, %s, %s, (SELECT id FROM auth.roles WHERE name = %s))
-            ON CONFLICT (lower(username)) DO UPDATE
-            SET password_hash = EXCLUDED.password_hash, role_id = EXCLUDED.role_id,
-                disabled = FALSE, failed_logins = 0, locked_until = NULL
-            WHERE auth.users.kind = 'user' AND auth.users.oidc_issuer IS NULL AND NOT auth.users.sso_pending
-            """,
-            (username, username, password_hash, ADMIN),
-        )
-        # The administrator's data access is a grant like anyone's: Lead in every project, into retention. Given
-        # once; revoked, it stays revoked.
-        cur.execute(
-            """
-            INSERT INTO auth.grants (project, user_id, role_id, retention_access, changed_by)
+            INSERT INTO auth.grants (project_id, user_id, role_id, retention_access, changed_by)
             SELECT NULL, u.id, r.id, TRUE, u.id
             FROM auth.users u, auth.roles r
             WHERE lower(u.username) = lower(%(user)s) AND u.kind = 'user' AND u.oidc_issuer IS NULL
               AND r.name = %(role)s AND r.kind = %(kind)s
-              AND NOT EXISTS (SELECT 1 FROM auth.grants g WHERE g.user_id = u.id AND g.project IS NULL)
+              AND NOT EXISTS (SELECT 1 FROM auth.grants g WHERE g.user_id = u.id AND g.project_id IS NULL)
             """,
-            {"user": username, "role": LEAD, "kind": PROJECT},
+            {"user": username, "role": global_role, "kind": PROJECT},
         )
+    return True
 
 
 # --- sessions ------------------------------------------------------------------------------------------------
@@ -243,13 +238,19 @@ def logout(conn: Any, principal: Principal) -> None:
 
 
 def change_own_password(conn: Any, principal: Principal, current: str, new: str) -> None:
-    """Set a new password after checking the current one; signs out the user's other sessions."""
+    """Set a new password after checking the current one; signs out the user's other sessions. This is how a user
+    replaces a password an administrator generated for them, which opens the rest of Nemesis to them."""
+    if new == current:
+        raise HTTPException(status_code=422, detail="Choose a password other than the current one")
     with conn.cursor() as cur:
         cur.execute("SELECT password_hash FROM auth.users WHERE id = %s FOR UPDATE", (principal.user_id,))
         row = cur.fetchone()
         if row is None or not verify_password(row[0], current):
             raise HTTPException(status_code=403, detail="Current password is incorrect")
-        cur.execute("UPDATE auth.users SET password_hash = %s WHERE id = %s", (hash_password(new), principal.user_id))
+        cur.execute(
+            "UPDATE auth.users SET password_hash = %s, password_must_change = FALSE WHERE id = %s",
+            (hash_password(new), principal.user_id),
+        )
         cur.execute(
             "DELETE FROM auth.sessions WHERE user_id = %s AND token_sha256 <> %s",
             (principal.user_id, principal.credential_id),
@@ -299,7 +300,7 @@ def _role_row(row: tuple) -> dict[str, Any]:
         "kind": kind,
         "description": description,
         "builtin": builtin,
-        "editable": not (builtin and kind == SYSTEM and name == ADMIN),
+        "editable": not builtin,
         "permissions": sorted(permissions),
         "users": users,
         "grants": grants,
@@ -341,7 +342,7 @@ def create_role(
                 (name.strip(), kind, description),
             )
         except UniqueViolation as e:
-            raise HTTPException(status_code=409, detail="A role with that name already exists") from e
+            raise HTTPException(status_code=409, detail="A role of that kind with that name already exists") from e
         (role_id,) = cur.fetchone()
         _replace_permissions(cur, role_id, granted)
         return _get_role(cur, role_id)
@@ -350,12 +351,15 @@ def create_role(
 def update_role(
     conn: Any, principal: Principal, role_id: UUID, description: str | None, permissions: list[str] | None
 ) -> dict[str, Any]:
-    """Change a role's description or permissions; the seeded roles too, except the system role Admin. A project
+    """Change a role's description or permissions; not a seeded one's (they are rewritten at every start). A project
     role's new permissions apply at once in every grant of it."""
     with conn.cursor() as cur:
         role = _get_role(cur, role_id)
         if not role["editable"]:
-            raise HTTPException(status_code=409, detail="The system role Admin always holds every system permission")
+            raise HTTPException(
+                status_code=409,
+                detail="The roles Nemesis comes with can't be changed: create a role with the permissions you need",
+            )
         # Editing a role that holds more than the caller would let them strip or reshape access above their own
         _grantable(principal, role["permissions"], role["kind"])
         if description is not None:
@@ -389,7 +393,7 @@ _USER_SELECT = """
            u.password_hash IS NOT NULL, u.oidc_subject IS NOT NULL,
            COALESCE(u.locked_until > now(), FALSE), u.last_login_at, u.created_at,
            COALESCE(ARRAY(SELECT permission FROM auth.role_permissions WHERE role_id = u.role_id), '{}'),
-           u.sso_pending
+           u.sso_pending, u.password_must_change
     FROM auth.users u LEFT JOIN auth.roles r ON r.id = u.role_id
 """
 
@@ -410,6 +414,7 @@ def _user_row(row: tuple) -> dict[str, Any]:
         "created_at": row[11],
         "permissions": sorted(row[12]),
         "sso_pending": row[13],
+        "password_must_change": row[14],
     }
 
 
@@ -434,27 +439,27 @@ def _get_user(cur: Any, user_id: UUID, *, lock: bool = False) -> dict[str, Any]:
 
 # The caller's projects now: phase and dates, when their access ends, and their permissions there
 _MY_PROJECTS = """
-    SELECT p.name, p.id, p.phase, p.ends_at, p.raw_expunge_at,
+    SELECT p.id, p.name, p.phase, p.ends_at, p.raw_expunge_at,
            (SELECT max(eg.access_ends_at) FROM auth.effective_grants eg
-            WHERE eg.user_id = %(user)s AND eg.project = p.name),
+            WHERE eg.user_id = %(user)s AND eg.project_id = p.id),
            ARRAY(SELECT pa.permission FROM auth.project_access pa
-                 WHERE pa.user_id = %(user)s AND pa.project = p.name ORDER BY pa.permission)
+                 WHERE pa.user_id = %(user)s AND pa.project_id = p.id ORDER BY pa.permission)
     FROM project_lifecycle p
-    WHERE p.name IN (SELECT project FROM auth.project_access WHERE user_id = %(user)s)
-      AND (%(limit)s::text[] IS NULL OR p.name = ANY(%(limit)s::text[]))
+    WHERE p.id IN (SELECT project_id FROM auth.project_access WHERE user_id = %(user)s)
+      AND (%(limit)s::uuid[] IS NULL OR p.id = ANY(%(limit)s::uuid[]))
     ORDER BY p.phase <> 'active', lower(p.name)
 """
 
 
-def my_projects(cur: Any, user_id: UUID, limit: tuple[str, ...] | None) -> list[dict[str, Any]]:
+def my_projects(cur: Any, user_id: UUID, limit: tuple[UUID, ...] | None) -> list[dict[str, Any]]:
     """Every project the user has access to now (within LIMIT), with what they may do there."""
     cur.execute(_MY_PROJECTS, {"user": user_id, "limit": list(limit) if limit is not None else None})
     projects = []
-    for name, project_id, phase, ends_at, raw_expunge_at, access_ends_at, permissions in cur.fetchall():
+    for project_id, name, phase, ends_at, raw_expunge_at, access_ends_at, permissions in cur.fetchall():
         projects.append(
             {
-                "name": name,
                 "id": project_id,
+                "name": name,
                 "phase": phase,
                 "ends_at": ends_at,
                 "raw_expunge_at": raw_expunge_at,
@@ -471,29 +476,29 @@ def get_me(conn: Any, principal: Principal) -> dict[str, Any]:
     reach it (a grant ended or was revoked, the project ended), so the web interface asks them to choose again."""
     with conn.cursor() as cur:
         user = _get_user(cur, principal.user_id)
-        projects = my_projects(cur, principal.user_id, principal.token_projects)
-        cur.execute("SELECT active_project FROM auth.users WHERE id = %s", (principal.user_id,))
+        projects = my_projects(cur, principal.user_id, principal.token_project_ids)
+        cur.execute("SELECT active_project_id FROM auth.users WHERE id = %s", (principal.user_id,))
         row = cur.fetchone()
     active = row[0] if row else None
     return {
         **user,
-        "active_project": active if any(p["name"] == active for p in projects) else None,
+        "active_project_id": active if any(p["id"] == active for p in projects) else None,
         "projects": projects,
     }
 
 
-def set_active_project(conn: Any, principal: Principal, project: str | None) -> None:
-    """Remember PROJECT as the one the web interface works in for the user (None: forget it). Checked against all of
+def set_active_project(conn: Any, principal: Principal, project_id: UUID | None) -> None:
+    """Remember PROJECT_ID as the one the web interface works in for the user (None: forget it). Checked against all of
     the user's projects: the request still names the project being left in its header."""
     with conn.cursor() as cur:
-        if project is not None:
+        if project_id is not None:
             cur.execute(
-                "SELECT 1 FROM auth.project_access WHERE user_id = %s AND project = %s LIMIT 1",
-                (principal.user_id, project),
+                "SELECT 1 FROM auth.project_access WHERE user_id = %s AND project_id = %s LIMIT 1",
+                (principal.user_id, project_id),
             )
             if cur.fetchone() is None:
                 raise HTTPException(status_code=404, detail="Project not found")
-        cur.execute("UPDATE auth.users SET active_project = %s WHERE id = %s", (project, principal.user_id))
+        cur.execute("UPDATE auth.users SET active_project_id = %s WHERE id = %s", (project_id, principal.user_id))
 
 
 def _assignable_role(cur: Any, principal: Principal, role_name: str) -> UUID:
@@ -523,9 +528,9 @@ def _assignable_role(cur: Any, principal: Principal, role_name: str) -> UUID:
 def has_access_beyond(conn: Any, user_id: UUID, principal: Principal) -> bool:
     """Whether USER_ID holds a project or tool permission in some project that PRINCIPAL doesn't hold there now."""
     with conn.cursor() as cur:
-        cur.execute("SELECT project, permission FROM auth.project_access WHERE user_id = %s", (user_id,))
+        cur.execute("SELECT project_id, permission FROM auth.project_access WHERE user_id = %s", (user_id,))
         held = cur.fetchall()
-    return any(permission not in principal.project_permissions.get(project, ()) for project, permission in held)
+    return any(permission not in principal.project_permissions.get(project_id, ()) for project_id, permission in held)
 
 
 def account_projects(conn: Any, user_id: UUID, principal: Principal) -> list[dict[str, Any]]:
@@ -534,15 +539,16 @@ def account_projects(conn: Any, user_id: UUID, principal: Principal) -> list[dic
     anyway."""
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT project, array_agg(permission ORDER BY permission) FROM auth.project_access "
-            "WHERE user_id = %s GROUP BY project ORDER BY project",
+            "SELECT pa.project_id, p.name, array_agg(pa.permission ORDER BY pa.permission) "
+            "FROM auth.project_access pa JOIN projects p ON p.id = pa.project_id "
+            "WHERE pa.user_id = %s GROUP BY pa.project_id, p.name ORDER BY lower(p.name)",
             (user_id,),
         )
         rows = cur.fetchall()
     return [
-        {"name": project, "permissions": list(held)}
-        for project, held in rows
-        if project in principal.project_permissions
+        {"id": project_id, "name": name, "permissions": list(held)}
+        for project_id, name, held in rows
+        if project_id in principal.project_permissions
     ]
 
 
@@ -580,30 +586,31 @@ def create_user(
     display_name: str,
     email: str | None,
     role: str | None,
-    password: str | None,
     sso_issuer: str | None = None,
 ) -> dict[str, Any]:
-    """SSO_ISSUER: the account waits for the person's first single sign-on through that provider with EMAIL
-    (web_api.auth.sso)."""
+    """A new account. A person's local account gets a generated password, returned once as `password` for the
+    administrator to hand over; its user replaces it at their first sign-in. SSO_ISSUER: the account instead waits
+    for the person's first single sign-on through that provider with EMAIL (web_api.auth.sso). A service account has
+    neither: it uses API tokens."""
     sso = sso_issuer is not None
-    if kind == "service" and password is not None:
-        raise HTTPException(status_code=422, detail="A service account has no password: it uses API tokens")
     email = (email or "").strip() or None
     if kind == "service" and email is not None:
         raise HTTPException(status_code=422, detail="A service account has no email address")
     if sso:
-        if kind != "user" or password is not None:
-            raise HTTPException(status_code=422, detail="A single sign-on account is a person's and has no password")
+        if kind != "user":
+            raise HTTPException(status_code=422, detail="A single sign-on account is a person's")
         if not _pending_email(email):
             raise HTTPException(status_code=422, detail="A single sign-on account needs the person's email address")
+    password = generate_password() if kind == "user" and not sso else None
     with conn.cursor() as cur:
         role_id = _assignable_role(cur, principal, role) if role else None
         try:
             cur.execute(
                 """
                 INSERT INTO auth.users
-                    (username, kind, display_name, email, password_hash, role_id, sso_pending, sso_pending_issuer)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id
+                    (username, kind, display_name, email, password_hash, password_must_change, role_id, sso_pending,
+                     sso_pending_issuer)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id
                 """,
                 (
                     username.strip(),
@@ -611,6 +618,7 @@ def create_user(
                     display_name or username.strip(),
                     email,
                     hash_password(password) if password else None,
+                    password is not None,
                     role_id,
                     sso,
                     sso_issuer,
@@ -619,11 +627,41 @@ def create_user(
         except UniqueViolation as e:
             raise HTTPException(status_code=409, detail=_duplicate(e)) from e
         (user_id,) = cur.fetchone()
-        return _get_user(cur, user_id)
+        return {**_get_user(cur, user_id), "password": password}
+
+
+def reset_password(conn: Any, principal: Principal, user_id: UUID) -> str:
+    """Give another person's account a new generated password, returned once for the administrator to hand over; its
+    user replaces it at their next sign-in. Taking an account back: every way in it had goes (sessions, CLI sign-ins,
+    API tokens), since whoever knew the old password may hold them, and the locks are cleared. An account waiting
+    for its first single sign-on becomes a local one."""
+    with conn.cursor() as cur:
+        user = _get_user(cur, user_id, lock=True)
+        _manageable(principal, user)
+        if user_id == principal.user_id:
+            raise HTTPException(status_code=409, detail="Change your own password under Settings > Profile")
+        if user["kind"] == "service":
+            raise HTTPException(status_code=422, detail="A service account has no password: it uses API tokens")
+        password = generate_password()
+        cur.execute(
+            # With a password it is a local account: it no longer waits for a single sign-on to take it
+            "UPDATE auth.users SET password_hash = %s, password_must_change = TRUE, sso_pending = FALSE, "
+            "sso_pending_issuer = NULL, failed_logins = 0, locked_until = NULL WHERE id = %s",
+            (hash_password(password), user_id),
+        )
+        # Guesses at the old password don't count against the new one
+        cur.execute("DELETE FROM auth.login_failures WHERE user_id = %s", (user_id,))
+        cur.execute("DELETE FROM auth.sessions WHERE user_id = %s", (user_id,))
+        cli.revoke_all(cur, user_id)
+        cur.execute(
+            "UPDATE auth.api_tokens SET revoked_at = now() WHERE user_id = %s AND revoked_at IS NULL", (user_id,)
+        )
+    return password
 
 
 def update_user(conn: Any, principal: Principal, user_id: UUID, changes: dict[str, Any]) -> dict[str, Any]:
-    """Apply CHANGES (display_name, email, role, disabled, password, sso_issuer; only the keys present).
+    """Apply CHANGES (display_name, email, role, disabled, sso_issuer; only the keys present). A password is set
+    with reset_password.
 
     sso_issuer: the local account becomes one that waits for the person's first single sign-on through that provider
     (web_api.auth.sso). Every way in that it had goes: its password, sessions, CLI sign-ins, API tokens and its
@@ -634,12 +672,8 @@ def update_user(conn: Any, principal: Principal, user_id: UUID, changes: dict[st
         own = user_id == principal.user_id
         if own and (changes.get("disabled") or "role" in changes):
             raise HTTPException(status_code=409, detail="You can't disable your own account or change your own role")
-        if "password" in changes and user["kind"] == "service":
-            raise HTTPException(status_code=422, detail="A service account has no password: it uses API tokens")
         to_sso = changes.get("sso_issuer") is not None
         if to_sso:
-            if "password" in changes:
-                raise HTTPException(status_code=422, detail="A single sign-on account has no password")
             if own:
                 raise HTTPException(status_code=409, detail="You can't change how your own account signs in")
             if user["kind"] != "user" or user["sso"] or user["sso_pending"]:
@@ -672,21 +706,12 @@ def update_user(conn: Any, principal: Principal, user_id: UUID, changes: dict[st
                 "UPDATE auth.users SET disabled = %s, failed_logins = 0, locked_until = NULL WHERE id = %s",
                 (changes["disabled"], user_id),
             )
-        if "password" in changes:
-            cur.execute(
-                # With a password it is a local account: it no longer waits for a single sign-on to take it
-                "UPDATE auth.users SET password_hash = %s, sso_pending = FALSE, sso_pending_issuer = NULL, "
-                "failed_logins = 0, locked_until = NULL "
-                "WHERE id = %s",
-                (hash_password(changes["password"]), user_id),
-            )
-            # Guesses at the old password don't count against the new one
-            cur.execute("DELETE FROM auth.login_failures WHERE user_id = %s", (user_id,))
         if to_sso:
             try:
                 with conn.transaction():
                     cur.execute(
-                        "UPDATE auth.users SET password_hash = NULL, sso_pending = TRUE, sso_pending_issuer = %s, "
+                        "UPDATE auth.users SET password_hash = NULL, password_must_change = FALSE, sso_pending = TRUE, "
+                        "sso_pending_issuer = %s, "
                         "failed_logins = 0, locked_until = NULL WHERE id = %s",
                         (changes["sso_issuer"], user_id),
                     )
@@ -699,12 +724,9 @@ def update_user(conn: Any, principal: Principal, user_id: UUID, changes: dict[st
                 "UPDATE auth.api_tokens SET revoked_at = now() WHERE user_id = %s AND revoked_at IS NULL", (user_id,)
             )
             cur.execute("DELETE FROM auth.user_connections WHERE user_id = %s", (user_id,))
-        if changes.get("disabled") or "password" in changes:
-            # A disabled account is refused anyway; a reset password signs out whoever knew the old one
-            cur.execute(
-                "DELETE FROM auth.sessions WHERE user_id = %s AND token_sha256 <> %s",
-                (user_id, principal.credential_id if own else ""),
-            )
+        if changes.get("disabled"):
+            # A disabled account is refused anyway
+            cur.execute("DELETE FROM auth.sessions WHERE user_id = %s", (user_id,))
             cli.revoke_all(cur, user_id)
         if changes.get("disabled"):
             # Their credentials for other systems go too: enabling the account again does not bring them back
@@ -722,9 +744,16 @@ def delete_user(conn: Any, principal: Principal, user_id: UUID) -> None:
 
 # --- API tokens ----------------------------------------------------------------------------------------------
 
+# A token's project names in the order of its ids (a project removed since: its id)
 _TOKEN_SELECT = """
-    SELECT id, name, projects, created_at, expires_at, revoked_at, last_used_at
-    FROM auth.api_tokens
+    SELECT t.id, t.name, t.project_ids,
+           CASE WHEN t.project_ids IS NOT NULL THEN
+               ARRAY(SELECT COALESCE(p.name, l.id::text)
+                     FROM unnest(t.project_ids) WITH ORDINALITY AS l(id, n)
+                     LEFT JOIN projects p ON p.id = l.id ORDER BY l.n)
+           END,
+           t.created_at, t.expires_at, t.revoked_at, t.last_used_at
+    FROM auth.api_tokens t
 """
 
 
@@ -732,33 +761,34 @@ def _token_row(row: tuple) -> dict[str, Any]:
     return {
         "id": row[0],
         "name": row[1],
-        "projects": row[2],
-        "created_at": row[3],
-        "expires_at": row[4],
-        "revoked_at": row[5],
-        "last_used_at": row[6],
+        "project_ids": row[2],
+        "project_names": row[3],
+        "created_at": row[4],
+        "expires_at": row[5],
+        "revoked_at": row[6],
+        "last_used_at": row[7],
     }
 
 
 def list_tokens(conn: Any, user_id: UUID) -> list[dict[str, Any]]:
     with conn.cursor() as cur:
-        cur.execute(_TOKEN_SELECT + " WHERE user_id = %s ORDER BY created_at DESC", (user_id,))
+        cur.execute(_TOKEN_SELECT + " WHERE t.user_id = %s ORDER BY t.created_at DESC", (user_id,))
         return [_token_row(row) for row in cur.fetchall()]
 
 
 def create_token(
-    conn: Any, user_id: UUID, name: str, projects: list[str] | None, expires_at: datetime | None
+    conn: Any, user_id: UUID, name: str, project_ids: list[UUID] | None, expires_at: datetime | None
 ) -> dict[str, Any]:
     """A new API token for the user. The result's `token` is the only time the token itself is available."""
     token = new_token(TokenKind.API)
     with conn.cursor() as cur:
-        if projects is not None:
-            # A check for typos: what the token reaches is decided when it is used, from its owner's projects then
+        if project_ids is not None:
+            # A check for mistakes: what the token reaches is decided when it is used, from its owner's projects then
             cur.execute(
-                "SELECT DISTINCT project FROM auth.project_access WHERE user_id = %s AND project = ANY(%s)",
-                (user_id, projects),
+                "SELECT DISTINCT project_id FROM auth.project_access WHERE user_id = %s AND project_id = ANY(%s)",
+                (user_id, project_ids),
             )
-            unknown = sorted(set(projects) - {row[0] for row in cur.fetchall()})
+            unknown = sorted(str(p) for p in set(project_ids) - {row[0] for row in cur.fetchall()})
             if unknown:
                 raise HTTPException(
                     status_code=422,
@@ -766,12 +796,13 @@ def create_token(
                 )
         cur.execute(
             """
-            INSERT INTO auth.api_tokens (token_sha256, user_id, name, projects, expires_at)
-            VALUES (%s, %s, %s, %s, %s)
-            RETURNING id, name, projects, created_at, expires_at, revoked_at, last_used_at
+            INSERT INTO auth.api_tokens (token_sha256, user_id, name, project_ids, expires_at)
+            VALUES (%s, %s, %s, %s, %s) RETURNING id
             """,
-            (token_hash(token), user_id, name.strip(), projects, expires_at),
+            (token_hash(token), user_id, name.strip(), project_ids, expires_at),
         )
+        (token_id,) = cur.fetchone()
+        cur.execute(_TOKEN_SELECT + " WHERE t.id = %s", (token_id,))
         return {**_token_row(cur.fetchone()), "token": token}
 
 

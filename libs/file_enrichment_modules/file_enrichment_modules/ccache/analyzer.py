@@ -96,7 +96,7 @@ rule CCache_File {
         else:
             num_bytes = min(file_enriched.size, self.size_limit)
             file_bytes = await self.storage.download_bytes(
-                file_enriched.object_id, length=num_bytes, project=file_enriched.project
+                file_enriched.object_id, length=num_bytes, project_id=file_enriched.project_id
             )
 
         return len(self.yara_rule.scan(file_bytes).matching_rules) > 0
@@ -220,7 +220,7 @@ rule CCache_File {
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", delete=False) as tmp_report:
                 tmp_report.write("\n".join(report_lines))
                 tmp_report.flush()
-                report_id = await self.storage.upload_file(tmp_report.name, project=file_enriched.project)
+                report_id = await self.storage.upload_file(tmp_report.name, project_id=file_enriched.project_id)
 
                 transforms.append(
                     Transform(
@@ -308,7 +308,7 @@ rule CCache_File {
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", delete=False) as tmp_error:
                 tmp_error.write("\n".join(error_report))
                 tmp_error.flush()
-                error_id = await self.storage.upload_file(tmp_error.name, project=file_enriched.project)
+                error_id = await self.storage.upload_file(tmp_error.name, project_id=file_enriched.project_id)
 
                 transforms.append(
                     Transform(
@@ -333,7 +333,9 @@ rule CCache_File {
             if file_path:
                 return await self._analyze_ccache_file(file_path, file_enriched)
             else:
-                async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
+                async with self.storage.download(
+                    file_enriched.object_id, project_id=file_enriched.project_id
+                ) as temp_file:
                     return await self._analyze_ccache_file(temp_file.name, file_enriched)
 
         except Exception:

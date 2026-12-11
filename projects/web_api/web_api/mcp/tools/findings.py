@@ -1,6 +1,6 @@
 """Finding tools: search_findings and get_finding.
 
-Scoping: `findings` and `findings_triage_history` carry their file's project, and row-level security shows a row
+Scoping: `findings` and `findings_triage_history` carry their file's project_id, and row-level security shows a row
 only in the projects where the caller holds findings:List. So every query here runs as the caller (read_connection)
 and joins `files_enriched fe` only for the filter columns and the file's source: the join is not the access
 control. A finding the caller can't see is simply not found. get_finding needs findings:View (policy.TOOLS); a
@@ -31,7 +31,7 @@ from web_api.mcp.filters import (
     GroupBy,
     Limit,
     PathLike,
-    Project,
+    ProjectId,
     Sort,
     Source,
     StartTime,
@@ -106,7 +106,7 @@ ORDER = Order(
 
 GET_FINDING_SQL = (
     "SELECT f.finding_id, f.finding_name, f.category, f.severity, f.origin_type, f.origin_name, f.object_id, "
-    f"f.file_path, fe.source, fe.project, {TRIAGE_EXPR}, COALESCE(f.triage_automated, FALSE), f.created_at, "
+    f"f.file_path, fe.source, fe.project_id, {TRIAGE_EXPR}, COALESCE(f.triage_automated, FALSE), f.created_at, "
     "f.data, f.raw_data "
     f"{FROM} WHERE f.finding_id = %(finding_id)s"
 )
@@ -146,7 +146,7 @@ def _text(value: str | None) -> str | None:
 
 
 async def search_findings(
-    project: Project = None,
+    project_id: ProjectId = None,
     source: Source = None,
     agent_id: AgentId = None,
     path: PathLike = None,
@@ -167,7 +167,7 @@ async def search_findings(
     cursor: Cursor = None,
 ) -> str:
     filters = Filters(
-        project=project,
+        project_id=project_id,
         source=source,
         agent_id=agent_id,
         path=path,
@@ -269,9 +269,20 @@ async def get_finding(
 
 
 def _render(row: tuple, history: list[tuple], include: list[str]) -> str:
-    (fid, name, category, severity, origin_type, origin_name, object_id, file_path, source, project, triage, auto) = (
-        row[:12]
-    )
+    (
+        fid,
+        name,
+        category,
+        severity,
+        origin_type,
+        origin_name,
+        object_id,
+        file_path,
+        source,
+        project_id,
+        triage,
+        auto,
+    ) = row[:12]
     created_at, data, raw_data = row[12:]
     record = _record_json(
         {
@@ -287,7 +298,7 @@ def _render(row: tuple, history: list[tuple], include: list[str]) -> str:
             "object_id": object_id,
             "file_path": file_path,
             "source": source,
-            "project": project,
+            "project_id": project_id,
         }
     )
     notes = []

@@ -234,7 +234,7 @@ class CertificateAnalyzer(EnrichmentModule):
                 tmp_file.write(report)
                 tmp_file.flush()
 
-                object_id = await self.storage.upload_file(tmp_file.name, project=file_enriched.project)
+                object_id = await self.storage.upload_file(tmp_file.name, project_id=file_enriched.project_id)
 
                 displayable_parsed = Transform(
                     type="displayable_parsed",
@@ -361,7 +361,9 @@ class CertificateAnalyzer(EnrichmentModule):
             if file_path:
                 return await self._analyze_certificate(file_path, file_enriched)
             else:
-                async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
+                async with self.storage.download(
+                    file_enriched.object_id, project_id=file_enriched.project_id
+                ) as temp_file:
                     return await self._analyze_certificate(temp_file.name, file_enriched)
 
         except Exception:

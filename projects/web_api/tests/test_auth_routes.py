@@ -17,6 +17,9 @@ from web_api.auth import routes
 UID = "00000000-0000-0000-0000-0000000000bb"
 TID = "00000000-0000-0000-0000-0000000000dd"
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
+A = UUID("00000000-0000-0000-0000-0000000000a1")
+B = UUID("00000000-0000-0000-0000-0000000000b2")
+C = UUID("00000000-0000-0000-0000-0000000000c3")
 PASSWORD = "correct horse battery staple"
 API_TOKEN_ADMIN = make_principal(*Permission, credential=TokenKind.API, credential_id="token-id")
 
@@ -28,7 +31,7 @@ def user(kind="user", permissions=("tokens:Manage",), **overrides):
         "kind": kind,
         "display_name": "Bob",
         "email": None,
-        "role": "Member",
+        "role": "Operator",
         "disabled": False,
         "has_password": kind == "user",
         "sso": False,
@@ -44,7 +47,8 @@ def token(**overrides):
     return {
         "id": UUID(TID),
         "name": "ci",
-        "projects": None,
+        "project_ids": None,
+        "project_names": None,
         "created_at": NOW,
         "expires_at": None,
         "revoked_at": None,
@@ -147,27 +151,28 @@ def test_login_rejects_malformed_bodies(test_client, svc, monkeypatch, body):
 
 
 def test_me_returns_the_caller(test_client, svc):
-    svc.get_me.return_value = user(active_project="alpha", projects=[])
+    svc.get_me.return_value = user(active_project_id=A, projects=[])
     with signed_in_as(make_principal()):  # no permissions needed
         response = test_client.get("/auth/me")
     assert response.status_code == 200
     assert response.json()["username"] == "bob" and response.json()["permissions"] == ["tokens:Manage"]
-    assert response.json()["active_project"] == "alpha"
+    assert response.json()["active_project_id"] == str(A)
 
 
 def test_choosing_the_active_project(test_client, svc):
     caller = make_principal()  # no permissions needed
     with signed_in_as(caller):
-        assert test_client.put("/auth/me/project", json={"project": "Client A"}).status_code == 204
-        assert test_client.put("/auth/me/project", json={"project": None}).status_code == 204
-        assert test_client.put("/auth/me/project", json={"project": "a/b"}).status_code == 422
+        assert test_client.put("/auth/me/project", json={"project_id": str(A)}).status_code == 204
+        assert test_client.put("/auth/me/project", json={"project_id": None}).status_code == 204
+        assert test_client.put("/auth/me/project", json={"project_id": "Client A"}).status_code == 422
+        assert test_client.put("/auth/me/project", json={"project": str(A)}).status_code == 422
         assert test_client.put("/auth/me/project", json={}).status_code == 422
-    assert [c.args[1:] for c in svc.set_active_project.call_args_list] == [(caller, "Client A"), (caller, None)]
+    assert [c.args[1:] for c in svc.set_active_project.call_args_list] == [(caller, A), (caller, None)]
 
 
 def test_an_api_token_cannot_choose_the_active_project(test_client, svc):
     with signed_in_as(make_principal(credential=TokenKind.API)):
-        assert test_client.put("/auth/me/project", json={"project": "alpha"}).status_code == 403
+        assert test_client.put("/auth/me/project", json={"project_id": str(A)}).status_code == 403
     svc.set_active_project.assert_not_called()
 
 
@@ -195,6 +200,7 @@ def test_change_password_enforces_the_minimum_length(test_client, svc):
         ("PUT", "/auth/password", {"current_password": PASSWORD, "new_password": "long enough pw"}),
         ("POST", "/tokens", {"name": "another"}),
         ("POST", "/users", {"username": "eve"}),
+        ("POST", f"/users/{UID}/password", None),
         ("PATCH", f"/users/{UID}", {"disabled": True}),
         ("DELETE", f"/users/{UID}", None),
         ("POST", f"/users/{UID}/tokens", {"name": "svc"}),
@@ -256,13 +262,38 @@ def test_moving_an_account_to_single_sign_on_is_refused_where_there_is_no_single
     svc.update_user.assert_not_called()
 
 
-def test_create_user(test_client, svc):
-    svc.create_user.return_value = user()
+def test_create_user_answers_the_generated_password_once(test_client, svc):
+    svc.create_user.return_value = user(password_must_change=True, password="abcde-fghjk-mnpqr-stuvw")
     with signed_in_as(ADMIN):
-        response = test_client.post("/users", json={"username": "bob", "role": "Operator", "password": PASSWORD})
+        response = test_client.post("/users", json={"username": "bob", "role": "Operator"})
     assert response.status_code == 201
     assert svc.create_user.call_args.kwargs["role"] == "Operator"
-    assert "password" not in response.json()
+    assert "password" not in svc.create_user.call_args.kwargs
+    assert response.json()["password"] == "abcde-fghjk-mnpqr-stuvw"
+    assert response.json()["password_must_change"] is True
+
+
+def test_an_administrator_cannot_choose_a_users_password(test_client, svc):
+    with signed_in_as(ADMIN):
+        created = test_client.post("/users", json={"username": "bob", "password": PASSWORD})
+        updated = test_client.patch(f"/users/{UID}", json={"password": PASSWORD})
+    assert created.status_code == updated.status_code == 422
+    assert svc.method_calls == []
+
+
+def test_reset_password_answers_the_generated_password(test_client, svc):
+    svc.reset_password.return_value = "abcde-fghjk-mnpqr-stuvw"
+    with signed_in_as(ADMIN):
+        response = test_client.post(f"/users/{UID}/password")
+    assert response.status_code == 200
+    assert response.json() == {"password": "abcde-fghjk-mnpqr-stuvw"}
+    assert str(svc.reset_password.call_args.args[2]) == UID
+
+
+def test_reset_password_needs_users_manage(test_client, svc):
+    with signed_in_as(make_principal(Permission.TOKENS_MANAGE)):
+        assert test_client.post(f"/users/{UID}/password").status_code == 403
+    svc.reset_password.assert_not_called()
 
 
 def test_permissions_lists_the_catalogue(test_client):
@@ -271,20 +302,22 @@ def test_permissions_lists_the_catalogue(test_client):
     assert set(listed) == {p.value for p in Permission}
     assert listed["users:Manage"] == {
         "name": "users:Manage", "group": "system", "tool": None, "workspace": None, "read": False,
+        "description": "Create, change, disable and delete accounts, and reset their passwords.",
     }  # fmt: skip
     assert listed["project:ManageMembers"]["group"] == "project"
     assert listed["files:List"] == {
         "name": "files:List", "group": "tool", "tool": "files", "workspace": "file_triage", "read": True,
+        "description": "List the project's files with their names, metadata and links.",
     }  # fmt: skip
     assert listed["files:Upload"]["read"] is False
 
 
 def test_an_accounts_projects_are_listed_for_choosing_its_tokens_projects(test_client, svc):
-    svc.account_projects.return_value = [{"name": "alpha", "permissions": ["files:List"]}]
+    svc.account_projects.return_value = [{"id": A, "name": "alpha", "permissions": ["files:List"]}]
     with signed_in_as(make_principal(Permission.USERS_MANAGE)):
         response = test_client.get(f"/users/{UID}/projects")
     assert response.status_code == 200
-    assert response.json() == [{"name": "alpha", "permissions": ["files:List"]}]
+    assert response.json() == [{"id": str(A), "name": "alpha", "permissions": ["files:List"]}]
     svc.get_user.assert_called_once()  # 404 for an unknown account comes from there
     assert svc.account_projects.call_args.args[1] == UUID(UID)
     with signed_in_as(make_principal(Permission.FILES_LIST)):
@@ -301,18 +334,27 @@ def test_a_service_token_cannot_reach_project_data_beyond_its_creators(test_clie
 
 
 def test_create_token_returns_the_token(test_client, svc):
-    svc.create_token.return_value = token(token="nem_secret", projects=["alpha"])
+    svc.create_token.return_value = token(token="nem_secret", project_ids=[A], project_names=["alpha"])
     with signed_in_as(ADMIN):
         response = test_client.post(
-            "/tokens", json={"name": "ci", "projects": ["alpha", "alpha"], "expires_at": "2030-01-01T00:00:00Z"}
+            "/tokens", json={"name": "ci", "project_ids": [str(A), str(A)], "expires_at": "2030-01-01T00:00:00Z"}
         )
     assert response.status_code == 201 and response.json()["token"] == "nem_secret"
     args = svc.create_token.call_args.args
-    assert args[1:4] == (ADMIN.user_id, "ci", ["alpha"])
+    assert args[1:4] == (ADMIN.user_id, "ci", [A])
+    assert response.json()["project_ids"] == [str(A)] and response.json()["project_names"] == ["alpha"]
     assert args[4] == datetime(2030, 1, 1, tzinfo=UTC)
 
 
-@pytest.mark.parametrize("body", [{"name": "ci", "projects": []}, {"name": "ci", "expires_at": "2030-01-01T00:00:00"}])
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"name": "ci", "project_ids": []},
+        {"name": "ci", "project_ids": ["alpha"]},
+        {"name": "ci", "projects": [str(A)]},
+        {"name": "ci", "expires_at": "2030-01-01T00:00:00"},
+    ],
+)
 def test_create_token_rejects_an_empty_project_list_and_naive_expiry(test_client, svc, body):
     with signed_in_as(ADMIN):
         assert test_client.post("/tokens", json=body).status_code == 422
@@ -348,12 +390,12 @@ def test_a_service_token_is_limited_to_projects_of_the_service_account_not_of_it
     """The project list is checked against the token's owner: the service account, not the admin creating it."""
     svc.get_user.return_value = user(kind="service")
     svc.create_token.side_effect = HTTPException(
-        status_code=422, detail="Not a project the token's owner has access to: beta"
+        status_code=422, detail=f"Not a project the token's owner has access to: {B}"
     )
     with signed_in_as(ADMIN):
-        response = test_client.post(f"/users/{UID}/tokens", json={"name": "svc", "projects": ["beta"]})
-    assert response.status_code == 422 and "beta" in response.json()["detail"]
-    assert svc.create_token.call_args.args[1:4] == (UUID(UID), "svc", ["beta"])
+        response = test_client.post(f"/users/{UID}/tokens", json={"name": "svc", "project_ids": [str(B)]})
+    assert response.status_code == 422 and str(B) in response.json()["detail"]
+    assert svc.create_token.call_args.args[1:4] == (UUID(UID), "svc", [B])
 
 
 # --- Hasura's authentication hook ----------------------------------------------------------------------------
@@ -364,7 +406,7 @@ def resolved(monkeypatch):
     """What the app's authenticator resolves the request's token to (None: no valid token)."""
     from fastapi import HTTPException
 
-    state = {"principal": None, "seen": [], "projects": ["alpha", "b,c"], "asked": []}
+    state = {"principal": None, "seen": [], "projects": [A, B], "asked": []}
 
     def resolve(request):
         state["seen"].append(request.headers.get("Authorization"))
@@ -385,7 +427,7 @@ def resolved(monkeypatch):
 def test_hasura_hook_names_the_caller_and_gives_everyone_the_one_role(test_client, resolved):
     expires = datetime(2030, 1, 2, 3, 4, 5, tzinfo=UTC)
     resolved["principal"] = make_principal(
-        Permission.FILES_LIST, username="b\u00f6b", expires_at=expires, active_project="alpha"
+        Permission.FILES_LIST, username="b\u00f6b", expires_at=expires, active_project_id=A
     )
     with signed_in_as(None):
         response = test_client.get("/auth/hasura", headers={"Authorization": "Bearer nms_token"})
@@ -394,7 +436,7 @@ def test_hasura_hook_names_the_caller_and_gives_everyone_the_one_role(test_clien
         "X-Hasura-Role": "user",
         "X-Hasura-User-Id": str(ADMIN.user_id),
         "X-Hasura-User-Name": "b\u00f6b",
-        "X-Hasura-Projects": '{"alpha","b,c"}',
+        "X-Hasura-Projects": f"{{{A},{B}}}",
         "X-Hasura-Findings-Projects": "{}",
     }
     # An open subscription's connection ends within minutes, not when the session would: a revoked credential
@@ -415,7 +457,7 @@ def test_hasura_hook_gives_a_browser_without_an_active_project_no_projects(test_
     resolved["principal"] = make_principal(Permission.FILES_LIST, credential=TokenKind.API)
     with signed_in_as(None):
         response = test_client.get("/auth/hasura", headers={"Authorization": "Bearer nem_token"})
-    assert response.json()["X-Hasura-Projects"] == '{"alpha","b,c"}'
+    assert response.json()["X-Hasura-Projects"] == f"{{{A},{B}}}"
 
 
 def test_hasura_hook_ends_the_connection_with_a_credential_that_runs_out_sooner(test_client, resolved):
@@ -449,6 +491,19 @@ def test_hasura_hook_refuses_without_a_valid_token(test_client, resolved):
         assert test_client.get("/auth/hasura", headers={"Authorization": "Bearer nms_wrong"}).status_code == 401
 
 
+def test_hasura_hook_refuses_a_user_who_must_still_choose_a_password(test_client, monkeypatch):
+    """The hook answers 200 or 401 only: Hasura passes anything else on as an error of its own."""
+    from common.auth import deps
+
+    principal = make_principal(Permission.FILES_LIST, password_must_change=True)
+    monkeypatch.setattr(deps, "resolve_token", lambda conn, token, audience: principal)
+    monkeypatch.setattr(deps, "load_project_permissions", lambda conn, p: p)
+    monkeypatch.setattr("web_api.auth.deps.get_db_pool", MagicMock())
+    with signed_in_as(None):
+        response = test_client.get("/auth/hasura", headers={"Authorization": "Bearer nms_token"})
+    assert response.status_code == 401
+
+
 def test_hasura_hook_ignores_role_headers_from_the_caller(test_client, resolved):
     resolved["principal"] = make_principal(Permission.FILES_LIST)
     headers = {"Authorization": "Bearer nms_token", "X-Hasura-Role": "admin", "X-Hasura-User-Id": UID}
@@ -460,19 +515,19 @@ def test_hasura_hook_ignores_role_headers_from_the_caller(test_client, resolved)
 def test_hasura_hook_names_the_projects_the_request_may_see(test_client, resolved):
     """The active project narrows what GraphQL shows: the hook names the projects that are left, and none at all
     when the user can't reach the active project."""
-    resolved["principal"] = make_principal(Permission.FILES_LIST, active_project="alpha")
-    resolved["projects"] = ["alpha"]
+    resolved["principal"] = make_principal(Permission.FILES_LIST, active_project_id=A)
+    resolved["projects"] = [A]
     with signed_in_as(None):
         assert (
             test_client.get("/auth/hasura", headers={"Authorization": "Bearer nms_token"}).json()["X-Hasura-Projects"]
-            == '{"alpha"}'
+            == f"{{{A}}}"
         )
         resolved["projects"] = []
         assert (
             test_client.get("/auth/hasura", headers={"Authorization": "Bearer nms_token"}).json()["X-Hasura-Projects"]
             == "{}"
         )
-    assert [p.active_project for p in resolved["asked"]] == ["alpha", "alpha"]
+    assert [p.active_project_id for p in resolved["asked"]] == [A, A]
 
 
 def test_hasura_hook_names_the_projects_where_findings_counts_show(test_client, resolved):
@@ -481,21 +536,21 @@ def test_hasura_hook_names_the_projects_where_findings_counts_show(test_client, 
     resolved["principal"] = replace(
         make_principal(Permission.FILES_LIST, credential=TokenKind.API),
         project_permissions={
-            "alpha": frozenset({"files:List", "findings:List"}),
-            "beta": frozenset({"files:List"}),
-            "gamma": frozenset({"findings:List"}),
+            A: frozenset({"files:List", "findings:List"}),
+            B: frozenset({"files:List"}),
+            C: frozenset({"findings:List"}),
         },
     )
-    resolved["projects"] = ["alpha", "beta"]
+    resolved["projects"] = [A, B]
     with signed_in_as(None):
         answer = test_client.get("/auth/hasura", headers={"Authorization": "Bearer nem_token"}).json()
-    assert answer["X-Hasura-Projects"] == '{"alpha","beta"}'
+    assert answer["X-Hasura-Projects"] == f"{{{A},{B}}}"
     # Only of the projects the request may see
-    assert answer["X-Hasura-Findings-Projects"] == '{"alpha"}'
+    assert answer["X-Hasura-Findings-Projects"] == f"{{{A}}}"
 
 
 def test_hasura_hook_refuses_a_token_limited_to_projects(test_client, resolved):
-    resolved["principal"] = make_principal(Permission.FILES_LIST, credential=TokenKind.API, token_projects=("alpha",))
+    resolved["principal"] = make_principal(Permission.FILES_LIST, credential=TokenKind.API, token_project_ids=(A,))
     with signed_in_as(None):
         response = test_client.get("/auth/hasura", headers={"Authorization": "Bearer nem_token"})
     assert response.status_code == 401 and "GraphQL" in response.json()["detail"]

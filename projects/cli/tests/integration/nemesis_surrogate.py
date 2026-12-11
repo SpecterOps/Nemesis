@@ -11,6 +11,8 @@ from aiohttp import web
 class NemesisSurrogate:
     def __init__(self) -> None:
         self.online = True
+        # The projects GET /api/projects lists, name -> id
+        self.projects: dict[str, uuid.UUID] = {"integration-test": uuid.uuid4()}
         self.fail_status: int | None = None
         self.drop_accepted_response = False
         self.uploads: list[dict[str, Any]] = []
@@ -19,6 +21,7 @@ class NemesisSurrogate:
         self.app = web.Application()
         self.app.router.add_get("/api/system/upload-health", self.health)
         self.app.router.add_post("/api/files", self.upload)
+        self.app.router.add_get("/api/projects", self.list_projects)
 
     @property
     def url(self) -> str:
@@ -43,6 +46,16 @@ class NemesisSurrogate:
 
     async def health(self, _request: web.Request) -> web.Response:
         return web.json_response({"status": "healthy"}) if self.online else web.Response(status=503, text="offline")
+
+    async def list_projects(self, request: web.Request) -> web.Response:
+        name = request.query.get("name")
+        return web.json_response(
+            [
+                {"id": str(project_id), "name": project_name}
+                for project_name, project_id in self.projects.items()
+                if name is None or project_name.casefold() == name.casefold()
+            ]
+        )
 
     async def upload(self, request: web.Request) -> web.Response:
         if not self.online:

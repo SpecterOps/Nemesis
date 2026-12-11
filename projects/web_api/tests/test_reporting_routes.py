@@ -3,12 +3,14 @@
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import patch
+from uuid import UUID
 
 import pytest
 from fake_db import FakePool
 from web_api import reporting_routes as rr
 
 NOW = datetime(2026, 11, 19, 12, 0, tzinfo=UTC)
+P1 = UUID("00000000-0000-0000-0000-0000000000a1")
 TODAY = date(2026, 11, 19)
 
 
@@ -40,12 +42,12 @@ def test_sources_list_maps_rows_and_leaves_out_unknown_source():
 def test_sources_list_applies_filters_to_both_scans():
     pool = FakePool([[]])
     start = NOW - timedelta(days=7)
-    assert rr.get_sources_list(pool, project="p1", start_date=start, end_date=NOW) == []
+    assert rr.get_sources_list(pool, project_id=P1, start_date=start, end_date=NOW) == []
     sql, params = pool.executed[0]
-    assert sql.count("fe.project = %s") == 2
+    assert sql.count("fe.project_id = %s") == 2
     assert sql.count("fe.created_at >= %s") == 2
     # filter params are repeated for the files scan and the findings scan
-    assert params == ["p1", start, NOW, "p1", start, NOW]
+    assert params == [P1, start, NOW, P1, start, NOW]
 
 
 def test_sources_list_empty_database():
@@ -252,13 +254,13 @@ def test_system_report_with_filters_qualifies_columns():
     """Date/project filters used to fail with an ambiguous created_at column; they are now qualified."""
     pool = FakePool(_system_results([]))
     start = NOW - timedelta(days=1)
-    report = rr.get_system_report_data(pool, start_date=start, project="p")
+    report = rr.get_system_report_data(pool, start_date=start, project_id=P1)
     assert report.summary["total_files"] == 0
     for sql, _params in pool.executed:
         assert " created_at >=" not in sql.replace("fe.created_at >=", "")
     category_sql, category_params = pool.executed[2]
     assert "JOIN files_enriched" in category_sql
-    assert category_params == ["p", start]
+    assert category_params == [P1, start]
 
 
 def test_system_report_all_sources_when_limit_is_none():
@@ -383,7 +385,7 @@ def test_source_and_system_reports_count_timeout_as_failed():
 
 def test_system_report_findings_timeline_uses_finding_created_at():
     pool = FakePool(_system_results([]))
-    rr.get_system_report_data(pool, project="p")
+    rr.get_system_report_data(pool, project_id=P1)
     files_sql, files_params = pool.executed[3]
     findings_sql, findings_params = pool.executed[4]
     assert "fe.created_at >= CURRENT_DATE" in files_sql
@@ -391,8 +393,8 @@ def test_system_report_findings_timeline_uses_finding_created_at():
     assert "f.created_at >= CURRENT_DATE" in findings_sql
     assert "DATE(fe.created_at)" not in findings_sql
     # the file filters still apply to the findings timeline
-    assert "fe.project = %s" in findings_sql
-    assert files_params == findings_params == ["p"]
+    assert "fe.project_id = %s" in findings_sql
+    assert files_params == findings_params == [P1]
 
 
 def test_system_report_sources_with_findings_counts_all_sources():
@@ -463,5 +465,5 @@ def test_source_report_dpapi_counts_are_scoped_to_the_sources_projects():
     rr.get_source_report_data(pool, "host-a")
     sql, params = pool.executed[4]
     assert "FROM dpapi.masterkeys" in sql
-    assert "project IN (SELECT DISTINCT project FROM files_enriched WHERE UPPER(source) = %s)" in sql
+    assert "project_id IN (SELECT DISTINCT project_id FROM files_enriched WHERE UPPER(source) = %s)" in sql
     assert params == ["HOST-A"]

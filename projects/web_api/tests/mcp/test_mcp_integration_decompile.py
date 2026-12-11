@@ -199,14 +199,16 @@ def test_auto_starts_the_run_and_get_action_follows_its_transform_to_the_zip(pg,
             "decompiler": "kuna",
             "resolve_symbols": True,
             "options": {"language": "rust"},
-            "project": pg.world.a.name,
+            "project_id": str(pg.world.a.id),
         }
     ]
     r = action_row(action_id)
-    assert r["status"] == "executed" and r["policy"] == "auto" and r["project"] == pg.world.a.name
+    assert r["status"] == "executed" and r["policy"] == "auto" and str(r["project_id"]) == str(pg.world.a.id)
     assert r["downstream_ref"] == {"object_id": oid, "decompiler": "kuna"}
     assert r["summary"] == "Decompile one file with kuna, with symbols from the symbol stores"
-    assert EVENTS == [{"action_id": action_id, "project": pg.world.a.name, "status": "executed", "agent_run_id": None}]
+    assert EVENTS == [
+        {"action_id": action_id, "project_id": str(pg.world.a.id), "status": "executed", "agent_run_id": None}
+    ]
     # The route's own placeholder, written as the caller
     (run,) = runs(oid)
     assert run["transform_object_id"] == placeholder(oid) and run["module_name"] == "decompiler:kuna"
@@ -317,7 +319,9 @@ def test_by_default_it_waits_and_approval_over_rest_starts_it_as_the_caller(pg, 
     r = action_row(action_id)
     assert r["user_id"] == pg.world.users["a"] and r["decided_by"] == f"mcpit-mgr-{pg.world.tag}"
     assert r["downstream_ref"] == {"object_id": oid, "decompiler": "kuna"}
-    assert EVENTS == [{"action_id": action_id, "project": pg.world.a.name, "status": "executed", "agent_run_id": None}]
+    assert EVENTS == [
+        {"action_id": action_id, "project_id": str(pg.world.a.id), "status": "executed", "agent_run_id": None}
+    ]
     assert downstream(pg, action_id)["transform_status"] == "queued"
 
 
@@ -412,7 +416,9 @@ def test_the_decompilers_topic_names_the_tool_only_for_callers_who_have_it(pg, m
 def test_perform_as_someone_who_cannot_see_the_file_starts_nothing(pg):
     """perform runs as the action's principal: user b, narrowed to B, can't start a run on A's file whatever the stored
     arguments say (the route's own magic-type lookup finds nothing as b)."""
-    execution = Execution(action_id=0, principal=who(pg, "b", active_project=pg.world.b.name), project=pg.world.b.name)
+    execution = Execution(
+        action_id=0, principal=who(pg, "b", active_project_id=pg.world.b.id), project_id=pg.world.b.id
+    )
     arguments = {"object_id": pg.world.a.oid("exe"), "decompiler": "kuna", "resolve_symbols": True, "options": {}}
     with auth_deps.bound_caller(execution.principal), pytest.raises(ToolError, match="Unknown object_id"):
         asyncio.run(decompile.perform(execution, arguments))

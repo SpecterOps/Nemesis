@@ -90,7 +90,7 @@ rule has_dpapi_blob
             # Fallback to downloading the file itself
             num_bytes = file_enriched.size if file_enriched.size < self.size_limit else self.size_limit
             file_bytes = await self.storage.download_bytes(
-                file_enriched.object_id, length=num_bytes, project=file_enriched.project
+                file_enriched.object_id, length=num_bytes, project_id=file_enriched.project_id
             )
 
         should_run = len(self.yara_rule.scan(file_bytes).matching_rules) > 0
@@ -119,7 +119,9 @@ rule has_dpapi_blob
 
             else:
                 # Fallback to downloading the file itself
-                async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
+                async with self.storage.download(
+                    file_enriched.object_id, project_id=file_enriched.project_id
+                ) as temp_file:
                     carved_blobs = await carve_dpapi_blobs_from_file(
                         temp_file.name, file_enriched.object_id, self.max_blobs
                     )
@@ -136,7 +138,7 @@ rule has_dpapi_blob
                     carved_blob["blob_length"] = len(dpapi_blob_raw) if dpapi_blob_raw else 0
 
                     carved_blob_dec = await self.dpapi_manager.decrypt_blob(
-                        Blob.from_bytes(dpapi_blob_raw), project=file_enriched.project
+                        Blob.from_bytes(dpapi_blob_raw), project_id=file_enriched.project_id
                     )
 
                     if carved_blob_dec:
@@ -202,7 +204,7 @@ rule has_dpapi_blob
                         )
 
                     tmp_csv.flush()
-                    csv_object_id = await self.storage.upload_file(tmp_csv.name, project=file_enriched.project)
+                    csv_object_id = await self.storage.upload_file(tmp_csv.name, project_id=file_enriched.project_id)
 
                     transforms.append(
                         Transform(
@@ -245,7 +247,7 @@ rule has_dpapi_blob
                     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as tmp_md:
                         tmp_md.write("\n".join(report_lines))
                         tmp_md.flush()
-                        md_object_id = await self.storage.upload_file(tmp_md.name, project=file_enriched.project)
+                        md_object_id = await self.storage.upload_file(tmp_md.name, project_id=file_enriched.project_id)
 
                         transforms.append(
                             Transform(

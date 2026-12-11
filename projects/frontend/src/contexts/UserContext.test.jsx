@@ -2,7 +2,7 @@
 // The signed-in user's projects and permissions: `can` answers for the active project only, and a request the server
 // refuses because the access to that project ended loads the user again, so the pages ask for another project.
 import assert from 'node:assert/strict';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, it, vi } from 'vitest';
 
 import ProjectGate from '@/components/shared/ProjectGate';
@@ -15,7 +15,7 @@ import { UserProvider, useUser } from './UserContext';
 
 /** @param {string} name @param {string[]} permissions */
 const myProject = (name, permissions) => ({
-  name, id: name, phase: 'active', ends_at: '2099-01-01T00:00:00Z', raw_expunge_at: '2099-04-01T00:00:00Z',
+  name, id: `id-${name}`, phase: 'active', ends_at: '2099-01-01T00:00:00Z', raw_expunge_at: '2099-04-01T00:00:00Z',
   access_ends_at: '2099-01-01T00:00:00Z', permissions, assistants_missing: [],
 });
 
@@ -27,18 +27,18 @@ const auth = vi.hoisted(() => ({
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => auth }));
 
 const Probe = () => {
-  const { project, can, canAny, canSystem } = useUser();
+  const { projectId, projectName, can, canAny, canSystem } = useUser();
   return (
     <p>
-      {`project=${project} upload=${can('files:Upload')} list=${can('files:List')} any=${canAny('findings:List', 'files:List')} tokens=${canSystem('tokens:Manage')}`}
+      {`project=${projectName} id=${projectId} upload=${can('files:Upload')} list=${can('files:List')} any=${canAny('findings:List', 'files:List')} tokens=${canSystem('tokens:Manage')}`}
     </p>
   );
 };
 
 beforeEach(() => {
   auth.user = {
-    id: 'u1', username: 'lee', display_name: '', role: 'Member', permissions: ['tokens:Manage'], has_password: true, sso: false,
-    active_project: 'alpha',
+    id: 'u1', username: 'lee', display_name: '', role: 'Operator', permissions: ['tokens:Manage'], has_password: true, sso: false,
+    active_project_id: 'id-alpha',
     projects: [myProject('alpha', ['files:List', 'files:View']), myProject('beta', ['files:List', 'files:Upload'])],
   };
   auth.refresh.mockReset();
@@ -54,14 +54,37 @@ afterEach(() => {
 describe('UserProvider', () => {
   it('answers `can` for the active project, and names it on every request', () => {
     render(<UserProvider><Probe /></UserProvider>);
-    screen.getByText('project=alpha upload=false list=true any=true tokens=true');
-    assert.equal(getActiveProject(), 'alpha');
+    screen.getByText('project=alpha id=id-alpha upload=false list=true any=true tokens=true');
+    assert.equal(getActiveProject(), 'id-alpha');
+  });
+
+  it('keeps a renamed project active, showing its new name', () => {
+    const view = render(<UserProvider><Probe /></UserProvider>);
+    auth.user = { ...auth.user, projects: [{ ...auth.user.projects[0], name: 'alpha-2' }, auth.user.projects[1]] };
+    view.rerender(<UserProvider><Probe /></UserProvider>);
+    screen.getByText('project=alpha-2 id=id-alpha upload=false list=true any=true tokens=true');
+    assert.equal(getActiveProject(), 'id-alpha');
+  });
+
+  it('saves the chosen project on the account by its id', async () => {
+    const Chooser = () => {
+      const { setProjectId } = useUser();
+      return <button type="button" onClick={() => setProjectId('id-beta')}>beta</button>;
+    };
+    render(<UserProvider><Probe /><Chooser /></UserProvider>);
+    fireEvent.click(screen.getByRole('button', { name: 'beta' }));
+    screen.getByText('project=beta id=id-beta upload=true list=true any=true tokens=true');
+    await waitFor(() => assert.equal(vi.mocked(globalThis.fetch).mock.calls.length, 1));
+    const [url, init] = vi.mocked(globalThis.fetch).mock.calls[0];
+    assert.equal(url, '/api/auth/me/project');
+    assert.equal(init?.method, 'PUT');
+    assert.deepEqual(JSON.parse(/** @type {string} */ (init?.body)), { project_id: 'id-beta' });
   });
 
   it('holds nothing of a project without an active one', () => {
-    auth.user.active_project = null;
+    auth.user.active_project_id = null;
     render(<UserProvider><Probe /></UserProvider>);
-    screen.getByText('project= upload=false list=false any=false tokens=true');
+    screen.getByText('project= id= upload=false list=false any=false tokens=true');
   });
 
   it('loads the user again when the server says the access to the active project ended', async () => {
@@ -77,7 +100,7 @@ describe('UserProvider', () => {
     await waitFor(() => assert.equal(auth.refresh.mock.calls.length, 1));
     // The new answer gives the user no active project: the pages show the gate, which says why
     view.rerender(<UserProvider><Probe /><MemoryRouter><ProjectGate /></MemoryRouter></UserProvider>);
-    screen.getByText('project= upload=false list=false any=false tokens=true');
+    screen.getByText('project= id= upload=false list=false any=false tokens=true');
     screen.getByText((_, element) => element?.textContent === 'Your access to the project alpha has ended.');
     screen.getByRole('button', { name: /beta/ });
   });
@@ -107,21 +130,23 @@ describe('UserProvider', () => {
 
   it('remembers the project worked in, and at the next sign-in names it, with why, when the server dropped it', () => {
     const first = render(<UserProvider><Probe /></UserProvider>);
-    assert.equal(rememberedProject('u1')?.name, 'alpha');
+    assert.deepEqual(rememberedProject('u1'), {
+      id: 'id-alpha', name: 'alpha', ends_at: '2099-01-01T00:00:00Z', access_ends_at: '2099-01-01T00:00:00Z',
+    });
     first.unmount();
     // The project ended since: the server lists it no more, nor as the active project
     const ended = '2026-01-02T00:00:00Z';
-    rememberProject('u1', { name: 'alpha', ends_at: ended, access_ends_at: ended });
-    auth.user = { ...auth.user, active_project: null, projects: [auth.user.projects[1]] };
+    rememberProject('u1', { id: 'id-alpha', name: 'alpha', ends_at: ended, access_ends_at: ended });
+    auth.user = { ...auth.user, active_project_id: null, projects: [auth.user.projects[1]] };
     render(<UserProvider><MemoryRouter><ProjectGate /></MemoryRouter></UserProvider>);
     screen.getByText((_, element) => element?.textContent === `Your access to the project alpha has ended. The project ended on ${formatDay(ended)}.`);
   });
 
   it('asks for no project at sign-in when the one remembered is still reachable', () => {
-    rememberProject('u1', { name: 'beta' });
-    auth.user.active_project = null;
+    rememberProject('u1', { id: 'id-beta', name: 'beta' });
+    auth.user.active_project_id = null;
     render(<UserProvider><Probe /><MemoryRouter><ProjectGate /></MemoryRouter></UserProvider>);
-    screen.getByText('project= upload=false list=false any=false tokens=true');
+    screen.getByText('project= id= upload=false list=false any=false tokens=true');
     assert.equal(screen.queryByRole('alert'), null);
   });
 });

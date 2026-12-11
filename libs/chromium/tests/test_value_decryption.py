@@ -10,17 +10,20 @@ import os
 import sqlite3
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import UUID
 
 import pytest
 from chromium import cookies, helpers, logins, retry
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+PROJECT_A = UUID("00000000-0000-0000-0000-00000000000a")
 
 KEY = b"K" * 32  # v10 key (Local State os_crypt.encrypted_key)
 ABE_KEY = b"A" * 32  # v20 App-Bound key
 WRONG_KEY = b"W" * 32
 HOST = ".example.com"
 USER, BROWSER = "bob", "chrome"
-FILE = SimpleNamespace(object_id="obj-1", agent_id="agent", source="host://WS01", project="proj", path="/x")
+FILE = SimpleNamespace(object_id="obj-1", agent_id="agent", source="host://WS01", project_id=PROJECT_A, path="/x")
 PASSWORD_LENGTHS = [1, 16, 17, 32, 33, 100]
 
 
@@ -289,7 +292,7 @@ def pending_cookie(row_id, value: bytes, meta_version, prefix=b"v10", key=KEY):
         "masterkey_guid": None,
         "state_key_id": 7,
         "value_enc": chrome_encrypt(cookie_plaintext(value, meta_version), key, prefix),
-        "project": FILE.project,
+        "project_id": FILE.project_id,
         "source": FILE.source,
         "username": USER,
         "browser": BROWSER,
@@ -328,7 +331,7 @@ async def test_retry_decrypts_cookies_by_meta_version_and_logins_exactly(retry_k
     login_rows = [pending_login(10 + n, password(n).encode(), prefix, key) for n in PASSWORD_LENGTHS]
     pool = FakePool({"cookies": cookie_rows_, "logins": login_rows})
     result = await retry.retry_decrypt_chromium_data_for_state_key(
-        FILE.source, USER, BROWSER, pool, project=FILE.project
+        FILE.source, USER, BROWSER, pool, project_id=FILE.project_id
     )
     assert (result["cookies_decrypted"], result["logins_decrypted"]) == (4, len(PASSWORD_LENGTHS))
     assert updates(pool, "cookies") == {1: "y" * 17, 2: "y" * 17, 3: "z" * 40, 4: "z" * 40}
@@ -338,7 +341,7 @@ async def test_retry_decrypts_cookies_by_meta_version_and_logins_exactly(retry_k
 @pytest.mark.asyncio
 async def test_retry_cookie_query_reads_host_and_meta_version(retry_keys):
     pool = FakePool()
-    await retry.retry_decrypt_chromium_data_for_state_key(FILE.source, USER, BROWSER, pool, project=FILE.project)
+    await retry.retry_decrypt_chromium_data_for_state_key(FILE.source, USER, BROWSER, pool, project_id=FILE.project_id)
     cookie_query = next(q for kind, q, _ in pool.executed if kind == "fetch" and "chromium.cookies" in q)
     login_query = next(q for kind, q, _ in pool.executed if kind == "fetch" and "chromium.logins" in q)
     assert "host_key, db_meta_version" in cookie_query
@@ -350,7 +353,7 @@ async def test_retry_with_wrong_key_leaves_rows_pending(monkeypatch):
     monkeypatch.setattr(retry, "get_state_key_bytes", AsyncMock(return_value=WRONG_KEY))
     pool = FakePool({"cookies": [pending_cookie(1, b"v", 24)], "logins": [pending_login(2, b"pw")]})
     result = await retry.retry_decrypt_chromium_data_for_state_key(
-        FILE.source, USER, BROWSER, pool, project=FILE.project
+        FILE.source, USER, BROWSER, pool, project_id=FILE.project_id
     )
     assert (result["cookies_decrypted"], result["logins_decrypted"]) == (0, 0)
     assert updates(pool, "cookies") == updates(pool, "logins") == {}
@@ -387,7 +390,7 @@ class EmptyDpapi:
     def __init__(self, plaintext: bytes = b""):
         self.plaintext = plaintext
 
-    async def decrypt_blob(self, blob, entropy=None, *, project):
+    async def decrypt_blob(self, blob, entropy=None, *, project_id):
         return self.plaintext
 
 
@@ -425,6 +428,6 @@ async def test_retry_marks_empty_dpapi_values_decrypted():
     cookie, guid = _pending_dpapi(1, "value_enc")
     login, _ = _pending_dpapi(2, "password_value_enc")
     pool = FakePool({"cookies": [cookie], "logins": [login]})
-    result = await retry.retry_decrypt_chromium_data(guid, EmptyDpapi(b""), pool, project=FILE.project)
+    result = await retry.retry_decrypt_chromium_data(guid, EmptyDpapi(b""), pool, project_id=FILE.project_id)
     assert (result["cookies_decrypted"], result["logins_decrypted"]) == (1, 1)
     assert updates(pool, "cookies") == {1: ""} and updates(pool, "logins") == {2: ""}

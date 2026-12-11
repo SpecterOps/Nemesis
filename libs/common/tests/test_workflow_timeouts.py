@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import asyncpg
 import grpc
 import pytest
+from common.projects import DEFAULT_PROJECT_ID
 from common.workflows import timeouts
 from common.workflows.timeouts import (
     TIMEOUT_JOB_NAME,
@@ -286,16 +287,19 @@ async def test_sweep_sql_selects_only_this_apps_overdue_running_workflows():
             now = await conn.fetchval("SELECT now()")
             for wf_id, (status, ago) in rows.items():
                 await conn.execute(
-                    "INSERT INTO workflows (wf_id, project, status, start_time) VALUES ($1, 'default', $2, $3)",
+                    "INSERT INTO workflows (wf_id, project_id, status, start_time) VALUES ($1, $2, $3, $4)",
                     wf_id,
+                    DEFAULT_PROJECT_ID,
                     status,
                     now - timedelta(seconds=ago),
                 )
-            await conn.execute("INSERT INTO projects (name, ends_at) VALUES ($1, now() + interval '1 day')", closed)
+            closed_id = await conn.fetchval(
+                "INSERT INTO projects (name, ends_at) VALUES ($1, now() + interval '1 day') RETURNING id", closed
+            )
             await conn.execute(
-                "INSERT INTO workflows (wf_id, project, status, start_time) VALUES ($1, $2, 'RUNNING', $3)",
+                "INSERT INTO workflows (wf_id, project_id, status, start_time) VALUES ($1, $2, 'RUNNING', $3)",
                 closed_wf,
-                closed,
+                closed_id,
                 now - timedelta(seconds=1000),
             )
             await conn.execute("UPDATE projects SET state = 'expunging_raw' WHERE name = $1", closed)

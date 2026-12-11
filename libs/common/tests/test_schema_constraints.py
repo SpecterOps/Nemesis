@@ -137,16 +137,16 @@ def test_mcp_actions_statuses_policies_and_caller_kinds_are_checked():
     assert check_values(columns["policy"]) == {"auto", "approve", "deny"}
     assert check_values(columns["principal_kind"]) == {"user", "service"}
     assert check_values(columns["credential_kind"]) == {"session", "api", "delegated", "cli", "external"}
-    for column in ("created_at", "tool_name", "arguments", "summary", "user_id", "username", "project", "policy"):
+    for column in ("created_at", "tool_name", "arguments", "summary", "user_id", "username", "project_id", "policy"):
         assert "NOT NULL" in columns[column], column
     assert set(columns) >= {
-        "id", "agent_name", "agent_run_id", "token_projects", "client_label", "decided_by_user_id", "decided_by",
+        "id", "agent_name", "agent_run_id", "token_project_ids", "client_label", "decided_by_user_id", "decided_by",
         "decided_at", "decision_note", "executed_at", "result", "error", "downstream_ref", "expires_at",
         "upload_token_hash",
     }  # fmt: skip
     # Project data, deleted with its project; the ids it records (user, file, finding) are no foreign keys
-    assert "REFERENCES projects(name)" in columns["project"]
-    others = " ".join(v for k, v in columns.items() if k != "project")
+    assert "REFERENCES projects(id)" in columns["project_id"]
+    others = " ".join(v for k, v in columns.items() if k != "project_id")
     assert "REFERENCES" not in others
     # the upload route's claim finds its action by the token's hash: a unique partial index
     assert re.search(

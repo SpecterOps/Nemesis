@@ -142,7 +142,7 @@ def test_a_crafted_username_is_encoded_into_origin_name_and_fits_the_column(pg, 
     arguments = {"object_id": pg.world.a.oid("notes"), "finding_name": name, "category": "misc", "severity": 1,
                  "summary": "s", "details": {}}  # fmt: skip
     execution = Execution(
-        action_id=0, principal=who(pg, "a", username=user, active_project=pg.world.a.name), project=pg.world.a.name
+        action_id=0, principal=who(pg, "a", username=user, active_project_id=pg.world.a.id), project_id=pg.world.a.id
     )
     with auth_deps.bound_caller(execution.principal):
         create_finding._store(execution, arguments)
@@ -181,10 +181,12 @@ def test_auto_creates_one_finding_in_the_credential_analyzers_shape_attributed_t
     assert findings_count(oid) == before + 1
 
     r = action_row(action_id)
-    assert r["status"] == "executed" and r["policy"] == "auto" and r["project"] == pg.world.a.name
+    assert r["status"] == "executed" and r["policy"] == "auto" and str(r["project_id"]) == str(pg.world.a.id)
     assert r["summary"] == f"Raise a credential finding (severity 7) on file {oid}"
     assert r["result"] == result
-    assert EVENTS == [{"action_id": action_id, "project": pg.world.a.name, "status": "executed", "agent_run_id": None}]
+    assert EVENTS == [
+        {"action_id": action_id, "project_id": str(pg.world.a.id), "status": "executed", "agent_run_id": None}
+    ]
 
     # An identical second call creates nothing and returns the same finding_id
     out = pg.call("a", "create_finding", **args(pg, name))
@@ -239,7 +241,9 @@ def test_by_default_it_waits_and_approval_over_rest_creates_it_as_the_caller(pg,
     r = action_row(action_id)
     assert r["decided_by"] == f"mcpit-mgr-{pg.world.tag}" and r["decided_by_user_id"] == pg.world.users["mgr"]
     assert r["result"] == {"finding_id": rows[0]["finding_id"], "created": True, "object_id": pg.world.a.oid("notes")}
-    assert EVENTS == [{"action_id": action_id, "project": pg.world.a.name, "status": "executed", "agent_run_id": None}]
+    assert EVENTS == [
+        {"action_id": action_id, "project_id": str(pg.world.a.id), "status": "executed", "agent_run_id": None}
+    ]
 
 
 def test_rejected_creates_nothing(pg):
@@ -284,14 +288,15 @@ def test_a_file_deleted_before_approval_fails_with_a_clear_error(pg):
     action_id = queued(pg.call("a", "create_finding", **args(pg, name, object_id=pg.world.a.oid("flat2"))))
     with owner() as conn:
         conn.execute(
-            "UPDATE files_enriched SET project = %s WHERE object_id = %s", (pg.world.b.name, pg.world.a.oid("flat2"))
+            "UPDATE files_enriched SET project_id = %s WHERE object_id = %s",
+            (str(pg.world.b.id), pg.world.a.oid("flat2")),
         )  # fmt: skip  (out of the caller's reach)
     try:
         done = decide(action_id, who(pg, "admin"))
     finally:
         with owner() as conn:
-            conn.execute("UPDATE files_enriched SET project = %s WHERE object_id = %s",
-                         (pg.world.a.name, pg.world.a.oid("flat2")))  # fmt: skip
+            conn.execute("UPDATE files_enriched SET project_id = %s WHERE object_id = %s",
+                         (str(pg.world.a.id), pg.world.a.oid("flat2")))  # fmt: skip
     assert done.status == "failed" and "gone" in done.error
     assert findings_named(name) == []
 
@@ -357,7 +362,9 @@ def test_perform_as_someone_who_cannot_see_the_file_writes_nothing(pg):
         "summary": "s",
         "details": {},
     }
-    execution = Execution(action_id=0, principal=who(pg, "b", active_project=pg.world.b.name), project=pg.world.b.name)
+    execution = Execution(
+        action_id=0, principal=who(pg, "b", active_project_id=pg.world.b.id), project_id=pg.world.b.id
+    )
     from common.auth.deps import bound_caller  # noqa: PLC0415
 
     with bound_caller(execution.principal), pytest.raises(ToolError, match="gone"):

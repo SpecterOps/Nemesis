@@ -5,9 +5,9 @@ import { useUser } from '@/contexts/UserContext';
 import { projectLabel } from '@/utils/projectLifecycle';
 
 /**
- * Pick any number of projects from a dropdown of checkboxes: the signed-in user's, or `options` (null while they
- * load). None picked shows `emptyLabel`.
- * @param {{ id?: string, value: string[], onChange: (projects: string[]) => void, emptyLabel?: string, className?: string, options?: { name: string, phase?: string }[] | null }} props
+ * Pick any number of projects by name from a dropdown of checkboxes: the signed-in user's, or `options` (null while
+ * they load). The value is the projects' ids. None picked shows `emptyLabel`.
+ * @param {{ id?: string, value: string[], onChange: (projectIds: string[]) => void, emptyLabel?: string, className?: string, options?: { id: string, name: string, phase?: string }[] | null }} props
  *   options: a project without its phase (another account's, from GET /users/{id}/projects) shows its name alone
  */
 const ProjectMultiSelect = ({ id, value, onChange, emptyLabel = 'All projects', className = '', options }) => {
@@ -35,9 +35,10 @@ const ProjectMultiSelect = ({ id, value, onChange, emptyLabel = 'All projects', 
     };
   }, [open]);
 
-  /** @param {string} name */
-  const toggle = (name) => onChange(value.includes(name) ? value.filter((v) => v !== name) : [...value, name]);
-  const summary = value.length === 0 ? emptyLabel : value.join(', ');
+  /** @param {string} projectId */
+  const toggle = (projectId) => onChange(value.includes(projectId) ? value.filter((v) => v !== projectId) : [...value, projectId]);
+  const nameOf = (/** @type {string} */ projectId) => projects.find((p) => p.id === projectId)?.name ?? projectId;
+  const summary = value.length === 0 ? emptyLabel : value.map(nameOf).join(', ');
 
   return (
     <div ref={root} className="relative">
@@ -61,12 +62,12 @@ const ProjectMultiSelect = ({ id, value, onChange, emptyLabel = 'All projects', 
           {!projectsLoaded && <li className="px-3 py-2 text-sm text-gray-500">Loading projects...</li>}
           {projectsLoaded && projects.length === 0 && <li className="px-3 py-2 text-sm text-gray-500">No projects</li>}
           {projects.map((p) => {
-            const selected = value.includes(p.name);
+            const selected = value.includes(p.id);
             return (
-              <li key={p.name} role="option" aria-selected={selected}>
+              <li key={p.id} role="option" aria-selected={selected}>
                 <button
                   type="button"
-                  onClick={() => toggle(p.name)}
+                  onClick={() => toggle(p.id)}
                   className="w-full flex items-center gap-2 px-3 py-1.5 text-sm text-left text-gray-900 dark:text-gray-100 hover:bg-gray-100 dark:hover:bg-gray-700"
                 >
                   <span

@@ -11,6 +11,8 @@ from chromium.history import _insert_history_downloads, _insert_history_urls
 from chromium.logins import _insert_logins
 from common.untrusted_sqlite import UnexpectedSqliteSchema
 
+from tests.harness import TEST_PROJECT_ID
+
 ENDLESS = "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r) SELECT {cols} FROM r WHERE n < 0"
 
 COOKIE_COLUMNS = [
@@ -41,7 +43,7 @@ LOGIN_COLUMNS = [
 URL_COLUMNS = ["url", "title", "visit_count", "last_visit_time"]
 DOWNLOAD_COLUMNS = ["tab_url", "target_path", "start_time", "end_time", "total_bytes"]
 
-FILE = SimpleNamespace(object_id="obj-1", agent_id="agent", source="host", project="proj", path="/Cookies")
+FILE = SimpleNamespace(object_id="obj-1", agent_id="agent", source="host", project_id=TEST_PROJECT_ID, path="/Cookies")
 
 
 class FakeConn:
@@ -191,7 +193,7 @@ class FakeStorage:
         self.downloaded = []
 
     @contextlib.asynccontextmanager
-    async def download(self, object_id, *, project):
+    async def download(self, object_id, *, project_id):
         import shutil
         import tempfile
 

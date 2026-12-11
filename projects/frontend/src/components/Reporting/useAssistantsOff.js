@@ -2,6 +2,7 @@
 // is asked for (the server refuses it with 409 assistants_off).
 import { useEffect, useState } from 'react';
 
+import { projectPath } from '@/components/Access/access';
 import { useUser } from '@/contexts/UserContext';
 import { apiJson } from '@/utils/api';
 
@@ -9,7 +10,7 @@ import { apiJson } from '@/utils/api';
 export const ASSISTANTS_TOOL = 'assistants';
 
 /**
- * Why the AI assistants can't be used in the project, from GET /api/projects/{name}/tools; null when they can.
+ * Why the AI assistants can't be used in the project, from GET /api/projects/{project_id}/tools; null when they can.
  * @param {import('@/components/Access/access').ProjectTool[]} tools
  * @returns {string | null}
  */
@@ -27,12 +28,12 @@ export const assistantsOffReason = (tools) => {
  * @param {boolean} check
  */
 export const useAssistantsOff = (check) => {
-  const { project } = useUser();
+  const { projectId } = useUser();
   const [reason, setReason] = useState(/** @type {string | null} */ (null));
   useEffect(() => {
-    if (!check || !project) return undefined;
+    if (!check || !projectId) return undefined;
     let current = true;
-    apiJson(`/api/projects/${encodeURIComponent(project)}/tools`)
+    apiJson(`${projectPath(projectId)}/tools`)
       .then((/** @type {import('@/components/Access/access').ProjectTool[]} */ tools) => {
         if (current) setReason(Array.isArray(tools) ? assistantsOffReason(tools) : null);
       })
@@ -42,6 +43,6 @@ export const useAssistantsOff = (check) => {
     return () => {
       current = false;
     };
-  }, [check, project]);
-  return check && project ? reason : null;
+  }, [check, projectId]);
+  return check && projectId ? reason : null;
 };

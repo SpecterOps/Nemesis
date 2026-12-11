@@ -20,7 +20,7 @@ from nemesis_cli.mythic_connector.db import Database, DatabaseError
 from nemesis_cli.mythic_connector.handlers import FileHandler, PermanentMythicError
 from nemesis_cli.mythic_connector.logger import get_logger
 from nemesis_cli.nemesis_client import NemesisClient, PreviewNemesisClient, UploadClient
-from nemesis_cli.preflight import check_nemesis_availability
+from nemesis_cli.preflight import check_nemesis_availability, resolve_project
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus, InvalidStatusCode
 
 logger = get_logger(__name__)
@@ -57,8 +57,10 @@ class SyncService:
             Configuration and authentication failures are fatal; network failures are
             propagated for the reconnect supervisor to classify.
         """
+        if self.cfg.project_id is None:
+            raise RuntimeError("Nemesis project not resolved")
         state_path = collector_state_path(
-            self.cfg.db.path, "mythic", self.cfg.mythic.url, self.cfg.project, self.cfg.mythic.agent_id
+            self.cfg.db.path, "mythic", self.cfg.mythic.url, str(self.cfg.project_id), self.cfg.mythic.agent_id
         )
         logger.info("Mythic connector state: %s", state_path.resolve())
         self.db = Database(str(state_path))
@@ -190,6 +192,7 @@ class SyncService:
                         )
                     else:
                         logger.info("Dry run enabled; Nemesis preflight and uploads are disabled")
+                    self.cfg.project_id = await resolve_project(client, self.cfg.project, logger=logger)
                     await self._run_with_nemesis()
             finally:
                 self.cfg.db.path = original_path

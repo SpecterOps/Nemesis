@@ -5,9 +5,11 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from uuid import UUID
 
 import aiohttp
 import click
+from nemesis_cli.projects import find_project, parse_project_id, project_lookup_path, unknown_project_message
 
 
 @dataclass
@@ -30,7 +32,8 @@ class APIStressTest:
         self.num_submissions = num_submissions
         self.base_url = base_url
         self.token = token
-        self.project = project
+        self.project = project  # a name or an id, as typed
+        self.project_id: UUID | None = None  # resolved once by run_stress_test
         self.results: list[TestResult] = []
         self.file_bytes = b""  # read once by run_stress_test, sent by every submission
 
@@ -50,7 +53,7 @@ class APIStressTest:
             current_time = datetime.now(UTC)
             metadata = {
                 "agent_id": f"stress-test-{submission_id}",
-                "project": self.project,
+                "project_id": str(self.project_id),
                 "timestamp": current_time.isoformat(),
                 "path": str(self.file_path),
             }
@@ -78,12 +81,27 @@ class APIStressTest:
         except Exception as e:
             return TestResult(success=False, duration=time.time() - start_time, error=str(e))
 
+    async def resolve_project(self, session: aiohttp.ClientSession) -> UUID:
+        """The id of the project typed (a name or an id); a name is looked up with GET /api/projects?name=."""
+        async with session.get(f"{self.base_url}{project_lookup_path(self.project)}") as response:
+            if response.status != 200:
+                raise click.ClickException(f"Looking up project '{self.project}' failed with status {response.status}")
+            try:
+                found = find_project(await response.json(), self.project)
+            except ValueError as e:
+                raise click.ClickException("Nemesis answered the project lookup with something unexpected") from e
+        project_id = parse_project_id(str(found["id"])) if found else None
+        if project_id is None:
+            raise click.ClickException(unknown_project_message(self.project))
+        return project_id
+
     async def run_stress_test(self):
         self.file_bytes = await asyncio.to_thread(self.file_path.read_bytes)
-        start_time = datetime.now(UTC)
         connector = aiohttp.TCPConnector(limit=100)  # Limit concurrent connections
         headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
         async with aiohttp.ClientSession(connector=connector, headers=headers) as session:
+            self.project_id = await self.resolve_project(session)
+            start_time = datetime.now(UTC)
             tasks = [self.submit_single_file(session, i) for i in range(self.num_submissions)]
             self.results = await asyncio.gather(*tasks)
         print(f"Files processed in: {datetime.now(UTC) - start_time} seconds")
@@ -117,7 +135,9 @@ class APIStressTest:
 @click.option(
     "-t", "--token", required=True, envvar="NEMESIS_API_TOKEN", show_envvar=True, help="Nemesis API token (nem_...)."
 )
-@click.option("--project", required=True, help="Project to submit to: it must exist and the token must reach it.")
+@click.option(
+    "--project", required=True, help="Project to submit to, by name or id: it must exist and the token must reach it."
+)
 def main(file_path: str, num_submissions: int, base_url: str, token: str, project: str) -> None:
     stress_test = APIStressTest(file_path, num_submissions, base_url, token, project)
 

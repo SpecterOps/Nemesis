@@ -15,7 +15,7 @@ export const activeContainersLabel = (count) => `${count} container upload${coun
  * @returns {number}
  */
 export function useActiveContainers() {
-  const { project, can } = useUser();
+  const { projectId, can } = useUser();
   const canReadFiles = can('files:List');
   const [count, setCount] = useState(0);
 
@@ -41,7 +41,7 @@ export function useActiveContainers() {
         complete: () => {},
       }
     );
-  }, [canReadFiles, project]);
+  }, [canReadFiles, projectId]);
 
   return canReadFiles ? count : 0;
 }

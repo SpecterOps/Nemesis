@@ -4,6 +4,7 @@ import os
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from uuid import UUID
 
 from nemesis_cli.c2_download_state import (
     DownloadStateStore,
@@ -55,7 +56,7 @@ class OutflankDownloadProcessor:
         self,
         db_path: Path,
         nemesis: UploadClient,
-        project: str,
+        project_id: UUID,
         outflank_downloads_dir_path: Path | None = None,
         outflank: OutflankC2Client | None = None,
         *,
@@ -67,7 +68,7 @@ class OutflankDownloadProcessor:
         Args:
             db_path: Path to the SQLite state file
             nemesis: Optional configured NemesisClient instance
-            project: name of the project
+            project_id: id of the Nemesis project uploads go to
             outflank_downloads_dir_path: Optional directory containing downloaded files (e.g. /opt/stage1/shared/downloads)
             outflank: Optional configured OutflankC2Client instance
             agent_id: Agent identifier sent with uploads
@@ -92,7 +93,7 @@ class OutflankDownloadProcessor:
             raise ValueError("NemesisClient is required")
 
         self.outflank_downloads_dir_path = outflank_downloads_dir_path
-        self.project = project
+        self.project_id = project_id
         self.agent_id = agent_id
         self.max_file_size = max_file_size
         self.client = nemesis
@@ -217,7 +218,7 @@ class OutflankDownloadProcessor:
             metadata = FileMetadata(
                 agent_id=self.agent_id,
                 source=source,
-                project=self.project,
+                project_id=self.project_id,
                 timestamp=timestamp,
                 path=remote_file_path(str(download.path), getattr(download, "name", None), join_remote_path),
             )

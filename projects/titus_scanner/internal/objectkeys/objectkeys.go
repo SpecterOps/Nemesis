@@ -82,23 +82,25 @@ func newKeyring(url, token string, client *http.Client) *Keyring {
 		cacheFor: CacheDuration}
 }
 
-// Get returns the project's key. write: for an upload, which creates the project's key if it has none and is refused
-// (ErrProjectClosed) once the project has been claimed for expunging.
-func (k *Keyring) Get(ctx context.Context, project string, write bool) (Key, error) {
-	if project == "" {
+// Get returns the key of the project projectID (its UUID). write: for an upload, which creates the project's key if
+// it has none and is refused (ErrProjectClosed) once the project has been claimed for expunging.
+func (k *Keyring) Get(ctx context.Context, projectID string, write bool) (Key, error) {
+	parsed, err := uuid.Parse(projectID)
+	if err != nil {
 		return Key{}, ErrNoKey
 	}
+	projectID = parsed.String()
 	k.mu.Lock()
-	c, ok := k.cache[project]
+	c, ok := k.cache[projectID]
 	k.mu.Unlock()
 	if !ok || !k.now().Before(c.expires) {
-		key, err := k.fetch(ctx, project, write)
+		key, err := k.fetch(ctx, projectID, write)
 		if err != nil {
 			return Key{}, err
 		}
 		c = cached{key: key, expires: k.now().Add(k.cacheFor)}
 		k.mu.Lock()
-		k.cache[project] = c
+		k.cache[projectID] = c
 		k.mu.Unlock()
 	}
 	if write && !c.key.Active {
@@ -108,8 +110,8 @@ func (k *Keyring) Get(ctx context.Context, project string, write bool) (Key, err
 }
 
 type keyRequest struct {
-	Project string `json:"project"`
-	Write   bool   `json:"write"`
+	ProjectID string `json:"project_id"`
+	Write     bool   `json:"write"`
 }
 
 type keyResponse struct {
@@ -118,8 +120,8 @@ type keyResponse struct {
 	Active    bool   `json:"active"`
 }
 
-func (k *Keyring) fetch(ctx context.Context, project string, write bool) (Key, error) {
-	body, _ := json.Marshal(keyRequest{Project: project, Write: write})
+func (k *Keyring) fetch(ctx context.Context, projectID string, write bool) (Key, error) {
+	body, _ := json.Marshal(keyRequest{ProjectID: projectID, Write: write})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, k.url, bytes.NewReader(body))
 	if err != nil {
 		return Key{}, fmt.Errorf("key request: %w", err)
@@ -149,6 +151,9 @@ func (k *Keyring) fetch(ctx context.Context, project string, write bool) (Key, e
 	id, err := uuid.Parse(kr.ProjectID)
 	if err != nil {
 		return Key{}, fmt.Errorf("the key service's answer has no project id: %w", err)
+	}
+	if id.String() != projectID {
+		return Key{}, errors.New("the key service answered for another project")
 	}
 	raw, err := base64.StdEncoding.DecodeString(kr.Key)
 	if err != nil || len(raw) != KeyBytes {

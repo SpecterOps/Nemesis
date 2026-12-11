@@ -6,6 +6,7 @@ import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import httpx
 import pytest
@@ -66,13 +67,18 @@ def make_config() -> NemesisConfig:
 
 
 def make_metadata() -> FileMetadata:
-    return FileMetadata(agent_id="agent", project="project", timestamp=datetime.now(UTC), path="file.txt")
+    return FileMetadata(
+        agent_id="agent",
+        project_id=UUID("6d4f2c1e-8b3a-4f5d-9e7c-1a2b3c4d5e6f"),
+        timestamp=datetime.now(UTC),
+        path="file.txt",
+    )
 
 
 @pytest.mark.asyncio
 async def test_metadata_helper_is_synchronous():
     cfg = make_config()
-    metadata = NemesisClient(cfg).create_file_metadata("x", "a", "p")
+    metadata = NemesisClient(cfg).create_file_metadata("x", "a", UUID("6d4f2c1e-8b3a-4f5d-9e7c-1a2b3c4d5e6f"))
     assert metadata.path == "x"
     assert metadata.timestamp is not None
     assert abs(metadata.timestamp - datetime.now(UTC)) < timedelta(seconds=5)

@@ -43,18 +43,18 @@ def conn(monkeypatch):
 
 
 def test_a_triage_is_registered_under_its_project(conn):
-    conn.row = ("p1", PROJECT_ID, "active", True)
+    conn.row = (PROJECT_ID, "active", True)
     oid = uuid.uuid4()
     instance_id = triage_tracking.register_triage("dsn", 42, oid)
     assert instance_id == f"FindingTriage.{PROJECT_ID}.42"
     query, params = conn.executed[-1]
     assert "INSERT INTO workflows" in query and "'RUNNING'" in query
-    assert params == (instance_id, oid, "p1")
+    assert params == (instance_id, oid, PROJECT_ID)
 
 
 @pytest.mark.parametrize(
     "row",
-    [None, ("p1", PROJECT_ID, "expunging_raw", True), ("p1", PROJECT_ID, "active", False)],
+    [None, (PROJECT_ID, "expunging_raw", True), (PROJECT_ID, "active", False)],
     ids=["finding gone", "closed", "assistants switched off"],
 )
 def test_no_triage_for_a_gone_finding_or_closed_project(conn, row):
@@ -68,18 +68,18 @@ def test_the_assistants_switch_is_read_for_the_deployment_and_the_findings_proje
     triage_tracking.register_triage("dsn", 42, uuid.uuid4())
     query = " ".join(conn.executed[0][0].split())
     assert "auth.tool_settings ts ON ts.tool = 'assistants'" in query
-    assert "auth.project_tools pt ON pt.project = f.project AND pt.tool = 'assistants'" in query
+    assert "auth.project_tools pt ON pt.project_id = f.project_id AND pt.tool = 'assistants'" in query
     assert "COALESCE(ts.enabled AND pt.enabled, FALSE)" in query
 
 
 def test_a_project_closed_while_registering_skips_the_finding(conn):
-    conn.row = ("p1", PROJECT_ID, "active", True)
+    conn.row = (PROJECT_ID, "active", True)
     conn.fail_on, conn.error = "INSERT", _Closed()
     assert triage_tracking.register_triage("dsn", 42, uuid.uuid4()) is None
 
 
 def test_other_database_errors_are_raised(conn):
-    conn.row = ("p1", PROJECT_ID, "active", True)
+    conn.row = (PROJECT_ID, "active", True)
     conn.fail_on, conn.error = "INSERT", RuntimeError("db down")
     with pytest.raises(RuntimeError):
         triage_tracking.register_triage("dsn", 42, uuid.uuid4())

@@ -21,7 +21,7 @@ class EncryptionFilter(Enum):
 class MasterKeyRepository(Protocol):
     """Protocol for masterkey storage operations."""
 
-    async def upsert_masterkey(self, masterkey: MasterKey, *, project: str) -> None:
+    async def upsert_masterkey(self, masterkey: MasterKey, *, project_id: UUID) -> None:
         """Add or update a masterkey in a project's storage."""
         ...
 
@@ -29,7 +29,7 @@ class MasterKeyRepository(Protocol):
         self,
         guid: UUID | None = None,
         *,
-        project: str,
+        project_id: UUID,
         encryption_filter: EncryptionFilter = EncryptionFilter.ALL,
         backup_key_guid: UUID | None = None,
         masterkey_type: list[MasterKeyType] | None = None,
@@ -48,7 +48,7 @@ class MasterKeyRepository(Protocol):
         """
         ...
 
-    async def delete_masterkey(self, guid: UUID, *, project: str) -> None:
+    async def delete_masterkey(self, guid: UUID, *, project_id: UUID) -> None:
         """Delete a project's masterkey by GUID."""
         ...
 
@@ -56,11 +56,11 @@ class MasterKeyRepository(Protocol):
 class DomainBackupKeyRepository(Protocol):
     """Protocol for domain backup key storage operations."""
 
-    async def upsert_backup_key(self, key: DomainBackupKey, *, project: str) -> int:
+    async def upsert_backup_key(self, key: DomainBackupKey, *, project_id: UUID) -> int:
         """Add or update a domain backup key in a project's storage."""
         ...
 
-    async def get_backup_keys(self, guid: UUID | None = None, *, project: str) -> list[DomainBackupKey]:
+    async def get_backup_keys(self, guid: UUID | None = None, *, project_id: UUID) -> list[DomainBackupKey]:
         """Retrieve a project's backup key(s).
 
         Args:
@@ -71,7 +71,7 @@ class DomainBackupKeyRepository(Protocol):
         """
         ...
 
-    async def delete_backup_key(self, guid: UUID, *, project: str) -> None:
+    async def delete_backup_key(self, guid: UUID, *, project_id: UUID) -> None:
         """Delete a project's backup key by GUID."""
         ...
 
@@ -79,14 +79,14 @@ class DomainBackupKeyRepository(Protocol):
 class DpapiSystemCredentialRepository(Protocol):
     """Protocol for DPAPI system credential storage operations."""
 
-    async def upsert_credential(self, cred: DpapiSystemCredential, *, project: str) -> None:
+    async def upsert_credential(self, cred: DpapiSystemCredential, *, project_id: UUID) -> None:
         """Add or update a DPAPI system credential in a project's storage."""
         ...
 
-    async def get_all_credentials(self, *, project: str) -> list[DpapiSystemCredential]:
+    async def get_all_credentials(self, *, project_id: UUID) -> list[DpapiSystemCredential]:
         """Retrieve all of a project's DPAPI system credentials."""
         ...
 
-    async def delete_all_credentials(self, *, project: str) -> None:
+    async def delete_all_credentials(self, *, project_id: UUID) -> None:
         """Delete all of a project's DPAPI system credentials."""
         ...

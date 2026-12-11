@@ -9,6 +9,7 @@ It is skipped unless these are set, next to the two database URLs of test_rls_in
 """
 
 import os
+from uuid import UUID
 
 import httpx
 import pytest
@@ -27,7 +28,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 # How to read a row's project in GraphQL, per the way the table reaches it
-PROJECT_OF = {"project": "project"}
+PROJECT_OF = {"project": "project_id", "projects": "id"}
 DATA_TABLES = sorted(name for name, (scope, _) in TABLES.items() if scope != "global")
 # Tables the fixture puts a row of each project in
 POPULATED = sorted({t if "." in t else f"public.{t}" for t in rls.SCOPED_TABLES} | {"public.document_search_results"})
@@ -43,17 +44,17 @@ def graphql(world, query: str, user_id=None, username="someone", variables=None,
     if headers is None:
         headers = {}
         if user_id is not None:
-            names = [
-                name
-                for (name,) in world["owner"].execute(
-                    "SELECT DISTINCT project FROM auth.project_access WHERE user_id = %s", (user_id,)
+            ids = [
+                project_id
+                for (project_id,) in world["owner"].execute(
+                    "SELECT DISTINCT project_id FROM auth.project_access WHERE user_id = %s", (user_id,)
                 )
-                if project is None or name == project
+                if project is None or project_id == project
             ]
             findings = {
-                name
-                for (name,) in world["owner"].execute(
-                    "SELECT project FROM auth.project_access WHERE user_id = %s AND permission = 'findings:List'",
+                project_id
+                for (project_id,) in world["owner"].execute(
+                    "SELECT project_id FROM auth.project_access WHERE user_id = %s AND permission = 'findings:List'",
                     (user_id,),
                 )
             }
@@ -62,8 +63,8 @@ def graphql(world, query: str, user_id=None, username="someone", variables=None,
                 "X-Hasura-Role": "user",
                 "X-Hasura-User-Id": str(user_id),
                 "X-Hasura-User-Name": username,
-                "X-Hasura-Projects": pg_array(names),
-                "X-Hasura-Findings-Projects": pg_array([n for n in names if n in findings]),
+                "X-Hasura-Projects": pg_array(ids),
+                "X-Hasura-Findings-Projects": pg_array([i for i in ids if i in findings]),
             }
     response = httpx.post(
         f"{HASURA_URL}/v1/graphql", json={"query": query, "variables": variables or {}}, headers=headers, timeout=30
@@ -78,12 +79,12 @@ def leaf(value):
     return value
 
 
-def visible_projects(world, who: str, table: str) -> set[str]:
+def visible_projects(world, who: str, table: str) -> set[UUID]:
     scope = TABLES[table][0]
     answer = graphql(world, f"{{ {field(table)} {{ {PROJECT_OF[scope]} }} }}", world["users"][who])
     assert "errors" not in answer, answer
-    projects = {leaf(row) for row in answer["data"][field(table)]}
-    return {p for p in projects if p and p.endswith(world["tag"])}
+    projects = {UUID(leaf(row)) for row in answer["data"][field(table)] if leaf(row)}
+    return projects & {world["alpha"], world["beta"]}
 
 
 def test_the_fixture_covers_the_tables_it_claims(world):
@@ -105,18 +106,20 @@ def test_a_global_grant_reaches_every_project(world, table):
 def test_graphql_session_projects_narrow_the_view(world):
     reply = graphql(
         world,
-        "query ($projects: [String!]!) { files_enriched(where: {project: {_in: $projects}}) { project } }",
+        "query ($projects: [uuid!]!) { files_enriched(where: {project_id: {_in: $projects}}) { project_id } }",
         world["users"]["admin"],
-        variables={"projects": [world["alpha"], world["beta"]]},
+        variables={"projects": [str(world["alpha"]), str(world["beta"])]},
         project=world["beta"],
     )
-    assert {row["project"] for row in reply["data"]["files_enriched"]} == {world["beta"]}
+    assert {UUID(row["project_id"]) for row in reply["data"]["files_enriched"]} == {world["beta"]}
 
 
 @pytest.mark.parametrize("table", DATA_TABLES)
 @pytest.mark.parametrize("who", ["outsider", "no_role", "disabled", "lapsed", "future", "revoked", "pm"])
 def test_users_without_access_see_nothing(world, table, who):
-    assert visible_projects(world, who, table) == set()
+    # A Pm sees the project they run, not its data
+    expected = {world["alpha"]} if (who, table) == ("pm", "public.projects") else set()
+    assert visible_projects(world, who, table) == expected
 
 
 @pytest.mark.parametrize("table", POPULATED)
@@ -132,16 +135,16 @@ def test_a_files_number_of_findings_shows_only_with_findings_list(world):
     it."""
     query = (
         "{ files_enriched(where: {findings_count: {_gt: 0}}, order_by: {findings_count: desc}) "
-        "{ project findings_count } all: files_enriched { project findings_count } }"
+        "{ project_id findings_count } all: files_enriched { project_id findings_count } }"
     )
     viewer = graphql(world, query, world["users"]["viewer"])
     assert "errors" not in viewer, viewer
     assert viewer["data"]["files_enriched"] == []
-    mine = [row for row in viewer["data"]["all"] if row["project"] == world["alpha"]]
+    mine = [row for row in viewer["data"]["all"] if UUID(row["project_id"]) == world["alpha"]]
     assert mine and all(row["findings_count"] is None for row in mine)
     operator = graphql(world, query, world["users"]["operator"])
     assert "errors" not in operator, operator
-    assert {row["project"] for row in operator["data"]["files_enriched"]} == {world["alpha"]}
+    assert {UUID(row["project_id"]) for row in operator["data"]["files_enriched"]} == {world["alpha"]}
     assert all(isinstance(row["findings_count"], int) for row in operator["data"]["all"])
     # The stored count itself isn't in the API
     stored = graphql(world, "{ files_enriched { findings_total } }", world["users"]["operator"])
@@ -182,7 +185,6 @@ def test_the_rule_views_and_the_accounts_are_not_in_the_api(world):
         "auth_users",
         "auth_grants",
         "auth_groups",
-        "projects",
     ):
         answer = graphql(world, f"{{ {name} {{ __typename }} }}", world["users"]["admin"])
         assert "errors" in answer and "not found" in answer["errors"][0]["message"], name
@@ -195,9 +197,9 @@ mutation ($finding: bigint!) {
 """
 
 
-def finding_of(world, project: str) -> int:
-    answer = graphql(world, "{ findings { finding_id project } }", world["users"]["admin"])
-    return next(f["finding_id"] for f in answer["data"]["findings"] if f["project"] == project)
+def finding_of(world, project_id: UUID) -> int:
+    answer = graphql(world, "{ findings { finding_id project_id } }", world["users"]["admin"])
+    return next(f["finding_id"] for f in answer["data"]["findings"] if UUID(f["project_id"]) == project_id)
 
 
 def test_triage_is_recorded_under_the_callers_name_and_only_in_their_projects(world):
@@ -248,10 +250,10 @@ def test_search_returns_the_callers_projects_and_fills_the_limit_from_them(world
         "UPDATE files_enriched SET timestamp = now() + interval '1 hour' WHERE object_id = %s",
         (objects[world["beta"]],),
     )
-    query = f'{{ search_documents(args: {{search_query: "needle{world["tag"]}", max_results: 1}}) {{ project object_id }} }}'
+    query = f'{{ search_documents(args: {{search_query: "needle{world["tag"]}", max_results: 1}}) {{ project_id object_id }} }}'
     mine = graphql(world, query, world["users"]["operator"])
-    assert [row["project"] for row in mine["data"]["search_documents"]] == [world["alpha"]]
+    assert [UUID(row["project_id"]) for row in mine["data"]["search_documents"]] == [world["alpha"]]
     assert graphql(world, query, world["users"]["no_role"])["data"]["search_documents"] == []
     assert graphql(world, query, world["users"]["pm"])["data"]["search_documents"] == []  # no files:View
     newest = graphql(world, query, world["users"]["admin"])["data"]["search_documents"]
-    assert [row["project"] for row in newest] == [world["beta"]]  # the newest match of any of their projects
+    assert [UUID(row["project_id"]) for row in newest] == [world["beta"]]  # the newest match of any of their projects

@@ -40,6 +40,9 @@ Nemesis is organized as a multi-service monorepo:
 # Start development environment (always builds; code reloads from the mounts, and a background
 # `docker compose watch` rebuilds a service when its dependencies or Dockerfile change)
 ./tools/nemesis-ctl.sh start dev
+# ... with an account per role (admin:admin, support:support, pm:pm, manager:manager, operator:operator,
+# lead:lead) and example projects for trying them
+./tools/nemesis-ctl.sh start dev --seed
 
 # Stop services (use same flags as start)
 ./tools/nemesis-ctl.sh stop prod --monitoring --llm

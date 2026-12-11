@@ -7,6 +7,7 @@ import { clearSession, getToken, onSessionChange, parseSession, setSession } fro
 
 const ORIGIN = 'https://nemesis.example.test';
 const FUTURE = new Date(Date.now() + 3600_000).toISOString();
+const ALPHA = '0b6f3c1e-6a39-4d4e-9a57-3f5c2d1e8a01';
 
 function respond(status = 200, body = {}, headers = {}) {
   return new Response(status === 204 ? null : JSON.stringify(body), {
@@ -48,14 +49,14 @@ describe('withAuthorization', () => {
     assert.equal(withAuthorization('/api/files', undefined, null, ORIGIN).has('Authorization'), false);
   });
 
-  it('names the active project, URL-encoded', () => {
-    const headers = withAuthorization('/hasura/v1/graphql', undefined, 'nms_t', ORIGIN, 'Op Ünïcode/1');
-    assert.equal(headers.get('X-Nemesis-Project'), 'Op%20%C3%9Cn%C3%AFcode%2F1');
+  it('names the active project by its id, as it is', () => {
+    const headers = withAuthorization('/hasura/v1/graphql', undefined, 'nms_t', ORIGIN, ALPHA);
+    assert.equal(headers.get('X-Nemesis-Project'), ALPHA);
   });
 
   it('names no project when none is active, nor to another origin', () => {
     assert.equal(withAuthorization('/api/files', undefined, 'nms_t', ORIGIN, '').has('X-Nemesis-Project'), false);
-    const elsewhere = withAuthorization('https://evil.example.test/x', undefined, 'nms_t', ORIGIN, 'alpha');
+    const elsewhere = withAuthorization('https://evil.example.test/x', undefined, 'nms_t', ORIGIN, ALPHA);
     assert.equal(elsewhere.has('X-Nemesis-Project'), false);
   });
 });
@@ -104,6 +105,16 @@ describe('apiFetch', () => {
     assert.equal(init.headers.get('X-Test'), '1');
   });
 
+  it('names the active project by its id', async () => {
+    setSession({ token: 'nms_t', expires_at: FUTURE });
+    setActiveProject(ALPHA);
+    await apiFetch('/api/files');
+    setActiveProject('');
+    await apiFetch('/api/files');
+    assert.equal(fetchMock.mock.calls[0][1].headers.get('X-Nemesis-Project'), ALPHA);
+    assert.equal(fetchMock.mock.calls[1][1].headers.has('X-Nemesis-Project'), false);
+  });
+
   it('ends the session when the server refuses the token', async () => {
     setSession({ token: 'nms_t', expires_at: FUTURE });
     /** @type {(import('./session.js').Session | null)[]} */
@@ -147,7 +158,7 @@ describe('apiFetch', () => {
 
   it('tells the listeners when the access to the active project has ended, naming it', async () => {
     setSession({ token: 'nms_t', expires_at: FUTURE });
-    setActiveProject('alpha');
+    setActiveProject(ALPHA);
     /** @type {string[]} */
     const ended = [];
     const stop = onProjectAccessEnded((project) => ended.push(project));
@@ -159,12 +170,12 @@ describe('apiFetch', () => {
     await apiFetch('/api/files');
     stop();
     setActiveProject('');
-    assert.deepEqual(ended, ['alpha']);
+    assert.deepEqual(ended, [ALPHA]);
     assert.equal(getToken(), 'nms_t');
   });
 
   it('says plainly that the access has ended', async () => {
-    setActiveProject('alpha');
+    setActiveProject(ALPHA);
     fetchMock.mockImplementation(async () => respond(403, { detail: 'project_access_ended' }));
     await assert.rejects(apiJson('/api/files'), { message: 'Your access to this project has ended.', status: 403 });
     setActiveProject('');

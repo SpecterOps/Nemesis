@@ -126,7 +126,9 @@ class ContainerAnalyzer(EnrichmentModule):
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as tmp_report:
                 tmp_report.write("\n".join(report_lines))
                 tmp_report.flush()
-                transform_object_id = await self.storage.upload_file(tmp_report.name, project=file_enriched.project)
+                transform_object_id = await self.storage.upload_file(
+                    tmp_report.name, project_id=file_enriched.project_id
+                )
 
                 enrichment_result.transforms = [
                     Transform(
@@ -163,7 +165,9 @@ class ContainerAnalyzer(EnrichmentModule):
             if file_path:
                 return await self._analyze_container(file_path, file_enriched)
             else:
-                async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
+                async with self.storage.download(
+                    file_enriched.object_id, project_id=file_enriched.project_id
+                ) as temp_file:
                     return await self._analyze_container(temp_file.name, file_enriched)
 
         except Exception:

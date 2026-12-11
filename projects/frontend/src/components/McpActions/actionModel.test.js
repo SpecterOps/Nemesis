@@ -33,11 +33,13 @@ const raw = (overrides = {}) => ({
   username: 'alice',
   principal_kind: 'user',
   credential_kind: 'api',
-  token_projects: null,
+  token_project_ids: null,
+  token_project_names: null,
   client_label: null,
   agent_name: null,
   agent_run_id: null,
-  project: 'default',
+  project_id: '00000000-0000-0000-0000-000000000001',
+  project_name: 'default',
   policy: 'approve',
   status: 'pending',
   running: false,
@@ -73,13 +75,14 @@ describe('parsing what the API sent', () => {
     assert.equal(parseAction(null), null);
     assert.equal(parseAction({ id: '7' }), null);
     assert.equal(parseAction({ id: 0 }), null);
-    const a = parseAction({ id: 3, summary: 42, arguments: ['x'], can_decide: 'yes', running: 1, token_projects: ['p', 5] });
+    const a = parseAction({ id: 3, summary: 42, arguments: ['x'], can_decide: 'yes', running: 1, token_project_ids: ['p', 5], token_project_names: 'p' });
     assert.ok(a);
     assert.equal(a.summary, '');
     assert.deepEqual(a.arguments, {});
     assert.equal(a.can_decide, false);
     assert.equal(a.running, false);
-    assert.deepEqual(a.token_projects, ['p']);
+    assert.deepEqual(a.token_project_ids, ['p']);
+    assert.equal(a.token_project_names, null);
   });
 
   it('reads a page and the bulk outcomes', () => {

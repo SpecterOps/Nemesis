@@ -86,8 +86,8 @@ class CountingKeyring(ObjectKeyring):
         self.calls: list[tuple[str, bool]] = []
         self.active = active
 
-    async def _fetch(self, project: str, write: bool) -> ObjectKey:
-        self.calls.append((project, write))
+    async def _fetch(self, project_id: UUID, write: bool) -> ObjectKey:
+        self.calls.append((project_id, write))
         return ObjectKey(PID, b"k" * 32, self.active)
 
 
@@ -96,26 +96,26 @@ async def test_a_key_is_reused_until_the_cache_runs_out(monkeypatch):
     keyring = CountingKeyring()
     clock = [100.0]
     monkeypatch.setattr(object_keys.time, "monotonic", lambda: clock[0])
-    await keyring.get("alpha")
-    await keyring.get("alpha", write=True)
-    assert keyring.calls == [("alpha", False)]
+    await keyring.get(PID)
+    await keyring.get(PID, write=True)
+    assert keyring.calls == [(PID, False)]
     clock[0] += 61
-    await keyring.get("alpha", write=True)
-    assert keyring.calls == [("alpha", False), ("alpha", True)]
-    keyring.forget("alpha")
-    await keyring.get("alpha")
+    await keyring.get(PID, write=True)
+    assert keyring.calls == [(PID, False), (PID, True)]
+    keyring.forget(PID)
+    await keyring.get(PID)
     assert len(keyring.calls) == 3
 
 
 @pytest.mark.asyncio
 async def test_a_closed_project_gives_its_key_for_reads_but_refuses_writes():
     keyring = CountingKeyring(active=False)
-    assert (await keyring.get("alpha")).project_id == PID
+    assert (await keyring.get(PID)).project_id == PID
     with pytest.raises(ProjectClosedError):
-        await keyring.get("alpha", write=True)  # from the cache
+        await keyring.get(PID, write=True)  # from the cache
     keyring.forget()
     with pytest.raises(ProjectClosedError):
-        await keyring.get("alpha", write=True)  # fetched
+        await keyring.get(PID, write=True)  # fetched
 
 
 # --- the database keyring (web-api) ---
@@ -124,16 +124,16 @@ async def test_a_closed_project_gives_its_key_for_reads_but_refuses_writes():
 class FakeConnection:
     """projects + project_keys, as the keyring's queries see them."""
 
-    def __init__(self, projects: dict[str, tuple[UUID, str]], keys: dict[str, bytes], fence: bool = False):
+    def __init__(self, projects: dict[UUID, str], keys: dict[UUID, bytes], fence: bool = False):
         self.projects, self.keys, self.fence = projects, keys, fence
         self.commits = 0
 
     def execute(self, sql: str, params: tuple):
         cursor = MagicMock()
         if sql.lstrip().startswith("SELECT"):
-            name = params[0]
-            found = self.projects.get(name)
-            cursor.fetchone.return_value = None if found is None else (*found, self.keys.get(name))
+            project_id = params[0]
+            state = self.projects.get(project_id)
+            cursor.fetchone.return_value = None if state is None else (state, self.keys.get(project_id))
         else:
             if self.fence:
                 error = Exception("the project is closed")
@@ -156,44 +156,44 @@ def database_keyring(conn: FakeConnection) -> DatabaseKeyring:
 
 @pytest.mark.asyncio
 async def test_the_first_upload_creates_the_projects_key_and_later_calls_reuse_it():
-    conn = FakeConnection({"alpha": (PID, "active")}, {})
+    conn = FakeConnection({PID: "active"}, {})
     keyring = database_keyring(conn)
     with pytest.raises(NoObjectKeyError):
-        await keyring.get("alpha")  # reading never creates a key
-    first = await keyring.get("alpha", write=True)
-    assert conn.commits == 1 and unwrap_key(SECRET, PID, conn.keys["alpha"]) == first.key
-    assert await keyring.get("alpha") == first
-    assert (await keyring.get("alpha", write=True)).key == first.key
+        await keyring.get(PID)  # reading never creates a key
+    first = await keyring.get(PID, write=True)
+    assert conn.commits == 1 and unwrap_key(SECRET, PID, conn.keys[PID]) == first.key
+    assert await keyring.get(PID) == first
+    assert (await keyring.get(PID, write=True)).key == first.key
     assert conn.commits == 1
 
 
 @pytest.mark.asyncio
 async def test_an_unknown_project_has_no_key():
     with pytest.raises(NoObjectKeyError):
-        await database_keyring(FakeConnection({}, {})).get("nope", write=True)
+        await database_keyring(FakeConnection({}, {})).get(uuid4(), write=True)
 
 
 @pytest.mark.asyncio
 async def test_a_claimed_project_gets_no_key():
-    conn = FakeConnection({"alpha": (PID, "expunging_raw")}, {})
+    conn = FakeConnection({PID: "expunging_raw"}, {})
     with pytest.raises(ProjectClosedError):
-        await database_keyring(conn).get("alpha", write=True)
+        await database_keyring(conn).get(PID, write=True)
     assert conn.keys == {}
 
 
 @pytest.mark.asyncio
 async def test_the_fence_refusing_the_key_reads_as_closed():
     """Claimed between the read and the insert: the database's fence refuses the row."""
-    conn = FakeConnection({"alpha": (PID, "active")}, {}, fence=True)
+    conn = FakeConnection({PID: "active"}, {}, fence=True)
     with pytest.raises(ProjectClosedError):
-        await database_keyring(conn).get("alpha", write=True)
+        await database_keyring(conn).get(PID, write=True)
 
 
 @pytest.mark.asyncio
 async def test_a_claimed_projects_existing_key_still_reads():
     key = new_object_key()
-    conn = FakeConnection({"alpha": (PID, "expunging_raw")}, {"alpha": wrap_key(SECRET, PID, key)})
-    found = await database_keyring(conn).get("alpha")
+    conn = FakeConnection({PID: "expunging_raw"}, {PID: wrap_key(SECRET, PID, key)})
+    found = await database_keyring(conn).get(PID)
     assert found.key == key and found.active is False
 
 
@@ -233,10 +233,10 @@ async def test_the_dapr_keyring_asks_web_api_through_the_sidecar(monkeypatch):
     http = MagicMock()
     http.request.return_value = MagicMock(status=200, data=json.dumps(key_response(key)).encode())
     monkeypatch.setattr(object_keys, "_http", http)
-    assert await DaprKeyring(dapr_http_port=3999).get("alpha", write=True) == key
+    assert await DaprKeyring(dapr_http_port=3999).get(PID, write=True) == key
     method, url = http.request.call_args.args
     assert (method, url) == ("POST", "http://localhost:3999/v1.0/invoke/web-api/method/internal/object-keys")
-    assert http.request.call_args.kwargs["json"] == {"project": "alpha", "write": True}
+    assert http.request.call_args.kwargs["json"] == {"project_id": str(PID), "write": True}
     assert http.request.call_args.kwargs["headers"]["dapr-api-token"] == "sidecar-token"
 
 
@@ -246,4 +246,4 @@ async def test_an_unreachable_key_service_is_a_retryable_error(monkeypatch):
     http.request.side_effect = urllib3.exceptions.NewConnectionError(MagicMock(), "refused")
     monkeypatch.setattr(object_keys, "_http", http)
     with pytest.raises(KeyServiceError):
-        await DaprKeyring(dapr_http_port=3999).get("alpha")
+        await DaprKeyring(dapr_http_port=3999).get(PID)

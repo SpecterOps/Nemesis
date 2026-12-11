@@ -4,7 +4,7 @@ from contextlib import contextmanager
 
 import pytest
 import web_api.db as web_db
-from auth_helpers import make_principal
+from auth_helpers import ALPHA_PROJECT_ID, make_principal
 from common.auth.deps import bound_caller
 from common.auth.permissions import Permission
 from fake_db import FakePool
@@ -50,11 +50,11 @@ def test_read_connection_takes_another_timeout(pool):
 
 def test_read_connection_narrows_to_the_active_project(pool):
     with (
-        bound_caller(make_principal(Permission.FILES_LIST, Permission.FILES_VIEW, active_project="alpha")),
+        bound_caller(make_principal(Permission.FILES_LIST, Permission.FILES_VIEW, active_project_id=ALPHA_PROJECT_ID)),
         mcp_db.read_connection(),
     ):
         pass
-    assert pool.cursor_obj.executed[0][1][1] == '["alpha"]'
+    assert pool.cursor_obj.executed[0][1][1] == f'["{ALPHA_PROJECT_ID}"]'
 
 
 def test_read_connection_refuses_to_run_without_a_caller(pool):

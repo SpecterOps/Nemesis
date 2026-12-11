@@ -86,7 +86,7 @@ def role_id(owner, name, kind=roles.PROJECT):
 
 def give(owner, project, role, *, user=None, group=None, **columns):
     """A grant written directly (the rules for who may give one are web_api.auth.grants', tested below)."""
-    values = {"project": project, "user_id": user, "group_id": group, "role_id": role_id(owner, role), **columns}
+    values = {"project_id": project, "user_id": user, "group_id": group, "role_id": role_id(owner, role), **columns}
     names = ", ".join(values)
     placeholders = ", ".join(f"%({k})s" for k in values)
     sql = f"INSERT INTO auth.grants ({names}) VALUES ({placeholders}) RETURNING id"  # noqa: S608
@@ -97,12 +97,12 @@ def give(owner, project, role, *, user=None, group=None, **columns):
 def world():
     """Two projects with one file each (and a row per scoped table), and accounts holding different grants."""
     tag = uuid.uuid4().hex[:8]
-    alpha, beta = f"rls-alpha-{tag}", f"rls-beta-{tag}"
+    alpha_name, beta_name = f"rls-alpha-{tag}", f"rls-beta-{tag}"
     owner = psycopg.connect(OWNER_URL, autocommit=True)
     service.sync_builtin_roles(owner)
     ensure_narrow_roles(owner)
 
-    def user(name, role=roles.MEMBER, disabled=False):
+    def user(name, role=roles.OPERATOR, disabled=False):
         return owner.execute(
             "INSERT INTO auth.users (username, role_id, disabled) "
             "VALUES (%s, (SELECT id FROM auth.roles WHERE name = %s AND kind = 'system'), %s) RETURNING id",
@@ -112,37 +112,40 @@ def world():
     names = [
         "operator", "pm", "lead", "support", "viewer", "multi", "cross", "grouped", "global", "future", "lapsed", "revoked", "outsider", "creator",
     ]  # fmt: skip
-    users = {name: user(name, roles.PROJECT_CREATOR if name == "creator" else roles.MEMBER) for name in names}
+    users = {name: user(name, roles.PM if name == "creator" else roles.OPERATOR) for name in names}
     users["admin"] = user("admin", roles.ADMIN)
     users["no_role"] = user("norole", None)
     users["disabled"] = user("disabled", disabled=True)
     for role in PROJECT_ROLES:
         users[f"role:{role.name}"] = user("seeded-" + role.name.lower().replace(" ", "-"))
 
-    objects, children = {}, {}
-    for project in (alpha, beta):
-        owner.execute("INSERT INTO projects (name, starts_at) VALUES (%s, now() - interval '30 days')", (project,))
+    objects, children, ids = {}, {}, {}
+    for name in (alpha_name, beta_name):
+        (project,) = owner.execute(
+            "INSERT INTO projects (name, starts_at) VALUES (%s, now() - interval '30 days') RETURNING id", (name,)
+        ).fetchone()
+        ids[name] = project
         for tool in TOOLS:
             owner.execute(
-                "INSERT INTO auth.project_tools (project, tool, enabled) VALUES (%s, %s, TRUE)", (project, tool)
+                "INSERT INTO auth.project_tools (project_id, tool, enabled) VALUES (%s, %s, TRUE)", (project, tool)
             )
         oid, wf = uuid.uuid4(), f"wf-{uuid.uuid4().hex}"
         objects[project] = oid
         base = (oid, "agent", f"host://{project}", project)
         owner.execute(
-            "INSERT INTO files (object_id, agent_id, source, project, timestamp, path) "
+            "INSERT INTO files (object_id, agent_id, source, project_id, timestamp, path) "
             "VALUES (%s, %s, %s, %s, now(), '/f')",
             base,
         )
         owner.execute(
-            "INSERT INTO files_enriched (object_id, agent_id, source, project, timestamp, path, file_name, "
+            "INSERT INTO files_enriched (object_id, agent_id, source, project_id, timestamp, path, file_name, "
             "size, magic_type, mime_type, is_plaintext, is_container, hashes) "
             "VALUES (%s, %s, %s, %s, now(), '/f', 'f', 1, 'data', 'text/plain', true, "
             "false, '{}')",
             base,
         )
         owner.execute(
-            "INSERT INTO container_processing (container_type, agent_id, source, project) VALUES ('zip', %s, %s, %s)",
+            "INSERT INTO container_processing (container_type, agent_id, source, project_id) VALUES ('zip', %s, %s, %s)",
             base[1:],
         )
         owner.execute("INSERT INTO enrichments (object_id, module_name, result_data) VALUES (%s, 'm', '{}')", (oid,))
@@ -165,40 +168,41 @@ def world():
             (oid, f"needle{tag}"),
         )
         owner.execute(
-            "INSERT INTO workflows (wf_id, object_id, status, project) VALUES (%s, %s, 'COMPLETED', %s)",
+            "INSERT INTO workflows (wf_id, object_id, status, project_id) VALUES (%s, %s, 'COMPLETED', %s)",
             (wf, oid, project),
         )
         # A file extracted from the one above: a files_enriched row but no files row, and its own workflow
         child = uuid.uuid4()
         children[project] = child
         owner.execute(
-            "INSERT INTO files_enriched (object_id, agent_id, source, project, timestamp, path, file_name, "
+            "INSERT INTO files_enriched (object_id, agent_id, source, project_id, timestamp, path, file_name, "
             "size, magic_type, mime_type, is_plaintext, is_container, hashes, originating_object_id, nesting_level) "
             "VALUES (%s, %s, %s, %s, now(), '/f/c', 'c', 1, 'data', 'text/plain', true, "
             "false, '{}', %s, 1)",
             (child, *base[1:], oid),
         )
         owner.execute(
-            "INSERT INTO workflows (wf_id, object_id, status, project) VALUES (%s, %s, 'COMPLETED', %s)",
+            "INSERT INTO workflows (wf_id, object_id, status, project_id) VALUES (%s, %s, 'COMPLETED', %s)",
             (f"wf-{uuid.uuid4().hex}", child, project),
         )
         for table in ("logins", "cookies", "history", "downloads"):
             owner.execute(
-                f"INSERT INTO chromium.{table} (source, project) VALUES (%s, %s)", (f"host://{project}", project)
+                f"INSERT INTO chromium.{table} (source, project_id) VALUES (%s, %s)", (f"host://{project}", project)
             )
-        owner.execute("INSERT INTO dpapi.masterkeys (project, guid) VALUES (%s, %s)", (project, str(uuid.uuid4())))
+        owner.execute("INSERT INTO dpapi.masterkeys (project_id, guid) VALUES (%s, %s)", (project, str(uuid.uuid4())))
         # The same host in every project: its listings and linkings are separate per project
         owner.execute(
-            "INSERT INTO file_listings (project, source, path, object_id, status) VALUES "
+            "INSERT INTO file_listings (project_id, source, path, object_id, status) VALUES "
             "(%(p)s, %(s)s, %(own)s, %(oid)s, 'collected'), (%(p)s, %(s)s, '/C:/need', NULL, 'needs_to_be_collected')",
             {"p": project, "s": f"host://shared-{tag}", "own": f"/C:/{project}/secret.txt", "oid": oid},
         )
         owner.execute(
-            "INSERT INTO file_linkings (project, source, file_path_1, file_path_2, link_type) "
+            "INSERT INTO file_linkings (project_id, source, file_path_1, file_path_2, link_type) "
             "VALUES (%s, %s, %s, '/C:/need', 't')",
             (project, f"host://shared-{tag}", f"/C:/{project}/secret.txt"),
         )
 
+    alpha, beta = ids[alpha_name], ids[beta_name]
     (group,) = owner.execute(
         "INSERT INTO auth.groups (name) VALUES (%s) RETURNING id", (f"rls-group-{tag}",)
     ).fetchone()
@@ -208,7 +212,7 @@ def world():
     for name, role in (
         ("operator", roles.OPERATOR),
         ("disabled", roles.OPERATOR),
-        ("pm", roles.PROJECT_MANAGER),
+        ("pm", roles.PM),
         ("lead", roles.LEAD),
         ("viewer", "Files Viewer"),
         ("multi", "Files Viewer"),
@@ -216,7 +220,7 @@ def world():
         ("cross", roles.OPERATOR),
     ):
         give(owner, alpha, role, user=users[name])
-    give(owner, alpha, roles.OP_SUPPORT, user=users["support"], retention_access=True)
+    give(owner, alpha, roles.SUPPORT, user=users["support"], retention_access=True)
     give(owner, beta, "Files Viewer", user=users["cross"])
     give(owner, beta, roles.OPERATOR, group=group)
     give(owner, None, roles.OPERATOR, user=users["global"])
@@ -234,6 +238,7 @@ def world():
     try:
         yield {
             "owner": owner, "api": api, "alpha": alpha, "beta": beta, "users": users,
+            "alpha_name": alpha_name, "beta_name": beta_name,
             "objects": objects, "children": children, "tag": tag, "group": group,
         }  # fmt: skip
     finally:
@@ -243,7 +248,7 @@ def world():
             owner.execute("DELETE FROM workflows WHERE object_id IN (%s, %s)", (objects[project], children[project]))
             for table in ("file_listings", "file_linkings", "files_enriched", "files", "container_processing", "chromium.logins", "chromium.cookies",
                           "chromium.history", "chromium.downloads", "dpapi.masterkeys"):  # fmt: skip
-                owner.execute(f"DELETE FROM {table} WHERE project = %s", (project,))
+                owner.execute(f"DELETE FROM {table} WHERE project_id = %s", (project,))
         owner.execute("DELETE FROM projects WHERE name LIKE %s", (f"rls-%-{tag}",))
         owner.execute("DELETE FROM auth.users WHERE username LIKE %s", (f"rls-%-{tag}",))
         owner.execute("DELETE FROM auth.groups WHERE name LIKE %s", (f"rls-%-{tag}",))
@@ -262,17 +267,17 @@ def as_user(world, name, **overrides):
     principal = make_principal(
         user_id=user_id, username=f"rls-{name}", projects=(), permissions=frozenset(p for (p,) in held)
     )
-    principal = replace(principal, **{k: v for k, v in overrides.items() if k != "active_project"})
+    principal = replace(principal, **{k: v for k, v in overrides.items() if k != "active_project_id"})
     principal = load_project_permissions(owner, principal)
-    return replace(principal, active_project=overrides.get("active_project"))
+    return replace(principal, active_project_id=overrides.get("active_project_id"))
 
 
 def visible_projects(world, principal, table):
     """Which of the test projects PRINCIPAL sees rows of in TABLE."""
     with ScopedPool(OnePool(world["api"]), principal).connection() as conn:
         rows = conn.execute(
-            f"SELECT DISTINCT project FROM {table} WHERE project LIKE %s",  # noqa: S608
-            (f"rls-%-{world['tag']}",),
+            f"SELECT DISTINCT project_id FROM {table} WHERE project_id = ANY(%s)",  # noqa: S608
+            ([world["alpha"], world["beta"]],),
         )
         return {row[0] for row in rows.fetchall()}
 
@@ -304,7 +309,7 @@ def test_a_groups_grant_reaches_its_members(world, table):
 @pytest.mark.parametrize("who", ["outsider", "no_role", "disabled", "future", "lapsed", "revoked", "creator", "pm"])
 def test_accounts_without_a_grant_in_force_or_a_tool_permission_see_nothing(world, table, who):
     """No grant; no role at all; disabled; a grant not started yet, ended, or revoked; a system role only; a
-    Project Manager (runs the project, holds no tool permission)."""
+    Pm (runs the project, holds no tool permission)."""
     assert seen(world, who, table) == set()
 
 
@@ -330,8 +335,8 @@ def test_reads_span_the_callers_projects_each_with_its_own_permissions(world):
     alpha, beta = world["alpha"], world["beta"]
     assert seen(world, "cross", "files_enriched") == {alpha, beta}
     assert seen(world, "cross", "findings") == {alpha}
-    assert seen(world, "cross", "files_enriched", active_project=beta) == {beta}
-    assert seen(world, "cross", "findings", active_project=beta) == set()
+    assert seen(world, "cross", "files_enriched", active_project_id=beta) == {beta}
+    assert seen(world, "cross", "findings", active_project_id=beta) == set()
 
 
 @pytest.mark.parametrize("table", SCOPED_TABLES)
@@ -352,16 +357,16 @@ def test_the_caller_is_forgotten_when_the_transaction_ends(world):
 
 def test_an_api_tokens_project_limit_narrows_and_never_widens(world):
     alpha, beta = world["alpha"], world["beta"]
-    assert seen(world, "global", credential=TokenKind.API, token_projects=(beta,)) == {beta}
-    assert seen(world, "operator", credential=TokenKind.API, token_projects=(beta,)) == set()
-    assert seen(world, "operator", credential=TokenKind.API, token_projects=(alpha, beta)) == {alpha}
+    assert seen(world, "global", credential=TokenKind.API, token_project_ids=(beta,)) == {beta}
+    assert seen(world, "operator", credential=TokenKind.API, token_project_ids=(beta,)) == set()
+    assert seen(world, "operator", credential=TokenKind.API, token_project_ids=(alpha, beta)) == {alpha}
 
 
 @pytest.mark.parametrize("table", SCOPED_TABLES)
 def test_the_active_project_narrows_what_a_request_sees(world, table):
     beta = world["beta"]
-    assert seen(world, "admin", table, active_project=beta) == {beta}
-    assert seen(world, "operator", table, active_project=beta) == set()
+    assert seen(world, "admin", table, active_project_id=beta) == {beta}
+    assert seen(world, "operator", table, active_project_id=beta) == set()
 
 
 def test_a_revoked_grant_applies_to_the_next_query(world):
@@ -386,11 +391,11 @@ def test_leaving_a_group_applies_to_the_next_query(world):
 
 def test_a_new_project_is_reached_by_global_grants_at_once(world):
     owner, name = world["owner"], f"rls-delta-{world['tag']}"
-    owner.execute("INSERT INTO projects (name) VALUES (%s)", (name,))
-    owner.execute("INSERT INTO auth.project_tools (project, tool, enabled) VALUES (%s, 'files', TRUE)", (name,))
+    (delta,) = owner.execute("INSERT INTO projects (name) VALUES (%s) RETURNING id", (name,)).fetchone()
+    owner.execute("INSERT INTO auth.project_tools (project_id, tool, enabled) VALUES (%s, 'files', TRUE)", (delta,))
     try:
-        assert "files:List" in as_user(world, "global").project_permissions[name]
-        assert "project:View" in as_user(world, "admin").project_permissions[name]
+        assert "files:List" in as_user(world, "global").project_permissions[delta]
+        assert "project:View" in as_user(world, "admin").project_permissions[delta]
     finally:
         owner.execute("DELETE FROM projects WHERE name = %s", (name,))
 
@@ -404,7 +409,7 @@ def switched_off(world, tool, project=None):
     if project is None:
         owner.execute("UPDATE auth.tool_settings SET enabled = FALSE WHERE tool = %s", (tool,))
     else:
-        owner.execute("UPDATE auth.project_tools SET enabled = FALSE WHERE project = %s AND tool = %s", (project, tool))
+        owner.execute("UPDATE auth.project_tools SET enabled = FALSE WHERE project_id = %s AND tool = %s", (project, tool))
     try:
         yield
     finally:
@@ -412,7 +417,7 @@ def switched_off(world, tool, project=None):
             owner.execute("UPDATE auth.tool_settings SET enabled = TRUE WHERE tool = %s", (tool,))
         else:
             owner.execute(
-                "UPDATE auth.project_tools SET enabled = TRUE WHERE project = %s AND tool = %s", (project, tool)
+                "UPDATE auth.project_tools SET enabled = TRUE WHERE project_id = %s AND tool = %s", (project, tool)
             )
 
 
@@ -435,12 +440,12 @@ def test_a_tool_switched_off_in_a_project_hides_its_data_there_only(world):
 
 def test_a_missing_switch_is_off(world):
     owner, alpha = world["owner"], world["alpha"]
-    owner.execute("DELETE FROM auth.project_tools WHERE project = %s AND tool = 'credentials'", (alpha,))
+    owner.execute("DELETE FROM auth.project_tools WHERE project_id = %s AND tool = 'credentials'", (alpha,))
     try:
         assert seen(world, "operator", "dpapi.masterkeys") == set()
     finally:
         owner.execute(
-            "INSERT INTO auth.project_tools (project, tool, enabled) VALUES (%s, 'credentials', TRUE)", (alpha,)
+            "INSERT INTO auth.project_tools (project_id, tool, enabled) VALUES (%s, 'credentials', TRUE)", (alpha,)
         )
 
 
@@ -450,27 +455,28 @@ def test_a_missing_switch_is_off(world):
 def test_access_follows_the_project_end_retention_access_keeps_it_through_retention(world):
     owner, alpha = world["owner"], world["alpha"]
     yesterday = datetime.now(UTC) - timedelta(days=1)
-    ends = owner.execute("SELECT ends_at FROM projects WHERE name = %s", (alpha,)).fetchone()[0]
-    owner.execute("UPDATE projects SET ends_at = %s WHERE name = %s", (yesterday, alpha))
+    ends = owner.execute("SELECT ends_at FROM projects WHERE id = %s", (alpha,)).fetchone()[0]
+    owner.execute("UPDATE projects SET ends_at = %s WHERE id = %s", (yesterday, alpha))
     try:
         assert seen(world, "operator") == set()  # its grant ends with the project
-        assert seen(world, "support") == {alpha}  # Op Support, with retention access
+        assert seen(world, "support") == {alpha}  # Support, with retention access
         assert alpha in seen(world, "admin")  # the administrator's global access grant has it too
         support = as_user(world, "support").project_permissions[alpha]
-        assert "files:List" in support and "project:ManageLifecycle" in support
+        assert "files:List" in support and "project:ManageDates" in support
+        assert "project:DeleteData" not in support
     finally:
         # Moving the end back out gives the access back: nothing was stored on the grants
-        owner.execute("UPDATE projects SET ends_at = %s WHERE name = %s", (ends, alpha))
+        owner.execute("UPDATE projects SET ends_at = %s WHERE id = %s", (ends, alpha))
     assert seen(world, "operator") == {alpha}
 
 
 def test_a_grants_own_end_comes_first_and_never_outlasts_the_project(world):
     owner, alpha = world["owner"], world["alpha"]
-    project_end = owner.execute("SELECT ends_at FROM projects WHERE name = %s", (alpha,)).fetchone()[0]
+    project_end = owner.execute("SELECT ends_at FROM projects WHERE id = %s", (alpha,)).fetchone()[0]
 
     def access_ends(name):
         return owner.execute(
-            "SELECT max(access_ends_at) FROM auth.effective_grants WHERE user_id = %s AND project = %s",
+            "SELECT max(access_ends_at) FROM auth.effective_grants WHERE user_id = %s AND project_id = %s",
             (world["users"][name], alpha),
         ).fetchone()[0]
 
@@ -486,11 +492,11 @@ def test_a_grants_own_end_comes_first_and_never_outlasts_the_project(world):
 
 def test_no_grant_reaches_a_project_whose_data_is_being_deleted(world):
     owner, alpha = world["owner"], world["alpha"]
-    owner.execute("UPDATE projects SET state = 'expunging_raw' WHERE name = %s", (alpha,))
+    owner.execute("UPDATE projects SET state = 'expunging_raw' WHERE id = %s", (alpha,))
     try:
         assert seen(world, "support") == set() and alpha not in seen(world, "admin")
     finally:
-        owner.execute("UPDATE projects SET state = 'active' WHERE name = %s", (alpha,))
+        owner.execute("UPDATE projects SET state = 'active' WHERE id = %s", (alpha,))
 
 
 # --- giving grants (web_api.auth.grants, on the owner's connection) ------------------------------------------
@@ -528,7 +534,7 @@ def test_a_project_manager_gives_access_but_not_to_themselves(world):
         world["owner"].execute(
             "DELETE FROM auth.group_members WHERE group_id = %s AND user_id = %s", (group, users["pm"])
         )
-    # Someone else, any project role, including ones the Project Manager doesn't hold
+    # Someone else, any project role, including ones the Pm doesn't hold
     granted = manage(world, new_grant(world, pm, alpha, roles.LEAD, user=users["outsider"]))
     try:
         assert granted["status"] == "current" and granted["role"]["name"] == roles.LEAD
@@ -544,7 +550,7 @@ def test_a_project_manager_gives_access_but_not_to_themselves(world):
 def test_a_lead_can_change_their_own_access(world):
     alpha, users = world["alpha"], world["users"]
     lead = as_user(world, "lead")
-    granted = manage(world, new_grant(world, lead, alpha, roles.OP_SUPPORT, user=users["lead"], retention_access=True))
+    granted = manage(world, new_grant(world, lead, alpha, roles.SUPPORT, user=users["lead"], retention_access=True))
     world["owner"].execute("DELETE FROM auth.grants WHERE id = %s", (granted["id"],))
 
 
@@ -570,7 +576,7 @@ def test_only_project_roles_are_granted(world):
     # ... and the schema agrees: a grant's role is a project role, an account's a system role
     with pytest.raises(psycopg.errors.ForeignKeyViolation), world["owner"].transaction():
         world["owner"].execute(
-            "INSERT INTO auth.grants (project, user_id, role_id) VALUES (%s, %s, %s)",
+            "INSERT INTO auth.grants (project_id, user_id, role_id) VALUES (%s, %s, %s)",
             (world["alpha"], world["users"]["outsider"], admin_role),
         )
     with pytest.raises(psycopg.errors.ForeignKeyViolation), world["owner"].transaction():
@@ -598,7 +604,7 @@ def test_every_change_to_a_grant_is_in_the_history_which_outlives_its_account(wo
     owner, alpha, tag = world["owner"], world["alpha"], world["tag"]
     lead = as_user(world, "lead")
     temp = owner.execute(
-        "INSERT INTO auth.users (username, role_id) VALUES (%s, (SELECT id FROM auth.roles WHERE name = 'Member')) "
+        "INSERT INTO auth.users (username, role_id) VALUES (%s, (SELECT id FROM auth.roles WHERE name = 'Operator' AND kind = 'system')) "
         "RETURNING id",
         (f"rls-temp-{tag}",),
     ).fetchone()[0]
@@ -657,10 +663,10 @@ def test_graphql_is_told_the_projects_the_request_may_see(world):
     with psycopg.connect(OWNER_URL) as owner:
         ours = lambda principal: set(hook_projects(owner, principal)) & {alpha, beta}  # noqa: E731
         assert ours(as_user(world, "admin")) == {alpha, beta}
-        assert ours(as_user(world, "admin", active_project=beta)) == {beta}
+        assert ours(as_user(world, "admin", active_project_id=beta)) == {beta}
         assert ours(as_user(world, "operator")) == {alpha}
         assert ours(as_user(world, "pm")) == {alpha}  # the tables then filter by their own permission
-        assert ours(as_user(world, "operator", active_project=beta)) == set()
+        assert ours(as_user(world, "operator", active_project_id=beta)) == set()
 
 
 def test_graphql_shows_a_files_number_of_findings_only_where_findings_may_be_listed(world):
@@ -671,8 +677,8 @@ def test_graphql_shows_a_files_number_of_findings_only_where_findings_may_be_lis
 
     alpha, beta = world["alpha"], world["beta"]
     sql = (
-        "SELECT fe.project, fe.findings_total, files_enriched_findings_count(fe, %s) FROM files_enriched fe "
-        "WHERE fe.project = ANY(%s)"
+        "SELECT fe.project_id, fe.findings_total, files_enriched_findings_count(fe, %s) FROM files_enriched fe "
+        "WHERE fe.project_id = ANY(%s)"
     )
     with psycopg.connect(OWNER_URL) as owner:
 
@@ -711,7 +717,7 @@ def test_document_search_needs_files_view_in_each_project(world):
             session = {"x-hasura-role": "user", "x-hasura-user-id": str(world["users"][who])}
             session["x-hasura-projects"] = pg_array(projects_named)
             rows = owner.execute(
-                "SELECT DISTINCT project FROM search_documents(%s, max_results => 1000, hasura_session => %s)",
+                "SELECT DISTINCT project_id FROM search_documents(%s, max_results => 1000, hasura_session => %s)",
                 (f"needle{world['tag']}", json.dumps(session)),
             ).fetchall()
             return {row[0] for row in rows}
@@ -731,21 +737,21 @@ def test_a_files_project_is_found_in_any_of_the_callers_projects_but_no_other(wo
 
     def project_of(principal, project):
         # As user_db_any_project() connects: the caller without their active project
-        scoped = ScopedPool(OnePool(world["api"]), replace(principal, active_project=None))
+        scoped = ScopedPool(OnePool(world["api"]), replace(principal, active_project_id=None))
         with scoped.connection() as conn:
             row = conn.execute(_OBJECT_PROJECT, {"id": world["objects"][project]}).fetchone()
             return row[0] if row else None
 
-    assert project_of(as_user(world, "admin", active_project=alpha), beta) == beta
-    assert project_of(as_user(world, "operator", active_project=alpha), beta) is None
-    limited = as_user(world, "admin", credential=TokenKind.API, token_projects=(alpha,))
+    assert project_of(as_user(world, "admin", active_project_id=alpha), beta) == beta
+    assert project_of(as_user(world, "operator", active_project_id=alpha), beta) is None
+    limited = as_user(world, "admin", credential=TokenKind.API, token_project_ids=(alpha,))
     assert project_of(limited, beta) is None
 
 
 def test_an_operator_cannot_write_into_another_project(world):
     api, operator = world["api"], as_user(world, "operator")
     insert = (
-        "INSERT INTO files (object_id, agent_id, source, project, timestamp, path) "
+        "INSERT INTO files (object_id, agent_id, source, project_id, timestamp, path) "
         "VALUES (%s, 'a', 'host://x', %s, now(), '/x')"
     )
     with pytest.raises(InsufficientPrivilege, match="row-level security"):
@@ -759,9 +765,9 @@ def test_an_operator_cannot_write_into_another_project(world):
                 (world["objects"][world["beta"]],),
             )
     with ScopedPool(OnePool(api), operator).connection() as conn:
-        updated = conn.execute("UPDATE files_enriched SET file_name = 'x' WHERE project = %s", (world["beta"],))
+        updated = conn.execute("UPDATE files_enriched SET file_name = 'x' WHERE project_id = %s", (world["beta"],))
         assert updated.rowcount == 0
-        deleted = conn.execute("DELETE FROM files_enriched WHERE project = %s", (world["beta"],))
+        deleted = conn.execute("DELETE FROM files_enriched WHERE project_id = %s", (world["beta"],))
         assert deleted.rowcount == 0
 
 
@@ -792,10 +798,10 @@ def test_the_file_browser_keeps_one_host_apart_per_project(world):
     operator = ScopedPool(OnePool(world["api"]), as_user(world, "operator"))
     admin = ScopedPool(OnePool(world["api"]), as_user(world, "admin"))
 
-    assert [(s["project"], s["total_files"]) for s in fb.list_sources(operator) if s["source"] == source] == [
+    assert [(s["project_id"], s["total_files"]) for s in fb.list_sources(operator) if s["source"] == source] == [
         (alpha, 2)
     ]
-    assert {s["project"] for s in fb.list_sources(admin) if s["source"] == source} == {alpha, beta}
+    assert {s["project_id"] for s in fb.list_sources(admin) if s["source"] == source} == {alpha, beta}
 
     own = fb.list_children(operator, alpha, source, f"C:/{alpha}")
     assert [f["path"] for f in own["files"]] == [f"/C:/{alpha}/secret.txt"]
@@ -832,18 +838,23 @@ def test_the_scoped_role_cannot_read_accounts_grants_or_name_its_own_projects(wo
 
 def test_the_project_list_says_what_the_caller_may_do_in_each(world):
     alpha, beta = world["alpha"], world["beta"]
-    listed = {p["name"]: p for p in manage(world, lambda c: projects.list_projects(c, as_user(world, "cross")))}
+    listed = {p["id"]: p for p in manage(world, lambda c: projects.list_projects(c, as_user(world, "cross")))}
     assert set(listed) == {alpha, beta}
     assert "findings:List" in listed[alpha]["permissions"] and "findings:List" not in listed[beta]["permissions"]
     assert listed[alpha]["access_ends_at"] == listed[alpha]["ends_at"]
-    assert manage(world, lambda c: projects.list_projects(c, as_user(world, "creator"))) == []
+    # A Pm sees every project (projects:ViewAll), with nothing they may do in it; an Operator none
+    seen = {p["id"]: p for p in manage(world, lambda c: projects.list_projects(c, as_user(world, "creator")))}
+    assert {alpha, beta} <= set(seen)
+    assert seen[alpha]["permissions"] == seen[beta]["permissions"] == []
+    assert seen[alpha]["access_ends_at"] is None
+    assert manage(world, lambda c: projects.list_projects(c, as_user(world, "outsider"))) == []
 
 
 def test_a_project_manager_runs_only_their_project(world):
     beta, pm = world["beta"], as_user(world, "pm")
     assert status_of(world, lambda c: projects.update_project(c, pm, beta, "mine now", None, None, None)) == 404
-    assert status_of(world, lambda c: projects.expunge_project(c, pm, beta, beta)) == 404
-    assert world["owner"].execute("SELECT description FROM projects WHERE name = %s", (beta,)).fetchone() == ("",)
+    assert status_of(world, lambda c: projects.expunge_project(c, pm, beta, world["beta_name"])) == 404
+    assert world["owner"].execute("SELECT description FROM projects WHERE id = %s", (beta,)).fetchone() == ("",)
     assert manage(world, lambda c: projects.update_project(c, pm, world["alpha"], "ours", None, None, None))
 
 
@@ -857,9 +868,9 @@ def test_a_project_creator_creates_a_project_with_a_lead_and_no_access_of_their_
     )
     try:
         assert created["members"] == 1 and created["permissions"] == []
-        outsider = as_user(world, "outsider").project_permissions[name]
+        outsider = as_user(world, "outsider").project_permissions[created["id"]]
         assert "files:List" in outsider and "findings:List" not in outsider and "assistants:Chat" not in outsider
-        tools = {t["name"]: t["enabled"] for t in manage(world, lambda c: projects.list_project_tools(c, name))}
+        tools = {t["name"]: t["enabled"] for t in manage(world, lambda c: projects.list_project_tools(c, created["id"]))}
         # What was not asked for takes its default: of the external integrations, only the alerts start on
         assert tools == {
             **dict.fromkeys(TOOLS, True),
@@ -874,7 +885,7 @@ def test_a_project_creator_creates_a_project_with_a_lead_and_no_access_of_their_
 
 
 def test_naming_oneself_a_new_projects_lead_is_a_self_grant(world):
-    """A Project Creator without data access can't give themself the new project's data by naming themself its
+    """A Pm without data access can't give themself the new project's data by naming themself its
     first Lead (refused, nothing created); one whom a global access grant already gives it (the admin) can."""
     creator_id, admin_id = world["users"]["creator"], world["users"]["admin"]
     refused, allowed, other = (f"rls-{kind}-{world['tag']}" for kind in ("selflead", "adminlead", "otherlead"))
@@ -902,7 +913,7 @@ def test_naming_oneself_a_new_projects_lead_is_a_self_grant(world):
             world, lambda c: projects.create_project(c, admin, allowed, "", FAR_FUTURE, 90, lead=admin_id)
         )
         assert created["members"] == 1
-        assert "files:List" in as_user(world, "admin").project_permissions[allowed]
+        assert "files:List" in as_user(world, "admin").project_permissions[created["id"]]
     finally:
         world["owner"].execute("DELETE FROM projects WHERE name = ANY(%s)", ([refused, allowed, other],))
 
@@ -930,40 +941,42 @@ def through_the_api(world, test_client, monkeypatch):
 
 
 def test_project_routes_act_on_the_project_they_name_whatever_the_active_one(world, through_the_api):
-    """The web interface names its active project on every request: /projects/{name} must still reach another
+    """The web interface names its active project on every request: /projects/{project_id} must still reach another
     project the caller has access to, and nothing more (no access: 404; a token's own project limit holds)."""
     client, token = through_the_api
     alpha, beta = world["alpha"], world["beta"]
 
     def call(method, path, who_token, json=None):
-        headers = {"Authorization": f"Bearer {who_token}", "X-Nemesis-Project": alpha}
+        headers = {"Authorization": f"Bearer {who_token}", "X-Nemesis-Project": str(alpha)}
         return client.request(method, f"/projects/{path}", headers=headers, json=json)
 
     admin = token("admin")
     assert call("GET", beta, admin).status_code == 200
-    before = world["owner"].execute("SELECT description FROM projects WHERE name = %s", (beta,)).fetchone()[0]
+    before = world["owner"].execute("SELECT description FROM projects WHERE id = %s", (beta,)).fetchone()[0]
     try:
         patched = call("PATCH", beta, admin, {"description": "changed from alpha"})
         assert patched.status_code == 200 and patched.json()["description"] == "changed from alpha"
     finally:
-        world["owner"].execute("UPDATE projects SET description = %s WHERE name = %s", (before, beta))
+        world["owner"].execute("UPDATE projects SET description = %s WHERE id = %s", (before, beta))
     assert call("GET", f"{beta}/grants", admin).status_code == 200
     # No access to beta: as if it didn't exist
     operator = token("operator")
     assert call("GET", beta, operator).status_code == 404
     assert call("PATCH", beta, operator, {"description": "x"}).status_code == 404
-    assert call("POST", f"{beta}/expunge", operator, {"confirm_name": beta}).status_code == 404
+    assert call("POST", f"{beta}/expunge", operator, {"confirm_name": world["beta_name"]}).status_code == 404
     # A token limited to alpha stays limited to it
     limited = token("admin", [alpha])
     assert call("GET", beta, limited).status_code == 404
     assert call("PATCH", beta, limited, {"description": "x"}).status_code == 404
-    assert call("POST", f"{beta}/expunge", limited, {"confirm_name": beta}).status_code == 404
+    assert call("POST", f"{beta}/expunge", limited, {"confirm_name": world["beta_name"]}).status_code == 404
     assert call("GET", alpha, limited).status_code == 200
     # Deleting a project's data now, from another project
     doomed = f"rls-doomed-{world['tag']}"
-    manage(world, lambda c: projects.create_project(c, as_user(world, "admin"), doomed, "", FAR_FUTURE, 90))
+    created = manage(
+        world, lambda c: projects.create_project(c, as_user(world, "admin"), doomed, "", FAR_FUTURE, 90)
+    )
     try:
-        expunged = call("POST", f"{doomed}/expunge", admin, {"confirm_name": doomed})
+        expunged = call("POST", f"{created['id']}/expunge", admin, {"confirm_name": doomed})
         assert expunged.status_code == 200 and expunged.json()["phase"] == "expunging_raw"
     finally:
         world["owner"].execute("DELETE FROM projects WHERE name = %s", (doomed,))
@@ -990,16 +1003,16 @@ def test_people_are_listed_with_their_system_role(world):
 def test_a_tokens_project_list_must_name_its_owners_projects(world):
     operator, admin = world["users"]["operator"], world["users"]["admin"]
     token = manage(world, lambda c: service.create_token(c, operator, "one", [world["alpha"]], None))
-    assert token["projects"] == [world["alpha"]]
+    assert token["project_ids"] == [world["alpha"]] and token["project_names"] == [world["alpha_name"]]
     assert status_of(world, lambda c: service.create_token(c, operator, "two", [world["beta"]], None)) == 422
-    assert status_of(world, lambda c: service.create_token(c, admin, "typo", ["no-such-project"], None)) == 422
+    assert status_of(world, lambda c: service.create_token(c, admin, "typo", [uuid.uuid4()], None)) == 422
     assert manage(world, lambda c: service.create_token(c, admin, "all", [world["beta"]], None))["token"]
 
 
 def test_get_me_lists_the_users_projects_and_their_access(world):
     me = manage(world, lambda c: service.get_me(c, as_user(world, "viewer")))
     (alpha,) = [p for p in me["projects"] if p["name"].endswith(world["tag"])]
-    assert alpha["name"] == world["alpha"] and alpha["phase"] == "active"
+    assert alpha["id"] == world["alpha"] and alpha["name"] == world["alpha_name"] and alpha["phase"] == "active"
     assert "files:View" in alpha["permissions"] and "findings:List" in alpha["assistants_missing"]
 
 
@@ -1066,9 +1079,9 @@ def test_the_agents_service_works_only_on_files_the_user_may_view(world):
 
 def test_the_delegated_token_keeps_an_api_tokens_project_limit(world):
     alpha, beta = world["alpha"], world["beta"]
-    limited = as_user(world, "admin", credential=TokenKind.API, token_projects=(beta,))
+    limited = as_user(world, "admin", credential=TokenKind.API, token_project_ids=(beta,))
     at_agents = resolve_token(world["owner"], delegated(world, limited), audience="agents")
-    assert at_agents.token_projects == (beta,)
+    assert at_agents.token_project_ids == (beta,)
     assert agent_sees(world, at_agents, beta) is True
     assert agent_sees(world, at_agents, alpha) is False
 
@@ -1190,7 +1203,7 @@ def test_a_connection_is_stored_sealed_used_by_its_owner_only_and_gone_with_the_
 def phase_seen_by(world, principal, project):
     """The phase as the upload check reads it: through the caller's own (nemesis_api) connection."""
     with ScopedPool(OnePool(world["api"]), principal).connection() as conn:
-        row = conn.execute("SELECT phase FROM project_lifecycle WHERE name = %s", (project,)).fetchone()
+        row = conn.execute("SELECT phase FROM project_lifecycle WHERE id = %s", (project,)).fetchone()
     return row[0] if row else None
 
 
@@ -1201,9 +1214,13 @@ def test_a_project_follows_its_dates_and_a_member_sees_only_their_own(world):
     assert phase_seen_by(world, operator, beta) is None  # not theirs: the view applies the caller's rules
     assert phase_seen_by(world, as_user(world, "pm"), alpha) == "active"  # any permission there
 
-    original = world["owner"].execute("SELECT ends_at FROM projects WHERE name = %s", (alpha,)).fetchone()[0]
+    original = world["owner"].execute("SELECT ends_at FROM projects WHERE id = %s", (alpha,)).fetchone()[0]
     yesterday = datetime.now(UTC) - timedelta(days=1)
-    ended = manage(world, lambda c: projects.update_project(c, support, alpha, None, yesterday, None, None))
+    # Ending it sooner deletes its data sooner: not Support's to do, the Lead's
+    early = lambda c: projects.update_project(c, support, alpha, None, yesterday, None, None)  # noqa: E731
+    assert status_of(world, early) == 403
+    lead = as_user(world, "lead")
+    ended = manage(world, lambda c: projects.update_project(c, lead, alpha, None, yesterday, None, None))
     assert ended["phase"] == "retention" and ended["raw_expunge_at"] == yesterday + timedelta(days=90)
     assert phase_seen_by(world, as_user(world, "support"), alpha) == "retention"
     assert phase_seen_by(world, as_user(world, "operator"), alpha) is None  # their access ended with the project
@@ -1214,27 +1231,47 @@ def test_a_project_follows_its_dates_and_a_member_sees_only_their_own(world):
     assert phase_seen_by(world, as_user(world, "operator"), alpha) == "active"
 
 
+def test_a_projects_start_date_moves_and_is_only_on_record(world):
+    alpha, support = world["alpha"], as_user(world, "support")
+    original = world["owner"].execute("SELECT starts_at, ends_at FROM projects WHERE id = %s", (alpha,)).fetchone()
+    tomorrow = datetime.now(UTC) + timedelta(days=1)
+
+    def move(starts_at, ends_at=None):
+        return lambda c: projects.update_project(c, support, alpha, None, ends_at, None, None, starts_at=starts_at)
+
+    try:
+        # A start in the future: the grants already in force still reach the project's data
+        moved = manage(world, move(tomorrow))
+        assert moved["starts_at"] == tomorrow and moved["ends_at"] == original[1] and moved["phase"] == "active"
+        assert phase_seen_by(world, as_user(world, "operator"), alpha) == "active"
+        # Not at or after the end, whether the end stays or moves with it
+        assert status_of(world, move(original[1])) == 422
+        assert status_of(world, move(FAR_FUTURE, tomorrow)) == 422
+    finally:
+        world["owner"].execute("UPDATE projects SET starts_at = %s WHERE id = %s", (original[0], alpha))
+
+
 def test_dates_already_past_need_the_name_and_a_claimed_project_no_longer_changes(world):
     alpha, support = world["alpha"], as_user(world, "support")
     long_ago = datetime.now(UTC) - timedelta(days=200)
     assert (
         status_of(world, lambda c: projects.update_project(c, support, alpha, None, long_ago, None, None)) == 422
     )
-    assert status_of(world, lambda c: projects.expunge_project(c, support, alpha, "not-" + alpha)) == 422
+    assert status_of(world, lambda c: projects.expunge_project(c, support, alpha, "not-" + world["alpha_name"])) == 422
 
     try:
-        assert manage(world, lambda c: projects.expunge_project(c, support, alpha, alpha))["phase"] == "expunging_raw"
+        assert manage(world, lambda c: projects.expunge_project(c, support, alpha, world["alpha_name"]))["phase"] == "expunging_raw"
         assert phase_seen_by(world, as_user(world, "support"), alpha) is None  # no grant reaches it any more
         assert (
             status_of(world, lambda c: projects.update_project(c, support, alpha, None, FAR_FUTURE, None, None))
             == 409
         )
-        assert status_of(world, lambda c: projects.expunge_project(c, support, alpha, alpha)) == 409
+        assert status_of(world, lambda c: projects.expunge_project(c, support, alpha, world["alpha_name"])) == 409
         assert (
             status_of(world, new_grant(world, support, alpha, roles.OPERATOR, user=world["users"]["outsider"])) == 409
         )
     finally:
-        world["owner"].execute("UPDATE projects SET state = 'active' WHERE name = %s", (alpha,))  # for other tests
+        world["owner"].execute("UPDATE projects SET state = 'active' WHERE id = %s", (alpha,))  # for other tests
 
 
 def test_the_schema_refuses_dates_that_make_no_sense(world):
@@ -1243,10 +1280,10 @@ def test_the_schema_refuses_dates_that_make_no_sense(world):
     fixed = ("created_at = now() - interval '1 day'", "retained_retention_days = 400")
     for change in ("ends_at = starts_at", "raw_retention_days = 366", "state = 'archived'", *fixed):
         with pytest.raises(psycopg.errors.CheckViolation), owner.transaction():
-            owner.execute(f"UPDATE projects SET {change} WHERE name = %s", (world["alpha"],))  # noqa: S608
+            owner.execute(f"UPDATE projects SET {change} WHERE id = %s", (world["alpha"],))  # noqa: S608
     with pytest.raises(psycopg.errors.CheckViolation), owner.transaction():
         owner.execute(
-            "INSERT INTO auth.grants (project, user_id, role_id, starts_at, ends_at) VALUES (%s, %s, %s, now(), now())",
+            "INSERT INTO auth.grants (project_id, user_id, role_id, starts_at, ends_at) VALUES (%s, %s, %s, now(), now())",
             (world["alpha"], world["users"]["outsider"], role_id(owner, roles.OPERATOR)),
         )
 
@@ -1255,19 +1292,19 @@ def test_rows_about_a_file_take_its_project_whatever_the_writer_says(world):
     owner, alpha, beta = world["owner"], world["alpha"], world["beta"]
     oid = world["objects"][alpha]
     row = owner.execute(
-        "INSERT INTO enrichments (object_id, module_name, result_data, project) VALUES (%s, %s, '{}', %s) "
-        "RETURNING enrichment_id, project",
+        "INSERT INTO enrichments (object_id, module_name, result_data, project_id) VALUES (%s, %s, '{}', %s) "
+        "RETURNING enrichment_id, project_id",
         (oid, f"spoof-{world['tag']}", beta),
     ).fetchone()
     assert row[1] == alpha
     moved = owner.execute(
-        "UPDATE enrichments SET project = %s WHERE enrichment_id = %s RETURNING project", (beta, row[0])
+        "UPDATE enrichments SET project_id = %s WHERE enrichment_id = %s RETURNING project_id", (beta, row[0])
     ).fetchone()
     assert moved[0] == alpha  # nor can an update relabel it
     owner.execute("DELETE FROM enrichments WHERE enrichment_id = %s", (row[0],))
     for table in ("findings", "transforms", "plaintext_content", "files_view_history", "files_feedback"):
         projects_seen = owner.execute(
-            f"SELECT DISTINCT project FROM {table} WHERE object_id = %s",  # noqa: S608
+            f"SELECT DISTINCT project_id FROM {table} WHERE object_id = %s",  # noqa: S608
             (oid,),
         ).fetchall()
         assert projects_seen == [(alpha,)], table

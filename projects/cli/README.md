@@ -43,7 +43,7 @@ Upload files or directories to Nemesis for processing.
 **Key options:**
 - `-r, --recursive`: Process subdirectories recursively
 - `-w, --workers`: Number of concurrent upload threads (default: 10)
-- `-j, --project`: Project to submit to (required): it must exist in Nemesis and the token must reach it
+- `-j, --project`: Project to submit to (required), by name or id: it must exist in Nemesis and the token must reach it. A name is looked up once (`GET /api/projects?name=`, case-insensitive); uploads carry the project's id
 - `-t, --token`: Nemesis API token (read from `NEMESIS_API_TOKEN`; default: the sign-in `nemesis login` kept for `--host`)
 - `-f, --file`: Submit one file instead of PATHS (works with `--container`)
 - `--agent-id`: Agent identifier for tracking uploads
@@ -52,7 +52,7 @@ Upload files or directories to Nemesis for processing.
 Monitor a directory for new files and automatically submit them to Nemesis.
 
 **Key options:**
-- `-j, --project`: Project to submit to (required), checked once before monitoring starts
+- `-j, --project`: Project to submit to (required), by name or id, checked and resolved to its id once before monitoring starts
 - `-s, --source`: Where the files come from (e.g. `host://WS01`)
 - `--only-monitor`: Skip existing files, only watch for new ones
 - `-w, --workers`: Number of threads for initial submission
@@ -237,8 +237,8 @@ without retry.
 
 All three C2 connectors support `--dry-run`. They still authenticate to the C2
 platform and download files, then log `WOULD UPLOAD` with each file's original
-path, project, source, byte count, and SHA-256. They skip Nemesis health checks
-and uploads. Dry runs use a temporary cache that is removed on exit.
+path, project, source, byte count, and SHA-256. They skip Nemesis health checks,
+project lookups and uploads (a project named by name is shown by that name). Dry runs use a temporary cache that is removed on exit.
 
 ```bash
 uv run nemesis connect-mythic --config settings_mythic.yaml --dry-run
@@ -306,14 +306,19 @@ Empty or whitespace-only IDs are rejected.
 Collectors keep separate SQLite state files under `cache_db_path` (Cobalt Strike and Outflank)
 or `db.path` (Mythic). Both default to `$XDG_STATE_HOME/nemesis/connectors`
 (`~/.local/state/nemesis/connectors`). `tools/mythic_connect.sh` keeps Mythic state on the
-`nemesis-connector-state` Docker volume. Each database is identified by the framework, server URL, project, and
+`nemesis-connector-state` Docker volume. Each database is identified by the framework, server URL, project id, and
 agent ID, so different instances can run together without sharing download IDs or stream cursors.
 Keep those values stable across restarts. Two processes for the same instance cannot
 open its database concurrently: the second exits with an "in use by another process" error.
 Each connector logs the resolved path of every instance database at startup, and
 `connect-* --help` shows the default state location.
 
-Changing an instance's URL, project, or agent ID starts fresh processing state.
+Changing an instance's URL, project, or agent ID starts fresh processing state (renaming the project does not).
+
+Each connector names its Nemesis project in its config (Mythic: `project`; Cobalt Strike: `project`; Outflank:
+`project`, by default the Nemesis project named like the Outflank project), by name or id. The connector looks a name
+up once at start with its token (`GET /api/projects?name=<name>`, case-insensitive) and stops with an error naming
+the project when it doesn't exist or the token can't reach it.
 
 ### Retries, limits and metadata
 

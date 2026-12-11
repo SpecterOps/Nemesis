@@ -205,20 +205,20 @@ class PlaintextMasterKeyRetry:
 
         if not isinstance(event, NewPlaintextMasterKeyEvent):
             return
-        mks = await self.manager.get_masterkeys(guid=event.masterkey_guid, project=event.project)
+        mks = await self.manager.get_masterkeys(guid=event.masterkey_guid, project_id=event.project_id)
         mk_type = mks[0].masterkey_type.value if mks else None
         await retry_decrypt_chrome_keys_for_masterkey(
-            event.masterkey_guid, self.manager, self.pool, mk_type, project=event.project
+            event.masterkey_guid, self.manager, self.pool, mk_type, project_id=event.project_id
         )
         result = await retry_decrypt_state_keys_for_masterkey(
-            event.masterkey_guid, self.manager, self.pool, mk_type, project=event.project
+            event.masterkey_guid, self.manager, self.pool, mk_type, project_id=event.project_id
         )
         await retry_decrypt_chromium_data(
             event.masterkey_guid,
             self.manager,
             self.pool,
             mk_type,
-            project=event.project,
+            project_id=event.project_id,
             include_state_key_rows=bool(result and result["state_keys_progressed"] > 0),
         )
 
@@ -239,13 +239,13 @@ MODULE_PATHS = [
 class Pipeline:
     """One project's worth of modules, DPAPI manager and file records."""
 
-    def __init__(self, dataset: Dataset, pool, manager, project: str, source: str):
+    def __init__(self, dataset: Dataset, pool, manager, project_id: uuid.UUID, source: str):
         from tests.harness import ModuleTestHarness
 
         self.dataset = dataset
         self.pool = pool
         self.manager = manager
-        self.project = project
+        self.project_id = project_id
         self.source = source
         self.harness = ModuleTestHarness()
         self.modules = []
@@ -273,12 +273,17 @@ class Pipeline:
         name = item.windows_path.rsplit("/", 1)[-1]
         data = item.local_path.read_bytes()
         await self.pool.execute(
-            """INSERT INTO files_enriched (object_id, agent_id, source, project, timestamp, path, file_name,
+            "INSERT INTO projects (id, name) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+            self.project_id,
+            f"dpapi-ds-{self.project_id.hex[:10]}",
+        )
+        await self.pool.execute(
+            """INSERT INTO files_enriched (object_id, agent_id, source, project_id, timestamp, path, file_name,
                    extension, size, magic_type, mime_type, is_plaintext, is_container, hashes)
                VALUES ($1, 'dpapi-dataset-test', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, FALSE, $12::jsonb)""",
             object_id,
             self.source,
-            self.project,
+            self.project_id,
             now,
             item.windows_path,
             name,
@@ -308,7 +313,7 @@ class Pipeline:
 
         for guid, key_data in self.dataset.backup_keys:
             await self.manager.upsert_domain_backup_key(
-                DomainBackupKey(guid=guid, key_data=key_data, domain_controller=None), project=self.project
+                DomainBackupKey(guid=guid, key_data=key_data, domain_controller=None), project_id=self.project_id
             )
         await drain(self.manager)
 
@@ -321,7 +326,7 @@ class Pipeline:
             return
         service = MasterKeyDecryptorService(self.manager)
         await service.process_password_based_credential(
-            Password(value=self.dataset.password), Sid(self.dataset.sid), project=self.project
+            Password(value=self.dataset.password), Sid(self.dataset.sid), project_id=self.project_id
         )
         await asyncio.gather(*list(service._background_tasks))
         await drain(self.manager)
@@ -345,32 +350,32 @@ class Pipeline:
         With ``attributed_only``, Chromium rows whose profile (user) could not be read from the path are left out:
         their unique keys contain a NULL username, so every upload of such a file adds rows.
         """
-        mks = await self.manager.get_masterkeys(project=self.project)
-        where = "project = $1" + (" AND username IS NOT NULL" if attributed_only else "")
+        mks = await self.manager.get_masterkeys(project_id=self.project_id)
+        where = "project_id = $1" + (" AND username IS NOT NULL" if attributed_only else "")
 
         async def q(query: str):
-            return await self.pool.fetchrow(query.replace("project = $1", where), self.project)
+            return await self.pool.fetchrow(query.replace("project_id = $1", where), self.project_id)
 
         logins = await q(
             """SELECT count(*) AS total, count(*) FILTER (WHERE is_decrypted) AS dec,
                       count(*) FILTER (WHERE is_decrypted AND coalesce(password_value_dec, '') = '') AS dec_empty
-               FROM chromium.logins WHERE project = $1"""
+               FROM chromium.logins WHERE project_id = $1"""
         )
         cookies = await q(
             """SELECT count(*) AS total, count(*) FILTER (WHERE is_decrypted) AS dec
-               FROM chromium.cookies WHERE project = $1"""
+               FROM chromium.cookies WHERE project_id = $1"""
         )
         state_keys = await q(
             """SELECT count(*) AS total,
                       count(*) FILTER (WHERE key_is_decrypted) AS key_dec,
                       count(*) FILTER (WHERE length(app_bound_key_enc) > 0) AS abe,
                       count(*) FILTER (WHERE app_bound_key_is_decrypted) AS abe_dec
-               FROM chromium.state_keys WHERE project = $1"""
+               FROM chromium.state_keys WHERE project_id = $1"""
         )
         chrome_keys = await self.pool.fetchrow(
             """SELECT count(*) AS total, count(*) FILTER (WHERE key_is_decrypted) AS dec
-               FROM chromium.chrome_keys WHERE project = $1""",
-            self.project,
+               FROM chromium.chrome_keys WHERE project_id = $1""",
+            self.project_id,
         )
         return {
             "masterkeys": len(mks),
@@ -379,7 +384,7 @@ class Pipeline:
                 (t, sum(1 for m in mks if m.is_decrypted and m.masterkey_type.value == t))
                 for t in {m.masterkey_type.value for m in mks}
             ),
-            "system_credentials": len(await self.manager.get_system_credentials(project=self.project)),
+            "system_credentials": len(await self.manager.get_system_credentials(project_id=self.project_id)),
             "logins": dict(logins),
             "cookies": dict(cookies),
             "state_keys": dict(state_keys),
@@ -389,17 +394,17 @@ class Pipeline:
     async def pending_rows(self) -> int:
         """Undecrypted Chromium values of the project."""
         row = await self.pool.fetchrow(
-            "SELECT (SELECT count(*) FROM chromium.logins WHERE project = $1 AND NOT is_decrypted)"
-            " + (SELECT count(*) FROM chromium.cookies WHERE project = $1 AND NOT is_decrypted) AS n",
-            self.project,
+            "SELECT (SELECT count(*) FROM chromium.logins WHERE project_id = $1 AND NOT is_decrypted)"
+            " + (SELECT count(*) FROM chromium.cookies WHERE project_id = $1 AND NOT is_decrypted) AS n",
+            self.project_id,
         )
         return row["n"]
 
     async def decrypted_values(self) -> list[str]:
         rows = await self.pool.fetch(
-            "SELECT password_value_dec AS v FROM chromium.logins WHERE project = $1 AND is_decrypted "
-            "UNION ALL SELECT value_dec FROM chromium.cookies WHERE project = $1 AND is_decrypted",
-            self.project,
+            "SELECT password_value_dec AS v FROM chromium.logins WHERE project_id = $1 AND is_decrypted "
+            "UNION ALL SELECT value_dec FROM chromium.cookies WHERE project_id = $1 AND is_decrypted",
+            self.project_id,
         )
         return [r["v"] for r in rows]
 
@@ -440,10 +445,10 @@ def log_collector():
 async def run_scenario(dataset: Dataset, pool, storage: str, steps: list[str]) -> tuple[dict, list[str]]:
     from nemesis_dpapi import DpapiManager
 
-    project = f"dpapi-ds-{uuid.uuid4().hex[:10]}"
-    source = f"host://{project}"
+    project_id = uuid.uuid4()
+    source = f"host://dpapi-ds-{project_id.hex[:10]}"
     async with DpapiManager(storage_backend=pool if storage == "postgres" else "memory") as manager:
-        pipeline = Pipeline(dataset, pool, manager, project, source)
+        pipeline = Pipeline(dataset, pool, manager, project_id, source)
         pipeline.create_modules()
         await manager.subscribe(PlaintextMasterKeyRetry(manager, pool))
         for step in steps:
@@ -497,9 +502,9 @@ async def test_ingestion_order_does_not_change_the_outcome(dataset, storage, pg_
 async def test_reingesting_everything_is_idempotent(dataset, pg_pool, log_collector):
     from nemesis_dpapi import DpapiManager
 
-    project = f"dpapi-ds-{uuid.uuid4().hex[:10]}"
+    project_id = uuid.uuid4()
     async with DpapiManager(storage_backend=pg_pool) as manager:
-        pipeline = Pipeline(dataset, pg_pool, manager, project, f"host://{project}")
+        pipeline = Pipeline(dataset, pg_pool, manager, project_id, f"host://dpapi-ds-{project_id.hex[:10]}")
         pipeline.create_modules()
         await manager.subscribe(PlaintextMasterKeyRetry(manager, pg_pool))
         for step in ORDERS["keys_first"]:

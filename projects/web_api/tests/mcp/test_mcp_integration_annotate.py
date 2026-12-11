@@ -9,6 +9,7 @@ Needs the database variables of mcp_pg.py.
 import asyncio
 import json
 import threading
+import uuid
 from contextlib import contextmanager
 from dataclasses import replace
 from types import SimpleNamespace
@@ -128,9 +129,9 @@ def decide(action_id, approver, approve=True, note=None):
     return asyncio.run(actions.decide(action_id, approver, approve=approve, note=note))
 
 
-def execution(pg, name: str, action_id: int, project: str) -> Execution:
-    principal = who(pg, name, active_project=project)
-    return Execution(action_id=action_id, principal=principal, project=project)
+def execution(pg, name: str, action_id: int, project: uuid.UUID) -> Execution:
+    principal = who(pg, name, active_project_id=project)
+    return Execution(action_id=action_id, principal=principal, project_id=project)
 
 
 def run_perform(perform, ex: Execution, arguments: dict):
@@ -151,7 +152,11 @@ def test_triage_waits_then_runs_on_approval_through_rest_as_the_caller(pg, test_
                   explanation="Test data, not real credentials.", confidence=0.9)  # fmt: skip
     action_id = queued(out)
     r = action_row(action_id)
-    assert r["summary"] == "Triage 2 findings as false_positive" and r["project"] == a.name and r["policy"] == "approve"
+    assert (
+        r["summary"] == "Triage 2 findings as false_positive"
+        and str(r["project_id"]) == str(a.id)
+        and r["policy"] == "approve"
+    )
     assert r["arguments"]["finding_ids"] == [cred, hash_]
     assert entries(cred, action_id) == [] and finding_state(cred)[1] is None  # nothing yet
 
@@ -173,7 +178,12 @@ def test_triage_waits_then_runs_on_approval_through_rest_as_the_caller(pg, test_
         assert finding_state(entry["finding_id"]) == (entry["id"], "false_positive", True)
     r = action_row(action_id)
     assert r["decided_by_user_id"] == pg.world.users["mgr"] and r["decision_note"] == "agreed"
-    assert {"action_id": action_id, "project": pg.world.a.name, "status": "executed", "agent_run_id": None} in EVENTS
+    assert {
+        "action_id": action_id,
+        "project_id": str(pg.world.a.id),
+        "status": "executed",
+        "agent_run_id": None,
+    } in EVENTS
     status = pg.call("a", "get_action", action_id=action_id)
     assert status.meta["status"] == "executed"
 
@@ -286,7 +296,7 @@ def test_row_level_security_refuses_a_triage_entry_for_another_projects_finding(
         assert written == []
     # perform itself, as a, for B's finding (as if prepare had been fooled): fails, writes nothing
     with pytest.raises(ToolError, match="no longer"):
-        run_perform(annotate.triage_perform, execution(pg, "a", 0, pg.world.a.name), {
+        run_perform(annotate.triage_perform, execution(pg, "a", 0, pg.world.a.id), {
             "finding_ids": [b_finding], "value": "false_positive", "explanation": "x",
         })  # fmt: skip
     assert [e for e in entries(b_finding) if e["username"] == "x"] == []
@@ -382,7 +392,12 @@ def test_a_removing_call_waits_and_runs_whole_on_approval_through_rest_as_the_ca
     r = action_row(action_id)
     assert r["user_id"] == pg.world.users["a"] and r["username"] == f"mcpit-a-{pg.world.tag}"  # the caller asked
     assert r["decided_by_user_id"] == pg.world.users["mgr"] and r["policy"] == "approve"
-    assert {"action_id": action_id, "project": pg.world.a.name, "status": "executed", "agent_run_id": None} in EVENTS
+    assert {
+        "action_id": action_id,
+        "project_id": str(pg.world.a.id),
+        "status": "executed",
+        "agent_run_id": None,
+    } in EVENTS
 
 
 def test_a_rejected_removing_call_changes_nothing(pg):
@@ -419,7 +434,7 @@ def test_concurrent_tag_changes_on_one_file_keep_every_tag(pg):
     def one(arguments):
         start.wait()
         try:
-            run_perform(annotate.tag_perform, execution(pg, "a", 0, pg.world.a.name), arguments)
+            run_perform(annotate.tag_perform, execution(pg, "a", 0, pg.world.a.id), arguments)
         except Exception as e:  # noqa: BLE001
             errors.append(e)
 
@@ -441,7 +456,7 @@ def test_another_projects_file_is_unknown_and_cannot_be_updated(pg):
     assert out.error and "File not found" in out.text
     # perform, as a, for B's file (as if prepare had been fooled): fails, changes nothing
     with pytest.raises(ToolError, match="no longer exists"):
-        run_perform(annotate.tag_perform, execution(pg, "a", 0, pg.world.a.name),
+        run_perform(annotate.tag_perform, execution(pg, "a", 0, pg.world.a.id),
                     {"object_id": b_oid, "add": ["mcpit-t1-x"], "remove": []})  # fmt: skip
     # The UPDATE itself as nemesis_api for a: no row; and moving A's file into B is refused by the WITH CHECK
     with psycopg.connect(API_URL) as conn:
@@ -449,8 +464,8 @@ def test_another_projects_file_is_unknown_and_cannot_be_updated(pg):
         cur = conn.execute(annotate._TAG_SQL, {"oid": b_oid, "add": ["mcpit-t1-x"], "remove": []})
         assert cur.fetchall() == []
         with pytest.raises(psycopg.errors.InsufficientPrivilege, match="row-level security"):
-            conn.execute("UPDATE files_enriched SET project = %s WHERE object_id = %s",
-                         (pg.world.b.name, pg.world.a.oid("notes")))  # fmt: skip
+            conn.execute("UPDATE files_enriched SET project_id = %s WHERE object_id = %s",
+                         (str(pg.world.b.id), pg.world.a.oid("notes")))  # fmt: skip
         conn.rollback()
     assert tags_of(b_oid) == before
     with owner() as conn:
@@ -475,7 +490,7 @@ def test_tagging_by_a_user_who_lost_the_project_fails(pg):
     SETTING.value = "approve"
     oid = pg.world.b.oid("flat1")
     action_id = queued(pg.call("b", "tag_file", object_id=oid, add=["mcpit-t1-lost"]))
-    with mcp_pg.regranted(pg.world, "b", None, pg.world.b.name):  # no grant in the project any more
+    with mcp_pg.regranted(pg.world, "b", None, pg.world.b.id):  # no grant in the project any more
         done = decide(action_id, who(pg, "mgr"))
     assert done.status == "failed" and "project" in done.error
     assert "mcpit-t1-lost" not in (tags_of(oid) or [])

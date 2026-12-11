@@ -12,18 +12,19 @@ no dates of its own.
 | When | What happens to the project's data |
 |------|-----------------------------------|
 | Until the project's **end date** | It takes data and processes it. People with a grant on the project work with it. |
-| From the end date to **end date + data retention** (default 90 days) | No new data. Only grants with retention access (Admin, Op Support, grants extended for it) can still read it. |
+| From the end date to **end date + data retention** (default 90 days) | No new data. Only grants with retention access (Support's, the first administrator's global Lead grant, grants extended for it) can still read it. |
 | At **end date + data retention** | Housekeeping deletes all of it from every store (below) and checks that nothing is left. |
 | At **end date + 365 days** | Data classed as retained (anonymized or metadata only) is deleted the same way. Nothing is classed as retained yet. |
 
-A project also has a **start date**, chosen when it is created (today unless another day is given). It is kept on record and changes nothing: access follows the grants, and a project takes data as soon as it exists. The date the project was created is recorded too. Neither that nor the 365 days of retained data can be changed, so a project's data retention is at most 365 days.
+A project also has a **start date**, chosen when it is created (today unless another day is given) and changeable like the end date (it must stay before it). It is kept on record and changes nothing: access follows the grants, and a project takes data as soon as it exists. The date the project was created is recorded too. Neither that nor the 365 days of retained data can be changed, so a project's data retention is at most 365 days.
 
 Moving the end date or a retention period moves the deletion with it, until the deletion has started. A project can
 also be deleted at once (**Delete project data now**, typed confirmation). Once started, a deletion can't be stopped.
 
 After the deletion only the project's **shell** stays: its name, dates, the history of its grants and the record of
 the deletion (`project_expunge_runs`: stage, step, number of attempts, the kind of the last error, when it was
-verified). No file name, count or message is kept.
+verified). No file name, count or message is kept. Nobody has access to the project any more; holders of
+`projects:ViewAll` still see the shell under **Settings > Projects**, read-only.
 
 ### Where it is deleted from
 
@@ -74,11 +75,11 @@ How that is kept:
 | Traces (OpenTelemetry, Tempo) | Every span exporter drops URLs and query strings, SQL text, headers, exception messages and stack traces, status descriptions, and any long string; spans keep timings, routes, ids and counts. Dapr sidecars record no call parameters (`tracing.expandParams: false`). |
 | LLM traces (Phoenix) | The agents instrument model calls without content (`include_content=False`, `include_binary_content=False`): Phoenix holds models, timings, token counts and ids, no prompts, responses or tool arguments. |
 | LiteLLM | No prompts or responses in its spend logs (`store_prompts_in_spend_logs: false`), no rows for failed requests (`disable_error_logs: true`), none in its own logs (`turn_off_message_logging`, `redact_messages_in_exceptions`). |
-| Traefik access log | Request headers (`Authorization`, cookies, `X-Nemesis-Project`) and the request path (it names projects, and query strings can name files) are dropped; the router, method, status and timings are kept. Downloads carry the object id only: the browser names the saved file itself. |
+| Traefik access log | Request headers (`Authorization`, cookies, `X-Nemesis-Project`) and the request path (query strings can name files) are dropped; the router, method, status and timings are kept. Downloads carry the object id only: the browser names the saved file itself. |
 | frontend (nginx) | No access log. |
 | Hasura | Only `startup` and `webhook-log`: query, HTTP and websocket logs carry GraphQL variables. |
 | PostgreSQL | Errors without DETAIL (a failing row's values) and without the failing statement (`log_error_verbosity=terse`, `log_min_error_statement=panic`). |
-| uvicorn (development) | Access log lines without query strings, project names replaced by `{project}`. |
+| uvicorn (development) | Access log lines without query strings; a path segment after `/projects/` that isn't a project id is replaced by `{project}`. |
 
 An end-to-end check, `tests/canary`, uploads files whose names, paths, content and secrets are unique markers, makes
 processing and API calls fail with them, and searches every container's logs, Loki, Tempo, Phoenix and LiteLLM's

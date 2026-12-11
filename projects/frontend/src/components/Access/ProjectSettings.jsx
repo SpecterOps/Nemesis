@@ -1,4 +1,5 @@
-// A project's dates and its data: the end date and retention periods, and deleting the data now.
+// A project's name, dates and data: renaming it, the start and end dates and retention period, and deleting the data
+// now.
 import { AlertTriangle } from 'lucide-react';
 import { useState } from 'react';
 
@@ -10,8 +11,8 @@ import {
   endText, formatDay, toDateInput,
 } from '@/utils/projectLifecycle';
 
-import { projectPath } from './access';
-import { Button, inputClass, labelClass, useAction } from './shared';
+import { projectPath, startOfDay } from './access';
+import { Button, DateInput, inputClass, labelClass, requiredLabelClass, useAction } from './shared';
 
 /** @typedef {import('@/utils/projectLifecycle').Project} Project */
 /** @typedef {import('@/utils/failure').Failure} Failure */
@@ -32,9 +33,9 @@ export const RETENTION_PROBLEM = 'Enter how long to keep the data as a whole num
 export const retentionOrderProblem = (retained) => `The data can't be kept for more than ${retained} days, the time its anonymized records are kept.`;
 
 /**
- * A project's dates and how long its data is kept, as fields of a form: the start date only where one is given (a
- * new project). How long the anonymized records are kept is not asked: the deployment's setting. `ids` keeps the
- * labels of two forms on the page apart; `placeholders` shows what an empty retention field means.
+ * A project's dates and how long its data is kept, as fields of a form: the start date only where one is given. How
+ * long the anonymized records are kept is not asked: the deployment's setting. `ids` keeps the labels of two forms on
+ * the page apart; `placeholders` shows what an empty retention field means.
  * @param {{ ids: string, startDate?: string, endDate: string, raw: string, placeholders?: boolean,
  *   onChange: (field: 'startDate' | 'endDate' | 'raw', value: string) => void }} props
  */
@@ -42,13 +43,13 @@ export const LifetimeFields = ({ ids, startDate, endDate, raw, placeholders = fa
   <>
     {startDate !== undefined && (
       <div>
-        <label htmlFor={`${ids}-start`} className={labelClass}>Start date</label>
-        <input id={`${ids}-start`} type="date" value={startDate} onChange={(e) => onChange('startDate', e.target.value)} className={inputClass} required />
+        <label htmlFor={`${ids}-start`} className={requiredLabelClass}>Start date</label>
+        <DateInput id={`${ids}-start`} value={startDate} onChange={(e) => onChange('startDate', e.target.value)} required />
       </div>
     )}
     <div>
-      <label htmlFor={`${ids}-end`} className={labelClass}>End date</label>
-      <input id={`${ids}-end`} type="date" value={endDate} onChange={(e) => onChange('endDate', e.target.value)} className={inputClass} required />
+      <label htmlFor={`${ids}-end`} className={requiredLabelClass}>End date</label>
+      <DateInput id={`${ids}-end`} value={endDate} onChange={(e) => onChange('endDate', e.target.value)} required />
     </div>
     <div>
       <label htmlFor={`${ids}-raw`} className={labelClass}>Keep data for (days after the end)</label>
@@ -95,12 +96,26 @@ const NameConfirmation = ({ name, title, message, confirmLabel, busy, failure, o
 };
 
 /**
- * Change a project's end date and retention periods. Dates that leave its data due for deletion already are only
- * saved after the user types the project's name.
+ * Why a project name can't be used ('' when it can): the server's rule, checked before it is asked. Whether another
+ * project has it, only the server knows (409).
+ * @param {string} name trimmed
+ */
+export const projectNameProblem = (name) => {
+  if (!name) return 'Enter a name.';
+  if (name.includes('/')) return "A project name can't contain a slash (/).";
+  return '';
+};
+
+/**
+ * Rename a project and change its start and end dates and its retention period. Dates that leave its data due for
+ * deletion already are only saved after the user types the project's current name. The end date stays where it is
+ * when the start moves.
  * @param {{ project: Project, onClose: () => void, onSaved: () => Promise<void> }} props
  */
 const LifetimeEditor = ({ project, onClose, onSaved }) => {
+  const [name, setName] = useState(project.name);
   const [fields, setFields] = useState(() => ({
+    startDate: toDateInput(project.starts_at),
     endDate: toDateInput(project.ends_at),
     raw: String(project.raw_retention_days),
   }));
@@ -112,7 +127,7 @@ const LifetimeEditor = ({ project, onClose, onSaved }) => {
   /** @param {Record<string, unknown>} body */
   const send = async (body) => {
     const ok = await action.run(`Couldn't save ${project.name}`, async () => {
-      await apiJson(projectPath(project.name), { method: 'PATCH', body });
+      await apiJson(projectPath(project.id), { method: 'PATCH', body });
       await onSaved();
     });
     if (ok) onClose();
@@ -121,17 +136,25 @@ const LifetimeEditor = ({ project, onClose, onSaved }) => {
   /** @param {import('react').FormEvent} e */
   const save = (e) => {
     e.preventDefault();
+    const startsAt = startOfDay(fields.startDate);
     const endsAt = endOfDay(fields.endDate);
     const raw = parseDays(fields.raw);
     const retained = project.retained_retention_days;
+    const newName = name.trim();
+    const nameProblem = projectNameProblem(newName);
+    if (nameProblem) return setProblem(nameProblem);
+    if (!startsAt) return setProblem('Choose a start date.');
     if (!endsAt) return setProblem('Choose an end date.');
+    if (fields.endDate < fields.startDate) return setProblem("The end date can't be before the start date.");
     if (raw == null) return setProblem(RETENTION_PROBLEM);
     if (retained < raw) return setProblem(retentionOrderProblem(retained));
     setProblem('');
 
     /** @type {Record<string, unknown>} */
     const body = {};
-    // The stored end date keeps its time of day unless another day is chosen
+    if (newName !== project.name) body.name = newName;
+    // The stored dates keep their time of day unless another day is chosen
+    if (fields.startDate !== toDateInput(project.starts_at)) body.starts_at = startsAt;
     const dayChanged = fields.endDate !== toDateInput(project.ends_at);
     if (dayChanged) body.ends_at = endsAt;
     if (raw !== project.raw_retention_days) body.raw_retention_days = raw;
@@ -160,7 +183,14 @@ const LifetimeEditor = ({ project, onClose, onSaved }) => {
         />
       ) : (
         <form onSubmit={save} noValidate className="space-y-4">
-          <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">Dates of {project.name}</h2>
+          <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">Edit {project.name}</h2>
+          <div>
+            <label htmlFor="edit-project-name" className={requiredLabelClass}>Name</label>
+            <input
+              id="edit-project-name" value={name} onChange={(e) => setName(e.target.value)} className={inputClass}
+              required maxLength={255}
+            />
+          </div>
           <p className="text-sm text-gray-600 dark:text-gray-400">
             The project takes new data until its end date. Its data is deleted when the retention period after that is over.
           </p>
@@ -188,7 +218,7 @@ const DeleteDataDialog = ({ project, onClose, onDone }) => {
   const action = useAction();
   const expunge = async () => {
     const ok = await action.run(`Couldn't delete the data in ${project.name}`, async () => {
-      await apiJson(`${projectPath(project.name)}/expunge`, { method: 'POST', body: { confirm_name: project.name } });
+      await apiJson(`${projectPath(project.id)}/expunge`, { method: 'POST', body: { confirm_name: project.name } });
       await onDone();
     });
     if (ok) onClose();
@@ -210,14 +240,18 @@ const DeleteDataDialog = ({ project, onClose, onDone }) => {
 };
 
 /**
- * A project's dates and retention, with the actions on them the user may take: change them and delete the data now
- * (project:ManageLifecycle).
+ * A project's dates and retention, with the actions on them the user may take: rename the project and change them
+ * (project:ManageDates; bringing the data's deletion forward also needs project:DeleteData, which the server checks)
+ * and delete the data now (project:DeleteData).
  * @param {{ project: Project, onSaved: () => Promise<void> }} props
  */
 const ProjectSettings = ({ project, onSaved }) => {
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const manage = (project.permissions ?? []).includes('project:ManageLifecycle') && datesEditable(project);
+  const held = project.permissions ?? [];
+  const open = datesEditable(project);
+  const manageDates = open && held.includes('project:ManageDates');
+  const deleteData = open && held.includes('project:DeleteData');
   return (
     <div className="space-y-4">
       {editing && <LifetimeEditor project={project} onClose={() => setEditing(false)} onSaved={onSaved} />}
@@ -231,15 +265,19 @@ const ProjectSettings = ({ project, onSaved }) => {
         <dd className="text-gray-900 dark:text-gray-100">{endText(project)}</dd>
         <dt className="text-gray-500 dark:text-gray-400">Data kept for</dt>
         <dd className="text-gray-900 dark:text-gray-100">{project.raw_retention_days} days after the end ({deletionText(project, 'raw')})</dd>
-        <dt className="text-gray-500 dark:text-gray-400">Anonymized records kept for</dt>
-        <dd className="text-gray-900 dark:text-gray-100">{project.retained_retention_days} days after the end ({deletionText(project, 'retained')})</dd>
       </dl>
       {/* Once deleting has started the dates no longer change, and there is nothing left to delete early */}
-      {manage && (
+      {(manageDates || deleteData) && (
         <div className="flex flex-wrap gap-2">
-          <Button size="sm" onClick={() => setEditing(true)}>Edit dates</Button>
-          <Button size="sm" kind="danger" onClick={() => setDeleting(true)}>Delete project data now</Button>
+          {manageDates && <Button size="sm" onClick={() => setEditing(true)}>Edit name and dates</Button>}
+          {deleteData && <Button size="sm" kind="danger" onClick={() => setDeleting(true)}>Delete project data now</Button>}
         </div>
+      )}
+      {manageDates && !deleteData && (
+        <p className="text-xs text-gray-500 dark:text-gray-400">
+          You can move the dates but not bring the data&apos;s deletion forward: ending the project sooner or keeping its
+          data for less time needs someone who may delete it.
+        </p>
       )}
     </div>
   );

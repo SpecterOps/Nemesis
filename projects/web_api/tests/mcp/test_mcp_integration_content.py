@@ -88,11 +88,11 @@ def pg():
                     oid = uuid.uuid4()
                     path = f"/C:/{project.mark}/content/{key}.txt"
                     owner.execute(
-                        "INSERT INTO files_enriched (object_id, agent_id, source, project, timestamp, path,"
+                        "INSERT INTO files_enriched (object_id, agent_id, source, project_id, timestamp, path,"
                         " file_name, extension, size, magic_type, mime_type, is_plaintext, is_container, hashes) VALUES"
                         " (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'ASCII text', %s, TRUE, FALSE, '{}')",
                         (
-                            oid, "agent-content", project.s1, project.name, T0 + timedelta(hours=20, minutes=n),
+                            oid, "agent-content", project.s1, project.id, T0 + timedelta(hours=20, minutes=n),
                             path, f"{key}.txt", ".txt", sum(len(c) for c in chunks),
                             "text/plain",
                         ),

@@ -31,7 +31,6 @@ OID = UUID("00000000-0000-0000-0000-0000000000aa")
 GUID = "030201000504070608090A0B0C0D0E0F"
 CV = CodeViewInfo(guid=GUID, age=1, pdb_name="Gadget.pdb", symbol_key=f"Gadget.pdb/{GUID}1/Gadget.pdb")
 PE_MAGIC = "PE32+ executable (DLL) (console) x86-64, for MS Windows"
-PROJECT = "p1"
 PROJECT_ID = UUID("00000000-0000-0000-0000-0000000000bb")
 SCRATCH = tempfile.mkdtemp(prefix="decompiler-test-")
 
@@ -51,7 +50,7 @@ class FakePool:
         assert "files_enriched" in query
         if self.magic is None:
             return None
-        return {"file_name": "Gadget Lib.dll", "magic_type": self.magic, "project": PROJECT, "project_id": PROJECT_ID}
+        return {"file_name": "Gadget Lib.dll", "magic_type": self.magic, "project_id": PROJECT_ID}
 
     async def fetchval(self, query, object_id, module):
         assert module == "pe"
@@ -68,8 +67,8 @@ class FakeStorage:
         self.uploaded_from: list[str] = []
 
     @asynccontextmanager
-    async def download(self, file_uuid, *, project):
-        assert project == PROJECT
+    async def download(self, file_uuid, *, project_id):
+        assert project_id == PROJECT_ID
         if "download" in self.fail:
             raise ConnectionError("s3 down")
         with tempfile.NamedTemporaryFile() as f:
@@ -78,8 +77,8 @@ class FakeStorage:
             self.downloaded.append(f.name)
             yield f
 
-    async def upload_file(self, file_path, *, project):
-        assert project == PROJECT
+    async def upload_file(self, file_path, *, project_id):
+        assert project_id == PROJECT_ID
         self.uploaded_from.append(file_path)
         if "upload" in self.fail:
             raise ConnectionError("s3 down")
@@ -159,7 +158,7 @@ def by_type(result):
 @pytest.mark.asyncio
 async def test_pe_with_pdb_from_a_store(store, tmp_path):
     run, storage, backend = make(cache=PdbCache(tmp_path / "cache", 10 * 1024 * 1024))
-    result = await run.run(DecompileRequest(object_id=OID, project=PROJECT, decompiler="kuna"))
+    result = await run.run(DecompileRequest(object_id=OID, project_id=PROJECT_ID, decompiler="kuna"))
 
     assert result.status == "completed" and store["calls"] == 1
     ((binary, pdb),) = backend.calls
@@ -185,8 +184,8 @@ async def test_pe_with_pdb_from_a_store(store, tmp_path):
 @pytest.mark.asyncio
 async def test_a_cached_pdb_is_used_without_querying_stores(store, tmp_path):
     run, storage, backend = make(cache=PdbCache(tmp_path / "cache", 10 * 1024 * 1024))
-    await run.run(DecompileRequest(object_id=OID, project=PROJECT, decompiler="kuna"))
-    second = await run.run(DecompileRequest(object_id=OID, project=PROJECT, decompiler="kuna"))
+    await run.run(DecompileRequest(object_id=OID, project_id=PROJECT_ID, decompiler="kuna"))
+    second = await run.run(DecompileRequest(object_id=OID, project_id=PROJECT_ID, decompiler="kuna"))
     assert store["calls"] == 1  # not queried again
     assert backend.calls[-1][1] == tmp_path / "cache" / "Gadget.pdb" / f"{GUID}1" / "Gadget.pdb"
     assert second.symbols.cached is True and second.symbols.store == "Microsoft"
@@ -196,18 +195,18 @@ async def test_a_cached_pdb_is_used_without_querying_stores(store, tmp_path):
 @pytest.mark.asyncio
 async def test_another_build_is_not_served_from_the_cache(store, tmp_path):
     run, _, _ = make(cache=PdbCache(tmp_path / "cache", 10 * 1024 * 1024))
-    await run.run(DecompileRequest(object_id=OID, project=PROJECT, decompiler="kuna"))
+    await run.run(DecompileRequest(object_id=OID, project_id=PROJECT_ID, decompiler="kuna"))
     other = CodeViewInfo(guid=GUID, age=2, pdb_name="Gadget.pdb", symbol_key=f"Gadget.pdb/{GUID}2/Gadget.pdb")
     run.pool = FakePool(codeview=other.model_dump())
-    result = await run.run(DecompileRequest(object_id=OID, project=PROJECT, decompiler="kuna"))
+    result = await run.run(DecompileRequest(object_id=OID, project_id=PROJECT_ID, decompiler="kuna"))
     assert store["calls"] == 2 and result.symbols.cached is False
 
 
 @pytest.mark.asyncio
 async def test_without_a_cache_every_run_queries_the_stores(store):
     run, _, backend = make()
-    await run.run(DecompileRequest(object_id=OID, project=PROJECT, decompiler="kuna"))
-    await run.run(DecompileRequest(object_id=OID, project=PROJECT, decompiler="kuna"))
+    await run.run(DecompileRequest(object_id=OID, project_id=PROJECT_ID, decompiler="kuna"))
+    await run.run(DecompileRequest(object_id=OID, project_id=PROJECT_ID, decompiler="kuna"))
     assert store["calls"] == 2 and all(pdb is not None for _, pdb in backend.calls)
 
 
@@ -215,8 +214,10 @@ async def test_without_a_cache_every_run_queries_the_stores(store):
 async def test_symbols_off_queries_and_applies_nothing(store, tmp_path):
     cache = PdbCache(tmp_path / "cache", 10 * 1024 * 1024)
     run, _, backend = make(cache=cache)
-    await run.run(DecompileRequest(object_id=OID, project=PROJECT, decompiler="kuna"))
-    result = await run.run(DecompileRequest(object_id=OID, project=PROJECT, decompiler="kuna", resolve_symbols=False))
+    await run.run(DecompileRequest(object_id=OID, project_id=PROJECT_ID, decompiler="kuna"))
+    result = await run.run(
+        DecompileRequest(object_id=OID, project_id=PROJECT_ID, decompiler="kuna", resolve_symbols=False)
+    )
     assert store["calls"] == 1 and backend.calls[-1][1] is None  # no store, no PDB applied, even a cached one
     assert result.symbols.model_dump()["requested"] is False
 
@@ -225,7 +226,7 @@ async def test_symbols_off_queries_and_applies_nothing(store, tmp_path):
 async def test_unresolved_pdb_is_not_an_error(store):
     store["result"] = symbols.Unresolved([("Microsoft", "missing", None)])
     run, _, backend = make()
-    result = await run.run(DecompileRequest(object_id=OID, project=PROJECT, decompiler="kuna"))
+    result = await run.run(DecompileRequest(object_id=OID, project_id=PROJECT_ID, decompiler="kuna"))
     assert result.status == "completed" and len(result.transforms) == 1
     assert backend.calls[0][1] is None and result.symbols.store is None and result.symbols.requested
 
@@ -233,21 +234,21 @@ async def test_unresolved_pdb_is_not_an_error(store):
 @pytest.mark.asyncio
 async def test_pe_without_codeview_skips_stores(store):
     run, _, _ = make(FakePool(codeview=None))
-    result = await run.run(DecompileRequest(object_id=OID, project=PROJECT, decompiler="kuna"))
+    result = await run.run(DecompileRequest(object_id=OID, project_id=PROJECT_ID, decompiler="kuna"))
     assert store["calls"] == 0 and result.status == "completed"
 
 
 @pytest.mark.asyncio
 async def test_elf_never_queries_stores(store):
     run, _, _ = make(FakePool(magic="ELF 64-bit LSB pie executable, x86-64"))
-    result = await run.run(DecompileRequest(object_id=OID, project=PROJECT, decompiler="kuna"))
+    result = await run.run(DecompileRequest(object_id=OID, project_id=PROJECT_ID, decompiler="kuna"))
     assert store["calls"] == 0 and result.symbols is None and result.status == "completed"
 
 
 @pytest.mark.asyncio
 async def test_backend_failure_is_a_failed_run_with_its_log(store):
     run, storage, _ = make(backend=FakeBackend(fail=True))
-    result = await run.run(DecompileRequest(object_id=OID, project=PROJECT, decompiler="kuna"))
+    result = await run.run(DecompileRequest(object_id=OID, project_id=PROJECT_ID, decompiler="kuna"))
     assert result.status == "failed" and "exited with code 2" in result.error
     (log,) = result.transforms
     assert log.type == "decompilation" and log.metadata.status == "failed" and log.metadata.file_name.endswith(".log")
@@ -264,7 +265,7 @@ async def test_backend_failure_is_a_failed_run_with_its_log(store):
 )
 async def test_unsupported_requests_are_failed_runs(store, magic, decompiler, error):
     run, _, backend = make(FakePool(magic=magic))
-    result = await run.run(DecompileRequest(object_id=OID, project=PROJECT, decompiler=decompiler))
+    result = await run.run(DecompileRequest(object_id=OID, project_id=PROJECT_ID, decompiler=decompiler))
     assert result.status == "failed" and error in result.error and backend.calls == []
     assert store["calls"] == 0
 
@@ -273,7 +274,7 @@ async def test_unsupported_requests_are_failed_runs(store, magic, decompiler, er
 async def test_unknown_file_raises_for_redelivery(store):
     run, _, _ = make(FakePool(magic=None))
     with pytest.raises(LookupError):
-        await run.run(DecompileRequest(object_id=OID, project=PROJECT, decompiler="kuna"))
+        await run.run(DecompileRequest(object_id=OID, project_id=PROJECT_ID, decompiler="kuna"))
 
 
 @pytest.mark.parametrize(
@@ -309,7 +310,7 @@ def test_safe_file_name(name, safe):
 async def test_the_run_shows_as_running_with_its_progress(store):
     pool = FakePool()
     run, _, _ = make(pool)
-    result = await run.run(DecompileRequest(object_id=OID, project=PROJECT, decompiler="kuna"))
+    result = await run.run(DecompileRequest(object_id=OID, project_id=PROJECT_ID, decompiler="kuna"))
     assert result.status == "completed"
     assert all(h["status"] == "running" and h["updated_at"].endswith("Z") for h in pool.heartbeats)
     phases = [h["progress"]["phase"] for h in pool.heartbeats]
@@ -325,7 +326,7 @@ async def test_the_run_shows_as_running_with_its_progress(store):
 async def test_a_run_without_symbols_starts_decompiling(store):
     pool = FakePool(magic="ELF 64-bit LSB executable, x86-64")
     run, _, _ = make(pool)
-    await run.run(DecompileRequest(object_id=OID, project=PROJECT, decompiler="kuna"))
+    await run.run(DecompileRequest(object_id=OID, project_id=PROJECT_ID, decompiler="kuna"))
     assert pool.heartbeats[0]["progress"] == {"phase": "decompiling"}
 
 
@@ -338,21 +339,23 @@ async def test_a_failed_progress_write_does_not_fail_the_run(store):
             raise asyncpg.PostgresConnectionError("gone")
 
     run, _, _ = make(BrokenPool())
-    assert (await run.run(DecompileRequest(object_id=OID, project=PROJECT, decompiler="kuna"))).status == "completed"
+    assert (
+        await run.run(DecompileRequest(object_id=OID, project_id=PROJECT_ID, decompiler="kuna"))
+    ).status == "completed"
 
 
 @pytest.mark.asyncio
 async def test_unsupported_requests_write_no_progress(store):
     pool = FakePool(magic="ASCII text")
     run, _, _ = make(pool)
-    assert (await run.run(DecompileRequest(object_id=OID, project=PROJECT, decompiler="kuna"))).status == "failed"
+    assert (await run.run(DecompileRequest(object_id=OID, project_id=PROJECT_ID, decompiler="kuna"))).status == "failed"
     assert pool.heartbeats == []
 
 
 @pytest.mark.asyncio
 async def test_the_zip_is_submitted_as_a_file_of_its_own(store):
     run, storage, _ = make(FakePool(magic="ELF 64-bit LSB executable, x86-64"))
-    result = await run.run(DecompileRequest(object_id=OID, project=PROJECT, decompiler="kuna"))
+    result = await run.run(DecompileRequest(object_id=OID, project_id=PROJECT_ID, decompiler="kuna"))
     (derived,) = result.derived_files
     archive = by_type(result)["decompilation"]
     assert derived.object_id == archive.object_id  # the transform's View button opens the file's page
@@ -369,7 +372,7 @@ async def test_the_zip_is_submitted_as_a_file_of_its_own(store):
 @pytest.mark.asyncio
 async def test_a_failed_run_submits_no_file(store):
     run, _, _ = make(backend=FakeBackend(fail=True))
-    result = await run.run(DecompileRequest(object_id=OID, project=PROJECT, decompiler="kuna"))
+    result = await run.run(DecompileRequest(object_id=OID, project_id=PROJECT_ID, decompiler="kuna"))
     assert result.status == "failed" and result.derived_files == []
 
 
@@ -377,7 +380,7 @@ async def test_a_failed_run_submits_no_file(store):
 async def test_options_take_their_defaults_and_are_recorded(store):
     run, _, backend = make(FakePool(magic="ELF 64-bit LSB executable, x86-64"))
     result = await run.run(
-        DecompileRequest(object_id=OID, project=PROJECT, decompiler="kuna", options={"mode": "fast"})
+        DecompileRequest(object_id=OID, project_id=PROJECT_ID, decompiler="kuna", options={"mode": "fast"})
     )
     assert backend.options_seen == [{"mode": "fast", "language": "auto"}]
     assert result.transforms[0].metadata.options == {"mode": "fast", "language": "auto"}
@@ -387,7 +390,7 @@ async def test_options_take_their_defaults_and_are_recorded(store):
 async def test_the_options_as_they_took_effect_are_recorded(store):
     backend = FakeBackend(options_used={"mode": "auto", "language": "c"})  # auto resolved to C
     run, _, _ = make(FakePool(magic="ELF 64-bit LSB executable, x86-64"), backend=backend)
-    result = await run.run(DecompileRequest(object_id=OID, project=PROJECT, decompiler="kuna"))
+    result = await run.run(DecompileRequest(object_id=OID, project_id=PROJECT_ID, decompiler="kuna"))
     assert result.transforms[0].metadata.options == {"mode": "auto", "language": "c"}
 
 
@@ -398,7 +401,7 @@ async def test_the_options_as_they_took_effect_are_recorded(store):
 )
 async def test_invalid_options_are_a_failed_run(store, options, error):
     run, _, backend = make(FakePool(magic="ELF 64-bit LSB executable, x86-64"))
-    result = await run.run(DecompileRequest(object_id=OID, project=PROJECT, decompiler="kuna", options=options))
+    result = await run.run(DecompileRequest(object_id=OID, project_id=PROJECT_ID, decompiler="kuna", options=options))
     assert result.status == "failed" and error in result.error and backend.calls == []
 
 
@@ -406,7 +409,7 @@ async def test_invalid_options_are_a_failed_run(store, options, error):
 async def test_a_failed_run_records_its_options(store):
     run, _, _ = make(backend=FakeBackend(fail=True))
     result = await run.run(
-        DecompileRequest(object_id=OID, project=PROJECT, decompiler="kuna", options={"language": "rust"})
+        DecompileRequest(object_id=OID, project_id=PROJECT_ID, decompiler="kuna", options={"language": "rust"})
     )
     assert result.transforms[0].metadata.options == {"mode": "auto", "language": "rust"}
 
@@ -420,7 +423,7 @@ async def test_each_stores_answer_is_recorded_when_no_pdb_is_found(store):
         ]
     )
     run, _, _ = make()
-    result = await run.run(DecompileRequest(object_id=OID, project=PROJECT, decompiler="kuna"))
+    result = await run.run(DecompileRequest(object_id=OID, project_id=PROJECT_ID, decompiler="kuna"))
     corp, microsoft = result.symbols.lookups
     assert (corp.store, corp.status, corp.error) == ("Corp", "missing", None)
     assert (microsoft.store, microsoft.status) == ("Microsoft", "blocked") and len(microsoft.error) == 500
@@ -431,21 +434,23 @@ async def test_each_stores_answer_is_recorded_when_no_pdb_is_found(store):
 async def test_no_enabled_store_is_recorded_as_no_lookups(store):
     store["result"] = symbols.Unresolved([])
     run, _, _ = make()
-    result = await run.run(DecompileRequest(object_id=OID, project=PROJECT, decompiler="kuna"))
+    result = await run.run(DecompileRequest(object_id=OID, project_id=PROJECT_ID, decompiler="kuna"))
     assert result.symbols.lookups == [] and result.symbols.store is None
 
 
 @pytest.mark.asyncio
 async def test_a_found_pdb_records_no_lookups(store):
     run, _, _ = make()
-    assert (await run.run(DecompileRequest(object_id=OID, project=PROJECT, decompiler="kuna"))).symbols.lookups is None
+    assert (
+        await run.run(DecompileRequest(object_id=OID, project_id=PROJECT_ID, decompiler="kuna"))
+    ).symbols.lookups is None
 
 
 @pytest.mark.asyncio
 async def test_the_binary_is_copied_and_the_download_deleted(store):
     run, storage, backend = make()
     storage.objects[OID] = b"MZ the binary"
-    await run.run(DecompileRequest(object_id=OID, project=PROJECT, decompiler="kuna", resolve_symbols=False))
+    await run.run(DecompileRequest(object_id=OID, project_id=PROJECT_ID, decompiler="kuna", resolve_symbols=False))
     ((binary, _),) = backend.calls
     assert binary.name == "Gadget_Lib.dll"
     assert storage.downloaded and not any(Path(p).exists() for p in storage.downloaded)
@@ -457,15 +462,15 @@ async def test_a_storage_failure_raises_for_redelivery(store, step):
     run, storage, backend = make()
     storage.fail.add(step)
     with pytest.raises(ConnectionError):
-        await run.run(DecompileRequest(object_id=OID, project=PROJECT, decompiler="kuna"))
+        await run.run(DecompileRequest(object_id=OID, project_id=PROJECT_ID, decompiler="kuna"))
     assert bool(backend.calls) == (step == "upload")  # a failed download never reaches the backend
 
 
 @pytest.mark.asyncio
 async def test_a_run_works_in_its_projects_scratch_directory_and_cleans_up(store):
     run, storage, _ = make()
-    result = await run.run(DecompileRequest(object_id=OID, project=PROJECT, decompiler="kuna"))
-    assert result.project == PROJECT
+    result = await run.run(DecompileRequest(object_id=OID, project_id=PROJECT_ID, decompiler="kuna"))
+    assert result.project_id == PROJECT_ID
     scratch = Path(SCRATCH) / str(PROJECT_ID)
     assert storage.uploaded_from and all(Path(p).is_relative_to(scratch) for p in storage.uploaded_from)
     assert list(scratch.iterdir()) == []  # the run's directory is removed when it ends
@@ -474,12 +479,14 @@ async def test_a_run_works_in_its_projects_scratch_directory_and_cleans_up(store
 @pytest.mark.asyncio
 async def test_a_failed_run_names_its_project(store):
     run, _, _ = make(backend=FakeBackend(fail=True))
-    assert (await run.run(DecompileRequest(object_id=OID, project=PROJECT, decompiler="kuna"))).project == PROJECT
+    assert (
+        await run.run(DecompileRequest(object_id=OID, project_id=PROJECT_ID, decompiler="kuna"))
+    ).project_id == PROJECT_ID
 
 
 @pytest.mark.asyncio
 async def test_a_request_naming_another_project_is_refused(store):
     run, storage, backend = make()
     with pytest.raises(runner_mod.WrongProjectError):
-        await run.run(DecompileRequest(object_id=OID, project="other", decompiler="kuna"))
+        await run.run(DecompileRequest(object_id=OID, project_id=uuid.uuid4(), decompiler="kuna"))
     assert not backend.calls and not storage.downloaded

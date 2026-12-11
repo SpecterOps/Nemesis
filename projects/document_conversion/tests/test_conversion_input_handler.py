@@ -22,13 +22,15 @@ with patch("common.storage.StorageS3", MagicMock()):  # extract_text creates one
     import document_conversion.subscriptions.conversion_input as handler
 import document_conversion.workflow_manager as wm  # noqa: E402
 
+PROJECT_ID = uuid4()
+
 
 def _file(
     magic_type: str, mime_type: str = "application/octet-stream", file_name: str = "file.bin", is_container=False
 ):
     return SimpleNamespace(
         object_id=uuid4(),
-        project="p1",
+        project_id=PROJECT_ID,
         magic_type=magic_type,
         path="/x/file",
         mime_type=mime_type,
@@ -46,8 +48,8 @@ class _Storage:
         self.downloads = []
 
     @asynccontextmanager
-    async def download(self, object_id, *, project):
-        assert project, "storage calls name the project"
+    async def download(self, object_id, *, project_id):
+        assert project_id, "storage calls name the project"
         self.downloads.append(object_id)
         if self.error is not None:
             raise self.error

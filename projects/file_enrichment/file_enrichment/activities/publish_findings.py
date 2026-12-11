@@ -44,8 +44,8 @@ def _titus_details(raw_data: Any) -> tuple[str | None, str | None, ValidationSta
     return (str(rule_name) if rule_name is not None else None), (str(rule_id) if rule_id else None), status
 
 
-def finding_alert(row: Any, object_id: UUID, project: str, file_path: str) -> FindingAlert:
-    """The FindingAlert for a claimed findings row of a file in PROJECT."""
+def finding_alert(row: Any, object_id: UUID, project_id: UUID, file_path: str) -> FindingAlert:
+    """The FindingAlert for a claimed findings row of a file in project PROJECT_ID."""
     rule_name = rule_id = validation_status = None
     if row["finding_name"].startswith("titus_"):
         rule_name, rule_id, validation_status = _titus_details(row["raw_data"])
@@ -56,7 +56,7 @@ def finding_alert(row: Any, object_id: UUID, project: str, file_path: str) -> Fi
         severity=row["severity"],
         origin_name=row["origin_name"],
         object_id=object_id,
-        project=project,
+        project_id=project_id,
         file_path=file_path,
         rule_name=rule_name,
         rule_id=rule_id,
@@ -111,7 +111,7 @@ async def publish_alerts_for_findings(
     client = global_vars.get_dapr_client()
     file_path = file_enriched.path or "UNKNOWN"
     for row in findings:
-        alert = finding_alert(row, file_enriched.object_id, file_enriched.project, file_path)
+        alert = finding_alert(row, file_enriched.object_id, file_enriched.project_id, file_path)
         try:
             await client.publish_event(
                 pubsub_name=ALERTING_PUBSUB,

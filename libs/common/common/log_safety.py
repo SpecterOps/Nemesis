@@ -12,7 +12,8 @@ data and is neither redacted nor checked.
   when a log or span call passes one.
 - ``format_exception_safely``: a traceback without exception messages (which can carry a path or content): where
   the error was raised and its class, nothing else.
-- ``safe_url_path``: a request path without its query string and with project names replaced, for access logs.
+- ``safe_url_path``: a request path without its query string, and with a project segment that isn't an id replaced,
+  for access logs.
 - ``mask``: the first two characters of a value, for the rare log line that must tell two values apart.
 """
 
@@ -184,12 +185,15 @@ def format_exception_safely(error: BaseException) -> str:
     return "".join(parts).rstrip("\n")
 
 
-_PROJECT_SEGMENT = re.compile(r"(/projects/)[^/?#]+")
+# A /projects/ segment that isn't a project id (a UUID) may be a project's name
+_PROJECT_SEGMENT = re.compile(
+    r"(/projects/)(?![0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?:[/?#]|$))[^/?#]+"
+)
 
 
 def safe_url_path(path: str) -> str:
     """A request path fit for an access log: no query string (it can carry a file name) and no project name
-    (``/projects/<name>/...`` becomes ``/projects/{project}/...``)."""
+    (``/projects/<id>/...`` stays; any other ``/projects/<segment>/...`` becomes ``/projects/{project}/...``)."""
     return _PROJECT_SEGMENT.sub(r"\1{project}", path.split("?", 1)[0].split("#", 1)[0])
 
 

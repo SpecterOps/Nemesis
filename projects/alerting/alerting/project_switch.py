@@ -1,4 +1,4 @@
-"""Whether a project's alerts may be sent out.
+"""Whether a project's alerts may be sent out, and the project's name for their text.
 
 Alerts carry project data (finding names, file paths) to the deployment's alert channels, outside Nemesis. They go
 out only for projects whose alert notifications are switched on, for the deployment and in the project
@@ -12,6 +12,7 @@ from typing import Any
 from common.auth.access import switched_on
 from common.db import create_connection_pool
 from common.logger import get_logger
+from common.projects import parse_project_id
 from common.workspaces import ALERTS
 from dapr.aio.clients import DaprClient as AsyncDaprClient
 
@@ -30,16 +31,29 @@ async def _get_pool() -> Any:
     return _pool
 
 
-async def alerts_on(project: str | None) -> bool:
-    """True when alerts may be sent for PROJECT. No project, or no answer from the database: False (nothing is
-    sent rather than something that may not be)."""
-    if not project:
+async def alerts_on(project_id: object) -> bool:
+    """True when alerts may be sent for project PROJECT_ID (a UUID or its string form). No project, or no answer
+    from the database: False (nothing is sent rather than something that may not be)."""
+    parsed = parse_project_id(project_id)
+    if parsed is None:
         return False
     try:
-        return await switched_on(await _get_pool(), ALERTS.name, project)
+        return await switched_on(await _get_pool(), ALERTS.name, parsed)
     except Exception as e:
         logger.warning("Could not read the project's alert switch: not alerting", error=type(e).__name__)
         return False
+
+
+async def read_project_name(project_id: object) -> str | None:
+    """The current name of project PROJECT_ID, for an alert's text; None when unknown or unreadable."""
+    parsed = parse_project_id(project_id)
+    if parsed is None:
+        return None
+    try:
+        return await (await _get_pool()).fetchval("SELECT name FROM projects WHERE id = $1", parsed)
+    except Exception as e:
+        logger.warning("Could not read the project's name", error=type(e).__name__)
+        return None
 
 
 async def close_pool() -> None:

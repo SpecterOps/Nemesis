@@ -99,11 +99,11 @@ class Accounts:
 
     def set_role(self, name: str | None) -> None:
         """The account's grant in project A now gives the project role NAME (None: no grant at all)."""
-        project = self.pg.world.a.name
-        self.sql("DELETE FROM auth.grants WHERE user_id = %s AND project = %s", (self.user_id, project))
+        project = str(self.pg.world.a.id)
+        self.sql("DELETE FROM auth.grants WHERE user_id = %s AND project_id = %s", (self.user_id, project))
         if name is not None:
             self.sql(
-                "INSERT INTO auth.grants (project, user_id, role_id) "
+                "INSERT INTO auth.grants (project_id, user_id, role_id) "
                 "VALUES (%s, %s, (SELECT id FROM auth.roles WHERE name = %s AND kind = 'project'))",
                 (project, self.user_id, name),
             )
@@ -263,7 +263,7 @@ def test_session_and_provider_tokens_resolve_to_the_same_user_as_the_api_token(c
     assert answers["session"] == answers["api"] == answers["provider"]
     total, rows = answers["api"]
     assert total == len(rows) > 0
-    assert {r["project"] for r in rows} == {w.a.name}  # user a belongs to project A only
+    assert {r["project_id"] for r in rows} == {str(w.a.id)}  # user a belongs to project A only
 
 
 def test_a_provider_token_the_provider_does_not_vouch_for_is_refused(client, accounts):

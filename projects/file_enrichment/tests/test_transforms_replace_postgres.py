@@ -16,17 +16,20 @@ with patch("common.storage.StorageS3", MagicMock()):
     import file_enrichment.activities.enrichment_modules as enrichment_modules
     import file_enrichment.global_vars as global_vars
 
+PROJECT_ID = uuid.UUID("00000000-0000-0000-0000-0000000000f3")
 DSN = os.getenv("NEMESIS_TEST_POSTGRES_DSN")
 pytestmark = pytest.mark.skipif(not DSN, reason="NEMESIS_TEST_POSTGRES_DSN not set")
 
 
 async def add_file(pool, object_id):
     async with pool.acquire() as conn:
-        await conn.execute("INSERT INTO projects (name) VALUES ('transforms-test') ON CONFLICT DO NOTHING")
         await conn.execute(
-            "INSERT INTO files_enriched (object_id, agent_id, source, project, timestamp, path, file_name,"
+            "INSERT INTO projects (id, name) VALUES ('00000000-0000-0000-0000-0000000000f3', 'transforms-test') ON CONFLICT DO NOTHING"
+        )
+        await conn.execute(
+            "INSERT INTO files_enriched (object_id, agent_id, source, project_id, timestamp, path, file_name,"
             " size, magic_type, mime_type, is_plaintext, is_container, hashes)"
-            " VALUES ($1, 'a', 'host://x', 'transforms-test', now(), '/x/a', 'a', 1,"
+            " VALUES ($1, 'a', 'host://x', '00000000-0000-0000-0000-0000000000f3', now(), '/x/a', 'a', 1,"
             " 'text', 'text/plain', true, false, $2)",
             object_id,
             '{"md5": "0", "sha1": "0", "sha256": "0"}',
@@ -43,7 +46,7 @@ async def env(monkeypatch):
     await add_file(pool, object_id)
     yield pool, storage, object_id
     async with pool.acquire() as conn:
-        await conn.execute("DELETE FROM files_enriched WHERE project = 'transforms-test'")
+        await conn.execute("DELETE FROM files_enriched WHERE project_id = '00000000-0000-0000-0000-0000000000f3'")
     await pool.close()
 
 
@@ -68,21 +71,21 @@ async def transform_ids(pool, object_id, module=None):
 async def test_rerun_replaces_the_modules_transforms_and_deletes_the_old_file(env):
     pool, storage, object_id = env
     first, second = uuid.uuid4(), uuid.uuid4()
-    await enrichment_modules.store_enrichment_results(object_id, "mod_a", result("mod_a", first), "transforms-test")
+    await enrichment_modules.store_enrichment_results(object_id, "mod_a", result("mod_a", first), PROJECT_ID)
     await enrichment_modules.store_enrichment_results(
-        object_id, "mod_a", result("mod_a", second), "transforms-test"
+        object_id, "mod_a", result("mod_a", second), PROJECT_ID
     )  # replay / re-run
     assert await transform_ids(pool, object_id) == {second}
-    storage.delete_object.assert_awaited_once_with(first, project="transforms-test")
+    storage.delete_object.assert_awaited_once_with(first, project_id=PROJECT_ID)
 
 
 @pytest.mark.asyncio
 async def test_other_modules_transforms_are_untouched(env):
     pool, _storage, object_id = env
     a, b, a2 = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
-    await enrichment_modules.store_enrichment_results(object_id, "mod_a", result("mod_a", a), "transforms-test")
-    await enrichment_modules.store_enrichment_results(object_id, "mod_b", result("mod_b", b), "transforms-test")
-    await enrichment_modules.store_enrichment_results(object_id, "mod_a", result("mod_a", a2), "transforms-test")
+    await enrichment_modules.store_enrichment_results(object_id, "mod_a", result("mod_a", a), PROJECT_ID)
+    await enrichment_modules.store_enrichment_results(object_id, "mod_b", result("mod_b", b), PROJECT_ID)
+    await enrichment_modules.store_enrichment_results(object_id, "mod_a", result("mod_a", a2), PROJECT_ID)
     assert await transform_ids(pool, object_id, "mod_b") == {b}
     assert await transform_ids(pool, object_id, "mod_a") == {a2}
 
@@ -91,11 +94,9 @@ async def test_other_modules_transforms_are_untouched(env):
 async def test_same_output_kept_and_files_still_in_use_are_not_deleted(env):
     pool, storage, object_id = env
     kept, published = uuid.uuid4(), uuid.uuid4()
-    await enrichment_modules.store_enrichment_results(
-        object_id, "mod_a", result("mod_a", kept, published), "transforms-test"
-    )
+    await enrichment_modules.store_enrichment_results(object_id, "mod_a", result("mod_a", kept, published), PROJECT_ID)
     await add_file(pool, published)  # this output was also submitted as a file of its own
-    await enrichment_modules.store_enrichment_results(object_id, "mod_a", result("mod_a", kept), "transforms-test")
+    await enrichment_modules.store_enrichment_results(object_id, "mod_a", result("mod_a", kept), PROJECT_ID)
     assert await transform_ids(pool, object_id) == {kept}
     storage.delete_object.assert_not_awaited()
 
@@ -104,9 +105,7 @@ async def test_same_output_kept_and_files_still_in_use_are_not_deleted(env):
 async def test_a_failed_file_delete_does_not_fail_the_store(env):
     pool, storage, object_id = env
     storage.delete_object.side_effect = RuntimeError("seaweedfs down")
-    await enrichment_modules.store_enrichment_results(
-        object_id, "mod_a", result("mod_a", uuid.uuid4()), "transforms-test"
-    )
+    await enrichment_modules.store_enrichment_results(object_id, "mod_a", result("mod_a", uuid.uuid4()), PROJECT_ID)
     new = uuid.uuid4()
-    await enrichment_modules.store_enrichment_results(object_id, "mod_a", result("mod_a", new), "transforms-test")
+    await enrichment_modules.store_enrichment_results(object_id, "mod_a", result("mod_a", new), PROJECT_ID)
     assert await transform_ids(pool, object_id) == {new}

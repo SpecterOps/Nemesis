@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import aiohttp
 import pytest
@@ -34,6 +34,9 @@ from nemesis_cli.stage1_connector.download_monitor import OutflankDownloadMonito
 from nemesis_cli.stage1_connector.download_processor import OutflankDownloadProcessor
 from nemesis_cli.stage1_connector.outflankc2_client import Download as OutflankDownload
 from nemesis_cli.stage1_connector.outflankc2_client import OutflankC2Client
+
+PROJECT_ID = UUID("6d4f2c1e-8b3a-4f5d-9e7c-1a2b3c4d5e6f")
+
 
 COLLECTED = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 
@@ -87,7 +90,7 @@ class Harness:
             self.processor = CobaltStrikeDownloadProcessor(
                 tmp_path / "db",
                 self.nemesis,
-                "proj",
+                PROJECT_ID,
                 cobalt_strike=self.c2,
                 max_file_size=max_file_size,
             )
@@ -96,7 +99,7 @@ class Harness:
             self.processor = OutflankDownloadProcessor(
                 tmp_path / "db",
                 self.nemesis,
-                "proj",
+                PROJECT_ID,
                 outflank=self.c2,
                 max_file_size=max_file_size,
             )
@@ -608,7 +611,7 @@ async def test_local_dir_file_appearing_later_is_uploaded(tmp_path):
     downloads.mkdir()
     nemesis = MagicMock()
     nemesis.post_file = AsyncMock(return_value=accepted())
-    processor = OutflankDownloadProcessor(tmp_path / "db", nemesis, "proj", outflank_downloads_dir_path=downloads)
+    processor = OutflankDownloadProcessor(tmp_path / "db", nemesis, PROJECT_ID, outflank_downloads_dir_path=downloads)
     try:
         download = of_download(uid="late")
         await processor.process_outflank_download(download, None)
@@ -631,7 +634,7 @@ async def test_local_dir_oversize_file_is_permanent(tmp_path):
     nemesis = MagicMock()
     nemesis.post_file = AsyncMock()
     processor = OutflankDownloadProcessor(
-        tmp_path / "db", nemesis, "proj", outflank_downloads_dir_path=downloads, max_file_size=10
+        tmp_path / "db", nemesis, PROJECT_ID, outflank_downloads_dir_path=downloads, max_file_size=10
     )
     try:
         download = of_download(uid="big", size=None)

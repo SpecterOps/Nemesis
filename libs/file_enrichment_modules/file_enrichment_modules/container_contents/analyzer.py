@@ -103,7 +103,9 @@ class ContainerContentsAnalyzer(EnrichmentModule):
                 with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as tmp_report:
                     tmp_report.write(summary_content)
                     tmp_report.flush()
-                    summary_object_id = await self.storage.upload_file(tmp_report.name, project=file_enriched.project)
+                    summary_object_id = await self.storage.upload_file(
+                        tmp_report.name, project_id=file_enriched.project_id
+                    )
 
                     transforms.append(
                         Transform(

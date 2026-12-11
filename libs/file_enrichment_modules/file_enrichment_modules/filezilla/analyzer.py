@@ -127,7 +127,7 @@ rule Detect_FileZilla_Config {
             # Fallback to downloading the file itself
             num_bytes = file_enriched.size if file_enriched.size < self.size_limit else self.size_limit
             file_bytes = await self.storage.download_bytes(
-                file_enriched.object_id, length=num_bytes, project=file_enriched.project
+                file_enriched.object_id, length=num_bytes, project_id=file_enriched.project_id
             )
 
         should_run = len(self.yara_rule.scan(file_bytes).matching_rules) > 0
@@ -355,7 +355,7 @@ rule Detect_FileZilla_Config {
                     tmp_display_file.flush()
 
                     display_object_id = await self.storage.upload_file(
-                        tmp_display_file.name, project=file_enriched.project
+                        tmp_display_file.name, project_id=file_enriched.project_id
                     )
 
                     displayable_parsed = Transform(
@@ -391,7 +391,9 @@ rule Detect_FileZilla_Config {
             if file_path:
                 return await self._analyze_filezilla(file_path, file_enriched)
             else:
-                async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
+                async with self.storage.download(
+                    file_enriched.object_id, project_id=file_enriched.project_id
+                ) as temp_file:
                     return await self._analyze_filezilla(temp_file.name, file_enriched)
 
         except Exception:

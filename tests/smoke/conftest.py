@@ -37,10 +37,11 @@ def nemesis(smoke_config):
 
 
 @pytest.fixture(scope="session")
-def project(nemesis):
-    """A fresh project per run, so this run's files are easy to find in the UI. Created first (data can only be
-    submitted to an existing project) and its data deleted afterwards (it holds data, so it can't be deleted)."""
+def project_id(nemesis):
+    """The id of a fresh project per run, so this run's files are easy to find in the UI. Created first (data can
+    only be submitted to an existing project) and its data deleted afterwards (it holds data, so it can't be
+    deleted)."""
     name = f"smoke-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
-    nemesis.create_project(name)
-    yield name
-    nemesis.expunge_project(name)
+    project_id = nemesis.create_project(name)
+    yield project_id
+    nemesis.expunge_project(project_id, name)

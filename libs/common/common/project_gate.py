@@ -10,6 +10,7 @@ for the project then has nothing left to do: its message is acknowledged and dro
 
 import time
 from typing import Any
+from uuid import UUID
 
 # Raised by reject_closed_project() in infra/postgres/01-schema.sql
 CLOSED_PROJECT_SQLSTATE = "NM001"
@@ -35,21 +36,21 @@ class ProjectGate:
     def __init__(self, pool: Any, open_ttl: float = OPEN_TTL_SECONDS) -> None:
         self.pool = pool
         self._open_ttl = open_ttl
-        self._open_until: dict[str, float] = {}
-        self._closed: set[str] = set()
+        self._open_until: dict[UUID, float] = {}
+        self._closed: set[UUID] = set()
 
-    async def is_open(self, project: str) -> bool:
+    async def is_open(self, project_id: UUID) -> bool:
         """False once the project's data is being deleted or is gone. A project that doesn't exist counts as open:
         the write that follows fails on its own, with an error that says so."""
-        if project in self._closed:
+        if project_id in self._closed:
             return False
-        if self._open_until.get(project, 0.0) > time.monotonic():
+        if self._open_until.get(project_id, 0.0) > time.monotonic():
             return True
         async with self.pool.acquire() as conn:
-            state = await conn.fetchval("SELECT state FROM projects WHERE name = $1", project)
+            state = await conn.fetchval("SELECT state FROM projects WHERE id = $1", project_id)
         if state is not None and state != "active":
-            self._closed.add(project)
-            self._open_until.pop(project, None)
+            self._closed.add(project_id)
+            self._open_until.pop(project_id, None)
             return False
-        self._open_until[project] = time.monotonic() + self._open_ttl
+        self._open_until[project_id] = time.monotonic() + self._open_ttl
         return True

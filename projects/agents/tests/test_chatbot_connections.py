@@ -3,6 +3,7 @@
 import asyncio
 import threading
 import time
+import uuid
 from contextlib import AsyncExitStack
 
 import httpx
@@ -180,8 +181,9 @@ def test_a_connection_name_must_be_usable_as_a_tool_prefix(name):
 # --- the request ----------------------------------------------------------------------------------------------
 
 
-def test_web_api_names_the_project_in_the_request():
-    assert ChatbotRequest(message="hi", project="alpha").project == "alpha"
-    assert ChatbotRequest(message="hi").project is None
+def test_web_api_names_the_project_id_in_the_request():
+    project_id = uuid.uuid4()
+    assert ChatbotRequest(message="hi", project_id=str(project_id)).project_id == project_id
+    assert ChatbotRequest(message="hi").project_id is None
     with pytest.raises(ValidationError):
-        ChatbotRequest(message="hi", project="")
+        ChatbotRequest(message="hi", project_id="alpha")

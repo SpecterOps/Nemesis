@@ -12,7 +12,7 @@ from .repositories import EncryptionFilter
 class DpapiManagerProtocol(Protocol):
     """Protocol defining the interface for DPAPI managers.
 
-    All key material is scoped to a project: every operation takes a required ``project`` and never reads, writes or
+    All key material is scoped to a project: every operation takes a required ``project_id`` and never reads, writes or
     decrypts with another project's keys.
     """
 
@@ -24,19 +24,19 @@ class DpapiManagerProtocol(Protocol):
         """Async context manager exit."""
         ...
 
-    async def upsert_masterkey(self, masterkey: MasterKey, *, project: str) -> None:
+    async def upsert_masterkey(self, masterkey: MasterKey, *, project_id: UUID) -> None:
         """Add or update a project's masterkey (encrypted or plaintext)."""
         ...
 
-    async def upsert_domain_backup_key(self, backup_key: DomainBackupKey, *, project: str) -> int:
+    async def upsert_domain_backup_key(self, backup_key: DomainBackupKey, *, project_id: UUID) -> int:
         """Add or update a project's domain backup key."""
         ...
 
-    async def upsert_system_credential(self, cred: DpapiSystemCredential, *, project: str) -> None:
+    async def upsert_system_credential(self, cred: DpapiSystemCredential, *, project_id: UUID) -> None:
         """Add or update a project's DPAPI system credential."""
         ...
 
-    async def decrypt_blob(self, blob: Blob, entropy: bytes | None = None, *, project: str) -> bytes:
+    async def decrypt_blob(self, blob: Blob, entropy: bytes | None = None, *, project_id: UUID) -> bytes:
         """Decrypt a DPAPI blob using the project's masterkeys."""
         ...
 
@@ -44,7 +44,7 @@ class DpapiManagerProtocol(Protocol):
         self,
         guid: UUID | None = None,
         *,
-        project: str,
+        project_id: UUID,
         encryption_filter: EncryptionFilter = EncryptionFilter.ALL,
         backup_key_guid: UUID | None = None,
         masterkey_type: list[MasterKeyType] | None = None,
@@ -63,10 +63,10 @@ class DpapiManagerProtocol(Protocol):
         """
         ...
 
-    async def get_system_credentials(self, *, project: str) -> list[DpapiSystemCredential]:
+    async def get_system_credentials(self, *, project_id: UUID) -> list[DpapiSystemCredential]:
         """Retrieve a project's DPAPI system credential(s)."""
         ...
 
-    async def get_backup_keys(self, guid: UUID | None = None, *, project: str) -> list[DomainBackupKey]:
+    async def get_backup_keys(self, guid: UUID | None = None, *, project_id: UUID) -> list[DomainBackupKey]:
         """Retrieve a project's domain backup key(s)."""
         ...

@@ -148,8 +148,9 @@ does this for you through `NEMESIS_CA_FILE` and `MYTHIC_CA_FILE`, which override
   token to that project, so a leaked token reaches nothing else. Put it in the connector's config as
   `nemesis.credential.token`.
 
-The project given with `--project` (or in a connector's config) must already exist in Nemesis, and the token must
-reach it. `submit` and `monitor` check this once before uploading anything (a token limited to some projects sees
+The project given with `--project` (or in a connector's config) is a project name or id, and must already exist in
+Nemesis and the token must reach it. A name is looked up once (`GET /api/projects?name=<name>`, case-insensitive) with
+the same credentials, and uploads name the project by its id. `submit` and `monitor` check this once before uploading anything (a token limited to some projects sees
 only those) and stop with one message if the project is missing, out of reach or has ended; if Nemesis still refuses an
 upload partway through, the run stops there and reports the server's reason. A token is shown once when it is
 created; revoke it on the same page.
@@ -225,8 +226,8 @@ Options:
   -t, --token TEXT       Nemesis API token (nem_...): create one in the web
                          interface under Settings > API tokens  [env var:
                          NEMESIS_API_TOKEN; required]
-  -j, --project TEXT     Project to submit to: it must exist and the token
-                         must reach it  [required]
+  -j, --project TEXT     Project to submit to, by name or id: it must exist
+                         and the token must reach it  [required]
   -s, --source TEXT      Source name for metadata (e.g., 'host://HOST1')
   -a, --agent-id TEXT    Agent ID for metadata  [default:
                          submitunknown_user@docker-desktop]
@@ -240,7 +241,7 @@ Options:
 | `--recursive` | `false`               | Process subdirectories                                                  |
 | `--workers`   | `10`                  | Number of upload threads                                                |
 | `--token`     | `$NEMESIS_API_TOKEN`  | Nemesis API token (required)                                            |
-| `--project`   | (required)            | Project to submit to: it must exist and the token must reach it         |
+| `--project`   | (required)            | Project to submit to, by name or id: it must exist and the token must reach it |
 | `--source`    | `unknown://unknown`   | Source name (e.g., 'host://HOST1' or 'https://domain.com') for metadata; see note below |
 | `--agent-id`  | `submit<user>@<host>` | Agent ID for metadata                                                   |
 | `--debug`     | `false`               | Enable debug logging                                                    |
@@ -334,7 +335,7 @@ uv run python -m nemesis_cli monitor /path/to/directory
 | ---------------- | ---------------------- | ----------------------------------------------------------------------- |
 | `--host`         | `0.0.0.0:7443`         | Nemesis host and port                                                   |
 | `--token`        | `$NEMESIS_API_TOKEN`   | Nemesis API token (required)                                            |
-| `--project`      | (required)             | Project to submit to: it must exist and the token must reach it         |
+| `--project`      | (required)             | Project to submit to, by name or id: it must exist and the token must reach it |
 | `--source`       | `unknown://unknown`    | Source name (e.g., 'host://HOST1' or 'https://domain.com') for metadata; see note below |
 | `--agent-id`     | `monitor<user>@<host>` | Agent ID for metadata                                                   |
 | `--workers`      | `10`                   | Number of upload threads for initial submission                         |
@@ -357,6 +358,8 @@ example). Without `--config`, the connector looks for `settings_mythic.yaml` in 
 `~/.config/nemesis/` and `/etc/xdg/nemesis/`:
 
 ```yaml
+project: "ASSESS-TEST"  # Nemesis project to upload to, by name or id; a name is looked up once at start
+
 mythic:
   url: "https://mythic.local:7443"
   agent_id: "mythic"  # Identifies this Mythic instance on uploaded files
@@ -473,7 +476,7 @@ cobaltstrike:
       username: "nemesis_bot"
       password: "cobaltstrike_password"
 
-    project: "project name"
+    project: "my-assessment"  # Nemesis project, by name or id; a name is looked up once at start
     agent_id: "cobaltstrike"  # Identifies this Cobalt Strike instance on uploaded files
     poll_interval_sec: 3
     # ca_file: "~/cobaltstrike-ca.pem"  # Optional: trust only these CAs for this server
@@ -529,6 +532,7 @@ outflank:
       username: "nemesis_bot"
       password: "outflank_password"
     agent_id: "stage1"  # Identifies this Outflank instance on uploaded files
+    # project: "my-assessment"  # Optional: Nemesis project, by name or id (default: the one named like the Outflank project)
     # ca_file: "~/stage1-ca.pem"  # Optional: trust only these CAs for this server
 
     # Optional: Read from disk instead of API

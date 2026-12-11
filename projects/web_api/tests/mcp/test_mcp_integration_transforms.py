@@ -158,8 +158,8 @@ def cleanup(pg):
         for p in pg.world.projects:
             conn.execute(
                 "DELETE FROM transforms WHERE module_name LIKE 'mcp:%%' AND object_id IN "
-                "(SELECT object_id FROM files_enriched WHERE project = %s)",
-                (p.name,),
+                "(SELECT object_id FROM files_enriched WHERE project_id = %s)",
+                (p.id,),
             )
 
 
@@ -190,9 +190,11 @@ def test_inline_auto_stores_one_object_and_one_row_as_the_caller(pg, fresh, clea
     }
     r = action_row(action_id)
     assert r["status"] == "executed" and r["policy"] == "auto" and r["username"] == username(pg, "a")
-    assert r["project"] == pg.world.a.name and r["tool_name"] == "add_transform"
+    assert str(r["project_id"]) == str(pg.world.a.id) and r["tool_name"] == "add_transform"
     # Nothing but the action's own event: no file event, so no enrichment starts
-    assert EVENTS == [{"action_id": action_id, "project": pg.world.a.name, "status": "executed", "agent_run_id": None}]
+    assert EVENTS == [
+        {"action_id": action_id, "project_id": str(pg.world.a.id), "status": "executed", "agent_run_id": None}
+    ]
     # get_action reports it, with the transform_object_id to read
     out = pg.call("a", "get_action", action_id=action_id)
     assert out.meta["status"] == "executed"
@@ -261,21 +263,21 @@ def test_a_crafted_username_cannot_replace_another_users_transform(pg, fresh, cl
     crafted = f"{username(pg, 'a')}:text_translation"
     with owner() as conn:
         user_id = conn.execute(
-            "INSERT INTO auth.users (username, role_id) VALUES (%s, (SELECT id FROM auth.roles WHERE name = 'Member' AND kind = 'system'))"
+            "INSERT INTO auth.users (username, role_id) VALUES (%s, (SELECT id FROM auth.roles WHERE name = 'Operator' AND kind = 'system'))"
             " RETURNING id",
             (crafted,),
         ).fetchone()[0]
         conn.execute(
-            "INSERT INTO auth.grants (project, user_id, role_id) VALUES (%s, %s, "
+            "INSERT INTO auth.grants (project_id, user_id, role_id) VALUES (%s, %s, "
             "(SELECT id FROM auth.roles WHERE name = 'Operator' AND kind = 'project'))",
-            (pg.world.a.name, user_id),
+            (str(pg.world.a.id), user_id),
         )
     try:
         mallory = make_principal(
             user_id=user_id,
             username=crafted,
             permissions=who(pg, "a").permissions,
-            active_project=pg.world.a.name,
+            active_project_id=pg.world.a.id,
         )
         arguments = {
             "object_id": oid,
@@ -289,7 +291,9 @@ def test_a_crafted_username_cannot_replace_another_users_transform(pg, fresh, cl
 
         async def run():
             with bound_caller(mallory):
-                return await tool.perform(Execution(action_id=1, principal=mallory, project=pg.world.a.name), arguments)
+                return await tool.perform(
+                    Execution(action_id=1, principal=mallory, project_id=pg.world.a.id), arguments
+                )
 
         done = asyncio.run(run())
         assert done.result["module_name"] == f"mcp:{username(pg, 'a')}%3Atext_translation:x"
@@ -334,7 +338,7 @@ def test_validation_errors(pg, fresh):
 def test_the_insert_runs_as_the_caller_and_row_level_security_refuses_another_project(pg, fresh):
     """perform as user a, for B's file (prepare would have refused it): nothing is attached, and the object stored
     in between is deleted."""
-    a = who(pg, "a", active_project=pg.world.a.name)
+    a = who(pg, "a", active_project_id=pg.world.a.id)
     arguments = {
         "object_id": pg.world.b.oid("notes"),
         "type": "t",
@@ -347,7 +351,7 @@ def test_the_insert_runs_as_the_caller_and_row_level_security_refuses_another_pr
 
     async def run():
         with bound_caller(a):
-            return await tool.perform(Execution(action_id=1, principal=a, project=pg.world.a.name), arguments)
+            return await tool.perform(Execution(action_id=1, principal=a, project_id=pg.world.a.id), arguments)
 
     with pytest.raises(Exception, match="no longer in a project"):
         asyncio.run(run())
@@ -453,7 +457,9 @@ def test_an_upload_attaches_once_and_get_action_follows_it(pg, fresh, cleanup, t
     done = pg.call("a", "get_action", action_id=action_id)
     assert done.meta["status"] == "executed"
     assert json.loads(done.data)["result"]["transform_object_id"] == str(row["transform_object_id"])
-    assert EVENTS == [{"action_id": action_id, "project": pg.world.a.name, "status": "executed", "agent_run_id": None}]
+    assert EVENTS == [
+        {"action_id": action_id, "project_id": str(pg.world.a.id), "status": "executed", "agent_run_id": None}
+    ]
     # The token worked once
     again = test_client.put(f"/transform-uploads/{token}", content=PNG)
     assert again.status_code == 404 and again.json()["detail"] == routes.UPLOAD_NOT_FOUND
@@ -540,14 +546,14 @@ def test_uploads_count_against_the_cap_and_concurrent_calls_cannot_pass_it(pg, f
     name = f"mcpit-upcap-{pg.world.tag}"
     with owner() as conn:
         conn.execute("INSERT INTO auth.users (id, username, role_id) VALUES (%s, %s, "
-                     "(SELECT id FROM auth.roles WHERE name = 'Member' AND kind = 'system'))", (user, name))  # fmt: skip
+                     "(SELECT id FROM auth.roles WHERE name = 'Operator' AND kind = 'system'))", (user, name))  # fmt: skip
         conn.execute(
-            "INSERT INTO auth.grants (project, user_id, role_id) VALUES (%s, %s, "
+            "INSERT INTO auth.grants (project_id, user_id, role_id) VALUES (%s, %s, "
             "(SELECT id FROM auth.roles WHERE name = 'Lead' AND kind = 'project'))",
-            (pg.world.a.name, user),
+            (str(pg.world.a.id), user),
         )
     principal = who(pg, "mgr", user_id=user, username=name)
-    prepared = actions.Prepared({"object_id": pg.world.a.oid("notes")}, pg.world.a.name, "s")
+    prepared = actions.Prepared({"object_id": pg.world.a.oid("notes")}, pg.world.a.id, "s")
     caller = Caller(principal=principal)
     results: list = []
     start = threading.Barrier(10)
@@ -580,7 +586,7 @@ def test_uploads_count_against_the_cap_and_concurrent_calls_cannot_pass_it(pg, f
 
 
 def test_two_live_upload_tokens_cannot_share_a_hash(pg):
-    prepared = actions.Prepared({"object_id": pg.world.a.oid("notes")}, pg.world.a.name, "s")
+    prepared = actions.Prepared({"object_id": pg.world.a.oid("notes")}, pg.world.a.id, "s")
     caller = Caller(principal=who(pg, "a"))
     digest = actions.upload_token_hash("t" * 43)
     actions._record_upload(caller, "add_transform", prepared, 900, digest, 10_000)

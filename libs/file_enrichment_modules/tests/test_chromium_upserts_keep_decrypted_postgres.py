@@ -25,7 +25,8 @@ with patch("common.storage.StorageMinio", MagicMock()):
 DSN = os.getenv("NEMESIS_TEST_POSTGRES_DSN")
 pytestmark = pytest.mark.skipif(not DSN, reason="NEMESIS_TEST_POSTGRES_DSN not set")
 
-PROJECT = "chromium-upsert-test"
+PROJECT_ID = uuid.UUID("5b0d6a5e-3f1c-4b8e-9a51-0c1e2f3a4b5c")
+PROJECT_NAME = "chromium-upsert-test"
 SOURCE = "host://ws01"
 
 
@@ -35,14 +36,14 @@ async def conn():
     await c.execute(
         "TRUNCATE chromium.logins, chromium.cookies, chromium.state_keys, chromium.chrome_keys RESTART IDENTITY CASCADE"
     )
-    await c.execute("INSERT INTO projects (name) VALUES ($1) ON CONFLICT DO NOTHING", PROJECT)
+    await c.execute("INSERT INTO projects (id, name) VALUES ($1, $2) ON CONFLICT DO NOTHING", PROJECT_ID, PROJECT_NAME)
     yield c
     await c.close()
 
 
 def login(*, decrypted: bool, password: str | None, enc: bytes = b"v10-enc", times_used: int = 1):
     return (
-        None, "agent", SOURCE, PROJECT, "alice", "chrome",
+        None, "agent", SOURCE, PROJECT_ID, "alice", "chrome",
         "https://site", "alice@site", "https://site", None, None,
         None, times_used, "dpapi", None,
         None, decrypted, enc, password,
@@ -51,7 +52,7 @@ def login(*, decrypted: bool, password: str | None, enc: bytes = b"v10-enc", tim
 
 def cookie(*, decrypted: bool, value: str | None, enc: bytes = b"v10-enc"):
     return (
-        None, "agent", SOURCE, PROJECT, "alice", "chrome",
+        None, "agent", SOURCE, PROJECT_ID, "alice", "chrome",
         ".site", "sid", "/", None, None, None,
         None, True, True, True, "lax",
         443, "dpapi", None, None,
@@ -61,7 +62,7 @@ def cookie(*, decrypted: bool, value: str | None, enc: bytes = b"v10-enc"):
 
 def state_key(*, dpapi: bytes | None, abe: bytes | None, enc: bytes = b"DPAPI-enc", abe_enc: bytes = b"APPB-enc"):
     return (
-        None, "agent", SOURCE, PROJECT, "alice", "chrome",
+        None, "agent", SOURCE, PROJECT_ID, "alice", "chrome",
         str(uuid.uuid4()), enc, dpapi or b"", dpapi is not None,
         abe_enc, None,
         None, b"", b"",
@@ -70,7 +71,7 @@ def state_key(*, dpapi: bytes | None, abe: bytes | None, enc: bytes = b"DPAPI-en
 
 
 def chrome_key(*, source: str = SOURCE, decrypted: bytes | None, guid: str = "11111111-1111-1111-1111-111111111111"):
-    return (None, "agent", source, PROJECT, guid, b"cng-blob", decrypted, decrypted is not None)
+    return (None, "agent", source, PROJECT_ID, guid, b"cng-blob", decrypted, decrypted is not None)
 
 
 @pytest.mark.asyncio

@@ -12,7 +12,7 @@ from nemesis_cli.collector_state import collector_state_path
 from nemesis_cli.config import CobaltStrikeConfig, Config
 from nemesis_cli.log import setup_logging
 from nemesis_cli.nemesis_client import NemesisClient, PreviewNemesisClient, UploadClient
-from nemesis_cli.preflight import PreflightError, check_nemesis_availability
+from nemesis_cli.preflight import PreflightError, check_nemesis_availability, resolve_project
 
 setup_logging()
 
@@ -77,6 +77,7 @@ async def setup_cobaltstrike_monitor(
     cobaltstrike_config: CobaltStrikeConfig, config: Config, logger: logging.Logger, nemesis_client: UploadClient
 ):
     """Set up and run a single Cobalt Strike manager instance"""
+    project_id = await resolve_project(nemesis_client, cobaltstrike_config.project, logger=logger)
     base_url = str(cobaltstrike_config.url)
     username = cobaltstrike_config.credential.username
     password = cobaltstrike_config.credential.password
@@ -105,7 +106,7 @@ async def setup_cobaltstrike_monitor(
             config.cache_db_path,
             "cobaltstrike",
             base_url,
-            cobaltstrike_config.project,
+            str(project_id),
             cobaltstrike_config.agent_id,
         )
         logger.info("Cobalt Strike connector state database opened")
@@ -114,7 +115,7 @@ async def setup_cobaltstrike_monitor(
         nemesis_file_processor = CobaltStrikeDownloadProcessor(
             state_path,
             nemesis_client,
-            cobaltstrike_config.project,
+            project_id,
             agent_id=cobaltstrike_config.agent_id,
             cobalt_strike=cobaltstrike_client,
             max_file_size=config.nemesis.max_file_size,

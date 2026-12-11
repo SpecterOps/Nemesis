@@ -268,7 +268,7 @@ You can submit files using Nemesis's `submit` CLI tool:
 Uploading a file with curl:
 ```bash
 curl -k -H "Authorization: Bearer $NEMESIS_API_TOKEN" -F "file=@example.txt" \
-        -F 'metadata={"agent_id":"agent123","project":"assess-test","timestamp":"2025-01-29T12:00:00Z","path":"/data/files"}' \
+        -F 'metadata={"agent_id":"agent123","project_id":"00000000-0000-0000-0000-000000000001","timestamp":"2025-01-29T12:00:00Z","path":"/data/files"}' \
         https://nemesis:7443/api/files
 ```
 

@@ -219,6 +219,8 @@ def _one_shape(schema: dict[str, Any]) -> str:
             return "an ISO 8601 date and time (e.g. 2026-01-31T12:00:00Z)"
         if schema.get("format") == "date":
             return "an ISO 8601 date"
+        if schema.get("format") == "uuid":
+            return "an id (a UUID, e.g. 00000000-0000-0000-0000-000000000001)"
         if "maxLength" in schema:
             return f"text of at most {schema['maxLength']} characters"
         return "text"
@@ -329,7 +331,11 @@ def log_call(
         user_id=str(principal.user_id) if principal is not None else None,
         credential_kind=principal.credential.name.lower() if principal is not None else None,
         client=who.client_label if who is not None else None,
-        project_id=who.project_id if who is not None else None,
+        project_id=(
+            str(principal.active_project_id)
+            if principal is not None and principal.active_project_id is not None
+            else None
+        ),
     )
 
 
@@ -358,9 +364,7 @@ class NemesisMcp:
             json_response=True,
             transport_security=self.security,
         )
-        self.endpoint = McpAuth(
-            StreamableHTTPASGIApp(self.mcp.session_manager), resolve, lambda project: actions.project_id_for(project)
-        )
+        self.endpoint = McpAuth(StreamableHTTPASGIApp(self.mcp.session_manager), resolve)
 
     def add_tool(
         self,

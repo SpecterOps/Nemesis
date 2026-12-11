@@ -93,17 +93,17 @@ namespace ILSpyDecompilerService.Services
 
         /// <summary>Builds the published result for one processed assembly.</summary>
         /// <param name="objectId">The analyzed file</param>
-        /// <param name="project">Its project (echoed in the result)</param>
+        /// <param name="projectId">Its project's id (echoed in the result)</param>
         /// <param name="fileName">Its file name (names the decompiled zip)</param>
         /// <param name="analysis">The analysis, or null when it produced nothing usable</param>
         /// <param name="decompilationObjectId">The uploaded decompiled zip, or null when decompilation failed</param>
         public static DotNetEnrichmentResult Build(
-            string objectId, string project, string fileName, AssemblyAnalysis? analysis, string? decompilationObjectId)
+            string objectId, Guid projectId, string fileName, AssemblyAnalysis? analysis, string? decompilationObjectId)
         {
             var result = new DotNetEnrichmentResult
             {
                 ObjectId = objectId,
-                Project = project,
+                ProjectId = projectId,
                 Results = analysis == null ? null : new DotNetResults { InspectAssembly = analysis },
             };
 

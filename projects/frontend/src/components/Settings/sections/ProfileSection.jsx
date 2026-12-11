@@ -7,7 +7,12 @@ import { ActiveProjectSelect } from '@/components/shared/ProjectSelect';
 import { useAuth, useCurrentUser } from '@/contexts/AuthContext';
 import { apiJson } from '@/utils/api';
 
-const ChangePassword = () => {
+/**
+ * The form to replace one's password with the current one. ONCHANGED: called once it is changed (the page shown
+ * before a generated password is replaced then loads the signed-in user again).
+ * @param {{ currentLabel?: string, submitLabel?: string, onChanged?: () => Promise<void> | void }} props
+ */
+export const ChangePassword = ({ currentLabel = 'Current password', submitLabel = 'Change password', onChanged }) => {
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
   const [repeat, setRepeat] = useState('');
@@ -27,6 +32,7 @@ const ChangePassword = () => {
       setNext('');
       setRepeat('');
       setDone(true);
+      await onChanged?.();
     }
   };
 
@@ -35,7 +41,7 @@ const ChangePassword = () => {
       {action.error && <ErrorNotice message={action.error.message} details={action.error.details} />}
       {done && <p role="status" className={successClass}>Password changed. Your other sessions were signed out.</p>}
       <div>
-        <label htmlFor="password-current" className={labelClass}>Current password</label>
+        <label htmlFor="password-current" className={labelClass}>{currentLabel}</label>
         <input id="password-current" type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} className={inputClass} required />
       </div>
       <div>
@@ -47,7 +53,7 @@ const ChangePassword = () => {
         <input id="password-repeat" type="password" autoComplete="new-password" value={repeat} onChange={(e) => setRepeat(e.target.value)} className={inputClass} required aria-invalid={mismatch} />
         {mismatch && <ErrorNotice variant="field" message="The passwords differ." className="mt-1" />}
       </div>
-      <Button kind="primary" type="submit" disabled={action.busy || mismatch || !current || !next}>Change password</Button>
+      <Button kind="primary" type="submit" disabled={action.busy || mismatch || !current || !next}>{submitLabel}</Button>
     </form>
   );
 };

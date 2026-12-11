@@ -1,9 +1,12 @@
-"""Every DPAPI credential request names the project it belongs to (DPAPI key material is scoped per project)."""
+"""Every DPAPI credential request carries the ID of the project it belongs to (DPAPI key material is scoped per project)."""
+
+from uuid import UUID
 
 import pytest
 from common.models2.dpapi import DpapiCredentialRequest
 from pydantic import TypeAdapter, ValidationError
 
+PROJECT_ID = UUID("00000000-0000-0000-0000-0000000000a1")
 SID = "S-1-5-21-1111111111-2222222222-3333333333-1001"
 PAYLOADS = {
     "password": {"type": "password", "value": "pw", "user_sid": SID},
@@ -26,24 +29,24 @@ ADAPTER = TypeAdapter(DpapiCredentialRequest)
 
 
 @pytest.mark.parametrize("credential_type", PAYLOADS)
-def test_project_is_kept(credential_type):
-    request = ADAPTER.validate_python({**PAYLOADS[credential_type], "project": "proj-a"})
+def test_project_id_is_kept(credential_type):
+    request = ADAPTER.validate_python({**PAYLOADS[credential_type], "project_id": str(PROJECT_ID)})
     assert request.type == credential_type
-    assert request.project == "proj-a"
-    assert request.model_dump()["project"] == "proj-a"
+    assert request.project_id == PROJECT_ID
+    assert request.model_dump()["project_id"] == PROJECT_ID
 
 
 @pytest.mark.parametrize("credential_type", PAYLOADS)
-def test_project_is_required(credential_type):
-    with pytest.raises(ValidationError, match="project"):
+def test_project_id_is_required(credential_type):
+    with pytest.raises(ValidationError, match="project_id"):
         ADAPTER.validate_python(PAYLOADS[credential_type])
 
 
-@pytest.mark.parametrize("project", ["", "   ", "\t", None, "p" * 256])
+@pytest.mark.parametrize("project_id", ["", "   ", None, "proj-a", "p" * 256])
 @pytest.mark.parametrize("credential_type", ["password", "dpapi_system", "domain_backup_key"])
-def test_blank_project_is_rejected(credential_type, project):
-    with pytest.raises(ValidationError, match="project"):
-        ADAPTER.validate_python({**PAYLOADS[credential_type], "project": project})
+def test_a_project_id_that_is_not_a_uuid_is_rejected(credential_type, project_id):
+    with pytest.raises(ValidationError, match="project_id"):
+        ADAPTER.validate_python({**PAYLOADS[credential_type], "project_id": project_id})
 
 
 # --- chromium_app_bound_key.source fits chromium.state_keys.source VARCHAR(1000) -------------------------------
@@ -59,7 +62,7 @@ def issues(monkeypatch):
 
 
 def abe(source):
-    return {**PAYLOADS["chromium_app_bound_key"], "project": "p1", "source": source}
+    return {**PAYLOADS["chromium_app_bound_key"], "project_id": str(PROJECT_ID), "source": source}
 
 
 @pytest.mark.parametrize(

@@ -311,13 +311,16 @@ def monitor_main(
             logger.error("The path to monitor is not a folder")
             sys.exit(1)
 
-        # Check the token and project once, rather than failing every file the same way
+        # Check the token and project once, rather than failing every file the same way; a project name is
+        # resolved to its id here, and the id is what every later submission names
         try:
-            if not preflight_access(host, token, project, verify_ssl, ca_file):
-                sys.exit(1)
+            project_id = preflight_access(host, token, project, verify_ssl, ca_file)
         except SubmissionRefused as e:
             print(e, file=sys.stderr)  # the message says what to do (to the person running it, not a log line)
             sys.exit(1)
+        if project_id is None:
+            sys.exit(1)
+        project = str(project_id)
 
         logger.info("Monitoring the folder")
 

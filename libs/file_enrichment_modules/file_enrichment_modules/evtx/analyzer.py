@@ -361,7 +361,7 @@ class EVTXAnalyzer(EnrichmentModule):
                 with open(file_path, "rb") as f:
                     header = f.read(8)
             else:
-                header = await self.storage.download_bytes(object_id, length=8, project=file_enriched.project)
+                header = await self.storage.download_bytes(object_id, length=8, project_id=file_enriched.project_id)
             return header[:8] == self._magic
         except Exception:
             return False
@@ -973,7 +973,7 @@ class EVTXAnalyzer(EnrichmentModule):
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".md", delete=False) as tmp:
             tmp.write(md)
             tmp.flush()
-            summary_id = await self.storage.upload_file(tmp.name, project=file_enriched.project)
+            summary_id = await self.storage.upload_file(tmp.name, project_id=file_enriched.project_id)
 
         result.transforms.append(
             Transform(
@@ -1058,7 +1058,7 @@ class EVTXAnalyzer(EnrichmentModule):
                         ]
                     )
                 tmp_csv.flush()
-                group_csv_id = await self.storage.upload_file(tmp_csv.name, project=file_enriched.project)
+                group_csv_id = await self.storage.upload_file(tmp_csv.name, project_id=file_enriched.project_id)
 
             result.transforms.append(
                 Transform(
@@ -1141,7 +1141,7 @@ class EVTXAnalyzer(EnrichmentModule):
                         ]
                     )
                 tmp_csv.flush()
-                acct_csv_id = await self.storage.upload_file(tmp_csv.name, project=file_enriched.project)
+                acct_csv_id = await self.storage.upload_file(tmp_csv.name, project_id=file_enriched.project_id)
 
             result.transforms.append(
                 Transform(
@@ -1208,7 +1208,7 @@ class EVTXAnalyzer(EnrichmentModule):
                         ]
                     )
                 tmp_csv.flush()
-                task_csv_id = await self.storage.upload_file(tmp_csv.name, project=file_enriched.project)
+                task_csv_id = await self.storage.upload_file(tmp_csv.name, project_id=file_enriched.project_id)
 
             result.transforms.append(
                 Transform(
@@ -1271,7 +1271,7 @@ class EVTXAnalyzer(EnrichmentModule):
                         ]
                     )
                 tmp_csv.flush()
-                explicit_csv_id = await self.storage.upload_file(tmp_csv.name, project=file_enriched.project)
+                explicit_csv_id = await self.storage.upload_file(tmp_csv.name, project_id=file_enriched.project_id)
 
             result.transforms.append(
                 Transform(
@@ -1323,7 +1323,7 @@ class EVTXAnalyzer(EnrichmentModule):
                         ]
                     )
                 tmp_csv.flush()
-                proc_csv_id = await self.storage.upload_file(tmp_csv.name, project=file_enriched.project)
+                proc_csv_id = await self.storage.upload_file(tmp_csv.name, project_id=file_enriched.project_id)
 
             result.transforms.append(
                 Transform(
@@ -1371,13 +1371,13 @@ class EVTXAnalyzer(EnrichmentModule):
                         ) as tmp:
                             tmp.write(text)
                             tmp.flush()
-                            child_id = await self.storage.upload_file(tmp.name, project=file_enriched.project)
+                            child_id = await self.storage.upload_file(tmp.name, project_id=file_enriched.project_id)
 
                         file_message = File(
                             object_id=child_id,
                             agent_id=file_enriched.agent_id,
                             source=file_enriched.source,
-                            project=file_enriched.project,
+                            project_id=file_enriched.project_id,
                             timestamp=file_enriched.timestamp,
                             path=f"{file_enriched.path}/{child_name}",
                             originating_object_id=file_enriched.object_id,
@@ -1426,7 +1426,7 @@ class EVTXAnalyzer(EnrichmentModule):
             if file_path:
                 return await self._analyze_file(file_path, file_enriched)
             else:
-                async with self.storage.download(object_id, project=file_enriched.project) as temp_file:
+                async with self.storage.download(object_id, project_id=file_enriched.project_id) as temp_file:
                     return await self._analyze_file(temp_file.name, file_enriched)
 
         except Exception:

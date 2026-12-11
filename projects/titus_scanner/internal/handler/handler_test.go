@@ -40,13 +40,13 @@ type mockKeys struct {
 	calls atomic.Int32
 }
 
-func (m *mockKeys) Get(_ context.Context, project string, write bool) (objectkeys.Key, error) {
+func (m *mockKeys) Get(_ context.Context, projectID string, write bool) (objectkeys.Key, error) {
 	m.calls.Add(1)
 	if m.err != nil {
 		return objectkeys.Key{}, m.err
 	}
-	if project != "alpha" || write {
-		return objectkeys.Key{}, fmt.Errorf("unexpected key request %q write=%v", project, write)
+	if projectID != testProjectID || write {
+		return objectkeys.Key{}, fmt.Errorf("unexpected key request %q write=%v", projectID, write)
 	}
 	return objectkeys.Key{ProjectID: testProjectID, Key: make([]byte, 32), Active: true}, nil
 }
@@ -113,7 +113,7 @@ func testHandler(t *testing.T, dl *mockDownloader, sc *mockScanner) *Handler {
 func entry(id, objectID string) models.BulkMessageEntry {
 	return models.BulkMessageEntry{
 		EntryID:     id,
-		Event:       models.DaprEvent{Data: models.TitusInput{ObjectID: objectID, Project: "alpha", WorkflowID: "wf", OriginalPath: "/" + objectID}},
+		Event:       models.DaprEvent{Data: models.TitusInput{ObjectID: objectID, ProjectID: testProjectID, WorkflowID: "wf", OriginalPath: "/" + objectID}},
 		ContentType: "application/cloudevents+json",
 	}
 }
@@ -449,13 +449,29 @@ func TestBulk_ScanFailure_RetriesWhenTheReportCantBePublished(t *testing.T) {
 	}
 }
 
-func TestBulk_MissingProject_Drop(t *testing.T) {
+func TestBulk_MissingOrMalformedProjectID_Drop(t *testing.T) {
+	for _, id := range []string{"", "alpha", "0b9c1c7e-6a59"} {
+		h, published := testHandlerCounting(t, okDownloader(), okScanner(2), http.StatusNoContent)
+		keys := &mockKeys{}
+		h.keys = keys
+		e := entry("e1", "obj-1")
+		e.Event.Data.ProjectID = id
+		resp := doBulk(t, h, bulkBody(e))
+		if resp.Statuses[0].Status != "DROP" || keys.calls.Load() != 0 || published.Load() != 0 {
+			t.Errorf("%q: status = %s key requests = %d published = %d, want DROP and nothing asked or published",
+				id, resp.Statuses[0].Status, keys.calls.Load(), published.Load())
+		}
+	}
+}
+
+// An uppercase project id is read in its canonical form, for the key and the published result.
+func TestBulk_UppercaseProjectID_IsCanonicalised(t *testing.T) {
 	h := testHandler(t, okDownloader(), okScanner(2))
 	e := entry("e1", "obj-1")
-	e.Event.Data.Project = ""
+	e.Event.Data.ProjectID = strings.ToUpper(testProjectID)
 	resp := doBulk(t, h, bulkBody(e))
-	if resp.Statuses[0].Status != "DROP" {
-		t.Errorf("status = %s, want DROP", resp.Statuses[0].Status)
+	if resp.Statuses[0].Status != "SUCCESS" {
+		t.Errorf("status = %s, want SUCCESS", resp.Statuses[0].Status)
 	}
 }
 
@@ -483,7 +499,7 @@ func TestBulk_KeyServiceDown_Retry(t *testing.T) {
 	}
 }
 
-// The published result names the input's project (every pub/sub message carries its project).
+// The published result carries the input's project id (every pub/sub message carries its project's id).
 func TestBulk_ResultCarriesTheProject(t *testing.T) {
 	var bodies []string
 	var mu sync.Mutex
@@ -506,8 +522,11 @@ func TestBulk_ResultCarriesTheProject(t *testing.T) {
 	if err := json.Unmarshal([]byte(bodies[0]), &out); err != nil {
 		t.Fatal(err)
 	}
-	if out.Project != "alpha" || out.ObjectID != "obj-1" {
-		t.Errorf("published project = %q object = %q", out.Project, out.ObjectID)
+	if out.ProjectID != testProjectID || out.ObjectID != "obj-1" {
+		t.Errorf("published project_id = %q object = %q", out.ProjectID, out.ObjectID)
+	}
+	if strings.Contains(bodies[0], `"project"`) {
+		t.Errorf("published result has a project name field: %s", bodies[0])
 	}
 }
 
@@ -549,7 +568,7 @@ func TestValidate_ProjectSwitchOff(t *testing.T) {
 
 func TestValidate_FlagAbsentMeansOff(t *testing.T) {
 	body := `{"id":"b","topic":"titus_input","entries":[{"entryId":"e1","contentType":"application/cloudevents+json",` +
-		`"event":{"data":{"object_id":"a","project":"alpha","workflow_id":"wf"}}}]}`
+		`"event":{"data":{"object_id":"a","project_id":"` + testProjectID + `","workflow_id":"wf"}}}]}`
 	got := validateArgs(t, true, body)
 	if len(got) != 1 || got[0] {
 		t.Fatalf("validate = %v, want [false]", got)

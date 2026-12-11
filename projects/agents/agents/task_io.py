@@ -46,7 +46,7 @@ async def read_text_content(storage: StorageS3, conninfo: str, object_id: UUID) 
         if file_enriched.is_plaintext:
             try:
                 file_bytes = await storage.download_bytes(
-                    object_id, length=_max_text_bytes(), project=file_enriched.project
+                    object_id, length=_max_text_bytes(), project_id=file_enriched.project_id
                 )
                 return file_bytes.decode("utf-8", errors="replace")
             except Exception as e:
@@ -59,7 +59,7 @@ async def read_text_content(storage: StorageS3, conninfo: str, object_id: UUID) 
         if transform_object_id:
             try:
                 transform_bytes = await storage.download_bytes(
-                    transform_object_id, length=_max_text_bytes(), project=file_enriched.project
+                    transform_object_id, length=_max_text_bytes(), project_id=file_enriched.project_id
                 )
                 return transform_bytes.decode("utf-8", errors="replace")
             except Exception as e:
@@ -72,10 +72,10 @@ async def read_text_content(storage: StorageS3, conninfo: str, object_id: UUID) 
         return ""
 
 
-async def file_project(conninfo: str, object_id: UUID) -> str:
-    """The project of the enriched file OBJECT_ID (where its derived objects are stored). LookupError if none."""
+async def file_project_id(conninfo: str, object_id: UUID) -> UUID:
+    """The project ID of the enriched file OBJECT_ID (where its derived objects are stored). LookupError if none."""
     async with await psycopg.AsyncConnection.connect(conninfo) as conn:
-        cur = await conn.execute("SELECT project FROM files_enriched WHERE object_id = %s", (object_id,))
+        cur = await conn.execute("SELECT project_id FROM files_enriched WHERE object_id = %s", (object_id,))
         row = await cur.fetchone()
     if row is None:
         raise LookupError(f"file {object_id} is not enriched")
@@ -93,8 +93,8 @@ async def store_markdown_transform(
 ) -> UUID:
     """Upload `text` as a new object (in the file's project) and record it as a `transform_type` transform of
     `object_id`."""
-    project = await file_project(conninfo, object_id)
-    transform_id = await storage.upload(text.encode("utf-8"), project=project)
+    project_id = await file_project_id(conninfo, object_id)
+    transform_id = await storage.upload(text.encode("utf-8"), project_id=project_id)
     async with await psycopg.AsyncConnection.connect(conninfo) as conn:
         await conn.execute(
             INSERT_TRANSFORM,

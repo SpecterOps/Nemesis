@@ -13,9 +13,9 @@ vi.mock('@/utils/api', async (importOriginal) => ({
   apiJson: vi.fn(),
 }));
 
-/** @param {{ enabled?: boolean, project?: string }} props */
-const Badge = ({ enabled = true, project = 'p1' }) => {
-  const count = useWaitingActionCount(enabled, project);
+/** @param {{ enabled?: boolean, projectId?: string }} props */
+const Badge = ({ enabled = true, projectId = 'p1' }) => {
+  const count = useWaitingActionCount(enabled, projectId);
   return <output data-testid="count">{count}</output>;
 };
 

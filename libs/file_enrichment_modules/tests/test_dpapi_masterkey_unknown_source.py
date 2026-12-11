@@ -6,7 +6,11 @@ from unittest.mock import MagicMock, patch
 import pytest
 from file_enrichment_modules.dpapi_masterkey.analyzer import DPAPIMasterkeyAnalyzer
 
-UNKNOWN = SimpleNamespace(source="unknown://unknown", project="p", path="/C:/Users/bob/AppData/Roaming/x")
+from tests.harness.ids import label_uuid
+
+PROJECT_A = label_uuid("proj-a")
+
+UNKNOWN = SimpleNamespace(source="unknown://unknown", project_id=PROJECT_A, path="/C:/Users/bob/AppData/Roaming/x")
 
 
 @pytest.fixture
@@ -47,11 +51,11 @@ async def test_hive_lookup_stays_in_the_masterkey_files_project(analyzer):
             return False
 
     analyzer.asyncpg_pool.acquire = MagicMock(return_value=Ctx())
-    known = SimpleNamespace(source="host://ws01", project="proj-a", path="C:/Users/bob/AppData/Roaming/x")
+    known = SimpleNamespace(source="host://ws01", project_id=PROJECT_A, path="C:/Users/bob/AppData/Roaming/x")
 
     assert await analyzer._find_existing_hive(known, "C:/Windows/System32/Config/SYSTEM") is None
 
     assert len(queries) == 2
     for query, params in queries:
-        assert "project = $3" in query
-        assert params[0] == "host://ws01" and params[2] == "proj-a"
+        assert "project_id = $3" in query
+        assert params[0] == "host://ws01" and params[2] == PROJECT_A

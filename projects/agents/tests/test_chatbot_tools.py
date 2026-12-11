@@ -14,8 +14,9 @@ from common.auth.tokens import TokenKind
 from pydantic_ai import Agent, ModelRetry
 from pydantic_ai.models.test import TestModel
 
+ALPHA, BETA = UUID(int=0xA), UUID(int=0xB)
 ALICE = Principal(
-    UUID(int=1), "alice", "user", "Member", frozenset(), TokenKind.DELEGATED, "c", token_projects=("alpha",)
+    UUID(int=1), "alice", "user", "Operator", frozenset(), TokenKind.DELEGATED, "c", token_project_ids=(ALPHA,)
 )
 
 
@@ -57,7 +58,7 @@ COUNT = DataTool(
     "Count files",
     (
         {"name": "source", "type": "string", "required": False, "description": "a host"},
-        {"name": "active_project", "type": "string", "required": False, "description": "set by Nemesis"},
+        {"name": "active_project_id", "type": "string", "required": False, "description": "set by Nemesis"},
     ),
     to_psycopg("SELECT count(*) AS n FROM files_enriched WHERE ($1::text IS NULL OR source LIKE '%' || $1 || '%')"),
 )
@@ -97,8 +98,8 @@ def test_a_statement_using_an_undeclared_parameter_is_refused(tmp_path):
 
 
 def test_the_active_project_is_set_here_whatever_the_model_sends():
-    assert COUNT.bind({"source": "h", "active_project": "beta"}, "alpha") == {"p1": "h", "p2": "alpha"}
-    assert COUNT.bind({"active_project": "beta"}, None) == {"p1": None, "p2": None}
+    assert COUNT.bind({"source": "h", "active_project_id": str(BETA)}, ALPHA) == {"p1": "h", "p2": ALPHA}
+    assert COUNT.bind({"active_project_id": str(BETA)}, None) == {"p1": None, "p2": None}
 
 
 def test_an_argument_the_tool_does_not_take_is_sent_back_to_the_model():
@@ -110,14 +111,14 @@ def test_a_call_names_the_caller_in_a_read_only_transaction_before_the_query():
     conn = FakeConn([(3,)])
     conn.description = [SimpleNamespace(name="n")]
 
-    rows = chatbot_tools.run_statement(connect_to(conn), ALICE, COUNT.statement, {"p1": None, "p2": "alpha"})
+    rows = chatbot_tools.run_statement(connect_to(conn), ALICE, COUNT.statement, {"p1": None, "p2": ALPHA})
 
     assert rows == [{"n": 3}]
     (read_only, _), (timeout, _), (named, named_params), (query, params) = conn.executed
     assert read_only == "SET TRANSACTION READ ONLY"
     assert timeout.startswith("SET LOCAL statement_timeout")
-    assert "set_config('nemesis.user_id'" in named and named_params == (str(ALICE.user_id), '["alpha"]')
-    assert query == COUNT.statement and params == {"p1": None, "p2": "alpha"}
+    assert "set_config('nemesis.user_id'" in named and named_params == (str(ALICE.user_id), f'["{ALPHA}"]')
+    assert query == COUNT.statement and params == {"p1": None, "p2": ALPHA}
 
 
 def test_a_call_returns_at_most_the_row_cap():
@@ -146,7 +147,7 @@ def test_the_model_never_sees_the_active_project_and_the_tool_reads_as_the_calle
         return [{"n": 1}]
 
     monkeypatch.setattr(chatbot_tools, "run_statement", fake_run)
-    toolset = nemesis_data_toolset(ALICE, "alpha", connect_to(FakeConn([])), tools=(COUNT,))
+    toolset = nemesis_data_toolset(ALICE, ALPHA, connect_to(FakeConn([])), tools=(COUNT,))
     model = TestModel(call_tools=["count-files"])
 
     def pinned(tool_def):
@@ -158,4 +159,4 @@ def test_the_model_never_sees_the_active_project_and_the_tool_reads_as_the_calle
 
     assert ACTIVE_PROJECT_ARG not in seen["schema"]["properties"]
     assert seen["principal"] is ALICE
-    assert seen["params"] == {"p1": "host1", "p2": "alpha"}
+    assert seen["params"] == {"p1": "host1", "p2": ALPHA}

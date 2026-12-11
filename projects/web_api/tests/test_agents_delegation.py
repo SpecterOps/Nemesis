@@ -1,10 +1,12 @@
 """web-api calls the agents service as the user whose request it is carrying out."""
 
 from unittest.mock import AsyncMock, MagicMock
+from uuid import UUID
 
 import httpx
 import pytest
 import web_api.main as main
+from auth_helpers import ALPHA_PROJECT_ID as ALPHA
 from auth_helpers import make_principal, signed_in_as
 from common.auth.permissions import Permission
 from common.auth.tokens import TokenKind, token_hash, token_kind
@@ -88,11 +90,11 @@ def test_an_agent_call_carries_a_token_minted_for_the_caller(as_user, pool, upst
 
 def test_the_token_keeps_the_project_limit_of_the_callers_own_token(as_user, pool, upstream):
     who = make_principal(
-        Permission.ASSISTANTS_RUN_ANALYSIS, projects=("alpha",), credential=TokenKind.API, token_projects=("alpha",)
+        Permission.ASSISTANTS_RUN_ANALYSIS, projects=(ALPHA,), credential=TokenKind.API, token_project_ids=(ALPHA,)
     )
     with signed_in_as(who):
         assert as_user.post("/agents/translate", json={"object_id": OID}).status_code == 200
-    assert stored_token(pool)[3] == ["alpha"]
+    assert stored_token(pool)[3] == [ALPHA]
 
 
 def test_each_call_gets_its_own_token(as_user, pool, upstream):
@@ -142,7 +144,11 @@ def test_no_call_to_the_agents_service_bypasses_the_delegated_token():
 def test_the_chatbot_needs_assistants_chat_in_a_project_the_request_reaches(as_user, pool, upstream):
     """Its tools read as the caller, under the caller's grants: a token limited to a project where the assistants
     are not granted (or switched off) can't use it."""
-    who = make_principal(Permission.ASSISTANTS_CHAT, credential=TokenKind.API, token_projects=("elsewhere",))
+    who = make_principal(
+        Permission.ASSISTANTS_CHAT,
+        credential=TokenKind.API,
+        token_project_ids=(UUID("00000000-0000-0000-0000-0000000000ee"),),
+    )
     with signed_in_as(who):
         response = as_user.post("/chatbot/stream", json={"message": "hi"})
     assert response.status_code == 403 and "assistants:Chat" in response.json()["detail"]
@@ -191,7 +197,7 @@ def test_the_chatbot_stream_goes_out_as_the_caller(as_user, pool, monkeypatch):
     assert token_hash(seen["headers"]["Authorization"].split(" ")[1]) == stored_token(pool)[0]
 
 
-@pytest.mark.parametrize("active", [None, "alpha"])
+@pytest.mark.parametrize("active", [None, ALPHA])
 def test_the_chatbot_answers_from_the_callers_active_project(as_user, pool, monkeypatch, active):
     """The agents get the project the web interface works in, never one named in the request body."""
     seen = {}
@@ -222,8 +228,8 @@ def test_the_chatbot_answers_from_the_callers_active_project(as_user, pool, monk
 
     monkeypatch.setattr(main.httpx, "AsyncClient", FakeClient)
     monkeypatch.setattr(main, "connections_for", lambda principal: [])
-    caller = make_principal(Permission.ASSISTANTS_CHAT, projects=("alpha",), active_project=active)
+    caller = make_principal(Permission.ASSISTANTS_CHAT, projects=(ALPHA,), active_project_id=active)
     with signed_in_as(caller):
-        response = as_user.post("/chatbot/stream", json={"message": "hi", "project": "beta"})
+        response = as_user.post("/chatbot/stream", json={"message": "hi", "project_id": str(UUID(int=0xBE7A))})
     assert response.status_code == 200
-    assert seen["body"]["project"] == active
+    assert seen["body"]["project_id"] == (str(active) if active else None)

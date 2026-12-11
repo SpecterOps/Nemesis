@@ -81,12 +81,12 @@ class LsassDumpParser(EnrichmentModule):
         return "mini dump crash report" in file_enriched.magic_type.lower()
 
     async def _parse_lsass_dump(
-        self, dump_file_path: str, target_hostname: str = "unknown", *, project: str
+        self, dump_file_path: str, target_hostname: str = "unknown", *, project_id: UUID
     ) -> dict | None:
         """Parse an LSASS dump with pypykatz in a resource-limited child process.
 
-        Extracted DPAPI masterkeys are added to the DPAPI store, for `project` only; conflicts with stored masterkeys
-        are returned in the result's "masterkey_conflicts".
+        Extracted DPAPI masterkeys are added to the DPAPI store, for project `project_id` only; conflicts with stored
+        masterkeys are returned in the result's "masterkey_conflicts".
         Returns the result of parsing.parse_lsass_dump, or None if the dump is too large or cannot be parsed in time.
         """
         file_size = os.path.getsize(dump_file_path)
@@ -107,10 +107,10 @@ class LsassDumpParser(EnrichmentModule):
             logger.warning("LSASS dump parsing failed or timed out", error=type(e).__name__)
             return None
 
-        parsed["masterkey_conflicts"] = await self._store_masterkeys(parsed.get("dpapi_masterkeys", []), project)
+        parsed["masterkey_conflicts"] = await self._store_masterkeys(parsed.get("dpapi_masterkeys", []), project_id)
         return parsed
 
-    async def _store_masterkeys(self, dpapi_masterkeys: list[dict], project: str) -> list[dict]:
+    async def _store_masterkeys(self, dpapi_masterkeys: list[dict], project_id: UUID) -> list[dict]:
         """Add the masterkeys extracted from a dump to the DPAPI store.
 
         A plaintext from a dump cannot be checked against the masterkey file without the user's credential, so it is
@@ -134,7 +134,7 @@ class LsassDumpParser(EnrichmentModule):
                     plaintext_key_sha1=plaintext_key_sha1,
                     plaintext_source=PlaintextSource.LSASS if plaintext_key or plaintext_key_sha1 else None,
                 )
-                await self.dpapi_manager.upsert_masterkey(mk, project=project)
+                await self.dpapi_manager.upsert_masterkey(mk, project_id=project_id)
                 logger.info("Inserted masterkey from lsass dump into DPAPI manager", masterkey_guid=entry["guid"])
             except WriteOnceViolationError as e:
                 # The store already holds a different key for this GUID (merging fills NULL fields, so only a
@@ -224,7 +224,7 @@ class LsassDumpParser(EnrichmentModule):
         """
         enrichment_result = EnrichmentResult(module_name=self.name, dependencies=self.dependencies)
 
-        parsed = await self._parse_lsass_dump(file_path, file_enriched.file_name, project=file_enriched.project)
+        parsed = await self._parse_lsass_dump(file_path, file_enriched.file_name, project_id=file_enriched.project_id)
         if parsed is None:
             return None
 
@@ -317,7 +317,7 @@ class LsassDumpParser(EnrichmentModule):
                 tmp_display_file.write(display)
                 tmp_display_file.flush()
 
-                object_id = await self.storage.upload_file(tmp_display_file.name, project=file_enriched.project)
+                object_id = await self.storage.upload_file(tmp_display_file.name, project_id=file_enriched.project_id)
 
                 displayable_parsed = Transform(
                     type="displayable_parsed",
@@ -343,7 +343,7 @@ class LsassDumpParser(EnrichmentModule):
             return await self._analyze_lsass_dump_file(file_path, file_enriched)
         else:
             # Download the file to a temporary location
-            async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
+            async with self.storage.download(file_enriched.object_id, project_id=file_enriched.project_id) as temp_file:
                 return await self._analyze_lsass_dump_file(temp_file.name, file_enriched)
 
 

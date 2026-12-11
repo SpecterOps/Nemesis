@@ -499,7 +499,7 @@ def test_the_dev_idp_file_only_changes_web_api(tmp_path):
     env = web_api["environment"]
     assert env["OIDC_ISSUER_URL"] == "http://idp.nemesis.test:8180/realms/nemesis-dev"
     assert (env["OIDC_CLIENT_ID"], env["OIDC_PROXY_URL"]) == ("nemesis", "")
-    assert set(json.loads(env["OIDC_GROUP_ROLE_MAP"]).values()) == {"Admin", "Manager", "Operator"}
+    assert set(json.loads(env["OIDC_GROUP_ROLE_MAP"]).values()) == {"Admin", "Pm", "Operator"}
     for name, svc in config["services"].items():
         if name != "web-api":
             assert svc == plain["services"][name], name

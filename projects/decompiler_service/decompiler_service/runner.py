@@ -54,8 +54,8 @@ PE_MODULE = "pe"  # the pe enrichment module's key: its results carry "codeview"
 
 
 class Storage(Protocol):
-    def download(self, file_uuid: UUID, *, project: str) -> AbstractAsyncContextManager[Any]: ...
-    async def upload_file(self, file_path: str, *, project: str) -> UUID: ...
+    def download(self, file_uuid: UUID, *, project_id: UUID) -> AbstractAsyncContextManager[Any]: ...
+    async def upload_file(self, file_path: str, *, project_id: UUID) -> UUID: ...
 
 
 @dataclass(frozen=True)
@@ -81,10 +81,9 @@ class WrongProjectError(ValueError):
 
 
 async def _file_info(pool: asyncpg.Pool, object_id: UUID) -> asyncpg.Record | None:
-    """The file's name, type and project (name and ID); None until the file is enriched."""
+    """The file's name, type and project ID; None until the file is enriched."""
     return await pool.fetchrow(
-        "SELECT fe.file_name, fe.magic_type, fe.project, p.id AS project_id FROM files_enriched fe "
-        "JOIN projects p ON p.name = fe.project WHERE fe.object_id = $1",
+        "SELECT file_name, magic_type, project_id FROM files_enriched WHERE object_id = $1",
         object_id,
     )
 
@@ -124,7 +123,7 @@ class Runner:
         info = await _file_info(self.pool, request.object_id)
         if info is None:
             raise LookupError(f"file {request.object_id} is not enriched yet")
-        if info["project"] != request.project:
+        if info["project_id"] != request.project_id:
             raise WrongProjectError("the request names another project than the file's")
         scratch = await asyncio.to_thread(project_scratch_dir, info["project_id"], self.config.scratch_root)
         with tempfile.TemporaryDirectory(prefix="decompile-", dir=scratch) as tmp:
@@ -166,7 +165,7 @@ class Runner:
                     return await self._failed(request, file_name, str(e), e.log, workdir, symbols_info, options)
                 heartbeat.update(DecompilationProgress(phase="finalizing"))
                 archive = await self._upload_archive(
-                    request.project,
+                    request.project_id,
                     backend,
                     output.files,
                     out_dir,
@@ -177,7 +176,7 @@ class Runner:
                 )
             return DecompilerEnrichmentResult(
                 object_id=request.object_id,
-                project=request.project,
+                project_id=request.project_id,
                 module_name="decompiler",
                 decompiler=name,
                 status="completed",
@@ -188,7 +187,7 @@ class Runner:
             )
 
     async def _download(self, request: DecompileRequest, dest: Path) -> None:
-        async with self.storage.download(request.object_id, project=request.project) as temp:
+        async with self.storage.download(request.object_id, project_id=request.project_id) as temp:
             await asyncio.to_thread(shutil.copyfile, temp.name, dest)
 
     async def _symbols(
@@ -226,7 +225,7 @@ class Runner:
 
     async def _upload_archive(
         self,
-        project: str,
+        project_id: UUID,
         backend: DecompilerBackend,
         files: list[OutputFile],
         out_dir: Path,
@@ -240,7 +239,7 @@ class Runner:
         await asyncio.to_thread(_write_zip, archive, files, f"{file_name}.{backend.name}")
         return DecompilerTransform(
             type="decompilation",
-            object_id=await self.storage.upload_file(str(archive), project=project),
+            object_id=await self.storage.upload_file(str(archive), project_id=project_id),
             metadata=DecompilationMetadata(
                 decompiler=backend.name,
                 status="completed",
@@ -266,7 +265,7 @@ class Runner:
         """A failed run: one `decompilation` transform with the run log."""
         log_path = workdir / f"{file_name}.{request.decompiler}.log"
         log_path.write_text(f"Decompilation with {request.decompiler} failed: {error}\n\n{log}", encoding="utf-8")
-        object_id = await self.storage.upload_file(str(log_path), project=request.project)
+        object_id = await self.storage.upload_file(str(log_path), project_id=request.project_id)
         transforms = [
             DecompilerTransform(
                 type="decompilation",
@@ -286,7 +285,7 @@ class Runner:
         ]
         return DecompilerEnrichmentResult(
             object_id=request.object_id,
-            project=request.project,
+            project_id=request.project_id,
             module_name="decompiler",
             decompiler=request.decompiler,
             status="failed",

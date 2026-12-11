@@ -41,7 +41,7 @@ async def process_chromium_history(
         else:
             db_path = (
                 await stack.enter_async_context(
-                    StorageMinio().download(file_enriched.object_id, project=file_enriched.project)
+                    StorageMinio().download(file_enriched.object_id, project_id=file_enriched.project_id)
                 )
             ).name
 
@@ -82,7 +82,7 @@ async def _insert_history_urls(
                     file_enriched.object_id,
                     file_enriched.agent_id,
                     file_enriched.source,
-                    file_enriched.project,
+                    file_enriched.project_id,
                     username,
                     browser,
                     url,
@@ -96,10 +96,10 @@ async def _insert_history_urls(
         async with asyncpg_pool.acquire() as conn:
             insert_sql = """
                 INSERT INTO chromium.history
-                (originating_object_id, agent_id, source, project, username, browser,
+                (originating_object_id, agent_id, source, project_id, username, browser,
                  url, title, visit_count, last_visit_time)
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-                ON CONFLICT (project, source, username, browser, url, title, last_visit_time) WHERE source <> 'unknown://unknown'
+                ON CONFLICT (project_id, source, username, browser, url, title, last_visit_time) WHERE source <> 'unknown://unknown'
                 DO UPDATE SET
                     url = EXCLUDED.url,
                     title = EXCLUDED.title,
@@ -157,7 +157,7 @@ async def _insert_history_downloads(
                     file_enriched.object_id,
                     file_enriched.agent_id,
                     file_enriched.source,
-                    file_enriched.project,
+                    file_enriched.project_id,
                     username,
                     browser,
                     download_url or tab_url,
@@ -172,10 +172,10 @@ async def _insert_history_downloads(
         async with asyncpg_pool.acquire() as conn:
             insert_sql = """
                 INSERT INTO chromium.downloads
-                (originating_object_id, agent_id, source, project, username, browser,
+                (originating_object_id, agent_id, source, project_id, username, browser,
                  url, download_path, start_time, end_time, total_bytes)
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-                ON CONFLICT (project, source, username, browser, url, download_path, start_time) WHERE source <> 'unknown://unknown'
+                ON CONFLICT (project_id, source, username, browser, url, download_path, start_time) WHERE source <> 'unknown://unknown'
                 DO UPDATE SET
                     url = EXCLUDED.url,
                     download_path = EXCLUDED.download_path,

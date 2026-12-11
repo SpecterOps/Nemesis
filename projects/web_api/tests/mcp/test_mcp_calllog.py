@@ -4,7 +4,7 @@ keeps write tools unregistered."""
 import asyncio
 
 import pytest
-from auth_helpers import make_principal
+from auth_helpers import ALPHA_PROJECT_ID, make_principal
 from common.auth.permissions import Permission
 from common.auth.tokens import TokenKind
 from fake_actions import FakeActions
@@ -86,17 +86,16 @@ def test_a_call_logs_one_record_with_who_what_and_how_much(client, tokens):
     assert record["rows"] is None  # this tool renders no rows
 
 
-def test_the_active_project_is_recorded_by_its_id(client, tokens, monkeypatch):
-    from web_api.mcp import actions  # noqa: PLC0415
-
-    monkeypatch.setattr(actions, "project_id_for", lambda project: "id-of-" + project)
+def test_the_active_project_is_recorded_by_its_id(client, tokens):
     _response, records = run(
         client,
         tokens,
         "logged",
-        principal=make_principal(Permission.FILES_LIST, Permission.FILES_VIEW, username="p", active_project="alpha"),
+        principal=make_principal(
+            Permission.FILES_LIST, Permission.FILES_VIEW, username="p", active_project_id=ALPHA_PROJECT_ID
+        ),
     )
-    assert records[0]["project_id"] == "id-of-alpha" and "alpha" not in str(records).replace("id-of-alpha", "")
+    assert records[0]["project_id"] == str(ALPHA_PROJECT_ID)
 
 
 def test_the_row_count_comes_from_the_render_helpers_even_in_a_worker_thread(client, tokens):
@@ -154,7 +153,7 @@ def test_log_arguments_shows_names_and_sizes_and_skips_the_context():
         "password": "7 chars", "limit": 5, "flag": True, "ids": "2 items", "opts": "1 items",
         "unknown_arguments": ["bad?name"],
     }  # fmt: skip
-    assert log_arguments({"project": None, "limit": 5}) == {"limit": 5}
+    assert log_arguments({"project_id": None, "limit": 5}) == {"limit": 5}
     assert log_arguments({"ctx": Context.__new__(Context)}) == {}
 
 
@@ -167,7 +166,7 @@ WRITER = make_principal(Permission.FILES_LIST, Permission.FILES_VIEW, Permission
 
 def _tag_tool(ran: list) -> WriteTool:
     async def prepare(tag: str = "x", api_key: str | None = None) -> Prepared:
-        return Prepared({"tag": tag, "api_key": api_key}, "alpha", f"Tag with {tag}")
+        return Prepared({"tag": tag, "api_key": api_key}, ALPHA_PROJECT_ID, f"Tag with {tag}")
 
     async def perform(execution, arguments) -> Performed:
         ran.append(arguments)

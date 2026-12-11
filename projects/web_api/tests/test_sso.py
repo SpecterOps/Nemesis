@@ -272,13 +272,26 @@ def test_an_account_that_stopped_waiting_meanwhile_is_not_taken():
 
 def test_a_new_user_gets_the_default_role_where_no_group_map_decides():
     db = Db([], [(RID, False)], [(UID,)])
-    sso.resolve_user(db, ISSUER, claims(), config(default_role="Member"))
-    assert db.executed[1][1] == (list(sso.NOT_BY_DEFAULT), "Member") and "users:Manage" in sso.NOT_BY_DEFAULT
+    sso.resolve_user(db, ISSUER, claims(), config(default_role="Operator"))
+    assert db.executed[1][1] == (list(sso.BY_DEFAULT), "Operator")
     assert db.statements("INSERT INTO auth.users")[0][1][-1] == RID
     # With a group map the provider's groups decide, including "no role"
     db = Db([], [(UID,)])
-    sso.resolve_user(db, ISSUER, claims(groups=[]), config(default_role="Member", group_roles={"admins": "Admin"}))
+    sso.resolve_user(db, ISSUER, claims(groups=[]), config(default_role="Operator", group_roles={"admins": "Admin"}))
     assert db.statements("INSERT INTO auth.users")[0][1][-1] is None
+
+
+def test_a_default_role_may_hold_only_what_an_operator_holds_and_creating_projects():
+    """An allowlist: seeing every project, the operations tools, resetting the data, settings and access
+    administration are given to people, and so is any permission added later."""
+    assert set(sso.BY_DEFAULT) == {"tokens:Manage", "connectors:Manage", "projects:Create"}
+    from common.auth.roles import SYSTEM_ROLES
+
+    seeded = {r.name: {p.value for p in r.permissions} for r in SYSTEM_ROLES}
+    assert seeded["Operator"] <= set(sso.BY_DEFAULT)
+    # The others see every project's details at least: not for everyone the provider signs in
+    for name in ("Pm", "Manager", "Support", "Admin"):
+        assert "projects:ViewAll" in seeded[name] - set(sso.BY_DEFAULT), name
 
 
 def test_a_default_role_that_does_not_exist_refuses_the_sign_in():
@@ -698,3 +711,30 @@ def test_an_unusable_provider_is_logged_and_does_not_stop_the_start(monkeypatch)
     monkeypatch.setattr(routes, "logger", log)
     assert routes.check_sso_at_startup() is False
     assert "OIDC_ISSUER_URL" in log.exception.call_args.args[0]
+
+
+def test_config_problems_name_every_role_a_sign_in_would_be_refused_for():
+    db = Db([("system",)], [("project",)], [])
+    problems = sso.config_problems(db, config(group_roles={"a": "Admin", "b": "Operator", "c": "Nope", "d": "Admin"}))
+    assert len(problems) == 2
+    assert "'Operator'" in problems[0] and "project role" in problems[0]
+    assert "'Nope'" in problems[1] and "not a role" in problems[1]
+    # The default role is checked as a sign-in checks it (unused while a group map decides)
+    db = Db([(RID, True)])
+    (problem,) = sso.config_problems(db, config(default_role="Admin"))
+    assert "OIDC_DEFAULT_ROLE" in problem
+    assert sso.config_problems(Db([(RID, False)]), config(default_role="Operator")) == []
+
+
+def test_the_development_identity_providers_group_map_names_seeded_system_roles():
+    """compose.dev-idp.yaml must keep working as the seeded roles change."""
+    import json
+    from pathlib import Path
+
+    import yaml
+    from common.auth.roles import SYSTEM_ROLES
+
+    overlay = yaml.safe_load((Path(__file__).parents[3] / "compose.dev-idp.yaml").read_text())
+    setting = next(e for e in overlay["services"]["web-api"]["environment"] if e.startswith("OIDC_GROUP_ROLE_MAP="))
+    roles = json.loads(setting.split("=", 1)[1]).values()
+    assert set(roles) <= {r.name for r in SYSTEM_ROLES}

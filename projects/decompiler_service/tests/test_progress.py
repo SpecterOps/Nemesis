@@ -10,7 +10,7 @@ from common.models import DecompilationProgress, DecompileRequest, decompilation
 from decompiler_service.progress import Heartbeat
 
 OID = UUID("00000000-0000-0000-0000-0000000000cc")
-REQUEST = DecompileRequest(object_id=OID, project="p1", decompiler="kuna")
+REQUEST = DecompileRequest(object_id=OID, project_id=UUID("00000000-0000-0000-0000-0000000000bb"), decompiler="kuna")
 
 
 class RecordingPool:

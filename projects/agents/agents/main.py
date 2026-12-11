@@ -717,14 +717,14 @@ async def run_report_generator(request: dict):
         return {"success": False, "error": str(e)}
 
 
-def _connectors_off(projects: list[str]) -> bool:
-    """Whether the chatbot must leave the user's connectors out: no project to read, or one of PROJECTS has its
+def _connectors_off(project_ids: list[UUID]) -> bool:
+    """Whether the chatbot must leave the user's connectors out: no project to read, or one of PROJECT_IDS has its
     connectors switched off (common.workspaces.CONNECTORS). Unknown counts as off."""
-    if not projects:
+    if not project_ids:
         return True
     try:
         with psycopg.connect(get_postgres_connection_str()) as conn:
-            return bool(tool_off_in(conn, CONNECTORS.name, projects))
+            return bool(tool_off_in(conn, CONNECTORS.name, project_ids))
     except Exception as e:
         logger.warning("Could not read the connectors switch: leaving connectors out", error=type(e).__name__)
         return True
@@ -742,10 +742,10 @@ async def chatbot_stream_endpoint(request: dict, principal: Principal = Depends(
 
         # Its tools read only the projects where the caller may chat: those where the AI assistants are on (an
         # assistants permission counts only there). Without an active project the caller's other projects stay out.
-        chatting = replace(principal, token_projects=principal.projects_with(Permission.ASSISTANTS_CHAT))
+        chatting = replace(principal, token_project_ids=principal.projects_with(Permission.ASSISTANTS_CHAT))
         # The user's connectors only where every project read has its connectors switched on (web-api checks too)
         if chatbot_request.connections and await asyncio.to_thread(
-            _connectors_off, list(chatting.token_projects or ())
+            _connectors_off, list(chatting.token_project_ids or ())
         ):
             chatbot_request.connections = []
         return await chatbot_stream(chatbot_request, chatting)

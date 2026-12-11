@@ -16,3 +16,7 @@ def label_uuid(value: str | UUID) -> UUID:
 def label_key(value: str | UUID) -> str:
     """Dict key used by the mock storage/pool for an object ID or label."""
     return str(label_uuid(value))
+
+
+# The project the harness's files belong to unless a test names another
+TEST_PROJECT_ID = label_uuid("test-project")

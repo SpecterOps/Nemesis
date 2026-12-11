@@ -120,7 +120,7 @@ rule Detect_Kubeconfig {
                 file_bytes = f.read(file_enriched.size)
         else:
             file_bytes = await self.storage.download_bytes(
-                file_enriched.object_id, length=file_enriched.size, project=file_enriched.project
+                file_enriched.object_id, length=file_enriched.size, project_id=file_enriched.project_id
             )
 
         # Must be plaintext; a UTF-16 file (BOM) may not have been classified as such
@@ -626,7 +626,9 @@ rule Detect_Kubeconfig {
                 tmp_display_file.write(display)
                 tmp_display_file.flush()
 
-                display_object_id = await self.storage.upload_file(tmp_display_file.name, project=file_enriched.project)
+                display_object_id = await self.storage.upload_file(
+                    tmp_display_file.name, project_id=file_enriched.project_id
+                )
 
                 displayable_parsed = Transform(
                     type="displayable_parsed",
@@ -662,7 +664,9 @@ rule Detect_Kubeconfig {
             if file_path:
                 return await self._analyze_kubeconfig(file_path, file_enriched)
             else:
-                async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
+                async with self.storage.download(
+                    file_enriched.object_id, project_id=file_enriched.project_id
+                ) as temp_file:
                     return await self._analyze_kubeconfig(temp_file.name, file_enriched)
 
         except Exception:

@@ -16,6 +16,7 @@ with patch("common.storage.StorageS3", MagicMock()):
     import file_enrichment.subscriptions.file as file_sub
 
 OBJECT_ID = "00000000-0000-0000-0000-000000000001"
+PROJECT_ID = "00000000-0000-0000-0000-0000000000cd"
 
 
 def event(**data):
@@ -30,7 +31,7 @@ def event(**data):
         "traceid": "t",
         "traceparent": "t",
         "tracestate": "",
-        "data": {"enrichment_name": "yara", "object_id": OBJECT_ID, "project": "p", **data},
+        "data": {"enrichment_name": "yara", "object_id": OBJECT_ID, "project_id": PROJECT_ID, **data},
     }
 
 

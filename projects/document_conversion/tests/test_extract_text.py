@@ -10,6 +10,8 @@ from uuid import uuid4
 import common.workflows.setup as wf_setup
 import pytest
 
+PROJECT_ID = uuid4()
+
 with patch("common.storage.StorageS3", MagicMock()):
     import document_conversion.activities.extract_text as et
 
@@ -22,15 +24,15 @@ class _Storage:
         self.fail_upload = False
 
     @asynccontextmanager
-    async def download(self, object_id, *, project):
-        assert project, "storage calls name the project"
+    async def download(self, object_id, *, project_id):
+        assert project_id, "storage calls name the project"
         with tempfile.NamedTemporaryFile(dir=self.temp_dir) as tmp:
             tmp.write(self.source)
             tmp.flush()
             yield tmp
 
-    async def upload(self, data: bytes, *, project):
-        assert project, "storage calls name the project"
+    async def upload(self, data: bytes, *, project_id):
+        assert project_id, "storage calls name the project"
         if self.fail_upload:
             raise ConnectionError("s3 down")
         self.uploaded.append(data)
@@ -62,7 +64,7 @@ def run(monkeypatch, tmp_path):
 
     async def go(source: bytes, tika: _Tika, fail_upload: bool = False):
         monkeypatch.setattr(et, "tika_instance", tika)
-        file_enriched = SimpleNamespace(object_id=uuid4(), project="p1", mime_type="text/html")
+        file_enriched = SimpleNamespace(object_id=uuid4(), project_id=PROJECT_ID, mime_type="text/html")
         monkeypatch.setattr(et, "get_file_enriched_async", AsyncMock(return_value=file_enriched))
         storage = _Storage(source, str(temp_dir))
         storage.fail_upload = fail_upload

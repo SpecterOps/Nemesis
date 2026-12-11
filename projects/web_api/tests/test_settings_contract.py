@@ -14,5 +14,6 @@ def test_settings_match_compose_and_helm():
             "MOUNTED_CONTAINER_PATH": "where compose and Helm mount the container volume",
             "TEMP_CONTAINER_PATH": "a path inside the container",
             "CLEANUP_CONTAINERS_AFTER_PROCESSING": "rarely changed; set through a compose override",
+            "NEMESIS_DEV_ACCOUNTS": "development only: compose.override.yaml sets it for `start dev --seed`",
         },
     )

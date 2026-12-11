@@ -54,7 +54,7 @@ export const phaseLabel = (phase) => PHASE_LABELS[phase] ?? phase;
 export const takesData = (project) => project.phase === 'active';
 
 /**
- * Whether the project's end date and retention periods can still change, and its data still be deleted on request:
+ * Whether the project's dates and retention period can still change, and its data still be deleted on request:
  * not once deleting has started.
  * @param {{ phase: string }} project
  */
@@ -162,6 +162,19 @@ export const endOfDay = (dateInput) => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateInput)) return null;
   const d = new Date(`${dateInput}T23:59:59`);
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
+};
+
+/**
+ * The day a month after DATEINPUT (YYYY-MM-DD), as YYYY-MM-DD: the last day of that month when it is shorter
+ * (31 January gives 28 or 29 February). '' for no valid day.
+ * @param {string} dateInput
+ */
+export const monthAfter = (dateInput) => {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateInput);
+  if (!match) return '';
+  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  const lastDay = new Date(year, month + 1, 0).getDate();
+  return toDateInput(new Date(year, month, Math.min(day, lastDay)).toISOString());
 };
 
 /** @param {number} days */

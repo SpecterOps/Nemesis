@@ -86,7 +86,7 @@ def tool_path(uri: str) -> str | None:
 
 def _may_operate(principal: Principal) -> bool:
     # A token limited to some projects must not reach tools that show all of them
-    return principal.has(Permission.SYSTEM_OPERATE) and principal.token_projects is None
+    return principal.has(Permission.SYSTEM_OPERATE) and principal.token_project_ids is None
 
 
 def _allowed(request: Request) -> bool:

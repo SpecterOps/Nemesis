@@ -38,7 +38,7 @@ from web_api.mcp.filters import (
     GroupBy,
     Limit,
     PathLike,
-    Project,
+    ProjectId,
     Sort,
     Source,
     StartTime,
@@ -68,15 +68,15 @@ ORDER = Order(
     default="timestamp",
     tiebreak=SortKey("fe.object_id", "uuid"),
 )
-COLUMNS = ["object_id", "path", "source", "project", "size", "mime_type", "findings_count", "tags", "timestamp"]
+COLUMNS = ["object_id", "path", "source", "project_id", "size", "mime_type", "findings_count", "tags", "timestamp"]
 # findings_count() is constant text
-SELECT = f"""SELECT fe.object_id, fe.path, fe.source, fe.project, fe.size, fe.mime_type, {findings_count()},
+SELECT = f"""SELECT fe.object_id, fe.path, fe.source, fe.project_id, fe.size, fe.mime_type, {findings_count()},
     fe.file_tags, fe.timestamp FROM files_enriched fe"""  # noqa: S608
 FROM = "FROM files_enriched fe"
 # What each group_by name groups on. A file has several tags and several enrichments, so those two groupings join
 # (one row per file and tag, per file and module) instead of using a plain column.
 GROUP_COLUMNS = {
-    "project": "fe.project",
+    "project_id": "fe.project_id",
     "source": "fe.source",
     "extension": "fe.extension",
     "mime_type": "fe.mime_type",
@@ -115,7 +115,7 @@ def _extension_values(value: str) -> list[str]:
 
 
 async def search_files(
-    project: Project = None,
+    project_id: ProjectId = None,
     source: Source = None,
     agent_id: AgentId = None,
     path: PathLike = None,
@@ -141,7 +141,7 @@ async def search_files(
     cursor: Cursor = None,
 ) -> str:
     filters = Filters(
-        project=project,
+        project_id=project_id,
         source=source,
         agent_id=agent_id,
         path=path,
@@ -246,7 +246,7 @@ SECTION_CAP = 50  # rows of the findings, children and links sections
 TRANSFORM_CAP = 100
 ENRICHMENT_CAP = 100  # modules listed in the enrichments section
 FILE_COLUMNS = (
-    "object_id, path, file_name, source, project, agent_id, extension, size, mime_type, magic_type, is_plaintext, "
+    "object_id, path, file_name, source, project_id, agent_id, extension, size, mime_type, magic_type, is_plaintext, "
     "is_container, originating_object_id, nesting_level, timestamp, file_creation_time, file_access_time, "
     f"file_modification_time, hashes, file_tags, {findings_count('')} AS findings_count, created_at"
 )
@@ -384,7 +384,7 @@ async def get_file(
 
 def _related(cur: Any, oid: UUID, row: tuple[Any, ...], notes: list[str]) -> Section:
     parent_id = row[_FILE_FIELDS.index("originating_object_id")]
-    path, source, project = (row[_FILE_FIELDS.index(k)] for k in ("path", "source", "project"))
+    path, source, project_id = (row[_FILE_FIELDS.index(k)] for k in ("path", "source", "project_id"))
     parent = None
     if parent_id is not None:
         cur.execute("SELECT path FROM files_enriched WHERE object_id = %(id)s", {"id": parent_id})
@@ -399,11 +399,11 @@ def _related(cur: Any, oid: UUID, row: tuple[Any, ...], notes: list[str]) -> Sec
     cur.execute(
         "SELECT CASE WHEN lk.file_path_1 = %(path)s THEN 'requires' ELSE 'required_by' END, lk.link_type, "
         "CASE WHEN lk.file_path_1 = %(path)s THEN lk.file_path_2 ELSE lk.file_path_1 END, "
-        "EXISTS (SELECT 1 FROM files_enriched o WHERE o.project = lk.project AND o.source = lk.source AND o.path = "
+        "EXISTS (SELECT 1 FROM files_enriched o WHERE o.project_id = lk.project_id AND o.source = lk.source AND o.path = "
         "CASE WHEN lk.file_path_1 = %(path)s THEN lk.file_path_2 ELSE lk.file_path_1 END) "
-        "FROM file_linkings lk WHERE lk.project = %(project)s AND lk.source = %(source)s "
+        "FROM file_linkings lk WHERE lk.project_id = %(project_id)s AND lk.source = %(source)s "
         "AND (lk.file_path_1 = %(path)s OR lk.file_path_2 = %(path)s) ORDER BY lk.linking_id LIMIT %(n)s",
-        {"path": path, "project": project, "source": source, "n": SECTION_CAP + 1},
+        {"path": path, "project_id": project_id, "source": source, "n": SECTION_CAP + 1},
     )
     links, more_links = _capped(cur.fetchall(), SECTION_CAP)
     if more_children:
@@ -501,7 +501,7 @@ def register(server: NemesisMcp) -> None:
         search_files,
         description=(
             "Search files by name, path, extension, hash, MIME type, tag, findings, or what an enrichment module "
-            "found in them. sort: timestamp (default), size, findings_count, created_at. group_by: project, source, "
+            "found in them. sort: timestamp (default), size, findings_count, created_at. group_by: project_id, source, "
             "extension, mime_type, tag, enrichment_module."
         ),
     )

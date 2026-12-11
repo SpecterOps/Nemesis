@@ -97,12 +97,10 @@ class FileFilters(BaseModel):
 
 # Column sizes shared by the upload models and other writers (see infra/postgres/01-schema.sql)
 MAX_AGENT_ID_LENGTH = 255
-MAX_PROJECT_LENGTH = 255
+MAX_PROJECT_LENGTH = 255  # projects.name
 MAX_SOURCE_LENGTH = 1000
 SOURCE_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
 
-# Every stored row belongs to a project: required, non-blank, and within the database column's 255 characters.
-ProjectName = Annotated[str, Field(min_length=1, max_length=MAX_PROJECT_LENGTH, pattern=r"\S")]
 # The agent/tool that submitted the file (VARCHAR(255)); required and non-blank.
 AgentId = Annotated[str, Field(min_length=1, max_length=MAX_AGENT_ID_LENGTH, pattern=r"\S")]
 # Where the file came from, e.g. "host://WS01" (VARCHAR(1000)); required and non-blank.
@@ -147,7 +145,7 @@ class FileMetadata(BaseModel):
         default=UNKNOWN_SOURCE,
         description=f"Where the file came from, e.g. 'host://WS01'. Omitted or null means '{UNKNOWN_SOURCE}'.",
     )
-    project: ProjectName
+    project_id: UUID
     timestamp: UTCDatetime | None = Field(
         default=None,
         description="ISO 8601 timestamp with a timezone (e.g. 'Z') of when the data was collected",
@@ -174,7 +172,7 @@ class FileMetadata(BaseModel):
             "example": {
                 "agent_id": "beacon123",
                 "source": "host://192.168.1.1",
-                "project": "assess-test",
+                "project_id": "00000000-0000-0000-0000-000000000001",
                 "timestamp": "2025-01-06T23:48:46.925656Z",
                 "path": "/path/to/file",
                 "file_filters": {
@@ -204,7 +202,7 @@ class ContainerFromMountRequest(BaseModel):
                 "metadata": {
                     "agent_id": "beacon123",
                     "source": "host://192.168.1.1",
-                    "project": "assess-test",
+                    "project_id": "00000000-0000-0000-0000-000000000001",
                     "timestamp": "2025-01-06T23:48:46.925656Z",
                     "path": "/mounted/large_archive.zip",
                     "file_filters": {

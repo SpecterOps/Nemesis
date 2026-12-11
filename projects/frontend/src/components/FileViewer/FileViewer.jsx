@@ -73,7 +73,7 @@ const DERIVED_TRANSFORMS_SELECTION = `
 /**
  * The files_enriched row the viewer loads (with the derived files' transforms merged into `transforms`). Only the
  * fields read here are listed.
- * @typedef {{object_id: string, source: string, project: string, path: string, file_name: string, size: number,
+ * @typedef {{object_id: string, source: string, project_id: string, project?: {name: string} | null, path: string, file_name: string, size: number,
  *   magic_type: string | null, mime_type: string | null, is_plaintext: boolean, is_container: boolean,
  *   updated_at: string, transforms: Transform[],
  *   enrichments: Array<{enrichment_id: number, module_name: string, created_at?: string}>,
@@ -861,7 +861,8 @@ const FileViewer = () => {
                 object_id
                 agent_id
                 source
-                project
+                project_id
+                project { name }
                 timestamp
                 path
                 file_name
@@ -1734,7 +1735,7 @@ const FileViewer = () => {
       <LinkedFilesSection
         filePath={fileData?.path}
         source={fileData?.source}
-        project={fileData?.project}
+        projectId={fileData?.project_id}
       />
 
       <EnrichmentStatusSection objectId={objectId} />

@@ -12,6 +12,7 @@ from uuid import UUID
 
 import yaml
 from common.logger import get_logger
+from common.projects import parse_project_id
 from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 from web_api.db import get_db_pool
@@ -89,7 +90,7 @@ def find_config_file(start_path: Path, root_path: Path) -> Path | None:
 
         metadata:
             agent_id: agent123
-            project: example
+            project: example  # the project's name (any case) or id
             source: server1
         file_filters:
             pattern_type: regex # default of regex
@@ -185,11 +186,12 @@ def parse_config_file(config_path: Path | None, container_file: Path) -> dict[st
     Raises ContainerMetadataError if the config file can't be parsed or its metadata has invalid
     types (e.g. a list or boolean). Scalar values such as `project: 2024` are coerced to str.
     A broken config must not silently fall back to defaults, because the container would then
-    be ingested under the wrong project (and the source deleted afterwards).
+    be ingested under the wrong project (and the source deleted afterwards). `project` is the name
+    or id of the project, resolved when the container is picked up (resolve_project).
     """
     metadata = {
         "agent_id": "mounted_container",
-        "project": "unknown",
+        "project": None,
         "source": container_file.stem,  # base filename without extension
         "file_filters": None,
     }
@@ -308,17 +310,24 @@ class ContainerFileHandler(FileSystemEventHandler):
             logger.exception(f"Error handling a container file: {type(e).__name__}")
 
 
-def _project_folder(project: str) -> str:
-    """The folder a project's processed containers are kept in: named by the project's ID, so housekeeping's expunge
-    can remove them (remove_project_containers) and the folder names no project. "unknown" when the project can't be
-    looked up."""
-    try:
-        with get_db_pool().connection() as conn:
-            row = conn.execute("SELECT id FROM projects WHERE name = %s", (project,)).fetchone()
-    except Exception:
-        logger.exception("Could not look up the container's project")
-        return "unknown"
-    return str(row[0]) if row else "unknown"
+def resolve_project(project: str | None) -> UUID | None:
+    """The id of the project a container's config names, by id or by name (case-insensitively); None when there is
+    no such project."""
+    if not project:
+        return None
+    project_id = parse_project_id(project)
+    with get_db_pool().connection() as conn:
+        if project_id is not None:
+            row = conn.execute("SELECT id FROM projects WHERE id = %s", (project_id,)).fetchone()
+        else:
+            row = conn.execute("SELECT id FROM projects WHERE lower(name) = lower(%s)", (project.strip(),)).fetchone()
+    return row[0] if row else None
+
+
+def _project_folder(project_id: UUID | None) -> str:
+    """The folder a project's processed containers are kept in: named by the project's id, so housekeeping's expunge
+    can remove them (remove_project_containers) and the folder names no project. "unknown" without a project."""
+    return str(project_id) if project_id is not None else "unknown"
 
 
 def remove_project_containers(project_id: UUID, root: Path | None = None) -> bool:
@@ -375,14 +384,14 @@ class ContainerMonitor:
         except Exception as e:
             logger.exception(f"Error moving a container: {type(e).__name__}")
 
-    def _move_to_completed(self, file_path: Path, project: str):
+    def _move_to_completed(self, file_path: Path, project_id: UUID | None):
         """Move a container file to the completed folder (its project's folder in it)"""
-        self._move_to_folder(file_path, self.completed_path / _project_folder(project))
+        self._move_to_folder(file_path, self.completed_path / _project_folder(project_id))
 
-    def _move_to_failed(self, file_path: Path, project: str):
+    def _move_to_failed(self, file_path: Path, project_id: UUID | None):
         """Move a container that was not fully extracted to the failed folder (its project's folder in it; never
         delete it)"""
-        self._move_to_folder(file_path, self.failed_path / _project_folder(project))
+        self._move_to_folder(file_path, self.failed_path / _project_folder(project_id))
 
     def _process_containers(self):
         """Background thread function to process containers one at a time.
@@ -408,6 +417,7 @@ class ContainerMonitor:
                 metadata = container_info["metadata"]
 
                 logger.info("Processing a mounted container")
+                project_id = None
 
                 try:
                     # Wait for file to be stable before processing
@@ -415,14 +425,25 @@ class ContainerMonitor:
                         logger.error("Container file stability timeout, skipping it")
                         continue
 
+                    # The config names the project by name or id: resolved now, so a project created after the
+                    # container was dropped is found
+                    project_id = resolve_project(metadata.get("project"))
+                    if project_id is None:
+                        logger.error(
+                            "The container's config names no existing project, keeping it in the failed folder"
+                        )
+                        self._move_to_failed(file_path, None)
+                        continue
+
                     # Generate container ID
                     container_id = uuid.uuid4()
 
                     # Add file information to metadata
                     file_stats = file_path.stat()
-                    processing_metadata = metadata.copy()
+                    processing_metadata = {k: v for k, v in metadata.items() if k != "project"}
                     processing_metadata.update(
                         {
+                            "project_id": project_id,
                             "filename": file_path.name,
                             "path": str(file_path),
                             "content_type": "application/octet-stream",
@@ -448,17 +469,17 @@ class ContainerMonitor:
                             "Container was not fully extracted, keeping the source in the failed folder",
                             container_id=container_id,
                         )
-                        self._move_to_failed(file_path, metadata["project"])
+                        self._move_to_failed(file_path, project_id)
                     elif CLEANUP_CONTAINERS_AFTER_PROCESSING:
                         self._delete_source_file(file_path)
                     else:
-                        self._move_to_completed(file_path, metadata["project"])
+                        self._move_to_completed(file_path, project_id)
 
                 except ContainerExtractionError as e:
                     logger.exception(
                         f"Could not extract container, keeping the source in the failed folder: {type(e).__name__}"
                     )
-                    self._move_to_failed(file_path, metadata["project"])
+                    self._move_to_failed(file_path, project_id)
 
                 except Exception as e:
                     logger.exception(f"Error processing a mounted container: {type(e).__name__}")

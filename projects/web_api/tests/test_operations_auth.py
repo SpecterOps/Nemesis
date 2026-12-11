@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-from auth_helpers import make_principal, signed_in_as
+from auth_helpers import ALPHA_PROJECT_ID, make_principal, signed_in_as
 from common.auth.permissions import Permission
 from common.auth.tokens import TokenKind, token_hash
 from fastapi import HTTPException
@@ -119,7 +119,7 @@ def test_check_admits_a_bearer_token_with_the_permission(test_client, db):
     [
         make_principal(*(set(Permission) - {Permission.SYSTEM_OPERATE}), credential=TokenKind.API),
         # A token limited to some projects never reaches tools that show all of them
-        make_principal(*Permission, credential=TokenKind.API, token_projects=("alpha",)),
+        make_principal(*Permission, credential=TokenKind.API, token_project_ids=(ALPHA_PROJECT_ID,)),
     ],
     ids=["no-permission", "project-limited-token"],
 )

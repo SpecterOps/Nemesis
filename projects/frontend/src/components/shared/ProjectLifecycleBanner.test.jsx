@@ -11,17 +11,12 @@ const DAY = 24 * 60 * 60 * 1000;
 /** @param {number} days from now */
 const at = (days) => new Date(Date.now() + days * DAY).toISOString();
 
-const user = vi.hoisted(() => ({ project: 'alpha', projects: /** @type {Record<string, unknown>[]} */ ([]) }));
+const user = vi.hoisted(() => ({ activeProject: /** @type {Record<string, unknown> | undefined} */ (undefined) }));
 vi.mock('@/contexts/UserContext', () => ({ useUser: () => user }));
 
 /** @param {Record<string, unknown>} overrides */
 const show = (overrides) => {
-  user.project = 'alpha';
-  user.projects = [
-    { name: 'alpha', phase: 'active', ends_at: at(60), raw_expunge_at: at(150), ...overrides },
-    // Another project's dates never show
-    { name: 'beta', phase: 'retention', ends_at: at(-1), raw_expunge_at: at(2) },
-  ];
+  user.activeProject = { id: 'id-alpha', name: 'alpha', phase: 'active', ends_at: at(60), raw_expunge_at: at(150), ...overrides };
   render(<ProjectLifecycleBanner />);
 };
 
@@ -63,7 +58,7 @@ describe('ProjectLifecycleBanner', () => {
   it('shows nothing once the data is deleted, or without an active project', () => {
     show({ phase: 'raw_expunged', ends_at: at(-100), raw_expunge_at: at(-10) });
     assert.equal(screen.queryByRole('status'), null);
-    user.project = '';
+    user.activeProject = undefined;
     render(<ProjectLifecycleBanner />);
     assert.equal(screen.queryByRole('status'), null);
   });

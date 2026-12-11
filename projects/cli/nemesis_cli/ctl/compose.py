@@ -68,6 +68,8 @@ class Deployment:
     # start/stop/clean: only these services (the names given, then, once the Controller has checked them, with their
     # companions: see select_services); empty for every service
     services: tuple[str, ...] = ()
+    # start dev only: web-api writes an account per role, its name as its password (NEMESIS_DEV_ACCOUNTS)
+    seed: bool = False
 
     @property
     def builds(self) -> bool:
@@ -110,6 +112,8 @@ def compose_base_args(d: Deployment, *, for_build: bool) -> tuple[dict[str, str]
     if "llm" in d.profiles:
         env["NEMESIS_LLM"] = "enabled"
         argv += ["--profile", "llm"]
+    if d.seed:
+        env["NEMESIS_DEV_ACCOUNTS"] = "true"
     if d.seaweedfs:
         argv += ["--profile", "seaweedfs"]
     if d.pii_model:

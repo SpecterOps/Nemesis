@@ -13,6 +13,7 @@ of findings, so every query here is written to make a single pass over each tabl
 
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, LiteralString
+from uuid import UUID
 
 from common.auth.scoped import ScopedPool
 from common.logger import get_logger
@@ -79,16 +80,16 @@ def _end_date_condition(column: LiteralString, end_date: date | datetime) -> tup
 
 
 def _file_filters(
-    project: str | None = None,
+    project_id: UUID | None = None,
     start_date: datetime | None = None,
     end_date: datetime | None = None,
 ) -> tuple[list[LiteralString], list[Any]]:
     """Build WHERE conditions (on alias `fe` = files_enriched) for the common report filters."""
     conditions: list[LiteralString] = []
     params: list[Any] = []
-    if project:
-        conditions.append("fe.project = %s")
-        params.append(project)
+    if project_id is not None:
+        conditions.append("fe.project_id = %s")
+        params.append(project_id)
     if start_date:
         conditions.append("fe.created_at >= %s")
         params.append(start_date)
@@ -175,12 +176,12 @@ def _to_source_summaries(rows, limit: int | None = None) -> list[SourceSummary]:
 
 def get_sources_list(
     pool: ScopedPool,
-    project: str | None = None,
+    project_id: UUID | None = None,
     start_date: datetime | None = None,
     end_date: datetime | None = None,
 ) -> list[SourceSummary]:
     """Get list of all sources with summary statistics (most recently active first)."""
-    conditions, params = _file_filters(project, start_date, end_date)
+    conditions, params = _file_filters(project_id, start_date, end_date)
     with pool.connection() as conn:
         with conn.cursor() as cur:
             return _to_source_summaries(_source_stats(cur, conditions, params))
@@ -380,7 +381,7 @@ def get_source_report_data(
                     COUNT(*) as total_keys,
                     COUNT(CASE WHEN plaintext_key IS NOT NULL THEN 1 END) as decrypted_keys
                 FROM dpapi.masterkeys
-                WHERE project IN (SELECT DISTINCT project FROM files_enriched WHERE UPPER(source) = %s)
+                WHERE project_id IN (SELECT DISTINCT project_id FROM files_enriched WHERE UPPER(source) = %s)
             """,
                 [source_name_upper],
             )
@@ -509,14 +510,14 @@ def get_system_report_data(
     pool: ScopedPool,
     start_date: datetime | None = None,
     end_date: datetime | None = None,
-    project: str | None = None,
+    project_id: UUID | None = None,
     sources_limit: int | None = 50,
 ) -> SystemReport:
     """Get system-wide statistics and findings.
 
     `sources` holds the most recently active sources, at most `sources_limit` of them (None = all).
     """
-    conditions, params = _file_filters(project, start_date, end_date)
+    conditions, params = _file_filters(project_id, start_date, end_date)
     where = _where(conditions)
 
     with pool.connection() as conn:

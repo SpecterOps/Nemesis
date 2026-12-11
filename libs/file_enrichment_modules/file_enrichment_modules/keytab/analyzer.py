@@ -81,7 +81,7 @@ rule Keytab_File
             # Fallback to downloading the file itself
             num_bytes = file_enriched.size if file_enriched.size < self.size_limit else self.size_limit
             file_bytes = await self.storage.download_bytes(
-                file_enriched.object_id, length=num_bytes, project=file_enriched.project
+                file_enriched.object_id, length=num_bytes, project_id=file_enriched.project_id
             )
 
         should_run = len(self.yara_rule.scan(file_bytes).matching_rules) > 0
@@ -316,7 +316,7 @@ rule Keytab_File
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as tmp_report:
                 tmp_report.write("\n".join(report_lines))
                 tmp_report.flush()
-                report_id = await self.storage.upload_file(tmp_report.name, project=file_enriched.project)
+                report_id = await self.storage.upload_file(tmp_report.name, project_id=file_enriched.project_id)
 
                 transforms.append(
                     Transform(
@@ -401,7 +401,7 @@ rule Keytab_File
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as tmp_error:
                 tmp_error.write("\n".join(error_report))
                 tmp_error.flush()
-                error_id = await self.storage.upload_file(tmp_error.name, project=file_enriched.project)
+                error_id = await self.storage.upload_file(tmp_error.name, project_id=file_enriched.project_id)
 
                 transforms.append(
                     Transform(
@@ -436,7 +436,9 @@ rule Keytab_File
             if file_path:
                 return await self._analyze_keytab_file(file_path, file_enriched)
             else:
-                async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
+                async with self.storage.download(
+                    file_enriched.object_id, project_id=file_enriched.project_id
+                ) as temp_file:
                     return await self._analyze_keytab_file(temp_file.name, file_enriched)
 
         except Exception:

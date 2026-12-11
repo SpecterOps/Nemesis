@@ -10,15 +10,18 @@ import FileUpload from './FileUpload';
 
 vi.mock('@/utils/api', async (importOriginal) => ({ ...(await importOriginal()), apiFetch: vi.fn() }));
 const user = vi.hoisted(() => ({
-  username: 'analyst', project: 'alpha', projectsLoaded: true, projects: /** @type {{ name: string, phase: string }[]} */ ([]),
+  username: 'analyst', projectId: 'id-alpha', projectsLoaded: true,
+  projects: /** @type {{ id: string, name: string, phase: string }[]} */ ([]),
+  activeProject: /** @type {{ id: string, name: string, phase: string } | undefined} */ (undefined),
   can: () => true,
 }));
 vi.mock('@/contexts/UserContext', () => ({ useUser: () => user }));
 
 /** @param {string} phase of the active project */
 const renderUpload = (phase) => {
-  user.project = 'alpha';
-  user.projects = [{ name: 'alpha', phase }];
+  user.projectId = 'id-alpha';
+  user.projects = [{ id: 'id-alpha', name: 'alpha', phase }];
+  user.activeProject = user.projects[0];
   const { container } = render(<MemoryRouter><FileUpload /></MemoryRouter>);
   return /** @type {HTMLInputElement} */ (container.querySelector('input[type="file"]'));
 };
@@ -43,8 +46,8 @@ describe('FileUpload', () => {
     const sentMetadata = form.get('metadata');
     assert.ok(typeof sentMetadata === 'string');
     const metadata = JSON.parse(sentMetadata);
-    assert.deepEqual(Object.keys(metadata).sort(), ['agent_id', 'path', 'project', 'timestamp']);
-    assert.equal(metadata.project, 'alpha');
+    assert.deepEqual(Object.keys(metadata).sort(), ['agent_id', 'path', 'project_id', 'timestamp']);
+    assert.equal(metadata.project_id, 'id-alpha');
     await screen.findByText(/1 file uploaded successfully/);
   });
 
@@ -65,8 +68,9 @@ describe('FileUpload', () => {
   });
 
   it('says so when there is no project to upload to', () => {
-    user.project = '';
+    user.projectId = '';
     user.projects = [];
+    user.activeProject = undefined;
     render(<MemoryRouter><FileUpload /></MemoryRouter>);
     assert.equal(screen.getByRole('status').textContent, 'You have no project to upload to.');
   });

@@ -13,6 +13,8 @@ import common.workflows.setup as wf_setup
 import httpx
 import pytest
 
+PROJECT_ID = uuid4()
+
 with patch("common.storage.StorageS3", MagicMock()):
     import document_conversion.activities.pdf_conversion as pc
 
@@ -26,15 +28,15 @@ class _Storage:
         self.uploaded: list[bytes] = []
 
     @asynccontextmanager
-    async def download(self, object_id, *, project):
-        assert project, "storage calls name the project"
+    async def download(self, object_id, *, project_id):
+        assert project_id, "storage calls name the project"
         with tempfile.NamedTemporaryFile(dir=self.temp_dir) as tmp:
             tmp.write(self.source)
             tmp.flush()
             yield tmp
 
-    async def upload(self, data: bytes, *, project):
-        assert project, "storage calls name the project"
+    async def upload(self, data: bytes, *, project_id):
+        assert project_id, "storage calls name the project"
         self.uploaded.append(data)
         return uuid4()
 
@@ -71,7 +73,11 @@ def run(monkeypatch, tmp_path):
             lambda *a, **kw: real_client(*a, transport=httpx.MockTransport(gotenberg), **kw),
         )
         file_enriched = SimpleNamespace(
-            object_id=uuid4(), project="p1", is_container=False, file_name=f"report{extension}", extension=extension
+            object_id=uuid4(),
+            project_id=PROJECT_ID,
+            is_container=False,
+            file_name=f"report{extension}",
+            extension=extension,
         )
         monkeypatch.setattr(pc, "get_file_enriched_async", AsyncMock(return_value=file_enriched))
         monkeypatch.setattr(pc, "can_convert_to_pdf", lambda *_: True)

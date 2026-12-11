@@ -1,8 +1,12 @@
 """Chromium key lookups and linking never treat unknown://unknown rows as one profile."""
 
+from uuid import UUID
+
 import pytest
 from chromium import helpers
 from chromium.retry import _pending_rows_query
+
+PROJECT_A = UUID("00000000-0000-0000-0000-00000000000a")
 
 EXCLUDE = "source <> 'unknown://unknown'"
 
@@ -40,14 +44,14 @@ class FakePool:
 @pytest.mark.asyncio
 async def test_state_key_lookup_excludes_unknown_source():
     pool = FakePool()
-    assert await helpers.get_state_key_id("unknown://unknown", "bob", "chrome", pool, project="p") is None
+    assert await helpers.get_state_key_id("unknown://unknown", "bob", "chrome", pool, project_id=PROJECT_A) is None
     assert all(EXCLUDE in q for q in pool.conn.queries) and pool.conn.queries
 
 
 @pytest.mark.asyncio
 async def test_all_state_keys_lookup_excludes_unknown_source():
     pool = FakePool()
-    assert await helpers.get_all_state_keys_from_source("unknown://unknown", pool, project="p") == []
+    assert await helpers.get_all_state_keys_from_source("unknown://unknown", pool, project_id=PROJECT_A) == []
     assert all(EXCLUDE in q for q in pool.conn.queries) and pool.conn.queries
 
 

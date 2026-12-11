@@ -4,6 +4,7 @@ import os
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from uuid import UUID
 
 from nemesis_cli.c2_download_state import (
     DownloadStateStore,
@@ -51,7 +52,7 @@ class CobaltStrikeDownloadProcessor:
         self,
         db_path: Path,
         nemesis: UploadClient,
-        project: str,
+        project_id: UUID,
         cobalt_strike: CobaltStrikeClient | None = None,
         *,
         agent_id: str = "cobaltstrike",
@@ -62,7 +63,7 @@ class CobaltStrikeDownloadProcessor:
         Args:
             db_path: Path to the SQLite state file
             nemesis: Configured NemesisClient instance
-            project: Name of the project
+            project_id: id of the Nemesis project uploads go to
             cobalt_strike: Configured CobaltStrikeClient instance
             agent_id: Agent identifier sent with uploads
             max_file_size: Skip downloads larger than this many bytes
@@ -77,7 +78,7 @@ class CobaltStrikeDownloadProcessor:
         if not nemesis:
             raise ValueError("NemesisClient is required")
 
-        self.project = project
+        self.project_id = project_id
         self.agent_id = agent_id
         self.max_file_size = max_file_size
         self.client = nemesis
@@ -201,7 +202,7 @@ class CobaltStrikeDownloadProcessor:
             metadata = FileMetadata(
                 agent_id=self.agent_id,
                 source=source,
-                project=self.project,
+                project_id=self.project_id,
                 timestamp=timestamp,
                 path=remote_file_path(download.path, download.name, join_remote_path),
             )

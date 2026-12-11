@@ -19,15 +19,15 @@ TRIAGE_WORKFLOW = "FindingTriage"
 # Automated triage sends the finding to the AI assistants: only while that tool is switched on, for the deployment
 # and in the finding's project (a missing switch is off)
 _FINDING_PROJECT: LiteralString = """
-    SELECT f.project, p.id, p.state, COALESCE(ts.enabled AND pt.enabled, FALSE)
-    FROM findings f JOIN projects p ON p.name = f.project
+    SELECT f.project_id, p.state, COALESCE(ts.enabled AND pt.enabled, FALSE)
+    FROM findings f JOIN projects p ON p.id = f.project_id
     LEFT JOIN auth.tool_settings ts ON ts.tool = 'assistants'
-    LEFT JOIN auth.project_tools pt ON pt.project = f.project AND pt.tool = 'assistants'
+    LEFT JOIN auth.project_tools pt ON pt.project_id = f.project_id AND pt.tool = 'assistants'
     WHERE f.finding_id = %s
 """
 
 _REGISTER: LiteralString = """
-    INSERT INTO workflows (wf_id, object_id, project, status, start_time)
+    INSERT INTO workflows (wf_id, object_id, project_id, status, start_time)
     VALUES (%s, %s, %s, 'RUNNING', CURRENT_TIMESTAMP)
     ON CONFLICT (wf_id) DO UPDATE
         SET status = 'RUNNING', start_time = CURRENT_TIMESTAMP, runtime_seconds = NULL
@@ -55,11 +55,11 @@ def register_triage(conninfo: str, finding_id: int, object_id: UUID | str | None
             row = conn.execute(_FINDING_PROJECT, (finding_id,)).fetchone()
             if row is None:
                 return None
-            project, project_id, state, assistants_on = row
+            project_id, state, assistants_on = row
             if state != "active" or not assistants_on:
                 return None
             instance_id = triage_instance_id(project_id, finding_id)
-            conn.execute(_REGISTER, (instance_id, object_id, project))
+            conn.execute(_REGISTER, (instance_id, object_id, project_id))
         return instance_id
     except Exception as e:
         if is_closed_project_error(e):

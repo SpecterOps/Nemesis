@@ -8,8 +8,8 @@ import { useUser } from '@/contexts/UserContext';
 
 const DpapiSubmitCredential = () => {
   // DPAPI credentials are scoped to a project: the active one, like file uploads
-  const { project: activeProject } = useUser();
-  const project = useActiveProjectOpen() ? activeProject : '';
+  const { projectId: activeProjectId } = useUser();
+  const projectId = useActiveProjectOpen() ? activeProjectId : '';
   const [credentialType, setCredentialType] = useState('password');
   const [credentialValue, setCredentialValue] = useState('');
   const [userSid, setUserSid] = useState('');
@@ -165,8 +165,8 @@ const DpapiSubmitCredential = () => {
       }
     }
 
-    if (!project.trim()) {
-      setMessage({ type: 'error', text: 'Please enter a Project' });
+    if (!projectId) {
+      setMessage({ type: 'error', text: 'Choose a project to work in first' });
       return;
     }
 
@@ -191,7 +191,7 @@ const DpapiSubmitCredential = () => {
         },
         body: JSON.stringify({
           type: selectedType.apiType,
-          project: project.trim(),
+          project_id: projectId,
           ...(isStructuredValue ? {
             value: masterKeyData.split('\n')
               .filter(line => line.trim())
@@ -474,7 +474,7 @@ const DpapiSubmitCredential = () => {
               type="submit"
               disabled={
                 isSubmitting ||
-                !project.trim() ||
+                !projectId ||
                 (isStructuredValue ? !masterKeyData.trim() : !credentialValue.trim()) ||
                 (requiresUserSid && !userSid.trim()) ||
                 (requiresGuid && !guid.trim()) ||

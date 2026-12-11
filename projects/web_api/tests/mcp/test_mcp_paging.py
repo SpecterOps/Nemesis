@@ -21,7 +21,7 @@ ORDER = Order(
     default="timestamp",
     tiebreak=SortKey("fe.object_id", "uuid"),
 )
-SCOPE = {"tool": "search_files", "project": "alpha"}
+SCOPE = {"tool": "search_files", "project_id": "alpha"}
 U1, U2, U3 = (UUID(f"00000000-0000-0000-0000-00000000000{i}") for i in (1, 2, 3))
 T1 = datetime(2026, 1, 1, tzinfo=UTC)
 T2 = datetime(2026, 1, 2, tzinfo=UTC)
@@ -86,10 +86,10 @@ def test_one_extra_row_means_more_and_is_not_returned():
 
 def test_the_cursor_continues_strictly_after_the_last_row_descending():
     first, _ = run([(U1, "a", T2, U1), (U2, "b", T1, U2), (U3, "c", T1, U3)], keyset())
-    where = Where().add("fe.project = {}", "alpha")
+    where = Where().add("fe.project_id = {}", "alpha")
     _, executed = run([], keyset(cursor=first.next_cursor), where=where)
     sql, params = executed[0]
-    assert "WHERE (fe.project = %(p0)s) AND ((fe.timestamp, fe.object_id) < (%(p1)s, %(p2)s))" in sql
+    assert "WHERE (fe.project_id = %(p0)s) AND ((fe.timestamp, fe.object_id) < (%(p1)s, %(p2)s))" in sql
     assert params["p0"] == "alpha"
     assert params["p1"] == T1 and params["p2"] == U2
 
@@ -196,7 +196,7 @@ def test_a_malformed_or_foreign_cursor_is_a_clean_tool_error(cursor):
 
 
 def test_a_cursor_for_another_query_is_refused_whatever_its_content():
-    for other in ({"tool": "search_files", "project": "beta"}, {"tool": "search_findings", "project": "alpha"}):
+    for other in ({"tool": "search_files", "project_id": "beta"}, {"tool": "search_findings", "project_id": "alpha"}):
         with pytest.raises(ToolError, match="Invalid cursor"):
             accepts(good_cursor(scope=other))
     with pytest.raises(ToolError, match="Invalid cursor"):
@@ -253,16 +253,16 @@ def test_the_scope_id_ignores_dict_order_and_separates_different_filters():
 
 def test_count_rows_runs_a_parameterised_count():
     cur = FakeCursor([[(42,)]])
-    where = Where().add("fe.project = {}", "alpha")
+    where = Where().add("fe.project_id = {}", "alpha")
     assert count_rows(cur, "FROM files_enriched fe", where) == 42
-    assert cur.executed == [("SELECT count(*) FROM files_enriched fe WHERE (fe.project = %(p0)s)", {"p0": "alpha"})]
+    assert cur.executed == [("SELECT count(*) FROM files_enriched fe WHERE (fe.project_id = %(p0)s)", {"p0": "alpha"})]
 
 
 def test_count_rows_of_nothing_is_zero():
     assert count_rows(FakeCursor([[]]), "FROM t", Where()) == 0
 
 
-ALLOWED = {"source": "fe.source", "project": "fe.project", "extension": "fe.extension"}
+ALLOWED = {"source": "fe.source", "project_id": "fe.project_id", "extension": "fe.extension"}
 
 
 def test_group_counts_groups_by_allowlisted_expressions_only():
@@ -292,7 +292,7 @@ def test_group_counts_reports_when_there_are_more_groups_than_the_cap():
         ["source", "nope"],
         ["fe.source"],
         ["source; DROP TABLE x"],
-        ["source", "project", "extension", "source2"],
+        ["source", "project_id", "extension", "source2"],
     ],
 )
 def test_group_counts_rejects_names_outside_the_allowlist_before_running_anything(bad):
@@ -323,7 +323,7 @@ def test_the_module_still_serves_read_connection():
 
 
 def test_fetch_page_leaves_the_callers_where_alone_so_the_count_ignores_the_cursor():
-    where = Where().add("fe.project = {}", "alpha")
+    where = Where().add("fe.project_id = {}", "alpha")
     before = (where.sql(), dict(where.params))
     first, _ = run([(U1, "a", T2, U1), (U2, "b", T1, U2), (U3, "c", T1, U3)], keyset())
     cur = FakeCursor([[(U3, "c", T1, U3)]])
@@ -334,7 +334,10 @@ def test_fetch_page_leaves_the_callers_where_alone_so_the_count_ignores_the_curs
     count_rows(count, "FROM files_enriched fe", where)
     count_rows(count, "FROM files_enriched fe", where)
     assert count.executed[0] == count.executed[1]
-    assert count.executed[0] == ("SELECT count(*) FROM files_enriched fe WHERE (fe.project = %(p0)s)", {"p0": "alpha"})
+    assert count.executed[0] == (
+        "SELECT count(*) FROM files_enriched fe WHERE (fe.project_id = %(p0)s)",
+        {"p0": "alpha"},
+    )
 
 
 def test_keyset_apply_returns_a_new_where():

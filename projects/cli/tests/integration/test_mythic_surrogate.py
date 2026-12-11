@@ -5,6 +5,7 @@ import hashlib
 import os
 import sys
 from urllib.parse import urlparse
+from uuid import UUID
 
 import pytest
 import pytest_asyncio
@@ -47,6 +48,7 @@ async def servers():
 def config(mythic_server: MythicSurrogate, nemesis_server: NemesisSurrogate, db_path: str) -> Settings:
     return Settings(
         project="integration-test",
+        project_id=UUID("6d4f2c1e-8b3a-4f5d-9e7c-1a2b3c4d5e6f"),
         mythic=MythicConfig(mythic_server.url, UsernamePasswordCredential("operator", "password")),
         nemesis=ConnectorNemesisConfig(
             url=urlparse(nemesis_server.url),

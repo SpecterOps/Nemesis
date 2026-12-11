@@ -603,7 +603,7 @@ const Containers = () => {
             original_size
             agent_id
             source
-            project
+            project_id
             status
             total_files_extracted
             total_bytes_extracted

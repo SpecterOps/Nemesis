@@ -3,7 +3,7 @@ import { describe, it } from 'vitest';
 
 import {
   closedReason, dataDeletionDate, datesEditable, daysUntil, deletionText, endOfDay, endText, formatDay, lifecycleNotices, noticeLevel, phaseLabel,
-  projectLabel, takesData, toDateInput,
+  monthAfter, projectLabel, takesData, toDateInput,
 } from './projectLifecycle.js';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -245,5 +245,20 @@ describe('noticeLevel', () => {
 
   it('only informs that the project has ended while its deletion is far off', () => {
     assert.equal(noticeLevel(project({ phase: 'retention', ends_at: at(-10), raw_expunge_at: at(80) }), NOW), 'info');
+  });
+});
+
+describe('monthAfter', () => {
+  it('gives the same day a month later, or the last day of a shorter month', () => {
+    assert.equal(monthAfter('2026-06-10'), '2026-07-10');
+    assert.equal(monthAfter('2026-12-15'), '2027-01-15');
+    assert.equal(monthAfter('2027-01-31'), '2027-02-28');
+    assert.equal(monthAfter('2028-01-31'), '2028-02-29');
+    assert.equal(monthAfter('2026-03-31'), '2026-04-30');
+  });
+
+  it('gives nothing for a day that is not one', () => {
+    assert.equal(monthAfter(''), '');
+    assert.equal(monthAfter('2026-6-1'), '');
   });
 });

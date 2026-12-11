@@ -74,18 +74,17 @@ namespace ILSpyDecompilerService.Controllers
                     return Ok(DeliveryPolicy.Drop);
                 }
 
-                if (string.IsNullOrEmpty(inputMessage.Project))
+                if (!Guid.TryParse(inputMessage.ProjectId, out var projectId))
                 {
-                    // Every message names its project: without it the object can't be read nor the result stored
-                    _logger.LogError("Invalid input message for object ID {ObjectId} - no project; dropping it", inputMessage.ObjectId);
+                    // Every message carries its project's id: without it the object can't be read nor the result stored
+                    _logger.LogError("Invalid input message for object ID {ObjectId} - no valid project_id; dropping it", inputMessage.ObjectId);
                     return Ok(DeliveryPolicy.Drop);
                 }
 
                 var objectId = inputMessage.ObjectId;
-                var project = inputMessage.Project;
 
                 // The project's object key (from web-api, cached); a closed or expunged project has none: dropped
-                var key = await _keys.GetAsync(project, write: false);
+                var key = await _keys.GetAsync(projectId, write: false);
                 S3StorageService.AcquireProjectScratch(key);
                 scratchKey = key;
 
@@ -114,7 +113,7 @@ namespace ILSpyDecompilerService.Controllers
                     await _decompilerEngine.CreateZipFromDirectoryAsync(outputDirectory, zipFilePath);
 
                     // Upload the ZIP, encrypted with the project's key (refused once the project is closed)
-                    var writeKey = await _keys.GetAsync(project, write: true);
+                    var writeKey = await _keys.GetAsync(projectId, write: true);
                     await _storageService.UploadFileAsync(writeKey, zipFilePath, decompilationObjectId);
                     _logger.LogDebug("Zip uploaded as {DecompilationObjectId}", decompilationObjectId);
                 }
@@ -128,7 +127,7 @@ namespace ILSpyDecompilerService.Controllers
                 // Publish the result file-enrichment stores as is: the analysis, its finding (if it found anything),
                 // and the decompiled sources (if decompilation succeeded) as a transform and a file to enrich
                 var fileName = string.IsNullOrEmpty(inputMessage.FileName) ? objectId : inputMessage.FileName;
-                var result = FindingBuilder.Build(objectId, project, fileName, analysisResult, decompilationObjectId);
+                var result = FindingBuilder.Build(objectId, projectId, fileName, analysisResult, decompilationObjectId);
 
                 await _daprClient.PublishEventAsync(PubSubName, OutputTopicName, result);
 

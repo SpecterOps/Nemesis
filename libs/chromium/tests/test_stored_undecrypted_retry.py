@@ -11,16 +11,19 @@ import os
 import sqlite3
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
+from uuid import UUID
 
 import pytest
 from chromium import cookies, local_state, logins, retry
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from nemesis_dpapi import EncryptionFilter, MasterKeyNotDecryptedError
 
-SOURCE, USER, BROWSER, PROJECT = "host://WS01", "bob", "chrome", "proj-a"
+PROJECT_A = UUID("00000000-0000-0000-0000-00000000000a")
+
+SOURCE, USER, BROWSER, PROJECT = "host://WS01", "bob", "chrome", PROJECT_A
 KEY = b"K" * 32
 MK_GUID = "11111111-2222-3333-4444-555555555555"
-FILE = SimpleNamespace(object_id="obj-1", agent_id="agent", source=SOURCE, project=PROJECT, path="/x")
+FILE = SimpleNamespace(object_id="obj-1", agent_id="agent", source=SOURCE, project_id=PROJECT, path="/x")
 
 
 def v10(plaintext: bytes) -> bytes:
@@ -50,8 +53,8 @@ def sweeps(monkeypatch):
 def manager(decrypted_guids=()):
     dpapi = MagicMock()
 
-    async def get_masterkeys(guid=None, *, project, encryption_filter=EncryptionFilter.ALL, **_):
-        assert project == PROJECT
+    async def get_masterkeys(guid=None, *, project_id, encryption_filter=EncryptionFilter.ALL, **_):
+        assert project_id == PROJECT
         assert encryption_filter == EncryptionFilter.DECRYPTED_ONLY
         return [object()] if str(guid) in decrypted_guids else []
 
@@ -71,10 +74,10 @@ async def test_state_key_rows_are_swept_when_a_usable_key_now_exists(monkeypatch
     monkeypatch.setattr(retry, "get_all_state_keys_from_source", AsyncMock(return_value=keys))
     pool = MagicMock()
     await retry.retry_rows_stored_undecrypted(
-        [(pending_type, None)], SOURCE, USER, BROWSER, None, pool, project=PROJECT
+        [(pending_type, None)], SOURCE, USER, BROWSER, None, pool, project_id=PROJECT
     )
-    sweeps.state_key.assert_awaited_once_with(SOURCE, USER, BROWSER, pool, project=PROJECT)
-    assert retry.get_all_state_keys_from_source.await_args.kwargs["project"] == PROJECT
+    sweeps.state_key.assert_awaited_once_with(SOURCE, USER, BROWSER, pool, project_id=PROJECT)
+    assert retry.get_all_state_keys_from_source.await_args.kwargs["project_id"] == PROJECT
 
 
 @pytest.mark.asyncio
@@ -89,7 +92,7 @@ async def test_state_key_rows_are_swept_when_a_usable_key_now_exists(monkeypatch
 async def test_no_sweep_without_a_usable_state_key(monkeypatch, sweeps, keys):
     monkeypatch.setattr(retry, "get_all_state_keys_from_source", AsyncMock(return_value=keys))
     await retry.retry_rows_stored_undecrypted(
-        [("abe", None)], SOURCE, USER, BROWSER, None, MagicMock(), project=PROJECT
+        [("abe", None)], SOURCE, USER, BROWSER, None, MagicMock(), project_id=PROJECT
     )
     sweeps.state_key.assert_not_awaited()
 
@@ -101,12 +104,12 @@ async def test_dpapi_rows_are_retried_once_per_decrypted_masterkey(monkeypatch, 
     pool = MagicMock()
     pending = [("dpapi", MK_GUID), ("dpapi", MK_GUID), ("dpapi", other)]
 
-    await retry.retry_rows_stored_undecrypted(pending, SOURCE, USER, BROWSER, dpapi, pool, project=PROJECT)
+    await retry.retry_rows_stored_undecrypted(pending, SOURCE, USER, BROWSER, dpapi, pool, project_id=PROJECT)
 
     sweeps.masterkey.assert_awaited_once()
     args, kwargs = sweeps.masterkey.await_args
     assert str(args[0]) == MK_GUID
-    assert kwargs == {"project": PROJECT, "include_state_key_rows": False}
+    assert kwargs == {"project_id": PROJECT, "include_state_key_rows": False}
     sweeps.state_key.assert_not_awaited()
 
 
@@ -117,9 +120,9 @@ async def test_nothing_to_retry(monkeypatch, sweeps):
     dpapi = manager(decrypted_guids={MK_GUID})
     # empty values ("unknown") have no key to wait for; DPAPI rows need a manager to be decrypted
     await retry.retry_rows_stored_undecrypted(
-        [("unknown", None), ("dpapi", MK_GUID)], SOURCE, USER, BROWSER, None, MagicMock(), project=PROJECT
+        [("unknown", None), ("dpapi", MK_GUID)], SOURCE, USER, BROWSER, None, MagicMock(), project_id=PROJECT
     )
-    await retry.retry_rows_stored_undecrypted([], SOURCE, USER, BROWSER, dpapi, MagicMock(), project=PROJECT)
+    await retry.retry_rows_stored_undecrypted([], SOURCE, USER, BROWSER, dpapi, MagicMock(), project_id=PROJECT)
     lookup.assert_not_awaited()
     dpapi.get_masterkeys.assert_not_awaited()
     sweeps.state_key.assert_not_awaited()
@@ -206,7 +209,7 @@ async def test_cookies_stored_undecrypted_are_rechecked_after_insert(tmp_path, k
     key_arrives_midway.assert_awaited_once()
     args, kwargs = key_arrives_midway.await_args
     assert args == ([("key", None), ("unknown", None)], SOURCE, USER, BROWSER, dpapi, pool)
-    assert kwargs == {"project": PROJECT}
+    assert kwargs == {"project_id": PROJECT}
 
 
 @pytest.mark.asyncio
@@ -286,7 +289,7 @@ async def test_state_key_is_retried_when_its_masterkey_was_decrypted_meanwhile(l
     await local_state._insert_state_keys(FILE, USER, BROWSER, local_state_json(), local_state_env.pool, dpapi)
 
     local_state_env.retry_state_key.assert_awaited_once_with(7, dpapi, local_state_env.pool)
-    local_state_env.sweep.assert_awaited_once_with(SOURCE, USER, BROWSER, local_state_env.pool, project=PROJECT)
+    local_state_env.sweep.assert_awaited_once_with(SOURCE, USER, BROWSER, local_state_env.pool, project_id=PROJECT)
 
 
 @pytest.mark.asyncio

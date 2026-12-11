@@ -1,5 +1,6 @@
 import { Link, useNavigate } from 'react-router-dom';
 
+import { projectSettingsPath } from '@/components/Access/access';
 import { useUser } from '@/contexts/UserContext';
 import { projectPrompt } from '@/utils/activeProject';
 import { managesOnly } from '@/utils/permissions';
@@ -13,22 +14,24 @@ const panel = 'max-w-xl mx-auto m-2 rounded-lg border border-gray-200 dark:borde
  * given access to one.
  */
 const ProjectGate = () => {
-  const { storedProject, lostReason, projects, setProject, canSystem } = useUser();
-  const { lost, choices } = projectPrompt(storedProject, projects);
+  const { storedProjectId, lostProjectName, lostReason, projects, setProjectId, canSystem } = useUser();
+  const { lost, choices } = projectPrompt(storedProjectId, projects);
   const navigate = useNavigate();
 
   // A project the user only runs has no pages of data for them: it opens in Settings › Projects
   /** @param {import('@/utils/permissions').MyProject} p */
   const choose = (p) => {
-    setProject(p.name);
-    if (managesOnly(p.permissions)) void navigate(`/settings/projects?open=${encodeURIComponent(p.name)}`);
+    setProjectId(p.id);
+    if (managesOnly(p.permissions)) void navigate(projectSettingsPath(p.id));
   };
 
   return (
     <section className={panel} aria-labelledby="project-gate-title">
       {lost && (
         <p role="alert" className="rounded-md bg-amber-50 dark:bg-amber-900/30 p-3 text-sm text-amber-800 dark:text-amber-200">
-          Your access to the project <span className="font-medium">{lost}</span> has ended.
+          {lostProjectName
+            ? <>Your access to the project <span className="font-medium">{lostProjectName}</span> has ended.</>
+            : 'Your access to the project you worked in has ended.'}
           {lostReason && ` ${lostReason}`}
         </p>
       )}
@@ -41,7 +44,7 @@ const ProjectGate = () => {
           </p>
           <ul className="divide-y divide-gray-200 dark:divide-gray-700 rounded-md border border-gray-200 dark:border-gray-700">
             {choices.map((p) => (
-              <li key={p.name}>
+              <li key={p.id}>
                 <button
                   type="button"
                   onClick={() => choose(p)}

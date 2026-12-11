@@ -18,7 +18,7 @@ const LEVEL_STYLES = {
  * has ended, or its data is about to be deleted. Nothing most of the time.
  */
 const ProjectLifecycleBanner = () => {
-  const { project, projects } = useUser();
+  const { activeProject: active } = useUser();
   // The day counts follow the clock while the tab stays open
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -26,7 +26,6 @@ const ProjectLifecycleBanner = () => {
     return () => clearInterval(timer);
   }, []);
 
-  const active = projects.find((p) => p.name === project);
   const notices = active ? lifecycleNotices(active, now) : [];
   if (notices.length === 0 || !active) return null;
   const level = noticeLevel(active, now);

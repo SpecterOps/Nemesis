@@ -23,7 +23,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from typing import Any
-from uuid import NAMESPACE_URL, UUID, uuid5
+from uuid import UUID
 
 import urllib3
 from cryptography.exceptions import InvalidTag
@@ -111,42 +111,42 @@ def unwrap_key(secrets_key: str, project_id: UUID, wrapped: bytes | memoryview) 
 
 
 class ObjectKeyring(ABC):
-    """Finds a project's object key, by project name, and reuses it for CACHE_SECONDS."""
+    """Finds a project's object key, by project id, and reuses it for CACHE_SECONDS."""
 
     def __init__(self, cache_seconds: float = CACHE_SECONDS) -> None:
         self._cache_seconds = cache_seconds
-        self._cache: dict[str, tuple[float, ObjectKey]] = {}
+        self._cache: dict[UUID, tuple[float, ObjectKey]] = {}
 
-    async def get(self, project: str, *, write: bool = False) -> ObjectKey:
-        """PROJECT's key. ``write``: for an upload, which creates the key if the project has none yet and is refused
-        (ProjectClosedError) once the project has been claimed for expunging."""
-        cached = self._cache.get(project)
+    async def get(self, project_id: UUID, *, write: bool = False) -> ObjectKey:
+        """The key of project PROJECT_ID. ``write``: for an upload, which creates the key if the project has none yet
+        and is refused (ProjectClosedError) once the project has been claimed for expunging."""
+        cached = self._cache.get(project_id)
         if cached is not None and cached[0] > time.monotonic():
             key = cached[1]
             if write and not key.active:
                 raise ProjectClosedError("the project takes no new data")
             return key
-        key = await self._fetch(project, write)
-        self._cache[project] = (time.monotonic() + self._cache_seconds, key)
+        key = await self._fetch(project_id, write)
+        self._cache[project_id] = (time.monotonic() + self._cache_seconds, key)
         if write and not key.active:
             raise ProjectClosedError("the project takes no new data")
         return key
 
-    def forget(self, project: str | None = None) -> None:
-        """Drop a cached key (every one when PROJECT is None)."""
-        if project is None:
+    def forget(self, project_id: UUID | None = None) -> None:
+        """Drop a cached key (every one when PROJECT_ID is None)."""
+        if project_id is None:
             self._cache.clear()
         else:
-            self._cache.pop(project, None)
+            self._cache.pop(project_id, None)
 
     @abstractmethod
-    async def _fetch(self, project: str, write: bool) -> ObjectKey: ...
+    async def _fetch(self, project_id: UUID, write: bool) -> ObjectKey: ...
 
 
 _SELECT_KEY = """
-    SELECT p.id, p.state, k.wrapped_key
-    FROM projects p LEFT JOIN project_keys k ON k.project = p.name
-    WHERE p.name = %s
+    SELECT p.state, k.wrapped_key
+    FROM projects p LEFT JOIN project_keys k ON k.project_id = p.id
+    WHERE p.id = %s
 """
 
 
@@ -167,17 +167,17 @@ class DatabaseKeyring(ObjectKeyring):
         self._connection = connection
         self._secrets_key = secrets_key
 
-    async def _fetch(self, project: str, write: bool) -> ObjectKey:
-        return await asyncio.to_thread(self.lookup, project, write)
+    async def _fetch(self, project_id: UUID, write: bool) -> ObjectKey:
+        return await asyncio.to_thread(self.lookup, project_id, write)
 
-    def lookup(self, project: str, write: bool) -> ObjectKey:
+    def lookup(self, project_id: UUID, write: bool) -> ObjectKey:
         """(blocking) The key, uncached."""
         secrets_key = self._secrets_key()
         with self._connection() as conn:
-            row = conn.execute(_SELECT_KEY, (project,)).fetchone()
+            row = conn.execute(_SELECT_KEY, (project_id,)).fetchone()
             if row is None:
                 raise NoObjectKeyError("no such project")
-            project_id, state, wrapped = row
+            state, wrapped = row
             active = state == "active"
             if wrapped is None:
                 if not write:
@@ -186,9 +186,9 @@ class DatabaseKeyring(ObjectKeyring):
                     raise ProjectClosedError("the project takes no new data")
                 try:
                     conn.execute(
-                        "INSERT INTO project_keys (project, wrapped_key) VALUES (%s, %s) "
-                        "ON CONFLICT (project) DO NOTHING",
-                        (project, wrap_key(secrets_key, project_id, new_object_key())),
+                        "INSERT INTO project_keys (project_id, wrapped_key) VALUES (%s, %s) "
+                        "ON CONFLICT (project_id) DO NOTHING",
+                        (project_id, wrap_key(secrets_key, project_id, new_object_key())),
                     )
                     conn.commit()
                 except Exception as e:
@@ -196,10 +196,10 @@ class DatabaseKeyring(ObjectKeyring):
                     if getattr(e, "sqlstate", None) == CLOSED_PROJECT_SQLSTATE:
                         raise ProjectClosedError("the project takes no new data") from e
                     raise
-                row = conn.execute(_SELECT_KEY, (project,)).fetchone()
-                if row is None or row[2] is None:
+                row = conn.execute(_SELECT_KEY, (project_id,)).fetchone()
+                if row is None or row[1] is None:
                     raise NoObjectKeyError("the project has no object key")
-                project_id, state, wrapped = row
+                state, wrapped = row
                 active = state == "active"
         return ObjectKey(project_id, unwrap_key(secrets_key, project_id, wrapped), active)
 
@@ -223,15 +223,15 @@ class DaprKeyring(ObjectKeyring):
             port = load_settings(DaprSettings).dapr_http_port
         return f"http://localhost:{port}/v1.0/invoke/{KEY_SERVICE_APP_ID}/method/{KEY_SERVICE_METHOD}"
 
-    async def _fetch(self, project: str, write: bool) -> ObjectKey:
-        return await asyncio.to_thread(self._request, project, write)
+    async def _fetch(self, project_id: UUID, write: bool) -> ObjectKey:
+        return await asyncio.to_thread(self._request, project_id, write)
 
-    def _request(self, project: str, write: bool) -> ObjectKey:
+    def _request(self, project_id: UUID, write: bool) -> ObjectKey:
         try:
             response = _http.request(
                 "POST",
                 self._url(),
-                json={"project": project, "write": write},
+                json={"project_id": str(project_id), "write": write},
                 headers=dapr_api_headers(),
             )
         except urllib3.exceptions.HTTPError as e:
@@ -262,13 +262,13 @@ def key_response(key: ObjectKey) -> dict[str, Any]:
 class StaticKeyring(ObjectKeyring):
     """Keys held in memory, one per project, made up on first use: for tests. ``closed`` projects refuse uploads."""
 
-    def __init__(self, closed: set[str] | None = None) -> None:
+    def __init__(self, closed: set[UUID] | None = None) -> None:
         super().__init__(cache_seconds=0)
         self.closed = closed if closed is not None else set()
-        self.keys: dict[str, ObjectKey] = {}
+        self.keys: dict[UUID, ObjectKey] = {}
 
-    async def _fetch(self, project: str, write: bool) -> ObjectKey:
-        key = self.keys.get(project)
+    async def _fetch(self, project_id: UUID, write: bool) -> ObjectKey:
+        key = self.keys.get(project_id)
         if key is None:
-            key = self.keys[project] = ObjectKey(uuid5(NAMESPACE_URL, f"nemesis-test:{project}"), new_object_key())
-        return ObjectKey(key.project_id, key.key, project not in self.closed)
+            key = self.keys[project_id] = ObjectKey(project_id, new_object_key())
+        return ObjectKey(key.project_id, key.key, project_id not in self.closed)

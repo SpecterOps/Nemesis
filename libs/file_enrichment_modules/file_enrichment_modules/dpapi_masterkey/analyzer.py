@@ -81,14 +81,14 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
                     SELECT object_id
                     FROM files_enriched
                     WHERE source = $1
-                    AND project = $3
+                    AND project_id = $3
                     AND LOWER(path) = LOWER($2)
                     ORDER BY timestamp DESC
                     LIMIT 1
                 """,
                     file_enriched.source,
                     target_hive_path,
-                    file_enriched.project,
+                    file_enriched.project_id,
                 )
 
                 if result:
@@ -104,7 +104,7 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
                     FROM files_enriched fe
                     JOIN enrichments e ON fe.object_id = e.object_id
                     WHERE fe.source = $1
-                    AND fe.project = $3
+                    AND fe.project_id = $3
                     AND fe.magic_type = 'MS Windows registry file, NT/2000 or above'
                     AND e.module_name = 'registry_hive'
                     AND e.result_data->'results'->'hive_type' = $2
@@ -113,7 +113,7 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
                 """,
                     file_enriched.source,
                     f'"{target_hive_type}"',
-                    file_enriched.project,
+                    file_enriched.project_id,
                 )
 
                 if result:
@@ -171,7 +171,7 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
             security_path = await self._get_existing_hive_path(file_enriched, security_standard_path)
 
             await add_file_linking(
-                project=file_enriched.project,
+                project_id=file_enriched.project_id,
                 source=file_enriched.source,
                 source_file_path=file_enriched.path,
                 linked_file_path=system_path,
@@ -181,7 +181,7 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
             )
 
             await add_file_linking(
-                project=file_enriched.project,
+                project_id=file_enriched.project_id,
                 source=file_enriched.source,
                 source_file_path=file_enriched.path,
                 linked_file_path=security_path,
@@ -211,7 +211,9 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
                 masterkey_file = MasterKeyFile.from_file(file_path)
             else:
                 # Download the file and parse it
-                async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
+                async with self.storage.download(
+                    file_enriched.object_id, project_id=file_enriched.project_id
+                ) as temp_file:
                     masterkey_file = MasterKeyFile.from_file(temp_file.name)
 
             # Policy bit 2: a system (LSA-protected) masterkey, decrypted with DPAPI_SYSTEM from SYSTEM/SECURITY
@@ -229,7 +231,7 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
 
             # The DPAPI manager handles all decryption automatically
             try:
-                await self.dpapi_manager.upsert_masterkey(mk, project=file_enriched.project)
+                await self.dpapi_manager.upsert_masterkey(mk, project_id=file_enriched.project_id)
             except WriteOnceViolationError as e:
                 # Another file already supplied different data for this GUID: one of them is corrupted or planted
                 logger.exception(
@@ -243,7 +245,7 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
 
             # Check if it was decrypted
             stored_mks = await self.dpapi_manager.get_masterkeys(
-                guid=masterkey_file.masterkey_guid, project=file_enriched.project
+                guid=masterkey_file.masterkey_guid, project_id=file_enriched.project_id
             )
             was_decrypted = len(stored_mks) > 0 and stored_mks[0].is_decrypted
 

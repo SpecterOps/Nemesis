@@ -3,6 +3,7 @@
 import base64
 import json
 from types import SimpleNamespace
+from uuid import UUID
 
 import pytest
 import urllib3
@@ -16,29 +17,38 @@ from common.rabbitmq import (
     message_project,
 )
 
+ALPHA = UUID("a0000000-0000-4000-8000-000000000001")
+BETA = UUID("b0000000-0000-4000-8000-000000000002")
+GAMMA = UUID("c0000000-0000-4000-8000-000000000003")
 
-def event(project: str | None, *, data_as_string: bool = False) -> str:
-    data = {"object_id": "x"} if project is None else {"object_id": "x", "project": project}
+
+def event(project_id: UUID | str | None, *, data_as_string: bool = False) -> str:
+    data = {"object_id": "x"} if project_id is None else {"object_id": "x", "project_id": str(project_id)}
     return json.dumps({"specversion": "1.0", "data": json.dumps(data) if data_as_string else data})
 
 
 @pytest.mark.parametrize(
-    ("payload", "project"),
+    ("payload", "project_id"),
     [
-        (event("alpha"), "alpha"),
-        (event("alpha", data_as_string=True), "alpha"),  # Titus and others publish their data as a JSON string
-        (json.dumps({"project": "beta"}), "beta"),
-        (json.dumps({"data": {"type_name": "NewDomainBackupKeyEvent", "evnt": {"project": "dpapi"}}}), "dpapi"),
+        (event(ALPHA), ALPHA),
+        (event(ALPHA, data_as_string=True), ALPHA),  # Titus and others publish their data as a JSON string
+        (json.dumps({"project_id": str(BETA)}), BETA),
+        (
+            json.dumps({"data": {"type_name": "NewDomainBackupKeyEvent", "evnt": {"project_id": str(GAMMA)}}}),
+            GAMMA,
+        ),
         (event(None), None),
         ("not json", None),
         (json.dumps([1, 2]), None),
         (json.dumps({"data": "not json"}), None),
-        (json.dumps({"data": {"project": 3}}), None),
+        (json.dumps({"data": {"project_id": 3}}), None),
+        (event("alpha"), None),  # a name is not a project id
+        (json.dumps({"data": {"project": str(ALPHA)}}), None),
     ],
 )
-def test_message_project(payload, project):
-    assert message_project(payload) == project
-    assert message_project(payload.encode()) == project
+def test_message_project(payload, project_id):
+    assert message_project(payload) == project_id
+    assert message_project(payload.encode()) == project_id
 
 
 class FakeBroker:
@@ -106,45 +116,45 @@ def test_queues_and_queue():
 
 
 def test_drain_removes_only_the_projects_messages_and_keeps_the_order_of_the_rest():
-    messages = [event("alpha"), event("beta"), event("alpha", data_as_string=True), "unreadable", event("gamma")]
+    messages = [event(ALPHA), event(BETA), event(ALPHA, data_as_string=True), "unreadable", event(GAMMA)]
     broker = FakeBroker({"dlq-q": list(messages)})
     mq = client(broker)
     queue = mq.queue("dlq-q")
     assert queue is not None
-    assert mq.count_project_messages(queue, "alpha") == 2
+    assert mq.count_project_messages(queue, ALPHA) == 2
     assert broker.queues["dlq-q"] == messages  # counting puts every message back
-    assert mq.drain_project(queue, "alpha") == 2
-    assert broker.queues["dlq-q"] == [event("beta"), "unreadable", event("gamma")]
+    assert mq.drain_project(queue, ALPHA) == 2
+    assert broker.queues["dlq-q"] == [event(BETA), "unreadable", event(GAMMA)]
     assert broker.published[0]["properties"] == {"delivery_mode": 2}
 
 
 def test_drain_in_batches(monkeypatch):
     monkeypatch.setattr(rabbitmq, "DRAIN_BATCH", 2)
-    broker = FakeBroker({"dlq-q": [event("alpha"), event("beta")] * 3})
+    broker = FakeBroker({"dlq-q": [event(ALPHA), event(BETA)] * 3})
     mq = client(broker)
     queue = mq.queue("dlq-q")
     assert queue is not None
-    assert mq.drain_project(queue, "alpha") == 3
-    assert broker.queues["dlq-q"] == [event("beta")] * 3
+    assert mq.drain_project(queue, ALPHA) == 3
+    assert broker.queues["dlq-q"] == [event(BETA)] * 3
 
 
 def test_binary_payloads_are_read_and_put_back_as_they_were():
-    raw = event("beta")
-    broker = FakeBroker({"dlq-q": [event("alpha"), "b64:" + raw]})
+    raw = event(BETA)
+    broker = FakeBroker({"dlq-q": [event(ALPHA), "b64:" + raw]})
     mq = client(broker)
     queue = mq.queue("dlq-q")
     assert queue is not None
-    assert mq.drain_project(queue, "alpha") == 1
+    assert mq.drain_project(queue, ALPHA) == 1
     assert broker.published[0]["payload_encoding"] == "base64"
     assert broker.queues["dlq-q"] == [raw]
 
 
 def test_a_queue_without_the_project_is_not_touched():
-    broker = FakeBroker({"dlq-q": [event("beta")]})
+    broker = FakeBroker({"dlq-q": [event(BETA)]})
     mq = client(broker)
     queue = mq.queue("dlq-q")
     assert queue is not None
-    assert mq.drain_project(queue, "alpha") == 0
+    assert mq.drain_project(queue, ALPHA) == 0
     assert broker.published == []
 
 

@@ -39,8 +39,6 @@ class Caller:
 
     principal: Principal
     client_label: str | None = None
-    # The active project's id (projects.id), for log lines, which never carry its name
-    project_id: str | None = None
     # Phase 4: set for an agent run, from the delegated token's run. Always None for external callers.
     agent_name: str | None = None
     agent_run_id: UUID | None = None
@@ -84,11 +82,9 @@ class McpAuth:
         self,
         app: ASGIApp,
         resolve: Callable[[Request], Principal],
-        project_id: Callable[[str], str | None] = lambda _project: None,
     ):
         self.app = app
         self._resolve = resolve
-        self._project_id = project_id
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -102,18 +98,13 @@ class McpAuth:
             response = JSONResponse({"detail": e.detail}, status_code=e.status_code, headers=e.headers)
             await response(scope, receive, send)
             return
-        project = principal.active_project
-        if project is not None and not principal.reaches(project):
+        project_id = principal.active_project_id
+        if project_id is not None and not principal.reaches(project_id):
             # As the REST API answers it (common.auth.deps.Authenticator): the active project is no longer theirs
             response = JSONResponse({"detail": PROJECT_ACCESS_ENDED}, status_code=403)
             await response(scope, receive, send)
             return
-        project_id = await asyncio.to_thread(self._project_id, project) if project is not None else None
-        found = Caller(
-            principal=principal,
-            client_label=client_label(request.headers.get(CLIENT_LABEL_HEADER)),
-            project_id=project_id,
-        )
+        found = Caller(principal=principal, client_label=client_label(request.headers.get(CLIENT_LABEL_HEADER)))
         # The request's state is the scope's: the SDK's own Request for this scope (ctx.request) sees both
         request.state.principal = principal
         request.state.mcp_caller = found

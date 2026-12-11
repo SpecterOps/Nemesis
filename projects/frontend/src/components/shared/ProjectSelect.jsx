@@ -2,9 +2,9 @@ import { useUser } from '@/contexts/UserContext';
 import { closedReason, projectLabel, takesData } from '@/utils/projectLifecycle';
 
 /**
- * Pick one of the signed-in user's projects: those taking new data, and with `includeClosed` the others too (they can
- * be looked at).
- * @param {{ id?: string, value: string, onChange: (project: string) => void, className?: string, required?: boolean, includeClosed?: boolean }} props
+ * Pick one of the signed-in user's projects by name: those taking new data, and with `includeClosed` the others too
+ * (they can be looked at). The value is the project's id.
+ * @param {{ id?: string, value: string, onChange: (projectId: string) => void, className?: string, required?: boolean, includeClosed?: boolean }} props
  */
 const ProjectSelect = ({ id, value, onChange, className = '', required = false, includeClosed = false }) => {
   const { projects, projectsLoaded } = useUser();
@@ -24,11 +24,11 @@ const ProjectSelect = ({ id, value, onChange, className = '', required = false, 
       required={required}
       className={className}
     >
-      {!shown.some((p) => p.name === value) && (
+      {!shown.some((p) => p.id === value) && (
         <option value="">{projectsLoaded ? 'Select a project' : 'Loading projects...'}</option>
       )}
       {shown.map((p) => (
-        <option key={p.name} value={p.name}>{projectLabel(p)}</option>
+        <option key={p.id} value={p.id}>{projectLabel(p)}</option>
       ))}
     </select>
   );
@@ -39,12 +39,12 @@ const ProjectSelect = ({ id, value, onChange, className = '', required = false, 
  * @param {{ id?: string, className?: string }} props
  */
 export const ActiveProjectSelect = ({ id = 'active-project', className = '' }) => {
-  const { project, setProject } = useUser();
+  const { projectId, setProjectId } = useUser();
   return (
     <ProjectSelect
       id={id}
-      value={project}
-      onChange={(value) => value && setProject(value)}
+      value={projectId}
+      onChange={(value) => value && setProjectId(value)}
       className={className}
       includeClosed
     />
@@ -59,9 +59,9 @@ export default ProjectSelect;
  * @param {{ id?: string }} props
  */
 export const ActiveProjectField = ({ id }) => {
-  const { project, projects, projectsLoaded } = useUser();
-  const active = projects.find((p) => p.name === project);
-  if (projectsLoaded && !project) {
+  const { projectId, projects, projectsLoaded } = useUser();
+  const active = projects.find((p) => p.id === projectId);
+  if (projectsLoaded && !projectId) {
     return (
       <p id={id} className="text-sm text-amber-700 dark:text-amber-400 py-2">
         You have no project to work in. Ask a manager to add you to one.
@@ -70,7 +70,7 @@ export const ActiveProjectField = ({ id }) => {
   }
   return (
     <div id={id} className="py-2 text-sm">
-      <span className="font-medium text-gray-900 dark:text-gray-100">{project || 'Loading...'}</span>{' '}
+      <span className="font-medium text-gray-900 dark:text-gray-100">{active?.name || 'Loading...'}</span>{' '}
       <a href="/" className="text-blue-600 dark:text-blue-400 hover:underline">change on the Dashboard</a>
       {active && !takesData(active) && (
         <p className="mt-1 text-amber-700 dark:text-amber-400">{closedReason(active)}</p>
@@ -81,6 +81,6 @@ export const ActiveProjectField = ({ id }) => {
 
 /** Whether new data can go to the active project (it exists and hasn't ended). */
 export const useActiveProjectOpen = () => {
-  const { project, projects } = useUser();
-  return projects.some((p) => p.name === project && takesData(p));
+  const { projectId, projects } = useUser();
+  return projects.some((p) => p.id === projectId && takesData(p));
 };

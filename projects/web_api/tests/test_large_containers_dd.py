@@ -20,6 +20,7 @@ from web_api.large_containers import (
 )
 
 CID = UUID(int=0xC1D)  # container_processing.container_id is a UUID
+PROJECT_ID = UUID(int=0xA1)
 
 
 SECTOR = 512
@@ -115,7 +116,7 @@ def storage():
     s.keyring = StaticKeyring()
     uploaded = []
 
-    def _upload(path, *, project):
+    def _upload(path, *, project_id):
         with open(path, "rb") as f:
             uploaded.append((path, f.read()))
         return UUID(int=len(uploaded))
@@ -134,7 +135,7 @@ def dapr():
 def make_extractor(storage, dapr, path="/mounted-containers/case1/disk.dd", **meta):
     tracker = ContainerProgress()
     extractor = DDImageContainerExtractor(storage, dapr, tracker)
-    metadata = {"agent_id": "a1", "project": "p1", "source": "host1", "path": path, **meta}
+    metadata = {"agent_id": "a1", "project_id": PROJECT_ID, "source": "host1", "path": path, **meta}
     extractor.set_container_info(CID, metadata)
     tracker.initialize(CID, 0, 0)
     return extractor
@@ -289,7 +290,7 @@ def test_upload_failure_cleans_temp_file_and_counts_error(tmp_path, storage, dap
     img.write_bytes(build_fat12({"hello.txt": b"hello"}))
     temp_paths = []
 
-    def failing_upload(path, *, project):
+    def failing_upload(path, *, project_id):
         temp_paths.append(path)
         raise ConnectionError("seaweedfs down")
 

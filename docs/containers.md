@@ -55,6 +55,8 @@ file_filters:
     - "^(?:[A-Za-z]://|/)?[Ww]indows/"
 ```
 
+`project` names the Nemesis project, by name (case-insensitive) or id, and is looked up when the container is picked up. A container whose project doesn't exist, or that names none, isn't processed: it is moved to `failed/unknown/`.
+
 The metadata will be passed through for every file carved from the container. The optional `file_filters` allow you specify which extracted/carved files to include, or not include, for processing.
 
 The logic for inclusion varies based on which patterns are provided:

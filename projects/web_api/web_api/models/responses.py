@@ -21,6 +21,13 @@ class StorageStatusResponse(BaseModel):
     disks: list[StorageDiskStatus]
 
 
+class FileProjectResponse(BaseModel):
+    """The project a file is in."""
+
+    project_id: UUID
+    project_name: str
+
+
 class EnrichmentResponse(BaseModel):
     status: str
     message: str

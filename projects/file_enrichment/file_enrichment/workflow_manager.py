@@ -79,7 +79,7 @@ class WorkflowManager:
                 assert global_vars.tracking_service is not None
                 instance_id = await global_vars.tracking_service.register_workflow(
                     object_id=object_id,
-                    project=file.project,
+                    project_id=file.project_id,
                 )
 
                 logger.info(

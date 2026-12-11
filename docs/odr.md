@@ -13,7 +13,7 @@ Schema definition for the public `file` message POSTed to the API frontend.
 | ------------ | -------- | ------------------------------------------------------------------------------ |
 | `object_id`  | string   | UUID v4 format identifier for the current object                               |
 | `agent_id`   | string   | Identifier for the processing agent                                            |
-| `project`    | string   | Project identifier                                                             |
+| `project_id` | string   | UUID of the project (`GET /api/projects?name=` finds it by name)               |
 | `timestamp`  | datetime | ISO 8601 formatted timestamp indicating when the file was downloaded           |
 
 ### Optional Fields
@@ -33,7 +33,7 @@ Schema definition for the public `file` message POSTed to the API frontend.
 ```json
 {
   "agent_id": "339429212",
-  "project": "assess-X",
+  "project_id": "00000000-0000-0000-0000-000000000001",
   "timestamp": "2024-08-01T22:51:35",
   "path": "C:\\temp\\file.txt",
   "object_id": "2f0a4f7a-6b97-4869-a8b6-d7df3c9f5124",
@@ -45,7 +45,7 @@ Schema definition for the public `file` message POSTed to the API frontend.
 ```json
 {
   "agent_id": "339429212",
-  "project": "assess-X",
+  "project_id": "00000000-0000-0000-0000-000000000001",
   "timestamp": "2024-08-01T22:51:35",
   "path": "C:\\temp\\file.txt",
   "object_id": "2f0a4f7a-6b97-4869-a8b6-d7df3c9f5124",

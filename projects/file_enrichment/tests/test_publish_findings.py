@@ -12,6 +12,7 @@ with patch("common.storage.StorageS3", MagicMock()):
     import file_enrichment.activities.publish_findings as publish_findings
 
 OBJECT_ID = UUID("00000000-0000-0000-0000-0000000000ab")
+PROJECT_ID = UUID("00000000-0000-0000-0000-0000000000cd")
 
 
 def _row(finding_name="titus_secret", raw_data=None, **over):
@@ -76,7 +77,7 @@ class TestTitusDetails:
 class TestFindingAlert:
     def test_titus_finding_carries_rule_details(self):
         raw = {"match": {"rule_name": "AWS", "rule_id": "np.aws.6", "validation_result": {"status": "valid"}}}
-        alert = publish_findings.finding_alert(_row(raw_data=raw), OBJECT_ID, "p", "C:/loot/a.txt")
+        alert = publish_findings.finding_alert(_row(raw_data=raw), OBJECT_ID, PROJECT_ID, "C:/loot/a.txt")
         assert alert == FindingAlert(
             finding_id=7,
             finding_name="titus_secret",
@@ -84,7 +85,7 @@ class TestFindingAlert:
             severity=9,
             origin_name="titus",
             object_id=OBJECT_ID,
-            project="p",
+            project_id=PROJECT_ID,
             file_path="C:/loot/a.txt",
             rule_name="AWS",
             rule_id="np.aws.6",
@@ -94,13 +95,13 @@ class TestFindingAlert:
     def test_other_findings_have_no_rule_details(self):
         raw = {"match": {"rule_name": "looks like titus"}}
         alert = publish_findings.finding_alert(
-            _row("yara_match", raw, category="yara_match", origin_name="yara_scanner"), OBJECT_ID, "p", "/a"
+            _row("yara_match", raw, category="yara_match", origin_name="yara_scanner"), OBJECT_ID, PROJECT_ID, "/a"
         )
         assert (alert.rule_name, alert.rule_id, alert.validation_status) == (None, None, None)
 
     def test_invalid_category_is_rejected(self):
         with pytest.raises(ValueError):
-            publish_findings.finding_alert(_row(category="not-a-category"), OBJECT_ID, "p", "/a")
+            publish_findings.finding_alert(_row(category="not-a-category"), OBJECT_ID, PROJECT_ID, "/a")
 
 
 # --- publish_alerts_for_findings itself (storage, Dapr and Postgres mocked) ---
@@ -140,7 +141,7 @@ def wired(monkeypatch):
     monkeypatch.setattr(
         publish_findings,
         "get_file_enriched_async",
-        AsyncMock(return_value=SimpleNamespace(path="C:/loot/a.txt", object_id=OBJECT_ID, project="p")),
+        AsyncMock(return_value=SimpleNamespace(path="C:/loot/a.txt", object_id=OBJECT_ID, project_id=PROJECT_ID)),
     )
     dapr = MagicMock()
     dapr.publish_event = AsyncMock()
@@ -175,7 +176,7 @@ async def test_file_without_a_path_is_unknown(wired, monkeypatch):
     monkeypatch.setattr(
         publish_findings,
         "get_file_enriched_async",
-        AsyncMock(return_value=SimpleNamespace(path=None, object_id=OBJECT_ID, project="p")),
+        AsyncMock(return_value=SimpleNamespace(path=None, object_id=OBJECT_ID, project_id=PROJECT_ID)),
     )
     await publish_findings.publish_alerts_for_findings(OBJECT_ID)
     assert {alert.file_path for alert in _published(dapr)} == {"UNKNOWN"}

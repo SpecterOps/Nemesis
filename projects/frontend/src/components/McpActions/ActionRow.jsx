@@ -141,7 +141,7 @@ const ActionRow = ({ action, canDecide, selected, onSelect, onDecide, busy }) =>
             <bdi>{summary}</bdi>
           </p>
           <p className="text-xs text-gray-600 dark:text-gray-400 break-words">
-            By <bdi>{callerText(action)}</bdi> in project <bdi>{oneLine(action.project, 80)}</bdi>
+            By <bdi>{callerText(action)}</bdi> in project <bdi>{oneLine(action.project_name || action.project_id, 80)}</bdi>
             {' · '}asked {formatTime(action.created_at)}
             {waiting && action.expires_at && <>{' · '}expires {formatTime(action.expires_at)}</>}
           </p>
@@ -190,8 +190,8 @@ const ActionRow = ({ action, canDecide, selected, onSelect, onDecide, busy }) =>
           </div>
           <dl className="grid gap-3 sm:grid-cols-2">
             <Field term="Policy">{oneLine(action.policy, 20)}</Field>
-            {action.token_projects && (
-              <Field term="Token limited to projects">{oneLine(action.token_projects.join(', '))}</Field>
+            {action.token_project_ids && (
+              <Field term="Token limited to projects">{oneLine((action.token_project_names ?? action.token_project_ids).join(', '))}</Field>
             )}
             {action.agent_name && <Field term="Agent">{oneLine(action.agent_name, 80)}</Field>}
             {action.agent_run_id && <Field term="Agent run">{oneLine(action.agent_run_id, 40)}</Field>}

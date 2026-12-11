@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 import pytest
-from auth_helpers import make_principal
+from auth_helpers import ALPHA_PROJECT_ID, make_principal
 from common.auth.permissions import Permission
 from fake_db import FakeCursor
 from fastapi.testclient import TestClient
@@ -62,7 +62,7 @@ def parts(text):
 
 def file_row(**over):
     base = {
-        "object_id": OID, "path": "/c/a.txt", "file_name": "a.txt", "source": "host1", "project": "alpha", "agent_id": "ag",
+        "object_id": OID, "path": "/c/a.txt", "file_name": "a.txt", "source": "host1", "project_id": ALPHA_PROJECT_ID, "agent_id": "ag",
         "extension": ".txt", "size": 10, "mime_type": "text/plain", "magic_type": "ASCII", "is_plaintext": True, "is_container": False,
         "originating_object_id": None, "nesting_level": 0, "timestamp": T1, "file_creation_time": None, "file_access_time": None,
         "file_modification_time": None, "hashes": {"md5": "x"}, "file_tags": ["t1"], "findings_count": 2, "created_at": T1,
@@ -73,7 +73,7 @@ def file_row(**over):
 
 def search_row(**over):
     base = {
-        "object_id": OID, "path": "/c/a.txt", "source": "host1", "project": "alpha", "size": 10, "mime_type": "text/plain",
+        "object_id": OID, "path": "/c/a.txt", "source": "host1", "project_id": ALPHA_PROJECT_ID, "size": 10, "mime_type": "text/plain",
         "findings_count": 0, "tags": [], "timestamp": T1,
     }  # fmt: skip
     base.update(over)
@@ -98,17 +98,17 @@ def test_every_filter_is_a_parameter_never_sql_text(run):
     _, executed = run(
         files.search_files,
         [[], [(0,)]],
-        project="alpha", source="h_1", path="a%b", file_name="x.dll", extension=".EXE", mime_type="image/",
+        project_id=ALPHA_PROJECT_ID, source="h_1", path="a%b", file_name="x.dll", extension=".EXE", mime_type="image/",
         tag="reviewed", has_findings=True, is_container=False, created_after=T1,
     )  # fmt: skip
     sql, params = executed[0]
-    for text in ("h_1", "a%b", "x.dll", "image/", "reviewed", "alpha"):
+    for text in ("h_1", "a%b", "x.dll", "image/", "reviewed", str(ALPHA_PROJECT_ID)):
         assert text not in sql
-    assert "fe.project = " in sql and "fe.source ILIKE" in sql and "fe.path ILIKE" in sql
+    assert "fe.project_id = " in sql and "fe.source ILIKE" in sql and "fe.path ILIKE" in sql
     assert "fe.file_name ILIKE" in sql and "fe.mime_type ILIKE" in sql
     assert "lower(fe.extension) = ANY(" in sql and "= ANY(fe.file_tags)" in sql
     assert (
-        "(CASE WHEN fe.project = ANY ((SELECT auth.current_projects('findings:List'))::text[]) THEN fe.findings_total END) > 0"
+        "(CASE WHEN fe.project_id = ANY ((SELECT auth.current_projects('findings:List'))::uuid[]) THEN fe.findings_total END) > 0"
         in sql
         and "fe.is_container = " in sql
         and "fe.created_at > " in sql
@@ -121,7 +121,7 @@ def test_every_filter_is_a_parameter_never_sql_text(run):
 def test_has_findings_false_means_none(run):
     _, executed = run(files.search_files, [[], [(0,)]], has_findings=False)
     assert (
-        "(CASE WHEN fe.project = ANY ((SELECT auth.current_projects('findings:List'))::text[]) THEN fe.findings_total END) = 0"
+        "(CASE WHEN fe.project_id = ANY ((SELECT auth.current_projects('findings:List'))::uuid[]) THEN fe.findings_total END) = 0"
         in executed[0][0]
     )
 
@@ -262,7 +262,7 @@ def test_limit_200_is_accepted(run):
 # --- search_files: group_by --------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", ["project", "source", "extension", "mime_type"])
+@pytest.mark.parametrize("name", ["project_id", "source", "extension", "mime_type"])
 def test_plain_column_groups_count_files(run, name):
     text, executed = run(files.search_files, [[("alpha", 3)]], group_by=[name])
     sql, _ = executed[0]
@@ -290,9 +290,9 @@ def test_group_by_enrichment_module_joins_enrichments_and_filters_on_the_join(ru
 
 
 def test_group_by_with_several_columns_and_filters(run):
-    _, executed = run(files.search_files, [[("alpha", "t", 1)]], group_by=["project", "tag"], source="h")
+    _, executed = run(files.search_files, [[("alpha", "t", 1)]], group_by=["project_id", "tag"], source="h")
     sql, _ = executed[0]
-    assert "SELECT fe.project, tg.tag, count(*) AS n FROM files_enriched fe LEFT JOIN LATERAL" in sql
+    assert "SELECT fe.project_id, tg.tag, count(*) AS n FROM files_enriched fe LEFT JOIN LATERAL" in sql
     assert "fe.source ILIKE" in sql and "GROUP BY 1, 2" in sql
 
 
@@ -300,7 +300,7 @@ def test_group_by_unknown_empty_or_too_many_is_an_error(run):
     with pytest.raises(ToolError, match="Unknown group_by"):
         run(files.search_files, [], group_by=["path"])
     with pytest.raises(ToolError, match="at most 3"):
-        run(files.search_files, [], group_by=["project", "source", "extension", "tag"])
+        run(files.search_files, [], group_by=["project_id", "source", "extension", "tag"])
 
 
 def test_group_by_with_enrichment_contains_matches_text_on_the_join(run):
@@ -443,7 +443,7 @@ def test_get_file_related_section(run):
         [("requires", "import", "/c/dep.dll", True)],  # links
     ]
     text, executed = run(files.get_file, results, object_id=str(OID), include=["related"])
-    assert executed[-1][1] == {"path": "/c/a.txt", "project": "alpha", "source": "host1", "n": 51}
+    assert executed[-1][1] == {"path": "/c/a.txt", "project_id": ALPHA_PROJECT_ID, "source": "host1", "n": 51}
     assert "originating_object_id = %(oid)s" in executed[-2][0]
     assert "## related" in text and "/c/parent.zip" in text and "/c/a.txt/child" in text and "/c/dep.dll" in text
 

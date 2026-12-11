@@ -8,7 +8,7 @@ from nemesis_cli.collector_state import collector_state_path
 from nemesis_cli.config import Config, OutflankConfig
 from nemesis_cli.log import setup_logging
 from nemesis_cli.nemesis_client import NemesisClient, PreviewNemesisClient, UploadClient
-from nemesis_cli.preflight import PreflightError, check_nemesis_availability
+from nemesis_cli.preflight import PreflightError, check_nemesis_availability, resolve_project
 from nemesis_cli.stage1_connector.cache import ImplantCache
 from nemesis_cli.stage1_connector.download_monitor import OutflankDownloadMonitor
 from nemesis_cli.stage1_connector.download_processor import OutflankDownloadProcessor
@@ -94,16 +94,21 @@ async def setup_outflank_monitor(
             # logger.error("Authentication to the C2 server failed")
             raise Exception(f"Authentication failed for {base_url}")
 
-        project = await outflank_client.get_project_info()
-        if not project or not project["name"]:
-            raise Exception(f"Failed to get project info for {base_url}: project={project}")
+        # The Nemesis project: the configured one, else the one named like the Outflank project
+        project = outflank_config.project
+        if not project:
+            outflank_project = await outflank_client.get_project_info()
+            if not outflank_project or not outflank_project["name"]:
+                raise Exception(f"Failed to get project info for {base_url}: project={outflank_project}")
+            project = outflank_project["name"]
+        project_id = await resolve_project(nemesis_client, project, logger=logger)
 
         # Initialize components
         implant_cache = ImplantCache(outflank_client)
         await implant_cache.initialize()
 
         state_path = collector_state_path(
-            config.cache_db_path, "outflank", base_url, project["name"], outflank_config.agent_id
+            config.cache_db_path, "outflank", base_url, str(project_id), outflank_config.agent_id
         )
         logger.info("Outflank connector state database opened")
 
@@ -113,7 +118,7 @@ async def setup_outflank_monitor(
             nemesis_file_processor = OutflankDownloadProcessor(
                 state_path,
                 nemesis_client,
-                project["name"],
+                project_id,
                 agent_id=outflank_config.agent_id,
                 max_file_size=config.nemesis.max_file_size,
                 outflank_downloads_dir_path=outflank_config.downloads_dir_path,
@@ -123,7 +128,7 @@ async def setup_outflank_monitor(
             nemesis_file_processor = OutflankDownloadProcessor(
                 state_path,
                 nemesis_client,
-                project["name"],
+                project_id,
                 agent_id=outflank_config.agent_id,
                 max_file_size=config.nemesis.max_file_size,
                 outflank=outflank_client,

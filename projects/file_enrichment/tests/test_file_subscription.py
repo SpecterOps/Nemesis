@@ -32,7 +32,7 @@ def event(**file_overrides):
         "object_id": label_id("obj-1"),
         "agent_id": "agent",
         "source": "host://ws01",
-        "project": "proj",
+        "project_id": label_id("proj"),
         "timestamp": "2026-01-01T00:00:00Z",
         "path": "/loot/a.txt",
         **file_overrides,
@@ -148,7 +148,7 @@ async def test_waiting_message_proceeds_when_a_slot_frees(env, monkeypatch):
 @pytest.mark.asyncio
 async def test_malformed_event_is_dropped(env):
     bad = event()
-    del bad["data"]["project"]
+    del bad["data"]["project_id"]
     assert await sub.file_subscription_handler(bad) == sub.DROP
     env.manager.run_workflow.assert_not_awaited()
     assert free_slots() == 2
@@ -358,7 +358,7 @@ class _Pool:
 
         return Ctx()
 
-    async def fetchval(self, sql, project):
+    async def fetchval(self, sql, project_id):
         return self.state
 
 

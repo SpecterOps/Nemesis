@@ -10,6 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import ParseResult, urlparse
+from uuid import UUID
 
 from nemesis_cli.config import default_state_dir, reject_password_credential
 from nemesis_cli.settings_base import load_yaml_settings
@@ -148,12 +149,15 @@ class SyncConfig:
 
 @dataclass
 class Settings:
+    # The Nemesis project, by name or id, as configured
     project: str
     mythic: MythicConfig
     nemesis: NemesisConfig
     db: DatabaseConfig
     networking: NetworkingConfig
     sync: SyncConfig = field(default_factory=SyncConfig)
+    # Its id, looked up when the connector starts
+    project_id: UUID | None = None
 
     @classmethod
     def from_settings(cls, settings: "MythicSyncSettings") -> "Settings":
@@ -240,7 +244,7 @@ class _Sync(_Section):
 class MythicSyncSettings(BaseSettings):
     model_config = SettingsConfigDict(extra="forbid")
 
-    project: str = "ASSESS-TEST"
+    project: Annotated[str, Field(min_length=1, pattern=r"\S")] = "ASSESS-TEST"
     mythic: _Mythic
     nemesis: _Nemesis
     db: _Database = Field(default_factory=_Database)

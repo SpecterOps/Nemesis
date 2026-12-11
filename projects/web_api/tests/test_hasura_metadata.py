@@ -29,8 +29,10 @@ P = Permission
 #   project  a project's data: the caller holds the permission in the row's project (the view auth.project_access),
 #            and the project is one this request may see (the active project, when the web interface names one)
 #   global   shared by every project: the caller holds the permission (a tool permission: in any of their projects)
+#   projects the projects themselves: a project's id and name, to those who hold any permission in it and may see it
+#            in this request (permission None: what the relationship `project` of the tables of project data reads)
 # A tuple of permissions: any one of them admits (global tables only).
-TABLES: dict[str, tuple[str, dict[str, Permission | tuple[Permission, ...]]]] = {
+TABLES: dict[str, tuple[str, dict[str, Permission | tuple[Permission, ...] | None]]] = {
     "public.files": ("project", {"select": P.FILES_LIST}),
     "public.files_enriched": ("project", {"select": P.FILES_LIST, "update": P.FILES_TAG}),
     "public.container_processing": ("project", {"select": P.FILES_LIST}),
@@ -67,6 +69,7 @@ TABLES: dict[str, tuple[str, dict[str, Permission | tuple[Permission, ...]]]] = 
         "global",
         {"select": P.SETTINGS_MANAGE, "insert": P.SETTINGS_MANAGE, "update": P.SETTINGS_MANAGE},
     ),
+    "public.projects": ("projects", {"select": None}),
     "public.symbol_stores": (
         "global",
         {
@@ -84,7 +87,7 @@ RULE_VIEWS = {"auth.project_access", "auth.user_permissions"}
 USERNAME_TABLES = {"public.files_feedback", "public.files_view_history", "public.findings_triage_history"}
 USER_PRESETS = {"username": USER_NAME, "automated": False}
 # Columns that say which file, finding or project a row belongs to: never changeable through an update
-OWNERSHIP_COLUMNS = {"project", "object_id", "finding_id", "source"}
+OWNERSHIP_COLUMNS = {"project_id", "object_id", "finding_id", "source"}
 OPERATIONS = ("select", "insert", "update", "delete")
 
 
@@ -99,7 +102,10 @@ def holds(permission: Permission) -> dict:
     }
 
 
-def rule(scope: str, permission: Permission | tuple[Permission, ...]) -> dict:
+def rule(scope: str, permission: Permission | tuple[Permission, ...] | None) -> dict:
+    if scope == "projects":
+        return {"project_access": {"user_id": {"_eq": USER_ID}}, "id": {"_in": PROJECTS}}
+    assert permission is not None
     if isinstance(permission, tuple):
         assert scope == "global"
         return {"_or": [holds(p) for p in permission]}
@@ -107,7 +113,7 @@ def rule(scope: str, permission: Permission | tuple[Permission, ...]) -> dict:
         return holds(permission)
     return {
         "project_access": {"user_id": {"_eq": USER_ID}, "permission": {"_eq": permission.value}},
-        "project": {"_in": PROJECTS},
+        "project_id": {"_in": PROJECTS},
     }
 
 
@@ -165,7 +171,24 @@ def test_the_relationships_the_rules_follow_are_the_expected_ones(name):
         assert relationships["project_access"] == {
             "manual_configuration": {
                 "remote_table": {"name": "project_access", "schema": "auth"},
-                "column_mapping": {"project": "project"},
+                "column_mapping": {"project_id": "project_id"},
+            }
+        }
+        # The project's name, read through the projects table's own permission
+        (project,) = [r for r in table["object_relationships"] if r["name"] == "project"]
+        assert project["using"] == {
+            "manual_configuration": {
+                "remote_table": {"name": "projects", "schema": "public"},
+                "column_mapping": {"project_id": "id"},
+            }
+        }
+    elif scope == "projects":
+        assert relationships == {
+            "project_access": {
+                "manual_configuration": {
+                    "remote_table": {"name": "project_access", "schema": "auth"},
+                    "column_mapping": {"id": "project_id"},
+                }
             }
         }
     else:
@@ -218,7 +241,8 @@ def test_tables_the_database_filters_by_project_are_filtered_here_too_with_the_s
         if name in TABLES:
             scope, allowed = TABLES[name]
             assert scope == "project", name
-            assert allowed["select"].value == permission, name
+            select = allowed["select"]
+            assert isinstance(select, Permission) and select.value == permission, name
     scoped = {name for name, (scope, _) in TABLES.items() if scope == "project"}
     # ...and nothing is called a project's data here that the database doesn't filter (a view of filtered tables aside)
     assert scoped - set(rules) == {"public.document_search_results"}
@@ -254,7 +278,7 @@ def test_search_is_limited_to_the_callers_projects_inside_the_function():
     assert "FROM auth.project_access pa" in body and "hasura_session ->> 'x-hasura-user-id'" in body
     assert "pa.permission = 'files:View'" in body  # the permission document_search_results is read with
     assert body.index("auth.project_access") < body.index("LIMIT max_results")  # filtered before the limit
-    assert "(hasura_session ->> 'x-hasura-projects')::text[]" in body  # and narrowed to the active project
+    assert "ef.project_id = ANY ((hasura_session ->> 'x-hasura-projects')::uuid[])" in body  # and the active project
 
 
 def table_columns(table: str) -> list[str]:
@@ -287,7 +311,7 @@ def test_a_files_number_of_findings_shows_only_to_those_who_may_list_findings():
     body = sql[sql.index("CREATE OR REPLACE FUNCTION public.files_enriched_findings_count") :]
     body = body[: body.index("$$;")]
     assert "(file files_enriched, hasura_session json)" in body and "STABLE" in body and "LANGUAGE sql" in body
-    assert "file.project = ANY ((hasura_session ->> 'x-hasura-findings-projects')::text[])" in body
+    assert "file.project_id = ANY ((hasura_session ->> 'x-hasura-findings-projects')::uuid[])" in body
     # The only computed field: any other would need the same review
     for name, other in METADATA.items():
         if name != "public.files_enriched":
@@ -307,3 +331,11 @@ def test_hasura_asks_web_api_who_the_caller_is_and_has_no_anonymous_role():
     helm = (REPO / "k8s/helm/nemesis/templates/infra/hasura.yaml").read_text()
     assert 'value: "http://web-api:{{ .Values.webApi.port }}/auth/hasura"' in helm
     assert "HASURA_GRAPHQL_UNAUTHORIZED_ROLE" not in helm
+
+
+def test_a_project_shows_only_its_id_and_name():
+    """The rest of a project (dates, retention, state) is read through web-api, which checks project:View."""
+    (entry,) = permissions_of(METADATA["public.projects"], "select")
+    assert entry["permission"]["columns"] == ["id", "name"]
+    assert "allow_aggregations" not in entry["permission"]
+    assert "id" in table_columns("projects") and "name" in table_columns("projects")

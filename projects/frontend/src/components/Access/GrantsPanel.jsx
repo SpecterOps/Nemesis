@@ -31,15 +31,16 @@ export const grantDates = (grant) =>
  * Who has access: a project's grants and the global access grants that reach it (PROJECT), or the global access grants
  * (PROJECT null). With MANAGE, grants can be given, changed and revoked here; a project's list shows the global
  * grants, when asked to, without those actions (they are managed in Settings › Global project access).
- * @param {{ project: string | null, manage: boolean, onChanged?: () => void }} props
+ * @param {{ project: { id: string, name: string } | null, projectEnd?: string | null, manage: boolean,
+ *   onChanged?: () => void }} props
  */
-const GrantsPanel = ({ project, manage, onChanged }) => {
+const GrantsPanel = ({ project, projectEnd = null, manage, onChanged }) => {
   const [showRevoked, setShowRevoked] = useState(false);
   // In a project: also list who reaches it through access given in every project
   const [showGlobal, setShowGlobal] = useState(false);
   const grants = useRows(
-    `${grantsPath(project)}${showRevoked ? '?include_revoked=true' : ''}`,
-    project === null ? "Couldn't load the global access grants" : `Couldn't load who has access to ${project}`,
+    `${grantsPath(project?.id ?? null)}${showRevoked ? '?include_revoked=true' : ''}`,
+    project === null ? "Couldn't load the global access grants" : `Couldn't load who has access to ${project.name}`,
   );
   // Those who give grants (in a project, or global ones) choose whom from /people
   const people = useRows(manage ? '/api/people' : null, "Couldn't load the accounts");
@@ -59,12 +60,12 @@ const GrantsPanel = ({ project, manage, onChanged }) => {
   const revoke = async (grant) => {
     const sure = await confirm.ask({
       title: `Revoke the grant of ${subjectLabel(grant.subject)}?`,
-      message: `${grant.role.name}${project === null ? ' in every project' : ` in ${project}`} stops at their next request. The grant stays in the history.`,
+      message: `${grant.role.name}${project === null ? ' in every project' : ` in ${project.name}`} stops at their next request. The grant stays in the history.`,
       confirmLabel: 'Revoke',
     });
     if (!sure) return;
     void action.run("Couldn't revoke the grant", async () => {
-      await apiJson(`${grantsPath(project)}/${grant.id}`, { method: 'DELETE' });
+      await apiJson(`${grantsPath(project?.id ?? null)}/${grant.id}`, { method: 'DELETE' });
       await reload();
     });
   };
@@ -80,6 +81,7 @@ const GrantsPanel = ({ project, manage, onChanged }) => {
       {editing && (
         <GrantDialog
           project={project}
+          projectEnd={projectEnd}
           grant={editing === 'new' ? null : editing}
           roles={projectRoles}
           people={people.rows}
@@ -109,10 +111,10 @@ const GrantsPanel = ({ project, manage, onChanged }) => {
           {project === null ? 'No one has access to every project.' : 'No one has been given access to this project.'}
         </p>
       )}
-      {project !== null && (
+      {project !== null && fromGlobal > 0 && !showGlobal && (
         <p className="text-xs text-gray-500 dark:text-gray-400">
-          {fromGlobal > 0 && !showGlobal && `${fromGlobal} more ${fromGlobal === 1 ? 'grant reaches' : 'grants reach'} this project through global project access. `}
-          Access to every project at once is given under <a href="/settings/global-project-access" className={linkClass}>Global project access</a>, not here.
+          {`${fromGlobal} more ${fromGlobal === 1 ? 'grant allows' : 'grants allow'} project access through `}
+          <a href="/settings/global-project-access" className={linkClass}>global project access</a> permissions.
         </p>
       )}
       {rows.length > 0 && (

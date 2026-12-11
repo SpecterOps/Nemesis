@@ -34,14 +34,14 @@ async def close_pool() -> None:
 
 
 def router(workflow_client: Callable[[], DaprWorkflowClient | None]) -> APIRouter:
-    async def project_state(project: str) -> tuple[UUID, str] | None:
+    async def project_state(project_id: UUID) -> str | None:
         pool = await get_pool()
-        return await asyncpg_project_state(lambda: pool)(project)
+        return await asyncpg_project_state(lambda: pool)(project_id)
 
-    async def cancel_workflows(project: str) -> int:
+    async def cancel_workflows(project_id: UUID) -> int:
         client = workflow_client()
         if client is None:
             raise HTTPException(status_code=503, detail="Not ready")
-        return await cancel_project_workflows(await get_pool(), client, project, [TRIAGE_WORKFLOW])
+        return await cancel_project_workflows(await get_pool(), client, project_id, [TRIAGE_WORKFLOW])
 
     return expunge_router(project_state, cancel_workflows)

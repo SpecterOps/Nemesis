@@ -184,10 +184,10 @@ class Attached:
     replaced: int  # this namespace's earlier transforms of the file that this one replaced
 
 
-def _file_project(object_id: UUID) -> str | None:
+def _file_project(object_id: UUID) -> UUID | None:
     """The project of the file OBJECT_ID as the bound caller sees it (None: not visible)."""
     with user_db().connection() as conn, conn.cursor() as cur:
-        cur.execute("SELECT project FROM files_enriched WHERE object_id = %s", (object_id,))
+        cur.execute("SELECT project_id FROM files_enriched WHERE object_id = %s", (object_id,))
         row = cur.fetchone()
         return row[0] if row is not None else None
 
@@ -207,10 +207,10 @@ def _insert(object_id: UUID, transform: Transform, module: str) -> tuple[int, li
         return int(row[0]), replaced
 
 
-async def _delete_object(storage: Any, stored: UUID, project: str) -> None:
+async def _delete_object(storage: Any, stored: UUID, project_id: UUID) -> None:
     """Best effort, as POST /files does for an upload whose submission failed."""
     try:
-        await storage.delete_object(stored, project=project)
+        await storage.delete_object(stored, project_id=project_id)
     except Exception:
         logger.warning("Could not delete a transform object whose row was not written", transform_object_id=stored)
 
@@ -231,16 +231,16 @@ async def attach_transform(
     earlier ones on the file: common.transforms_store) with the metadata the file viewer reads. If the row can't be
     written the stored object is deleted (best effort). Replaced objects nothing refers to any more are deleted after.
     ToolError for an unknown file or a storage failure."""
-    project = await asyncio.to_thread(_file_project, object_id)
-    if project is None:
+    project_id = await asyncio.to_thread(_file_project, object_id)
+    if project_id is None:
         raise ToolError(UNKNOWN_FILE)
     storage = content.get_storage()
     try:
         # Stored under the file's project, encrypted with its key (refused once the project is closed)
         stored = await (
-            storage.upload_file(str(data), project=project)
+            storage.upload_file(str(data), project_id=project_id)
             if isinstance(data, Path)
-            else storage.upload(data, project=project)
+            else storage.upload(data, project_id=project_id)
         )
     except ProjectClosedError:
         raise ToolError(PROJECT_CLOSED) from None
@@ -260,7 +260,7 @@ async def attach_transform(
     try:
         transform_id, replaced = await asyncio.to_thread(_insert, object_id, transform, module_name)
     except BaseException as e:
-        await _delete_object(storage, stored, project)
+        await _delete_object(storage, stored, project_id)
         if is_closed_project_error(e):
             raise ToolError(PROJECT_CLOSED) from None
         if isinstance(e, Exception):
@@ -272,7 +272,7 @@ async def attach_transform(
             raise ToolError(INSERT_FAILED) from None
         raise
     if replaced:
-        await delete_unused_transform_files_psycopg(user_db().connection, storage, replaced, project)
+        await delete_unused_transform_files_psycopg(user_db().connection, storage, replaced, project_id)
     logger.info(
         "mcp_transform_attached",
         action_id=action_id,

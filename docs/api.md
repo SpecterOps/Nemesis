@@ -175,6 +175,8 @@ browser opening a tool without a pass is sent to the web interface to get one; a
 
 Change your password
 
+Signs out your other sessions and CLI sign-ins. A password an administrator generated (`password_must_change` in GET /auth/me) must be replaced here before anything else answers.
+
 **Request Body:** `ChangePasswordRequest` (JSON)
 
 **Returns:** 204 on success
@@ -195,7 +197,7 @@ The sign-in page calls this after the identity provider sent the browser back. T
 
 The permission catalogue
 
-Every permission, in its group: system permissions (system roles), project permissions and tool permissions (project roles), each tool permission with its tool and workspace.
+Every permission, in its group: system permissions (system roles), project permissions and tool permissions (project roles), each tool permission with its tool and workspace, and what each allows.
 
 **Returns:** 200 on success
 
@@ -257,7 +259,7 @@ List your API tokens
 
 Create an API token
 
-The token is in the response and can't be read again. It acts as you, with your current role and projects; `projects` limits it further.
+The token is in the response and can't be read again. It acts as you, with your current role and projects; `project_ids` limits it further.
 
 **Request Body:** `CreateTokenRequest` (JSON)
 
@@ -289,6 +291,8 @@ List users
 
 Create a user
 
+A person's local account gets a generated password, in the response this once (`password`): hand it to them, and they choose their own at their first sign-in. Nobody sets another person's password.
+
 **Request Body:** `CreateUserRequest` (JSON)
 
 **Returns:** 201 on success
@@ -316,6 +320,20 @@ Change a user
 - `user_id` (string, **required**):
 
 **Request Body:** `UpdateUserRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `POST /users/{user_id}/password`
+
+Reset a user's password
+
+Generates a new password for another person's account, in the response this once: hand it to them, and they choose their own at their next sign-in. Their sessions, CLI sign-ins and API tokens end. An account waiting for its first single sign-on becomes a local one.
+
+**Parameters:**
+
+- `user_id` (string, **required**):
 
 **Returns:** 200 on success
 
@@ -610,7 +628,7 @@ Immediate sub-folders (first page only) and a keyset-paged list of files directl
 
 **Parameters:**
 
-- `project` (string, **required**): Project the source belongs to
+- `project_id` (string, **required**): Id of the project the source belongs to
 - `source` (string, **required**): file_listings source
 - `path` (string, optional): Folder path without leading slash ('' for the root)
 - `cursor` (unknown, optional): Return files after this path (next_cursor of the previous page)
@@ -629,7 +647,7 @@ Paged list of a source's needs_to_be_collected paths with the linkings that requ
 
 **Parameters:**
 
-- `project` (string, **required**): Project the source belongs to
+- `project_id` (string, **required**): Id of the project the source belongs to
 - `source` (string, **required**): file_listings source
 - `offset` (integer, optional):
 - `limit` (integer, optional):
@@ -697,17 +715,17 @@ Upload a file using multipart/form-data with metadata.
 
     Example:
     ```
-    curl -k -H "Authorization: Bearer $NEMESIS_API_TOKEN" -F "file=@example.txt"          -F 'metadata={"agent_id":"agent123","project":"proj1","timestamp":"2024-01-29T12:00:00Z","path":"/tmp/example.txt"}'          https://nemesis:7443/api/files
+    curl -k -H "Authorization: Bearer $NEMESIS_API_TOKEN" -F "file=@example.txt"          -F 'metadata={"agent_id":"agent123","project_id":"00000000-0000-0000-0000-000000000001","timestamp":"2024-01-29T12:00:00Z","path":"/tmp/example.txt"}'          https://nemesis:7443/api/files
     ```
 
     Example:
     ```
-    curl -k -H "Authorization: Bearer $NEMESIS_API_TOKEN" -F "file=@example.txt"          -F 'metadata={"agent_id":"agent123","project":"proj1","path":"/tmp/example.txt"}'          https://nemesis:7443/api/files
+    curl -k -H "Authorization: Bearer $NEMESIS_API_TOKEN" -F "file=@example.txt"          -F 'metadata={"agent_id":"agent123","project_id":"00000000-0000-0000-0000-000000000001","path":"/tmp/example.txt"}'          https://nemesis:7443/api/files
     ```
 
     Example with original file times and ownership:
     ```
-    curl -k -H "Authorization: Bearer $NEMESIS_API_TOKEN" -F "file=@example.txt"          -F 'metadata={"agent_id":"agent123","project":"proj1","path":"/tmp/example.txt","modification_time":"2024-01-28T09:15:00Z","security_info":{"owner":"alice","group":"staff","mode":33188}}'          https://nemesis:7443/api/files
+    curl -k -H "Authorization: Bearer $NEMESIS_API_TOKEN" -F "file=@example.txt"          -F 'metadata={"agent_id":"agent123","project_id":"00000000-0000-0000-0000-000000000001","path":"/tmp/example.txt","modification_time":"2024-01-28T09:15:00Z","security_info":{"owner":"alice","group":"staff","mode":33188}}'          https://nemesis:7443/api/files
     ```
 
 **Request Body:** See OpenAPI spec for details
@@ -1033,9 +1051,14 @@ List the groups grants can be given to
 
 ### `GET /projects`
 
-List the projects you have access to
+List the projects you have access to, or every project
 
-Each with the project and tool permissions you hold there now and when your access ends.
+Each with the project and tool permissions you hold there now and when your access ends. Holders of projects:ViewAll get every project still holding its data, those they have no access to with no permissions (their details read-only), and with `include_closed` also the projects whose data is being deleted or is gone, which nobody has access to any more: their dates, grants and access history stay on record. `name` narrows the list to the project of that name (case-insensitive, at most one), to find a project's id from its name.
+
+**Parameters:**
+
+- `include_closed` (boolean, optional): Also projects whose data is being deleted or is gone (projects:ViewAll)
+- `name` (unknown, optional): Only the project of this name (case-insensitive): resolves a name to its id
 
 **Returns:** 200 on success
 
@@ -1045,7 +1068,7 @@ Each with the project and tool permissions you hold there now and when your acce
 
 Create a project
 
-Data can only be submitted to a project that exists. A project is worked on until its end date, kept for its retention, and then its data is deleted. Creating a project gives no access to it: `lead` makes someone its first Lead, and global access grants reach it at once.
+Data can only be submitted to a project that exists. A project is worked on until its end date, kept for its retention, and then its data is deleted. The response carries the project's `id`, which every other API takes; the name is a label that can change (unique, case-insensitively: 409). Creating a project gives no access to it: `lead` makes someone its first Lead, and global access grants reach it at once.
 
 **Request Body:** `CreateProjectRequest` (JSON)
 
@@ -1053,27 +1076,27 @@ Data can only be submitted to a project that exists. A project is worked on unti
 
 ---
 
-### `GET /projects/{name}`
+### `GET /projects/{project_id}`
 
 A project
 
 **Parameters:**
 
-- `name` (string, **required**):
+- `project_id` (string, **required**):
 
 **Returns:** 200 on success
 
 ---
 
-### `PATCH /projects/{name}`
+### `PATCH /projects/{project_id}`
 
-Describe a project, move its end date and retention
+Rename or describe a project, move its start and end dates and its retention
 
-Needs project:ManageLifecycle in the project. Everything the project holds follows its dates, and so do grants without an end date of their own: there is nothing to update on the data. Dates that are already past delete the data at the next cleanup, which takes confirm_name. 409 once the data is being deleted.
+Needs project:ManageDates in the project (`name` renames it: 409 when another project has that name), and project:DeleteData as well for dates that bring the data's deletion forward. Everything the project holds follows its dates, and so do grants without an end date of their own: there is nothing to update on the data. The start date is only on record. Dates that are already past delete the data at the next cleanup, which takes confirm_name. 409 once the data is being deleted.
 
 **Parameters:**
 
-- `name` (string, **required**):
+- `project_id` (string, **required**):
 
 **Request Body:** `UpdateProjectRequest` (JSON)
 
@@ -1081,15 +1104,15 @@ Needs project:ManageLifecycle in the project. Everything the project holds follo
 
 ---
 
-### `POST /projects/{name}/expunge`
+### `POST /projects/{project_id}/expunge`
 
 Delete a project's data now
 
-Hands the project to the housekeeping service, which deletes its data at its next run (CLEANUP_SCHEDULE), whatever the project's dates say. This can't be undone. The project itself stays, with its dates, grants and their history.
+Hands the project to the housekeeping service, which deletes its data at its next run (CLEANUP_SCHEDULE), whatever the project's dates say. This can't be undone. The project itself stays, with its dates, grants and their history. Needs project:DeleteData.
 
 **Parameters:**
 
-- `name` (string, **required**):
+- `project_id` (string, **required**):
 
 **Request Body:** `ExpungeProjectRequest` (JSON)
 
@@ -1097,7 +1120,7 @@ Hands the project to the housekeeping service, which deletes its data at its nex
 
 ---
 
-### `GET /projects/{name}/grants`
+### `GET /projects/{project_id}/grants`
 
 Who has access to a project
 
@@ -1105,22 +1128,22 @@ The project's grants, then the global access grants, which reach every project.
 
 **Parameters:**
 
-- `name` (string, **required**):
+- `project_id` (string, **required**):
 - `include_revoked` (boolean, optional): Revoked grants too
 
 **Returns:** 200 on success
 
 ---
 
-### `POST /projects/{name}/grants`
+### `POST /projects/{project_id}/grants`
 
 Give an account or a group a project role in a project
 
-Any project role can be given, including ones you don't hold. Your own access (or a group's you belong to) only changes if you already hold a tool permission in the project. 409 once the project's data is being deleted.
+Any project role can be given, including ones you don't hold. Your own access (or a group's you belong to) only changes if you already hold a tool permission in the project. 409 once the project's data is being deleted (only holders of projects:ManageGlobalAccess still see such a project).
 
 **Parameters:**
 
-- `name` (string, **required**):
+- `project_id` (string, **required**):
 
 **Request Body:** `CreateGrantRequest` (JSON)
 
@@ -1128,7 +1151,7 @@ Any project role can be given, including ones you don't hold. Your own access (o
 
 ---
 
-### `DELETE /projects/{name}/grants/{grant_id}`
+### `DELETE /projects/{project_id}/grants/{grant_id}`
 
 Revoke a grant
 
@@ -1136,20 +1159,20 @@ Takes effect on the holder's next request, including queries and subscriptions t
 
 **Parameters:**
 
-- `name` (string, **required**):
+- `project_id` (string, **required**):
 - `grant_id` (string, **required**):
 
 **Returns:** 204 on success
 
 ---
 
-### `PATCH /projects/{name}/grants/{grant_id}`
+### `PATCH /projects/{project_id}/grants/{grant_id}`
 
 Change a grant
 
 **Parameters:**
 
-- `name` (string, **required**):
+- `project_id` (string, **required**):
 - `grant_id` (string, **required**):
 
 **Request Body:** `UpdateGrantRequest` (JSON)
@@ -1158,7 +1181,7 @@ Change a grant
 
 ---
 
-### `GET /projects/{name}/history`
+### `GET /projects/{project_id}/history`
 
 A project's access history
 
@@ -1166,7 +1189,7 @@ Every grant given, changed, revoked or removed in the project, newest first, wit
 
 **Parameters:**
 
-- `name` (string, **required**):
+- `project_id` (string, **required**):
 - `limit` (integer, optional): At most this many entries, newest first
 - `before` (unknown, optional): Entries older than this id (the last one of a page)
 
@@ -1174,19 +1197,19 @@ Every grant given, changed, revoked or removed in the project, newest first, wit
 
 ---
 
-### `GET /projects/{name}/tools`
+### `GET /projects/{project_id}/tools`
 
 The tools switched on in a project
 
 **Parameters:**
 
-- `name` (string, **required**):
+- `project_id` (string, **required**):
 
 **Returns:** 200 on success
 
 ---
 
-### `PUT /projects/{name}/tools/{tool}`
+### `PUT /projects/{project_id}/tools/{tool}`
 
 Switch a tool on or off in a project
 
@@ -1194,7 +1217,7 @@ Off, the tool's data is hidden from everyone in the project at once, through eve
 
 **Parameters:**
 
-- `name` (string, **required**):
+- `project_id` (string, **required**):
 - `tool` (string, **required**):
 
 **Request Body:** `SetToolRequest` (JSON)
@@ -1339,7 +1362,7 @@ Get a list of all sources with summary statistics
 
 **Parameters:**
 
-- `project` (unknown, optional): Filter by project name
+- `project_id` (unknown, optional): Filter by project id
 - `start_date` (unknown, optional): Filter by start date
 - `end_date` (unknown, optional): Filter by end date
 
@@ -1357,7 +1380,7 @@ Get system-wide statistics and findings across all sources
 
 - `start_date` (unknown, optional): Filter by start date
 - `end_date` (unknown, optional): Filter by end date
-- `project` (unknown, optional): Filter by project name
+- `project_id` (unknown, optional): Filter by project id
 - `sources_limit` (integer, optional): Max number of (most recently active) sources to include; 0 = all sources
 
 **Returns:** 200 on success
@@ -1374,7 +1397,7 @@ Generate and download a PDF report for the entire system
 
 - `start_date` (unknown, optional): Filter by start date
 - `end_date` (unknown, optional): Filter by end date
-- `project` (unknown, optional): Filter by project name
+- `project_id` (unknown, optional): Filter by project id
 
 **Returns:** 200 on success
 
@@ -1391,7 +1414,7 @@ Generate AI-based risk assessment synthesis for the entire system. NOT CACHED - 
 - `max_tokens` (integer, optional): Maximum tokens for LLM analysis
 - `start_date` (unknown, optional): Filter by start date
 - `end_date` (unknown, optional): Filter by end date
-- `project` (unknown, optional): Filter by project name
+- `project_id` (unknown, optional): Filter by project id
 
 **Returns:** 200 on success
 
@@ -1482,7 +1505,7 @@ Get information about configured alert channels (currently Slack only)
 
 Delete the data of every project
 
-Wipe the deployment: the housekeeping service deletes every file and database entry of every project, then the RabbitMQ queues are purged and the workflow manager state is reset. To delete the data of one project, use POST /projects/{name}/expunge. If housekeeping reports an error the request fails with 502 (504 on timeout, 503 if unreachable) and nothing is purged.
+Wipe the deployment: the housekeeping service deletes every file and database entry of every project, then the RabbitMQ queues are purged and the workflow manager state is reset. To delete the data of one project, use POST /projects/{project_id}/expunge. If housekeeping reports an error the request fails with 502 (504 on timeout, 503 if unreachable) and nothing is purged.
 
 **Returns:** 200 on success
 

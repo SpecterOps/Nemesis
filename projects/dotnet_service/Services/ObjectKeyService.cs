@@ -46,7 +46,7 @@ namespace ILSpyDecompilerService.Services
         /// The project's key. write: for an upload, which creates the key if the project has none and is refused
         /// (ProjectClosedException) once the project has been claimed for expunging.
         /// </summary>
-        Task<ObjectKey> GetAsync(string project, bool write, CancellationToken cancellationToken = default);
+        Task<ObjectKey> GetAsync(Guid projectId, bool write, CancellationToken cancellationToken = default);
     }
 
     /// <summary>
@@ -62,7 +62,7 @@ namespace ILSpyDecompilerService.Services
         private readonly Uri _url;
         private readonly string? _token;
         private readonly Func<DateTime> _now;
-        private readonly ConcurrentDictionary<string, (ObjectKey Key, DateTime Expires)> _cache = new();
+        private readonly ConcurrentDictionary<Guid, (ObjectKey Key, DateTime Expires)> _cache = new();
 
         public DaprObjectKeySource(HttpClient http, string daprHttpPort, string? daprApiToken, Func<DateTime>? now = null)
         {
@@ -80,18 +80,24 @@ namespace ILSpyDecompilerService.Services
                 Environment.GetEnvironmentVariable("DAPR_API_TOKEN"));
         }
 
-        public async Task<ObjectKey> GetAsync(string project, bool write, CancellationToken cancellationToken = default)
+        public async Task<ObjectKey> GetAsync(Guid projectId, bool write, CancellationToken cancellationToken = default)
         {
-            if (string.IsNullOrEmpty(project))
+            if (projectId == Guid.Empty)
                 throw new NoObjectKeyException();
-            if (!_cache.TryGetValue(project, out var cached) || _now() >= cached.Expires)
+            if (!_cache.TryGetValue(projectId, out var cached) || _now() >= cached.Expires)
             {
-                cached = (await FetchAsync(project, write, cancellationToken).ConfigureAwait(false), _now() + CacheDuration);
-                _cache[project] = cached;
+                cached = (await FetchAsync(projectId, write, cancellationToken).ConfigureAwait(false), _now() + CacheDuration);
+                _cache[projectId] = cached;
             }
             if (write && !cached.Key.Active)
                 throw new ProjectClosedException();
             return cached.Key;
+        }
+
+        private sealed class KeyRequest
+        {
+            [JsonPropertyName("project_id")] public Guid ProjectId { get; init; }
+            [JsonPropertyName("write")] public bool Write { get; init; }
         }
 
         private sealed class KeyResponse
@@ -101,11 +107,11 @@ namespace ILSpyDecompilerService.Services
             [JsonPropertyName("active")] public bool Active { get; set; }
         }
 
-        private async Task<ObjectKey> FetchAsync(string project, bool write, CancellationToken cancellationToken)
+        private async Task<ObjectKey> FetchAsync(Guid projectId, bool write, CancellationToken cancellationToken)
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, _url)
             {
-                Content = JsonContent.Create(new { project, write }),
+                Content = JsonContent.Create(new KeyRequest { ProjectId = projectId, Write = write }),
             };
             if (_token != null)
                 request.Headers.Add("dapr-api-token", _token);
@@ -140,8 +146,10 @@ namespace ILSpyDecompilerService.Services
                 {
                     throw new KeyServiceException("the key service's answer can't be read", e);
                 }
-                if (body == null || !Guid.TryParse(body.ProjectId, out var projectId) || body.Key == null)
+                if (body == null || !Guid.TryParse(body.ProjectId, out var answered) || body.Key == null)
                     throw new KeyServiceException("the key service's answer can't be read");
+                if (answered != projectId)
+                    throw new KeyServiceException("the key service answered for another project");
                 byte[] key;
                 try { key = Convert.FromBase64String(body.Key); }
                 catch (FormatException e) { throw new KeyServiceException("the key service's answer has no key", e); }

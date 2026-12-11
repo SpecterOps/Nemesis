@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-// Roles against a stubbed API: project roles edited as a matrix of tools and actions, system roles as a list, Admin
-// and the seeded roles protected, and nothing editable without roles:Manage. Accounts are given system roles only.
+// Roles against a stubbed API: listed in a table, added and edited in a dialog (project roles as a matrix of tools and
+// actions, system roles as a list), Admin and the seeded roles protected, and nothing editable without roles:Manage.
+// Accounts are given system roles only.
 import assert from 'node:assert/strict';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, it, vi } from 'vitest';
 
@@ -21,7 +22,9 @@ vi.mock('@/contexts/UserContext', () => ({
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'me' } }) }));
 
 /** @param {string} name @param {'system' | 'project' | 'tool'} group @param {string | null} [tool] @param {boolean} [read] */
-const permission = (name, group, tool = null, read = false) => ({ name, group, tool, workspace: tool ? 'file_triage' : null, read });
+const permission = (name, group, tool = null, read = false) => ({
+  name, group, tool, workspace: tool ? 'file_triage' : null, read, description: `What ${name} allows.`,
+});
 const CATALOG = [
   permission('users:Manage', 'system'),
   permission('tokens:Manage', 'system'),
@@ -43,7 +46,7 @@ const role = (overrides) => ({
 });
 const ROLES = [
   role({ id: 'admin', name: 'Admin', kind: 'system', builtin: true, editable: false, permissions: ['users:Manage', 'tokens:Manage'], users: 1 }),
-  role({ id: 'member', name: 'Member', kind: 'system', builtin: true, permissions: ['tokens:Manage'], users: 3 }),
+  role({ id: 'operator', name: 'Operator', kind: 'system', builtin: true, permissions: ['tokens:Manage'], users: 3 }),
   role({ id: 'lead', name: 'Lead', builtin: true, permissions: ['project:View', 'files:List', 'files:Upload'], grants: 2 }),
   role({ id: 'custom', name: 'Triage only', permissions: ['findings:List'] }),
 ];
@@ -63,8 +66,14 @@ const serve = (gets) => {
 
 const ALL = { '/api/roles': ROLES, '/api/permissions': CATALOG, '/api/workspaces': WORKSPACES };
 
-/** The list item of the role NAME. @param {string} name */
-const roleItem = async (name) => /** @type {HTMLElement} */ ((await screen.findByText(name)).closest('li'));
+/** The table row of the role NAME. @param {string} name */
+const roleRow = async (name) => /** @type {HTMLElement} */ ((await screen.findByText(name)).closest('tr'));
+
+/** Open the dialog of the role NAME with its Edit or View button. @param {string} name @param {'Edit' | 'View'} how */
+const openRole = async (name, how) => {
+  await userEvent.click(within(await roleRow(name)).getByRole('button', { name: `${how} ${name}` }));
+  return within(screen.getByRole('dialog'));
+};
 
 beforeEach(() => {
   me.system = ['roles:Manage'];
@@ -73,82 +82,153 @@ beforeEach(() => {
 });
 
 describe('RolesTab', () => {
-  it('shows a project role as its project permissions and a matrix of tools and actions, reads marked', async () => {
+  it('lists project and system roles in separate tabs with their usage', async () => {
     serve(ALL);
     render(<RolesTab />);
-    const lead = await roleItem('Lead');
-    assert.equal(within(lead).getByText('Seeded').title, 'Seeded roles come with Nemesis: they can be changed but not deleted.');
+    const project = screen.getByRole('tab', { name: 'Project', selected: true });
+    await within(screen.getByRole('tabpanel', { name: 'Project' })).findByText('Triage only');
+    assert.equal(screen.queryByText('Admin'), null);
+    const lead = await roleRow('Lead');
     within(lead).getByText('2 grants');
-    await userEvent.click(within(lead).getByRole('button', { name: 'Permissions of Lead' }));
-    within(lead).getByText('File Triage');
-    const files = /** @type {HTMLElement} */ (within(lead).getByRole('rowheader', { name: 'Files' }).closest('tr'));
+    assert.equal(within(lead).getByText('Seeded').title, 'Seeded roles come with Nemesis: they can be neither changed nor deleted.');
+
+    act(() => project.focus());
+    await userEvent.keyboard('{ArrowRight}');
+    screen.getByRole('tab', { name: 'System', selected: true });
+    within(screen.getByRole('tabpanel', { name: 'System' })).getByText('Operator');
+    assert.equal(screen.queryByText('Lead'), null);
+    within(await roleRow('Admin')).getByText('1 account');
+    // Nothing is edited in the list itself
+    assert.equal(screen.queryByRole('checkbox'), null);
+    assert.equal(screen.queryByRole('button', { name: 'Save' }), null);
+  });
+
+  it('shows an empty state for a tab without roles', async () => {
+    serve({ ...ALL, '/api/roles': ROLES.filter((role) => role.kind === 'project') });
+    render(<RolesTab />);
+    await roleRow('Lead');
+    await userEvent.click(screen.getByRole('tab', { name: 'System' }));
+    within(screen.getByRole('tabpanel', { name: 'System' })).getByText('No system roles.');
+    assert.equal(screen.queryByText('Lead'), null);
+  });
+
+  it('edits a project role as its project permissions and a matrix of tools and actions, reads marked', async () => {
+    serve(ALL);
+    render(<RolesTab />);
+    const dialog = await openRole('Lead', 'Edit');
+    dialog.getByRole('heading', { name: /Edit role Lead/ });
+    dialog.getByText('File Triage');
+    const files = /** @type {HTMLElement} */ (dialog.getByRole('rowheader', { name: 'Files' }).closest('tr'));
     assert.equal(/** @type {HTMLInputElement} */ (within(files).getByRole('checkbox', { name: 'files:Upload' })).checked, true);
     within(files).getByText('read');
-    const findings = /** @type {HTMLElement} */ (within(lead).getByRole('rowheader', { name: 'Findings' }).closest('tr'));
-    assert.equal(/** @type {HTMLInputElement} */ (within(findings).getByRole('checkbox', { name: 'findings:Triage' })).checked, false);
-    // No system permission in a project role
-    assert.equal(within(lead).queryByRole('checkbox', { name: 'users:Manage' }), null);
-    // Seeded: changed, never deleted
-    assert.equal(within(lead).queryByRole('button', { name: 'Delete' }), null);
+    // No system permission in a project role; seeded: changed, never deleted
+    assert.equal(dialog.queryByRole('checkbox', { name: 'users:Manage' }), null);
+    assert.equal(dialog.queryByRole('button', { name: 'Delete' }), null);
+    assert.equal(/** @type {HTMLButtonElement} */ (dialog.getByRole('button', { name: 'Save' })).disabled, true);
+    const findings = /** @type {HTMLElement} */ (dialog.getByRole('rowheader', { name: 'Findings' }).closest('tr'));
     await userEvent.click(within(findings).getByRole('checkbox', { name: 'findings:Triage' }));
-    await userEvent.click(within(lead).getByRole('button', { name: 'Save' }));
+    fireEvent.change(dialog.getByLabelText('Description'), { target: { value: 'Runs it' } });
+    await userEvent.click(dialog.getByRole('button', { name: 'Save' }));
     await waitFor(() => assert.equal(sent.length, 1));
     assert.deepEqual(sent[0], {
       path: '/api/roles/lead', method: 'PATCH',
-      body: { description: '', permissions: ['project:View', 'files:List', 'files:Upload', 'findings:Triage'] },
+      body: { description: 'Runs it', permissions: ['project:View', 'files:List', 'files:Upload', 'findings:Triage'] },
     });
+    await waitFor(() => assert.equal(screen.queryByRole('dialog'), null));
   });
 
-  it('shows a system role as its system permissions; Admin can\'t be changed', async () => {
+  it('says what a permission allows when it is pointed at or focused', async () => {
     serve(ALL);
     render(<RolesTab />);
-    const admin = await roleItem('Admin');
-    within(admin).getByText('1 account');
-    assert.equal(within(admin).getByText("Can't be changed").title, "Admin comes with Nemesis and can't be changed or deleted.");
-    screen.getByText("Seeded roles come with Nemesis: they can be changed but not deleted. Admin can't be changed.");
-    assert.equal(within(admin).queryByRole('button', { name: 'Save' }), null);
-    assert.equal(within(admin).queryByRole('button', { name: 'Delete' }), null);
-    await userEvent.click(within(admin).getByRole('button', { name: 'Permissions of Admin' }));
-    const box = /** @type {HTMLInputElement} */ (within(admin).getByRole('checkbox', { name: 'users:Manage' }));
+    const dialog = await openRole('Lead', 'Edit');
+    const upload = dialog.getByRole('checkbox', { name: 'files:Upload' });
+    assert.equal(upload.getAttribute('aria-describedby') && document.getElementById(upload.getAttribute('aria-describedby') ?? '')?.textContent, 'What files:Upload allows.');
+    assert.equal(screen.queryByRole('tooltip'), null);
+    const label = /** @type {HTMLElement} */ (upload.closest('label'));
+    fireEvent.mouseEnter(label);
+    assert.equal(screen.getByRole('tooltip').textContent, 'What files:Upload allows.');
+    fireEvent.mouseLeave(label);
+    assert.equal(screen.queryByRole('tooltip'), null);
+    // The keyboard too
+    act(() => upload.focus());
+    assert.equal(screen.getByRole('tooltip').textContent, 'What files:Upload allows.');
+    act(() => upload.blur());
+    assert.equal(screen.queryByRole('tooltip'), null);
+  });
+
+  it("shows Admin's system permissions read only", async () => {
+    serve(ALL);
+    render(<RolesTab />);
+    await userEvent.click(screen.getByRole('tab', { name: 'System' }));
+    const dialog = await openRole('Admin', 'View');
+    dialog.getByText(/can't be changed/);
+    assert.equal(dialog.queryByRole('button', { name: 'Save' }), null);
+    assert.equal(dialog.queryByRole('button', { name: 'Delete' }), null);
+    const box = /** @type {HTMLInputElement} */ (dialog.getByRole('checkbox', { name: 'users:Manage' }));
     assert.equal(box.checked, true);
     assert.equal(box.disabled, true);
-    assert.equal(within(admin).queryByRole('checkbox', { name: 'files:List' }), null);
+    assert.equal(dialog.queryByRole('checkbox', { name: 'files:List' }), null);
+    await userEvent.click(dialog.getByRole('button', { name: 'Close' }));
+    assert.equal(screen.queryByRole('dialog'), null);
   });
 
-  it('deletes a role that isn\'t seeded', async () => {
+  it("deletes a role that isn't seeded, after asking", async () => {
     serve(ALL);
     render(<RolesTab />);
-    const custom = await roleItem('Triage only');
-    await userEvent.click(within(custom).getByRole('button', { name: 'Delete' }));
-    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete role' }));
+    const dialog = await openRole('Triage only', 'Edit');
+    await userEvent.click(dialog.getByRole('button', { name: 'Delete' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Delete role' }));
     await waitFor(() => assert.equal(sent.length, 1));
     assert.deepEqual(sent[0], { path: '/api/roles/custom', method: 'DELETE', body: undefined });
+    await waitFor(() => assert.equal(screen.queryByRole('dialog'), null));
   });
 
-  it('creates a role of the chosen kind with the permissions of that kind', async () => {
+  it.each([
+    { tab: 'Project', kind: 'project', allowed: 'files:List', excluded: 'tokens:Manage' },
+    { tab: 'System', kind: 'system', allowed: 'tokens:Manage', excluded: 'files:List' },
+  ])('adds a $kind role with permissions for the active tab', async ({ tab, kind, allowed, excluded }) => {
     serve(ALL);
     render(<RolesTab />);
-    await roleItem('Lead');
-    const form = /** @type {HTMLElement} */ (screen.getByRole('button', { name: 'Create role' }).closest('form'));
-    fireEvent.change(within(form).getByLabelText('Name'), { target: { value: 'Auditor' } });
-    fireEvent.change(within(form).getByLabelText('Kind'), { target: { value: 'system' } });
-    assert.equal(within(form).queryByRole('checkbox', { name: 'files:List' }), null);
-    await userEvent.click(within(form).getByRole('checkbox', { name: 'tokens:Manage' }));
-    await userEvent.click(within(form).getByRole('button', { name: 'Create role' }));
+    await roleRow('Lead');
+    await userEvent.click(screen.getByRole('tab', { name: tab }));
+    await userEvent.click(screen.getByRole('button', { name: 'Add role' }));
+    const dialog = within(screen.getByRole('dialog'));
+    dialog.getByRole('heading', { name: `New ${kind} role` });
+    assert.equal(/** @type {HTMLButtonElement} */ (dialog.getByRole('button', { name: 'Create' })).disabled, true);
+    fireEvent.change(dialog.getByLabelText('Name'), { target: { value: 'Auditor' } });
+    assert.equal(dialog.queryByRole('checkbox', { name: excluded }), null);
+    await userEvent.click(dialog.getByRole('checkbox', { name: allowed }));
+    await userEvent.click(dialog.getByRole('button', { name: 'Create' }));
     await waitFor(() => assert.equal(sent.length, 1));
-    assert.deepEqual(sent[0], { path: '/api/roles', method: 'POST', body: { name: 'Auditor', kind: 'system', description: '', permissions: ['tokens:Manage'] } });
+    assert.deepEqual(sent[0], { path: '/api/roles', method: 'POST', body: { name: 'Auditor', kind, description: '', permissions: [allowed] } });
+  });
+
+  it('keeps the dialog open with the reason when saving fails', async () => {
+    serve(ALL);
+    vi.mocked(apiJson).mockImplementation(async (path, /** @type {{ method?: string }} */ { method = 'GET' } = {}) => {
+      if (method === 'GET') return /** @type {Record<string, unknown>} */ (ALL)[path] ?? [];
+      throw new Error('A role of that name exists');
+    });
+    render(<RolesTab />);
+    await roleRow('Lead');
+    await userEvent.click(screen.getByRole('button', { name: 'Add role' }));
+    const dialog = within(screen.getByRole('dialog'));
+    fireEvent.change(dialog.getByLabelText('Name'), { target: { value: 'Lead' } });
+    await userEvent.click(dialog.getByRole('button', { name: 'Create' }));
+    await dialog.findByText(/A role of that name exists/);
   });
 
   it('shows the roles read only without roles:Manage', async () => {
     me.system = [];
     serve(ALL);
     render(<RolesTab />);
-    const custom = await roleItem('Triage only');
-    assert.equal(screen.queryByRole('button', { name: 'Create role' }), null);
-    assert.equal(within(custom).queryByRole('button', { name: 'Save' }), null);
-    assert.equal(within(custom).queryByRole('button', { name: 'Delete' }), null);
-    await userEvent.click(within(custom).getByRole('button', { name: 'Permissions of Triage only' }));
-    assert.equal(/** @type {HTMLInputElement} */ (within(custom).getByRole('checkbox', { name: 'findings:List' })).disabled, true);
+    await roleRow('Triage only');
+    assert.equal(screen.queryByRole('button', { name: 'Add role' }), null);
+    assert.equal(screen.queryByRole('button', { name: /^Edit / }), null);
+    const dialog = await openRole('Triage only', 'View');
+    assert.equal(dialog.queryByRole('button', { name: 'Save' }), null);
+    assert.equal(dialog.queryByRole('button', { name: 'Delete' }), null);
+    assert.equal(/** @type {HTMLInputElement} */ (dialog.getByRole('checkbox', { name: 'findings:List' })).disabled, true);
   });
 });
 
@@ -156,25 +236,39 @@ describe('UsersTab', () => {
   it('offers system roles only', async () => {
     serve({
       '/api/roles': ROLES,
-      '/api/users': [{ id: 'u1', username: 'lee', display_name: '', email: null, kind: 'user', role: 'Member', disabled: false, has_password: true, sso: false, locked: false, last_login_at: null }],
+      '/api/users': [{ id: 'u1', username: 'lee', display_name: '', email: null, kind: 'user', role: 'Operator', disabled: false, has_password: true, sso: false, locked: false, last_login_at: null }],
     });
     render(<UsersTab />);
     const select = await screen.findByRole('combobox', { name: 'System role of lee' });
     await within(select).findByRole('option', { name: 'Admin' });
-    assert.deepEqual(within(select).getAllByRole('option').map((o) => o.textContent), ['No role', 'Admin', 'Member']);
+    assert.deepEqual(within(select).getAllByRole('option').map((o) => o.textContent), ['No role', 'Admin', 'Operator']);
   });
 
   it("offers a service account's tokens the projects that account reaches", async () => {
     serve({
       '/api/roles': ROLES,
       '/api/users': [{ id: 's1', username: 'ci', display_name: '', email: null, kind: 'service', role: null, disabled: false, has_password: false, sso: false, locked: false, last_login_at: null }],
-      '/api/users/s1/projects': [{ name: 'gamma', permissions: ['files:Upload'] }],
-      '/api/users/s1/tokens': [],
+      '/api/users/s1/projects': [{ id: 'id-gamma', name: 'gamma', permissions: ['files:Upload'] }],
+      '/api/users/s1/tokens': [{
+        id: 't1', name: 'old', project_ids: ['id-delta'], project_names: ['delta'], created_at: '2026-01-01T00:00:00Z',
+        expires_at: null, last_used_at: null, revoked_at: null,
+      }],
     });
     render(<UsersTab />);
     await userEvent.click(await screen.findByRole('button', { name: 'Tokens' }));
+    // A token's projects are shown by name
+    await screen.findByText('delta');
     await userEvent.click(await screen.findByLabelText('Limit to projects (optional)'));
     const list = await screen.findByRole('listbox');
     assert.deepEqual(within(list).getAllByRole('option').map((o) => o.textContent), ['gamma']);
+    // Picked by name, sent by id
+    await userEvent.click(within(list).getByRole('button', { name: 'gamma' }));
+    assert.equal(screen.getByLabelText('Limit to projects (optional)').textContent, 'gamma');
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'ci-token' } });
+    await userEvent.click(screen.getByRole('button', { name: 'Create token' }));
+    await waitFor(() => assert.equal(sent.length, 1));
+    assert.equal(sent[0].path, '/api/users/s1/tokens');
+    assert.equal(sent[0].body.name, 'ci-token');
+    assert.deepEqual(sent[0].body.project_ids, ['id-gamma']);
   });
 });

@@ -49,6 +49,7 @@ get_postgres_connection_str.cache_clear()
 
 # Now it's safe to import the app
 from auth_helpers import ADMIN, signed_in_as  # noqa: E402
+from common.projects import DEFAULT_PROJECT_ID  # noqa: E402
 from web_api.main import app  # noqa: E402
 
 
@@ -104,7 +105,7 @@ def test_client(mock_storage):
 
 
 # The project every object belongs to under the `client` fixture
-TEST_PROJECT = "assessment-1"
+TEST_PROJECT = DEFAULT_PROJECT_ID  # one of the projects the admin principal holds its permissions in
 
 ACCESS_CHECKS = (
     "require_object",

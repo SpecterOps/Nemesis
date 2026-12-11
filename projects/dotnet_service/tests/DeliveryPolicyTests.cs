@@ -105,6 +105,8 @@ namespace ILSpyDecompilerService.Tests
             return $"http://127.0.0.1:{port}";
         }
 
+        private const string ProjectId = "0b9c1c7e-6a59-4c4b-9d4e-3a3f1d2b7c11";
+
         public DecompilerControllerTests() : this(404) { }
 
         public void Dispose() => _listener.Close();
@@ -113,11 +115,13 @@ namespace ILSpyDecompilerService.Tests
         internal sealed class FakeKeys : IObjectKeySource
         {
             public Exception? Error { get; init; }
-            public Task<ObjectKey> GetAsync(string project, bool write, CancellationToken cancellationToken = default)
+            public List<Guid> Requested { get; } = new();
+            public Task<ObjectKey> GetAsync(Guid projectId, bool write, CancellationToken cancellationToken = default)
             {
+                Requested.Add(projectId);
                 if (Error != null)
                     return Task.FromException<ObjectKey>(Error);
-                return Task.FromResult(new ObjectKey("0b9c1c7e-6a59-4c4b-9d4e-3a3f1d2b7c11", new byte[32], true));
+                return Task.FromResult(new ObjectKey(projectId.ToString(), new byte[32], true));
             }
         }
 
@@ -149,17 +153,38 @@ namespace ILSpyDecompilerService.Tests
         [InlineData("")]
         public async Task MissingObjectIdIsDropped(string? objectId)
         {
-            var result = await Controller("http://127.0.0.1:1").ProcessDecompilationRequest(new InputMessage { ObjectId = objectId, Project = "alpha" });
+            var result = await Controller("http://127.0.0.1:1").ProcessDecompilationRequest(new InputMessage { ObjectId = objectId, ProjectId = ProjectId });
             AssertDropped(result);
         }
 
         [Theory]
         [InlineData(null)]
         [InlineData("")]
-        public async Task MissingProjectIsDropped(string? project)
+        [InlineData("alpha")]
+        [InlineData("0b9c1c7e-6a59")]
+        public async Task MissingOrMalformedProjectIdIsDropped(string? projectId)
         {
-            var result = await Controller("http://127.0.0.1:1").ProcessDecompilationRequest(new InputMessage { ObjectId = "x", Project = project });
+            var keys = new FakeKeys();
+            var result = await Controller("http://127.0.0.1:1", keys).ProcessDecompilationRequest(new InputMessage { ObjectId = "x", ProjectId = projectId });
             AssertDropped(result);
+            Assert.Empty(keys.Requested);
+        }
+
+        [Fact]
+        public async Task TheKeyIsAskedForByTheMessagesProjectId()
+        {
+            var keys = new FakeKeys { Error = new NoObjectKeyException() };
+            await Controller("http://127.0.0.1:1", keys)
+                .ProcessDecompilationRequest(new InputMessage { ObjectId = "x", ProjectId = ProjectId.ToUpperInvariant() });
+            Assert.Equal(new[] { Guid.Parse(ProjectId) }, keys.Requested);
+        }
+
+        [Fact]
+        public void InputMessageReadsProjectId()
+        {
+            var message = Newtonsoft.Json.JsonConvert.DeserializeObject<InputMessage>(
+                $"{{\"object_id\":\"x\",\"project_id\":\"{ProjectId}\",\"file_name\":\"a.dll\"}}");
+            Assert.Equal(ProjectId, message!.ProjectId);
         }
 
         [Fact]
@@ -168,7 +193,7 @@ namespace ILSpyDecompilerService.Tests
             foreach (var error in new Exception[] { new NoObjectKeyException(), new ProjectClosedException() })
             {
                 var result = await Controller("http://127.0.0.1:1", new FakeKeys { Error = error })
-                    .ProcessDecompilationRequest(new InputMessage { ObjectId = "x", Project = "alpha" });
+                    .ProcessDecompilationRequest(new InputMessage { ObjectId = "x", ProjectId = ProjectId });
                 AssertDropped(result);
             }
         }
@@ -177,14 +202,14 @@ namespace ILSpyDecompilerService.Tests
         public async Task KeyServiceOutageIsRetried()
         {
             var result = await Controller("http://127.0.0.1:1", new FakeKeys { Error = new KeyServiceException("down") })
-                .ProcessDecompilationRequest(new InputMessage { ObjectId = "x", Project = "alpha" });
+                .ProcessDecompilationRequest(new InputMessage { ObjectId = "x", ProjectId = ProjectId });
             Assert.Equal(500, Assert.IsType<ObjectResult>(result).StatusCode);
         }
 
         [Fact]
         public async Task DeletedObjectIsDropped()
         {
-            var result = await Controller(Start()).ProcessDecompilationRequest(new InputMessage { ObjectId = "gone", Project = "alpha" });
+            var result = await Controller(Start()).ProcessDecompilationRequest(new InputMessage { ObjectId = "gone", ProjectId = ProjectId });
             AssertDropped(result);
         }
 
@@ -192,7 +217,7 @@ namespace ILSpyDecompilerService.Tests
         public async Task StorageOutageIsRetried()
         {
             using var failing = new FailingS3();
-            var result = await Controller(failing.Endpoint).ProcessDecompilationRequest(new InputMessage { ObjectId = "x", Project = "alpha" });
+            var result = await Controller(failing.Endpoint).ProcessDecompilationRequest(new InputMessage { ObjectId = "x", ProjectId = ProjectId });
             var error = Assert.IsType<ObjectResult>(result);
             Assert.Equal(500, error.StatusCode);
         }

@@ -36,3 +36,10 @@ body {
 .dark .sidebar-scrollbar {
   scrollbar-color: rgb(75 85 99 / 0.8) transparent;
 }
+
+/* Dark mode: the browser draws date fields' calendar icon and picker light-on-dark too */
+.dark input[type='date'],
+.dark input[type='datetime-local'],
+.dark input[type='time'] {
+  color-scheme: dark;
+}

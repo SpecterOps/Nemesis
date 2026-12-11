@@ -51,7 +51,7 @@ _OVERDUE_SQL = """
     WHERE status = 'RUNNING'
       AND wf_id LIKE $1
       AND start_time < now() - make_interval(secs => $2)
-      AND EXISTS (SELECT 1 FROM projects p WHERE p.name = workflows.project AND p.state = 'active')
+      AND EXISTS (SELECT 1 FROM projects p WHERE p.id = workflows.project_id AND p.state = 'active')
       AND ($3::timestamptz IS NULL OR (start_time, wf_id) > ($3, $4))
     ORDER BY start_time, wf_id
     LIMIT $5

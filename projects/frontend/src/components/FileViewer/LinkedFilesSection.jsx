@@ -39,8 +39,8 @@ const getRelationshipDirection = (linking, currentPath) => {
 };
 
 // Links and listings belong to one project: the same source name in another project is a different host
-/** @param {{filePath?: string, source?: string, project?: string}} props */
-const LinkedFilesSection = ({ filePath, source, project }) => {
+/** @param {{filePath?: string, source?: string, projectId?: string}} props */
+const LinkedFilesSection = ({ filePath, source, projectId }) => {
   // Dismissing a suggested link takes files:Link
   const { can } = useUser();
   const canDismiss = can('files:Link');
@@ -56,7 +56,7 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
   const navigate = useNavigate();
 
   useEffect(() => {
-    if (!filePath || !source || !project) return;
+    if (!filePath || !source || !projectId) return;
 
     const fetchLinkedFiles = async () => {
       try {
@@ -81,7 +81,7 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
             limit: MAX_LINKINGS,
             where: {
               _and: [
-                { project: { _eq: project } },
+                { project_id: { _eq: projectId } },
                 { source: { _eq: source } },
                 { _or: [
                   { file_path_1: { _eq: filePath } },
@@ -124,7 +124,7 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
     };
 
     void fetchLinkedFiles();
-  }, [filePath, source, project]);
+  }, [filePath, source, projectId]);
 
   // Group linked files by path to merge entries with different directions (case-insensitive)
   const groupedFiles = useMemo(() => {
@@ -175,10 +175,10 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
           },
           body: JSON.stringify({
             query: `
-              query GetFileStatuses($paths: [String!]!, $source: String!, $project: String!) {
+              query GetFileStatuses($paths: [String!]!, $source: String!, $projectId: uuid!) {
                 file_listings(where: {
                   _and: [
-                    { project: { _eq: $project } },
+                    { project_id: { _eq: $projectId } },
                     { source: { _eq: $source } },
                     { path_lower: { _in: $paths } }
                   ]
@@ -189,7 +189,7 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
                 }
               }
             `,
-            variables: { paths, source, project }
+            variables: { paths, source, projectId }
           })
         });
         if (!statusResponse.ok || cancelled) return;
@@ -221,7 +221,7 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
       // allow a retry if this request was abandoned before it completed
       if (!done) paths.forEach(p => statusRequestedRef.current.delete(p));
     };
-  }, [visibleGroups, source, project]);
+  }, [visibleGroups, source, projectId]);
 
   /** @param {string} targetPath @param {LinkStatus | undefined} linkInfo */
   const handleFileClick = async (targetPath, linkInfo) => {

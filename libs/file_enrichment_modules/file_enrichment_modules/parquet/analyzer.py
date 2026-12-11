@@ -234,7 +234,7 @@ class ParquetFileParser(EnrichmentModule):
                 with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="") as tmp_csv:
                     truncated = self._write_csv(data_file, header, tmp_csv)
                     tmp_csv.flush()
-                    csv_id = await self.storage.upload_file(tmp_csv.name, project=file_enriched.project)
+                    csv_id = await self.storage.upload_file(tmp_csv.name, project_id=file_enriched.project_id)
 
                     transforms.append(
                         Transform(
@@ -261,7 +261,7 @@ class ParquetFileParser(EnrichmentModule):
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as tmp_report:
                 tmp_report.write("\n".join(report_lines))
                 tmp_report.flush()
-                report_id = await self.storage.upload_file(tmp_report.name, project=file_enriched.project)
+                report_id = await self.storage.upload_file(tmp_report.name, project_id=file_enriched.project_id)
 
                 transforms.insert(
                     0,
@@ -300,7 +300,9 @@ class ParquetFileParser(EnrichmentModule):
             if file_path:
                 return await self._analyze_parquet(file_path, file_enriched)
             else:
-                async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
+                async with self.storage.download(
+                    file_enriched.object_id, project_id=file_enriched.project_id
+                ) as temp_file:
                     return await self._analyze_parquet(temp_file.name, file_enriched)
 
         except Exception:

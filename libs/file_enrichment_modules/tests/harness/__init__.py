@@ -27,10 +27,12 @@ Usage:
 
 from .factories import FileEnrichedFactory
 from .harness import ModuleTestHarness
+from .ids import TEST_PROJECT_ID
 from .mock_pool import MockAsyncpgPool
 from .mock_storage import MockStorageMinio, MockStorageS3
 
 __all__ = [
+    "TEST_PROJECT_ID",
     "ModuleTestHarness",
     "FileEnrichedFactory",
     "MockStorageS3",

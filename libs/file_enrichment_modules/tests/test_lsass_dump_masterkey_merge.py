@@ -13,7 +13,7 @@ from nemesis_dpapi.core import PlaintextSource
 
 GUID = "3c5e7a90-1b2d-4f60-8a1c-2e4f6a8b0c1d"
 PLAINTEXT_HEX = "aa" * 64
-PROJECT = "test-project"
+PROJECT_ID = UUID("5b0d6a5e-3f1c-4b8e-9a51-0c1e2f3a4b5c")
 
 
 def lsass_entry(plaintext_hex: str = PLAINTEXT_HEX) -> dict:
@@ -38,11 +38,11 @@ def make_module(manager: DpapiManager) -> LsassDumpParser:
 @pytest.mark.asyncio
 async def test_lsass_plaintext_merges_into_existing_masterkey_file_record():
     async with DpapiManager(storage_backend="memory", auto_decrypt=False) as manager:
-        await manager.upsert_masterkey(masterkey_file_record(), project=PROJECT)
+        await manager.upsert_masterkey(masterkey_file_record(), project_id=PROJECT_ID)
 
-        await make_module(manager)._store_masterkeys([lsass_entry()], PROJECT)
+        await make_module(manager)._store_masterkeys([lsass_entry()], PROJECT_ID)
 
-        stored = (await manager.get_masterkeys(guid=UUID(GUID), project=PROJECT))[0]
+        stored = (await manager.get_masterkeys(guid=UUID(GUID), project_id=PROJECT_ID))[0]
         assert stored.plaintext_key == bytes.fromhex(PLAINTEXT_HEX)
         assert stored.encrypted_key_usercred == b"\x01" * 104
         assert stored.masterkey_type == MasterKeyType.USER
@@ -53,24 +53,24 @@ async def test_lsass_plaintext_merges_into_existing_masterkey_file_record():
 async def test_conflicting_lsass_plaintext_is_logged_and_first_key_kept():
     async with DpapiManager(storage_backend="memory", auto_decrypt=False) as manager:
         module = make_module(manager)
-        await module._store_masterkeys([lsass_entry()], PROJECT)
+        await module._store_masterkeys([lsass_entry()], PROJECT_ID)
 
         with patch.object(lsass_analyzer.logger, "exception") as log_error:
-            await module._store_masterkeys([lsass_entry("bb" * 64)], PROJECT)
+            await module._store_masterkeys([lsass_entry("bb" * 64)], PROJECT_ID)
 
         log_error.assert_called_once()
         assert log_error.call_args.kwargs["fields"] == ["plaintext_key"]
-        stored = (await manager.get_masterkeys(guid=UUID(GUID), project=PROJECT))[0]
+        stored = (await manager.get_masterkeys(guid=UUID(GUID), project_id=PROJECT_ID))[0]
         assert stored.plaintext_key == bytes.fromhex(PLAINTEXT_HEX)
 
 
 @pytest.mark.asyncio
 async def test_lsass_plaintext_is_stored_unverified_with_its_source():
     async with DpapiManager(storage_backend="memory", auto_decrypt=False) as manager:
-        conflicts = await make_module(manager)._store_masterkeys([lsass_entry()], PROJECT)
+        conflicts = await make_module(manager)._store_masterkeys([lsass_entry()], PROJECT_ID)
 
         assert conflicts == []
-        stored = (await manager.get_masterkeys(guid=UUID(GUID), project=PROJECT))[0]
+        stored = (await manager.get_masterkeys(guid=UUID(GUID), project_id=PROJECT_ID))[0]
         assert stored.plaintext_source == PlaintextSource.LSASS
         assert stored.plaintext_verified is False
 
@@ -79,9 +79,9 @@ async def test_lsass_plaintext_is_stored_unverified_with_its_source():
 async def test_conflicting_lsass_plaintext_is_returned_without_key_material():
     async with DpapiManager(storage_backend="memory", auto_decrypt=False) as manager:
         module = make_module(manager)
-        await module._store_masterkeys([lsass_entry()], PROJECT)
+        await module._store_masterkeys([lsass_entry()], PROJECT_ID)
 
-        conflicts = await module._store_masterkeys([lsass_entry("bb" * 64)], PROJECT)
+        conflicts = await module._store_masterkeys([lsass_entry("bb" * 64)], PROJECT_ID)
 
         assert len(conflicts) == 1
         assert conflicts[0]["masterkey_guid"] == GUID
@@ -93,7 +93,7 @@ async def test_conflicting_lsass_plaintext_is_returned_without_key_material():
 @pytest.mark.asyncio
 async def test_lsass_dump_with_conflicting_masterkey_produces_a_finding():
     object_id = uuid4()
-    file_enriched = SimpleNamespace(object_id=object_id, file_name="lsass.dmp", project=PROJECT)
+    file_enriched = SimpleNamespace(object_id=object_id, file_name="lsass.dmp", project_id=PROJECT_ID)
     conflict = {"masterkey_guid": GUID, "conflicting_fields": ["plaintext_key"]}
     parsed = {
         "logon_sessions": [{"username": "user", "credentials_by_ssp": {}}],

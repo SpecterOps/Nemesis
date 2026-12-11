@@ -2,12 +2,15 @@
 (common.rabbitmq.message_project) and removes them."""
 
 import json
+from uuid import UUID
 
 import pytest
 from common import models, queues
 from common.models2.base import NemesisModel
 from common.rabbitmq import message_project
 from pydantic import BaseModel
+
+PROJECT_ID = UUID("a0000000-0000-4000-8000-000000000001")
 
 # Each topic -> the model its messages are. The DPAPI events (nemesis_dpapi.eventing, which depends on common) are
 # checked in libs/nemesis_dpapi/tests/test_eventing.py; the Go and C# services' payloads in their own tests.
@@ -39,9 +42,10 @@ def test_every_topic_is_listed():
 @pytest.mark.parametrize(
     "model", sorted({m for m in TOPIC_PAYLOADS.values() if m is not None}, key=lambda m: m.__name__)
 )
-def test_every_payload_requires_its_project(model):
-    field = model.model_fields.get("project")
-    assert field is not None and field.is_required(), f"{model.__name__} must require project"
+def test_every_payload_requires_its_project_id(model):
+    field = model.model_fields.get("project_id")
+    assert field is not None and field.is_required(), f"{model.__name__} must require project_id"
+    assert field.annotation is UUID
     assert issubclass(model, NemesisModel)
 
 
@@ -49,11 +53,11 @@ def test_the_project_is_read_back_from_a_published_payload():
     """What message_project reads is where the payload models put it, whether Dapr wraps it as an object or a string."""
     payload = models.WorkflowCompletion(
         object_id="11111111-1111-1111-1111-111111111111",
-        project="alpha",
+        project_id=PROJECT_ID,
         originating_container_id="22222222-2222-2222-2222-222222222222",
         workflow_id="ENRICH.x",
         completed=True,
         timestamp="2026-01-01T00:00:00Z",
     ).model_dump_json()
-    assert message_project(json.dumps({"data": json.loads(payload)})) == "alpha"
-    assert message_project(json.dumps({"data": payload})) == "alpha"
+    assert message_project(json.dumps({"data": json.loads(payload)})) == PROJECT_ID
+    assert message_project(json.dumps({"data": payload})) == PROJECT_ID

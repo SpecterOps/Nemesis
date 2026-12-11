@@ -160,7 +160,12 @@ def _settings_env(cfg: DeploySettings) -> dict[str, str]:
 
 
 def _deployment(
-    r: Resolved, build: bool, wait: bool = False, replicas: int | None = None, services: tuple[str, ...] = ()
+    r: Resolved,
+    build: bool,
+    wait: bool = False,
+    replicas: int | None = None,
+    services: tuple[str, ...] = (),
+    seed: bool = False,
 ) -> Deployment:
     timeout = r.cfg.wait_timeout or DEFAULT_WAIT_TIMEOUT
     return Deployment(
@@ -173,6 +178,7 @@ def _deployment(
         settings_env=_settings_env(r.cfg),
         secrets=dict(r.cfg.secrets),
         services=services,
+        seed=seed,
     )
 
 
@@ -237,6 +243,12 @@ def _start_flags(build, wait, wait_timeout, enrichment_replicas) -> dict[str, ob
 @click.command(epilog=_EPILOG)
 @_service_deploy_options
 @_start_options
+@click.option(
+    "--seed",
+    is_flag=True,
+    help="dev only: write an account per role, its name as its password (admin:admin, support:support, ..., "
+    "lead:lead).",
+)
 def start(
     targets,
     monitoring,
@@ -248,6 +260,7 @@ def start(
     wait,
     wait_timeout,
     enrichment_replicas,
+    seed,
 ):
     """Build (optional) and start the Nemesis services in the background.
 
@@ -265,9 +278,11 @@ def start(
         {"monitoring": monitoring, "llm": llm},
         _start_flags(build, wait, wait_timeout, enrichment_replicas),
     )
+    if seed and r.environment != "dev":
+        raise click.UsageError("The --seed flag can only be used with 'start dev'.")
     _describe(r)
     replicas = _replicas(r)
-    deployment = _deployment(r, bool(r.cfg.build), bool(r.cfg.wait), replicas=replicas, services=services)
+    deployment = _deployment(r, bool(r.cfg.build), bool(r.cfg.wait), replicas=replicas, services=services, seed=seed)
     _run(r, dry_run, lambda c: c.start(deployment))
 
 

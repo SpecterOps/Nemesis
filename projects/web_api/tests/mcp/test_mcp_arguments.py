@@ -154,6 +154,7 @@ def test_a_refused_call_is_logged_with_its_outcome_and_the_unknown_names(server_
         ("search_files", {"start_time": "not-a-date-SECRET"}, "start_time must be an ISO 8601 date and time"),
         ("search_files", {"group_by": ["a", "b", "c", "d"]}, "group_by must be a list of names (at most 3)"),
         ("search_files", {"has_findings": "perhaps"}, "has_findings must be true or false"),
+        ("search_files", {"project_id": "example-SECRET"}, "project_id must be an id (a UUID, e.g. "),
         ("search_content", {}, "query is required (text of at most 500 characters)"),
         ("search_content", {"query": "q" * 501}, "query must be text of at most 500 characters"),
         ("get_finding", {"finding_id": 0}, "finding_id must be a whole number from 1 to"),

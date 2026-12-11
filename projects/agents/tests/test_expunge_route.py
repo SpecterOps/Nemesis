@@ -10,17 +10,17 @@ from agents import expunge
 from fastapi.testclient import TestClient
 
 PROJECT_ID = uuid4()
-BODY = {"project": "p1", "project_id": str(PROJECT_ID)}
+BODY = {"project_id": str(PROJECT_ID)}
 
 
 @pytest.fixture
 def wired(monkeypatch):
     monkeypatch.setenv("APP_API_TOKEN", "sidecar-secret")
-    states = {"p1": (PROJECT_ID, "expunging_raw")}
+    states = {PROJECT_ID: "expunging_raw"}
 
     def fake_state(pool_getter):
-        async def state(project):
-            return states.get(project)
+        async def state(project_id):
+            return states.get(project_id)
 
         return state
 
@@ -39,7 +39,7 @@ def test_the_sidecar_can_expunge_a_claimed_projects_triage(wired):
     )
     assert response.status_code == 200
     assert response.json() == {"workflows": 0, "scratch": False}
-    assert cancel.await_args.args[2:] == ("p1", ["FindingTriage"])
+    assert cancel.await_args.args[2:] == (PROJECT_ID, ["FindingTriage"])
 
 
 @pytest.mark.parametrize("headers", [{}, {"dapr-api-token": "wrong"}])
@@ -52,7 +52,7 @@ def test_anyone_but_the_sidecar_is_refused(wired, headers):
 
 def test_an_active_project_is_refused(wired):
     states, cancel = wired
-    states["p1"] = (PROJECT_ID, "active")
+    states[PROJECT_ID] = "active"
     response = TestClient(agents_main.app).post(
         "/internal/projects/expunge", json=BODY, headers={"dapr-api-token": "sidecar-secret"}
     )

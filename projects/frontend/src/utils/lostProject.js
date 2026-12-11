@@ -4,8 +4,8 @@
 import { formatDay } from './projectLifecycle.js';
 
 /**
- * What is kept of the project: its name and the dates that end the user's access.
- * @typedef {{ name: string, ends_at?: string | null, access_ends_at?: string | null }} WorkedIn
+ * What is kept of the project: its id, its name (to show) and the dates that end the user's access.
+ * @typedef {{ id: string, name: string, ends_at?: string | null, access_ends_at?: string | null }} WorkedIn
  */
 
 /** @param {string} userId */
@@ -26,7 +26,7 @@ const storage = () => {
  * @param {WorkedIn} project
  */
 export const rememberProject = (userId, project) => {
-  const entry = { name: project.name, ends_at: project.ends_at ?? null, access_ends_at: project.access_ends_at ?? null };
+  const entry = { id: project.id, name: project.name, ends_at: project.ends_at ?? null, access_ends_at: project.access_ends_at ?? null };
   try {
     storage()?.setItem(key(userId), JSON.stringify(entry));
   } catch {
@@ -43,8 +43,9 @@ export const rememberedProject = (userId) => {
   try {
     const raw = storage()?.getItem(key(userId));
     const parsed = raw ? /** @type {unknown} */ (JSON.parse(raw)) : null;
-    if (parsed && typeof parsed === 'object' && typeof (/** @type {{ name?: unknown }} */ (parsed)).name === 'string') {
-      return /** @type {WorkedIn} */ (parsed);
+    const entry = /** @type {{ id?: unknown, name?: unknown }} */ (parsed);
+    if (entry && typeof entry === 'object' && typeof entry.id === 'string' && typeof entry.name === 'string') {
+      return /** @type {WorkedIn} */ (entry);
     }
   } catch {
     // Unreadable: nothing remembered

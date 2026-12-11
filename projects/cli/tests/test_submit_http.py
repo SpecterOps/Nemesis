@@ -5,6 +5,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
+from uuid import UUID
 
 import httpx
 import pytest
@@ -19,6 +20,7 @@ from nemesis_cli.submit import (
 )
 
 HOST = "nemesis:7443"
+PROJECT_ID = UUID("6d4f2c1e-8b3a-4f5d-9e7c-1a2b3c4d5e6f")
 
 
 class RecordingTransport(httpx.BaseTransport):
@@ -78,6 +80,8 @@ def small_file(tmp_path) -> Path:
 
 def _upload(path: Path, transport: httpx.BaseTransport, **kwargs):
     with create_http_client(transport=transport) as client:
+        kwargs.setdefault("token", None)
+        kwargs.setdefault("project_id", PROJECT_ID)
         return upload_file(path, HOST, client, **kwargs)
 
 
@@ -126,7 +130,7 @@ def test_chunk_size_keeps_the_body_intact(tmp_path, no_sleep, chunk_size):
     transport = BodyTransport()
 
     with create_http_client(transport=transport) as client:
-        assert upload_file(path, HOST, client, chunk_size=chunk_size) == (True, None, len(data))
+        assert upload_file(path, HOST, client, None, PROJECT_ID, chunk_size=chunk_size) == (True, None, len(data))
 
     body = b"".join(transport.chunks)
     assert len(body) == transport.content_length
@@ -163,11 +167,11 @@ def test_chunked_file_passes_through_seek_tell_and_eof(tmp_path):
 
 def test_multipart_carries_file_and_metadata(small_file, no_sleep):
     transport = RecordingTransport([200])
-    assert _upload(small_file, transport, token="nem_abc_secret", project="proj", agent_id="agent")[0] is True
+    assert _upload(small_file, transport, token="nem_abc_secret", agent_id="agent")[0] is True
     sent = transport.requests[0]
     assert b'name="file"; filename="small.bin"' in sent["head"]
     assert b'name="metadata"' in sent["head"]
-    assert b'"project": "proj"' in sent["head"]
+    assert f'"project_id": "{PROJECT_ID}"'.encode() in sent["head"]
     assert b"hello nemesis" in sent["head"]
     assert sent["authorization"] == "Bearer nem_abc_secret"
 
@@ -192,7 +196,7 @@ PROJECT_REFUSAL = "Project 'other' does not exist or you are not assigned to it.
 )
 def test_refused_upload_reports_the_reason_and_is_not_retried(small_file, no_sleep, answer, expected):
     transport = RecordingTransport([answer, 200])
-    success, error, sent = _upload(small_file, transport, token="nem_abc_secret", project="other")
+    success, error, sent = _upload(small_file, transport, token="nem_abc_secret")
     assert (success, sent) == (False, 0)
     assert f"HTTP {answer[0]}" in error and expected in error
     # Refused, not broken: asked once, never slept for a retry
@@ -215,7 +219,7 @@ def test_container_uses_containers_endpoint(small_file, no_sleep):
 def test_uploads_use_client_timeouts(small_file, no_sleep):
     transport = RecordingTransport([200])
     with create_http_client(transport=transport, timeout=httpx.Timeout(7.0, connect=2.0)) as client:
-        assert upload_file(small_file, HOST, client)[0] is True
+        assert upload_file(small_file, HOST, client, None, PROJECT_ID)[0] is True
     timeout = transport.requests[0]["timeout"]
     assert timeout["connect"] == 2.0
     assert timeout["read"] == 7.0
@@ -432,41 +436,79 @@ def test_validate_auth_explains_a_refused_token():
 
 # --- validate_project ---
 
-PROJECTS = (
-    200,
-    [
-        {"name": "proj", "phase": "active", "description": "", "members": 1, "permissions": ["files:Upload"]},
-        {"name": "beta", "phase": "active", "description": "", "members": 1, "permissions": ["files:Upload"]},
-        {"name": "old", "phase": "retention", "description": "", "members": 1, "permissions": ["files:Upload"]},
-        # Listed (the account works in it) but no upload there
-        {"name": "seen", "phase": "active", "description": "", "members": 1, "permissions": ["files:List"]},
-    ],
-)
+PROJ_ID = UUID("11111111-1111-4111-8111-111111111111")
+PROJ = {"id": str(PROJ_ID), "name": "proj", "phase": "active", "permissions": ["files:Upload"]}
+BETA = {
+    "id": "22222222-2222-4222-8222-222222222222",
+    "name": "beta",
+    "phase": "active",
+    "permissions": ["files:Upload"],
+}
+OLD = {
+    "id": "33333333-3333-4333-8333-333333333333",
+    "name": "old",
+    "phase": "retention",
+    "permissions": ["files:Upload"],
+}
+# Listed (the account works in it) but no upload there
+SEEN = {"id": "44444444-4444-4444-8444-444444444444", "name": "seen", "phase": "active", "permissions": ["files:List"]}
+PROJECTS = (200, [PROJ, BETA, OLD, SEEN])
 
 
-def test_validate_project_accepts_an_active_project():
-    transport = RecordingTransport([PROJECTS])
+def test_validate_project_looks_a_name_up_and_returns_its_id():
+    transport = RecordingTransport([(200, [PROJ])])
     with create_http_client(transport=transport) as client:
-        assert validate_project(client, HOST, "nem_abc_secret", "proj") is True
-    assert transport.requests[0]["url"] == f"https://{HOST}/api/projects"
+        assert validate_project(client, HOST, "nem_abc_secret", "proj") == PROJ_ID
+    assert transport.requests[0]["url"] == f"https://{HOST}/api/projects?name=proj"
     assert transport.requests[0]["authorization"] == "Bearer nem_abc_secret"
 
 
-def test_validate_project_refuses_a_project_out_of_reach_and_lists_the_active_ones():
+def test_validate_project_names_are_case_insensitive_and_quoted():
+    transport = RecordingTransport([(200, [PROJ])])
+    with create_http_client(transport=transport) as client:
+        assert validate_project(client, HOST, "nem_abc_secret", "PROJ") == PROJ_ID
+    transport = RecordingTransport([(200, [])])
+    with create_http_client(transport=transport) as client, pytest.raises(SubmissionRefused):
+        validate_project(client, HOST, "nem_abc_secret", "a b&c")
+    assert transport.requests[0]["url"] == f"https://{HOST}/api/projects?name=a%20b%26c"
+
+
+def test_validate_project_takes_an_id():
+    transport = RecordingTransport([PROJECTS])
+    with create_http_client(transport=transport) as client:
+        assert validate_project(client, HOST, "nem_abc_secret", str(PROJ_ID).upper()) == PROJ_ID
+    assert transport.requests[0]["url"] == f"https://{HOST}/api/projects"
+
+
+def test_validate_project_refuses_an_unknown_name_and_lists_the_active_ones():
+    transport = RecordingTransport([(200, []), PROJECTS])
     with (
-        create_http_client(transport=RecordingTransport([PROJECTS])) as client,
+        create_http_client(transport=transport) as client,
         pytest.raises(SubmissionRefused) as refused,
     ):
-        validate_project(client, HOST, "nem_abc_secret", "Proj")  # names are exact
+        validate_project(client, HOST, "nem_abc_secret", "nope")
     message = str(refused.value)
-    assert "Project 'Proj' does not exist or this token can't reach it" in message
+    assert "Project 'nope' does not exist or these credentials can't reach it" in message
     assert "beta, proj" in message and "old" not in message and "seen" not in message
     assert "Settings > Projects" in message
+    assert transport.requests[1]["url"] == f"https://{HOST}/api/projects"
+
+
+def test_validate_project_refuses_an_unknown_id():
+    unknown = "55555555-5555-4555-8555-555555555555"
+    transport = RecordingTransport([PROJECTS])
+    with (
+        create_http_client(transport=transport) as client,
+        pytest.raises(SubmissionRefused, match=f"Project '{unknown}' does not exist") as refused,
+    ):
+        validate_project(client, HOST, "nem_abc_secret", unknown)
+    assert "beta, proj" in str(refused.value)
+    assert len(transport.requests) == 1
 
 
 def test_validate_project_without_any_active_project():
     with (
-        create_http_client(transport=RecordingTransport([(200, [])])) as client,
+        create_http_client(transport=RecordingTransport([(200, []), (200, [])])) as client,
         pytest.raises(SubmissionRefused, match="reaches no active project"),
     ):
         validate_project(client, HOST, "nem_abc_secret", "proj")
@@ -476,7 +518,7 @@ def test_validate_project_without_any_active_project():
     "phase", ["retention", "expunging_raw", "raw_expunged", "expunging_retained", "expunged", None]
 )
 def test_validate_project_refuses_a_project_that_is_not_active(phase):
-    projects = (200, [{"name": "old", "phase": phase, "description": "", "members": 1}])
+    projects = (200, [OLD | {"phase": phase}])
     with (
         create_http_client(transport=RecordingTransport([projects])) as client,
         pytest.raises(SubmissionRefused, match="'old' has ended and takes no new data") as refused,
@@ -487,7 +529,7 @@ def test_validate_project_refuses_a_project_that_is_not_active(phase):
 
 def test_validate_project_lists_only_active_projects_as_reachable():
     with (
-        create_http_client(transport=RecordingTransport([(200, [PROJECTS[1][2]])])) as client,
+        create_http_client(transport=RecordingTransport([(200, []), (200, [OLD])])) as client,
         pytest.raises(SubmissionRefused, match="reaches no active project"),
     ):
         validate_project(client, HOST, "nem_abc_secret", "proj")
@@ -495,7 +537,7 @@ def test_validate_project_lists_only_active_projects_as_reachable():
 
 def test_validate_project_refuses_a_project_the_token_may_not_upload_to():
     with (
-        create_http_client(transport=RecordingTransport([PROJECTS])) as client,
+        create_http_client(transport=RecordingTransport([(200, [SEEN])])) as client,
         pytest.raises(SubmissionRefused, match="needs files:Upload there"),
     ):
         validate_project(client, HOST, "nem_abc_secret", "seen")
@@ -511,14 +553,22 @@ def test_validate_project_refused_token():
 
 @pytest.mark.parametrize(
     "answer",
-    [500, (200, {"not": "a list"}), (200, b"not json"), httpx.ConnectError("refused"), httpx.ReadTimeout("slow")],
+    [
+        500,
+        (200, {"not": "a list"}),
+        (200, [{"name": "proj"}]),
+        (200, [PROJ | {"id": "not-a-uuid"}]),
+        (200, b"not json"),
+        httpx.ConnectError("refused"),
+        httpx.ReadTimeout("slow"),
+    ],
 )
 def test_validate_project_without_a_usable_answer(answer):
     with (
         create_http_client(transport=RecordingTransport([answer])) as client,
         patch.object(submit, "logger") as mock_logger,
     ):
-        assert validate_project(client, HOST, "nem_abc_secret", "proj") is False
+        assert validate_project(client, HOST, "nem_abc_secret", "proj") is None
     mock_logger.error.assert_called_once()
     mock_logger.exception.assert_not_called()
 
@@ -545,13 +595,13 @@ def _files(tmp_path, count):
 
 
 def test_submit_files_stops_before_uploading_to_a_missing_project(tmp_path, no_sleep):
-    transport = RecordingTransport([200, PROJECTS])
+    transport = RecordingTransport([200, (200, []), PROJECTS])
     with (
         patch.object(submit, "create_http_client", side_effect=_client_factory(transport)),
         pytest.raises(SubmissionRefused, match="'nope' does not exist"),
     ):
         submit.submit_files(_files(tmp_path, 3), host=HOST, workers=2, token="nem_abc_secret", project="nope")
-    assert len(transport.requests) == 2  # no upload tried
+    assert len(transport.requests) == 3  # no upload tried
 
 
 def test_submit_files_returns_false_when_the_project_check_gets_no_answer(tmp_path, no_sleep):
@@ -570,7 +620,7 @@ def test_submit_files_returns_false_when_the_project_check_gets_no_answer(tmp_pa
     ],
 )
 def test_submit_files_stops_at_the_first_refused_upload(tmp_path, no_sleep, refusal, expected):
-    transport = RecordingTransport([200, PROJECTS, 200, refusal, 200, 200])
+    transport = RecordingTransport([200, (200, [PROJ]), 200, refusal, 200, 200])
     with (
         patch.object(submit, "create_http_client", side_effect=_client_factory(transport)),
         pytest.raises(SubmissionRefused) as refused,
@@ -583,7 +633,7 @@ def test_submit_files_stops_at_the_first_refused_upload(tmp_path, no_sleep, refu
 
 
 def test_submit_files_keeps_going_after_an_ordinary_failure(tmp_path, no_sleep):
-    transport = RecordingTransport([200, PROJECTS, (413, {"detail": "File too large"}), 200])
+    transport = RecordingTransport([200, (200, [PROJ]), (413, {"detail": "File too large"}), 200])
     with patch.object(submit, "create_http_client", side_effect=_client_factory(transport)):
         assert submit.submit_files(_files(tmp_path, 2), host=HOST, workers=1, project="proj") is False
     assert len(transport.requests) == 4
@@ -630,7 +680,7 @@ def test_submit_files_end_to_end(tmp_path, no_sleep):
         path = tmp_path / f"f{i}.txt"
         path.write_text(f"file {i}")
         files.append(path)
-    transport = RecordingTransport([200, PROJECTS, 200, 503, 200, 200, 200])
+    transport = RecordingTransport([200, (200, [PROJ]), 200, 503, 200, 200, 200])
     with patch.object(submit, "create_http_client", side_effect=_client_factory(transport)):
         assert (
             submit.submit_files(files, host="https://nemesis:7443/", workers=1, token="nem_abc_secret", project="proj")
@@ -639,5 +689,7 @@ def test_submit_files_end_to_end(tmp_path, no_sleep):
     # 1 auth check + 1 project check + 3 uploads + 1 retry
     assert len(transport.requests) == 6
     assert transport.requests[0]["url"] == f"https://{HOST}/api/auth/me"
-    assert transport.requests[1]["url"] == f"https://{HOST}/api/projects"
+    assert transport.requests[1]["url"] == f"https://{HOST}/api/projects?name=proj"
     assert {r["authorization"] for r in transport.requests} == {"Bearer nem_abc_secret"}
+    # Uploads name the project by the id the lookup answered
+    assert all(f'"project_id": "{PROJ_ID}"'.encode() in r["head"] for r in transport.requests[2:])

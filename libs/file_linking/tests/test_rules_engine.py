@@ -2,11 +2,13 @@
 
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 import pytest
 from common.models import FileEnriched, FileHashes
 from file_linking.rules_engine import FileLinkingEngine, Trigger
+
+PROJECT_A = UUID("00000000-0000-0000-0000-00000000000a")
 
 
 @pytest.fixture
@@ -25,7 +27,7 @@ def create_file_enriched(object_id: str, path: str, mime_type: str, magic_type: 
         object_id=uuid5(NAMESPACE_URL, object_id),
         agent_id="test-agent-id",
         source="host://test-host",
-        project="test-project",
+        project_id=PROJECT_A,
         timestamp=datetime.now(UTC),
         path=path,
         file_name=path.split("/")[-1],
@@ -815,4 +817,4 @@ linked_files:
         await engine.apply_linking_rules(file_enriched)
 
         # Verify query was called with correct source
-        engine.db_service.get_placeholder_entries.assert_called_with(file_enriched.project, "source-2")
+        engine.db_service.get_placeholder_entries.assert_called_with(file_enriched.project_id, "source-2")

@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/specterops/nemesis/titus-scanner/internal/config"
 	"github.com/specterops/nemesis/titus-scanner/internal/findings"
 	"github.com/specterops/nemesis/titus-scanner/internal/logsafe"
@@ -28,7 +30,7 @@ type fileDownloader interface {
 
 // keySource abstracts the project key lookup for testing.
 type keySource interface {
-	Get(ctx context.Context, project string, write bool) (objectkeys.Key, error)
+	Get(ctx context.Context, projectID string, write bool) (objectkeys.Key, error)
 }
 
 // errDrop marks a message to acknowledge without a result: its project is closed or gone, so there is nothing to
@@ -132,15 +134,17 @@ func (h *Handler) HandleBulkEvent(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		// Every message names its project: without it the object can't be read (its key) nor the result stored
-		if entry.Event.Data.Project == "" {
-			slog.Warn("Bulk entry has no project, dropping",
+		// Every message carries its project's id: without it the object can't be read (its key) nor the result stored
+		projectID, err := uuid.Parse(entry.Event.Data.ProjectID)
+		if err != nil {
+			slog.Warn("Bulk entry has no valid project_id, dropping",
 				"entry_id", entry.EntryID,
 				"object_id", entry.Event.Data.ObjectID,
 			)
 			statuses[i] = models.BulkEntryStatus{EntryID: entry.EntryID, Status: "DROP"}
 			continue
 		}
+		entry.Event.Data.ProjectID = projectID.String()
 
 		wg.Add(1)
 		go func(idx int, e models.BulkMessageEntry) {
@@ -211,7 +215,7 @@ func (h *Handler) processEvent(ctx context.Context, input models.TitusInput) err
 	)
 
 	// The project's object key (from web-api, cached)
-	key, err := h.keys.Get(ctx, input.Project, false)
+	key, err := h.keys.Get(ctx, input.ProjectID, false)
 	if err != nil {
 		if errors.Is(err, objectkeys.ErrNoKey) || errors.Is(err, objectkeys.ErrProjectClosed) {
 			// The project is being expunged or is gone: nothing to scan, nowhere to store a result
@@ -275,7 +279,7 @@ func (h *Handler) processEvent(ctx context.Context, input models.TitusInput) err
 	duration := time.Since(startTime)
 
 	// Findings, summaries and severities are built here; file-enrichment stores the result as is
-	output := findings.Build(input.ObjectID, input.Project, input.WorkflowID, result.Matches, result.Stats, time.Now())
+	output := findings.Build(input.ObjectID, input.ProjectID, input.WorkflowID, result.Matches, result.Stats, time.Now())
 
 	slog.Info("Scan complete",
 		"object_id", input.ObjectID,
@@ -350,7 +354,7 @@ func (h *Handler) publishResult(ctx context.Context, output models.TitusEnrichme
 // so that downstream consumers know the scan was attempted but failed.
 func (h *Handler) publishEmptyResult(input models.TitusInput, startTime time.Time, cause error) error {
 	// No matches: file-enrichment records the scan as done without storing anything
-	output := findings.Build(input.ObjectID, input.Project, input.WorkflowID, nil, models.ScanStats{}, time.Now())
+	output := findings.Build(input.ObjectID, input.ProjectID, input.WorkflowID, nil, models.ScanStats{}, time.Now())
 	slog.Debug("Scan attempt failed", "object_id", input.ObjectID, "elapsed_ms", time.Since(startTime).Milliseconds())
 
 	slog.Warn("Publishing empty result due to error",

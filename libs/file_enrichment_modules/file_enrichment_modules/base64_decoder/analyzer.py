@@ -325,7 +325,7 @@
 #                             object_id=decoded_object_id,
 #                             agent_id=file_enriched.agent_id,
 #                             source=file_enriched.source,
-#                             project=file_enriched.project,
+#                             project_id=file_enriched.project_id,
 #                             timestamp=file_enriched.timestamp,
 #                             path=f"{file_enriched.path}/b64dec",
 #                             originating_object_id=file_enriched.object_id,

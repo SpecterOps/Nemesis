@@ -12,7 +12,7 @@ import { useWaitingActionCount } from '@/components/McpActions/useWaitingActionC
 const me = vi.hoisted(() => ({ held: /** @type {string[]} */ ([]) }));
 
 vi.mock('@/contexts/AuthContext', () => {
-  const user = { id: 'u1', username: 'analyst', permissions: [], projects: [{ name: 'red-team', permissions: [] }] };
+  const user = { id: 'u1', username: 'analyst', permissions: [], projects: [{ id: 'id-red-team', name: 'red-team', permissions: [] }] };
   return {
     AuthProvider: (/** @type {{ children: import('react').ReactNode }} */ { children }) => children,
     useAuth: () => ({ status: 'signedIn', user, canSystem: () => false }),
@@ -24,7 +24,7 @@ vi.mock('@/contexts/UserContext', () => ({
   useUser: () => {
     const can = (/** @type {string[]} */ ...names) => names.every((n) => me.held.includes(n));
     return {
-      username: 'analyst', project: 'red-team', activeProject: { name: 'red-team', permissions: me.held },
+      username: 'analyst', projectId: 'id-red-team', projectName: 'red-team', activeProject: { id: 'id-red-team', name: 'red-team', permissions: me.held },
       can, canAny: (/** @type {string[]} */ ...names) => names.some((n) => me.held.includes(n)),
       canInSomeProject: can, canSystem: () => false,
     };
@@ -62,7 +62,7 @@ describe('the MCP Actions page', () => {
     renderAt('/mcp-actions');
     await screen.findByRole('heading', { name: 'MCP actions page' });
     within(mainNav()).getByRole('button', { name: 'MCP Actions - 4 waiting' });
-    assert.deepEqual(vi.mocked(useWaitingActionCount).mock.calls.at(-1), [true, 'red-team']);
+    assert.deepEqual(vi.mocked(useWaitingActionCount).mock.calls.at(-1), [true, 'id-red-team']);
   });
 
   it('is not in the menu, counts nothing, and refuses its address without it', async () => {

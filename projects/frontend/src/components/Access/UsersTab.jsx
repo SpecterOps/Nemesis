@@ -6,8 +6,38 @@ import Dialog from '@/components/ui/dialog';
 import { useAuth } from '@/contexts/AuthContext';
 import { apiJson } from '@/utils/api';
 
-import { Button, cellClass, formatDate, headClass, inputClass, labelClass, Panel, useAction, useConfirm, useRows } from './shared';
+import { Button, cellClass, CopyButton, formatDate, headClass, inputClass, labelClass, Panel, useAction, useConfirm, useRows } from './shared';
 import TokenList from './TokenList';
+
+/**
+ * A password Nemesis generated for an account, shown once for the administrator to hand over.
+ * @param {{ given: { username: string, password: string, created: boolean } | null, onClose: () => void }} props
+ */
+const GeneratedPassword = ({ given, onClose }) => (
+  <Dialog open={given !== null} onOpenChange={onClose}>
+    {given && (
+      <div className="space-y-3">
+        <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">
+          {given.created ? `Account ${given.username} created` : `New password for ${given.username}`}
+        </h2>
+        <p className="text-sm text-gray-700 dark:text-gray-300">
+          Give {given.username} this password: they choose their own when they first sign in with it. Copy it now: it is
+          not shown again.
+        </p>
+        <div className="flex gap-2">
+          <input
+            readOnly value={given.password} aria-label={`The password of ${given.username}`}
+            className={`${inputClass} font-mono`} onFocus={(e) => e.target.select()}
+          />
+          <CopyButton text={given.password} />
+        </div>
+        <div className="flex justify-end">
+          <Button kind="primary" onClick={onClose}>Done</Button>
+        </div>
+      </div>
+    )}
+  </Dialog>
+);
 
 /**
  * A service account's tokens. A token can be limited to the projects the account reaches (those the signed-in user
@@ -24,7 +54,7 @@ const ServiceAccountTokens = ({ account }) => {
   );
 };
 
-const EMPTY = { username: '', kind: 'user', signin: 'password', display_name: '', email: '', role: '', password: '' };
+const EMPTY = { username: '', kind: 'user', signin: 'password', display_name: '', email: '', role: '' };
 
 const UsersTab = () => {
   const { user: me, config } = useAuth();
@@ -41,6 +71,7 @@ const UsersTab = () => {
   const tokenAccount = users.rows.find((u) => u.id === tokensFor);
   const action = useAction();
   const confirm = useConfirm();
+  const [given, setGiven] = useState(/** @type {{ username: string, password: string, created: boolean } | null} */ (null));
 
   const closeForm = () => {
     setAdding(false);
@@ -54,13 +85,14 @@ const UsersTab = () => {
   const create = async (e) => {
     e.preventDefault();
     const ok = await action.run("Couldn't create the account", async () => {
-      /** @type {{ username: string, kind: string, display_name: string, email?: string, role?: string, password?: string, sso?: boolean }} */
+      /** @type {{ username: string, kind: string, display_name: string, email?: string, role?: string, sso?: boolean }} */
       const body = { username: form.username.trim(), kind: form.kind, display_name: form.display_name.trim() };
       if (form.kind === 'user' && form.email.trim()) body.email = form.email.trim();
       if (form.role) body.role = form.role;
       if (viaSso) body.sso = true;
-      else if (form.kind === 'user' && form.password) body.password = form.password;
-      await apiJson('/api/users', { method: 'POST', body });
+      const created = await apiJson('/api/users', { method: 'POST', body });
+      // A person's local account gets a generated password, answered this once
+      if (created?.password) setGiven({ username: created.username, password: created.password, created: true });
       await users.reload();
     });
     if (ok) {
@@ -71,21 +103,30 @@ const UsersTab = () => {
 
   /**
    * @param {{ id: string, username: string }} u
-   * @param {{ role?: string | null, disabled?: boolean, password?: string, sso?: true }} body
+   * @param {{ role?: string | null, disabled?: boolean, sso?: true }} body
    */
   const update = (u, body) => {
     const what =
-      body.sso ? 'move to single sign-on' : body.password !== undefined ? 'set the password of' : body.disabled !== undefined ? (body.disabled ? 'disable' : 'enable') : 'change the role of';
+      body.sso ? 'move to single sign-on' : body.disabled !== undefined ? (body.disabled ? 'disable' : 'enable') : 'change the role of';
     return action.run(`Couldn't ${what} ${u.username}`, async () => {
       await apiJson(`/api/users/${u.id}`, { method: 'PATCH', body });
       await users.reload();
     });
   };
 
-  /** @param {{ id: string, username: string }} u */
-  const resetPassword = (u) => {
-    const password = window.prompt(`New password for ${u.username} (at least 12 characters). Their sessions are ended.`);
-    if (password) void update(u, { password });
+  /** @param {{ id: string, username: string, sso_pending?: boolean }} u */
+  const resetPassword = async (u) => {
+    const sure = await confirm.ask({
+      title: `Reset the password of ${u.username}?`,
+      message: `Nemesis generates a new password for you to give them; they choose their own when they sign in with it. Their sessions, CLI sign-ins and API tokens are ended.${u.sso_pending ? ' The account stops waiting for its first single sign-on.' : ''}`,
+      confirmLabel: 'Reset password',
+    });
+    if (!sure) return;
+    void action.run(`Couldn't reset the password of ${u.username}`, async () => {
+      const { password } = await apiJson(`/api/users/${u.id}/password`, { method: 'POST' });
+      setGiven({ username: u.username, password, created: false });
+      await users.reload();
+    });
   };
 
   /** @param {{ id: string, username: string, email?: string | null }} u */
@@ -117,6 +158,7 @@ const UsersTab = () => {
   return (
     <div className="space-y-6">
       {confirm.dialog}
+      <GeneratedPassword given={given} onClose={() => setGiven(null)} />
       <Dialog open={adding} onOpenChange={closeForm} size="lg">
           <form onSubmit={(e) => void create(e)} aria-label="New account" className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[85vh] overflow-y-auto p-1">
             <div className="sm:col-span-2">
@@ -160,10 +202,10 @@ const UsersTab = () => {
               </p>
             )}
             {form.kind === 'user' && !viaSso && (
-              <div>
-                <label htmlFor="user-password" className={labelClass}>Password</label>
-                <input id="user-password" type="password" value={form.password} onChange={set('password')} className={inputClass} required minLength={12} autoComplete="new-password" />
-              </div>
+              <p className="sm:col-span-2 text-sm text-gray-500 dark:text-gray-400">
+                Nemesis generates the account&apos;s password and shows it once, for you to give this person. They choose
+                their own when they first sign in.
+              </p>
             )}
             <fieldset className="sm:col-span-2">
               <legend className={labelClass}>System role</legend>
@@ -218,7 +260,7 @@ const UsersTab = () => {
                     <td className={cellClass}>
                       <span className="font-medium">{u.username}</span>{self && ' (you)'}
                       <div className="text-xs text-gray-500 dark:text-gray-400">
-                        {[u.display_name, u.email, u.kind === 'service' && 'service account', u.disabled && 'disabled', u.locked && 'locked after failed sign-ins']
+                        {[u.display_name, u.email, u.kind === 'service' && 'service account', u.disabled && 'disabled', u.locked && 'locked after failed sign-ins', u.password_must_change && 'must choose a password']
                           .filter(Boolean).join(' · ')}
                       </div>
                     </td>
@@ -242,7 +284,7 @@ const UsersTab = () => {
                       {u.kind === 'service' && (
                         <Button size="sm" onClick={() => setTokensFor(tokensFor === u.id ? null : u.id)} aria-expanded={tokensFor === u.id}>Tokens</Button>
                       )}
-                      {u.kind === 'user' && !self && <Button size="sm" disabled={action.busy} onClick={() => resetPassword(u)}>Set password</Button>}
+                      {u.kind === 'user' && !self && <Button size="sm" disabled={action.busy} onClick={() => void resetPassword(u)}>Reset password</Button>}
                       {config?.sso && u.kind === 'user' && !self && !u.sso && !u.sso_pending && (
                         <Button
                           size="sm" disabled={action.busy || !u.email} onClick={() => void moveToSso(u)}

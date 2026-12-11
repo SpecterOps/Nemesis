@@ -20,11 +20,11 @@ def app_token(monkeypatch):
 def make_client(tmp_path, state, cancelled=None, other=None):
     calls: list[str] = []
 
-    async def project_state(project):
+    async def project_state(project_id):
         return state
 
-    async def cancel(project):
-        calls.append(project)
+    async def cancel(project_id):
+        calls.append(project_id)
         return cancelled or 0
 
     app = FastAPI()
@@ -34,11 +34,11 @@ def make_client(tmp_path, state, cancelled=None, other=None):
 
 @pytest.mark.parametrize("token", [None, "wrong"], ids=["no token", "wrong token"])
 def test_anyone_but_the_sidecar_is_refused(tmp_path, token):
-    client, calls = make_client(tmp_path, (PID, "expunging_raw"))
+    client, calls = make_client(tmp_path, "expunging_raw")
     project_scratch_dir(PID, tmp_path)
     headers = {"dapr-api-token": token} if token else {}
     client.headers.pop("dapr-api-token")
-    response = client.post(EXPUNGE_ROUTE, json={"project": "alpha", "project_id": str(PID)}, headers=headers)
+    response = client.post(EXPUNGE_ROUTE, json={"project_id": str(PID)}, headers=headers)
     assert response.status_code == 401
     assert calls == [] and project_scratch_exists(PID, tmp_path)
 
@@ -49,45 +49,44 @@ def test_without_an_app_token_nobody_is_admitted(tmp_path, monkeypatch, configur
         monkeypatch.delenv("APP_API_TOKEN")
     else:
         monkeypatch.setenv("APP_API_TOKEN", configured)
-    client, calls = make_client(tmp_path, (PID, "expunging_raw"))
+    client, calls = make_client(tmp_path, "expunging_raw")
     client.headers["dapr-api-token"] = ""
-    response = client.post(EXPUNGE_ROUTE, json={"project": "alpha", "project_id": str(PID)})
+    response = client.post(EXPUNGE_ROUTE, json={"project_id": str(PID)})
     assert response.status_code == 401
     assert calls == []
 
 
 def test_an_active_project_is_refused(tmp_path):
-    client, calls = make_client(tmp_path, (PID, "active"))
+    client, calls = make_client(tmp_path, "active")
     project_scratch_dir(PID, tmp_path)
-    response = client.post(EXPUNGE_ROUTE, json={"project": "alpha", "project_id": str(PID)})
+    response = client.post(EXPUNGE_ROUTE, json={"project_id": str(PID)})
     assert response.status_code == 409
     assert calls == [] and project_scratch_exists(PID, tmp_path)
 
 
-@pytest.mark.parametrize("state", [None, (UUID(int=1), "expunging_raw")], ids=["unknown", "another id"])
-def test_an_unknown_project_is_refused(tmp_path, state):
-    client, calls = make_client(tmp_path, state)
-    assert client.post(EXPUNGE_ROUTE, json={"project": "alpha", "project_id": str(PID)}).status_code == 404
+def test_an_unknown_project_is_refused(tmp_path):
+    client, calls = make_client(tmp_path, None)
+    assert client.post(EXPUNGE_ROUTE, json={"project_id": str(PID)}).status_code == 404
     assert calls == []
 
 
 def test_a_claimed_project_loses_its_workflows_and_scratch_files(tmp_path):
-    client, calls = make_client(tmp_path, (PID, "expunging_raw"))
+    client, calls = make_client(tmp_path, "expunging_raw")
     (project_scratch_dir(PID, tmp_path) / "download").write_bytes(b"x")
     other = project_scratch_dir(UUID(int=2), tmp_path)
-    response = client.post(EXPUNGE_ROUTE, json={"project": "alpha", "project_id": str(PID)})
+    response = client.post(EXPUNGE_ROUTE, json={"project_id": str(PID)})
     assert response.status_code == 200
     assert response.json() == {"workflows": 0, "scratch": False}
-    assert calls == ["alpha"]
+    assert calls == [PID]
     assert not project_scratch_exists(PID, tmp_path) and other.exists()
 
 
 def test_what_is_left_is_reported(tmp_path):
-    async def keeps_something(project, project_id):
+    async def keeps_something(project_id):
         return True
 
-    client, _ = make_client(tmp_path, (PID, "expunging_raw"), cancelled=2, other=keeps_something)
-    response = client.post(EXPUNGE_ROUTE, json={"project": "alpha", "project_id": str(PID)})
+    client, _ = make_client(tmp_path, "expunging_raw", cancelled=2, other=keeps_something)
+    response = client.post(EXPUNGE_ROUTE, json={"project_id": str(PID)})
     assert response.json() == {"workflows": 2, "scratch": True}
 
 

@@ -33,13 +33,13 @@ async def extract_strings(ctx: WorkflowActivityContext, file_input: dict) -> dic
         if file_enriched.is_container:
             return None
 
-        async with storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
+        async with storage.download(file_enriched.object_id, project_id=file_enriched.project_id) as temp_file:
             # Temp file for the strings output, removed when closed
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".txt") as tmp_file:
                 # Stream strings directly to temp file with filtering
                 await extract_all_strings(temp_file.name, tmp_file, min_len=5)
 
-                uploaded = await _upload_strings(tmp_file, file_enriched.project)
+                uploaded = await _upload_strings(tmp_file, file_enriched.project_id)
                 if uploaded is None:
                     logger.info("Temporary strings file is empty", object_id=file_enriched.object_id)
                     return None
@@ -84,11 +84,11 @@ async def extract_strings(ctx: WorkflowActivityContext, file_input: dict) -> dic
         raise
 
 
-async def _upload_strings(tmp_file, project: str) -> UUID | None:
+async def _upload_strings(tmp_file, project_id: UUID) -> UUID | None:
     """Upload the strings output, or return None when it is empty."""
     if await asyncio.to_thread(_flushed_size, tmp_file) == 0:
         return None
-    return await storage.upload_file(tmp_file.name, project=project)
+    return await storage.upload_file(tmp_file.name, project_id=project_id)
 
 
 def _flushed_size(tmp_file) -> int:

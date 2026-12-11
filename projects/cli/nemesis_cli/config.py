@@ -132,6 +132,13 @@ class OutflankConfig(BaseConfig):
         None,
         description="Optional: Path to Outflank C2's upload directory where files will be pulled from instead of the Outflank API",
     )
+    project: str | None = Field(
+        None,
+        min_length=1,
+        pattern=r"\S",
+        description="Nemesis project to upload to, by name or id; defaults to the Nemesis project named like the "
+        "Outflank project",
+    )
     poll_interval_sec: Annotated[int, Field(gt=0, description="Polling interval of the Outflank API in seconds")] = 3
     ca_file: CaFile = None
 
@@ -152,7 +159,7 @@ class CobaltStrikeConfig(BaseConfig):
         pattern=r"\S",
         description="Agent identifier for uploaded Cobalt Strike files",
     )
-    project: str = Field(description="Project name for Nemesis file uploads")
+    project: str = Field(min_length=1, pattern=r"\S", description="Nemesis project to upload to, by name or id")
     poll_interval_sec: Annotated[
         int, Field(gt=0, description="Polling interval of the Cobalt Strike API in seconds")
     ] = 3

@@ -47,12 +47,12 @@ class WorkflowTrackingService:
         instance_uuid = uuid4().hex
         return f"{self._name}.{project_id}.{instance_uuid}.{object_id}"
 
-    async def register_workflow(self, object_id: UUID, project: str | None = None) -> str:
+    async def register_workflow(self, object_id: UUID, project_id: UUID | None = None) -> str:
         """Create initial workflow record with SCHEDULED status.
 
         Args:
             object_id: The object_id being processed
-            project: The file's project. When not given it is read from the file's row; a workflow for a file
+            project_id: The ID of the file's project. When not given it is read from the file's row; a workflow for a file
                 that has none can't be registered. A project whose data is being deleted registers no workflow
                 (common.project_gate.is_closed_project_error tells that refusal apart).
 
@@ -62,30 +62,29 @@ class WorkflowTrackingService:
         instance_id = None
         try:
             async with self.pool.acquire() as conn:
-                project_row = await conn.fetchrow(
-                    """
-                    SELECT name, id FROM projects WHERE name = COALESCE(
-                        $1,
-                        (SELECT project FROM files_enriched WHERE object_id = $2),
-                        (SELECT project FROM files WHERE object_id = $2)
+                if project_id is None:
+                    project_id = await conn.fetchval(
+                        """
+                        SELECT COALESCE(
+                            (SELECT project_id FROM files_enriched WHERE object_id = $1),
+                            (SELECT project_id FROM files WHERE object_id = $1)
+                        )
+                        """,
+                        object_id,
                     )
-                    """,
-                    project,
-                    object_id,
-                )
-                if project_row is None:
+                if project_id is None:
                     raise ValueError("The workflow's project is unknown")
-                instance_id = self._create_instance_id(object_id, project_row["id"])
+                instance_id = self._create_instance_id(object_id, project_id)
                 await conn.execute(
                     """
-                    INSERT INTO workflows (wf_id, object_id, status, start_time, project)
+                    INSERT INTO workflows (wf_id, object_id, status, start_time, project_id)
                     VALUES ($1, $2, $3, $4, $5)
                     """,
                     instance_id,
                     object_id,
                     WorkflowStatus.SCHEDULED,
                     datetime.now(UTC),
-                    project_row["name"],
+                    project_id,
                 )
 
             logger.debug(

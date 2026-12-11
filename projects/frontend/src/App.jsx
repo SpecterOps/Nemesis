@@ -39,6 +39,7 @@ import ExpungeProblemsBanner from '@/components/shared/ExpungeProblemsBanner';
 import ProjectLifecycleBanner from '@/components/shared/ProjectLifecycleBanner';
 import StorageWarningBanner from '@/components/shared/StorageWarningBanner';
 import Tooltip from '@/components/shared/Tooltip2';
+import ChoosePasswordPage from '@/components/Auth/ChoosePasswordPage';
 import LoginPage from '@/components/Auth/LoginPage';
 import { useWaitingActionCount } from '@/components/McpActions/useWaitingActionCount';
 
@@ -196,11 +197,11 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
   const [findingsCount, setFindingsCount] = useState(0);
   const [features] = useFeatures();
   // The count is the active project's: counted again when it changes
-  const { project, can, canAny, canInSomeProject, canSystem } = useUser();
+  const { projectId, can, canAny, canInSomeProject, canSystem } = useUser();
   const canReadFindings = can('findings:List');
   // MCP writes waiting for a decision in the active project, for those who decide them there
   const canApproveActions = can('mcp:ApproveActions');
-  const waitingActions = useWaitingActionCount(canApproveActions, project);
+  const waitingActions = useWaitingActionCount(canApproveActions, projectId);
 
   useEffect(() => {
     document.documentElement.style.setProperty('--navbar-width', `${isCollapsed ? 64 : 256}px`);
@@ -273,7 +274,7 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
       clearInterval(refreshId);
       unsubscribe();
     };
-  }, [canReadFindings, project]);
+  }, [canReadFindings, projectId]);
 
   const activeContainers = useActiveContainers();
 
@@ -393,7 +394,7 @@ const Refusal = ({ children }) => (
 const Needs = ({ path, what, children }) => {
   const checks = useUser();
   if (pageAllowed(path, checks)) return children;
-  return <Refusal>{refusalText(what, !projectFree(path) && !!checks.project)}</Refusal>;
+  return <Refusal>{refusalText(what, !projectFree(path) && !!checks.projectId)}</Refusal>;
 };
 
 const NotFound = () => (
@@ -420,12 +421,12 @@ const projectFree = (path) => PROJECT_FREE.some((p) => path === p || path.starts
 // ask for one while there is none
 /** @param {{ children: import('react').ReactNode }} props */
 const ProjectScope = ({ children }) => {
-  const { project } = useUser();
+  const { projectId } = useUser();
   const user = useCurrentUser();
   const { pathname } = useLocation();
   // Without a role or a project there is nothing to show anyway: the banner above says so
-  if (!project && hasAnyAccess(user) && !projectFree(pathname)) return <ProjectGate />;
-  return <Fragment key={project}>{children}</Fragment>;
+  if (!projectId && hasAnyAccess(user) && !projectFree(pathname)) return <ProjectGate />;
+  return <Fragment key={projectId}>{children}</Fragment>;
 };
 
 // The signed-in application. Rendered only with a session, so no page ever asks the API as nobody.
@@ -567,6 +568,8 @@ const Gate = () => {
   const { status, user } = useAuth();
   if (status === 'loading') return <LoadingState message="Loading..." />;
   if (status !== 'signedIn' || !user) return <LoginPage />;
+  // An administrator generated their password: the server answers nothing else until they choose their own
+  if (user.password_must_change) return <ChoosePasswordPage />;
   // Keyed by user: another account signing in (here or in another tab) starts from a clean page state
   return <Shell key={user.id} />;
 };

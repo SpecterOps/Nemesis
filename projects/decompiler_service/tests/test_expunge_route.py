@@ -8,22 +8,22 @@ from decompiler_service import main
 from fastapi.testclient import TestClient
 
 PROJECT_ID = uuid4()
-BODY = {"project": "p1", "project_id": str(PROJECT_ID)}
+BODY = {"project_id": str(PROJECT_ID)}
 SIDECAR = {"dapr-api-token": "sidecar-secret"}
 
 
 class _Pool:
     def __init__(self):
-        self.asked: list[str] = []
+        self.asked: list = []
 
     @asynccontextmanager
     async def acquire(self):
         pool = self
 
         class Conn:
-            async def fetchrow(self, sql, project):
-                pool.asked.append(project)
-                return {"id": PROJECT_ID, "state": "expunging_raw"}
+            async def fetchval(self, sql, project_id):
+                pool.asked.append(project_id)
+                return "expunging_raw"
 
         yield Conn()
 
@@ -42,7 +42,7 @@ def test_the_sidecar_can_expunge(wired):
     response = client.post("/internal/projects/expunge", json=BODY, headers=SIDECAR)
     assert response.status_code == 200
     assert response.json() == {"workflows": 0, "scratch": False}
-    assert pool.asked == ["p1"]
+    assert pool.asked == [PROJECT_ID]
 
 
 @pytest.mark.parametrize("headers", [{}, {"dapr-api-token": "wrong"}], ids=["no token", "wrong token"])

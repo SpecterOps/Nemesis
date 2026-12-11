@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from auth_helpers import make_principal
+from auth_helpers import ALPHA_PROJECT_ID, make_principal
 from common.auth.permissions import Permission
 from fake_actions import FakeActions
 from fastapi.testclient import TestClient
@@ -188,7 +188,7 @@ def test_pdf_and_image_are_checked_by_their_first_bytes():
 @pytest.fixture
 def prepared(monkeypatch):
     monkeypatch.setattr(tool, "_settings", settings)
-    monkeypatch.setattr(tool, "_file_project", lambda oid: "alpha" if str(oid) == OID else None)
+    monkeypatch.setattr(tool, "_file_project", lambda oid: ALPHA_PROJECT_ID if str(oid) == OID else None)
 
     def run(**arguments):
         values = {"object_id": OID, "type": "text_translation", "title": "French"} | arguments
@@ -199,7 +199,7 @@ def prepared(monkeypatch):
 
 def test_prepare_inline(prepared):
     done = prepared(text="# Bonjour", variant="french")
-    assert done.project == "alpha" and done.upload is None
+    assert done.project_id == ALPHA_PROJECT_ID and done.upload is None
     assert dict(done.arguments) == {
         "object_id": OID,
         "type": "text_translation",
@@ -293,7 +293,7 @@ def server(monkeypatch):
     monkeypatch.setattr(policy, "_external_write_policy", lambda: "default")
     monkeypatch.setattr(tool, "_settings", settings)
     monkeypatch.setattr(actions, "_settings", settings)
-    monkeypatch.setattr(tool, "_file_project", lambda oid: "alpha" if str(oid) == OID else None)
+    monkeypatch.setattr(tool, "_file_project", lambda oid: ALPHA_PROJECT_ID if str(oid) == OID else None)
     store = UploadActions().install(monkeypatch)
     attached: list = []
 
@@ -397,7 +397,9 @@ def test_inline_auto_attaches_now_in_the_callers_namespace(server):
         "replaced": 0,
     }
     # Only the action's own event: nothing announces a new file, so no enrichment starts
-    assert server.store.published == [{"action_id": 1, "project": "alpha", "status": "executed", "agent_run_id": None}]
+    assert server.store.published == [
+        {"action_id": 1, "project_id": str(ALPHA_PROJECT_ID), "status": "executed", "agent_run_id": None}
+    ]
 
 
 def test_inline_under_approve_stores_nothing_until_approved(server, monkeypatch):
@@ -491,7 +493,7 @@ def _receive(server, token, *parts, max_bytes=1000):
 def uploading(server, monkeypatch):
     """An upload URL issued to WRITER; the caller is rebuilt as WRITER (no database)."""
     monkeypatch.setattr(
-        actions, "_original_caller", lambda action: (replace(WRITER, active_project=action.project), None)
+        actions, "_original_caller", lambda action: (replace(WRITER, active_project_id=action.project_id), None)
     )
     body = json.loads(server.do(upload=True, display="image")[0])
     return body["upload_url"].rsplit("/", 1)[1]
@@ -504,7 +506,9 @@ def test_the_upload_attaches_once(server, uploading):
     assert done["data"] == PNG and done["file_name"] == "text_translation.png" and done["display"] == "image"
     assert done["module_name"] == "mcp:writer:text_translation" and not done["path"].exists()  # spool removed
     assert _receive(server, uploading, PNG)[0] is None  # used: the same as unknown
-    assert server.store.published == [{"action_id": 1, "project": "alpha", "status": "executed", "agent_run_id": None}]
+    assert server.store.published == [
+        {"action_id": 1, "project_id": str(ALPHA_PROJECT_ID), "status": "executed", "agent_run_id": None}
+    ]
 
 
 def test_unknown_malformed_and_expired_tokens_are_all_none(server, uploading):
@@ -548,7 +552,7 @@ def test_a_policy_now_approve_fails_the_upload(server, uploading, monkeypatch):
 
 
 def test_an_inline_perform_refuses_an_upload_action():
-    execution = Execution(action_id=1, principal=WRITER, project="alpha")
+    execution = Execution(action_id=1, principal=WRITER, project_id=ALPHA_PROJECT_ID)
     with pytest.raises(ToolError, match="upload"):
         asyncio.run(tool.perform(execution, {"display": "markdown", "type": "t"}))
 
@@ -658,7 +662,7 @@ def attaching(monkeypatch):
     inserted: list = []
     visible = {"yes": True}
     monkeypatch.setattr(content, "get_storage", lambda: store)
-    monkeypatch.setattr(attach, "_file_project", lambda oid: "alpha" if visible["yes"] else None)
+    monkeypatch.setattr(attach, "_file_project", lambda oid: ALPHA_PROJECT_ID if visible["yes"] else None)
 
     def insert(object_id, transform, module):
         inserted.append((object_id, transform, module))

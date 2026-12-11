@@ -11,14 +11,17 @@ import { holdsAll, holdsAny, projectPermissions } from '@/utils/permissions';
 /**
  * @typedef {object} UserContextValue
  * @property {string} username
- * @property {string} project the active project ('' for none)
- * @property {string} storedProject the chosen project, even when out of reach (see projectPrompt)
+ * @property {string} projectId the active project's id ('' for none)
+ * @property {string} projectName the active project's name, to show ('' for none)
+ * @property {string} storedProjectId the chosen project's id, even when out of reach (see projectPrompt)
+ * @property {string} lostProjectName the name of the chosen project the user can no longer reach, as last known in this
+ *   browser ('' when it is reached, or unknown)
  * @property {string} lostReason why the user can no longer reach the chosen project, where the dates last known tell
  *   ('' otherwise)
  * @property {MyProject[]} projects the projects the user has access to now
  * @property {MyProject | undefined} activeProject the active project's entry
  * @property {boolean} projectsLoaded
- * @property {(name: string) => void} setProject
+ * @property {(projectId: string) => void} setProjectId choose the active project ('' for none)
  * @property {() => Promise<void>} reloadProjects load the user's projects and permissions again
  * @property {(...names: string[]) => boolean} can whether the user holds every project or tool permission named in
  *   the active project (false without one)
@@ -49,17 +52,17 @@ export const UserProvider = ({ children }) => {
   // The server forgets a project the user can no longer reach: the one kept in this browser names it, so the picker
   // can say the access ended (and, where the dates tell, why)
   const userId = user?.id ?? '';
-  const [storedProject, setStoredProject] = useState(() => {
-    if (user?.active_project) return user.active_project;
+  const [storedProjectId, setStoredProjectId] = useState(() => {
+    if (user?.active_project_id) return user.active_project_id;
     const remembered = userId ? rememberedProject(userId) : null;
-    return remembered && !projects.some((p) => p.name === remembered.name) ? remembered.name : '';
+    return remembered && !projects.some((p) => p.id === remembered.id) ? remembered.id : '';
   });
-  const project = currentProject(storedProject, projects);
-  const activeProject = projects.find((p) => p.name === project);
+  const projectId = currentProject(storedProjectId, projects);
+  const activeProject = projects.find((p) => p.id === projectId);
   // Before any page's effects run, so their first requests already name it
   useLayoutEffect(() => {
-    setActiveProject(project);
-  }, [project]);
+    setActiveProject(projectId);
+  }, [projectId]);
   useEffect(() => {
     if (userId && activeProject) rememberProject(userId, activeProject);
   }, [userId, activeProject]);
@@ -107,33 +110,36 @@ export const UserProvider = ({ children }) => {
   }, [accessEndsAt, refresh]);
 
   // Takes effect at once; saved on the account for the next sign-in (if that fails, it still applies here)
-  const setProject = useCallback((/** @type {string} */ name) => {
-    setStoredProject(name);
-    apiJson('/api/auth/me/project', { method: 'PUT', body: { project: name || null } }).catch((e) => {
+  const setProjectId = useCallback((/** @type {string} */ id) => {
+    setStoredProjectId(id);
+    apiJson('/api/auth/me/project', { method: 'PUT', body: { project_id: id || null } }).catch((e) => {
       console.error('Could not save the active project:', e);
     });
   }, []);
 
   const value = useMemo(/** @returns {UserContextValue} */ () => {
-    const held = projectPermissions(projects, project);
-    const remembered = userId && storedProject && !project ? rememberedProject(userId) : null;
+    const held = projectPermissions(projects, projectId);
+    const remembered = userId && storedProjectId && !projectId ? rememberedProject(userId) : null;
+    const lost = remembered?.id === storedProjectId ? remembered : null;
     return {
       username,
-      project,
+      projectId,
+      projectName: activeProject?.name ?? '',
       // The chosen project, even when out of reach (see projectPrompt)
-      storedProject,
-      lostReason: remembered?.name === storedProject ? lostReason(remembered) : '',
+      storedProjectId,
+      lostProjectName: lost?.name ?? '',
+      lostReason: lostReason(lost),
       projects,
       activeProject,
       projectsLoaded: true,
-      setProject,
+      setProjectId,
       reloadProjects: refresh,
       can: holdsAll(held),
       canAny: holdsAny(held),
       canInSomeProject: (/** @type {string[]} */ ...names) => projects.some((p) => holdsAll(p.permissions)(...names)),
       canSystem,
     };
-  }, [username, userId, project, activeProject, storedProject, projects, setProject, refresh, canSystem]);
+  }, [username, userId, projectId, activeProject, storedProjectId, projects, setProjectId, refresh, canSystem]);
 
   return (
     <UserContext.Provider value={value}>

@@ -11,7 +11,8 @@ from web_api.auth.passwords import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH
 Username = Annotated[str, Field(min_length=1, max_length=255, pattern=r"^\S(.*\S)?$")]
 NewPassword = Annotated[str, Field(min_length=MIN_PASSWORD_LENGTH, max_length=MAX_PASSWORD_LENGTH)]
 Name = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^\S(.*\S)?$")]
-# A project's name is part of URLs (/projects/{name}/members): no slash, no surrounding whitespace
+# A project's name is a label people read and type (container drop folders are named by it): no slash, no surrounding
+# whitespace
 ProjectName = Annotated[str, Field(min_length=1, max_length=255, pattern=r"^[^\s/]([^/]*[^\s/])?$")]
 
 
@@ -50,6 +51,11 @@ class UserResponse(BaseModel):
     sso_pending: bool = Field(
         False, description="Waiting for the person's first single sign-on (it has no other way in)"
     )
+    password_must_change: bool = Field(
+        False,
+        description="Holds a password an administrator generated: until its user chooses their own, only GET /auth/me, "
+        "PUT /auth/password and POST /auth/logout answer (403 password_change_required otherwise)",
+    )
     locked: bool
     last_login_at: datetime | None
     created_at: datetime
@@ -62,6 +68,7 @@ ProjectPhase = Literal["active", "retention", "expunging_raw", "raw_expunged", "
 class AccountProjectResponse(BaseModel):
     """A project an account reaches now."""
 
+    id: UUID
     name: str
     permissions: list[str] = Field(description="The project and tool permissions the account holds there now")
 
@@ -69,8 +76,8 @@ class AccountProjectResponse(BaseModel):
 class MyProjectResponse(BaseModel):
     """A project the caller has access to now, with what they may do there."""
 
-    name: str
     id: UUID
+    name: str
     phase: ProjectPhase
     ends_at: datetime = Field(description="When work on the project ends")
     raw_expunge_at: datetime = Field(description="When the project's data is deleted")
@@ -85,8 +92,9 @@ class MyProjectResponse(BaseModel):
 
 
 class MeResponse(UserResponse):
-    active_project: str | None = Field(
-        description="The project the web interface last worked in, while the user can still reach it (null: none chosen)"
+    active_project_id: UUID | None = Field(
+        description="The id of the project the web interface last worked in, while the user can still reach it (null: "
+        "none chosen)"
     )
     projects: list[MyProjectResponse] = Field(
         description="Every project the caller has access to now (within an API token's project limit)"
@@ -94,7 +102,7 @@ class MeResponse(UserResponse):
 
 
 class SetActiveProjectRequest(_Strict):
-    project: ProjectName | None = Field(description="A project you can reach, or null to forget the choice")
+    project_id: UUID | None = Field(description="The id of a project you can reach, or null to forget the choice")
 
 
 class ChangePasswordRequest(_Strict):
@@ -108,11 +116,25 @@ class CreateUserRequest(_Strict):
     display_name: str = Field("", max_length=255)
     email: str | None = Field(None, max_length=320)
     role: str | None = None
-    password: NewPassword | None = None
     sso: bool = Field(
         False,
         description="For someone who will use single sign-on: no password; their first sign-in with this email "
         "address, verified by the provider, takes the account",
+    )
+
+
+class CreatedUserResponse(UserResponse):
+    password: str | None = Field(
+        description="A person's local account: the password generated for it, shown this once for the administrator "
+        "to hand over (its user chooses their own at their first sign-in). null for single sign-on and service "
+        "accounts"
+    )
+
+
+class GeneratedPasswordResponse(BaseModel):
+    password: str = Field(
+        description="The new password, shown this once for the administrator to hand over; its user chooses their "
+        "own at their next sign-in"
     )
 
 
@@ -123,7 +145,6 @@ class UpdateUserRequest(_Strict):
     email: str | None = Field(None, max_length=320)
     role: str | None = None
     disabled: bool | None = None
-    password: NewPassword | None = None
     sso: Literal[True] | None = Field(
         None,
         description="Make a person's local account one that waits for their first single sign-on with its email "
@@ -168,12 +189,14 @@ class PermissionResponse(BaseModel):
     tool: str | None = Field(description="The tool it is an action of (tool permissions)")
     workspace: str | None = Field(description="The workspace of that tool")
     read: bool = Field(description="A tool action that only reads")
+    description: str = Field(description="What the permission allows, in a sentence")
 
 
 class TokenResponse(BaseModel):
     id: UUID
     name: str
-    projects: list[str] | None
+    project_ids: list[UUID] | None = Field(description="The projects the token is limited to (null: no extra limit)")
+    project_names: list[str] | None = Field(description="Their names, in the same order (for display)")
     created_at: datetime
     expires_at: datetime | None
     revoked_at: datetime | None
@@ -186,7 +209,9 @@ class CreatedTokenResponse(TokenResponse):
 
 class CreateTokenRequest(_Strict):
     name: str = Field(min_length=1, max_length=255, pattern=r"^\S(.*\S)?$")
-    projects: list[str] | None = Field(None, description="Limit the token to these projects (default: no extra limit)")
+    project_ids: list[UUID] | None = Field(
+        None, description="Limit the token to these projects, by id (default: no extra limit)"
+    )
     expires_at: datetime | None = Field(None, description="ISO 8601 with a timezone (default: never)")
 
     @field_validator("expires_at", mode="before")
@@ -194,17 +219,17 @@ class CreateTokenRequest(_Strict):
     def _aware(cls, value: object) -> object:
         return ensure_utc_datetime(value) if value is not None else None
 
-    @field_validator("projects")
+    @field_validator("project_ids")
     @classmethod
-    def _projects(cls, value: list[str] | None) -> list[str] | None:
+    def _projects(cls, value: list[UUID] | None) -> list[UUID] | None:
         if value is not None and not value:
             raise ValueError("list at least one project, or leave it out for no extra limit")
         return sorted(set(value)) if value is not None else None
 
 
 class ProjectResponse(BaseModel):
-    name: str
-    id: UUID = Field(description="Stands for the project where its name must not appear, such as logs")
+    id: UUID = Field(description="Identifies the project in every API")
+    name: str = Field(description="A label, unique case-insensitively, that can be changed")
     description: str
     starts_at: datetime
     ends_at: datetime = Field(description="When work on the project ends: it takes no new data after this")
@@ -247,11 +272,16 @@ class CreateProjectRequest(_Strict):
 
 
 class UpdateProjectRequest(_Strict):
+    name: ProjectName | None = Field(None, description="A new name (409 when another project has it)")
     description: str | None = Field(None, max_length=2000)
-    ends_at: UTCDatetime | None = Field(None, description="ISO 8601 with a timezone")
+    starts_at: UTCDatetime | None = Field(
+        None,
+        description="ISO 8601 with a timezone, before the (new) ends_at. A date kept on record: access follows grants",
+    )
+    ends_at: UTCDatetime | None = Field(None, description="ISO 8601 with a timezone, after the (new) starts_at")
     raw_retention_days: _RetentionDays | None = None
     confirm_name: str | None = Field(
-        None, description="The project's name, required when the new dates would delete its data now"
+        None, description="The project's current name, required when the new dates would delete its data now"
     )
 
 
@@ -299,7 +329,8 @@ GrantStatus = Literal["current", "scheduled", "ended", "revoked"]
 
 class GrantResponse(BaseModel):
     id: UUID
-    project: str | None = Field(description="null: a global access grant, in every project")
+    project_id: UUID | None = Field(description="null: a global access grant, in every project")
+    project_name: str | None = Field(description="The project's name now (null: a global access grant)")
     is_global: bool
     subject: GrantSubject
     role: GrantRole
@@ -337,7 +368,8 @@ class UpdateGrantRequest(_Strict):
 class GrantEventResponse(BaseModel):
     id: int
     grant_id: UUID
-    project: str | None
+    project_id: UUID | None = Field(description="null: a global access grant")
+    project_name: str | None = Field(description="The project's name when it happened (null: a global access grant)")
     event: Literal["granted", "changed", "revoked", "removed"]
     at: datetime
     actor: str | None = Field(description="Username of who did it, as it was then (null: removed with an account)")
@@ -382,8 +414,8 @@ class ProjectToolResponse(BaseModel):
 
 
 class ExpungeProblemResponse(BaseModel):
-    project: str
     project_id: UUID
+    project_name: str
     stage: Literal["raw", "retained"] = Field(description="The data due to be deleted: raw, then retained")
     due_at: datetime = Field(description="When it was due")
     attempts: int = Field(description="Runs that failed so far")

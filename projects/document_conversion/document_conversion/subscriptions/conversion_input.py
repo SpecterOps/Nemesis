@@ -97,7 +97,7 @@ async def is_encrypted_file(file_data: FileEnriched) -> bool:
 
     # The first call constructs the client, which reads the S3 secrets from Dapr (blocking)
     storage = await asyncio.to_thread(_storage)
-    async with storage.download(file_data.object_id, project=file_data.project) as temp_file:
+    async with storage.download(file_data.object_id, project_id=file_data.project_id) as temp_file:
         return await asyncio.to_thread(_is_protected, temp_file.name, file_data.magic_type)
 
 

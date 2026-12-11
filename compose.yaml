@@ -1307,8 +1307,7 @@ services:
       - "--log.level=WARN"
       # Access log (JSON, to stdout; Alloy ships it to Loki with --monitoring): who called which route and how it
       # went, refused requests (401) included. Request headers are dropped (the Authorization header, cookies and
-      # X-Nemesis-Project, a project's name), and so is the request path: paths name projects (/api/projects/<name>)
-      # and query strings can name files. The router name says which part of Nemesis was called (docs/data_lifecycle.md).
+      # X-Nemesis-Project, a project's id), and so is the request path: query strings can name files. The router name says which part of Nemesis was called (docs/data_lifecycle.md).
       - "--accesslog=true"
       - "--accesslog.format=json"
       - "--accesslog.fields.headers.defaultmode=drop"

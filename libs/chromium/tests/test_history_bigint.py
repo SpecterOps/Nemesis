@@ -3,16 +3,18 @@
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from chromium import history
+
+PROJECT_A = UUID("00000000-0000-0000-0000-00000000000a")
 
 SCHEMAS = [
     Path(__file__).resolve().parents[3] / "infra/postgres/01-schema.sql",
     Path(__file__).resolve().parents[3] / "k8s/helm/nemesis/files/01-schema.sql",
 ]
-FILE = SimpleNamespace(object_id=str(uuid4()), agent_id="a", source="host://ws01", project="p")
+FILE = SimpleNamespace(object_id=str(uuid4()), agent_id="a", source="host://ws01", project_id=PROJECT_A)
 THREE_GIB = 3 * 1024**3
 
 

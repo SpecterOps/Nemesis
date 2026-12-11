@@ -20,6 +20,7 @@ namespace ILSpyDecompilerService.Tests
     public class ObjectKeyServiceTests
     {
         private const string ProjectId = "0b9c1c7e-6a59-4c4b-9d4e-3a3f1d2b7c11";
+        private static readonly Guid Id = Guid.Parse(ProjectId);
 
         /// <summary>A fake sidecar: answers every request with the status (and a key when 200), and records them.</summary>
         private sealed class FakeSidecar : HttpMessageHandler
@@ -55,15 +56,15 @@ namespace ILSpyDecompilerService.Tests
         {
             var sidecar = new FakeSidecar();
             var source = Source(sidecar);
-            var key = await source.GetAsync("alpha", write: false);
+            var key = await source.GetAsync(Id, write: false);
             Assert.Equal(ProjectId, key.ProjectId);
             Assert.Equal(32, key.Key.Length);
             Assert.Equal($"{ProjectId}/obj", key.ObjectName("obj"));
             Assert.DoesNotContain("kkkk", key.ToString());
-            await source.GetAsync("alpha", write: true);
+            await source.GetAsync(Id, write: true);
             var request = Assert.Single(sidecar.Requests);
             Assert.Equal("http://localhost:3512/v1.0/invoke/web-api/method/internal/object-keys", request.Url);
-            Assert.Contains("\"project\":\"alpha\"", request.Body);
+            Assert.Contains($"\"project_id\":\"{ProjectId}\"", request.Body);
             Assert.Contains("\"write\":false", request.Body);
             Assert.Equal("tok", request.Token);
         }
@@ -74,9 +75,9 @@ namespace ILSpyDecompilerService.Tests
             var sidecar = new FakeSidecar();
             var now = DateTime.UtcNow;
             var source = Source(sidecar, () => now);
-            await source.GetAsync("alpha", false);
+            await source.GetAsync(Id, false);
             now += DaprObjectKeySource.CacheDuration + TimeSpan.FromSeconds(1);
-            await source.GetAsync("alpha", false);
+            await source.GetAsync(Id, false);
             Assert.Equal(2, sidecar.Requests.Count);
         }
 
@@ -84,18 +85,25 @@ namespace ILSpyDecompilerService.Tests
         public async Task WriteToAClosedProjectIsRefused()
         {
             var source = Source(new FakeSidecar { Active = false });
-            await source.GetAsync("alpha", false);
-            await Assert.ThrowsAsync<ProjectClosedException>(() => source.GetAsync("alpha", true));
+            await source.GetAsync(Id, false);
+            await Assert.ThrowsAsync<ProjectClosedException>(() => source.GetAsync(Id, true));
+        }
+
+        [Fact]
+        public async Task AnAnswerForAnotherProjectIsRefused()
+        {
+            await Assert.ThrowsAsync<KeyServiceException>(
+                () => Source(new FakeSidecar()).GetAsync(Guid.Parse("7d1f0f7a-2b1c-4f2e-8a8b-1c2d3e4f5a6b"), false));
         }
 
         [Fact]
         public async Task StatusesMapToExceptions()
         {
-            await Assert.ThrowsAsync<NoObjectKeyException>(() => Source(new FakeSidecar { Status = HttpStatusCode.NotFound }).GetAsync("alpha", false));
-            await Assert.ThrowsAsync<ProjectClosedException>(() => Source(new FakeSidecar { Status = HttpStatusCode.Conflict }).GetAsync("alpha", true));
-            await Assert.ThrowsAsync<KeyServiceException>(() => Source(new FakeSidecar { Status = HttpStatusCode.InternalServerError }).GetAsync("alpha", false));
-            await Assert.ThrowsAsync<KeyServiceException>(() => Source(new FakeSidecar { Unreachable = true }).GetAsync("alpha", false));
-            await Assert.ThrowsAsync<NoObjectKeyException>(() => Source(new FakeSidecar()).GetAsync("", false));
+            await Assert.ThrowsAsync<NoObjectKeyException>(() => Source(new FakeSidecar { Status = HttpStatusCode.NotFound }).GetAsync(Id, false));
+            await Assert.ThrowsAsync<ProjectClosedException>(() => Source(new FakeSidecar { Status = HttpStatusCode.Conflict }).GetAsync(Id, true));
+            await Assert.ThrowsAsync<KeyServiceException>(() => Source(new FakeSidecar { Status = HttpStatusCode.InternalServerError }).GetAsync(Id, false));
+            await Assert.ThrowsAsync<KeyServiceException>(() => Source(new FakeSidecar { Unreachable = true }).GetAsync(Id, false));
+            await Assert.ThrowsAsync<NoObjectKeyException>(() => Source(new FakeSidecar()).GetAsync(Guid.Empty, false));
         }
 
         /// <summary>

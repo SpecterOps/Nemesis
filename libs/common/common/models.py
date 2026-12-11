@@ -8,7 +8,7 @@ from uuid import UUID, uuid5
 
 from common.data_issues import DataIssueKind, log_data_issue
 from common.helpers import MAX_EXTENSION_LENGTH
-from common.models2.api import AgentId, ProjectName, SecurityInfo, SourceName, UTCDatetime, is_known_source
+from common.models2.api import AgentId, SecurityInfo, SourceName, UTCDatetime, is_known_source
 from common.models2.base import NemesisModel
 from pydantic import BaseModel, Field, field_serializer, field_validator, model_validator
 
@@ -73,7 +73,7 @@ class FindingAlert(NemesisModel):
     finding to LLM triage instead when that is enabled for its category."""
 
     finding_id: int
-    project: ProjectName  # the finding's project
+    project_id: UUID  # the finding's project
     finding_name: str
     category: FindingCategory
     severity: int = Field(ge=0, le=10)
@@ -105,7 +105,7 @@ class Alert(NemesisModel):
 
 class DotNetInput(NemesisModel):
     object_id: UUID
-    project: ProjectName  # the file's project: its objects' key, and the project the results go to
+    project_id: UUID  # the file's project: its objects' key, and the project the results go to
     file_name: str  # names the decompiled sources' zip
 
 
@@ -216,7 +216,7 @@ class ScanResults(BaseModel):
 
 class TitusInput(NemesisModel):
     object_id: UUID
-    project: ProjectName  # the file's project: its object's key, and the project the results go to
+    project_id: UUID  # the file's project: its object's key, and the project the results go to
     workflow_id: str
     original_path: str = ""
     # Check the secrets found against the outside services they belong to: only when the project's secret
@@ -234,7 +234,7 @@ class TitusInput(NemesisModel):
 class BulkEnrichmentEvent(NemesisModel):
     enrichment_name: str
     object_id: UUID
-    project: ProjectName  # the file's project
+    project_id: UUID  # the file's project
 
 
 class SingleEnrichmentWorkflowInput(NemesisModel):
@@ -253,7 +253,7 @@ class File(NemesisModel):
     object_id: UUID
     agent_id: AgentId
     source: SourceName
-    project: ProjectName
+    project_id: UUID
     timestamp: UTCDatetime
     path: str  # | None = None
     originating_object_id: UUID | None = None
@@ -296,7 +296,7 @@ class File(NemesisModel):
             object_id=object_id,
             agent_id=metadata.agent_id,
             source=metadata.source,
-            project=metadata.project,
+            project_id=metadata.project_id,
             timestamp=metadata.timestamp,
             path=metadata.path,
             creation_time=metadata.creation_time,
@@ -461,7 +461,7 @@ class TitusEnrichmentResult(NemesisModel):
     """titus_scanner's result for one scanned file (titus/titus_output)."""
 
     object_id: UUID
-    project: ProjectName
+    project_id: UUID
     module_name: Literal["titus"]
     workflow_id: str  # the file_enrichment workflow that submitted the scan
     results: TitusResults
@@ -487,7 +487,7 @@ class DotNetEnrichmentResult(NemesisModel):
     """dotnet_service's result for one processed assembly (dotnet/dotnet_output)."""
 
     object_id: UUID
-    project: ProjectName
+    project_id: UUID
     module_name: Literal["dotnet_service"]
     results: DotNetResults | None = None
     findings: list[DotNetFinding] = Field(default_factory=list)
@@ -619,7 +619,7 @@ class DecompileStart(NemesisModel):
 class DecompileRequest(DecompileStart):
     """web_api -> decompiler_service (decompiler/decompile_request)."""
 
-    project: ProjectName  # the file's project (web-api reads it): its object's key, and where the results go
+    project_id: UUID  # the file's project (web-api reads it): its object's key, and where the results go
 
 
 class SymbolLookup(NemesisModel):
@@ -727,7 +727,7 @@ class DecompilerEnrichmentResult(NemesisModel):
     """decompiler_service's result for one run (decompiler/decompile_output); stored as the run's transforms."""
 
     object_id: UUID
-    project: ProjectName
+    project_id: UUID
     module_name: Literal["decompiler"]
     decompiler: Annotated[str, Field(pattern=DECOMPILER_NAME_PATTERN)]
     status: Literal["completed", "failed"]
@@ -784,7 +784,7 @@ class WorkflowCompletion(NemesisModel):
     from."""
 
     object_id: UUID
-    project: ProjectName
+    project_id: UUID
     originating_container_id: UUID
     workflow_id: str
     completed: bool  # False: the workflow failed
@@ -797,7 +797,7 @@ class McpActionDecided(NemesisModel):
     later)."""
 
     action_id: int
-    project: ProjectName
+    project_id: UUID
     status: Literal["executed", "failed", "rejected", "expired"]
     agent_run_id: UUID | None = None
 

@@ -44,14 +44,14 @@ def overdue(pg, count: int, *, status: str = "pending", tool: str = "create_find
         return [
             conn.execute(
                 "INSERT INTO mcp_actions (tool_name, arguments, summary, user_id, username, principal_kind, "
-                "credential_kind, project, policy, status, expires_at, upload_token_hash) VALUES (%s, %s, 's', %s, %s, "
+                "credential_kind, project_id, policy, status, expires_at, upload_token_hash) VALUES (%s, %s, 's', %s, %s, "
                 "'user', 'api', %s, %s, %s, now() - interval '1 minute', %s) RETURNING id",
                 (
                     tool,
                     '{"object_id": "x", "secret": "s3cret"}',
                     pg.world.users["a"],
                     f"mcpit-a-{pg.world.tag}",
-                    pg.world.a.name,
+                    str(pg.world.a.id),
                     "auto" if status == "awaiting_upload" else "approve",
                     status,
                     uuid.uuid4().hex * 2 if status == "awaiting_upload" else None,

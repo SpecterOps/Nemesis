@@ -29,7 +29,7 @@ async def publish_workflow_completion(instance_id, completed=True):
                 """
                 SELECT
                     w.object_id,
-                    w.project,
+                    w.project_id,
                     COALESCE(fe.originating_container_id, f.originating_container_id) as originating_container_id,
                     COALESCE(fe.size, 0) as file_size
                 FROM workflows w
@@ -41,10 +41,10 @@ async def publish_workflow_completion(instance_id, completed=True):
             )
 
             if not row or not row["object_id"]:
-                object_id, originating_container_id, file_size, project = None, None, 0, None
+                object_id, originating_container_id, file_size, project_id = None, None, 0, None
             else:
                 object_id = row["object_id"]
-                project = row["project"]
+                project_id = row["project_id"]
                 originating_container_id = row["originating_container_id"]
                 file_size = row["file_size"] or 0
         logger.debug(
@@ -52,11 +52,11 @@ async def publish_workflow_completion(instance_id, completed=True):
         )
 
         # Only publish if we have a container ID to track
-        if object_id and originating_container_id and project:
+        if object_id and originating_container_id and project_id:
             client = global_vars.get_dapr_client()
             completion = WorkflowCompletion(
                 object_id=object_id,
-                project=project,
+                project_id=project_id,
                 originating_container_id=originating_container_id,
                 workflow_id=instance_id,
                 completed=completed,

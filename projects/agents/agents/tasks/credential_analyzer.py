@@ -10,7 +10,7 @@ from agents.logger import set_agent_metadata
 from agents.model_manager import ModelManager
 from agents.prompt_manager import PromptManager
 from agents.schemas import CredentialAnalysisResponse, CredentialWithContext
-from agents.task_io import INSERT_TRANSFORM, file_project, get_storage, read_text_content
+from agents.task_io import INSERT_TRANSFORM, file_project_id, get_storage, read_text_content
 from common.db import get_postgres_connection_str
 from common.helpers import as_uuid, jsonb_dumps
 from common.models import FileObject, FindingCategory, FindingOrigin
@@ -140,8 +140,8 @@ Return your findings as a structured list. If no credentials are found, return a
             markdown_report = credentials_to_markdown(credentials)
 
             # Store the analysis as a file
-            project = await file_project(self.postgres_connection_url, object_id)
-            credentials_id = await self.storage.upload(markdown_report.encode("utf-8"), project=project)
+            project_id = await file_project_id(self.postgres_connection_url, object_id)
+            credentials_id = await self.storage.upload(markdown_report.encode("utf-8"), project_id=project_id)
 
             # Add transform (and finding) to database, in one transaction
             async with await psycopg.AsyncConnection.connect(self.postgres_connection_url) as conn:

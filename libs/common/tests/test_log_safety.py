@@ -116,6 +116,9 @@ class TestAccessLog:
         assert safe_url_path("/api/files/1?name=passwords.kdbx") == "/api/files/1"
         assert safe_url_path("/api/projects/acme-corp/grants/2") == "/api/projects/{project}/grants/2"
         assert safe_url_path("/api/projects/acme") == "/api/projects/{project}"
+        pid = "0f6c1a2e-3b4d-4e5f-8a9b-0c1d2e3f4a5b"
+        assert safe_url_path(f"/api/projects/{pid}/grants/2?x=1") == f"/api/projects/{pid}/grants/2"
+        assert safe_url_path(f"/api/projects/{pid}x/grants") == "/api/projects/{project}/grants"
 
     def test_uvicorn_records_are_rewritten(self):
         record = logging.LogRecord(
@@ -131,7 +134,7 @@ class TestSpans:
         kept = safe_span_attributes(
             {
                 "nemesis.object_id": "1",
-                "http.route": "/projects/{name}/grants",
+                "http.route": "/projects/{project_id}/grants",
                 "http.method": "GET",
                 "llm.token_count.prompt": 12,
                 "gen_ai.usage.input_tokens": 12,

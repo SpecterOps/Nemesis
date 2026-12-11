@@ -3,6 +3,7 @@
 import ssl
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+from uuid import UUID
 
 import httpx
 import pytest
@@ -88,7 +89,9 @@ class TestClientVerification:
         client = MagicMock()
         client.post.return_value = httpx.Response(200, request=httpx.Request("POST", "https://nemesis:7443/api/files"))
 
-        success, error, size = upload_file(target, "nemesis:7443", client)
+        success, error, size = upload_file(
+            target, "nemesis:7443", client, None, UUID("6d4f2c1e-8b3a-4f5d-9e7c-1a2b3c4d5e6f")
+        )
 
         assert (success, error, size) == (True, None, 4)
         assert "verify" not in client.post.call_args.kwargs
@@ -100,7 +103,7 @@ class TestSubmitFilesVerification:
         target = tmp_path / "file.txt"
         target.write_text("data")
         with (
-            patch("nemesis_cli.submit.check_access", return_value=True),
+            patch("nemesis_cli.submit.check_access", return_value=UUID("6d4f2c1e-8b3a-4f5d-9e7c-1a2b3c4d5e6f")),
             patch("nemesis_cli.submit.create_http_client") as mock_client,
             patch("nemesis_cli.submit.upload_file", return_value=(True, None, 4)),
         ):
@@ -118,7 +121,7 @@ class TestSubmitFilesVerification:
         target = tmp_path / "file.txt"
         target.write_text("data")
         with (
-            patch("nemesis_cli.submit.check_access", return_value=False),
+            patch("nemesis_cli.submit.check_access", return_value=None),
             patch("nemesis_cli.submit.logger") as mock_logger,
         ):
             assert submit_files([target], verify_ssl=verify_ssl) is False
@@ -129,7 +132,7 @@ class TestSubmitFilesVerification:
         target = tmp_path / "file.txt"
         target.write_text("data")
         with (
-            patch("nemesis_cli.submit.check_access", return_value=False),
+            patch("nemesis_cli.submit.check_access", return_value=None),
             patch("nemesis_cli.submit.upload_file") as mock_upload,
         ):
             assert submit_files([target]) is False
@@ -150,7 +153,7 @@ class TestMonitorVerification:
         handler.submit_path(Path("/tmp/new.txt"))
         assert mock_submit.call_args.kwargs["verify_ssl"] is False
 
-    @patch("nemesis_cli.monitor.preflight_access", return_value=True)
+    @patch("nemesis_cli.monitor.preflight_access", return_value=UUID("6d4f2c1e-8b3a-4f5d-9e7c-1a2b3c4d5e6f"))
     @patch("nemesis_cli.monitor.Observer")
     @patch("nemesis_cli.monitor.time.sleep", side_effect=KeyboardInterrupt)
     @patch("nemesis_cli.monitor.submit_files", return_value=True)

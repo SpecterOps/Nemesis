@@ -93,22 +93,24 @@ class NemesisClient:
     def health(self) -> dict:
         return self._api("GET", "/system/health").json()
 
-    def create_project(self, name: str) -> None:
-        """Data can only be submitted to a project that exists."""
+    def create_project(self, name: str) -> str:
+        """Data can only be submitted to a project that exists. Returns the new project's id."""
         ends_at = (datetime.now(UTC) + timedelta(days=1)).isoformat()
-        self._api(
+        response = self._api(
             "POST", "/projects", json={"name": name, "description": "End-to-end smoke test run", "ends_at": ends_at}
         )
+        return response.json()["id"]
 
-    def expunge_project(self, name: str) -> None:
-        """A project that holds data can't be deleted; its data is deleted by housekeeping's next run."""
-        self._api("POST", f"/projects/{name}/expunge", json={"confirm_name": name})
+    def expunge_project(self, project_id: str, name: str) -> None:
+        """A project that holds data can't be deleted; its data is deleted by housekeeping's next run. The request
+        names the project by id and confirms it by name."""
+        self._api("POST", f"/projects/{project_id}/expunge", json={"confirm_name": name})
 
-    def upload(self, data: bytes, filename: str, project: str, path: str | None = None) -> str:
+    def upload(self, data: bytes, filename: str, project_id: str, path: str | None = None) -> str:
         metadata = {
             "agent_id": "smoke-test",
             "source": "host://smoke-test",
-            "project": project,
+            "project_id": project_id,
             "path": path or f"C:/smoke/{filename}",
         }
         response = self._api(

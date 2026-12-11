@@ -63,6 +63,7 @@ Options:
   --build         Build images before starting (not for 'stop' or 'clean' actions).
   --monitoring    Enable the monitoring profile (Grafana, Prometheus).
   --llm           Enable the LLM services profile.
+  --seed          dev start only: write an account per role, its name as its password (admin:admin, ...).
   --env-file PATH Read the settings from PATH instead of the checkout's .env (default: \$NEMESIS_ENV_FILE, else
                   .env); a relative PATH is taken from the current directory. May go anywhere on the command line.
 
@@ -78,6 +79,9 @@ Examples:
 
   # Build and start all development services
   $0 start dev --build
+
+  # Start development services with an account per role (admin:admin, support:support, ..., lead:lead)
+  $0 start dev --seed
 
   # Rebuild and recreate only the frontend
   $0 start prod --build frontend
@@ -148,6 +152,7 @@ fi
 BUILD=false
 MONITORING=false
 LLM=false
+SEED=false
 # The services named (none: every service)
 declare -a SERVICES=()
 
@@ -157,6 +162,7 @@ while [[ "$#" -gt 0 ]]; do
     --build) BUILD=true; shift ;;
     --monitoring) MONITORING=true; shift ;;
     --llm) LLM=true; shift ;;
+    --seed) SEED=true; shift ;;
     -*) echo "Unknown option: $1" >&2; echo "" >&2; usage ;;
     *) SERVICES+=("$1"); shift ;;
   esac
@@ -165,6 +171,10 @@ done
 # Validate flag combinations
 if ( [ "$ACTION" = "stop" ] || [ "$ACTION" = "clean" ] ) && [ "$BUILD" = "true" ]; then
   echo "Error: The --build flag cannot be used with the 'stop' or 'clean' actions." >&2
+  exit 1
+fi
+if [ "$SEED" = "true" ] && { [ "$ACTION" != "start" ] || [ "$ENVIRONMENT" != "dev" ]; }; then
+  echo "Error: The --seed flag can only be used with 'start dev'." >&2
   exit 1
 fi
 
@@ -279,6 +289,11 @@ if [ "$LLM" = "true" ]; then
     echo "Error: PHOENIX_ENABLED must be 'true' or 'false', got '$phoenix_enabled'." >&2
     exit 1
   fi
+fi
+
+# The development accounts (web-api reads it only in the dev environment's compose file)
+if [ "$SEED" = "true" ]; then
+  ENV_VARS+=("NEMESIS_DEV_ACCOUNTS=true")
 fi
 
 if [ "$STORAGE_SEAWEEDFS" = "true" ]; then

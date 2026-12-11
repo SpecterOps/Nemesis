@@ -6,15 +6,35 @@ from unittest.mock import patch
 from fake_db import FakePool
 from web_api import file_browser_routes as fb
 
+P1 = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
+P2 = uuid.UUID("00000000-0000-0000-0000-0000000000a2")
+
 
 def test_list_sources_groups_status_counts():
-    rows = [("p1", "A", "collected", 3), ("p1", "A", "not_exists", 2), ("p2", "A", "needs_to_be_collected", 1)]
+    rows = [
+        (P1, "p1", "A", "collected", 3),
+        (P1, "p1", "A", "not_exists", 2),
+        (P2, "p2", "A", "needs_to_be_collected", 1),
+    ]
     pool = FakePool([rows])
     assert fb.list_sources(pool) == [
-        {"project": "p1", "source": "A", "total_files": 5, "status_counts": {"collected": 3, "not_exists": 2}},
+        {
+            "project_id": P1,
+            "project_name": "p1",
+            "source": "A",
+            "total_files": 5,
+            "status_counts": {"collected": 3, "not_exists": 2},
+        },
         # the same source in another project is a separate entry
-        {"project": "p2", "source": "A", "total_files": 1, "status_counts": {"needs_to_be_collected": 1}},
+        {
+            "project_id": P2,
+            "project_name": "p2",
+            "source": "A",
+            "total_files": 1,
+            "status_counts": {"needs_to_be_collected": 1},
+        },
     ]
+    assert "JOIN projects p ON p.id = fl.project_id" in pool.executed[0][0]
 
 
 def test_list_sources_empty():
@@ -30,7 +50,7 @@ def test_list_children_root_first_page():
             [("/top.txt", oid, "collected"), ("other", None, "not_exists")],
         ]
     )
-    result = fb.list_children(pool, "P", "S", "", limit=10)
+    result = fb.list_children(pool, P1, "S", "", limit=10)
     assert [f["name"] for f in result["folders"]] == ["data", "Users"]  # deduped, case-insensitive order
     assert result["folders"][0]["path"] == "data"
     assert result["files"] == [
@@ -48,7 +68,7 @@ def test_list_children_root_first_page():
 def test_list_children_subfolder_paths_and_paging():
     rows = [(f"/a/b/f{i}", None, "collected") for i in range(3)]
     pool = FakePool([[("c",)], [(10,)], rows])
-    result = fb.list_children(pool, "P", "S", "/a/b/", limit=2)
+    result = fb.list_children(pool, P1, "S", "/a/b/", limit=2)
     assert result["path"] == "a/b"
     assert result["folders"] == [{"name": "c", "path": "a/b/c"}]
     assert len(result["files"]) == 2
@@ -58,8 +78,8 @@ def test_list_children_subfolder_paths_and_paging():
     assert walk_params["offset"] == len("a/b") + 2
     file_sql, file_params = pool.executed[2]
     assert file_params["folder"] == "a/b"
-    assert file_params["project"] == "P" and "project = %(project)s" in file_sql
-    assert walk_params["project"] == "P" and pool.executed[0][0].count("project = %(project)s") == 3
+    assert file_params["project_id"] == P1 and "project_id = %(project_id)s" in file_sql
+    assert walk_params["project_id"] == P1 and pool.executed[0][0].count("project_id = %(project_id)s") == 3
     assert file_params["limit"] == 3  # one extra row to detect another page
 
 
@@ -149,19 +169,20 @@ def test_children_endpoint(client):
         patch("web_api.file_browser_routes.list_children", return_value=payload) as mock_list,
     ):
         response = client.get(
-            "/file-browser/children", params={"project": "P", "source": "S", "path": "a/b", "limit": 50}
+            "/file-browser/children", params={"project_id": str(P1), "source": "S", "path": "a/b", "limit": 50}
         )
     assert response.status_code == 200
     assert response.json() == payload
     args = mock_list.call_args.args
-    assert args[1:] == ("P", "S", "a/b", None, 50, None)
+    assert args[1:] == (P1, "S", "a/b", None, 50, None)
 
 
 def test_children_endpoint_validation(client):
     assert client.get("/file-browser/children").status_code == 422  # project and source required
     assert client.get("/file-browser/children", params={"source": "S"}).status_code == 422
     assert client.get("/file-browser/collection", params={"source": "S"}).status_code == 422
-    params = {"project": "P", "source": "S", "limit": 5000}
+    params = {"project_id": str(P1), "source": "S", "limit": 5000}
+    assert client.get("/file-browser/children", params={**params, "project_id": "P", "limit": 5}).status_code == 422
     assert client.get("/file-browser/children", params=params).status_code == 422
 
 
@@ -170,7 +191,7 @@ def test_collection_endpoint_error(client):
         patch("web_api.main.user_db"),
         patch("web_api.file_browser_routes.list_collection_paths", side_effect=RuntimeError("boom")),
     ):
-        response = client.get("/file-browser/collection", params={"project": "P", "source": "S"})
+        response = client.get("/file-browser/collection", params={"project_id": str(P1), "source": "S"})
     assert response.status_code == 500
 
 

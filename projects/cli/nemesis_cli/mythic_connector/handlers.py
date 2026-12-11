@@ -138,41 +138,6 @@ class FileHandler:
         dt = datetime.strptime(timestamp, "%Y-%m-%dT%H:%M:%S.%f").replace(tzinfo=UTC)
         return dt.strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
-    def _build_metadata(self, file_meta: dict[str, Any]) -> dict[str, Any]:
-        """Build metadata dictionary for Nemesis.
-
-        Args:
-            file_meta: File metadata from Mythic
-
-        Returns:
-            Formatted metadata dictionary
-        """
-        return {
-            "agent_id": self.cfg.mythic.agent_id,
-            "agent_type": "mythic",
-            "automated": True,
-            "data_type": "file_data",
-            "project": file_meta["task"]["callback"]["operation"]["name"],
-            "timestamp": self._convert_timestamp(file_meta["timestamp"]),
-        }
-
-    def _build_file_data(self, file_meta: dict[str, Any], file_size: int, nemesis_id: str) -> dict[str, Any]:
-        """Build file data dictionary for Nemesis.
-
-        Args:
-            file_meta: File metadata from Mythic
-            file_size: Size of the file in bytes
-            nemesis_id: Nemesis object ID
-
-        Returns:
-            Formatted file data dictionary
-        """
-        return {
-            "path": base64.b64decode(file_meta["full_remote_path_text"]).decode("utf-8").replace("\\", "/"),
-            "size": file_size,
-            "object_id": nemesis_id,
-        }
-
     def _check_file_size(self, file_size: int | None) -> bool:
         """Check if a known file size is within the configured Nemesis limit.
 
@@ -621,10 +586,12 @@ class FileHandler:
                 source = f"host://{host}" if host else UNKNOWN_SOURCE
 
                 timestamp = as_utc(_parse_mythic_timestamp(file_meta.get("timestamp")))
+                if self.cfg.project_id is None:
+                    raise RuntimeError("Nemesis project not resolved")
                 metadata = FileMetadata(
                     agent_id=self.cfg.mythic.agent_id,
                     source=source,
-                    project=self.cfg.project,
+                    project_id=self.cfg.project_id,
                     timestamp=timestamp,
                     path=str(path),
                 )

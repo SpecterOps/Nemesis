@@ -47,7 +47,7 @@ def make_file(**overrides) -> File:
         object_id=uuid4(),
         agent_id="a",
         source="host://ws01",
-        project="p",
+        project_id=uuid4(),
         timestamp=now,
         path="/loot/a.txt",
         **overrides,

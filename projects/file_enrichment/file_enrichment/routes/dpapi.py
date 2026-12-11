@@ -71,10 +71,10 @@ class PlaintextMasterKeyMonitor(DpapiObserver):
             )
 
             # Everything below stays within the masterkey's project
-            project = event.project
+            project_id = event.project_id
 
             # Get the masterkey to check its type
-            masterkeys = await self.dpapi_manager.get_masterkeys(guid=event.masterkey_guid, project=project)
+            masterkeys = await self.dpapi_manager.get_masterkeys(guid=event.masterkey_guid, project_id=project_id)
             masterkey_type = masterkeys[0].masterkey_type.value if masterkeys else None
 
             # Try to decrypt chrome_keys with this masterkey
@@ -84,7 +84,7 @@ class PlaintextMasterKeyMonitor(DpapiObserver):
                 self.dpapi_manager,
                 global_vars.asyncpg_pool,
                 masterkey_type,
-                project=project,
+                project_id=project_id,
             )
 
             logger.debug(
@@ -100,7 +100,7 @@ class PlaintextMasterKeyMonitor(DpapiObserver):
                 self.dpapi_manager,
                 global_vars.asyncpg_pool,
                 masterkey_type,
-                project=project,
+                project_id=project_id,
             )
 
             logger.debug(
@@ -118,7 +118,7 @@ class PlaintextMasterKeyMonitor(DpapiObserver):
                 self.dpapi_manager,
                 global_vars.asyncpg_pool,
                 masterkey_type,
-                project=project,
+                project_id=project_id,
                 include_state_key_rows=state_keys_progressed,
             )
 
@@ -208,7 +208,7 @@ async def dpapi_background_monitor(dpapi_manager: DpapiManager) -> None:
                         (SELECT count(*) FROM dpapi.masterkeys WHERE plaintext_key_sha1 IS NULL) AS num_enc_mks,
                         (SELECT count(*) FROM dpapi.domain_backup_keys) AS num_backup_keys,
                         (SELECT count(*) FROM dpapi.system_credentials) AS num_system_creds,
-                        (SELECT count(DISTINCT project) FROM dpapi.masterkeys) AS num_projects
+                        (SELECT count(DISTINCT project_id) FROM dpapi.masterkeys) AS num_projects
                     """
                 )
             logger.debug(
@@ -302,7 +302,7 @@ async def _handle_domain_backup_key_credential(
         key_data=pvk_data,
         domain_controller=backup_key.domain_controller,
     )
-    backup_key_id = await dpapi_manager.upsert_domain_backup_key(backup_key_obj, project=backup_key.project)
+    backup_key_id = await dpapi_manager.upsert_domain_backup_key(backup_key_obj, project_id=backup_key.project_id)
     return {"status": "success", "type": "domain_backup_key", "id": backup_key_id}
 
 
@@ -346,14 +346,14 @@ async def _handle_master_key_guid_pairs(dpapi_manager: DpapiManager, request: Ma
             continue
 
         # Same key already stored: nothing to do
-        existing_masterkeys = await dpapi_manager.get_masterkeys(guid=masterkey_guid, project=request.project)
+        existing_masterkeys = await dpapi_manager.get_masterkeys(guid=masterkey_guid, project_id=request.project_id)
         if existing_masterkeys and existing_masterkeys[0].plaintext_key_sha1 == masterkey.plaintext_key_sha1:
             logger.info(f"Master key {masterkey_guid} already exists, skipping")
             existing_guids.append(str(masterkey_guid))
             continue
 
         try:
-            await dpapi_manager.upsert_masterkey(masterkey, project=request.project)
+            await dpapi_manager.upsert_masterkey(masterkey, project_id=request.project_id)
         except WriteOnceViolationError as e:
             # A different plaintext is already stored for this GUID (logged at error by the manager)
             logger.exception(
@@ -379,7 +379,7 @@ async def _handle_dpapi_system_credential(dpapi_manager: DpapiManager, request: 
 
     dpapi_system_bytes = bytes.fromhex(request.value)
     dpapi_system_key = DpapiSystemCredential.from_bytes(dpapi_system_bytes)
-    await dpapi_manager.upsert_system_credential(dpapi_system_key, project=request.project)
+    await dpapi_manager.upsert_system_credential(dpapi_system_key, project_id=request.project_id)
 
     return {"status": "success", "type": "dpapi_system"}
 
@@ -425,7 +425,7 @@ async def _handle_chromium_app_bound_key(dpapi_manager: DpapiManager, request: C
                         originating_object_id,
                         agent_id,
                         source,
-                        project,
+                        project_id,
                         username,
                         browser,
                         key_is_decrypted,
@@ -436,7 +436,7 @@ async def _handle_chromium_app_bound_key(dpapi_manager: DpapiManager, request: C
                     None,  # originating_object_id
                     None,  # agent_id
                     source,
-                    request.project,
+                    request.project_id,
                     try_username,
                     browser,
                     False,  # key_is_decrypted
@@ -465,7 +465,7 @@ async def _handle_chromium_app_bound_key(dpapi_manager: DpapiManager, request: C
             # Finally, try to decrypt chromium cookies and logins with newly submitted key
             assert global_vars.asyncpg_pool is not None
             chromium_data_result = await retry_decrypt_chromium_data(
-                UUID(int=0), dpapi_manager, global_vars.asyncpg_pool, project=request.project
+                UUID(int=0), dpapi_manager, global_vars.asyncpg_pool, project_id=request.project_id
             )
 
             logger.debug(
@@ -476,7 +476,7 @@ async def _handle_chromium_app_bound_key(dpapi_manager: DpapiManager, request: C
             return result
 
         except asyncpg.UniqueViolationError as e:
-            # Unique constraint violation on (project, source, username, browser)
+            # Unique constraint violation on (project_id, source, username, browser)
             if not is_default_username:
                 # If username is not the default "UNKNOWN", fail immediately
                 raise HTTPException(
@@ -529,5 +529,5 @@ async def _handle_password_based_credential(
     else:
         raise ValueError(f"Unsupported password-based credential type: {type(request)}")
 
-    result = await decryptor.process_password_based_credential(c, request.user_sid, project=request.project)
+    result = await decryptor.process_password_based_credential(c, request.user_sid, project_id=request.project_id)
     return result

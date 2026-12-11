@@ -265,6 +265,7 @@
           "auth"
         ],
         "summary": "Change your password",
+        "description": "Signs out your other sessions and CLI sign-ins. A password an administrator generated (`password_must_change` in GET /auth/me) must be replaced here before anything else answers.",
         "operationId": "change_password_auth_password_put",
         "requestBody": {
           "content": {
@@ -486,7 +487,7 @@
           "auth"
         ],
         "summary": "The permission catalogue",
-        "description": "Every permission, in its group: system permissions (system roles), project permissions and tool permissions (project roles), each tool permission with its tool and workspace.",
+        "description": "Every permission, in its group: system permissions (system roles), project permissions and tool permissions (project roles), each tool permission with its tool and workspace, and what each allows.",
         "operationId": "list_permissions_permissions_get",
         "responses": {
           "200": {
@@ -686,6 +687,7 @@
           "auth"
         ],
         "summary": "Create a user",
+        "description": "A person's local account gets a generated password, in the response this once (`password`): hand it to them, and they choose their own at their first sign-in. Nobody sets another person's password.",
         "operationId": "create_user_users_post",
         "requestBody": {
           "content": {
@@ -703,7 +705,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/UserResponse"
+                  "$ref": "#/components/schemas/CreatedUserResponse"
                 }
               }
             }
@@ -808,6 +810,50 @@
         }
       }
     },
+    "/users/{user_id}/password": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Reset a user's password",
+        "description": "Generates a new password for another person's account, in the response this once: hand it to them, and they choose their own at their next sign-in. Their sessions, CLI sign-ins and API tokens end. An account waiting for its first single sign-on becomes a local one.",
+        "operationId": "reset_password_users__user_id__password_post",
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "User Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GeneratedPasswordResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/tokens": {
       "get": {
         "tags": [
@@ -837,7 +883,7 @@
           "auth"
         ],
         "summary": "Create an API token",
-        "description": "The token is in the response and can't be read again. It acts as you, with your current role and projects; `projects` limits it further.",
+        "description": "The token is in the response and can't be read again. It acts as you, with your current role and projects; `project_ids` limits it further.",
         "operationId": "create_token_tokens_post",
         "requestBody": {
           "content": {
@@ -1106,20 +1152,62 @@
         "tags": [
           "projects"
         ],
-        "summary": "List the projects you have access to",
-        "description": "Each with the project and tool permissions you hold there now and when your access ends.",
+        "summary": "List the projects you have access to, or every project",
+        "description": "Each with the project and tool permissions you hold there now and when your access ends. Holders of projects:ViewAll get every project still holding its data, those they have no access to with no permissions (their details read-only), and with `include_closed` also the projects whose data is being deleted or is gone, which nobody has access to any more: their dates, grants and access history stay on record. `name` narrows the list to the project of that name (case-insensitive, at most one), to find a project's id from its name.",
         "operationId": "list_projects_projects_get",
+        "parameters": [
+          {
+            "name": "include_closed",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Also projects whose data is being deleted or is gone (projects:ViewAll)",
+              "default": false,
+              "title": "Include Closed"
+            },
+            "description": "Also projects whose data is being deleted or is gone (projects:ViewAll)"
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only the project of this name (case-insensitive): resolves a name to its id",
+              "title": "Name"
+            },
+            "description": "Only the project of this name (case-insensitive): resolves a name to its id"
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
+                  "type": "array",
                   "items": {
                     "$ref": "#/components/schemas/ProjectResponse"
                   },
-                  "type": "array",
                   "title": "Response List Projects Projects Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -1131,17 +1219,17 @@
           "projects"
         ],
         "summary": "Create a project",
-        "description": "Data can only be submitted to a project that exists. A project is worked on until its end date, kept for its retention, and then its data is deleted. Creating a project gives no access to it: `lead` makes someone its first Lead, and global access grants reach it at once.",
+        "description": "Data can only be submitted to a project that exists. A project is worked on until its end date, kept for its retention, and then its data is deleted. The response carries the project's `id`, which every other API takes; the name is a label that can change (unique, case-insensitively: 409). Creating a project gives no access to it: `lead` makes someone its first Lead, and global access grants reach it at once.",
         "operationId": "create_project_projects_post",
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/CreateProjectRequest"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "201": {
@@ -1193,24 +1281,22 @@
         }
       }
     },
-    "/projects/{name}": {
+    "/projects/{project_id}": {
       "get": {
         "tags": [
           "projects"
         ],
         "summary": "A project",
-        "operationId": "get_project_projects__name__get",
+        "operationId": "get_project_projects__project_id__get",
         "parameters": [
           {
-            "name": "name",
+            "name": "project_id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string",
-              "minLength": 1,
-              "maxLength": 255,
-              "pattern": "^[^\\s/]([^/]*[^\\s/])?$",
-              "title": "Name"
+              "format": "uuid",
+              "title": "Project Id"
             }
           }
         ],
@@ -1241,20 +1327,18 @@
         "tags": [
           "projects"
         ],
-        "summary": "Describe a project, move its end date and retention",
-        "description": "Needs project:ManageLifecycle in the project. Everything the project holds follows its dates, and so do grants without an end date of their own: there is nothing to update on the data. Dates that are already past delete the data at the next cleanup, which takes confirm_name. 409 once the data is being deleted.",
-        "operationId": "update_project_projects__name__patch",
+        "summary": "Rename or describe a project, move its start and end dates and its retention",
+        "description": "Needs project:ManageDates in the project (`name` renames it: 409 when another project has that name), and project:DeleteData as well for dates that bring the data's deletion forward. Everything the project holds follows its dates, and so do grants without an end date of their own: there is nothing to update on the data. The start date is only on record. Dates that are already past delete the data at the next cleanup, which takes confirm_name. 409 once the data is being deleted.",
+        "operationId": "update_project_projects__project_id__patch",
         "parameters": [
           {
-            "name": "name",
+            "name": "project_id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string",
-              "minLength": 1,
-              "maxLength": 255,
-              "pattern": "^[^\\s/]([^/]*[^\\s/])?$",
-              "title": "Name"
+              "format": "uuid",
+              "title": "Project Id"
             }
           }
         ],
@@ -1292,25 +1376,23 @@
         }
       }
     },
-    "/projects/{name}/expunge": {
+    "/projects/{project_id}/expunge": {
       "post": {
         "tags": [
           "projects"
         ],
         "summary": "Delete a project's data now",
-        "description": "Hands the project to the housekeeping service, which deletes its data at its next run (CLEANUP_SCHEDULE), whatever the project's dates say. This can't be undone. The project itself stays, with its dates, grants and their history.",
-        "operationId": "expunge_project_projects__name__expunge_post",
+        "description": "Hands the project to the housekeeping service, which deletes its data at its next run (CLEANUP_SCHEDULE), whatever the project's dates say. This can't be undone. The project itself stays, with its dates, grants and their history. Needs project:DeleteData.",
+        "operationId": "expunge_project_projects__project_id__expunge_post",
         "parameters": [
           {
-            "name": "name",
+            "name": "project_id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string",
-              "minLength": 1,
-              "maxLength": 255,
-              "pattern": "^[^\\s/]([^/]*[^\\s/])?$",
-              "title": "Name"
+              "format": "uuid",
+              "title": "Project Id"
             }
           }
         ],
@@ -1348,24 +1430,22 @@
         }
       }
     },
-    "/projects/{name}/tools": {
+    "/projects/{project_id}/tools": {
       "get": {
         "tags": [
           "projects"
         ],
         "summary": "The tools switched on in a project",
-        "operationId": "list_project_tools_projects__name__tools_get",
+        "operationId": "list_project_tools_projects__project_id__tools_get",
         "parameters": [
           {
-            "name": "name",
+            "name": "project_id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string",
-              "minLength": 1,
-              "maxLength": 255,
-              "pattern": "^[^\\s/]([^/]*[^\\s/])?$",
-              "title": "Name"
+              "format": "uuid",
+              "title": "Project Id"
             }
           }
         ],
@@ -1379,7 +1459,7 @@
                   "items": {
                     "$ref": "#/components/schemas/ProjectToolResponse"
                   },
-                  "title": "Response List Project Tools Projects  Name  Tools Get"
+                  "title": "Response List Project Tools Projects  Project Id  Tools Get"
                 }
               }
             }
@@ -1397,25 +1477,23 @@
         }
       }
     },
-    "/projects/{name}/tools/{tool}": {
+    "/projects/{project_id}/tools/{tool}": {
       "put": {
         "tags": [
           "projects"
         ],
         "summary": "Switch a tool on or off in a project",
         "description": "Off, the tool's data is hidden from everyone in the project at once, through every API (it is kept, and processing goes on); on again, it is back.",
-        "operationId": "set_project_tool_projects__name__tools__tool__put",
+        "operationId": "set_project_tool_projects__project_id__tools__tool__put",
         "parameters": [
           {
-            "name": "name",
+            "name": "project_id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string",
-              "minLength": 1,
-              "maxLength": 255,
-              "pattern": "^[^\\s/]([^/]*[^\\s/])?$",
-              "title": "Name"
+              "format": "uuid",
+              "title": "Project Id"
             }
           },
           {
@@ -1448,7 +1526,7 @@
                   "items": {
                     "$ref": "#/components/schemas/ProjectToolResponse"
                   },
-                  "title": "Response Set Project Tool Projects  Name  Tools  Tool  Put"
+                  "title": "Response Set Project Tool Projects  Project Id  Tools  Tool  Put"
                 }
               }
             }
@@ -1466,25 +1544,23 @@
         }
       }
     },
-    "/projects/{name}/grants": {
+    "/projects/{project_id}/grants": {
       "get": {
         "tags": [
           "projects"
         ],
         "summary": "Who has access to a project",
         "description": "The project's grants, then the global access grants, which reach every project.",
-        "operationId": "list_project_grants_projects__name__grants_get",
+        "operationId": "list_project_grants_projects__project_id__grants_get",
         "parameters": [
           {
-            "name": "name",
+            "name": "project_id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string",
-              "minLength": 1,
-              "maxLength": 255,
-              "pattern": "^[^\\s/]([^/]*[^\\s/])?$",
-              "title": "Name"
+              "format": "uuid",
+              "title": "Project Id"
             }
           },
           {
@@ -1510,7 +1586,7 @@
                   "items": {
                     "$ref": "#/components/schemas/GrantResponse"
                   },
-                  "title": "Response List Project Grants Projects  Name  Grants Get"
+                  "title": "Response List Project Grants Projects  Project Id  Grants Get"
                 }
               }
             }
@@ -1532,19 +1608,17 @@
           "projects"
         ],
         "summary": "Give an account or a group a project role in a project",
-        "description": "Any project role can be given, including ones you don't hold. Your own access (or a group's you belong to) only changes if you already hold a tool permission in the project. 409 once the project's data is being deleted.",
-        "operationId": "create_project_grant_projects__name__grants_post",
+        "description": "Any project role can be given, including ones you don't hold. Your own access (or a group's you belong to) only changes if you already hold a tool permission in the project. 409 once the project's data is being deleted (only holders of projects:ManageGlobalAccess still see such a project).",
+        "operationId": "create_project_grant_projects__project_id__grants_post",
         "parameters": [
           {
-            "name": "name",
+            "name": "project_id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string",
-              "minLength": 1,
-              "maxLength": 255,
-              "pattern": "^[^\\s/]([^/]*[^\\s/])?$",
-              "title": "Name"
+              "format": "uuid",
+              "title": "Project Id"
             }
           }
         ],
@@ -1582,24 +1656,22 @@
         }
       }
     },
-    "/projects/{name}/grants/{grant_id}": {
+    "/projects/{project_id}/grants/{grant_id}": {
       "patch": {
         "tags": [
           "projects"
         ],
         "summary": "Change a grant",
-        "operationId": "update_project_grant_projects__name__grants__grant_id__patch",
+        "operationId": "update_project_grant_projects__project_id__grants__grant_id__patch",
         "parameters": [
           {
-            "name": "name",
+            "name": "project_id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string",
-              "minLength": 1,
-              "maxLength": 255,
-              "pattern": "^[^\\s/]([^/]*[^\\s/])?$",
-              "title": "Name"
+              "format": "uuid",
+              "title": "Project Id"
             }
           },
           {
@@ -1652,18 +1724,16 @@
         ],
         "summary": "Revoke a grant",
         "description": "Takes effect on the holder's next request, including queries and subscriptions that are already open. The grant stays in the history.",
-        "operationId": "revoke_project_grant_projects__name__grants__grant_id__delete",
+        "operationId": "revoke_project_grant_projects__project_id__grants__grant_id__delete",
         "parameters": [
           {
-            "name": "name",
+            "name": "project_id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string",
-              "minLength": 1,
-              "maxLength": 255,
-              "pattern": "^[^\\s/]([^/]*[^\\s/])?$",
-              "title": "Name"
+              "format": "uuid",
+              "title": "Project Id"
             }
           },
           {
@@ -1694,25 +1764,23 @@
         }
       }
     },
-    "/projects/{name}/history": {
+    "/projects/{project_id}/history": {
       "get": {
         "tags": [
           "projects"
         ],
         "summary": "A project's access history",
         "description": "Every grant given, changed, revoked or removed in the project, newest first, with the names as they were then. Kept after the project's data is deleted.",
-        "operationId": "project_history_projects__name__history_get",
+        "operationId": "project_history_projects__project_id__history_get",
         "parameters": [
           {
-            "name": "name",
+            "name": "project_id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string",
-              "minLength": 1,
-              "maxLength": 255,
-              "pattern": "^[^\\s/]([^/]*[^\\s/])?$",
-              "title": "Name"
+              "format": "uuid",
+              "title": "Project Id"
             }
           },
           {
@@ -1758,7 +1826,7 @@
                   "items": {
                     "$ref": "#/components/schemas/GrantEventResponse"
                   },
-                  "title": "Response Project History Projects  Name  History Get"
+                  "title": "Response Project History Projects  Project Id  History Get"
                 }
               }
             }
@@ -3238,7 +3306,7 @@
           "files"
         ],
         "summary": "Upload file with metadata",
-        "description": "Upload a file using multipart/form-data with metadata.\n    Returns an object_id for the uploaded file and submission_id for the metadata submission.\n\n    `timestamp` must be an ISO 8601 datetime with a timezone (`Z` or an offset such as `+02:00`); a time\n    without one is rejected with 400. It is stored in UTC.\n\n    The file is kept as long as its project keeps data: a file has no expiration of its own. A project that has\n    ended takes no new files (409).\n\n    Optional fields describe the file on its original system: `creation_time`, `access_time` and\n    `modification_time` (timezone-aware like the above) and `security_info`\n    (`{\"owner\": ..., \"group\": ..., \"mode\": <st_mode int>, \"extra\": {...}}`).\n\n    Example:\n    ```\n    curl -k -H \"Authorization: Bearer $NEMESIS_API_TOKEN\" -F \"file=@example.txt\"          -F 'metadata={\"agent_id\":\"agent123\",\"project\":\"proj1\",\"timestamp\":\"2024-01-29T12:00:00Z\",\"path\":\"/tmp/example.txt\"}'          https://nemesis:7443/api/files\n    ```\n\n    Example:\n    ```\n    curl -k -H \"Authorization: Bearer $NEMESIS_API_TOKEN\" -F \"file=@example.txt\"          -F 'metadata={\"agent_id\":\"agent123\",\"project\":\"proj1\",\"path\":\"/tmp/example.txt\"}'          https://nemesis:7443/api/files\n    ```\n\n    Example with original file times and ownership:\n    ```\n    curl -k -H \"Authorization: Bearer $NEMESIS_API_TOKEN\" -F \"file=@example.txt\"          -F 'metadata={\"agent_id\":\"agent123\",\"project\":\"proj1\",\"path\":\"/tmp/example.txt\",\"modification_time\":\"2024-01-28T09:15:00Z\",\"security_info\":{\"owner\":\"alice\",\"group\":\"staff\",\"mode\":33188}}'          https://nemesis:7443/api/files\n    ```",
+        "description": "Upload a file using multipart/form-data with metadata.\n    Returns an object_id for the uploaded file and submission_id for the metadata submission.\n\n    `timestamp` must be an ISO 8601 datetime with a timezone (`Z` or an offset such as `+02:00`); a time\n    without one is rejected with 400. It is stored in UTC.\n\n    The file is kept as long as its project keeps data: a file has no expiration of its own. A project that has\n    ended takes no new files (409).\n\n    Optional fields describe the file on its original system: `creation_time`, `access_time` and\n    `modification_time` (timezone-aware like the above) and `security_info`\n    (`{\"owner\": ..., \"group\": ..., \"mode\": <st_mode int>, \"extra\": {...}}`).\n\n    Example:\n    ```\n    curl -k -H \"Authorization: Bearer $NEMESIS_API_TOKEN\" -F \"file=@example.txt\"          -F 'metadata={\"agent_id\":\"agent123\",\"project_id\":\"00000000-0000-0000-0000-000000000001\",\"timestamp\":\"2024-01-29T12:00:00Z\",\"path\":\"/tmp/example.txt\"}'          https://nemesis:7443/api/files\n    ```\n\n    Example:\n    ```\n    curl -k -H \"Authorization: Bearer $NEMESIS_API_TOKEN\" -F \"file=@example.txt\"          -F 'metadata={\"agent_id\":\"agent123\",\"project_id\":\"00000000-0000-0000-0000-000000000001\",\"path\":\"/tmp/example.txt\"}'          https://nemesis:7443/api/files\n    ```\n\n    Example with original file times and ownership:\n    ```\n    curl -k -H \"Authorization: Bearer $NEMESIS_API_TOKEN\" -F \"file=@example.txt\"          -F 'metadata={\"agent_id\":\"agent123\",\"project_id\":\"00000000-0000-0000-0000-000000000001\",\"path\":\"/tmp/example.txt\",\"modification_time\":\"2024-01-28T09:15:00Z\",\"security_info\":{\"owner\":\"alice\",\"group\":\"staff\",\"mode\":33188}}'          https://nemesis:7443/api/files\n    ```",
         "operationId": "upload_file_files_post",
         "requestBody": {
           "content": {
@@ -3302,11 +3370,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Get File Project Files  Object Id  Project Get"
+                  "$ref": "#/components/schemas/FileProjectResponse"
                 }
               }
             }
@@ -4295,7 +4359,7 @@
           "system"
         ],
         "summary": "Delete the data of every project",
-        "description": "Wipe the deployment: the housekeeping service deletes every file and database entry of every project, then the RabbitMQ queues are purged and the workflow manager state is reset. To delete the data of one project, use POST /projects/{name}/expunge. If housekeeping reports an error the request fails with 502 (504 on timeout, 503 if unreachable) and nothing is purged.",
+        "description": "Wipe the deployment: the housekeeping service deletes every file and database entry of every project, then the RabbitMQ queues are purged and the workflow manager state is reset. To delete the data of one project, use POST /projects/{project_id}/expunge. If housekeeping reports an error the request fails with 502 (504 on timeout, 503 if unreachable) and nothing is purged.",
         "operationId": "trigger_cleanup_system_cleanup_post",
         "responses": {
           "200": {
@@ -4763,22 +4827,23 @@
         "operationId": "list_sources_reports_sources_get",
         "parameters": [
           {
-            "name": "project",
+            "name": "project_id",
             "in": "query",
             "required": false,
             "schema": {
               "anyOf": [
                 {
-                  "type": "string"
+                  "type": "string",
+                  "format": "uuid"
                 },
                 {
                   "type": "null"
                 }
               ],
-              "description": "Filter by project name",
-              "title": "Project"
+              "description": "Filter by project id",
+              "title": "Project Id"
             },
-            "description": "Filter by project name"
+            "description": "Filter by project id"
           },
           {
             "name": "start_date",
@@ -4877,15 +4942,16 @@
         "operationId": "file_browser_children_file_browser_children_get",
         "parameters": [
           {
-            "name": "project",
+            "name": "project_id",
             "in": "query",
             "required": true,
             "schema": {
               "type": "string",
-              "description": "Project the source belongs to",
-              "title": "Project"
+              "format": "uuid",
+              "description": "Id of the project the source belongs to",
+              "title": "Project Id"
             },
-            "description": "Project the source belongs to"
+            "description": "Id of the project the source belongs to"
           },
           {
             "name": "source",
@@ -4993,15 +5059,16 @@
         "operationId": "file_browser_collection_file_browser_collection_get",
         "parameters": [
           {
-            "name": "project",
+            "name": "project_id",
             "in": "query",
             "required": true,
             "schema": {
               "type": "string",
-              "description": "Project the source belongs to",
-              "title": "Project"
+              "format": "uuid",
+              "description": "Id of the project the source belongs to",
+              "title": "Project Id"
             },
-            "description": "Project the source belongs to"
+            "description": "Id of the project the source belongs to"
           },
           {
             "name": "source",
@@ -5229,22 +5296,23 @@
             "description": "Filter by end date"
           },
           {
-            "name": "project",
+            "name": "project_id",
             "in": "query",
             "required": false,
             "schema": {
               "anyOf": [
                 {
-                  "type": "string"
+                  "type": "string",
+                  "format": "uuid"
                 },
                 {
                   "type": "null"
                 }
               ],
-              "description": "Filter by project name",
-              "title": "Project"
+              "description": "Filter by project id",
+              "title": "Project Id"
             },
-            "description": "Filter by project name"
+            "description": "Filter by project id"
           },
           {
             "name": "sources_limit",
@@ -5451,22 +5519,23 @@
             "description": "Filter by end date"
           },
           {
-            "name": "project",
+            "name": "project_id",
             "in": "query",
             "required": false,
             "schema": {
               "anyOf": [
                 {
-                  "type": "string"
+                  "type": "string",
+                  "format": "uuid"
                 },
                 {
                   "type": "null"
                 }
               ],
-              "description": "Filter by project name",
-              "title": "Project"
+              "description": "Filter by project id",
+              "title": "Project Id"
             },
-            "description": "Filter by project name"
+            "description": "Filter by project id"
           }
         ],
         "responses": {
@@ -5636,22 +5705,23 @@
             "description": "Filter by end date"
           },
           {
-            "name": "project",
+            "name": "project_id",
             "in": "query",
             "required": false,
             "schema": {
               "anyOf": [
                 {
-                  "type": "string"
+                  "type": "string",
+                  "format": "uuid"
                 },
                 {
                   "type": "null"
                 }
               ],
-              "description": "Filter by project name",
-              "title": "Project"
+              "description": "Filter by project id",
+              "title": "Project Id"
             },
-            "description": "Filter by project name"
+            "description": "Filter by project id"
           }
         ],
         "responses": {
@@ -5697,6 +5767,11 @@
       },
       "AccountProjectResponse": {
         "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
           "name": {
             "type": "string",
             "title": "Name"
@@ -5712,6 +5787,7 @@
         },
         "type": "object",
         "required": [
+          "id",
           "name",
           "permissions"
         ],
@@ -5792,7 +5868,22 @@
             "type": "string",
             "title": "Credential Kind"
           },
-          "token_projects": {
+          "token_project_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token Project Ids"
+          },
+          "token_project_names": {
             "anyOf": [
               {
                 "items": {
@@ -5804,7 +5895,7 @@
                 "type": "null"
               }
             ],
-            "title": "Token Projects"
+            "title": "Token Project Names"
           },
           "client_label": {
             "anyOf": [
@@ -5840,9 +5931,21 @@
             ],
             "title": "Agent Run Id"
           },
-          "project": {
+          "project_id": {
             "type": "string",
-            "title": "Project"
+            "format": "uuid",
+            "title": "Project Id"
+          },
+          "project_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Name"
           },
           "policy": {
             "type": "string",
@@ -5959,11 +6062,13 @@
           "username",
           "principal_kind",
           "credential_kind",
-          "token_projects",
+          "token_project_ids",
+          "token_project_names",
           "client_label",
           "agent_name",
           "agent_run_id",
-          "project",
+          "project_id",
+          "project_name",
           "policy",
           "status",
           "running",
@@ -6283,12 +6388,10 @@
             "const": "chromium_app_bound_key",
             "title": "Type"
           },
-          "project": {
+          "project_id": {
             "type": "string",
-            "maxLength": 255,
-            "minLength": 1,
-            "pattern": "\\S",
-            "title": "Project"
+            "format": "uuid",
+            "title": "Project Id"
           },
           "value": {
             "type": "string",
@@ -6319,7 +6422,7 @@
         "type": "object",
         "required": [
           "type",
-          "project",
+          "project_id",
           "value",
           "source"
         ],
@@ -7164,11 +7267,12 @@
             "pattern": "^\\S(.*\\S)?$",
             "title": "Name"
           },
-          "projects": {
+          "project_ids": {
             "anyOf": [
               {
                 "items": {
-                  "type": "string"
+                  "type": "string",
+                  "format": "uuid"
                 },
                 "type": "array"
               },
@@ -7176,8 +7280,8 @@
                 "type": "null"
               }
             ],
-            "title": "Projects",
-            "description": "Limit the token to these projects (default: no extra limit)"
+            "title": "Project Ids",
+            "description": "Limit the token to these projects, by id (default: no extra limit)"
           },
           "expires_at": {
             "anyOf": [
@@ -7247,19 +7351,6 @@
             ],
             "title": "Role"
           },
-          "password": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 1024,
-                "minLength": 12
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Password"
-          },
           "sso": {
             "type": "boolean",
             "title": "Sso",
@@ -7285,7 +7376,23 @@
             "type": "string",
             "title": "Name"
           },
-          "projects": {
+          "project_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Ids",
+            "description": "The projects the token is limited to (null: no extra limit)"
+          },
+          "project_names": {
             "anyOf": [
               {
                 "items": {
@@ -7297,7 +7404,8 @@
                 "type": "null"
               }
             ],
-            "title": "Projects"
+            "title": "Project Names",
+            "description": "Their names, in the same order (for display)"
           },
           "created_at": {
             "type": "string",
@@ -7349,7 +7457,8 @@
         "required": [
           "id",
           "name",
-          "projects",
+          "project_ids",
+          "project_names",
           "created_at",
           "expires_at",
           "revoked_at",
@@ -7357,6 +7466,137 @@
           "token"
         ],
         "title": "CreatedTokenResponse"
+      },
+      "CreatedUserResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "username": {
+            "type": "string",
+            "title": "Username"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "user",
+              "service"
+            ],
+            "title": "Kind"
+          },
+          "display_name": {
+            "type": "string",
+            "title": "Display Name"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role",
+            "description": "The account's system role"
+          },
+          "disabled": {
+            "type": "boolean",
+            "title": "Disabled"
+          },
+          "has_password": {
+            "type": "boolean",
+            "title": "Has Password"
+          },
+          "sso": {
+            "type": "boolean",
+            "title": "Sso"
+          },
+          "sso_pending": {
+            "type": "boolean",
+            "title": "Sso Pending",
+            "description": "Waiting for the person's first single sign-on (it has no other way in)",
+            "default": false
+          },
+          "password_must_change": {
+            "type": "boolean",
+            "title": "Password Must Change",
+            "description": "Holds a password an administrator generated: until its user chooses their own, only GET /auth/me, PUT /auth/password and POST /auth/logout answer (403 password_change_required otherwise)",
+            "default": false
+          },
+          "locked": {
+            "type": "boolean",
+            "title": "Locked"
+          },
+          "last_login_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Login At"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "permissions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Permissions",
+            "description": "The system permissions of the account's system role"
+          },
+          "password": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Password",
+            "description": "A person's local account: the password generated for it, shown this once for the administrator to hand over (its user chooses their own at their first sign-in). null for single sign-on and service accounts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "username",
+          "kind",
+          "display_name",
+          "email",
+          "role",
+          "disabled",
+          "has_password",
+          "sso",
+          "locked",
+          "last_login_at",
+          "created_at",
+          "permissions",
+          "password"
+        ],
+        "title": "CreatedUserResponse"
       },
       "DecisionRequest": {
         "properties": {
@@ -7605,12 +7845,10 @@
             "const": "domain_backup_key",
             "title": "Type"
           },
-          "project": {
+          "project_id": {
             "type": "string",
-            "maxLength": 255,
-            "minLength": 1,
-            "pattern": "\\S",
-            "title": "Project"
+            "format": "uuid",
+            "title": "Project Id"
           },
           "value": {
             "type": "string",
@@ -7636,7 +7874,7 @@
         "type": "object",
         "required": [
           "type",
-          "project",
+          "project_id",
           "value",
           "guid"
         ],
@@ -7650,12 +7888,10 @@
             "const": "dpapi_system",
             "title": "Type"
           },
-          "project": {
+          "project_id": {
             "type": "string",
-            "maxLength": 255,
-            "minLength": 1,
-            "pattern": "\\S",
-            "title": "Project"
+            "format": "uuid",
+            "title": "Project Id"
           },
           "value": {
             "type": "string",
@@ -7668,7 +7904,7 @@
         "type": "object",
         "required": [
           "type",
-          "project",
+          "project_id",
           "value"
         ],
         "title": "DpapiSystemCredentialRequest",
@@ -7749,14 +7985,14 @@
       },
       "ExpungeProblemResponse": {
         "properties": {
-          "project": {
-            "type": "string",
-            "title": "Project"
-          },
           "project_id": {
             "type": "string",
             "format": "uuid",
             "title": "Project Id"
+          },
+          "project_name": {
+            "type": "string",
+            "title": "Project Name"
           },
           "stage": {
             "type": "string",
@@ -7803,8 +8039,8 @@
         },
         "type": "object",
         "required": [
-          "project",
           "project_id",
+          "project_name",
           "stage",
           "due_at",
           "attempts",
@@ -7855,6 +8091,26 @@
         ],
         "title": "FailedWorkflowsResponse"
       },
+      "FileProjectResponse": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Project Id"
+          },
+          "project_name": {
+            "type": "string",
+            "title": "Project Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "project_id",
+          "project_name"
+        ],
+        "title": "FileProjectResponse",
+        "description": "The project a file is in."
+      },
       "FileWithMetadataResponse": {
         "properties": {
           "object_id": {
@@ -7878,6 +8134,20 @@
         "title": "FileWithMetadataResponse",
         "description": "Response for combined file and metadata uploads"
       },
+      "GeneratedPasswordResponse": {
+        "properties": {
+          "password": {
+            "type": "string",
+            "title": "Password",
+            "description": "The new password, shown this once for the administrator to hand over; its user chooses their own at their next sign-in"
+          }
+        },
+        "type": "object",
+        "required": [
+          "password"
+        ],
+        "title": "GeneratedPasswordResponse"
+      },
       "GrantEventResponse": {
         "properties": {
           "id": {
@@ -7889,7 +8159,20 @@
             "format": "uuid",
             "title": "Grant Id"
           },
-          "project": {
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id",
+            "description": "null: a global access grant"
+          },
+          "project_name": {
             "anyOf": [
               {
                 "type": "string"
@@ -7898,7 +8181,8 @@
                 "type": "null"
               }
             ],
-            "title": "Project"
+            "title": "Project Name",
+            "description": "The project's name when it happened (null: a global access grant)"
           },
           "event": {
             "type": "string",
@@ -7979,7 +8263,8 @@
         "required": [
           "id",
           "grant_id",
-          "project",
+          "project_id",
+          "project_name",
           "event",
           "at",
           "actor",
@@ -8001,7 +8286,20 @@
             "format": "uuid",
             "title": "Id"
           },
-          "project": {
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id",
+            "description": "null: a global access grant, in every project"
+          },
+          "project_name": {
             "anyOf": [
               {
                 "type": "string"
@@ -8010,8 +8308,8 @@
                 "type": "null"
               }
             ],
-            "title": "Project",
-            "description": "null: a global access grant, in every project"
+            "title": "Project Name",
+            "description": "The project's name now (null: a global access grant)"
           },
           "is_global": {
             "type": "boolean",
@@ -8095,7 +8393,8 @@
         "type": "object",
         "required": [
           "id",
-          "project",
+          "project_id",
+          "project_name",
           "is_global",
           "subject",
           "role",
@@ -8444,12 +8743,10 @@
             "const": "master_key_guid_pair",
             "title": "Type"
           },
-          "project": {
+          "project_id": {
             "type": "string",
-            "maxLength": 255,
-            "minLength": 1,
-            "pattern": "\\S",
-            "title": "Project"
+            "format": "uuid",
+            "title": "Project Id"
           },
           "value": {
             "items": {
@@ -8463,7 +8760,7 @@
         "type": "object",
         "required": [
           "type",
-          "project",
+          "project_id",
           "value"
         ],
         "title": "MasterKeyGuidPairList",
@@ -8533,6 +8830,12 @@
             "description": "Waiting for the person's first single sign-on (it has no other way in)",
             "default": false
           },
+          "password_must_change": {
+            "type": "boolean",
+            "title": "Password Must Change",
+            "description": "Holds a password an administrator generated: until its user chooses their own, only GET /auth/me, PUT /auth/password and POST /auth/logout answer (403 password_change_required otherwise)",
+            "default": false
+          },
           "locked": {
             "type": "boolean",
             "title": "Locked"
@@ -8562,17 +8865,18 @@
             "title": "Permissions",
             "description": "The system permissions of the account's system role"
           },
-          "active_project": {
+          "active_project_id": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "format": "uuid"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Active Project",
-            "description": "The project the web interface last worked in, while the user can still reach it (null: none chosen)"
+            "title": "Active Project Id",
+            "description": "The id of the project the web interface last worked in, while the user can still reach it (null: none chosen)"
           },
           "projects": {
             "items": {
@@ -8598,21 +8902,21 @@
           "last_login_at",
           "created_at",
           "permissions",
-          "active_project",
+          "active_project_id",
           "projects"
         ],
         "title": "MeResponse"
       },
       "MyProjectResponse": {
         "properties": {
-          "name": {
-            "type": "string",
-            "title": "Name"
-          },
           "id": {
             "type": "string",
             "format": "uuid",
             "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
           },
           "phase": {
             "type": "string",
@@ -8663,8 +8967,8 @@
         },
         "type": "object",
         "required": [
-          "name",
           "id",
+          "name",
           "phase",
           "ends_at",
           "raw_expunge_at",
@@ -8682,12 +8986,10 @@
             "const": "cred_key_ntlm",
             "title": "Type"
           },
-          "project": {
+          "project_id": {
             "type": "string",
-            "maxLength": 255,
-            "minLength": 1,
-            "pattern": "\\S",
-            "title": "Project"
+            "format": "uuid",
+            "title": "Project Id"
           },
           "value": {
             "type": "string",
@@ -8702,7 +9004,7 @@
         "type": "object",
         "required": [
           "type",
-          "project",
+          "project_id",
           "value",
           "user_sid"
         ],
@@ -8716,12 +9018,10 @@
             "const": "password",
             "title": "Type"
           },
-          "project": {
+          "project_id": {
             "type": "string",
-            "maxLength": 255,
-            "minLength": 1,
-            "pattern": "\\S",
-            "title": "Project"
+            "format": "uuid",
+            "title": "Project Id"
           },
           "value": {
             "type": "string",
@@ -8736,7 +9036,7 @@
         "type": "object",
         "required": [
           "type",
-          "project",
+          "project_id",
           "value",
           "user_sid"
         ],
@@ -8750,12 +9050,10 @@
             "const": "cred_key_pbkdf2",
             "title": "Type"
           },
-          "project": {
+          "project_id": {
             "type": "string",
-            "maxLength": 255,
-            "minLength": 1,
-            "pattern": "\\S",
-            "title": "Project"
+            "format": "uuid",
+            "title": "Project Id"
           },
           "value": {
             "type": "string",
@@ -8770,7 +9068,7 @@
         "type": "object",
         "required": [
           "type",
-          "project",
+          "project_id",
           "value",
           "user_sid"
         ],
@@ -8820,6 +9118,11 @@
             "type": "boolean",
             "title": "Read",
             "description": "A tool action that only reads"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "description": "What the permission allows, in a sentence"
           }
         },
         "type": "object",
@@ -8828,7 +9131,8 @@
           "group",
           "tool",
           "workspace",
-          "read"
+          "read",
+          "description"
         ],
         "title": "PermissionResponse"
       },
@@ -8886,15 +9190,16 @@
       },
       "ProjectResponse": {
         "properties": {
-          "name": {
-            "type": "string",
-            "title": "Name"
-          },
           "id": {
             "type": "string",
             "format": "uuid",
             "title": "Id",
-            "description": "Stands for the project where its name must not appear, such as logs"
+            "description": "Identifies the project in every API"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "A label, unique case-insensitively, that can be changed"
           },
           "description": {
             "type": "string",
@@ -8980,8 +9285,8 @@
         },
         "type": "object",
         "required": [
-          "name",
           "id",
+          "name",
           "description",
           "starts_at",
           "ends_at",
@@ -9293,26 +9598,24 @@
       },
       "SetActiveProjectRequest": {
         "properties": {
-          "project": {
+          "project_id": {
             "anyOf": [
               {
                 "type": "string",
-                "maxLength": 255,
-                "minLength": 1,
-                "pattern": "^[^\\s/]([^/]*[^\\s/])?$"
+                "format": "uuid"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Project",
-            "description": "A project you can reach, or null to forget the choice"
+            "title": "Project Id",
+            "description": "The id of a project you can reach, or null to forget the choice"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "project"
+          "project_id"
         ],
         "title": "SetActiveProjectRequest"
       },
@@ -9337,12 +9640,10 @@
             "const": "cred_key_sha1",
             "title": "Type"
           },
-          "project": {
+          "project_id": {
             "type": "string",
-            "maxLength": 255,
-            "minLength": 1,
-            "pattern": "\\S",
-            "title": "Project"
+            "format": "uuid",
+            "title": "Project Id"
           },
           "value": {
             "type": "string",
@@ -9357,7 +9658,7 @@
         "type": "object",
         "required": [
           "type",
-          "project",
+          "project_id",
           "value",
           "user_sid"
         ],
@@ -9656,7 +9957,23 @@
             "type": "string",
             "title": "Name"
           },
-          "projects": {
+          "project_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Ids",
+            "description": "The projects the token is limited to (null: no extra limit)"
+          },
+          "project_names": {
             "anyOf": [
               {
                 "items": {
@@ -9668,7 +9985,8 @@
                 "type": "null"
               }
             ],
-            "title": "Projects"
+            "title": "Project Names",
+            "description": "Their names, in the same order (for display)"
           },
           "created_at": {
             "type": "string",
@@ -9716,7 +10034,8 @@
         "required": [
           "id",
           "name",
-          "projects",
+          "project_ids",
+          "project_names",
           "created_at",
           "expires_at",
           "revoked_at",
@@ -9998,6 +10317,21 @@
       },
       "UpdateProjectRequest": {
         "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255,
+                "minLength": 1,
+                "pattern": "^[^\\s/]([^/]*[^\\s/])?$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name",
+            "description": "A new name (409 when another project has it)"
+          },
           "description": {
             "anyOf": [
               {
@@ -10010,6 +10344,19 @@
             ],
             "title": "Description"
           },
+          "starts_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Starts At",
+            "description": "ISO 8601 with a timezone, before the (new) ends_at. A date kept on record: access follows grants"
+          },
           "ends_at": {
             "anyOf": [
               {
@@ -10021,7 +10368,7 @@
               }
             ],
             "title": "Ends At",
-            "description": "ISO 8601 with a timezone"
+            "description": "ISO 8601 with a timezone, after the (new) starts_at"
           },
           "raw_retention_days": {
             "anyOf": [
@@ -10046,7 +10393,7 @@
               }
             ],
             "title": "Confirm Name",
-            "description": "The project's name, required when the new dates would delete its data now"
+            "description": "The project's current name, required when the new dates would delete its data now"
           }
         },
         "additionalProperties": false,
@@ -10134,19 +10481,6 @@
             ],
             "title": "Disabled"
           },
-          "password": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 1024,
-                "minLength": 12
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Password"
-          },
           "sso": {
             "anyOf": [
               {
@@ -10228,6 +10562,12 @@
             "type": "boolean",
             "title": "Sso Pending",
             "description": "Waiting for the person's first single sign-on (it has no other way in)",
+            "default": false
+          },
+          "password_must_change": {
+            "type": "boolean",
+            "title": "Password Must Change",
+            "description": "Holds a password an administrator generated: until its user chooses their own, only GET /auth/me, PUT /auth/password and POST /auth/logout answer (403 password_change_required otherwise)",
             "default": false
           },
           "locked": {

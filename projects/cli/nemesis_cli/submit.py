@@ -11,12 +11,20 @@ from pathlib import Path
 from queue import Empty, Queue
 from threading import Event, Thread
 from typing import IO, cast
+from uuid import UUID
 
 import click
 import colorlog
 import httpx
 from nemesis_cli.file_details import local_file_details
 from nemesis_cli.http_errors import connection_error_message, describe_status, error_detail, is_tls_error
+from nemesis_cli.projects import (
+    PROJECTS_PATH,
+    find_project,
+    parse_project_id,
+    project_lookup_path,
+    unknown_project_message,
+)
 from nemesis_cli.tls_trust import httpx_verify
 from tqdm import tqdm
 
@@ -291,6 +299,9 @@ def submit_main(
         # Authenticate with an API token (or set NEMESIS_API_TOKEN):
         main.py submit /etc/issue --project ASSESS-123 --token nem_...
 
+        # Name the project by its id instead of its name:
+        main.py submit /etc/issue --project 00000000-0000-0000-0000-000000000001
+
         # Upload to a server with a self-signed certificate (insecure):
         main.py submit /etc/issue --ignore-cert-errors
 
@@ -409,8 +420,9 @@ def submit_files(
     ``ca_file`` is a PEM bundle of CAs to trust for Nemesis instead of the system store; it is ignored when
     ``verify_ssl`` is False. ``timeout`` is the per-request timeout for uploads.
 
-    Returns True when every file was uploaded. Raises SubmissionRefused when Nemesis refuses the token or the
-    project, before the first upload or at the first refused one.
+    ``project`` is the project's name or id; a name is looked up once, and uploads carry the id. Returns True when
+    every file was uploaded. Raises SubmissionRefused when Nemesis refuses the token or the project, before the
+    first upload or at the first refused one.
     """
     host = normalize_host(host)
 
@@ -463,7 +475,8 @@ def _submit_with_client(
     max_files: int | None,
 ) -> bool:
     # Check the token and the project once, rather than failing every upload the same way
-    if not check_access(client, host, token, project):
+    project_id = check_access(client, host, token, project)
+    if project_id is None:
         return False
 
     # Total submissions = times (which now represents total, not additional)
@@ -528,7 +541,7 @@ def _submit_with_client(
                     stop_event,
                     verbose,
                     token,
-                    project,
+                    project_id,
                     agent_id,
                     container,
                     source,
@@ -671,33 +684,38 @@ def validate_project(
     token: str | None,
     project: str,
     timeout: httpx.Timeout = AUTH_CHECK_TIMEOUT,
-) -> bool:
-    """Check, before uploading, that ``project`` exists, the token reaches it, its owner may upload there and it is
-    active.
+) -> UUID | None:
+    """Check, before uploading, that ``project`` (a name or an id) exists, the token reaches it, its owner may upload
+    there and it is active; returns the project's id.
 
-    GET /api/projects answers any authenticated caller with the projects they can reach (a token limited to some
-    projects sees only those), each with the permissions the caller holds there now. Returns True if the project takes data, False (after logging why) when there was no
-    usable answer. Raises SubmissionRefused when the project is missing, out of reach or has ended.
+    A name is looked up with GET /api/projects?name= (case-insensitive), an id in GET /api/projects: both answer any
+    authenticated caller with the projects they can reach (a token limited to some projects sees only those), each
+    with the permissions the caller holds there now. Returns None (after logging why) when there was no usable
+    answer. Raises SubmissionRefused when the project is missing, out of reach or has ended.
     """
-    response = _check_request(client, host_port, "/api/projects", token, timeout, "looking up the project")
+    response = _check_request(client, host_port, project_lookup_path(project), token, timeout, "looking up the project")
     if response is None:
-        return False
+        return None
     try:
-        projects = {p["name"]: p for p in response.json()}
-    except (ValueError, TypeError, KeyError):
+        listed = response.json()
+        found = find_project(listed, project)
+    except ValueError:
         logger.error(f"Nemesis answered the project list with something unexpected: {describe_status(response)}")  # noqa: TRY400  # the message says what to do; no traceback
-        return False
-    found = projects.get(project)
+        return None
     if found is None:
-        active = sorted(name for name, p in projects.items() if p.get("phase") == "active" and _may_upload(p))
+        if parse_project_id(project) is None:
+            listed = _project_list(client, host_port, token, timeout)
+        active = sorted(p["name"] for p in listed if p.get("phase") == "active" and _may_upload(p))
         reachable = (
             f"Projects this token can submit to: {', '.join(active)}."
             if active
             else ("This token reaches no active project.")
         )
-        raise SubmissionRefused(
-            f"Project '{project}' does not exist or this token can't reach it. {reachable} {PROJECT_HELP}"
-        )
+        raise SubmissionRefused(f"{unknown_project_message(project)} {reachable} {PROJECT_HELP}")
+    project_id = parse_project_id(str(found["id"]))
+    if project_id is None:
+        logger.error("Nemesis answered the project list with a project id that is not a UUID")
+        return None
     if found.get("phase") != "active":
         raise SubmissionRefused(
             f"Project '{project}' has ended and takes no new data. Extend its end date under Settings > Projects, "
@@ -708,7 +726,17 @@ def validate_project(
             f"This token's account may not submit files to project '{project}' (it needs {UPLOAD_PERMISSION} "
             f"there). {PROJECT_HELP}"
         )
-    return True
+    return project_id
+
+
+def _project_list(client: httpx.Client, host_port: str, token: str | None, timeout: httpx.Timeout) -> list[dict]:
+    """Every project the token reaches (empty when there was no usable answer), to say which ones it could use."""
+    response = _check_request(client, host_port, PROJECTS_PATH, token, timeout, "listing the projects")
+    try:
+        listed = response.json() if response is not None else []
+    except ValueError:
+        return []
+    return [p for p in listed if isinstance(p, dict) and "name" in p] if isinstance(listed, list) else []
 
 
 def _may_upload(project: dict) -> bool:
@@ -717,16 +745,17 @@ def _may_upload(project: dict) -> bool:
 
 def check_access(
     client: httpx.Client, host_port: str, token: str | None, project: str, timeout: httpx.Timeout = AUTH_CHECK_TIMEOUT
-) -> bool:
-    """``validate_auth`` then ``validate_project``: True if uploads to ``project`` can start."""
-    return validate_auth(client, host_port, token, timeout) and validate_project(
-        client, host_port, token, project, timeout
-    )
+) -> UUID | None:
+    """``validate_auth`` then ``validate_project``: the id of ``project`` (a name or an id) if uploads to it can
+    start, else None."""
+    if not validate_auth(client, host_port, token, timeout):
+        return None
+    return validate_project(client, host_port, token, project, timeout)
 
 
 def preflight_access(
     host: str, token: str | None, project: str, verify_ssl: bool = True, ca_file: str | None = None
-) -> bool:
+) -> UUID | None:
     """``check_access`` on a client of its own, for commands that check once and upload later (monitor)."""
     with create_http_client(max_workers=1, verify=httpx_verify(verify_ssl, ca_file)) as client:
         return check_access(client, normalize_host(host), token, project)
@@ -796,7 +825,7 @@ def calculate_metadata_path(file_path: Path, base_paths: list[Path] | None, fold
 
 def create_metadata(
     path: str,
-    project: str = "assess-test",
+    project_id: UUID,
     agent_id: str = "submit.sh",
     source: str | None = None,
     file_filters: dict | None = None,
@@ -808,7 +837,7 @@ def create_metadata(
     """
     metadata: dict = {
         "agent_id": agent_id,
-        "project": project,
+        "project_id": str(project_id),
         "path": str(path),
     }
     if source:
@@ -899,8 +928,8 @@ def upload_file(
     file_path: Path,
     host_port: str,
     client: httpx.Client,
-    token: str | None = None,
-    project: str = "",
+    token: str | None,
+    project_id: UUID,
     agent_id: str = "submit.sh",
     container: bool = False,
     source: str | None = None,
@@ -928,7 +957,7 @@ def upload_file(
         metadata_path = calculate_metadata_path(file_path, base_paths, folder)
         # Containers' own times aren't stored; their extracted files get times from the archive instead
         metadata = create_metadata(
-            metadata_path, project, agent_id, source, file_filters, local_path=None if container else file_path
+            metadata_path, project_id, agent_id, source, file_filters, local_path=None if container else file_path
         )
         metadata_json = json.dumps(metadata)
     except PermissionError:
@@ -1006,8 +1035,8 @@ def concurrent_worker(
     error_queue: Queue,
     stop_event: Event,
     verbose: bool,
-    token: str | None = None,
-    project: str = "",
+    token: str | None,
+    project_id: UUID,
     agent_id: str = "submit.sh",
     container: bool = False,
     source: str | None = None,
@@ -1023,7 +1052,17 @@ def concurrent_worker(
             break
 
         success, error, bytes_uploaded = upload_file(
-            file_path, host_port, client, token, project, agent_id, container, source, file_filters, base_paths, folder
+            file_path,
+            host_port,
+            client,
+            token,
+            project_id,
+            agent_id,
+            container,
+            source,
+            file_filters,
+            base_paths,
+            folder,
         )
         if success:
             tracker.add_success(file_path, bytes_uploaded)

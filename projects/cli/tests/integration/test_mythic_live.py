@@ -13,6 +13,7 @@ import sys
 import uuid
 from pathlib import Path
 from unittest.mock import AsyncMock
+from uuid import UUID
 
 import aiohttp
 import pytest
@@ -60,6 +61,7 @@ def compose(*args):
 def cfg(tmp_path):
     return Settings(
         project="real-mythic-reproduction",
+        project_id=UUID("6d4f2c1e-8b3a-4f5d-9e7c-1a2b3c4d5e6f"),
         mythic=MythicConfig("http://127.0.0.1:18443", UsernamePasswordCredential("operator", "isolated-test-password")),
         nemesis=NemesisConfig("http://127.0.0.1:1", TokenCredential("nem_unused"), 100, 100_000_000),
         db=DatabaseConfig(str(tmp_path / "state")),

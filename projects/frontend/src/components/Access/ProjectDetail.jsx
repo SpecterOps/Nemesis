@@ -11,12 +11,14 @@ import { TabBar } from './shared';
 /**
  * The parts of a project the user may see, as tabs: who has access (and giving it, with project:ManageMembers), its
  * tools (switched with project:ManageTools), its dates and data, and its access history. Access, tools and history
- * need project:View.
- * @param {{ project: Project, onChanged: () => Promise<void> }} props
+ * need project:View. SEESALL (projects:ViewAll) shows them, read-only, for a project the user has no access to,
+ * whatever its phase.
+ * @param {{ project: Project, onChanged: () => Promise<void>, seesAll?: boolean }} props
  */
-const ProjectDetail = ({ project, onChanged }) => {
+const ProjectDetail = ({ project, onChanged, seesAll = false }) => {
   const held = new Set(project.permissions ?? []);
-  const view = held.has('project:View');
+  // A project the user has no access to at all: its details, read-only, for those who see every project
+  const view = held.has('project:View') || (seesAll && held.size === 0);
   const tabs = [
     ...(view ? [{ id: 'access', label: 'Access' }, { id: 'tools', label: 'Tools' }] : []),
     { id: 'settings', label: 'Settings' },
@@ -29,11 +31,11 @@ const ProjectDetail = ({ project, onChanged }) => {
       <TabBar label={`Project ${project.name}`} tabs={tabs} current={current} onChange={setCurrent} />
       <div role="tabpanel" aria-label={tabs.find((t) => t.id === current)?.label}>
         {current === 'access' && (
-          <GrantsPanel project={project.name} manage={held.has('project:ManageMembers')} onChanged={() => void onChanged()} />
+          <GrantsPanel project={project} projectEnd={project.ends_at} manage={held.has('project:ManageMembers')} onChanged={() => void onChanged()} />
         )}
-        {current === 'tools' && <ProjectTools project={project.name} manage={held.has('project:ManageTools')} />}
+        {current === 'tools' && <ProjectTools projectId={project.id} manage={held.has('project:ManageTools')} />}
         {current === 'settings' && <ProjectSettings project={project} onSaved={onChanged} />}
-        {current === 'history' && <GrantHistory project={project.name} />}
+        {current === 'history' && <GrantHistory projectId={project.id} />}
       </div>
     </div>
   );

@@ -3,12 +3,19 @@ database-backed tests grant to check that a person sees one tool's data and noth
 
 from typing import Any
 
-from common.auth.roles import PROJECT, SeededRole
-from common.workspaces import TOOLS
+from common.auth.roles import OPERATOR, PROJECT, PROJECT_ROLES, SeededRole
+from common.workspaces import MCP, TOOLS
 
 FILES_VIEWER = SeededRole("Files Viewer", PROJECT, "Reads in the Files tool", TOOLS["files"].read_actions)
 FINDINGS_VIEWER = SeededRole("Findings Viewer", PROJECT, "Reads in the Findings tool", TOOLS["findings"].read_actions)
-NARROW_ROLES = (FILES_VIEWER, FINDINGS_VIEWER)
+# The Operator without approving MCP actions: who sees only their own actions
+OPERATOR_NO_APPROVALS = SeededRole(
+    "Operator Without Approvals",
+    PROJECT,
+    "Works with the data in every tool, without approving MCP actions",
+    next(r for r in PROJECT_ROLES if r.name == OPERATOR).permissions - frozenset(MCP.actions),
+)
+NARROW_ROLES = (FILES_VIEWER, FINDINGS_VIEWER, OPERATOR_NO_APPROVALS)
 
 
 def ensure_narrow_roles(owner: Any) -> None:
@@ -16,7 +23,7 @@ def ensure_narrow_roles(owner: Any) -> None:
     for role in NARROW_ROLES:
         created = owner.execute(
             "INSERT INTO auth.roles (name, kind, description, builtin) VALUES (%s, %s, %s, FALSE) "
-            "ON CONFLICT (name) DO NOTHING RETURNING id",
+            "ON CONFLICT (name, kind) DO NOTHING RETURNING id",
             (role.name, role.kind, role.description),
         ).fetchone()
         if created is not None:

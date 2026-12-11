@@ -16,6 +16,7 @@ from common.file_details import (
 )
 from common.models import File, FileEnriched
 from common.models2.api import FileMetadata, SecurityInfo
+from common.projects import DEFAULT_PROJECT_ID
 from common.state_helpers import _transform_file_enriched_data
 from pydantic import ValidationError
 
@@ -84,7 +85,7 @@ def file_fields(**overrides):
         "object_id": uuid4(),
         "agent_id": "a",
         "source": "host://ws01",
-        "project": "p",
+        "project_id": str(DEFAULT_PROJECT_ID),
         "timestamp": now,
         "path": "/x",
     } | overrides

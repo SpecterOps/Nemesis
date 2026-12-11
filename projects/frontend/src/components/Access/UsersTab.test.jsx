@@ -14,7 +14,7 @@ vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'me' },
 
 const ROLES = [
   { id: 'r1', name: 'Admin', kind: 'system', description: 'Runs the deployment', permissions: [] },
-  { id: 'r2', name: 'Member', kind: 'system', description: 'Signs in', permissions: [] },
+  { id: 'r2', name: 'Operator', kind: 'system', description: 'Signs in', permissions: [] },
   { id: 'r3', name: 'Lead', kind: 'project', description: 'Everything in the project', permissions: [] },
 ];
 
@@ -34,17 +34,51 @@ describe('UsersTab', () => {
     const roles = within(screen.getByRole('group', { name: 'System role' }));
     const none = /** @type {HTMLInputElement} */ (await roles.findByRole('radio', { name: /No role/ }));
     assert.equal(none.checked, true);
-    const member = /** @type {HTMLInputElement} */ (await roles.findByRole('radio', { name: /^Member\s*Signs in$/ }));
+    const member = /** @type {HTMLInputElement} */ (await roles.findByRole('radio', { name: /^Operator\s*Signs in$/ }));
     roles.getByRole('radio', { name: /^Admin\s*Runs the deployment$/ });
     assert.equal(roles.queryByText('Everything in the project'), null);
     await userEvent.click(member);
     fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'kim' } });
-    assert.equal(/** @type {HTMLInputElement} */ (screen.getByLabelText('Password')).required, true);
-    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'a-long-password' } });
+    assert.equal(screen.queryByLabelText('Password'), null);
+    screen.getByText(/Nemesis generates the account's password/);
     await userEvent.click(screen.getByRole('button', { name: 'Create' }));
-    await waitFor(() => assert.equal(screen.queryByRole('dialog'), null));
     const post = vi.mocked(apiJson).mock.calls.find(([, options]) => options?.method === 'POST');
-    assert.deepEqual(post, ['/api/users', { method: 'POST', body: { username: 'kim', kind: 'user', display_name: '', role: 'Member', password: 'a-long-password' } }]);
+    assert.deepEqual(post, ['/api/users', { method: 'POST', body: { username: 'kim', kind: 'user', display_name: '', role: 'Operator' } }]);
+  });
+
+  it('shows the generated password of a new account once, to copy', async () => {
+    vi.mocked(apiJson).mockImplementation(async (path, options) =>
+      options?.method === 'POST' ? { id: 'u9', username: 'kim', password: 'abcde-fghjk-mnpqr-stuvw' } : path === '/api/roles' ? ROLES : [],
+    );
+    render(<UsersTab />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Add account' }));
+    fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'kim' } });
+    await userEvent.click(screen.getByRole('button', { name: 'Create' }));
+    const shown = within(await screen.findByRole('dialog'));
+    shown.getByText('Account kim created');
+    assert.equal(/** @type {HTMLInputElement} */ (shown.getByLabelText('The password of kim')).value, 'abcde-fghjk-mnpqr-stuvw');
+    shown.getByRole('button', { name: 'Copy' });
+    await userEvent.click(shown.getByRole('button', { name: 'Done' }));
+    assert.equal(screen.queryByRole('dialog'), null);
+  });
+
+  it('resets a password after asking, and shows the generated one', async () => {
+    const lee = { id: 'u1', username: 'lee', display_name: 'Lee', email: null, kind: 'user', role: 'Operator', disabled: false, has_password: true, sso: false, sso_pending: false, locked: false, last_login_at: null, password_must_change: false };
+    const kim = { ...lee, id: 'u2', username: 'kim', password_must_change: true };
+    vi.mocked(apiJson).mockImplementation(async (path, options) =>
+      options?.method === 'POST' ? { password: 'vwxyz-abcde-fghjk-mnpqr' } : path === '/api/roles' ? ROLES : path === '/api/users' ? [lee, kim] : [],
+    );
+    render(<UsersTab />);
+    // The account still to choose its password says so
+    await screen.findByText(/must choose a password/);
+    await userEvent.click((await screen.findAllByRole('button', { name: 'Reset password' }))[0]);
+    within(screen.getByRole('dialog')).getByText(/sessions, CLI sign-ins and API tokens are ended/);
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Reset password' }));
+    const shown = within(await screen.findByRole('dialog'));
+    await waitFor(() => shown.getByText('New password for lee'));
+    assert.equal(/** @type {HTMLInputElement} */ (shown.getByLabelText('The password of lee')).value, 'vwxyz-abcde-fghjk-mnpqr');
+    const post = vi.mocked(apiJson).mock.calls.find(([, options]) => options?.method === 'POST');
+    assert.deepEqual(post, ['/api/users/u1/password', { method: 'POST' }]);
   });
 
   it('makes an account that waits for a single sign-on: an email address and no password', async () => {
@@ -65,7 +99,7 @@ describe('UsersTab', () => {
 
   it('moves a local account to single sign-on after asking', async () => {
     auth.config = { sso: true, sso_name: 'Okta' };
-    const lee = { id: 'u1', username: 'lee', display_name: 'Lee', email: 'lee@example.test', kind: 'user', role: 'Member', disabled: false, has_password: true, sso: false, sso_pending: false, locked: false, last_login_at: null };
+    const lee = { id: 'u1', username: 'lee', display_name: 'Lee', email: 'lee@example.test', kind: 'user', role: 'Operator', disabled: false, has_password: true, sso: false, sso_pending: false, locked: false, last_login_at: null };
     const noMail = { ...lee, id: 'u2', username: 'kim', email: null };
     const linked = { ...lee, id: 'u3', username: 'ann', has_password: false, sso: true };
     vi.mocked(apiJson).mockImplementation(async (path) => (path === '/api/roles' ? ROLES : path === '/api/users' ? [lee, noMail, linked] : []));
@@ -99,7 +133,7 @@ describe('UsersTab', () => {
     render(<UsersTab />);
     await userEvent.click(await screen.findByRole('button', { name: 'Add account' }));
     assert.equal(screen.queryByLabelText('Signs in with'), null);
-    screen.getByLabelText('Password');
+    screen.getByText(/Nemesis generates the account's password/);
   });
 
   it('closes the dialog on Cancel', async () => {

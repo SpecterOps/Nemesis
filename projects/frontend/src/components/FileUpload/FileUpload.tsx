@@ -185,10 +185,10 @@ const FileListItem: React.FC<{
 };
 
 const FileUpload: React.FC = () => {
-  const { username, project: activeProject, projects, projectsLoaded, can } = useUser();
+  const { username, projectId: activeProjectId, activeProject, projectsLoaded, can } = useUser();
   // New files go to the active project; nothing can be uploaded once it has ended
-  const project = useActiveProjectOpen() ? activeProject : '';
-  const closed = project ? undefined : projects.find((p) => p.name === activeProject);
+  const projectId = useActiveProjectOpen() ? activeProjectId : '';
+  const closed = projectId ? undefined : activeProject;
   const [fileStatuses, setFileStatuses] = useState<FileUploadStatus[]>([]);
   const [filePath, setFilePath] = useState('');
   const [source, setSource] = useState('');
@@ -384,7 +384,7 @@ const FileUpload: React.FC = () => {
       const metadata = {
         agent_id: username,
         source: finalSource,
-        project,
+        project_id: projectId,
         timestamp: new Date().toISOString(),
         path: getFormattedPath(filePath, `${folderName}.zip`)
       };
@@ -463,7 +463,7 @@ const FileUpload: React.FC = () => {
       const metadata = {
         agent_id: username,
         source: finalSource,
-        project,
+        project_id: projectId,
         timestamp: new Date().toISOString(),
         path: getFormattedPath(filePath, file.name)
       };
@@ -523,7 +523,7 @@ const FileUpload: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (fileStatuses.length === 0 || !project) {
+    if (fileStatuses.length === 0 || !projectId) {
       setError('Please select files and fill in all required fields');
       return;
     }
@@ -600,7 +600,7 @@ const FileUpload: React.FC = () => {
                   ref={fileInputRef}
                   type="file"
                   multiple
-                  disabled={projectsLoaded && !project}
+                  disabled={projectsLoaded && !projectId}
                   onChange={handleFileSelect}
                   className="hidden"
                 />
@@ -691,7 +691,7 @@ const FileUpload: React.FC = () => {
           </div>
 
           {/* Files go to the active project; say why nothing can be uploaded when it takes no data or there is none */}
-          {projectsLoaded && !project && (
+          {projectsLoaded && !projectId && (
             <p role="status" className="text-sm text-amber-700 dark:text-amber-400">
               {closed ? closedReason(closed) : 'You have no project to upload to.'}
             </p>
@@ -715,9 +715,9 @@ const FileUpload: React.FC = () => {
           ) : (
             <button
               type="submit"
-              disabled={isUploading || pendingFiles.length === 0 || !project}
+              disabled={isUploading || pendingFiles.length === 0 || !projectId}
               className={`w-full py-2 px-4 rounded-md text-white font-medium transition-colors ${
-                isUploading || pendingFiles.length === 0 || !project
+                isUploading || pendingFiles.length === 0 || !projectId
                   ? 'bg-gray-400 dark:bg-gray-600 cursor-not-allowed'
                   : 'bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600'
               }`}

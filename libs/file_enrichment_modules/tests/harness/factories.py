@@ -4,6 +4,8 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
+from .ids import TEST_PROJECT_ID
+
 
 class FileEnrichedFactory:
     """Factory for creating file_enriched test data.
@@ -76,7 +78,7 @@ class FileEnrichedFactory:
             "object_id": object_id,
             "agent_id": "test-agent",
             "source": "test-source",
-            "project": "test-project",
+            "project_id": TEST_PROJECT_ID,
             "timestamp": now,
             "path": f"/test/path/{file_name}",
             "file_name": file_name,

@@ -3,29 +3,30 @@
 
 /**
  * A permission as GET /api/permissions lists it: system permissions go in system roles, project and tool permissions
- * in project roles. A tool permission names its tool and workspace; `read` marks the actions that only read.
+ * in project roles. A tool permission names its tool and workspace; `read` marks the actions that only read;
+ * `description` says what it allows.
  * @typedef {{ name: string, group: 'system' | 'project' | 'tool', tool: string | null, workspace: string | null,
- *   read: boolean }} PermissionInfo
+ *   read: boolean, description?: string }} PermissionInfo
  */
 /**
  * A role as GET /api/roles lists it. A system role (one per account) holds system permissions; a project role is
- * held through grants. Admin can't be edited; no seeded (`builtin`) role can be deleted.
+ * held through grants. Seeded (`builtin`) roles can be neither edited nor deleted.
  * @typedef {{ id: string, name: string, kind: 'system' | 'project', description: string, builtin: boolean,
  *   editable: boolean, permissions: string[], users: number, grants: number, retention_access_default: boolean }} Role
  */
 /** @typedef {{ kind: 'user' | 'group', id: string, name: string, display_name: string }} GrantSubject */
 /** @typedef {'current' | 'scheduled' | 'ended' | 'revoked'} GrantStatus */
 /**
- * A grant: an account or a group holds a project role in a project (`project`), or in every project (a
- * global access grant, `project` null). `ends_at` null: until the project ends.
- * @typedef {{ id: string, project: string | null, is_global: boolean, subject: GrantSubject,
+ * A grant: an account or a group holds a project role in a project (`project_id`; `project_name` to show), or in every
+ * project (a global access grant, both null). `ends_at` null: until the project ends.
+ * @typedef {{ id: string, project_id: string | null, project_name: string | null, is_global: boolean, subject: GrantSubject,
  *   role: { id: string, name: string }, starts_at: string, ends_at: string | null, retention_access: boolean,
  *   status: GrantStatus, created_at: string, changed_at: string, changed_by: string | null,
  *   revoked_at: string | null }} Grant
  */
 /**
  * An entry of a project's (or the global access grants') access history, with the names as they were then.
- * @typedef {{ id: number, grant_id: string, project: string | null, event: 'granted' | 'changed' | 'revoked' | 'removed',
+ * @typedef {{ id: number, grant_id: string, project_id: string | null, project_name: string | null, event: 'granted' | 'changed' | 'revoked' | 'removed',
  *   at: string, actor: string | null, subject_kind: 'user' | 'group', subject_id: string, subject_name: string,
  *   role_id: string, role_name: string, starts_at: string, ends_at: string | null, retention_access: boolean }} GrantEvent
  */
@@ -43,13 +44,22 @@
  */
 /** @typedef {{ name: string, title: string, tools: ToolInfo[] }} WorkspaceInfo */
 /**
- * A tool in a project (GET /api/projects/{name}/tools): usable only when on in the project and for the deployment.
+ * A tool in a project (GET /api/projects/{project_id}/tools): usable only when on in the project and for the deployment.
  * @typedef {{ name: string, title: string, workspace: string, enabled: boolean, enabled_globally: boolean,
  *   sends_data_out: boolean }} ProjectTool
  */
 
-/** @param {string} name */
-export const projectPath = (name) => `/api/projects/${encodeURIComponent(name)}`;
+/**
+ * The API path of a project.
+ * @param {string} projectId
+ */
+export const projectPath = (projectId) => `/api/projects/${encodeURIComponent(projectId)}`;
+
+/**
+ * The page of a project in Settings › Projects.
+ * @param {string} projectId
+ */
+export const projectSettingsPath = (projectId) => `/settings/projects?open=${encodeURIComponent(projectId)}`;
 
 /** @type {Record<GrantStatus, string>} */
 export const GRANT_STATUS_LABELS = { current: 'Current', scheduled: 'Scheduled', ended: 'Ended', revoked: 'Revoked' };

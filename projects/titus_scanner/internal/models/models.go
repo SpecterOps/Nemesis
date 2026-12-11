@@ -4,9 +4,9 @@ package models
 // It identifies a file in MinIO to be scanned for secrets.
 type TitusInput struct {
 	ObjectID string `json:"object_id"`
-	// Project is the file's project (its name): which key the object is encrypted with, and the project the results
+	// ProjectID is the file's project (its UUID): which key the object is encrypted with, and the project the results
 	// go to. Required.
-	Project    string `json:"project"`
+	ProjectID  string `json:"project_id"`
 	WorkflowID string `json:"workflow_id"`
 	// OriginalPath is used only to recognise archives by their extension; it is never logged.
 	OriginalPath string `json:"original_path"`

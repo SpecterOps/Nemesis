@@ -16,13 +16,13 @@ logger = get_logger(__name__)
 
 
 async def _retry_state_keys_for_chromekey_after_decrypt(
-    source: str, chromekey: bytes, asyncpg_pool: asyncpg.Pool, project: str
+    source: str, chromekey: bytes, asyncpg_pool: asyncpg.Pool, project_id: UUID
 ):
     """Helper to retry the project's state key decryption after a chromekey is decrypted.
 
     Import is done here to avoid circular dependency issues.
     """
-    return await retry_decrypt_state_keys_for_chromekey(source, chromekey, asyncpg_pool, project=project)
+    return await retry_decrypt_state_keys_for_chromekey(source, chromekey, asyncpg_pool, project_id=project_id)
 
 
 async def retry_decrypt_chrome_key(chrome_key_id: int, dpapi_manager: DpapiManager, asyncpg_pool: asyncpg.Pool) -> dict:
@@ -46,7 +46,7 @@ async def retry_decrypt_chrome_key(chrome_key_id: int, dpapi_manager: DpapiManag
     async with asyncpg_pool.acquire() as conn:
         row = await conn.fetchrow(
             """
-            SELECT id, project, source, key_masterkey_guid, key_bytes_enc,
+            SELECT id, project_id, source, key_masterkey_guid, key_bytes_enc,
                    key_bytes_dec, key_is_decrypted
             FROM chromium.chrome_keys
             WHERE id = $1
@@ -60,7 +60,7 @@ async def retry_decrypt_chrome_key(chrome_key_id: int, dpapi_manager: DpapiManag
 
         _record_id = row["id"]
         # The chromekey is only decrypted with, and only unlocks, its own project's keys
-        chrome_key_project = row["project"]
+        chrome_key_project = row["project_id"]
         source = row["source"]
         _key_masterkey_guid = row["key_masterkey_guid"]
         key_bytes_enc = row["key_bytes_enc"]
@@ -77,7 +77,7 @@ async def retry_decrypt_chrome_key(chrome_key_id: int, dpapi_manager: DpapiManag
             dpapi_blob = Blob.from_bytes(key_bytes_enc)
             try:
                 decrypted_blob = await dpapi_manager.decrypt_blob(
-                    dpapi_blob, entropy=cng_key_blob_entropy, project=chrome_key_project
+                    dpapi_blob, entropy=cng_key_blob_entropy, project_id=chrome_key_project
                 )
                 if decrypted_blob:
                     # Check for BCRYPT_KEY_DATA_BLOB and log details
@@ -151,13 +151,13 @@ async def retry_decrypt_chrome_keys_for_masterkey(
     asyncpg_pool: asyncpg.Pool,
     masterkey_type: str | None = None,
     *,
-    project: str,
+    project_id: UUID,
 ) -> dict:
     """Find the project's chrome_keys waiting for this masterkey and try to decrypt them.
 
     Args:
         masterkey_guid: The GUID of the newly available masterkey
-        project: Project the masterkey belongs to; only that project's chrome_keys are retried
+        project_id: ID of the project the masterkey belongs to; only that project's chrome_keys are retried
         dpapi_manager: DpapiManager instance for decryption
         asyncpg_pool: Async Postgres connection pool
         masterkey_type: Optional masterkey type ('system', 'user', 'unknown') for optimization
@@ -186,9 +186,9 @@ async def retry_decrypt_chrome_keys_for_masterkey(
             # SYSTEM keys are used for chrome_keys, but if type is unknown, still try
             query = """
                 SELECT DISTINCT id FROM chromium.chrome_keys
-                WHERE key_masterkey_guid = $1 AND key_is_decrypted = FALSE AND project = $2
+                WHERE key_masterkey_guid = $1 AND key_is_decrypted = FALSE AND project_id = $2
             """
-            chrome_key_rows = await conn.fetch(query, str(masterkey_guid), project)
+            chrome_key_rows = await conn.fetch(query, str(masterkey_guid), project_id)
             chrome_key_ids = [row["id"] for row in chrome_key_rows]
 
         logger.debug(

@@ -7,8 +7,8 @@ secrets.
 `test_canary.py` creates a project whose **name is a marker**, then uploads files whose **names, paths, source host,
 user directory, content and an embedded GitHub-shaped secret** are markers too, several of them built to fail (a
 broken zip, PDF, docx, KeePass database, PE and Chrome `Login Data`). It also sends requests that fail with the
-markers in them (an old `?name=` download, a missing project in the path and in `X-Nemesis-Project`, bad upload
-metadata). With `NEMESIS_CANARY_LLM=1` it runs the text summarizer and asks the chatbot about the markers. It waits for
+markers in them (an old `?name=` download, the project's name where its id belongs: in the path, in
+`X-Nemesis-Project` and in the upload metadata's `project_id`, a lookup of the project by name, bad upload metadata). With `NEMESIS_CANARY_LLM=1` it runs the text summarizer and asks the chatbot about the markers. It waits for
 the workflows, lets logs and spans settle, then searches for every marker in:
 
 | Where | When |

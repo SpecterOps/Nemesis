@@ -239,7 +239,12 @@ def get_os_user_and_host_string() -> str:
 @click.option("-w", "--workers", default=10, help="Number of worker threads", show_default=True)
 @token_option
 @click.option("-s", "--source", default=None, help="Source name for metadata (e.g., 'host://HOST1')", show_default=True)
-@click.option("-j", "--project", required=True, help="Project to submit to: it must exist and the token must reach it")
+@click.option(
+    "-j",
+    "--project",
+    required=True,
+    help="Project to submit to, by name or id: it must exist and the token must reach it",
+)
 @click.option(
     "-a",
     "--agent-id",
@@ -354,7 +359,12 @@ def submit(
 @click.option("--debug", is_flag=True, help="Enable debug logging")
 @click.option("-h", "--host", default="0.0.0.0:7443", help="Host and port in format HOST:PORT", show_default=True)
 @token_option
-@click.option("-j", "--project", required=True, help="Project to submit to: it must exist and the token must reach it")
+@click.option(
+    "-j",
+    "--project",
+    required=True,
+    help="Project to submit to, by name or id: it must exist and the token must reach it",
+)
 @click.option("-s", "--source", default=None, help="Source name for metadata (e.g., 'host://HOST1')")
 @click.option(
     "--agent-id", default=("monitor" + get_os_user_and_host_string()), help="Agent ID for metadata", show_default=True

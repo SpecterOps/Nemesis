@@ -1,9 +1,11 @@
 """mcp/filters.py: the shared filter vocabulary and the parameterised SQL it produces."""
 
 from datetime import UTC, datetime, timedelta, timezone
+from uuid import UUID
 
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import TypeAdapter, ValidationError
 from web_api.mcp import filters
 from web_api.mcp.filters import (
     COOKIES,
@@ -22,6 +24,7 @@ from web_api.mcp.filters import (
 
 T0 = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
 T1 = T0 + timedelta(days=1)
+ALPHA = UUID("00000000-0000-0000-0000-0000000a1fa0")
 
 
 def built(table, **given):
@@ -39,15 +42,22 @@ def test_no_filters_means_no_conditions():
 
 def test_every_filter_on_files_is_one_parameterised_condition():
     where = built(
-        FILES, project="alpha", source="WS01", agent_id="a1", path="Users", start_time=T0, end_time=T1, created_after=T0
+        FILES,
+        project_id=ALPHA,
+        source="WS01",
+        agent_id="a1",
+        path="Users",
+        start_time=T0,
+        end_time=T1,
+        created_after=T0,
     )
     assert where.sql() == (
-        "(fe.project = %(p0)s) AND (fe.source ILIKE %(p1)s ESCAPE '\\') AND (fe.agent_id = %(p2)s) AND "
+        "(fe.project_id = %(p0)s) AND (fe.source ILIKE %(p1)s ESCAPE '\\') AND (fe.agent_id = %(p2)s) AND "
         "(fe.path ILIKE %(p3)s ESCAPE '\\') AND (fe.timestamp >= %(p4)s) AND (fe.timestamp <= %(p5)s) AND "
         "(fe.created_at > %(p6)s)"
     )
     assert where.params == {
-        "p0": "alpha",
+        "p0": ALPHA,
         "p1": "%WS01%",
         "p2": "a1",
         "p3": "%Users%",
@@ -66,15 +76,17 @@ def test_created_after_is_exclusive_and_on_the_insert_time(table, expected_colum
     assert where.sql() == f"({expected_column} > %(p0)s)"
 
 
-def test_findings_reach_project_and_source_through_the_file_join_and_path_through_their_own_copy():
-    where = built(FINDINGS, project="p", source="s", path="x")
+def test_findings_reach_project_id_and_source_through_the_file_join_and_path_through_their_own_copy():
+    where = built(FINDINGS, project_id=ALPHA, source="s", path="x")
     assert where.sql() == (
-        "(fe.project = %(p0)s) AND (fe.source ILIKE %(p1)s ESCAPE '\\') AND (f.file_path ILIKE %(p2)s ESCAPE '\\')"
+        "(fe.project_id = %(p0)s) AND (fe.source ILIKE %(p1)s ESCAPE '\\') AND (f.file_path ILIKE %(p2)s ESCAPE '\\')"
     )
 
 
 def test_browser_tables_use_their_own_columns():
-    assert built(LOGINS, project="p", start_time=T0).sql() == "(l.project = %(p0)s) AND (l.date_created >= %(p1)s)"
+    assert (
+        built(LOGINS, project_id=ALPHA, start_time=T0).sql() == "(l.project_id = %(p0)s) AND (l.date_created >= %(p1)s)"
+    )
     assert built(COOKIES, agent_id="a").sql() == "(c.agent_id = %(p0)s)"
 
 
@@ -97,7 +109,7 @@ def test_a_filter_the_table_does_not_have_is_an_error_naming_what_it_supports(ta
 
 def test_values_never_reach_the_sql_text():
     nasty = "x'; DROP TABLE files_enriched; --"
-    where = built(FILES, project=nasty, source=nasty, path=nasty, agent_id=nasty)
+    where = built(FILES, source=nasty, path=nasty, agent_id=nasty)
     assert "DROP" not in where.sql()
     assert nasty in where.params.values()
 
@@ -109,7 +121,7 @@ def test_like_wildcards_in_a_filter_are_literal():
 
 
 def test_blank_text_counts_as_not_given_and_text_is_stripped():
-    f = Filters(project="  ", source="", path=" x ")
+    f = Filters(source="", agent_id="  ", path=" x ")
     assert f.given() == {"path": "x"}
 
 
@@ -195,7 +207,17 @@ def test_choose_one_uses_the_default_for_nothing_and_checks_the_rest():
 
 
 def test_the_shared_parameter_types_describe_themselves_briefly():
-    for name in ("Project", "Source", "AgentId", "PathLike", "StartTime", "EndTime", "CreatedAfter", "Limit", "Cursor"):
+    for name in (
+        "ProjectId",
+        "Source",
+        "AgentId",
+        "PathLike",
+        "StartTime",
+        "EndTime",
+        "CreatedAfter",
+        "Limit",
+        "Cursor",
+    ):
         meta = getattr(filters, name).__metadata__[0]
         assert 0 < len(meta.description) < 100, name
 
@@ -204,3 +226,15 @@ def test_like_escape_is_the_file_browsers_function_not_a_copy():
     from web_api import file_browser_routes
 
     assert like_escape is file_browser_routes._like_escape
+
+
+@pytest.mark.parametrize("blank", [None, "", "  "])
+def test_a_blank_project_id_is_not_given(blank):
+    assert TypeAdapter(filters.ProjectId).validate_python(blank) is None
+
+
+def test_a_project_id_must_be_a_uuid():
+    adapter = TypeAdapter(filters.ProjectId)
+    assert adapter.validate_python(str(ALPHA)) == ALPHA
+    with pytest.raises(ValidationError):
+        adapter.validate_python("alpha")

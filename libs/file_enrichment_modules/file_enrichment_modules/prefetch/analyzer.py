@@ -80,7 +80,7 @@ rule Windows_Prefetch_File
                 file_bytes = f.read(min(file_enriched.size, 1000))
         else:
             file_bytes = await self.storage.download_bytes(
-                object_id, length=min(file_enriched.size, 1000), project=file_enriched.project
+                object_id, length=min(file_enriched.size, 1000), project_id=file_enriched.project_id
             )
 
         return len(self.yara_rule.scan(file_bytes).matching_rules) > 0
@@ -218,7 +218,7 @@ rule Windows_Prefetch_File
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", delete=False) as tmp:
                 tmp.write("\n".join(report_lines))
                 tmp.flush()
-                report_id = await self.storage.upload_file(tmp.name, project=file_enriched.project)
+                report_id = await self.storage.upload_file(tmp.name, project_id=file_enriched.project_id)
 
             result.transforms.append(
                 Transform(
@@ -248,7 +248,7 @@ rule Windows_Prefetch_File
             if file_path:
                 return await self._analyze_prefetch_file(file_path, file_enriched)
             else:
-                async with self.storage.download(object_id, project=file_enriched.project) as temp_file:
+                async with self.storage.download(object_id, project_id=file_enriched.project_id) as temp_file:
                     return await self._analyze_prefetch_file(temp_file.name, file_enriched)
 
         except Exception:

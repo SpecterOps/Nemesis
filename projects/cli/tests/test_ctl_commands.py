@@ -217,6 +217,21 @@ def test_build_rejected_for_stop_and_clean(checkout, calls):
     assert calls == []
 
 
+def test_seed_writes_the_development_accounts_on_a_dev_start_only(checkout, calls, spawned):
+    (checkout / ".env").write_text('HASURA_ADMIN_SECRET="x"\nLITELLM_SALT_KEY="y"\nLITELLM_ADMIN_PASSWORD="z"\n')
+    (checkout / "projects" / "frontend" / "public").mkdir(parents=True)
+    result = invoke("start", "dev", "--seed", "--project-dir", str(checkout))
+    assert result.exit_code == 0, result.output
+    up = [env for argv, env in calls if argv[:2] == ["docker", "compose"] and "up" in argv]
+    assert up and all(env.get("NEMESIS_DEV_ACCOUNTS") == "true" for env in up)
+    [(_, watcher)] = spawned  # a rebuild by the watcher seeds them too
+    assert watcher["NEMESIS_DEV_ACCOUNTS"] == "true"
+
+    result = invoke("start", "prod", "--seed", "--project-dir", str(checkout))
+    assert result.exit_code == 2
+    assert "only be used with 'start dev'" in result.output
+
+
 def test_config_build_ignored_by_stop(checkout, calls):
     write_toml(checkout / "nemesis.toml", "[deploy]\nbuild = true\n")
     assert invoke("stop", "prod", "--project-dir", str(checkout)).exit_code == 0

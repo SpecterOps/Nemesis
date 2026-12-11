@@ -77,7 +77,7 @@ rule Detect_Slack_RootState {
             # Fallback to downloading the file itself
             num_bytes = file_enriched.size if file_enriched.size < self.size_limit else self.size_limit
             file_bytes = await self.storage.download_bytes(
-                file_enriched.object_id, length=num_bytes, project=file_enriched.project
+                file_enriched.object_id, length=num_bytes, project_id=file_enriched.project_id
             )
 
         should_run = len(self.yara_rule.scan(file_bytes).matching_rules) > 0
@@ -136,7 +136,7 @@ rule Detect_Slack_RootState {
 
                 tmp_workspaces_csv.flush()
                 workspaces_csv_id = await self.storage.upload_file(
-                    tmp_workspaces_csv.name, project=file_enriched.project
+                    tmp_workspaces_csv.name, project_id=file_enriched.project_id
                 )
 
                 transforms.append(
@@ -209,7 +209,9 @@ rule Detect_Slack_RootState {
                     )
 
                 tmp_downloads_csv.flush()
-                downloads_csv_id = await self.storage.upload_file(tmp_downloads_csv.name, project=file_enriched.project)
+                downloads_csv_id = await self.storage.upload_file(
+                    tmp_downloads_csv.name, project_id=file_enriched.project_id
+                )
 
                 transforms.append(
                     Transform(
@@ -246,7 +248,9 @@ rule Detect_Slack_RootState {
             if file_path:
                 return await self._analyze_slack_root_state(file_path, file_enriched)
             else:
-                async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
+                async with self.storage.download(
+                    file_enriched.object_id, project_id=file_enriched.project_id
+                ) as temp_file:
                     return await self._analyze_slack_root_state(temp_file.name, file_enriched)
 
         except Exception:

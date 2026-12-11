@@ -2,7 +2,6 @@ import asyncio
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -34,7 +33,7 @@ logger = get_logger(__name__)
 #   active -> expunging_raw -> raw_expunged -> expunging_retained -> expunged
 
 # The tables that hold project data come from common.data_registry, which a test keeps complete against the schema.
-# Rows are deleted by their project column, in the registry's order; project_keys has a step of its own.
+# Rows are deleted by their project_id column, in the registry's order; project_keys has a step of its own.
 PROJECT_TABLES = project_tables()
 KEY_TABLES = project_tables(own_step=True)
 ALL_PROJECT_TABLES = PROJECT_TABLES + KEY_TABLES
@@ -104,12 +103,6 @@ class ScratchRemains(StepIncomplete): ...
 class DataRemains(StepIncomplete): ...
 
 
-@dataclass(frozen=True)
-class Project:
-    name: str
-    id: UUID
-
-
 async def get_db_pool():
     """Get the global database connection pool."""
     global db_pool
@@ -151,18 +144,18 @@ async def claim_due_projects() -> None:
 
 
 async def get_projects_in_state(state: str) -> list[asyncpg.Record]:
-    """The projects (name, id) in a stored state."""
+    """The ids of the projects in a stored state."""
     pool = await get_db_pool()
     async with pool.acquire() as conn:
-        return await conn.fetch("SELECT name, id FROM projects WHERE state = $1 ORDER BY name", state)
+        return await conn.fetch("SELECT id FROM projects WHERE state = $1 ORDER BY created_at, id", state)
 
 
 # --- rows ---
 
 
-async def delete_project_rows(project: str | None, tables: tuple[str, ...] = PROJECT_TABLES) -> int | None:
+async def delete_project_rows(project_id: UUID | None, tables: tuple[str, ...] = PROJECT_TABLES) -> int | None:
     """
-    Delete a project's rows (every project's when ``project`` is None) from TABLES, in batches.
+    Delete a project's rows (every project's when ``project_id`` is None) from TABLES, in batches.
 
     Returns the number of rows deleted, or None if a table failed (the rest are still attempted).
     """
@@ -175,8 +168,8 @@ async def delete_project_rows(project: str | None, tables: tuple[str, ...] = PRO
                 async with pool.acquire() as conn:
                     result = await conn.execute(
                         f"DELETE FROM {table} WHERE ctid = ANY (ARRAY("  # noqa: S608  # constant names
-                        f"SELECT ctid FROM {table} WHERE $1::text IS NULL OR project = $1 LIMIT $2))",
-                        project,
+                        f"SELECT ctid FROM {table} WHERE $1::uuid IS NULL OR project_id = $1 LIMIT $2))",
+                        project_id,
                         DELETE_BATCH_ROWS,
                     )
                 batch = int(result.split()[-1])
@@ -200,13 +193,13 @@ async def vacuum_tables(tables: tuple[str, ...]) -> None:
             logger.warning("Could not vacuum a table after deleting project rows", table=table)
 
 
-async def tables_with_rows(project: str) -> list[str]:
+async def tables_with_rows(project_id: UUID) -> list[str]:
     """The project-data tables that still hold a row of the project: the check that a deletion reached everything."""
     pool = await get_db_pool()
     remaining = []
     async with pool.acquire() as conn:
         for table in ALL_PROJECT_TABLES:
-            if await conn.fetchval(f"SELECT EXISTS (SELECT 1 FROM {table} WHERE project = $1)", project):  # noqa: S608
+            if await conn.fetchval(f"SELECT EXISTS (SELECT 1 FROM {table} WHERE project_id = $1)", project_id):  # noqa: S608
                 remaining.append(table)
     return remaining
 
@@ -219,14 +212,14 @@ def expunge_services() -> tuple[str, ...]:
     return EXPUNGE_SERVICES + (LLM_EXPUNGE_SERVICES if settings.llm_enabled else ())
 
 
-async def ask_services(project: Project) -> dict[str, ExpungeResult]:
+async def ask_services(project_id: UUID) -> dict[str, ExpungeResult]:
     """Ask every service to drop what it holds of the project; their answers say what is left. A service that doesn't
     answer fails the step (it is asked again on the next run)."""
     port = get_settings().dapr_http_port
     answers: dict[str, ExpungeResult] = {}
     for app_id in expunge_services():
         try:
-            answers[app_id] = await asyncio.to_thread(invoke_expunge, app_id, project.name, project.id, port)
+            answers[app_id] = await asyncio.to_thread(invoke_expunge, app_id, project_id, port)
         except ExpungeCallError as e:
             raise ServiceUnanswered(str(e)) from e
     return answers
@@ -238,24 +231,24 @@ def _dapr_state_pattern(project_id: UUID) -> str:
     return f"%{project_id}%"
 
 
-async def dapr_state_rows(project: Project) -> bool:
+async def dapr_state_rows(project_id: UUID) -> bool:
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         return bool(
             await conn.fetchval(
-                "SELECT EXISTS (SELECT 1 FROM dapr_state WHERE key LIKE $1)", _dapr_state_pattern(project.id)
+                "SELECT EXISTS (SELECT 1 FROM dapr_state WHERE key LIKE $1)", _dapr_state_pattern(project_id)
             )
         )
 
 
-async def step_cancel_workflows(project: Project) -> None:
-    answers = await ask_services(project)
+async def step_cancel_workflows(project_id: UUID) -> None:
+    answers = await ask_services(project_id)
     if any(answer.workflows for answer in answers.values()):
         raise WorkflowsRemain("a service still has workflows of the project")
     # Backstop: whatever state the workflows' owners left behind
     pool = await get_db_pool()
     async with pool.acquire() as conn:
-        await conn.execute("DELETE FROM dapr_state WHERE key LIKE $1", _dapr_state_pattern(project.id))
+        await conn.execute("DELETE FROM dapr_state WHERE key LIKE $1", _dapr_state_pattern(project_id))
 
 
 # --- queues ---
@@ -265,16 +258,16 @@ async def _management() -> RabbitMQManagement:
     return RabbitMQManagement(await get_rabbitmq_auth_header())
 
 
-def _drain_queues(mq: RabbitMQManagement, project: Project) -> None:
+def _drain_queues(mq: RabbitMQManagement, project_id: UUID) -> None:
     """(blocking) Remove the project's messages from the queues nobody consumes (dead letters, a stopped service's),
     and wait until each consumed queue has been seen empty."""
     mq.ensure_dlq_policy()
     busy: set[str] = set()
     for queue in mq.queues():
         if queue.is_dead_letter or queue.consumers == 0:
-            removed = mq.drain_project(queue, project.name)
+            removed = mq.drain_project(queue, project_id)
             if removed:
-                logger.info("Removed an expunged project's queued messages", project_id=str(project.id), count=removed)
+                logger.info("Removed an expunged project's queued messages", project_id=str(project_id), count=removed)
         elif queue.messages:
             busy.add(queue.name)
     deadline = time.monotonic() + QUEUE_WAIT_SECONDS
@@ -284,7 +277,7 @@ def _drain_queues(mq: RabbitMQManagement, project: Project) -> None:
             if queue is None or queue.messages == 0:
                 busy.discard(name)
             elif queue.consumers == 0:
-                mq.drain_project(queue, project.name)
+                mq.drain_project(queue, project_id)
                 busy.discard(name)
         if busy and time.monotonic() >= deadline:
             raise QueuesBusy("a consumed queue was not seen empty")
@@ -292,17 +285,17 @@ def _drain_queues(mq: RabbitMQManagement, project: Project) -> None:
             time.sleep(QUEUE_POLL_SECONDS)
 
 
-async def step_queues(project: Project) -> None:
+async def step_queues(project_id: UUID) -> None:
     try:
-        await asyncio.to_thread(_drain_queues, await _management(), project)
+        await asyncio.to_thread(_drain_queues, await _management(), project_id)
     except ManagementError as e:
         raise QueuesUnreachable(str(e)) from e
 
 
-def _queued_messages(mq: RabbitMQManagement, project: Project) -> bool:
+def _queued_messages(mq: RabbitMQManagement, project_id: UUID) -> bool:
     """(blocking) Whether a queue nobody consumes still holds a message of the project."""
     return any(
-        mq.count_project_messages(queue, project.name)
+        mq.count_project_messages(queue, project_id)
         for queue in mq.queues()
         if queue.is_dead_letter or queue.consumers == 0
     )
@@ -311,21 +304,21 @@ def _queued_messages(mq: RabbitMQManagement, project: Project) -> bool:
 # --- the other steps ---
 
 
-async def step_rows(project: Project) -> None:
-    if await delete_project_rows(project.name) is None:
+async def step_rows(project_id: UUID) -> None:
+    if await delete_project_rows(project_id) is None:
         raise DataRemains("a table could not be deleted from")
     await vacuum_tables(PROJECT_TABLES)
 
 
-async def step_objects(project: Project) -> None:
+async def step_objects(project_id: UUID) -> None:
     """Delete everything under the project's prefix until two listings OBJECT_SETTLE_SECONDS apart find nothing."""
     empty_listings = 0
     for round_num in range(OBJECT_ROUNDS):
-        deleted, failed = await _storage().delete_project_objects(project.id)
+        deleted, failed = await _storage().delete_project_objects(project_id)
         if failed:
             raise ObjectsRemain("some objects could not be deleted")
         if deleted:
-            logger.info("Deleted the project's stored objects", project_id=str(project.id), count=deleted)
+            logger.info("Deleted the project's stored objects", project_id=str(project_id), count=deleted)
         empty_listings = 0 if deleted else empty_listings + 1
         if empty_listings == 2:
             return
@@ -334,14 +327,14 @@ async def step_objects(project: Project) -> None:
     raise ObjectsRemain("objects kept appearing under the project's prefix")
 
 
-async def step_key(project: Project) -> None:
+async def step_key(project_id: UUID) -> None:
     """Destroy the project's object key: whatever copy of its objects is left anywhere can't be read any more."""
-    if await delete_project_rows(project.name, KEY_TABLES) is None:
+    if await delete_project_rows(project_id, KEY_TABLES) is None:
         raise DataRemains("the project's key could not be deleted")
 
 
-async def step_scratch(project: Project) -> None:
-    answers = await ask_services(project)
+async def step_scratch(project_id: UUID) -> None:
+    answers = await ask_services(project_id)
     if any(answer.scratch for answer in answers.values()):
         raise ScratchRemains("a service still has scratch files of the project")
     if any(answer.workflows for answer in answers.values()):
@@ -350,28 +343,28 @@ async def step_scratch(project: Project) -> None:
 
 # Every store of project data outside the tables (common.data_registry.STORES), and how to tell that nothing of a
 # project is left in it. A test keeps this complete.
-async def _objects_left(project: Project) -> bool:
-    return await _storage().project_has_objects(project.id)
+async def _objects_left(project_id: UUID) -> bool:
+    return await _storage().project_has_objects(project_id)
 
 
-async def _workflow_state_left(project: Project) -> bool:
-    if await dapr_state_rows(project):
+async def _workflow_state_left(project_id: UUID) -> bool:
+    if await dapr_state_rows(project_id):
         return True
-    return any(answer.workflows for answer in (await ask_services(project)).values())
+    return any(answer.workflows for answer in (await ask_services(project_id)).values())
 
 
-async def _queued_left(project: Project) -> bool:
+async def _queued_left(project_id: UUID) -> bool:
     try:
-        return await asyncio.to_thread(_queued_messages, await _management(), project)
+        return await asyncio.to_thread(_queued_messages, await _management(), project_id)
     except ManagementError as e:
         raise QueuesUnreachable(str(e)) from e
 
 
-async def _scratch_left(project: Project) -> bool:
-    return any(answer.scratch for answer in (await ask_services(project)).values())
+async def _scratch_left(project_id: UUID) -> bool:
+    return any(answer.scratch for answer in (await ask_services(project_id)).values())
 
 
-STORE_CHECKS: dict[StoreKind, Callable[[Project], Awaitable[bool]]] = {
+STORE_CHECKS: dict[StoreKind, Callable[[UUID], Awaitable[bool]]] = {
     StoreKind.OBJECTS: _objects_left,
     StoreKind.WORKFLOW_STATE: _workflow_state_left,
     StoreKind.QUEUES: _queued_left,
@@ -379,23 +372,23 @@ STORE_CHECKS: dict[StoreKind, Callable[[Project], Awaitable[bool]]] = {
 }
 
 
-async def stores_with_data(project: Project) -> list[str]:
+async def stores_with_data(project_id: UUID) -> list[str]:
     """Every table and store that still holds something of the project (empty: the expunge reached everything)."""
-    left = list(await tables_with_rows(project.name))
+    left = list(await tables_with_rows(project_id))
     for store in STORES:
-        if await STORE_CHECKS[store.kind](project):
+        if await STORE_CHECKS[store.kind](project_id):
             left.append(store.kind.value)
     return left
 
 
-async def step_verify(project: Project) -> None:
-    left = await stores_with_data(project)
+async def step_verify(project_id: UUID) -> None:
+    left = await stores_with_data(project_id)
     if left:
-        logger.error("Project data is left after its expunge; retrying", project_id=str(project.id), stores=left)
+        logger.error("Project data is left after its expunge; retrying", project_id=str(project_id), stores=left)
         raise DataRemains("data of the project is left")
 
 
-STEPS: dict[str, Callable[[Project], Awaitable[None]]] = {
+STEPS: dict[str, Callable[[UUID], Awaitable[None]]] = {
     "cancel_workflows": step_cancel_workflows,
     "queues": step_queues,
     "rows": step_rows,
@@ -409,43 +402,43 @@ STEPS: dict[str, Callable[[Project], Awaitable[None]]] = {
 # --- the run record ---
 
 
-async def start_attempt(project: str, stage: str) -> asyncpg.Record:
+async def start_attempt(project_id: UUID, stage: str) -> asyncpg.Record:
     """Count the attempt and return the run (its step, attempts and when the stage was due)."""
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         return await conn.fetchrow(
             """
             WITH run AS (
-                INSERT INTO project_expunge_runs (project, stage, attempts, step) VALUES ($1, $2, 1, $3)
-                ON CONFLICT (project, stage) DO UPDATE SET attempts = project_expunge_runs.attempts + 1
+                INSERT INTO project_expunge_runs (project_id, stage, attempts, step) VALUES ($1, $2, 1, $3)
+                ON CONFLICT (project_id, stage) DO UPDATE SET attempts = project_expunge_runs.attempts + 1
                 RETURNING step, attempts
             )
             SELECT run.step, run.attempts,
                    CASE WHEN $2 = 'raw' THEN l.raw_expunge_at ELSE l.retained_expunge_at END AS due_at
-            FROM run, project_lifecycle l WHERE l.name = $1
+            FROM run, project_lifecycle l WHERE l.id = $1
             """,
-            project,
+            project_id,
             stage,
             EXPUNGE_STEPS[0],
         )
 
 
-async def record_step(project: str, stage: str, step: str) -> None:
+async def record_step(project_id: UUID, stage: str, step: str) -> None:
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         await conn.execute(
-            "UPDATE project_expunge_runs SET step = $3 WHERE project = $1 AND stage = $2", project, stage, step
+            "UPDATE project_expunge_runs SET step = $3 WHERE project_id = $1 AND stage = $2", project_id, stage, step
         )
 
 
-async def record_failure(project: str, stage: str, error_class: str) -> None:
+async def record_failure(project_id: UUID, stage: str, error_class: str) -> None:
     """Only the kind of failure is kept: a message could carry file names or paths."""
     try:
         pool = await get_db_pool()
         async with pool.acquire() as conn:
             await conn.execute(
-                "UPDATE project_expunge_runs SET last_error_class = $3 WHERE project = $1 AND stage = $2",
-                project,
+                "UPDATE project_expunge_runs SET last_error_class = $3 WHERE project_id = $1 AND stage = $2",
+                project_id,
                 stage,
                 error_class,
             )
@@ -453,18 +446,18 @@ async def record_failure(project: str, stage: str, error_class: str) -> None:
         logger.exception(message="Error recording the expunge failure")
 
 
-async def finish_stage(project: str, stage: str, expunging: str, done: str) -> None:
+async def finish_stage(project_id: UUID, stage: str, expunging: str, done: str) -> None:
     """Record the stage as verified and move the project on, together."""
     pool = await get_db_pool()
     async with pool.acquire() as conn, conn.transaction():
         await conn.execute(
             "UPDATE project_expunge_runs SET finished_at = now(), verified_at = now(), last_error_class = NULL, "
-            "step = $3 WHERE project = $1 AND stage = $2",
-            project,
+            "step = $3 WHERE project_id = $1 AND stage = $2",
+            project_id,
             stage,
             STEP_DONE,
         )
-        await conn.execute("UPDATE projects SET state = $3 WHERE name = $1 AND state = $2", project, expunging, done)
+        await conn.execute("UPDATE projects SET state = $3 WHERE id = $1 AND state = $2", project_id, expunging, done)
 
 
 def _lock_key(project_id: UUID) -> int:
@@ -472,7 +465,7 @@ def _lock_key(project_id: UUID) -> int:
     return int.from_bytes(project_id.bytes[:8], "big", signed=True)
 
 
-async def expunge_project(project: str, project_id: UUID, stage: str) -> bool:
+async def expunge_project(project_id: UUID, stage: str) -> bool:
     """
     Delete everything a project holds, for one stage ('raw' or 'retained'), step by step (EXPUNGE_STEPS), and record
     the stage as verified once every table and store reports nothing of the project left. No data is classed as
@@ -483,7 +476,6 @@ async def expunge_project(project: str, project_id: UUID, stage: str) -> bool:
     Returns True once the stage is finished and verified.
     """
     expunging, done = ("expunging_raw", "raw_expunged") if stage == "raw" else ("expunging_retained", "expunged")
-    target = Project(project, project_id)
     # Logs name a project by its id: names can identify a client
     pid = str(project_id)
     pool = await get_db_pool()
@@ -492,17 +484,17 @@ async def expunge_project(project: str, project_id: UUID, stage: str) -> bool:
             logger.info("Project expunge already running elsewhere", project_id=pid, stage=stage)
             return False
         try:
-            run = await start_attempt(project, stage)
+            run = await start_attempt(project_id, stage)
             step = run["step"] if run["step"] in EXPUNGE_STEPS else EXPUNGE_STEPS[0]
             try:
                 for name in EXPUNGE_STEPS[EXPUNGE_STEPS.index(step) :]:
-                    await STEPS[name](target)
+                    await STEPS[name](project_id)
                     following = EXPUNGE_STEPS[EXPUNGE_STEPS.index(name) + 1 :]
                     if following:
-                        await record_step(project, stage, following[0])
-                await finish_stage(project, stage, expunging, done)
+                        await record_step(project_id, stage, following[0])
+                await finish_stage(project_id, stage, expunging, done)
             except Exception as e:
-                await record_failure(project, stage, type(e).__name__)
+                await record_failure(project_id, stage, type(e).__name__)
                 _report_failure(e, run, pid, stage)
                 return False
         finally:
@@ -576,7 +568,7 @@ async def run_cleanup_job(wipe_all: bool = False):
                 await claim_due_projects()
                 for state, stage in (("expunging_raw", "raw"), ("expunging_retained", "retained")):
                     for record in await get_projects_in_state(state):
-                        await expunge_project(record["name"], record["id"], stage)
+                        await expunge_project(record["id"], stage)
 
             logger.info("Cleanup completed!")
 

@@ -86,10 +86,11 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ValidationError
 from starlette.concurrency import run_in_threadpool
 from web_api import image_preview
+from web_api.auth import devseed, sso
 from web_api.auth import service as auth_service
 from web_api.auth.deps import authenticator
 from web_api.auth.operations import router as operations_router
-from web_api.auth.routes import check_sso_at_startup
+from web_api.auth.routes import check_sso_at_startup, sso_config
 from web_api.auth.routes import router as auth_router
 from web_api.connectors.routes import connections_for
 from web_api.connectors.routes import router as connectors_router
@@ -116,6 +117,7 @@ from web_api.models.responses import (
     EnrichmentResponse,
     EnrichmentsListResponse,
     FailedWorkflowsResponse,
+    FileProjectResponse,
     LLMSynthesisResponse,
     QueuesResponse,
     SingleQueueResponse,
@@ -214,6 +216,15 @@ def prepare_accounts(attempts: int = 30) -> None:
                     auth_service.ensure_bootstrap_admin(conn, settings.nemesis_user, settings.nemesis_password)
                 else:
                     logger.warning("NEMESIS_PASSWORD is not set: no bootstrap admin account was written")
+                if settings.nemesis_dev_accounts:
+                    devseed.seed(conn)
+                    logger.warning(
+                        "Development accounts and example projects written; each account's password is its name "
+                        "(NEMESIS_DEV_ACCOUNTS)"
+                    )
+                if settings.sso_enabled:
+                    for problem in sso.config_problems(conn, sso_config()):
+                        logger.error("Single sign-on will refuse sign-ins: fix the setting", problem=problem)
             return
         except psycopg.OperationalError:
             if attempt == attempts:
@@ -324,20 +335,20 @@ def require_llm() -> None:
 ASSISTANTS_OFF = "assistants_off"
 
 
-def _assistants_off_in(projects: list[str]) -> list[str]:
+def _assistants_off_in(project_ids: list[UUID]) -> list[UUID]:
     with get_db_pool().connection() as conn:
-        return tool_off_in(conn, ASSISTANTS.name, projects)
+        return tool_off_in(conn, ASSISTANTS.name, project_ids)
 
 
-async def require_assistants_on(project: str | None = None) -> None:
+async def require_assistants_on(project_id: UUID | None = None) -> None:
     """For work that sends project data to the LLM without an assistants permission of its own (report synthesis):
     409 assistants_off unless the AI assistants are on, for the deployment and in every project the request reads
-    (the active project, or each one the caller reaches; only PROJECT when the request narrows to it). The same
+    (the active project, or each one the caller reaches; only PROJECT_ID when the request narrows to it). The same
     condition as automated triage. Routes gated on an assistants permission need no more: those permissions only
     count where the tool is on."""
     principal = caller()
-    projects = sorted(p for p in principal.project_permissions if principal.reaches(p) and project in (None, p))
-    if await asyncio.to_thread(_assistants_off_in, projects):
+    project_ids = sorted(p for p in principal.project_permissions if principal.reaches(p) and project_id in (None, p))
+    if await asyncio.to_thread(_assistants_off_in, project_ids):
         raise HTTPException(status_code=409, detail=ASSISTANTS_OFF)
 
 
@@ -365,9 +376,9 @@ app.router.routes.append(nemesis_mcp.route())
 
 # An object is a submitted file, or something derived from one (a transform). Its project names the object's key.
 _OBJECT_VISIBLE = """
-    SELECT project FROM files_enriched WHERE object_id = %(id)s
-    UNION ALL SELECT project FROM files WHERE object_id = %(id)s
-    UNION ALL SELECT project FROM transforms WHERE transform_object_id = %(id)s
+    SELECT project_id FROM files_enriched WHERE object_id = %(id)s
+    UNION ALL SELECT project_id FROM files WHERE object_id = %(id)s
+    UNION ALL SELECT project_id FROM transforms WHERE transform_object_id = %(id)s
     LIMIT 1
 """
 
@@ -379,25 +390,25 @@ def _visible(sql: str, params: dict[str, Any]) -> bool:
         return bool(row and row[0])
 
 
-def _object_project(object_id: UUID) -> str | None:
+def _object_project(object_id: UUID) -> UUID | None:
     with user_db().connection() as conn, conn.cursor() as cur:
         cur.execute(_OBJECT_VISIBLE, {"id": object_id})
         row = cur.fetchone()
         return row[0] if row else None
 
 
-async def require_object(object_id: UUID, *permissions: Permission) -> str:
-    """The project of OBJECT_ID; 404 unless it is a file (or a file's transform) the caller can see. The same answer
+async def require_object(object_id: UUID, *permissions: Permission) -> UUID:
+    """The project id of OBJECT_ID; 404 unless it is a file (or a file's transform) the caller can see. The same answer
     as for an object that doesn't exist: an ID from another project tells the caller nothing. Then 403 unless the
     caller holds PERMISSIONS in the object's own project (a read that spans projects checks each object's)."""
-    project = await asyncio.to_thread(_object_project, object_id)
-    if project is None:
+    project_id = await asyncio.to_thread(_object_project, object_id)
+    if project_id is None:
         raise HTTPException(status_code=404, detail=f"File {object_id} not found")
     principal = caller()
-    missing = [p.value for p in permissions if not principal.has_in(project, p)]
+    missing = [p.value for p in permissions if not principal.has_in(project_id, p)]
     if missing:
         raise HTTPException(status_code=403, detail=f"Missing permission: {', '.join(missing)}")
-    return project
+    return project_id
 
 
 async def require_request_object(request: dict, *permissions: Permission) -> None:
@@ -416,31 +427,32 @@ async def require_container(container_id: UUID) -> None:
         raise HTTPException(status_code=404, detail="Container not found")
 
 
-def _project_phase(project: str) -> str | None:
-    """The project's phase (see the project_lifecycle view); None when it doesn't exist or isn't one of the
+def _project_phase(project_id: UUID) -> tuple[str, str] | None:
+    """The project's name and phase (see the project_lifecycle view); None when it doesn't exist or isn't one of the
     caller's."""
     with user_db().connection() as conn, conn.cursor() as cur:
-        cur.execute("SELECT phase FROM project_lifecycle WHERE name = %s", (project,))
+        cur.execute("SELECT name, phase FROM project_lifecycle WHERE id = %s", (project_id,))
         row = cur.fetchone()
-        return row[0] if row else None
+        return (row[0], row[1]) if row else None
 
 
-async def require_project(project: str, permission: Permission) -> None:
+async def require_project(project_id: UUID, permission: Permission) -> None:
     """Refuse a write to a project that doesn't exist or that the caller has no access to (403, one answer for
     both), where the caller doesn't hold PERMISSION (403), or that has ended (409). Writes name one project, and
     projects are created before data is submitted to them."""
     principal = caller()
-    phase = await asyncio.to_thread(_project_phase, project) if principal.reaches(project) else None
-    if phase is None:
+    found = await asyncio.to_thread(_project_phase, project_id) if principal.reaches(project_id) else None
+    if found is None:
         raise HTTPException(
             status_code=403,
-            detail=f"Project '{project}' does not exist or you have no access to it. A project manager creates "
+            detail=f"Project {project_id} does not exist or you have no access to it. A project manager creates "
             "projects and gives people access to them.",
         )
-    if not principal.has_in(project, permission):
-        raise HTTPException(status_code=403, detail=f"Missing permission in project '{project}': {permission.value}")
+    name, phase = found
+    if not principal.has_in(project_id, permission):
+        raise HTTPException(status_code=403, detail=f"Missing permission in project '{name}': {permission.value}")
     if phase != "active":
-        raise HTTPException(status_code=409, detail=f"Project '{project}' has ended and takes no new data")
+        raise HTTPException(status_code=409, detail=f"Project '{name}' has ended and takes no new data")
 
 
 # Upstream HTTP calls (Dapr service invocation, Traefik) use httpx.AsyncClient so a slow or hung
@@ -617,21 +629,21 @@ def normalize_path(path: str) -> str:
     Example:
     ```
     curl -k -H "Authorization: Bearer $NEMESIS_API_TOKEN" -F "file=@example.txt" \
-         -F 'metadata={"agent_id":"agent123","project":"proj1","timestamp":"2024-01-29T12:00:00Z","path":"/tmp/example.txt"}' \
+         -F 'metadata={"agent_id":"agent123","project_id":"00000000-0000-0000-0000-000000000001","timestamp":"2024-01-29T12:00:00Z","path":"/tmp/example.txt"}' \
          https://nemesis:7443/api/files
     ```
 
     Example:
     ```
     curl -k -H "Authorization: Bearer $NEMESIS_API_TOKEN" -F "file=@example.txt" \
-         -F 'metadata={"agent_id":"agent123","project":"proj1","path":"/tmp/example.txt"}' \
+         -F 'metadata={"agent_id":"agent123","project_id":"00000000-0000-0000-0000-000000000001","path":"/tmp/example.txt"}' \
          https://nemesis:7443/api/files
     ```
 
     Example with original file times and ownership:
     ```
     curl -k -H "Authorization: Bearer $NEMESIS_API_TOKEN" -F "file=@example.txt" \
-         -F 'metadata={"agent_id":"agent123","project":"proj1","path":"/tmp/example.txt","modification_time":"2024-01-28T09:15:00Z","security_info":{"owner":"alice","group":"staff","mode":33188}}' \
+         -F 'metadata={"agent_id":"agent123","project_id":"00000000-0000-0000-0000-000000000001","path":"/tmp/example.txt","modification_time":"2024-01-28T09:15:00Z","security_info":{"owner":"alice","group":"staff","mode":33188}}' \
          https://nemesis:7443/api/files
     ```
     """,
@@ -657,14 +669,14 @@ async def upload_file(
 
         # Validate before anything is written to storage
         validate_file_metadata(file_metadata)
-        await require_project(file_metadata.project, Permission.FILES_UPLOAD)
+        await require_project(file_metadata.project_id, Permission.FILES_UPLOAD)
 
         logger.debug("Received file upload request")
 
         try:
-            object_id = await storage.upload_uploadfile(file, project=file_metadata.project)
+            object_id = await storage.upload_uploadfile(file, project_id=file_metadata.project_id)
         except ProjectClosedError as e:
-            raise HTTPException(status_code=409, detail=f"Project '{file_metadata.project}' takes no new data") from e
+            raise HTTPException(status_code=409, detail="The project takes no new data") from e
         except Exception as e:
             # The object store refused the write or can't be reached (down, out of space): say so, not "error"
             logger.exception("The uploaded file could not be written to the object store")
@@ -676,7 +688,7 @@ async def upload_file(
             submission_id = await submit_file(file_model)
         except BaseException:
             # Publishing failed, so nothing will ever reference the uploaded object: remove it (best effort)
-            await _delete_orphaned_object(object_id, file_metadata.project)
+            await _delete_orphaned_object(object_id, file_metadata.project_id)
             raise
 
         logger.info("File metadata submitted", submission_id=str(submission_id), object_id=object_id)
@@ -697,20 +709,22 @@ async def upload_file(
 STORAGE_UNAVAILABLE = "File storage is unavailable or full; check the storage service"
 
 
-async def _delete_orphaned_object(object_id: UUID, project: str) -> None:
+async def _delete_orphaned_object(object_id: UUID, project_id: UUID) -> None:
     """Best-effort removal of an uploaded object whose submission failed."""
     try:
-        await storage.delete_object(object_id, project=project)
+        await storage.delete_object(object_id, project_id=project_id)
         logger.info("Deleted orphaned object after failed submission", object_id=object_id)
     except Exception:
         logger.exception("Failed to delete orphaned object", object_id=object_id)
 
 
 _OBJECT_PROJECT = """
-    SELECT project FROM files_enriched WHERE object_id = %(id)s
-    UNION SELECT project FROM files WHERE object_id = %(id)s
-    UNION SELECT fe.project FROM transforms t JOIN files_enriched fe ON fe.object_id = t.object_id
-        WHERE t.transform_object_id = %(id)s
+    SELECT o.project_id, p.name
+    FROM (SELECT project_id FROM files_enriched WHERE object_id = %(id)s
+          UNION SELECT project_id FROM files WHERE object_id = %(id)s
+          UNION SELECT fe.project_id FROM transforms t JOIN files_enriched fe ON fe.object_id = t.object_id
+              WHERE t.transform_object_id = %(id)s) o
+    JOIN projects p ON p.id = o.project_id
     LIMIT 1
 """
 
@@ -719,6 +733,7 @@ _OBJECT_PROJECT = """
     "/files/{object_id}/project",
     dependencies=[Depends(require(Permission.FILES_LIST))],
     tags=["files"],
+    response_model=FileProjectResponse,
     responses={404: {"model": ErrorResponse}},
     summary="Which project a file is in",
     description="The project of a file (or a file's transform) in any of the caller's projects, whatever project "
@@ -726,17 +741,17 @@ _OBJECT_PROJECT = """
     "for a file that doesn't exist when the file is in none of them.",
 )
 @any_project
-async def get_file_project(object_id: UUID = Path(..., description="The file's object ID")) -> dict[str, str]:
-    def lookup() -> str | None:
+async def get_file_project(object_id: UUID = Path(..., description="The file's object ID")) -> FileProjectResponse:
+    def lookup() -> tuple[UUID, str] | None:
         with user_db_any_project().connection() as conn, conn.cursor() as cur:
             cur.execute(_OBJECT_PROJECT, {"id": object_id})
             row = cur.fetchone()
-            return row[0] if row else None
+            return (row[0], row[1]) if row else None
 
-    project = await asyncio.to_thread(lookup)
-    if project is None:
+    found = await asyncio.to_thread(lookup)
+    if found is None:
         raise HTTPException(status_code=404, detail=f"File {object_id} not found")
-    return {"project": project}
+    return FileProjectResponse(project_id=found[0], project_name=found[1])
 
 
 @app.get(
@@ -765,11 +780,11 @@ async def download_file(
         saving = download
         # Viewing content needs files:View; saving it out of Nemesis needs files:Download as well
         needed = (Permission.FILES_VIEW, Permission.FILES_DOWNLOAD) if saving else (Permission.FILES_VIEW,)
-        project = await require_object(object_id, *needed)
-        if not await storage.check_file_exists(object_id, project=project):
+        project_id = await require_object(object_id, *needed)
+        if not await storage.check_file_exists(object_id, project_id=project_id):
             raise HTTPException(status_code=404, detail=f"File {object_id} not found")
 
-        file_data = await storage.get_object_stats(object_id, project=project)
+        file_data = await storage.get_object_stats(object_id, project_id=project_id)
 
         if not file_data:
             raise HTTPException(status_code=404, detail=f"File data for {object_id} not retrieved")
@@ -803,12 +818,14 @@ async def download_file(
             headers["X-Content-Type-Options"] = "nosniff"
 
         if is_range_request:
-            data = await storage.download_bytes(object_id, offset, length, project=project)
+            data = await storage.download_bytes(object_id, offset, length, project_id=project_id)
             headers["Content-Length"] = str(len(data))
             return Response(content=data, headers=headers, media_type=headers["Content-Type"])
 
         return StreamingResponse(
-            storage.download_stream(object_id, project=project), headers=headers, media_type=headers["Content-Type"]
+            storage.download_stream(object_id, project_id=project_id),
+            headers=headers,
+            media_type=headers["Content-Type"],
         )
 
     except HTTPException:
@@ -835,10 +852,10 @@ async def view_file_as_image(
     object_id: UUID = Path(..., description="Unique identifier of the file to show"),
 ):
     try:
-        project = await require_object(object_id, Permission.FILES_VIEW)
-        if not await storage.check_file_exists(object_id, project=project):
+        project_id = await require_object(object_id, Permission.FILES_VIEW)
+        if not await storage.check_file_exists(object_id, project_id=project_id):
             raise HTTPException(status_code=404, detail=f"File {object_id} not found")
-        file_data = await storage.get_object_stats(object_id, project=project)
+        file_data = await storage.get_object_stats(object_id, project_id=project_id)
         if not file_data or not file_data.size:
             raise HTTPException(status_code=404, detail=f"File data for {object_id} not retrieved")
         if file_data.size > DOWNLOAD_SIZE_LIMIT_MB * 1024 * 1024:
@@ -848,12 +865,12 @@ async def view_file_as_image(
             )
 
         head = await storage.download_bytes(
-            object_id, 0, min(image_preview.SNIFF_BYTES, file_data.size), project=project
+            object_id, 0, min(image_preview.SNIFF_BYTES, file_data.size), project_id=project_id
         )
         content_type = image_preview.preview_content_type(head, request.headers.get("sec-fetch-dest"))
         headers = {**image_preview.PREVIEW_HEADERS, "Content-Type": content_type}
         return StreamingResponse(
-            storage.download_stream(object_id, project=project), headers=headers, media_type=content_type
+            storage.download_stream(object_id, project_id=project_id), headers=headers, media_type=content_type
         )
 
     except HTTPException:
@@ -894,7 +911,7 @@ async def submit_container(
         # (e.g. C:\Users\x\a.zip -> /C:/Users/x/a.zip) and match file_listings / file_linkings paths.
         file_metadata.path = normalize_container_path(file_metadata.path)
         validate_file_metadata(file_metadata, upload_filename=file.filename)
-        await require_project(file_metadata.project, Permission.FILES_UPLOAD)
+        await require_project(file_metadata.project_id, Permission.FILES_UPLOAD)
 
         logger.info(
             "Received container submission request",
@@ -1348,10 +1365,12 @@ async def check_decompilation(start: DecompileStart) -> tuple[DecompileRequest, 
     format; valid options. Returns the request (with the file's project, and every option of the decompiler filled
     in: defaults for the left-out ones) and the decompiler. Changes nothing."""
 
-    def magic_type() -> tuple[str | None, str] | None:
+    def magic_type() -> tuple[str | None, UUID] | None:
         with user_db().connection() as conn:
             with conn.cursor() as cur:
-                cur.execute("SELECT magic_type, project FROM files_enriched WHERE object_id = %s", (start.object_id,))
+                cur.execute(
+                    "SELECT magic_type, project_id FROM files_enriched WHERE object_id = %s", (start.object_id,)
+                )
                 return cur.fetchone()
 
     row = await asyncio.to_thread(magic_type)
@@ -1360,7 +1379,7 @@ async def check_decompilation(start: DecompileStart) -> tuple[DecompileRequest, 
     if not caller().has_in(row[1], Permission.FILES_RUN_ENRICHMENT):
         # The file is visible, but this caller doesn't run enrichments in its project
         raise HTTPException(status_code=403, detail=f"Missing permission: {Permission.FILES_RUN_ENRICHMENT.value}")
-    request = DecompileRequest(**start.model_dump(), project=row[1])
+    request = DecompileRequest(**start.model_dump(), project_id=row[1])
     fmt = binary_format(row[0])
     if fmt is None:
         raise HTTPException(status_code=400, detail="Only PE, ELF and Mach-O files can be decompiled")
@@ -1510,9 +1529,9 @@ async def start_enrichment(enrichment_name: str, request: EnrichmentRequest) -> 
     file-enrichment's answer (its instance_id is the workflow's); HTTPException for a refusal or failure."""
     validate_enrichment_name(enrichment_name)
     try:
-        project = await require_object(request.object_id, Permission.FILES_RUN_ENRICHMENT)
+        project_id = await require_object(request.object_id, Permission.FILES_RUN_ENRICHMENT)
         # First verify the file exists in our storage
-        if not await storage.check_file_exists(request.object_id, project=project):
+        if not await storage.check_file_exists(request.object_id, project_id=project_id):
             raise HTTPException(status_code=404, detail=f"File {request.object_id} not found")
 
         # Forward the request to the enrichment service
@@ -1582,7 +1601,7 @@ async def run_bulk_enrichment(
             pool = user_db()
             with pool.connection() as conn:
                 with conn.cursor() as cur:
-                    cur.execute("SELECT object_id, project FROM files_enriched ORDER BY created_at")
+                    cur.execute("SELECT object_id, project_id FROM files_enriched ORDER BY created_at")
                     return [(row[0], row[1]) for row in cur.fetchall()]
 
         object_ids = await asyncio.to_thread(get_all_object_ids)
@@ -1597,9 +1616,9 @@ async def run_bulk_enrichment(
 
         # Publish individual enrichment tasks to pub/sub
         async with DaprClient() as client:
-            for object_id, project in object_ids:
+            for object_id, project_id in object_ids:
                 # Create strongly-typed task model
-                task = BulkEnrichmentEvent(enrichment_name=enrichment_name, object_id=object_id, project=project)
+                task = BulkEnrichmentEvent(enrichment_name=enrichment_name, object_id=object_id, project_id=project_id)
 
                 await client.publish_event(
                     pubsub_name=FILES_PUBSUB,
@@ -1684,13 +1703,13 @@ async def submit_dpapi_credential(
 
 
 async def forward_dpapi_credential(request: DpapiCredentialRequest) -> Any:
-    """Hand the credential to file-enrichment, which uses it on the masterkeys of request.project only, as the
+    """Hand the credential to file-enrichment, which uses it on the masterkeys of request.project_id only, as the
     request's caller: the project must exist, be one of theirs and not be archived. POST /dpapi/credentials and the
     MCP tool submit_dpapi_credential both run this. Returns file-enrichment's answer; HTTPException for a refusal or
     failure."""
     try:
         # Key material decrypts only the data of its own project
-        await require_project(request.project, Permission.CREDENTIALS_SUBMIT_DPAPI)
+        await require_project(request.project_id, Permission.CREDENTIALS_SUBMIT_DPAPI)
         # Forward the request to the enrichment service
         url = f"http://localhost:{DAPR_PORT}/v1.0/invoke/file-enrichment/method/dpapi/credentials"
 
@@ -1793,7 +1812,7 @@ async def get_single_queue_metrics(queue_name: str = Path(..., description="Name
     summary="Delete the data of every project",
     description="Wipe the deployment: the housekeeping service deletes every file and database entry of every "
     "project, then the RabbitMQ queues are purged and the workflow manager state is reset. To delete the data of "
-    "one project, use POST /projects/{name}/expunge. If housekeeping reports an error the request fails with 502 "
+    "one project, use POST /projects/{project_id}/expunge. If housekeeping reports an error the request fails with 502 "
     "(504 on timeout, 503 if unreachable) and nothing is purged.",
 )
 @any_project
@@ -2264,11 +2283,11 @@ def _chat_connections(principal: Principal) -> list[dict[str, str]]:
     where the caller may chat) has its connectors switched on (common.workspaces.CONNECTORS): what is asked, and
     what the data tools read, reaches the outside MCP servers. None otherwise: the chatbot answers from Nemesis
     alone."""
-    projects = list(principal.projects_with(Permission.ASSISTANTS_CHAT))
-    if not projects:
+    project_ids = list(principal.projects_with(Permission.ASSISTANTS_CHAT))
+    if not project_ids:
         return []
     with get_db_pool().connection() as conn:
-        if tool_off_in(conn, CONNECTORS.name, projects):
+        if tool_off_in(conn, CONNECTORS.name, project_ids):
             return []
     return connections_for(principal)
 
@@ -2296,7 +2315,8 @@ async def chatbot_stream(
         # The caller's own connections to other systems (renewing tokens that ran out): never taken from the request
         body = {**request.model_dump(), "connections": await asyncio.to_thread(_chat_connections, caller())}
         # The Nemesis data tools answer from the active project only (all of the user's data without one)
-        body["project"] = caller().active_project
+        active = caller().active_project_id
+        body["project_id"] = str(active) if active is not None else None
 
         logger.debug("Proxying chatbot request to agents service", message_length=len(request.message))
 
@@ -2377,7 +2397,7 @@ async def submit_file(file_data: FileModel) -> uuid.UUID:
     Returns a submission ID.
     """
     try:
-        if not await storage.check_file_exists(file_data.object_id, project=file_data.project):
+        if not await storage.check_file_exists(file_data.object_id, project_id=file_data.project_id):
             logger.error("File doesn't exist", object_id=file_data.object_id)
             raise HTTPException(status_code=400, detail=f"File {file_data.object_id} doesn't exist")
 
@@ -2408,7 +2428,7 @@ async def submit_file(file_data: FileModel) -> uuid.UUID:
 
 
 class ObjectKeyRequest(BaseModel):
-    project: str
+    project_id: UUID
     write: bool = False
 
 
@@ -2419,7 +2439,7 @@ async def get_object_key(request: ObjectKeyRequest) -> dict[str, Any]:
     each service's Dapr configuration lets it call only this route on web-api). 404: the project doesn't exist or has
     no key (never stored an object, or its key was destroyed with its data); 409: it takes no new data (write)."""
     try:
-        key = await asyncio.to_thread(object_keyring.lookup, request.project, request.write)
+        key = await asyncio.to_thread(object_keyring.lookup, request.project_id, request.write)
     except NoObjectKeyError as e:
         raise HTTPException(status_code=404, detail="No object key") from e
     except ProjectClosedError as e:
@@ -2429,19 +2449,21 @@ async def get_object_key(request: ObjectKeyRequest) -> dict[str, Any]:
     return key_response(key)
 
 
-def _project_state(project: str) -> tuple[UUID, str] | None:
+def _project_state(project_id: UUID) -> str | None:
     with get_db_pool().connection() as conn:
-        row = conn.execute("SELECT id, state FROM projects WHERE name = %s", (project,)).fetchone()
-    return None if row is None else (row[0], row[1])
+        row = conn.execute("SELECT state FROM projects WHERE id = %s", (project_id,)).fetchone()
+    return None if row is None else row[0]
 
 
-async def _remove_project_containers(project: str, project_id: UUID) -> bool:
+async def _remove_project_containers(project_id: UUID) -> bool:
     return await asyncio.to_thread(remove_project_containers, project_id)
 
 
 # Housekeeping's expunge: web-api's scratch files and the project's processed containers (/mounted-containers)
 app.include_router(
-    expunge_router(lambda project: asyncio.to_thread(_project_state, project), remove_other=_remove_project_containers)
+    expunge_router(
+        lambda project_id: asyncio.to_thread(_project_state, project_id), remove_other=_remove_project_containers
+    )
 )
 
 
@@ -2506,7 +2528,7 @@ async def process_workflow_completion(event: CloudEvent):
     response_model=list[SourceSummary],
 )
 async def list_sources(
-    project: str | None = Query(None, description="Filter by project name"),
+    project_id: UUID | None = Query(None, description="Filter by project id"),
     start_date: datetime | None = Query(None, description="Filter by start date"),
     end_date: datetime | None = Query(None, description="Filter by end date"),
 ):
@@ -2514,7 +2536,7 @@ async def list_sources(
     try:
         from web_api.reporting_routes import get_sources_list
 
-        sources = await asyncio.to_thread(get_sources_list, user_db(), project, start_date, end_date)
+        sources = await asyncio.to_thread(get_sources_list, user_db(), project_id, start_date, end_date)
         return sources
 
     except Exception as e:
@@ -2547,7 +2569,7 @@ async def file_browser_sources():
     description="Immediate sub-folders (first page only) and a keyset-paged list of files directly in `path`.",
 )
 async def file_browser_children(
-    project: str = Query(..., description="Project the source belongs to"),
+    project_id: UUID = Query(..., description="Id of the project the source belongs to"),
     source: str = Query(..., description="file_listings source"),
     path: str = Query("", description="Folder path without leading slash ('' for the root)"),
     cursor: str | None = Query(None, description="Return files after this path (next_cursor of the previous page)"),
@@ -2557,7 +2579,7 @@ async def file_browser_children(
     try:
         from web_api.file_browser_routes import list_children
 
-        return await asyncio.to_thread(list_children, user_db(), project, source, path, cursor, limit, search)
+        return await asyncio.to_thread(list_children, user_db(), project_id, source, path, cursor, limit, search)
     except Exception as e:
         logger.exception(message="Error listing file browser folder")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -2571,7 +2593,7 @@ async def file_browser_children(
     description="Paged list of a source's needs_to_be_collected paths with the linkings that require them.",
 )
 async def file_browser_collection(
-    project: str = Query(..., description="Project the source belongs to"),
+    project_id: UUID = Query(..., description="Id of the project the source belongs to"),
     source: str = Query(..., description="file_listings source"),
     offset: int = Query(0, ge=0),
     limit: int = Query(200, ge=1, le=1000),
@@ -2580,7 +2602,7 @@ async def file_browser_collection(
     try:
         from web_api.file_browser_routes import list_collection_paths
 
-        return await asyncio.to_thread(list_collection_paths, user_db(), project, source, offset, limit, search)
+        return await asyncio.to_thread(list_collection_paths, user_db(), project_id, source, offset, limit, search)
     except Exception as e:
         logger.exception(message="Error listing collection paths")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -2649,7 +2671,7 @@ async def get_source_report(
 async def get_system_report(
     start_date: datetime | None = Query(None, description="Filter by start date"),
     end_date: datetime | None = Query(None, description="Filter by end date"),
-    project: str | None = Query(None, description="Filter by project name"),
+    project_id: UUID | None = Query(None, description="Filter by project id"),
     sources_limit: int = Query(
         50, ge=0, description="Max number of (most recently active) sources to include; 0 = all sources"
     ),
@@ -2659,7 +2681,7 @@ async def get_system_report(
         from web_api.reporting_routes import get_system_report_data
 
         report = await asyncio.to_thread(
-            get_system_report_data, user_db(), start_date, end_date, project, sources_limit or None
+            get_system_report_data, user_db(), start_date, end_date, project_id, sources_limit or None
         )
         return report
 
@@ -2764,7 +2786,7 @@ async def synthesize_system_report(
     max_tokens: int = Query(150000, description="Maximum tokens for LLM analysis"),
     start_date: datetime | None = Query(None, description="Filter by start date"),
     end_date: datetime | None = Query(None, description="Filter by end date"),
-    project: str | None = Query(None, description="Filter by project name"),
+    project_id: UUID | None = Query(None, description="Filter by project id"),
 ):
     """
     Generate LLM-based system-wide risk assessment.
@@ -2772,12 +2794,12 @@ async def synthesize_system_report(
     WARNING: This endpoint regenerates the report each time (NOT CACHED).
     Token limit: 150k tokens maximum.
     """
-    await require_assistants_on(project)
+    await require_assistants_on(project_id)
     try:
         # First get the system report data
         from web_api.reporting_routes import get_system_report_data
 
-        report = await asyncio.to_thread(get_system_report_data, user_db(), start_date, end_date, project)
+        report = await asyncio.to_thread(get_system_report_data, user_db(), start_date, end_date, project_id)
 
         # Convert report to dict for passing to agent (mode='json' handles datetime serialization)
         report_data = report.model_dump(mode="json")
@@ -2913,7 +2935,7 @@ async def download_source_report_pdf(
 async def download_system_report_pdf(
     start_date: datetime | None = Query(None, description="Filter by start date"),
     end_date: datetime | None = Query(None, description="Filter by end date"),
-    project: str | None = Query(None, description="Filter by project name"),
+    project_id: UUID | None = Query(None, description="Filter by project id"),
 ):
     """
     Generate and download a PDF report for the entire system.
@@ -2921,7 +2943,7 @@ async def download_system_report_pdf(
     Args:
         start_date: Optional start date filter
         end_date: Optional end date filter
-        project: Optional project filter
+        project_id: Optional project filter
 
     Returns:
         PDF file download
@@ -2930,7 +2952,7 @@ async def download_system_report_pdf(
         # Get the system report data
         from web_api.reporting_routes import get_system_report_data
 
-        report = await asyncio.to_thread(get_system_report_data, user_db(), start_date, end_date, project)
+        report = await asyncio.to_thread(get_system_report_data, user_db(), start_date, end_date, project_id)
 
         # Convert report to dict for PDF generation
         report_data = report.model_dump()

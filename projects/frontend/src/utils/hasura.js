@@ -5,7 +5,7 @@
 import { createClient } from 'graphql-ws';
 
 import { apiFetch, httpError } from './api.js';
-import { ACTIVE_PROJECT_HEADER, onActiveProjectChange, projectHeaderValue, whenActiveProjectKnown } from './activeProject.js';
+import { ACTIVE_PROJECT_HEADER, onActiveProjectChange, whenActiveProjectKnown } from './activeProject.js';
 import { getToken, onSessionChange } from './session.js';
 
 /**
@@ -31,7 +31,7 @@ export async function hasuraQuery(query, variables = {}, { signal } = {}) {
 
 /** @type {import('graphql-ws').Client | null} */
 let sharedWsClient = null;
-// The active project the open (or last) socket was opened with; undefined before the first one
+// The id of the active project the open (or last) socket was opened with; undefined before the first one
 /** @type {string | undefined} */
 let connectedWith;
 
@@ -49,14 +49,14 @@ export function getHasuraWsClient() {
       url: `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/hasura/v1/graphql`,
       // Waits for the active project: a socket opened without it would show every project until it reopened
       connectionParams: async () => {
-        const project = await whenActiveProjectKnown();
-        connectedWith = project;
+        const projectId = await whenActiveProjectKnown();
+        connectedWith = projectId;
         const token = getToken();
         if (!token) return {};
         return {
           headers: {
             Authorization: `Bearer ${token}`,
-            ...(project ? { [ACTIVE_PROJECT_HEADER]: projectHeaderValue(project) } : {}),
+            ...(projectId ? { [ACTIVE_PROJECT_HEADER]: projectId } : {}),
           },
         };
       },
@@ -66,8 +66,8 @@ export function getHasuraWsClient() {
     sharedWsClient = client;
     onSessionChange(() => client.terminate());
     // The project is fixed for as long as the socket is open, like the identity: reopen it for another one
-    onActiveProjectChange((project) => {
-      if (connectedWith !== undefined && project !== connectedWith) client.terminate();
+    onActiveProjectChange((projectId) => {
+      if (connectedWith !== undefined && projectId !== connectedWith) client.terminate();
     });
   }
   return sharedWsClient;

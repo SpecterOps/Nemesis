@@ -18,6 +18,9 @@ outflank:
       username: "nemesis_bot"
       password: "outflank_password"
     agent_id: "stage1"
+    # Optional: Nemesis project to upload to, by name or id (looked up once at start). Default: the Nemesis
+    # project named like the Outflank project.
+    # project: "my-assessment"
     # Optional PEM file of CAs to trust for this server instead of the system trust store.
     # ca_file: "~/outflank-ca.pem"
 

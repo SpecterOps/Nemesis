@@ -12,6 +12,7 @@ from common.auth import roles
 from common.auth.access import file_visible
 from common.auth.deps import (
     ACTIVE_PROJECT_HEADER,
+    PASSWORD_CHANGE_REQUIRED,
     PROJECT_ACCESS_ENDED,
     Authenticator,
     any_project,
@@ -19,6 +20,7 @@ from common.auth.deps import (
     bound_caller,
     caller,
     internal,
+    open_before_password_change,
     public,
     require,
     require_any,
@@ -28,6 +30,7 @@ from common.auth.deps import (
     unprotected_routes,
 )
 from common.auth.permissions import (
+    DESCRIPTIONS,
     PROJECT_PERMISSIONS,
     PROJECT_ROLE_PERMISSIONS,
     SYSTEM_PERMISSIONS,
@@ -47,6 +50,10 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 USER_ID = UUID("00000000-0000-0000-0000-000000000001")
+# Projects, by id
+ALPHA = UUID("a0000000-0000-4000-8000-000000000001")
+BETA = UUID("b0000000-0000-4000-8000-000000000002")
+GAMMA = UUID("c0000000-0000-4000-8000-000000000003")
 
 
 class FakeCursor:
@@ -89,8 +96,20 @@ class FakeConn:
         return self.cur
 
 
-def user_row(permissions=("tokens:Manage",), projects=None, credential_id="cred", expires_at=None):
-    return (USER_ID, "alice", "user", "Operator", list(permissions), projects, credential_id, expires_at)
+def user_row(
+    permissions=("tokens:Manage",), project_ids=None, credential_id="cred", expires_at=None, must_change=False
+):
+    return (
+        USER_ID,
+        "alice",
+        "user",
+        "Operator",
+        list(permissions),
+        must_change,
+        project_ids,
+        credential_id,
+        expires_at,
+    )
 
 
 # --- permissions ---------------------------------------------------------------------------------------------
@@ -98,6 +117,12 @@ def user_row(permissions=("tokens:Manage",), projects=None, credential_id="cred"
 
 def seeded(name, kind):
     return next(role for role in roles.SEEDED_ROLES if role.name == name and role.kind == kind)
+
+
+def test_every_permission_says_what_it_allows_in_a_sentence():
+    assert set(DESCRIPTIONS) == set(Permission)
+    for permission, text in DESCRIPTIONS.items():
+        assert text[0].isupper() and text.endswith(".") and len(text) <= 120, permission
 
 
 def test_every_permission_is_in_exactly_one_group():
@@ -143,25 +168,40 @@ def test_seeded_roles_name_only_known_permissions_of_their_kind():
 
 def test_the_seeded_roles():
     system = {role.name for role in roles.SEEDED_ROLES if role.kind == roles.SYSTEM}
-    assert system == {roles.ADMIN, roles.PROJECT_CREATOR, roles.MEMBER}
+    assert system == {roles.ADMIN, roles.SUPPORT, roles.PM, roles.MANAGER, roles.OPERATOR}
     assert seeded(roles.ADMIN, roles.SYSTEM).permissions == SYSTEM_PERMISSIONS
-    assert Permission.PROJECTS_CREATE in seeded(roles.PROJECT_CREATOR, roles.SYSTEM).permissions
-    assert Permission.PROJECTS_CREATE not in seeded(roles.MEMBER, roles.SYSTEM).permissions
+    assert Permission.PROJECTS_CREATE in seeded(roles.PM, roles.SYSTEM).permissions
+    assert Permission.PROJECTS_CREATE not in seeded(roles.OPERATOR, roles.SYSTEM).permissions
+    for name in (roles.SUPPORT, roles.PM, roles.MANAGER):
+        assert Permission.PROJECTS_VIEW_ALL in seeded(name, roles.SYSTEM).permissions
+    # Support keeps Nemesis running without anything sensitive or destructive, or a way to more access
+    assert not seeded(roles.SUPPORT, roles.SYSTEM).permissions & {
+        Permission.USERS_MANAGE, Permission.GROUPS_MANAGE, Permission.ROLES_MANAGE,
+        Permission.PROJECTS_MANAGE_GLOBAL_ACCESS, Permission.SYSTEM_OPERATE, Permission.SYSTEM_RESET,
+        Permission.TOOLS_MANAGE_GLOBAL,
+    }  # fmt: skip
 
     project = {role.name for role in roles.SEEDED_ROLES if role.kind == roles.PROJECT}
-    # Four, each a job someone has: narrower ones are made in Settings > Roles
-    assert project == {roles.PROJECT_MANAGER, roles.LEAD, roles.OPERATOR, roles.OP_SUPPORT}
+    # Each a job someone has: narrower ones are made in Settings > Roles
+    assert project == {roles.LEAD, roles.PM, roles.MANAGER, roles.OPERATOR, roles.SUPPORT}
     assert seeded(roles.LEAD, roles.PROJECT).permissions == PROJECT_ROLE_PERMISSIONS
-    # A Project Manager runs the project without seeing its data
-    assert not seeded(roles.PROJECT_MANAGER, roles.PROJECT).permissions & TOOL_PERMISSIONS
+    # A Pm and a Manager run the project's people and dates, without its data or its tools
+    for name in (roles.PM, roles.MANAGER):
+        held = seeded(name, roles.PROJECT).permissions
+        assert not held & TOOL_PERMISSIONS
+        assert {Permission.PROJECT_MANAGE_MEMBERS, Permission.PROJECT_MANAGE_DATES} <= held
+        assert Permission.PROJECT_MANAGE_TOOLS not in held
     assert Permission.PROJECT_MANAGE_MEMBERS not in seeded(roles.OPERATOR, roles.PROJECT).permissions
-    support = seeded(roles.OP_SUPPORT, roles.PROJECT)
+    support = seeded(roles.SUPPORT, roles.PROJECT)
     assert support.retention_access and support.permissions & TOOL_PERMISSIONS <= read_permissions()
+    # Only the Lead deletes a project's data
+    deleters = {r.name for r in roles.PROJECT_ROLES if Permission.PROJECT_DELETE_DATA in r.permissions}
+    assert deleters == {roles.LEAD}
 
 
 def test_the_mcp_permissions_are_placed_by_role():
     """The MCP write tools' own permissions go with their tools; approvals are a tool of their own (mcp), which the
-    Lead holds and the Operator doesn't."""
+    Lead and the Operator hold."""
     assert tool_of("findings:Create") == "findings" and tool_of("files:AddTransform") == "files"
     assert tool_of("mcp:ApproveActions") == "mcp"
     assert TOOLS["mcp"] in WORKSPACES[0].tools and not TOOLS["mcp"].sends_data_out
@@ -169,11 +209,11 @@ def test_the_mcp_permissions_are_placed_by_role():
     operator = seeded(roles.OPERATOR, roles.PROJECT).permissions
     for permission in (Permission.FINDINGS_CREATE, Permission.FILES_ADD_TRANSFORM):
         assert permission in lead and permission in operator
-    assert Permission.MCP_APPROVE_ACTIONS in lead and Permission.MCP_APPROVE_ACTIONS not in operator
-    assert Permission.MCP_APPROVE_ACTIONS not in seeded(roles.PROJECT_MANAGER, roles.PROJECT).permissions
+    assert Permission.MCP_APPROVE_ACTIONS in lead and Permission.MCP_APPROVE_ACTIONS in operator
+    assert Permission.MCP_APPROVE_ACTIONS not in seeded(roles.PM, roles.PROJECT).permissions
     assert not TOOLS["mcp"].read_actions
-    # Approving is no read: Op Support doesn't decide other people's writes
-    assert Permission.MCP_APPROVE_ACTIONS not in seeded(roles.OP_SUPPORT, roles.PROJECT).permissions
+    # Approving is no read: Support doesn't decide other people's writes
+    assert Permission.MCP_APPROVE_ACTIONS not in seeded(roles.SUPPORT, roles.PROJECT).permissions
 
 
 def test_validate_permissions_rejects_unknown_names():
@@ -197,7 +237,7 @@ def test_a_token_limited_to_some_projects_cant_use_a_permission_that_reaches_eve
     unlimited = Principal(
         UUID(int=1), "admin", "user", "Admin", frozenset(p.value for p in Permission), TokenKind.API, "t"
     )
-    limited = Principal(**{**unlimited.__dict__, "token_projects": ("alpha",)})
+    limited = Principal(**{**unlimited.__dict__, "token_project_ids": (ALPHA,)})
     assert unlimited.has(Permission(permission))
     assert not limited.has(Permission(permission))
     assert limited.has(Permission.TOKENS_MANAGE)
@@ -206,20 +246,20 @@ def test_a_token_limited_to_some_projects_cant_use_a_permission_that_reaches_eve
 def test_project_and_tool_permissions_come_from_the_project_not_the_role():
     principal = principal_with(
         permissions=frozenset({"files:List"}),  # a system role can't carry it, and it would mean nothing
-        project_permissions={"alpha": frozenset({"files:List", "project:View"}), "beta": frozenset({"project:View"})},
+        project_permissions={ALPHA: frozenset({"files:List", "project:View"}), BETA: frozenset({"project:View"})},
     )
-    assert principal.has(Permission.FILES_LIST) and principal.has_in("alpha", Permission.FILES_LIST)
-    assert not principal.has_in("beta", Permission.FILES_LIST)
-    assert principal.projects_with(Permission.PROJECT_VIEW) == ("alpha", "beta")
+    assert principal.has(Permission.FILES_LIST) and principal.has_in(ALPHA, Permission.FILES_LIST)
+    assert not principal.has_in(BETA, Permission.FILES_LIST)
+    assert principal.projects_with(Permission.PROJECT_VIEW) == (ALPHA, BETA)
     assert not principal.has(Permission.FILES_UPLOAD)
-    assert principal.reaches("beta") and not principal.reaches("gamma")
+    assert principal.reaches(BETA) and not principal.reaches(GAMMA)
 
 
 def test_the_active_project_narrows_project_permissions():
-    held = {"alpha": frozenset({"files:List"}), "beta": frozenset({"files:Upload"})}
-    principal = principal_with(project_permissions=held, active_project="beta")
+    held = {ALPHA: frozenset({"files:List"}), BETA: frozenset({"files:Upload"})}
+    principal = principal_with(project_permissions=held, active_project_id=BETA)
     assert not principal.has(Permission.FILES_LIST) and principal.has(Permission.FILES_UPLOAD)
-    assert not principal.has_in("alpha", Permission.FILES_LIST) and not principal.reaches("alpha")
+    assert not principal.has_in(ALPHA, Permission.FILES_LIST) and not principal.reaches(ALPHA)
 
 
 # --- tokens --------------------------------------------------------------------------------------------------
@@ -270,13 +310,13 @@ def test_resolve_session_token():
 
 def test_resolve_api_token_carries_its_project_limit_and_records_use():
     token = new_token(TokenKind.API)
-    conn = FakeConn([user_row(projects=["alpha", "beta"], credential_id="token-id")])
+    conn = FakeConn([user_row(project_ids=[ALPHA, BETA], credential_id="token-id")])
 
     principal = resolve_token(conn, token)
 
     assert principal is not None
     assert principal.credential is TokenKind.API
-    assert principal.token_projects == ("alpha", "beta")
+    assert principal.token_project_ids == (ALPHA, BETA)
     lookup, used = conn.cur.executed
     assert "revoked_at IS NULL" in lookup[0] and "expires_at IS NULL OR t.expires_at > now()" in lookup[0]
     assert "last_used_at" in used[0]
@@ -289,7 +329,7 @@ def test_resolve_cli_access_token_needs_its_sign_in_and_records_use():
     principal = resolve_token(conn, token)
 
     assert principal is not None and principal.credential is TokenKind.CLI
-    assert principal.token_projects is None and principal.credential_id == "login-id"
+    assert principal.token_project_ids is None and principal.credential_id == "login-id"
     lookup, used = conn.cur.executed
     assert "JOIN auth.cli_logins l ON l.id = a.login_id" in lookup[0] and "l.revoked_at IS NULL" in lookup[0]
     assert "UPDATE auth.cli_logins SET last_used_at" in used[0] and used[1] == ("login-id",)
@@ -315,13 +355,13 @@ def test_resolve_token_skips_the_database_for_tokens_it_cannot_be(token):
 
 def test_a_delegated_token_resolves_only_for_the_service_it_was_minted_for():
     token = new_token(TokenKind.DELEGATED)
-    conn = FakeConn([user_row(projects=["alpha"], credential_id=token_hash(token))])
+    conn = FakeConn([user_row(project_ids=[ALPHA], credential_id=token_hash(token))])
 
     principal = resolve_token(conn, token, audience="agents")
 
     assert principal is not None
     assert principal.credential is TokenKind.DELEGATED
-    assert principal.token_projects == ("alpha",)
+    assert principal.token_project_ids == (ALPHA,)
     ((sql, params),) = conn.cur.executed  # one lookup, and no "used" write
     assert "auth.delegated_tokens" in sql and "d.audience = %s" in sql
     assert "expires_at > now()" in sql and "NOT u.disabled" in sql
@@ -345,7 +385,7 @@ def test_an_audience_does_not_change_how_user_held_tokens_resolve():
 
 def test_mint_delegated_token_stores_the_hash_the_audience_and_the_callers_project_limit():
     conn = FakeConn()
-    principal = principal_with(token_projects=("alpha",))
+    principal = principal_with(token_project_ids=(ALPHA,))
 
     token = mint_delegated_token(conn, principal, "agents")
 
@@ -353,7 +393,7 @@ def test_mint_delegated_token_stores_the_hash_the_audience_and_the_callers_proje
     cleanup, insert = conn.cur.executed
     assert "DELETE FROM auth.delegated_tokens WHERE expires_at < now()" in cleanup[0]
     hashed, user_id, audience, projects, expires_at = insert[1]
-    assert (hashed, user_id, audience, projects) == (token_hash(token), principal.user_id, "agents", ["alpha"])
+    assert (hashed, user_id, audience, projects) == (token_hash(token), principal.user_id, "agents", [ALPHA])
     assert token not in str(insert)
     remaining = expires_at - datetime.now(UTC)
     assert timedelta(0) < remaining <= DELEGATED_TOKEN_TTL
@@ -399,7 +439,7 @@ def identity(**overrides):
 
 
 def test_resolve_identity_finds_the_user_linked_to_the_providers_subject():
-    conn = FakeConn([(USER_ID, "alice", "user", "Operator", ["tokens:Manage"])])
+    conn = FakeConn([(USER_ID, "alice", "user", "Operator", ["tokens:Manage"], False)])
 
     principal = resolve_identity(conn, identity())
 
@@ -420,25 +460,25 @@ def test_resolve_identity_finds_the_user_linked_to_the_providers_subject():
 
 def test_resolve_user_rebuilds_the_principal_as_the_user_is_now_within_the_credentials_limit():
     conn = FakeConn(
-        [(USER_ID, "alice", "user", "Member", ["tokens:Manage"])],
-        project_rows=[[("alpha", ["findings:Triage", "project:View"])]],
+        [(USER_ID, "alice", "user", "Operator", ["tokens:Manage"], False)],
+        project_rows=[[(ALPHA, ["findings:Triage", "project:View"])]],
     )
     principal = resolve_user(
-        conn, USER_ID, credential=TokenKind.API, credential_id="mcp-action:7", token_projects=("alpha",)
+        conn, USER_ID, credential=TokenKind.API, credential_id="mcp-action:7", token_project_ids=(ALPHA,)
     )
     assert principal == Principal(
         user_id=USER_ID,
         username="alice",
         kind="user",
-        role="Member",
+        role="Operator",
         permissions=frozenset({"tokens:Manage"}),
         credential=TokenKind.API,
         credential_id="mcp-action:7",
-        token_projects=("alpha",),
+        token_project_ids=(ALPHA,),
         # The grants as they are now, within the credential's limit
-        project_permissions={"alpha": frozenset({"findings:Triage", "project:View"})},
+        project_permissions={ALPHA: frozenset({"findings:Triage", "project:View"})},
     )
-    assert conn.cur.project_lookups == [{"user": USER_ID, "limit": ["alpha"]}]
+    assert conn.cur.project_lookups == [{"user": USER_ID, "limit": [ALPHA]}]
     ((sql, params),) = conn.cur.executed
     assert "u.id = %s" in sql and "NOT u.disabled" in sql and params == (USER_ID,)
 
@@ -452,20 +492,20 @@ def test_resolve_identity_is_none_for_a_subject_nobody_is_linked_to():
 
 
 def test_resolve_identity_leaves_the_role_alone_when_nemesis_assigns_roles():
-    conn = FakeConn([(USER_ID, "alice", "user", "Operator", ["tokens:Manage"])])
+    conn = FakeConn([(USER_ID, "alice", "user", "Operator", ["tokens:Manage"], False)])
     resolve_identity(conn, identity(role="Admin"))  # role_from_provider is off: the token's role means nothing
     assert len(conn.cur.executed) == 1 and "UPDATE" not in conn.cur.executed[0][0]
 
 
 def test_resolve_identity_applies_the_role_the_providers_groups_give_before_reading_the_user():
     role_id = UUID(int=7)
-    conn = FakeConn([(role_id,), None, (USER_ID, "alice", "user", "Project Creator", ["projects:Create"])])
+    conn = FakeConn([(role_id,), None, (USER_ID, "alice", "user", "Pm", ["projects:Create"], False)])
 
-    principal = resolve_identity(conn, identity(role_from_provider=True, role="Project Creator"))
+    principal = resolve_identity(conn, identity(role_from_provider=True, role="Pm"))
 
-    assert principal is not None and principal.role == "Project Creator"
+    assert principal is not None and principal.role == "Pm"
     (lookup, lookup_params), (update, update_params), (select, _) = conn.cur.executed
-    assert "FROM auth.roles WHERE name = %s AND kind = 'system'" in lookup and lookup_params == ("Project Creator",)
+    assert "FROM auth.roles WHERE name = %s AND kind = 'system'" in lookup and lookup_params == ("Pm",)
     assert update.lstrip().startswith("UPDATE auth.users SET role_id") and "IS DISTINCT FROM" in update
     assert "NOT disabled" in update
     assert update_params == {"role": role_id, "issuer": "https://idp.example.test/realms/dev", "subject": "subject-1"}
@@ -473,7 +513,7 @@ def test_resolve_identity_applies_the_role_the_providers_groups_give_before_read
 
 
 def test_resolve_identity_removes_the_role_when_none_of_the_mapped_groups_is_in_the_token():
-    conn = FakeConn([None, (USER_ID, "alice", "user", None, [])])
+    conn = FakeConn([None, (USER_ID, "alice", "user", None, [], False)])
     principal = resolve_identity(conn, identity(role_from_provider=True, role=None))
     assert principal is not None and principal.role is None and principal.permissions == frozenset()
     assert conn.cur.executed[0][1]["role"] is None
@@ -513,7 +553,7 @@ def test_a_token_that_is_not_nemesis_own_goes_to_the_external_verifier():
         seen.append(token)
         return identity()
 
-    client, conn = external_app(external, [(USER_ID, "alice", "user", "Operator", [])])
+    client, conn = external_app(external, [(USER_ID, "alice", "user", "Operator", [], False)])
     response = client.get("/me", headers={"Authorization": "Bearer aaa.bbb.ccc"})
 
     assert response.json() == {"user": "alice", "credential": "external"}
@@ -551,13 +591,13 @@ def test_without_a_verifier_only_nemesis_own_tokens_are_looked_at():
 
 def test_file_visible_names_the_caller_then_asks_with_the_callers_projects():
     conn = FakeConn([None, (True,)])
-    principal = principal_with(token_projects=("alpha",))
+    principal = principal_with(token_project_ids=(ALPHA,))
 
     assert file_visible(conn, principal, USER_ID, Permission.FILES_VIEW) is True
 
     named, asked = conn.cur.executed
     assert "set_config('nemesis.user_id'" in named[0]
-    assert named[1] == (str(principal.user_id), '["alpha"]')
+    assert named[1] == (str(principal.user_id), f'["{ALPHA}"]')
     assert "auth.current_projects(%(permission)s)" in asked[0] and "files_enriched" in asked[0]
     assert asked[1] == {"id": USER_ID, "permission": "files:View"}
 
@@ -575,12 +615,12 @@ def test_principal_permission_checks():
 
 
 def test_the_authenticator_loads_the_callers_permissions_in_each_project_within_the_token_limit():
-    held = [("alpha", ["files:List", "project:View"])]
-    app, conn = build_app([user_row(projects=["alpha"])], project_rows=[held])
+    held = [(ALPHA, ["files:List", "project:View"])]
+    app, conn = build_app([user_row(project_ids=[ALPHA])], project_rows=[held])
     token = {"Authorization": f"Bearer {new_token(TokenKind.API)}"}
     assert TestClient(app).get("/files", headers=token).status_code == 200
     (params,) = conn.cur.project_lookups
-    assert params == {"user": USER_ID, "limit": ["alpha"]}
+    assert params == {"user": USER_ID, "limit": [ALPHA]}
 
 
 # --- FastAPI dependencies ------------------------------------------------------------------------------------
@@ -590,7 +630,7 @@ def build_app(rows, project_rows=None):
     """An app with one route of each kind; ROWS are the lookup results, one per authenticated request, and
     PROJECT_ROWS the caller's permissions per project for each (default: files:List in alpha)."""
     if project_rows is None:
-        project_rows = [[("alpha", ["files:List"])]] * len(rows)
+        project_rows = [[(ALPHA, ["files:List"])]] * len(rows)
     conn = FakeConn(rows, project_rows)
 
     @contextmanager
@@ -629,26 +669,32 @@ def build_app(rows, project_rows=None):
     def people():
         return {"ok": True}
 
-    @app.get("/projects/{name}", dependencies=[Depends(require())])
+    @app.get("/projects/{project_id}", dependencies=[Depends(require())])
     @any_project
-    def project(name: str, request: Request):
+    def project(project_id: UUID, request: Request):
         principal = request.state.principal
-        return {"active": principal.active_project, "reaches": principal.reaches(name)}
+        return {"active": principal.active_project_id, "reaches": principal.reaches(project_id)}
 
     @app.get("/forgotten")
     def forgotten():
         return {"ok": True}
 
-    @app.get("/projects/{name}/grants", dependencies=[Depends(require_in_project(Permission.PROJECT_VIEW))])
+    @app.put("/password", dependencies=[Depends(require())])
+    @open_before_password_change
     @any_project
-    def grants(name: str):
+    def password():
+        return {"ok": True}
+
+    @app.get("/projects/{project_id}/grants", dependencies=[Depends(require_in_project(Permission.PROJECT_VIEW))])
+    @any_project
+    def grants(project_id: UUID):
         return {"ok": True}
 
     return app, conn
 
 
 # A browser session, which names its active project (see test_a_browser_session_must_name_an_active_project...)
-BEARER = {"Authorization": f"Bearer {new_token(TokenKind.SESSION)}", ACTIVE_PROJECT_HEADER: "alpha"}
+BEARER = {"Authorization": f"Bearer {new_token(TokenKind.SESSION)}", ACTIVE_PROJECT_HEADER: str(ALPHA)}
 
 
 def test_public_route_needs_no_token_and_makes_no_lookup():
@@ -684,8 +730,23 @@ def test_a_route_without_a_marker_is_still_closed_to_anonymous_callers_but_open_
     assert TestClient(app).get("/forgotten", headers=BEARER).status_code == 200
 
 
+@pytest.mark.parametrize("kind", [TokenKind.SESSION, TokenKind.API, TokenKind.CLI])
+def test_a_user_whose_password_was_generated_reaches_only_the_routes_open_before_they_change_it(kind):
+    """Whatever the credential: a token made before the reset can't be used to skip choosing a password."""
+    # An API or CLI token's lookup is followed by noting its use
+    rows = [user_row(must_change=True)] if kind is TokenKind.SESSION else [user_row(must_change=True), None]
+    app, _ = build_app(rows * 4, [[(ALPHA, ["files:List"])]] * 4)
+    client = TestClient(app)
+    headers = {"Authorization": f"Bearer {new_token(kind)}", ACTIVE_PROJECT_HEADER: str(ALPHA)}
+    for path in ("/files", "/forgotten", "/me"):
+        refused = client.get(path, headers=headers)
+        assert refused.status_code == 403
+        assert refused.json()["detail"] == PASSWORD_CHANGE_REQUIRED
+    assert client.put("/password", headers=headers).status_code == 200
+
+
 def test_require_admits_a_holder_and_refuses_others_with_403():
-    app, _ = build_app([user_row(), user_row()], [[("alpha", ["files:List"])], [("alpha", ["files:Upload"])]])
+    app, _ = build_app([user_row(), user_row()], [[(ALPHA, ["files:List"])], [(ALPHA, ["files:Upload"])]])
     client = TestClient(app)
     assert client.get("/files", headers=BEARER).status_code == 200
     refused = client.get("/files", headers=BEARER)
@@ -696,32 +757,37 @@ def test_require_admits_a_holder_and_refuses_others_with_403():
 def test_a_project_the_caller_no_longer_reaches_is_refused_as_ended():
     """The active project's grants ended (or were revoked) since the page loaded: the interface sends the user
     back to the project picker. Routes for any project still answer."""
-    app, _ = build_app([user_row(), user_row()], [[("beta", ["files:List"])], [("beta", ["files:List"])]])
+    app, _ = build_app([user_row(), user_row()], [[(BETA, ["files:List"])], [(BETA, ["files:List"])]])
     client = TestClient(app)
     refused = client.get("/files", headers=BEARER)
     assert refused.status_code == 403 and refused.json()["detail"] == PROJECT_ACCESS_ENDED
-    assert client.get("/projects/beta/grants", headers=BEARER).status_code == 403  # no project:View there
+    assert client.get(f"/projects/{BETA}/grants", headers=BEARER).status_code == 403  # no project:View there
 
 
 def test_require_in_project_checks_the_project_in_the_path_not_the_active_one():
-    rows = [[("alpha", ["files:List"]), ("beta", ["project:View"])], [("alpha", ["files:List"])]] * 2
+    rows = [[(ALPHA, ["files:List"]), (BETA, ["project:View"])], [(ALPHA, ["files:List"])]] * 2
     app, _ = build_app([user_row()] * 4, rows)
     client = TestClient(app)
-    assert client.get("/projects/beta/grants", headers=BEARER).status_code == 200
-    assert client.get("/projects/beta/grants", headers=BEARER).status_code == 404  # beta out of reach
-    refused = client.get("/projects/alpha/grants", headers=BEARER)
+    assert client.get(f"/projects/{BETA}/grants", headers=BEARER).status_code == 200
+    assert client.get(f"/projects/{BETA}/grants", headers=BEARER).status_code == 404  # beta out of reach
+    refused = client.get(f"/projects/{ALPHA}/grants", headers=BEARER)
     assert refused.status_code == 403 and "project:View" in refused.json()["detail"]
+
+
+def test_require_in_project_answers_404_for_a_path_that_is_no_project_id():
+    app, _ = build_app([user_row()], [[(ALPHA, ["project:View"])]])
+    assert TestClient(app).get("/projects/alpha/grants", headers=BEARER).status_code == 404
 
 
 def test_routes_for_any_project_ignore_the_active_project_but_keep_a_tokens_limit():
     """A route about a project (/projects/{name}) acts on the project it names: the web interface's active project
     must not hide the caller's other projects from it. A token limited to some projects stays limited."""
-    rows = [[("alpha", ["files:List"]), ("beta", ["project:View"])]] * 3
-    app, _ = build_app([user_row(), user_row(), user_row(projects=["alpha"])], rows)
+    rows = [[(ALPHA, ["files:List"]), (BETA, ["project:View"])]] * 3
+    app, _ = build_app([user_row(), user_row(), user_row(project_ids=[ALPHA])], rows)
     client = TestClient(app)
-    assert client.get("/projects/beta", headers=BEARER).json() == {"active": None, "reaches": True}
-    assert client.get("/projects/gamma", headers=BEARER).json() == {"active": None, "reaches": False}
-    assert client.get("/projects/beta", headers=BEARER).json() == {"active": None, "reaches": False}
+    assert client.get(f"/projects/{BETA}", headers=BEARER).json() == {"active": None, "reaches": True}
+    assert client.get(f"/projects/{GAMMA}", headers=BEARER).json() == {"active": None, "reaches": False}
+    assert client.get(f"/projects/{BETA}", headers=BEARER).json() == {"active": None, "reaches": False}
 
 
 def test_require_needs_every_permission_named():
@@ -736,7 +802,7 @@ def test_require_needs_every_permission_named():
 def test_require_any_admits_a_holder_of_any_one_permission_named():
     app, _ = build_app(
         [user_row(permissions=[]), user_row(permissions=["users:Manage"]), user_row(permissions=[])],
-        [[("alpha", ["files:List"])], [("alpha", ["files:List"])], [("alpha", ["project:View"])]],
+        [[(ALPHA, ["files:List"])], [(ALPHA, ["files:List"])], [(ALPHA, ["project:View"])]],
     )
     client = TestClient(app)
     refused = client.get("/people", headers=BEARER)
@@ -784,7 +850,7 @@ def test_route_permissions_reports_what_a_route_declares():
     assert route_permissions(routes["/files"]) == (Permission.FILES_LIST,)
     assert route_permissions(routes["/me"]) == ()
     assert route_permissions(routes["/wipe"]) == (Permission.SYSTEM_RESET, Permission.SYSTEM_OPERATE)
-    assert route_permissions(routes["/projects/{name}/grants"]) == (Permission.PROJECT_VIEW,)
+    assert route_permissions(routes["/projects/{project_id}/grants"]) == (Permission.PROJECT_VIEW,)
     assert route_permissions(routes["/forgotten"]) is None
     # Any one of several: reported apart, since every one of them isn't needed
     assert route_permissions(routes["/people"]) is None
@@ -836,15 +902,15 @@ def test_scoped_pool_names_the_caller_before_anything_else_runs():
 
 def test_scoped_pool_passes_an_api_tokens_project_limit_as_json():
     pool = RecordingPool()
-    limited = principal_with(credential=TokenKind.API, token_projects=("alpha", 'we"ird, name'))
+    limited = principal_with(credential=TokenKind.API, token_project_ids=(ALPHA, BETA))
     with ScopedPool(pool, limited).connection():
         pass
-    assert pool.conn.cur.executed[0][1] == (str(USER_ID), '["alpha", "we\\"ird, name"]')
+    assert pool.conn.cur.executed[0][1] == (str(USER_ID), f'["{ALPHA}", "{BETA}"]')
 
 
 def test_an_empty_project_limit_is_a_limit_not_the_absence_of_one():
     pool = RecordingPool()
-    with ScopedPool(pool, principal_with(token_projects=())).connection():
+    with ScopedPool(pool, principal_with(token_project_ids=())).connection():
         pass
     assert pool.conn.cur.executed[0][1][1] == "[]"
 
@@ -919,7 +985,7 @@ def test_scoped_connection_str_swaps_only_the_login():
 
 
 def test_caller_is_bound_per_request_and_absent_outside_one():
-    conn = FakeConn([user_row(), user_row()], [[("alpha", ["files:List"])]])
+    conn = FakeConn([user_row(), user_row()], [[(ALPHA, ["files:List"])]])
 
     @contextmanager
     def connection():
@@ -1009,29 +1075,29 @@ def _raises_lookup_error(fn) -> bool:
 
 def test_the_active_project_narrows_what_the_request_reaches():
     assert principal_with().project_limit is None
-    assert principal_with(active_project="alpha").project_limit == ("alpha",)
+    assert principal_with(active_project_id=ALPHA).project_limit == (ALPHA,)
     # A token's own limit still applies: the active project must be in it
-    token = {"credential": TokenKind.API, "token_projects": ("alpha", "beta")}
-    assert principal_with(**token).project_limit == ("alpha", "beta")
-    assert principal_with(**token, active_project="beta").project_limit == ("beta",)
-    assert principal_with(**token, active_project="gamma").project_limit == ()
+    token = {"credential": TokenKind.API, "token_project_ids": (ALPHA, BETA)}
+    assert principal_with(**token).project_limit == (ALPHA, BETA)
+    assert principal_with(**token, active_project_id=BETA).project_limit == (BETA,)
+    assert principal_with(**token, active_project_id=GAMMA).project_limit == ()
 
 
 def test_the_active_project_is_not_a_limit_of_the_credential():
-    """Checks about what a credential may do (create projects, use the chatbot) look at token_projects only."""
-    assert principal_with(active_project="alpha").token_projects is None
+    """Checks about what a credential may do (create projects, use the chatbot) look at token_project_ids only."""
+    assert principal_with(active_project_id=ALPHA).token_project_ids is None
 
 
 def test_scoped_pool_narrows_to_the_active_project():
     pool = RecordingPool()
-    with ScopedPool(pool, principal_with(active_project="alpha")).connection():
+    with ScopedPool(pool, principal_with(active_project_id=ALPHA)).connection():
         pass
-    assert pool.conn.cur.executed[0][1] == (str(USER_ID), '["alpha"]')
+    assert pool.conn.cur.executed[0][1] == (str(USER_ID), f'["{ALPHA}"]')
 
 
 @pytest.mark.parametrize(
     ("header", "expected"),
-    [(None, None), ("", None), ("alpha", "alpha"), ("Op%20%C3%9Cn%C3%AFcode%2F1", "Op Ünïcode/1"), ("%20", None)],
+    [(None, None), ("", None), (" ", None), (str(ALPHA), str(ALPHA)), (f" {str(ALPHA).upper()} ", str(ALPHA))],
 )
 def test_the_authenticator_reads_the_active_project_header(monkeypatch, header, expected):
     import common.auth.deps as deps
@@ -1050,12 +1116,34 @@ def test_the_authenticator_reads_the_active_project_header(monkeypatch, header, 
     @app.get("/me")
     @public
     def me(request: Request):
-        return {"active": authenticator.resolve(request).active_project}
+        return {"active": authenticator.resolve(request).active_project_id}
 
     headers = {"Authorization": f"Bearer {new_token(TokenKind.SESSION)}"}
     if header is not None:
         headers[ACTIVE_PROJECT_HEADER] = header
     assert TestClient(app).get("/me", headers=headers).json() == {"active": expected}
+
+
+@pytest.mark.parametrize("header", ["alpha", "Op%20%C3%9Cn%C3%AFcode%2F1", "%20", "not-a-uuid"])
+def test_an_active_project_header_that_is_not_a_project_id_is_a_400(monkeypatch, header):
+    import common.auth.deps as deps
+
+    monkeypatch.setattr(deps, "resolve_token", lambda conn, token, audience: principal_with())
+    monkeypatch.setattr(deps, "load_project_permissions", lambda conn, principal: principal)
+
+    @contextmanager
+    def connection():
+        yield None
+
+    app = FastAPI(dependencies=[Depends(Authenticator(connection))])
+
+    @app.get("/data", dependencies=[Depends(require())])
+    def data():
+        return {}
+
+    headers = {"Authorization": f"Bearer {new_token(TokenKind.SESSION)}", ACTIVE_PROJECT_HEADER: header}
+    response = TestClient(app).get("/data", headers=headers)
+    assert response.status_code == 400 and ACTIVE_PROJECT_HEADER in response.json()["detail"]
 
 
 def test_a_browser_session_must_name_an_active_project_where_project_data_is(monkeypatch):
@@ -1065,7 +1153,7 @@ def test_a_browser_session_must_name_an_active_project_where_project_data_is(mon
 
     kind = {"credential": TokenKind.SESSION}
     monkeypatch.setattr(deps, "resolve_token", lambda conn, token, audience: principal_with(**kind))
-    held = {"alpha": frozenset({"files:List"})}
+    held = {ALPHA: frozenset({"files:List"})}
     monkeypatch.setattr(deps, "load_project_permissions", lambda conn, p: replace(p, project_permissions=held))
 
     @contextmanager
@@ -1088,7 +1176,7 @@ def test_a_browser_session_must_name_an_active_project_where_project_data_is(mon
     refused = client.get("/data", headers=session)
     assert refused.status_code == 400 and "Choose a project" in refused.json()["detail"]
     assert client.get("/data", headers={**session, ACTIVE_PROJECT_HEADER: "%20"}).status_code == 400
-    assert client.get("/data", headers={**session, ACTIVE_PROJECT_HEADER: "alpha"}).status_code == 200
+    assert client.get("/data", headers={**session, ACTIVE_PROJECT_HEADER: str(ALPHA)}).status_code == 200
     assert client.get("/settings", headers=session).status_code == 200
     kind["credential"] = TokenKind.API
     assert client.get("/data", headers={"Authorization": f"Bearer {new_token(TokenKind.API)}"}).status_code == 200

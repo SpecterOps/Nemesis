@@ -29,7 +29,7 @@ vi.mock('@/contexts/UserContext', () => ({
   useUser: () => ({
     username: 'analyst',
     can: (/** @type {string[]} */ ...names) => names.every((n) => me.held.includes(n)),
-    activeProject: { name: 'alpha', assistants_missing: me.missing },
+    projectId: 'id-alpha', activeProject: { id: 'id-alpha', name: 'alpha', assistants_missing: me.missing },
   }),
 }));
 // Panels with their own data, or Monaco and sql.js, which jsdom can't run: the editor shows its text as is

@@ -36,7 +36,7 @@ from web_api.mcp.filters import (
     GroupBy,
     Limit,
     PathLike,
-    Project,
+    ProjectId,
     Source,
     StartTime,
     Where,
@@ -55,12 +55,12 @@ logger = get_logger(__name__)
 
 # --- search_content ----------------------------------------------------------------------------------------------
 
-GROUP_COLUMNS = {"source": "fe.source", "project": "fe.project", "extension": "fe.extension"}
+GROUP_COLUMNS = {"source": "fe.source", "project_id": "fe.project_id", "extension": "fe.extension"}
 COLUMNS = [
     "object_id",
     "path",
     "source",
-    "project",
+    "project_id",
     "chunk_number",
     "offset",
     "snippet",
@@ -138,7 +138,7 @@ _DETAIL_SQL = f"""
 SEARCH_DESCRIPTION = (
     "Full-text search inside file text, extracted documents included: one row per matching chunk with a snippet "
     "(matches in «»), the snippet's match offset (pass it to read_file) and the original document for extracted "
-    'text. Whole words, not stems; "phrase", OR and -word work. Newest files first. group_by: source, project, '
+    'text. Whole words, not stems; "phrase", OR and -word work. Newest files first. group_by: source, project_id, '
     "extension."
 )
 
@@ -150,7 +150,7 @@ def match_words(query: str) -> str:
 
 async def search_content(
     query: Annotated[str, Field(description="Words to find.", max_length=500)],
-    project: Project = None,
+    project_id: ProjectId = None,
     source: Source = None,
     agent_id: AgentId = None,
     path: PathLike = None,
@@ -165,7 +165,7 @@ async def search_content(
     if not query:
         raise ToolError("query is empty: give the words to search for.")
     f = Filters(
-        project=project,
+        project_id=project_id,
         source=source,
         agent_id=agent_id,
         path=path,
@@ -186,7 +186,7 @@ async def search_content(
                     group_by, rows, truncated=truncated, notes=["Counts are matching text chunks, not files."]
                 )
             keyset = ORDER.keyset(None, True, cursor, scope={"tool": "search_content", "query": query, **f.given()})
-            select = "SELECT pc.object_id, pc.chunk_number, fe.path, fe.source, fe.project " + FROM
+            select = "SELECT pc.object_id, pc.chunk_number, fe.path, fe.source, fe.project_id " + FROM
             page = fetch_page(cur, select, where, keyset, page_size)
             details: dict[tuple[str, int], tuple[Any, ...]] = {}
             if page.rows:
@@ -292,7 +292,7 @@ class _Found:
     """What the database lookup resolved, before anything is fetched from storage."""
 
     source: UUID  # the object whose text is read
-    project: str  # the project of the file it belongs to: its objects are stored under it
+    project_id: UUID  # the project of the file it belongs to: its objects are stored under it
     note: str | None  # server-written: which transform was followed
     in_database: bool  # True: the text is in plaintext_content
     total: int | None = None  # characters in plaintext_content (when in_database)
@@ -322,9 +322,9 @@ class _NotText(ToolError):
     """format=text found no text for an object it may read (read_file then lists its members if it is a zip). PROJECT
     is the object's file's project, which the lookup already checked."""
 
-    def __init__(self, message: str, project: str):
+    def __init__(self, message: str, project_id: UUID):
         super().__init__(message)
-        self.project = project
+        self.project_id = project_id
 
 
 def _chunk_stats(cur: Any, object_id: UUID) -> tuple[int, int]:
@@ -336,21 +336,21 @@ def _chunk_stats(cur: Any, object_id: UUID) -> tuple[int, int]:
     return (int(row[0]), int(row[1])) if row else (0, 0)
 
 
-def _visible(cur: Any, object_id: UUID) -> tuple[Any, Any, str]:
+def _visible(cur: Any, object_id: UUID) -> tuple[Any, Any, UUID]:
     """(files_enriched row, transform row, the file's project) for OBJECT_ID as the caller sees it; one of the rows is
     set, or it is not found. Under row-level security a file, or a transform of a file, in a project the caller can't
     see is not found, the same as one that does not exist; so is one in a project where the caller may list files but
     not read their content (files:View, as GET /files/{object_id}). Nothing reaches object storage before this has
     passed."""
-    cur.execute("SELECT is_plaintext, project FROM files_enriched WHERE object_id = %(id)s", {"id": object_id})
+    cur.execute("SELECT is_plaintext, project_id FROM files_enriched WHERE object_id = %(id)s", {"id": object_id})
     file_row = cur.fetchone()
     if file_row is not None:
-        project = file_row[1]
+        project_id = file_row[1]
         transform_row = None
     else:
         # A transform's object: visible only when the file it belongs to is
         cur.execute(
-            "SELECT t.transform_id, t.type, t.metadata, fe.project FROM transforms t "
+            "SELECT t.transform_id, t.type, t.metadata, fe.project_id FROM transforms t "
             "JOIN files_enriched fe ON fe.object_id = t.object_id "
             "WHERE t.transform_object_id = %(id)s ORDER BY t.transform_id DESC LIMIT 1",
             {"id": object_id},
@@ -358,10 +358,10 @@ def _visible(cur: Any, object_id: UUID) -> tuple[Any, Any, str]:
         transform_row = cur.fetchone()
         if transform_row is None:
             raise _not_found()
-        project = transform_row[3]
-    if not caller().has_in(project, Permission.FILES_VIEW):
+        project_id = transform_row[3]
+    if not caller().has_in(project_id, Permission.FILES_VIEW):
         raise _not_found()
-    return file_row, transform_row, project
+    return file_row, transform_row, project_id
 
 
 def _declared(transform_row: Any) -> str | None:
@@ -380,12 +380,12 @@ def _declared(transform_row: Any) -> str | None:
 
 def _resolve(cur: Any, object_id: UUID) -> _Found:
     """Decide where OBJECT_ID's text is, as the caller (see _visible)."""
-    file_row, transform_row, project = _visible(cur, object_id)
+    file_row, transform_row, project_id = _visible(cur, object_id)
     chunks, total = _chunk_stats(cur, object_id)
     if chunks:
-        return _Found(object_id, project, None, True, total)
+        return _Found(object_id, project_id, None, True, total)
     if file_row is None:
-        return _Found(object_id, project, None, False, declared=_declared(transform_row))
+        return _Found(object_id, project_id, None, False, declared=_declared(transform_row))
     # A file with no indexed text: follow its extracted_text transform (a transform of a visible file)
     cur.execute(
         "SELECT t.transform_id, t.transform_object_id FROM transforms t "
@@ -398,14 +398,14 @@ def _resolve(cur: Any, object_id: UUID) -> _Found:
         note = f"extracted_text transform {transform_id}"
         chunks, total = _chunk_stats(cur, transform_object_id)
         if chunks:
-            return _Found(transform_object_id, project, note, True, total)
-        return _Found(transform_object_id, project, note, False, declared="text")
+            return _Found(transform_object_id, project_id, note, True, total)
+        return _Found(transform_object_id, project_id, note, False, declared="text")
     if file_row[0]:
-        return _Found(object_id, project, None, False, declared="text")  # plaintext but not indexed (yet)
+        return _Found(object_id, project_id, None, False, declared="text")  # plaintext but not indexed (yet)
     raise _NotText(
         "This file has no indexed text and no extracted_text transform. Read its bytes with format='strings' (or "
         "'hex'), or check get_file(include=['transforms']) for a text transform of it.",
-        project,
+        project_id,
     )
 
 
@@ -437,14 +437,14 @@ def _slice_from_database(cur: Any, object_id: UUID, total: int, offset: int, len
     return "".join(parts)
 
 
-async def _object_size(object_id: UUID, project: str) -> int:
+async def _object_size(object_id: UUID, project_id: UUID) -> int:
     """The stored object's size in bytes. Only called after _visible passed. A missing object is not found; storage
     that can't be reached is a ToolError that names neither the object's key nor the store."""
     try:
         storage = await asyncio.to_thread(get_storage)
-        if not await storage.check_file_exists(object_id, project=project):
+        if not await storage.check_file_exists(object_id, project_id=project_id):
             raise _not_found()
-        stats = await storage.get_object_stats(object_id, project=project)
+        stats = await storage.get_object_stats(object_id, project_id=project_id)
     except ToolError:
         raise
     except Exception as error:
@@ -453,14 +453,14 @@ async def _object_size(object_id: UUID, project: str) -> int:
     return int(getattr(stats, "size", 0) or 0)
 
 
-async def _object_bytes(object_id: UUID, offset: int, length: int, project: str) -> bytes:
+async def _object_bytes(object_id: UUID, offset: int, length: int, project_id: UUID) -> bytes:
     """LENGTH bytes of the object from OFFSET (a ranged read, as GET /files/{object_id} does with offset/length).
     LENGTH 0 reads nothing (storage would read 0 as "to the end")."""
     if length <= 0:
         return b""
     try:
         storage = await asyncio.to_thread(get_storage)
-        return await storage.download_bytes(object_id, offset, length, project=project)
+        return await storage.download_bytes(object_id, offset, length, project_id=project_id)
     except Exception as error:
         logger.warning("read_file could not read object storage", error_type=type(error).__name__)
         raise ToolError(_STORAGE_ERROR) from None
@@ -484,17 +484,17 @@ def _text_encoding(data: bytes, declared_text: bool = False) -> str | None:
     return "utf-8"
 
 
-async def _text_from_storage(object_id: UUID, project: str, declared_text: bool = False) -> tuple[str, bool, str]:
+async def _text_from_storage(object_id: UUID, project_id: UUID, declared_text: bool = False) -> tuple[str, bool, str]:
     """The text of a stored object that is not indexed: its first MAX_STORAGE_TEXT_BYTES, decoded. Returns (text, cut,
     encoding). Only called after the lookup proved the caller can see the object's file."""
-    size = await _object_size(object_id, project)
-    data = await _object_bytes(object_id, 0, min(size, MAX_STORAGE_TEXT_BYTES), project)
+    size = await _object_size(object_id, project_id)
+    data = await _object_bytes(object_id, 0, min(size, MAX_STORAGE_TEXT_BYTES), project_id)
     encoding = _text_encoding(data, declared_text)
     if encoding is None:
         raise _NotText(
             "That object is not text: read its bytes with format='strings' or 'hex', or use "
             "get_file(include=['transforms']) to look for a text transform of it.",
-            project,
+            project_id,
         )
     with create_text_reader(io.BytesIO(data)) as reader:
         text = reader.read().replace("\x00", "")
@@ -537,10 +537,10 @@ async def _read_text(oid: UUID, offset: int, length: int) -> str:
     if found.declared == "binary":
         raise _NotText(
             "That object is not text (its transform is a PDF or an archive): use format='strings' or 'hex'.",
-            found.project,
+            found.project_id,
         )
     # Not indexed: the lookup above showed the caller can see this object's file, so its bytes may be fetched
-    full, cut, encoding = await _text_from_storage(found.source, found.project, found.declared == "text")
+    full, cut, encoding = await _text_from_storage(found.source, found.project_id, found.declared == "text")
     past_end(offset, len(full), "text")
     source = f"{found.note}, decoded from storage ({encoding})" if found.note else f"storage, decoded as {encoding}"
     notes = [f"Only the first {MAX_STORAGE_TEXT_BYTES} bytes of this object can be read; total_length counts those."]
@@ -631,20 +631,20 @@ def _strings_block(
     return "\n".join(lines), len(lines), next_offset, False
 
 
-def _check_visible(oid: UUID) -> str:
-    """The project of OID, a visible file's or transform's object (see _visible)."""
+def _check_visible(oid: UUID) -> UUID:
+    """The project id of OID, a visible file's or transform's object (see _visible)."""
     with read_connection() as conn, conn.cursor() as cur:
         return _visible(cur, oid)[2]
 
 
 async def _read_bytes(oid: UUID, fmt: str, offset: int, length: int | None) -> str:
     # Before storage: only a visible file's or transform's object is read
-    project = await asyncio.to_thread(_check_visible, oid)
-    total = await _object_size(oid, project)
+    project_id = await asyncio.to_thread(_check_visible, oid)
+    total = await _object_size(oid, project_id)
     past_end(offset, total, "file")
 
     async def read(start: int, count: int) -> bytes:
-        return await _object_bytes(oid, start, count, project)
+        return await _object_bytes(oid, start, count, project_id)
 
     meta: dict[str, Any] = {"object_id": oid, "format": fmt, "total_length": total, "offset": offset}
     return await _bytes_result(
@@ -725,16 +725,16 @@ class _Zip:
     reader: zipread.RangedReader
 
 
-async def _open_zip(oid: UUID, project: str) -> _Zip:
+async def _open_zip(oid: UUID, project_id: UUID) -> _Zip:
     """The zip OID holds, read through ranged reads of object storage (zipread). Only called once the row check has
     passed. Raises zipread.NotAZip when its content is not a zip, and a ToolError for one this server won't read."""
-    size = await _object_size(oid, project)
+    size = await _object_size(oid, project_id)
     loop = asyncio.get_running_loop()
     deadline = zipread.now() + zipread.CALL_SECONDS
 
     def fetch(offset: int, length: int) -> bytes:
         # On the worker thread zipfile runs on: the ranged read itself runs on the event loop, as every other read
-        future = asyncio.run_coroutine_threadsafe(_object_bytes(oid, offset, length, project), loop)
+        future = asyncio.run_coroutine_threadsafe(_object_bytes(oid, offset, length, project_id), loop)
         try:
             return future.result(timeout=max(deadline - zipread.now(), 0.1))
         except TimeoutError:
@@ -852,9 +852,9 @@ async def _read_zip(oid: UUID, fmt: str, offset: int, length: int | None, member
             "leave member out to read the zip's own bytes."
         )
     # Before storage: only a visible file's or transform's object is read
-    project = await asyncio.to_thread(_check_visible, oid)
+    project_id = await asyncio.to_thread(_check_visible, oid)
     try:
-        found = await _open_zip(oid, project)
+        found = await _open_zip(oid, project_id)
     except zipread.NotAZip:
         raise ToolError("That object is not a zip archive, so it has no members: leave member out.") from None
     try:
@@ -865,13 +865,13 @@ async def _read_zip(oid: UUID, fmt: str, offset: int, length: int | None, member
         found.archive.close()
 
 
-async def _listing_instead(oid: UUID, project: str, offset: int, length: int | None) -> str | None:
+async def _listing_instead(oid: UUID, project_id: UUID, offset: int, length: int | None) -> str | None:
     """format=text found no text in OID (of a file in PROJECT, already checked): its member listing if it is a zip
     (decided by its content), else None (the text error stands). A zip this server won't read says why
     (zipread.ZipRefused); anything else that goes wrong looking (not a zip, a damaged one, an object missing from
     storage, storage unreachable) leaves the text error."""
     try:
-        found = await _open_zip(oid, project)
+        found = await _open_zip(oid, project_id)
     except zipread.ZipRefused:
         raise
     except (zipread.NotAZip, ToolError):
@@ -911,7 +911,7 @@ async def read_file(
             return await _read_text(oid, offset, min(DEFAULT_LENGTH, max_length()) if length is None else length)
         except _NotText as not_text:
             # The object was found and may be read, but has no text: a zip's member listing, if it is one
-            listing = await _listing_instead(oid, not_text.project, offset, length)
+            listing = await _listing_instead(oid, not_text.project_id, offset, length)
             if listing is None:
                 raise
             return listing

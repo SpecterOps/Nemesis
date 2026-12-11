@@ -148,7 +148,7 @@ async def _handle_file_event(event: dict[str, Any], span: Span) -> dict[str, str
         logger.exception("Dropping malformed file event", event_id=event.get("id"), error=type(e).__name__)
         return DROP
     set_object_id_attribute(span, file.object_id)
-    if not await project_is_open(file.project):
+    if not await project_is_open(file.project_id):
         # Acknowledged, not dropped to the dead-letter queue: a copy there would outlive the project's data
         logger.info("Project is closed; not processing its file", object_id=file.object_id)
         return SUCCESS
@@ -164,7 +164,7 @@ async def _handle_file_event(event: dict[str, Any], span: Span) -> dict[str, str
 _project_gate: ProjectGate | None = None
 
 
-async def project_is_open(project: str) -> bool:
+async def project_is_open(project_id: UUID) -> bool:
     """False once the project's data is being deleted (see common.project_gate): its messages are acknowledged
     without work. Before the database pool exists the answer is yes, and the database decides."""
     global _project_gate
@@ -172,7 +172,7 @@ async def project_is_open(project: str) -> bool:
         return True
     if _project_gate is None or _project_gate.pool is not global_vars.asyncpg_pool:
         _project_gate = ProjectGate(global_vars.asyncpg_pool)
-    return await _project_gate.is_open(project)
+    return await _project_gate.is_open(project_id)
 
 
 async def schedule_in_slot(schedule: Callable[[], Awaitable[str]], object_id: UUID) -> dict[str, str]:
@@ -228,7 +228,7 @@ async def save_file_message(file: File):
 
         query = """
         INSERT INTO files (
-            object_id, agent_id, source, project, timestamp,
+            object_id, agent_id, source, project_id, timestamp,
             path, originating_object_id, originating_container_id, nesting_level,
             file_creation_time, file_access_time, file_modification_time, security_info
         ) VALUES (
@@ -236,7 +236,7 @@ async def save_file_message(file: File):
         ) ON CONFLICT (object_id) DO UPDATE SET
             agent_id = EXCLUDED.agent_id,
             source = EXCLUDED.source,
-            project = EXCLUDED.project,
+            project_id = EXCLUDED.project_id,
             timestamp = EXCLUDED.timestamp,
             path = EXCLUDED.path,
             originating_object_id = EXCLUDED.originating_object_id,
@@ -256,7 +256,7 @@ async def save_file_message(file: File):
                 file.object_id,
                 file.agent_id,
                 file.source,
-                file.project,
+                file.project_id,
                 file.timestamp,
                 file.path,
                 file.originating_object_id,

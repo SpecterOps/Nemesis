@@ -5,6 +5,7 @@ import ssl as ssl_module
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import UUID
 
 import aiohttp
 import pytest
@@ -40,6 +41,7 @@ def _make_settings(
 
     return Settings(
         project="TEST-PROJECT",
+        project_id=UUID("6d4f2c1e-8b3a-4f5d-9e7c-1a2b3c4d5e6f"),
         mythic=MythicConfig(url=mythic_url, credential=mythic_cred, agent_id=mythic_agent_id),
         nemesis=NemesisConfig(
             url=nemesis_url,
@@ -311,10 +313,19 @@ class TestSyncServiceRun:
         svc.initialize_handlers = MagicMock(
             side_effect=lambda: setattr(svc, "file_handler", SimpleNamespace(subscribe=subscribe))
         )
-        with pytest.raises(asyncio.CancelledError):
+
+        async def resolve(_client, project, **_kwargs):
+            events.append(f"project {project}")
+            return UUID("6d4f2c1e-8b3a-4f5d-9e7c-1a2b3c4d5e6f")
+
+        with (
+            patch("nemesis_cli.mythic_connector.sync.resolve_project", side_effect=resolve),
+            pytest.raises(asyncio.CancelledError),
+        ):
             await svc.run()
         assert client.__aexit__.await_count == 1
-        assert events == ["preflight", "database", "mythic", "subscribe"]
+        assert events == ["preflight", "project TEST-PROJECT", "database", "mythic", "subscribe"]
+        assert svc.cfg.project_id == UUID("6d4f2c1e-8b3a-4f5d-9e7c-1a2b3c4d5e6f")
         client.get_health.assert_awaited_once_with(timeout=30)
 
     @pytest.mark.asyncio
@@ -385,7 +396,10 @@ class TestSyncServiceRun:
             side_effect=lambda: setattr(svc, "file_handler", SimpleNamespace(subscribe=subscribe))
         )
 
-        with pytest.raises(ValueError, match="bad persisted state"):
+        with (
+            patch("nemesis_cli.mythic_connector.sync.resolve_project", new_callable=AsyncMock),
+            pytest.raises(ValueError, match="bad persisted state"),
+        ):
             await svc.run()
 
         assert events == ["database", "mythic", "subscribe"]

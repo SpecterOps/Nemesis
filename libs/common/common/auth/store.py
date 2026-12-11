@@ -6,6 +6,7 @@ Plain functions over a psycopg connection, so every service resolves a token the
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from uuid import UUID
 
 from common.auth.principal import ExternalIdentity, Principal
 from common.auth.tokens import TokenKind, new_token, token_hash, token_kind
@@ -13,14 +14,16 @@ from common.logger import get_logger
 
 logger = get_logger(__name__)
 
-# The user behind a token, with the (system) permissions of their role. A disabled user resolves to nothing.
+# The user behind a token, with the (system) permissions of their role, and whether they must choose a new password
+# first. A disabled user resolves to nothing.
 _PRINCIPAL_COLUMNS = """
     u.id, u.username, u.kind, r.name,
-    COALESCE(ARRAY(SELECT rp.permission FROM auth.role_permissions rp WHERE rp.role_id = u.role_id), '{}')
+    COALESCE(ARRAY(SELECT rp.permission FROM auth.role_permissions rp WHERE rp.role_id = u.role_id), '{}'),
+    u.password_must_change
 """
 
 _SESSION_SQL = f"""
-    SELECT {_PRINCIPAL_COLUMNS}, NULL::text[], s.token_sha256, s.expires_at
+    SELECT {_PRINCIPAL_COLUMNS}, NULL::uuid[], s.token_sha256, s.expires_at
     FROM auth.sessions s
     JOIN auth.users u ON u.id = s.user_id
     LEFT JOIN auth.roles r ON r.id = u.role_id
@@ -28,7 +31,7 @@ _SESSION_SQL = f"""
 """  # noqa: S608  # constant column list
 
 _API_TOKEN_SQL = f"""
-    SELECT {_PRINCIPAL_COLUMNS}, t.projects, t.id::text, t.expires_at
+    SELECT {_PRINCIPAL_COLUMNS}, t.project_ids, t.id::text, t.expires_at
     FROM auth.api_tokens t
     JOIN auth.users u ON u.id = t.user_id
     LEFT JOIN auth.roles r ON r.id = u.role_id
@@ -43,7 +46,7 @@ _API_TOKEN_USED_SQL = """
 """
 
 _DELEGATED_SQL = f"""
-    SELECT {_PRINCIPAL_COLUMNS}, d.projects, d.token_sha256, d.expires_at
+    SELECT {_PRINCIPAL_COLUMNS}, d.project_ids, d.token_sha256, d.expires_at
     FROM auth.delegated_tokens d
     JOIN auth.users u ON u.id = d.user_id
     LEFT JOIN auth.roles r ON r.id = u.role_id
@@ -52,7 +55,7 @@ _DELEGATED_SQL = f"""
 
 # Valid while its sign-in is: revoking the sign-in (or its user's removal) ends its access tokens at once
 _CLI_SQL = f"""
-    SELECT {_PRINCIPAL_COLUMNS}, NULL::text[], l.id::text, a.expires_at
+    SELECT {_PRINCIPAL_COLUMNS}, NULL::uuid[], l.id::text, a.expires_at
     FROM auth.cli_access_tokens a
     JOIN auth.cli_logins l ON l.id = a.login_id
     JOIN auth.users u ON u.id = l.user_id
@@ -97,8 +100,8 @@ def resolve_token(conn: Any, token: str, audience: str | None = None) -> Princip
         if kind is TokenKind.API:
             cur.execute(_API_TOKEN_USED_SQL, (hashed,))
         elif kind is TokenKind.CLI:
-            cur.execute(_CLI_USED_SQL, (row[6],))
-    user_id, username, user_kind, role, permissions, projects, credential_id, expires_at = row
+            cur.execute(_CLI_USED_SQL, (row[7],))
+    user_id, username, user_kind, role, permissions, must_change, project_ids, credential_id, expires_at = row
     return Principal(
         user_id=user_id,
         username=username,
@@ -107,28 +110,29 @@ def resolve_token(conn: Any, token: str, audience: str | None = None) -> Princip
         permissions=frozenset(permissions),
         credential=kind,
         credential_id=credential_id,
-        token_projects=tuple(projects) if projects is not None else None,
+        token_project_ids=tuple(project_ids) if project_ids is not None else None,
         expires_at=expires_at,
+        password_must_change=must_change,
     )
 
 
 # The project and tool permissions a user's grants give now, per project (auth.project_access applies every rule:
 # grants in force, the project's phase, the tools switched on), within a credential's project limit
 _PROJECT_PERMISSIONS_SQL = """
-    SELECT project, array_agg(permission ORDER BY permission)
+    SELECT project_id, array_agg(permission ORDER BY permission)
     FROM auth.project_access
-    WHERE user_id = %(user)s AND (%(limit)s::text[] IS NULL OR project = ANY(%(limit)s::text[]))
-    GROUP BY project
+    WHERE user_id = %(user)s AND (%(limit)s::uuid[] IS NULL OR project_id = ANY(%(limit)s::uuid[]))
+    GROUP BY project_id
 """
 
 
 def load_project_permissions(conn: Any, principal: Principal) -> Principal:
     """PRINCIPAL with `project_permissions` read from the database, within its token's project limit."""
-    limit = list(principal.token_projects) if principal.token_projects is not None else None
+    limit = list(principal.token_project_ids) if principal.token_project_ids is not None else None
     with conn.cursor() as cur:
         cur.execute(_PROJECT_PERMISSIONS_SQL, {"user": principal.user_id, "limit": limit})
         rows = cur.fetchall()
-    return replace(principal, project_permissions={project: frozenset(held) for project, held in rows})
+    return replace(principal, project_permissions={project_id: frozenset(held) for project_id, held in rows})
 
 
 def mint_delegated_token(conn: Any, principal: Principal, audience: str, ttl: timedelta = DELEGATED_TOKEN_TTL) -> str:
@@ -137,13 +141,13 @@ def mint_delegated_token(conn: Any, principal: Principal, audience: str, ttl: ti
     to the active project when the request names one."""
     token = new_token(TokenKind.DELEGATED)
     limit = principal.project_limit
-    projects = list(limit) if limit is not None else None
+    project_ids = list(limit) if limit is not None else None
     with conn.cursor() as cur:
         cur.execute("DELETE FROM auth.delegated_tokens WHERE expires_at < now()")
         cur.execute(
-            "INSERT INTO auth.delegated_tokens (token_sha256, user_id, audience, projects, expires_at) "
+            "INSERT INTO auth.delegated_tokens (token_sha256, user_id, audience, project_ids, expires_at) "
             "VALUES (%s, %s, %s, %s, %s)",
-            (token_hash(token), principal.user_id, audience, projects, datetime.now(UTC) + ttl),
+            (token_hash(token), principal.user_id, audience, project_ids, datetime.now(UTC) + ttl),
         )
     return token
 
@@ -162,27 +166,28 @@ def resolve_user(
     *,
     credential: TokenKind,
     credential_id: str,
-    token_projects: tuple[str, ...] | None = None,
+    token_project_ids: tuple[UUID, ...] | None = None,
 ) -> Principal | None:
     """The principal USER_ID acts as now, for work done later on their behalf without a token in hand (an MCP action
     an operator approved): their system role, and the permissions their grants give in each project at this moment,
-    within TOKEN_PROJECTS (the project limit of the credential the user presented when they asked). None when the
+    within TOKEN_PROJECT_IDS (the project limit of the credential the user presented when they asked). None when the
     user is disabled or gone: the same rule a token lookup applies."""
     with conn.cursor() as cur:
         cur.execute(_USER_SQL, (user_id,))
         row = cur.fetchone()
     if row is None:
         return None
-    found_id, username, user_kind, role, permissions = row
+    found_id, username, user_kind, role, permissions, must_change = row
     principal = Principal(
         user_id=found_id,
         username=username,
         kind=user_kind,
         role=role,
         permissions=frozenset(permissions),
+        password_must_change=must_change,
         credential=credential,
         credential_id=credential_id,
-        token_projects=tuple(token_projects) if token_projects is not None else None,
+        token_project_ids=tuple(token_project_ids) if token_project_ids is not None else None,
     )
     return load_project_permissions(conn, principal)
 
@@ -224,13 +229,14 @@ def resolve_identity(conn: Any, identity: ExternalIdentity) -> Principal | None:
         row = cur.fetchone()
     if row is None:
         return None
-    user_id, username, user_kind, role, permissions = row
+    user_id, username, user_kind, role, permissions, must_change = row
     return Principal(
         user_id=user_id,
         username=username,
         kind=user_kind,
         role=role,
         permissions=frozenset(permissions),
+        password_must_change=must_change,
         credential=TokenKind.EXTERNAL,
         credential_id=identity.token_sha256,
         expires_at=identity.expires_at,

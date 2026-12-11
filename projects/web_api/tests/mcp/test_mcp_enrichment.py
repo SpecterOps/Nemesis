@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 import web_api.main as main
-from auth_helpers import make_principal
+from auth_helpers import ALPHA_PROJECT_ID, make_principal
 from common.auth.permissions import Permission
 from fake_actions import FakeActions
 from fastapi import FastAPI, HTTPException
@@ -42,7 +42,7 @@ def flow(monkeypatch):
     list, file lookup, storage and the route's shared function replaced."""
     monkeypatch.setattr(policy, "_external_write_policy", lambda: "default")
     store = FakeActions().install(monkeypatch)
-    files = {uuid.UUID(FILE): "alpha"}
+    files = {uuid.UUID(FILE): ALPHA_PROJECT_ID}
     monkeypatch.setattr(enrichment, "_file_project", lambda oid: files.get(oid))
     modules = ["yara_scanner", "pe_analyzer"]
     service = SimpleNamespace(up=True)
@@ -170,7 +170,7 @@ def test_by_default_it_waits_for_approval_and_starts_nothing(flow):
     text, error = flow.do(**_args())
     assert not error and '"pending_approval"' in text
     (row,) = flow.store.rows.values()
-    assert row.status == "pending" and row.policy == "approve" and row.project == "alpha"
+    assert row.status == "pending" and row.policy == "approve" and row.project_id == ALPHA_PROJECT_ID
     assert row.arguments == {"object_id": FILE, "module_name": "yara_scanner"}
     assert row.summary == f"Run enrichment module yara_scanner on file {FILE}"
     assert flow.started == []

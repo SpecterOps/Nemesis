@@ -5,7 +5,7 @@ import tempfile
 
 import pytest
 
-from tests.harness.ids import label_key, label_uuid
+from tests.harness.ids import TEST_PROJECT_ID, label_key, label_uuid
 
 from .factories import FileEnrichedFactory
 from .harness import ModuleTestHarness
@@ -29,7 +29,7 @@ class TestMockStorageMinio:
         try:
             storage.register_file("test-uuid", temp_path)
 
-            async with storage.download("test-uuid", project="p") as downloaded:
+            async with storage.download("test-uuid", project_id=TEST_PROJECT_ID) as downloaded:
                 with open(downloaded.name, "rb") as content_file:
                     content = content_file.read()
                 assert content == b"test content"
@@ -40,9 +40,9 @@ class TestMockStorageMinio:
     async def test_download_deletes_temp_file_on_exit(self):
         """download() is an async context manager whose temp file is gone afterwards, like StorageS3's."""
         storage = MockStorageMinio()
-        new_id = await storage.upload(b"payload", project="p")
+        new_id = await storage.upload(b"payload", project_id=TEST_PROJECT_ID)
 
-        async with storage.download(str(new_id), project="p") as downloaded:
+        async with storage.download(str(new_id), project_id=TEST_PROJECT_ID) as downloaded:
             assert os.path.exists(downloaded.name)
             assert downloaded.read() == b"payload"
         assert not os.path.exists(downloaded.name)
@@ -50,19 +50,19 @@ class TestMockStorageMinio:
     @pytest.mark.asyncio
     async def test_download_deletes_temp_file_when_body_raises(self):
         storage = MockStorageMinio()
-        new_id = await storage.upload(b"payload", project="p")
+        new_id = await storage.upload(b"payload", project_id=TEST_PROJECT_ID)
 
         with pytest.raises(RuntimeError):
-            async with storage.download(str(new_id), project="p") as downloaded:
+            async with storage.download(str(new_id), project_id=TEST_PROJECT_ID) as downloaded:
                 raise RuntimeError("parse failed")
         assert not os.path.exists(downloaded.name)
 
     @pytest.mark.asyncio
     async def test_download_tempfile_is_owned_by_caller(self):
         storage = MockStorageMinio()
-        new_id = await storage.upload(b"payload", project="p")
+        new_id = await storage.upload(b"payload", project_id=TEST_PROJECT_ID)
 
-        temp_file = await storage.download_tempfile(str(new_id), delete=False, project="p")
+        temp_file = await storage.download_tempfile(str(new_id), delete=False, project_id=TEST_PROJECT_ID)
         try:
             temp_file.close()
             with open(temp_file.name, "rb") as f:
@@ -73,9 +73,11 @@ class TestMockStorageMinio:
     @pytest.mark.asyncio
     async def test_download_stream_yields_chunks(self):
         storage = MockStorageMinio()
-        new_id = await storage.upload(b"0123456789", project="p")
+        new_id = await storage.upload(b"0123456789", project_id=TEST_PROJECT_ID)
 
-        chunks = [chunk async for chunk in storage.download_stream(str(new_id), chunk_size=4, project="p")]
+        chunks = [
+            chunk async for chunk in storage.download_stream(str(new_id), chunk_size=4, project_id=TEST_PROJECT_ID)
+        ]
         assert chunks == [b"0123", b"4567", b"89"]
 
     @pytest.mark.asyncio
@@ -91,16 +93,16 @@ class TestMockStorageMinio:
             storage.register_file("test-uuid", temp_path)
 
             # Full file
-            assert await storage.download_bytes("test-uuid", project="p") == b"0123456789"
+            assert await storage.download_bytes("test-uuid", project_id=TEST_PROJECT_ID) == b"0123456789"
 
             # With offset
-            assert await storage.download_bytes("test-uuid", offset=5, project="p") == b"56789"
+            assert await storage.download_bytes("test-uuid", offset=5, project_id=TEST_PROJECT_ID) == b"56789"
 
             # With length
-            assert await storage.download_bytes("test-uuid", length=5, project="p") == b"01234"
+            assert await storage.download_bytes("test-uuid", length=5, project_id=TEST_PROJECT_ID) == b"01234"
 
             # With offset and length
-            assert await storage.download_bytes("test-uuid", offset=2, length=3, project="p") == b"234"
+            assert await storage.download_bytes("test-uuid", offset=2, length=3, project_id=TEST_PROJECT_ID) == b"234"
         finally:
             os.unlink(temp_path)
 
@@ -109,10 +111,10 @@ class TestMockStorageMinio:
         """Test uploading raw bytes."""
         storage = MockStorageMinio()
 
-        file_uuid = await storage.upload(b"uploaded content", project="p")
+        file_uuid = await storage.upload(b"uploaded content", project_id=TEST_PROJECT_ID)
 
         # Should be able to download it back
-        assert await storage.download_bytes(str(file_uuid), project="p") == b"uploaded content"
+        assert await storage.download_bytes(str(file_uuid), project_id=TEST_PROJECT_ID) == b"uploaded content"
 
     @pytest.mark.asyncio
     async def test_upload_file(self):
@@ -124,10 +126,10 @@ class TestMockStorageMinio:
             temp_path = f.name
 
         try:
-            file_uuid = await storage.upload_file(temp_path, project="p")
+            file_uuid = await storage.upload_file(temp_path, project_id=TEST_PROJECT_ID)
 
             # Should be able to download it back
-            assert await storage.download_bytes(str(file_uuid), project="p") == b"file content"
+            assert await storage.download_bytes(str(file_uuid), project_id=TEST_PROJECT_ID) == b"file content"
         finally:
             os.unlink(temp_path)
 
@@ -136,10 +138,10 @@ class TestMockStorageMinio:
         """Test checking if a file exists."""
         storage = MockStorageMinio()
 
-        assert not await storage.check_file_exists("nonexistent", project="p")
+        assert not await storage.check_file_exists("nonexistent", project_id=TEST_PROJECT_ID)
 
         storage._uploaded_files[label_key("exists")] = b"data"
-        assert await storage.check_file_exists("exists", project="p")
+        assert await storage.check_file_exists("exists", project_id=TEST_PROJECT_ID)
 
     @pytest.mark.asyncio
     async def test_file_not_found_raises(self):
@@ -147,11 +149,11 @@ class TestMockStorageMinio:
         storage = MockStorageMinio()
 
         with pytest.raises(FileNotFoundError):
-            async with storage.download("nonexistent", project="p"):
+            async with storage.download("nonexistent", project_id=TEST_PROJECT_ID):
                 pass
 
         with pytest.raises(FileNotFoundError):
-            await storage.download_bytes("nonexistent", project="p")
+            await storage.download_bytes("nonexistent", project_id=TEST_PROJECT_ID)
 
 
 class TestMockAsyncpgPool:
@@ -295,7 +297,7 @@ class TestModuleTestHarness:
             )
 
             # Should be registered in storage
-            assert await harness.storage.check_file_exists("test-uuid", project="p")
+            assert await harness.storage.check_file_exists("test-uuid", project_id=TEST_PROJECT_ID)
 
             # Should be registered in pool
             assert label_key("test-uuid") in harness.pool._file_enriched_data
@@ -335,7 +337,7 @@ class TestModuleTestHarness:
         )
 
         # Should be accessible
-        assert await harness.storage.download_bytes("test-uuid", project="p") == b"binary data"
+        assert await harness.storage.download_bytes("test-uuid", project_id=TEST_PROJECT_ID) == b"binary data"
         assert label_key("test-uuid") in harness.pool._file_enriched_data
 
     @pytest.mark.asyncio
@@ -351,7 +353,7 @@ class TestModuleTestHarness:
 
         harness.clear()
 
-        assert not await harness.storage.check_file_exists("test-uuid", project="p")
+        assert not await harness.storage.check_file_exists("test-uuid", project_id=TEST_PROJECT_ID)
         assert "test-uuid" not in harness.pool._file_enriched_data
 
     def test_create_module_sync_patches_storage_during_init(self):
@@ -409,12 +411,13 @@ class TestMockStorageNamesProjects:
         storage = MockStorageMinio()
         with pytest.raises(TypeError):
             await storage.upload(b"x")  # ty: ignore[missing-argument]
-        with pytest.raises(ValueError, match="project"):
-            await storage.upload(b"x", project=" ")
+        with pytest.raises(ValueError, match="project_id"):
+            await storage.upload(b"x", project_id="alpha")  # ty: ignore[invalid-argument-type]
 
     @pytest.mark.asyncio
     async def test_uploads_record_their_project(self):
         storage = MockStorageMinio()
-        new_id = await storage.upload(b"x", project="alpha")
-        assert storage.object_projects[str(new_id)] == "alpha"
-        assert storage.projects_used == {"alpha"}
+        alpha = label_uuid("alpha")
+        new_id = await storage.upload(b"x", project_id=alpha)
+        assert storage.object_project_ids[str(new_id)] == alpha
+        assert storage.project_ids_used == {alpha}

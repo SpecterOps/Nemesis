@@ -21,6 +21,7 @@ with patch("common.storage.StorageS3", MagicMock()):
 
 FIXTURES = Path(__file__).parent / "fixtures" / "external_results"
 OBJECT_ID = UUID("8c4ad9b5-3c1a-4c55-9f5e-1f8f2a6e0c11")
+PROJECT_ID = UUID("00000000-0000-0000-0000-0000000000cd")
 _RESULT = TypeAdapter(ExternalEnrichmentResult)
 
 
@@ -122,7 +123,7 @@ class TestDotNetContract:
 
     def test_no_analysis_stores_empty_results(self):
         stored = DotNetEnrichmentResult(
-            object_id=OBJECT_ID, project="p", module_name="dotnet_service"
+            object_id=OBJECT_ID, project_id=PROJECT_ID, module_name="dotnet_service"
         ).to_enrichment_result()
         assert stored.results == {} and stored.findings == [] and stored.transforms == []
 
@@ -186,7 +187,7 @@ def env(monkeypatch):
         object_id=OBJECT_ID,
         agent_id="agent",
         source="host://x",
-        project="p",
+        project_id=PROJECT_ID,
         timestamp="2026-01-01T00:00:00Z",
         path="/c/GadgetLib.dll",
         nesting_level=0,
@@ -308,7 +309,7 @@ def _decompiler_result(status="completed"):
     }
     return {
         "object_id": str(OBJECT_ID),
-        "project": "p",
+        "project_id": str(PROJECT_ID),
         "module_name": "decompiler",
         "decompiler": "kuna",
         "status": status,

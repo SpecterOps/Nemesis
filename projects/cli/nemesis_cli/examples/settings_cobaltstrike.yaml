@@ -18,6 +18,7 @@ cobaltstrike:
       username: "nemesis_bot"
       password: "cobaltstrike_password"
     agent_id: "cobaltstrike"
+    # Nemesis project to upload to, by name or id; a name is looked up once at start
     project: "my-assessment"
     poll_interval_sec: 3
     # Optional PEM file of CAs to trust for this server instead of the system trust store.

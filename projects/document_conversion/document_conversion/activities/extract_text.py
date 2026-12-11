@@ -46,7 +46,7 @@ async def extract_text(ctx: WorkflowActivityContext, file_input: dict) -> dict |
         if not can_extract_plaintext(file_enriched.mime_type):
             return None
 
-        async with storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
+        async with storage.download(file_enriched.object_id, project_id=file_enriched.project_id) as temp_file:
             extracted_text: str | None = None
             try:
                 java_file = java.File(temp_file.name)
@@ -71,7 +71,7 @@ async def extract_text(ctx: WorkflowActivityContext, file_input: dict) -> dict |
 
             # Upload extracted text (encoding a large document takes a while: off the loop)
             object_id = await storage.upload(
-                await asyncio.to_thread(extracted_text.encode, "utf-8"), project=file_enriched.project
+                await asyncio.to_thread(extracted_text.encode, "utf-8"), project_id=file_enriched.project_id
             )
 
             transform = Transform(

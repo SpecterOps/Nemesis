@@ -1,15 +1,15 @@
 """Grants: who holds which project role, where and when.
 
-A grant gives an account or a group one project role in one project, or in every project (a global access grant, project
-None), from starts_at until ends_at (None: until the project ends), during the project's
+A grant gives an account or a group one project role in one project, or in every project (a global access grant,
+project_id None), from starts_at until ends_at (None: until the project ends), during the project's
 retention too with retention_access. A person's grants add up. Grants are revoked, never deleted; the trigger on
 auth.grants writes every change to auth.grant_events.
 
 Who may change what:
 - a project's grants: project:ManageMembers in that project. Any project role can be given, including ones the
-  caller doesn't hold (a Project Manager gives access to data without having it);
+  caller doesn't hold (a Pm or a Manager gives access to data without having it);
 - a caller's own grants (or a group's they belong to) only when they already hold a tool permission in the project:
-  a Lead can, a Project Manager can't give themselves access to data;
+  a Lead can, a Pm or a Manager can't give themselves access to data;
 - global access grants: projects:ManageGlobalAccess.
 
 Functions take a psycopg connection of the database owner (one transaction per call).
@@ -27,13 +27,14 @@ from fastapi import HTTPException
 _OPEN_PHASES = ("active", "retention")
 
 _GRANT_SELECT = """
-    SELECT g.id, g.project, g.user_id, u.username, u.display_name, g.group_id, gr.name, g.role_id, r.name,
+    SELECT g.id, g.project_id, p.name, g.user_id, u.username, u.display_name, g.group_id, gr.name, g.role_id, r.name,
            g.starts_at, g.ends_at, g.retention_access, g.created_at, g.changed_at, cb.username, g.revoked_at
     FROM auth.grants g
     LEFT JOIN auth.users u ON u.id = g.user_id
     LEFT JOIN auth.groups gr ON gr.id = g.group_id
     JOIN auth.roles r ON r.id = g.role_id
     LEFT JOIN auth.users cb ON cb.id = g.changed_by
+    LEFT JOIN projects p ON p.id = g.project_id
 """
 
 
@@ -51,7 +52,8 @@ def _status(starts_at: datetime, ends_at: datetime | None, revoked_at: datetime 
 def _grant_row(row: tuple) -> dict[str, Any]:
     (
         grant_id,
-        project,
+        project_id,
+        project_name,
         user_id,
         username,
         display_name,
@@ -73,8 +75,9 @@ def _grant_row(row: tuple) -> dict[str, Any]:
         subject = {"kind": "group", "id": group_id, "name": group_name, "display_name": group_name}
     return {
         "id": grant_id,
-        "project": project,
-        "is_global": project is None,
+        "project_id": project_id,
+        "project_name": project_name,
+        "is_global": project_id is None,
         "subject": subject,
         "role": {"id": role_id, "name": role_name},
         "starts_at": starts_at,
@@ -88,17 +91,17 @@ def _grant_row(row: tuple) -> dict[str, Any]:
     }
 
 
-def list_grants(conn: Any, project: str, include_revoked: bool = False) -> list[dict[str, Any]]:
+def list_grants(conn: Any, project_id: UUID, include_revoked: bool = False) -> list[dict[str, Any]]:
     """The project's own grants, then the global access grants, which reach every project."""
     with conn.cursor() as cur:
         cur.execute(
             _GRANT_SELECT  # noqa: S608  # constant SQL, values bound
             + """
-            WHERE (g.project = %(project)s OR g.project IS NULL)
+            WHERE (g.project_id = %(project)s OR g.project_id IS NULL)
               AND (%(revoked)s OR g.revoked_at IS NULL)
-            ORDER BY g.project IS NULL, lower(COALESCE(u.username, gr.name)), g.starts_at
+            ORDER BY g.project_id IS NULL, lower(COALESCE(u.username, gr.name)), g.starts_at
             """,
-            {"project": project, "revoked": include_revoked},
+            {"project": project_id, "revoked": include_revoked},
         )
         return [_grant_row(row) for row in cur.fetchall()]
 
@@ -107,17 +110,17 @@ def list_global_grants(conn: Any, include_revoked: bool = False) -> list[dict[st
     with conn.cursor() as cur:
         cur.execute(
             _GRANT_SELECT
-            + " WHERE g.project IS NULL AND (%(revoked)s OR g.revoked_at IS NULL)"
+            + " WHERE g.project_id IS NULL AND (%(revoked)s OR g.revoked_at IS NULL)"
             + " ORDER BY lower(COALESCE(u.username, gr.name)), g.starts_at",
             {"revoked": include_revoked},
         )
         return [_grant_row(row) for row in cur.fetchall()]
 
 
-def _get_grant(cur: Any, grant_id: UUID, project: str | None) -> dict[str, Any]:
-    """The grant (locked), when it belongs to PROJECT (None: a global access grant); 404 otherwise."""
+def _get_grant(cur: Any, grant_id: UUID, project_id: UUID | None) -> dict[str, Any]:
+    """The grant (locked), when it belongs to PROJECT_ID (None: a global access grant); 404 otherwise."""
     cur.execute("SELECT 1 FROM auth.grants WHERE id = %s FOR UPDATE", (grant_id,))
-    cur.execute(_GRANT_SELECT + " WHERE g.id = %s AND g.project IS NOT DISTINCT FROM %s", (grant_id, project))
+    cur.execute(_GRANT_SELECT + " WHERE g.id = %s AND g.project_id IS NOT DISTINCT FROM %s", (grant_id, project_id))
     row = cur.fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="Grant not found")
@@ -130,13 +133,33 @@ def _project_role(cur: Any, role_id: UUID) -> None:
         raise HTTPException(status_code=422, detail="Unknown project role")
 
 
-def _check_open(cur: Any, project: str) -> None:
-    cur.execute("SELECT phase FROM project_lifecycle WHERE name = %s", (project,))
+def _check_open(cur: Any, project_id: UUID) -> tuple[datetime, datetime]:
+    """409 unless the project still holds its data; its end and the end of its retention otherwise."""
+    cur.execute("SELECT phase, ends_at, raw_expunge_at FROM project_lifecycle WHERE id = %s", (project_id,))
     row = cur.fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="Project not found")
     if row[0] not in _OPEN_PHASES:
         raise HTTPException(status_code=409, detail="The project's data is being deleted or is gone: no more grants")
+    return row[1], row[2]
+
+
+def _within_project(
+    project_dates: tuple[datetime, datetime], starts_at: datetime, ends_at: datetime | None, retention_access: bool
+) -> datetime | None:
+    """ENDS_AT, no later than the grant can last: the project's end, or with RETENTION_ACCESS the end of its retention
+    (the access a grant gives stops there anyway, so a later date would only show one it never reaches). 422 for a
+    grant that would start after that."""
+    project_ends, retention_ends = project_dates
+    limit = retention_ends if retention_access else project_ends
+    if starts_at >= limit:
+        raise HTTPException(
+            status_code=422,
+            detail="A grant with retention access must start before the project's retention ends"
+            if retention_access
+            else "A grant must start before the project ends",
+        )
+    return None if ends_at is None else min(ends_at, limit)
 
 
 def _is_caller(cur: Any, principal: Principal, user_id: UUID | None, group_id: UUID | None) -> bool:
@@ -150,7 +173,7 @@ def _is_caller(cur: Any, principal: Principal, user_id: UUID | None, group_id: U
 def check_self(
     cur: Any,
     principal: Principal,
-    project: str,
+    project_id: UUID,
     user_id: UUID | None,
     group_id: UUID | None,
     held: frozenset[str] | None = None,
@@ -161,7 +184,7 @@ def check_self(
     if not _is_caller(cur, principal, user_id, group_id):
         return
     if held is None:
-        held = principal.project_permissions.get(project, frozenset())
+        held = principal.project_permissions.get(project_id, frozenset())
     if not any(p.value in held for p in TOOL_PERMISSIONS):
         raise HTTPException(
             status_code=403,
@@ -178,7 +201,7 @@ def _check_dates(starts_at: datetime, ends_at: datetime | None) -> None:
 def create_grant(
     conn: Any,
     principal: Principal,
-    project: str | None,
+    project_id: UUID | None,
     *,
     user_id: UUID | None,
     group_id: UUID | None,
@@ -187,14 +210,14 @@ def create_grant(
     ends_at: datetime | None,
     retention_access: bool,
 ) -> dict[str, Any]:
-    """A new grant in PROJECT (None: a global access grant)."""
+    """A new grant in PROJECT_ID (None: a global access grant)."""
     if (user_id is None) == (group_id is None):
         raise HTTPException(status_code=422, detail="Give the grant to an account (user_id) or a group (group_id)")
     starts = starts_at or datetime.now(UTC)
     _check_dates(starts, ends_at)
     with conn.cursor() as cur:
-        if project is not None:
-            _check_open(cur, project)
+        if project_id is not None:
+            ends_at = _within_project(_check_open(cur, project_id), starts, ends_at, retention_access)
         _project_role(cur, role_id)
         if user_id is not None:
             cur.execute("SELECT 1 FROM auth.users WHERE id = %s", (user_id,))
@@ -202,36 +225,37 @@ def create_grant(
             cur.execute("SELECT 1 FROM auth.groups WHERE id = %s", (group_id,))
         if cur.fetchone() is None:
             raise HTTPException(status_code=422, detail="Unknown account" if user_id is not None else "Unknown group")
-        if project is not None:
-            check_self(cur, principal, project, user_id, group_id)
+        if project_id is not None:
+            check_self(cur, principal, project_id, user_id, group_id)
         cur.execute(
             """
-            INSERT INTO auth.grants (project, user_id, group_id, role_id, starts_at, ends_at, retention_access,
+            INSERT INTO auth.grants (project_id, user_id, group_id, role_id, starts_at, ends_at, retention_access,
                                      changed_by)
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id
             """,
-            (project, user_id, group_id, role_id, starts, ends_at, retention_access, principal.user_id),
+            (project_id, user_id, group_id, role_id, starts, ends_at, retention_access, principal.user_id),
         )
         (grant_id,) = cur.fetchone()
-        return _get_grant(cur, grant_id, project)
+        return _get_grant(cur, grant_id, project_id)
 
 
 def update_grant(
-    conn: Any, principal: Principal, project: str | None, grant_id: UUID, changes: dict[str, Any]
+    conn: Any, principal: Principal, project_id: UUID | None, grant_id: UUID, changes: dict[str, Any]
 ) -> dict[str, Any]:
     """Change a grant's role, dates or retention access (only the keys in CHANGES; ends_at None: until the project
     ends). A revoked grant doesn't change: give a new one."""
     with conn.cursor() as cur:
-        grant = _get_grant(cur, grant_id, project)
+        grant = _get_grant(cur, grant_id, project_id)
         if grant["revoked_at"] is not None:
             raise HTTPException(status_code=409, detail="The grant is revoked: give a new one")
-        if project is not None:
-            _check_open(cur, project)
+        project_dates = None
+        if project_id is not None:
+            project_dates = _check_open(cur, project_id)
             subject = grant["subject"]
             check_self(
                 cur,
                 principal,
-                project,
+                project_id,
                 subject["id"] if subject["kind"] == "user" else None,
                 subject["id"] if subject["kind"] == "group" else None,
             )
@@ -240,6 +264,13 @@ def update_grant(
         starts = changes.get("starts_at") or grant["starts_at"]
         ends = changes["ends_at"] if "ends_at" in changes else grant["ends_at"]
         _check_dates(starts, ends)
+        if project_dates is not None and changes.keys() & {"starts_at", "ends_at", "retention_access"}:
+            # Only when its dates or retention access change: changing the role of a grant that the project's
+            # dates have since overtaken leaves its dates alone
+            retention = changes.get("retention_access")
+            ends = _within_project(
+                project_dates, starts, ends, grant["retention_access"] if retention is None else retention
+            )
         cur.execute(
             """
             UPDATE auth.grants
@@ -257,13 +288,13 @@ def update_grant(
                 "id": grant_id,
             },
         )
-        return _get_grant(cur, grant_id, project)
+        return _get_grant(cur, grant_id, project_id)
 
 
-def revoke_grant(conn: Any, principal: Principal, project: str | None, grant_id: UUID) -> None:
+def revoke_grant(conn: Any, principal: Principal, project_id: UUID | None, grant_id: UUID) -> None:
     """End a grant now, for good. Takes effect on the holder's next request, open subscriptions included."""
     with conn.cursor() as cur:
-        grant = _get_grant(cur, grant_id, project)
+        grant = _get_grant(cur, grant_id, project_id)
         if grant["revoked_at"] is not None:
             raise HTTPException(status_code=409, detail="The grant is already revoked")
         cur.execute(
@@ -272,23 +303,24 @@ def revoke_grant(conn: Any, principal: Principal, project: str | None, grant_id:
         )
 
 
-def history(conn: Any, project: str | None, limit: int, before: int | None = None) -> list[dict[str, Any]]:
+def history(conn: Any, project_id: UUID | None, limit: int, before: int | None = None) -> list[dict[str, Any]]:
     """The project's grant history (None: the global access grants'), newest first; BEFORE pages back by event id."""
     with conn.cursor() as cur:
         cur.execute(
             """
-            SELECT id, grant_id, project, event, at, actor_name, subject_kind, subject_id, subject_name, role_id,
+            SELECT id, grant_id, project_id, project_name, event, at, actor_name, subject_kind, subject_id, subject_name, role_id,
                    role_name, starts_at, ends_at, retention_access
             FROM auth.grant_events
-            WHERE project IS NOT DISTINCT FROM %(project)s AND (%(before)s::bigint IS NULL OR id < %(before)s)
+            WHERE project_id IS NOT DISTINCT FROM %(project)s AND (%(before)s::bigint IS NULL OR id < %(before)s)
             ORDER BY id DESC LIMIT %(limit)s
             """,
-            {"project": project, "before": before, "limit": limit},
+            {"project": project_id, "before": before, "limit": limit},
         )
         columns = (
             "id",
             "grant_id",
-            "project",
+            "project_id",
+            "project_name",
             "event",
             "at",
             "actor",

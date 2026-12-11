@@ -5,6 +5,7 @@ import os
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, BinaryIO, Protocol
+from uuid import UUID, uuid5
 
 import httpx
 from nemesis_cli.config import NemesisConfig
@@ -15,6 +16,7 @@ from nemesis_cli.http_errors import (
     is_tls_error,
     response_reason,
 )
+from nemesis_cli.projects import parse_project_id
 from nemesis_cli.shared.api import (
     UNKNOWN_SOURCE,
     APIInfo,
@@ -44,8 +46,25 @@ class UploadClient(Protocol):
     ) -> FileWithMetadataResponse | ErrorResponse | PreviewUploadResult: ...
 
 
+# Namespace of the stand-in ids a dry run gives projects named by name (it never asks Nemesis for the real id)
+PREVIEW_PROJECT_NAMESPACE = UUID("6f1c3a52-6a43-4f4e-9d3b-2f1a7f0c9e11")
+
+
 class PreviewNemesisClient:
     """Upload-compatible local preview backend used by connector dry runs."""
+
+    def __init__(self) -> None:
+        # Stand-in project ids -> the name they stand for, for the preview lines
+        self._project_names: dict[UUID, str] = {}
+
+    def preview_project_id(self, typed: str) -> UUID:
+        """The id a dry run uses for a project typed as a name or id: the id itself, or a stand-in for a name."""
+        project_id = parse_project_id(typed)
+        if project_id is not None:
+            return project_id
+        project_id = uuid5(PREVIEW_PROJECT_NAMESPACE, typed.strip().casefold())
+        self._project_names[project_id] = typed.strip()
+        return project_id
 
     async def __aenter__(self) -> "PreviewNemesisClient":
         return self
@@ -68,7 +87,8 @@ class PreviewNemesisClient:
             raise
         # The dry run's output, for the person running it (not a log line)
         print(
-            f"WOULD UPLOAD path={metadata.path} project={metadata.project} source={metadata.source} "
+            f"WOULD UPLOAD path={metadata.path} project={self._project_names.get(metadata.project_id, metadata.project_id)} "
+            f"source={metadata.source} "
             f"size={size} sha256={digest}"
         )
         return PreviewUploadResult(size, digest)
@@ -144,12 +164,12 @@ class NemesisClient:
             raise RuntimeError("NemesisClient must be used inside 'async with'")
 
     def create_file_metadata(
-        self, path: str, agent_id: str, project: str, source: str = UNKNOWN_SOURCE
+        self, path: str, agent_id: str, project_id: UUID, source: str = UNKNOWN_SOURCE
     ) -> FileMetadata:
         return FileMetadata(
             agent_id=agent_id,
             source=source,
-            project=project,
+            project_id=project_id,
             timestamp=datetime.now(UTC),
             path=path,
         )
@@ -212,6 +232,14 @@ class NemesisClient:
         finally:
             if owned and stream is not None:
                 stream.close()
+
+    async def get_projects(self, path: str) -> Any:
+        """The project list Nemesis answers at ``path`` (``/api/projects``, optionally with ``?name=``)."""
+        self._ensure_open()
+        response = await self._request("GET", f"{self.cfg.url}{path}")
+        if response.status_code != 200:
+            return ErrorResponse(detail=describe_status(response))
+        return response.json()
 
     async def get_health(self, timeout: float = 10) -> HealthResponse | ErrorResponse:  # noqa: ASYNC109  # httpx timeout
         self._ensure_open()

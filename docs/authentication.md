@@ -19,9 +19,11 @@ Open Nemesis (`NEMESIS_URL`, by default `https://localhost:7443/`) and sign in w
 
 **The first administrator.** `NEMESIS_USER` (default `nemesis`) and `NEMESIS_PASSWORD` name the first account. The password is generated on the first start; read it from `.env` (or `nemesis config show --secrets`; with Helm, from the `nemesis-secrets` Secret, key `NEMESIS_PASSWORD`). Nemesis rewrites this account from the two settings at every start, as an enabled Admin with that password, so it is always a way back in. Create every other account under **Settings > Accounts**.
 
-**Passwords** are at least 12 characters and stored as Argon2 hashes. After five wrong passwords from one client address, that address is locked out of the account for 30 seconds, and the lock doubles with each further failure up to 15 minutes. The lock applies to that address only, so someone who knows a username can't keep its owner from signing in. After 50 wrong passwords from all addresses together, the account is locked for everyone for 15 minutes, then the count starts again. An administrator who sets a new password clears every lock on the account; re-enabling it clears the account-wide one.
+**Accounts an administrator creates** get a generated password (20 random characters in four groups), shown once for the administrator to copy and hand over; administrators never choose a person's password. Its user chooses their own at their first sign-in: until then the web interface shows only that form, and the server refuses every other request with `403 password_change_required` (any credential; the GraphQL hook answers 401). `GET /api/auth/me` (`password_must_change`), `PUT /api/auth/password` and `POST /api/auth/logout` still answer. The new password must differ from the generated one.
 
-**Sessions.** A sign-in lasts `NEMESIS_SESSION_TTL_HOURS` (default 8). There is no renewal: the user signs in again afterwards. Signing out ends the session at once, and so does disabling the account. Changing your password signs out your other sessions.
+**Passwords** are at least 12 characters and stored as Argon2 hashes. After five wrong passwords from one client address, that address is locked out of the account for 30 seconds, and the lock doubles with each further failure up to 15 minutes. The lock applies to that address only, so someone who knows a username can't keep its owner from signing in. After 50 wrong passwords from all addresses together, the account is locked for everyone for 15 minutes, then the count starts again. An administrator who resets the password clears every lock on the account; re-enabling it clears the account-wide one.
+
+**Sessions.** A sign-in lasts `NEMESIS_SESSION_TTL_HOURS` (default 8). There is no renewal: the user signs in again afterwards. Signing out ends the session at once, and so does disabling the account. Changing your password signs out your other sessions. An administrator who resets someone's password (**Reset password** in **Settings > Accounts**, `POST /api/users/{user_id}/password`, to take an account back) gets a new generated password to hand over, as for a new account, and the person must replace it at their next sign-in. The reset also ends that person's sessions, CLI sign-ins and API tokens: whoever knew the old password may have made tokens with it. Nobody resets their own password this way: they change it under **Settings > Profile**.
 
 **Password sign-in can be turned off.** With single sign-on configured, set `NEMESIS_LOCAL_LOGIN=false` and the server refuses every password sign-in.
 
@@ -45,6 +47,7 @@ Every role is an explicit list of permissions; nothing is given by rule.
 | `roles:Manage` | Create, change and delete roles |
 | `projects:ManageGlobalAccess` | Give, change and revoke global access grants (every project) |
 | `projects:Create` | Create projects |
+| `projects:ViewAll` | See every project's description, dates, phase, members, tools and access history, read-only, without access to its data |
 | `tools:ManageGlobal` | Switch a tool on or off for the whole deployment |
 | `settings:Manage` | Alert settings, agent prompts (and the list of agents), symbol stores, and setting up [connectors](#connectors) |
 | `yara:Manage` | List, add, change and delete YARA rules |
@@ -61,7 +64,8 @@ Every role is an explicit list of permissions; nothing is given by rule.
 | `project:View` | See the project's grants, tools and access history |
 | `project:ManageMembers` | Give, change and revoke grants in the project |
 | `project:ManageTools` | Switch tools on or off in the project |
-| `project:ManageLifecycle` | Change the project's description, end date and retention; delete its data now |
+| `project:ManageDates` | Change the project's description, start and end dates and retention, without bringing its data's deletion forward |
+| `project:DeleteData` | Delete the project's data now (**Delete project data now**), or change its dates so that the data is deleted sooner: an earlier end or a shorter retention |
 
 ### Tool permissions
 
@@ -82,20 +86,20 @@ The [MCP server](mcp.md) uses the same permissions: its read tools those of the 
 
 ### The roles a deployment starts with
 
-They are written when missing at every start. They can be edited afterwards, except the system role **Admin**, which is rewritten at every start with every system permission. They can't be deleted.
+They are written at every start as Nemesis defines them, and can't be changed or deleted. For other permissions, create a role of your own (**Settings > Roles > Add role**).
 
-| System role | Permissions |
-|---|---|
-| **Admin** | Every system permission |
-| **Project Creator** | `projects:Create`, `tokens:Manage`, `connectors:Manage` |
-| **Member** | `tokens:Manage`, `connectors:Manage` |
+Five names cover the usual jobs. Most are both a system role (what the person does in Nemesis) and a project role (what they do in a project they are granted), so a person usually holds the system role and is granted the project role of the same name. Role names are unique per kind.
 
-| Project role | Permissions |
-|---|---|
-| **Project Manager** | `project:View`, `project:ManageMembers`, `project:ManageLifecycle`: runs the project without access to its data |
-| **Lead** | Every project and tool permission |
-| **Operator** | `project:View` and every tool permission except the MCP server's (`mcp:ApproveActions`) |
-| **Op Support** | `project:View`, `project:ManageTools`, `project:ManageLifecycle` and the read permissions; its grants keep access through the project's retention by default |
+| Name | Who | System role | Project role |
+|---|---|---|---|
+| **Operator** | People who work with a project's data | `tokens:Manage`, `connectors:Manage` | `project:View` and every tool permission, approving MCP actions (`mcp:ApproveActions`) included |
+| **Manager** | Personnel managers: who is on each project and its dates, without its data | `projects:ViewAll`, `tokens:Manage`, `connectors:Manage` | `project:View`, `project:ManageMembers`, `project:ManageDates` |
+| **Pm** | Project managers: create and run projects, without their data | `projects:Create`, `projects:ViewAll`, `tokens:Manage`, `connectors:Manage` | `project:View`, `project:ManageMembers`, `project:ManageDates` |
+| **Support** | Keep Nemesis running, without sensitive or destructive actions | `system:Read`, `settings:Manage`, `yara:Manage`, `projects:ViewAll`, `tokens:Manage`, `connectors:Manage` | `project:View`, `project:ManageTools`, `project:ManageDates` and the read permissions; its grants keep access through the project's retention by default |
+| **Admin** | Full access, sensitive and destructive actions included | Every system permission | (none: an Admin who works with data is granted **Lead**) |
+| **Lead** | Everything in one project | (none) | Every project and tool permission, deleting the data (`project:DeleteData`) included |
+
+Only **Lead** deletes a project's data, now or by bringing its dates forward. Support's system role holds nothing that leads to more access (accounts, roles, groups, global access grants), nothing that reads every project's data (`system:Operate`), deletes it (`system:Reset`) or sends it out (`tools:ManageGlobal` switches the AI assistants on). The first administrator (`NEMESIS_USER`) is also given a global access grant of Lead the first time, so that a new deployment has someone who sees its data; other Admins see data only through grants.
 
 For narrower access, such as reading files only, an administrator defines a project role in **Settings > Roles** with the permissions it needs.
 
@@ -107,19 +111,21 @@ A user without a system role can sign in, and works in the projects their grants
 
 ## Projects
 
-All collected data belongs to a project. A new deployment starts with one project, `default`. Further projects are created before data is sent to them, under **Settings > Projects** (`projects:Create`). Creating a project gives its creator no access to it: the creator names its first **Lead**, and global access grants reach it at once.
+All collected data belongs to a project. A new deployment starts with one project, `default`. Further projects are created before data is sent to them, under **Settings > Projects** (`projects:Create`). Creating a project gives its creator no access to its data: the creator names its first **Lead**, and global access grants reach it at once. A Pm still sees it, as every project, through `projects:ViewAll`.
 
-- An upload names its project. It is refused when the project does not exist, or the caller has no `files:Upload` there.
+- A project is identified by its id (a UUID; the `default` project's is `00000000-0000-0000-0000-000000000001`). Its name is a label, unique regardless of case, which `project:ManageDates` can change (`PATCH /api/projects/{project_id}` with `name`; a name already taken is refused with 409). Every API names projects by id; `GET /api/projects?name=<name>` finds the id of a project by its name.
+- An upload names its project by id (`project_id`). It is refused when the project does not exist, or the caller has no `files:Upload` there.
 - A user sees the files, findings, credentials and everything derived from them only in the projects where their grants give the permission for them, and only while the tool is switched on. A request for an object they can't see is answered as if the object did not exist.
 - A project has an end date. After it the project takes no new data; its data stays until the project's retention ends, and is then deleted ([Housekeeping](housekeeping.md)). Only grants with **retention access** reach it during its retention.
-- Projects are not deleted. Their data is deleted when the retention ends, or at once with **Delete project data now** (`project:ManageLifecycle`); the project, its grants and their history stay.
+- **Seeing every project.** Holders of `projects:ViewAll` (Admin, Support, Pm and Manager) see every project under **Settings > Projects**, marked **Details only** where they have no access: its description, dates, members, tools and access history, read-only. It gives none of the project's data, and the project is never offered as one to work in; changing it still needs a grant there (403 otherwise). A token limited to some projects can't use it.
+- Projects are not deleted. Their data is deleted when the retention ends, or at once with **Delete project data now** (`project:DeleteData`); the project, its grants and their history stay. Once its data is being deleted nobody has access to the project any more, so only holders of `projects:ViewAll` still see it (`GET /api/projects?include_closed=true`), with its grants, tools and access history, read-only: a change is refused with 409.
 
 ### Grants
 
-A grant gives an account or a group one project role in one project, from its start (default: now) until its end (default: when the project ends; a grant never outlasts the project, or its retention with retention access). It is managed under the project's **Access** page (`project:ManageMembers`).
+A grant gives an account or a group one project role in one project, from its start (default: now) until its end (default: when the project ends; a grant never outlasts the project, or its retention with retention access: a later end date is stored as that one, and a grant that would start after it is refused). It is managed under the project's **Access** page (`project:ManageMembers`).
 
-- **Any project role can be given**, including roles the granter doesn't hold: a Project Manager gives access to data without having it.
-- **Your own access** (or a group's you belong to) only changes if you already hold a tool permission in the project: a Lead can, a Project Manager can't give themselves access to the data. The same goes for naming yourself a new project's first Lead: only a creator whom a global access grant already gives the project's data can.
+- **Any project role can be given**, including roles the granter doesn't hold: a Pm or a Manager gives access to data without having it.
+- **Your own access** (or a group's you belong to) only changes if you already hold a tool permission in the project: a Lead can, a Pm or a Manager can't give themselves access to the data. The same goes for naming yourself a new project's first Lead: only a creator whom a global access grant already gives the project's data can.
 - **Global access grants** have no project: they reach every project, projects created later included (`projects:ManageGlobalAccess`, **Settings > Global project access**). A project's access list shows them on request (**Show global project access**), marked Global.
 - The accounts and groups a grant can be given to (`GET /api/people`, `GET /api/people/groups`: names and system roles only) are listed for holders of `project:ManageMembers`, `projects:ManageGlobalAccess` or `projects:Create` (who names a new project's first Lead).
 - Grants are **revoked, never deleted** (removing an account or group removes its grants). Every grant given, changed, revoked or removed is written to the project's **access history** (`project:View`), with the names as they were then. The history is append-only and is kept after the project's data is deleted.
@@ -140,9 +146,9 @@ The same two switches govern the **external integrations**, listed after the too
 
 ### Working in several projects
 
-The web interface works in one project at a time, chosen on the Dashboard or under **Settings > Profile**. Every page shows only that project's data, and uploads and DPAPI credentials go to it. A project in retention can be chosen to look at (with retention access), but takes no new data. The choice is kept on the user's account (`PUT /api/auth/me/project`, returned as `active_project` by `GET /api/auth/me`). `GET /api/auth/me` also lists the user's projects, each with its phase, when the user's access ends (`access_ends_at`) and the project and tool permissions they hold there.
+The web interface works in one project at a time, chosen on the Dashboard or under **Settings > Profile**. Every page shows only that project's data, and uploads and DPAPI credentials go to it. A project in retention can be chosen to look at (with retention access), but takes no new data. The choice is kept on the user's account (`PUT /api/auth/me/project` with `project_id`, returned as `active_project_id` by `GET /api/auth/me`). `GET /api/auth/me` also lists the user's projects, each with its phase, when the user's access ends (`access_ends_at`) and the project and tool permissions they hold there.
 
-The web interface names the active project in an `X-Nemesis-Project` header (URL-encoded) on each request. web-api narrows the request's database role to that project, and Hasura's auth hook names it in the `X-Hasura-Projects` session variable. The header only narrows: it never reaches a project the caller has no grant in. A browser session must send it: web-api answers 400 to a session request that names no project, except on the routes that hold no project's data (accounts, projects, grants, groups, tools, connectors, settings and system status, marked `any_project` in the code and listed in `projects/web_api/tests/test_auth_coverage.py`). Those routes ignore the header: `/api/projects/{name}` acts on the project it names, whichever project is active.
+The web interface names the active project's id in an `X-Nemesis-Project` header on each request (a value that isn't a project id is refused with 400). web-api narrows the request's database role to that project, and Hasura's auth hook names it in the `X-Hasura-Projects` session variable. The header only narrows: it never reaches a project the caller has no grant in. A browser session must send it: web-api answers 400 to a session request that names no project, except on the routes that hold no project's data (accounts, projects, grants, groups, tools, connectors, settings and system status, marked `any_project` in the code and listed in `projects/web_api/tests/test_auth_coverage.py`). Those routes ignore the header: `/api/projects/{project_id}` acts on the project it names, whichever project is active.
 
 A client that doesn't send the header (the CLI, the connectors, scripts) reads across all of its projects at once: each row is shown only where the caller holds that table's permission in the row's own project. A route that needs a permission accepts the caller when they hold it in at least one project, and a write or a request about one object checks the object's own project.
 
@@ -160,7 +166,7 @@ The CLI, the C2 connectors and scripts authenticate with an API token, sent as `
 
 - **Your own tokens:** **Settings > API tokens** (`tokens:Manage`). The token is shown once. Nemesis stores only its hash.
 - A token acts as its owner: it has the owner's current role and grants, and stops working when the owner is disabled or deleted.
-- A token can be **limited to some projects**. It then reaches only those, and only while its owner does.
+- A token can be **limited to some projects** (`project_ids` when it is created; listed with `project_ids` and their current `project_names`). It then reaches only those, and only while its owner does.
 - A token can have an expiry date, and can be revoked at any time.
 
 An API token can't do these things, which need a signed-in session:
@@ -170,7 +176,7 @@ An API token can't do these things, which need a signed-in session:
 
 An API token can list its owner's tokens and revoke them, so automation can retire its own credentials. It can't create tokens or read any token back.
 
-A token limited to some projects also can't use GraphQL, or a system permission that reaches every project (`system:Operate`, `system:Reset`, `users:Manage`, `groups:Manage`, `roles:Manage`, `projects:ManageGlobalAccess`, `projects:Create`, `tools:ManageGlobal`).
+A token limited to some projects also can't use GraphQL, or a system permission that reaches every project (`system:Operate`, `system:Reset`, `users:Manage`, `groups:Manage`, `roles:Manage`, `projects:ManageGlobalAccess`, `projects:Create`, `projects:ViewAll`, `tools:ManageGlobal`).
 
 **Service accounts** are for automation such as a C2 connector. An administrator creates one under **Settings > Accounts** with a system role, and gives it grants in projects. It has no password and can't sign in; the administrator creates its API tokens there, limited to some of the projects the account reaches (`GET /api/users/{user_id}/projects`, `users:Manage`: as far as the administrator reaches them too). A token for an account that reaches data its creator can't is refused.
 
@@ -218,7 +224,7 @@ Nemesis signs users in through any OpenID Connect identity provider. It is off w
 | `OIDC_GROUP_ROLE_MAP` | empty | JSON object of group to role name |
 | `OIDC_REQUIRED_GROUP` | empty | Only members of this group may sign in |
 | `OIDC_AUTO_PROVISION` | `true` | Create the Nemesis user at the first sign-in |
-| `OIDC_DEFAULT_ROLE` | empty | The system role of a user created at their first sign-in, while `OIDC_GROUP_ROLE_MAP` is empty. Everyone the provider signs in gets it, so a role that manages accounts, roles, groups or global access grants (Admin) is refused |
+| `OIDC_DEFAULT_ROLE` | empty | The system role of a user created at their first sign-in, while `OIDC_GROUP_ROLE_MAP` is empty. Everyone the provider signs in gets it, so it may hold only `tokens:Manage`, `connectors:Manage` and `projects:Create`: a role with more is refused: Operator fits; Pm, Manager and Support also see every project (`projects:ViewAll`), so give those through `OIDC_GROUP_ROLE_MAP` |
 
 **Who a sign-in is.** A user is matched by the provider's issuer and subject, never by username or email. A provider account with the same name as an existing Nemesis account is not linked to it; it becomes a new user under another name.
 
@@ -226,7 +232,7 @@ Nemesis signs users in through any OpenID Connect identity provider. It is off w
 
 **Plain HTTP is refused.** `OIDC_ISSUER_URL` must be `https://`: over HTTP, anyone on the network path could replace the provider's signing keys and sign in as anyone. `NEMESIS_ALLOW_HTTP_AUTH=true` allows `http://` for a development provider (and for connectors); `compose.dev-idp.yaml` sets it.
 
-**Roles.** With `OIDC_GROUP_ROLE_MAP` empty, a new user gets the system role `OIDC_DEFAULT_ROLE` names, or none until an administrator assigns one in Nemesis if it is empty. With it set, for example `{"nemesis-admins": "Admin", "nemesis-leads": "Project Creator", "nemesis-users": "Member"}`, the first entry with a group the user is in gives the system role, so list the most privileged first. It names system roles only. The provider then decides the role at every sign-in: a role changed in Nemesis is replaced at the next one, and a user in none of the groups has no role.
+**Roles.** With `OIDC_GROUP_ROLE_MAP` empty, a new user gets the system role `OIDC_DEFAULT_ROLE` names, or none until an administrator assigns one in Nemesis if it is empty. With it set, for example `{"nemesis-admins": "Admin", "nemesis-pms": "Pm", "nemesis-users": "Operator"}`, the first entry with a group the user is in gives the system role, so list the most privileged first. It names system roles only (project roles are given by grants in Nemesis): a sign-in that maps to a role that doesn't exist, or to a project role, is refused, and web-api logs an error at start for such an entry and for an `OIDC_DEFAULT_ROLE` it would refuse. The provider then decides the role at every sign-in: a role changed in Nemesis is replaced at the next one, and a user in none of the groups has no role.
 
 **Groups.** A Nemesis [group](#grants) with `oidc_group` set follows that provider group: at each sign-in the user joins the groups whose provider group is in their groups claim and leaves the others that follow one. Grants are given to groups in Nemesis, so a provider group can give access to projects.
 
@@ -237,7 +243,7 @@ Nemesis signs users in through any OpenID Connect identity provider. It is off w
 - Only an account made this way is ever matched by address, and only by a sign-in through the provider it was made for (a provider configured later takes nothing). A local account, or one already linked to the provider, is never taken by a sign-in that carries its address.
 - The provider must vouch for the address. A token without `email_verified`, or with it false, takes nothing: that person gets an account of their own (or is refused with `OIDC_AUTO_PROVISION=false`). Use this only with a provider where users can't set an address they don't own.
 
-Setting a password on such an account makes it a local account, and disabling it refuses that person's sign-in. The address must be plain ASCII.
+Resetting the password of such an account makes it a local account, and disabling it refuses that person's sign-in. The address must be plain ASCII.
 
 **Moving a local account to single sign-on.** **Use <provider>** on a person's local account in **Settings > Accounts** turns it into an account that waits for their first single sign-on with its email address. The account keeps its role, grants and history; its password, sessions, CLI sign-ins, API tokens and connections are removed, so nothing that worked before still reaches it.
 
@@ -338,6 +344,6 @@ The tools still have their own logins where they have one (Hasura's admin secret
 - **The [operations tools](#the-operations-tools)**, including the Hasura console in development (`system:Operate`).
 - **Automatic finding triage**, which reads findings of every active project where the AI assistants are on, as `triage-agent`.
 - **Bulk enrichment runs** (`system:Operate`) and **deleting all data** (`system:Reset`).
-- **Password resets**: a holder of `users:Manage` can set the password of an account whose role is within theirs, and so act as someone who has grants in projects they don't reach.
+- **Password resets**: a holder of `users:Manage` can reset the password of an account whose role is within theirs and sign in with the generated one, and so act as someone who has grants in projects they don't reach (after choosing a new password for it). The reset ends the account's sessions, CLI sign-ins and API tokens, so the person notices.
 - **Connector tool results**, which come from another system.
 - **Global settings**: YARA rules, agent prompts, alert settings and symbol stores apply to all projects and are guarded by their permissions only.

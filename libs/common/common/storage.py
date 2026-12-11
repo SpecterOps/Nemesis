@@ -114,7 +114,7 @@ class StorageS3:
     """Object storage. Every operation is a coroutine: the blocking S3 client runs on a dedicated thread pool, so a
     transfer never stalls the event loop. The client is thread safe, so one instance serves any number of loops.
 
-    Every object belongs to a project, named on each call (``project``, the project's name): it is stored under the
+    Every object belongs to a project, named on each call by its id (``project_id``): it is stored under the
     project's prefix and encrypted with the project's key (common.object_keys). An upload to a project that is being
     expunged is refused with ProjectClosedError."""
 
@@ -151,30 +151,30 @@ class StorageS3:
     def keyring(self) -> ObjectKeyring:
         return self._keyring or default_keyring()
 
-    async def _object(self, project: str, object_id: UUID, *, write: bool = False) -> tuple[str, SseCustomerKey, UUID]:
-        """The bucket key and encryption of OBJECT_ID in PROJECT, and the project's ID."""
-        key = await self.keyring.get(project, write=write)
-        return object_name(key.project_id, object_id), SseCustomerKey(key.key), key.project_id
+    async def _object(self, project_id: UUID, object_id: UUID, *, write: bool = False) -> tuple[str, SseCustomerKey]:
+        """The bucket key and encryption of OBJECT_ID in project PROJECT_ID."""
+        key = await self.keyring.get(project_id, write=write)
+        return object_name(project_id, object_id), SseCustomerKey(key.key)
 
     # --- downloads ---
 
     @asynccontextmanager
-    async def download(self, file_uuid: UUID, *, project: str) -> AsyncGenerator[tempfile._TemporaryFileWrapper]:
+    async def download(self, file_uuid: UUID, *, project_id: UUID) -> AsyncGenerator[tempfile._TemporaryFileWrapper]:
         """The object in a temporary file, for the duration of the `async with` block: read it through the yielded
         handle (positioned at the start) or reopen `.name`. The file is deleted after (off the event loop: removing a
         large file takes a while)."""
-        temp_file = await self.download_tempfile(file_uuid, project=project)
+        temp_file = await self.download_tempfile(file_uuid, project_id=project_id)
         try:
             yield temp_file
         finally:
             await _run(temp_file.close)
 
     async def download_tempfile(
-        self, file_uuid: UUID, delete: bool = True, *, project: str
+        self, file_uuid: UUID, delete: bool = True, *, project_id: UUID
     ) -> tempfile._TemporaryFileWrapper:
         """The object in a temporary file the caller owns: close it (off the loop) when done; with delete=False it
         stays on disk after closing. Prefer `async with download(...)`."""
-        name, ssec, project_id = await self._object(project, file_uuid)
+        name, ssec = await self._object(project_id, file_uuid)
         future = _STORAGE_EXECUTOR.submit(
             contextvars.copy_context().run, self._download, name, ssec, project_id, file_uuid, delete
         )
@@ -218,10 +218,10 @@ class StorageS3:
             logger.exception(file_uuid=file_uuid, bucket_name=self.bucket_name)
             raise
 
-    async def download_bytes(self, file_uuid: UUID, offset: int = 0, length: int = 0, *, project: str) -> bytes:
+    async def download_bytes(self, file_uuid: UUID, offset: int = 0, length: int = 0, *, project_id: UUID) -> bytes:
         """The object's bytes (from OFFSET, LENGTH of them; 0 means to the end) in memory: pass a LENGTH unless the
         object is known to be small. Use download() (a temporary file) or download_stream() for whole files."""
-        name, ssec, _ = await self._object(project, file_uuid)
+        name, ssec = await self._object(project_id, file_uuid)
         return await _run(self._download_bytes, name, ssec, file_uuid, offset, length)
 
     def _download_bytes(self, name: str, ssec: SseCustomerKey, file_uuid: UUID, offset: int, length: int) -> bytes:
@@ -248,12 +248,12 @@ class StorageS3:
             raise
 
     async def download_stream(
-        self, file_uuid: UUID, chunk_size: int = 1024 * 1024, *, project: str
+        self, file_uuid: UUID, chunk_size: int = 1024 * 1024, *, project_id: UUID
     ) -> AsyncIterator[bytes]:
         """The object in chunks of up to `chunk_size` bytes, never held in memory whatever its size."""
         logger.debug("Starting file streaming from storage", file_uuid=file_uuid)
         try:
-            name, ssec, _ = await self._object(project, file_uuid)
+            name, ssec = await self._object(project_id, file_uuid)
             response = await _run(functools.partial(self.minio_client.get_object, self.bucket_name, name, ssec=ssec))
         except Exception:
             logger.exception(message="Failed to stream file", file_uuid=file_uuid, bucket_name=self.bucket_name)
@@ -269,19 +269,19 @@ class StorageS3:
             # Also when the consumer stops early (a client that disconnects): free the pooled connection
             await _run(_close_response, response)
 
-    async def get_object_stats(self, object_name: UUID, *, project: str):
+    async def get_object_stats(self, object_name: UUID, *, project_id: UUID):
         """Get stats about the object."""
         try:
-            name, ssec, _ = await self._object(project, object_name)
+            name, ssec = await self._object(project_id, object_name)
             return await _run(functools.partial(self.minio_client.stat_object, self.bucket_name, name, ssec=ssec))
         except Exception:
             logger.exception("Error pulling object stats", object_name=object_name)
             raise
 
-    async def check_file_exists(self, object_name: UUID, *, project: str) -> bool:
+    async def check_file_exists(self, object_name: UUID, *, project_id: UUID) -> bool:
         """Check if a file exists (False too when its project has no key: it never stored one, or it was expunged)."""
         try:
-            name, ssec, _ = await self._object(project, object_name)
+            name, ssec = await self._object(project_id, object_name)
         except NoObjectKeyError:
             return False
         try:
@@ -300,10 +300,10 @@ class StorageS3:
 
     # --- uploads ---
 
-    async def upload_uploadfile(self, file: UploadFile, *, project: str) -> UUID:
+    async def upload_uploadfile(self, file: UploadFile, *, project_id: UUID) -> UUID:
         """Store an UploadFile posted to FastAPI (its spooled file is read on the storage thread pool)."""
         file_uuid = uuid.uuid4()
-        name, ssec, _ = await self._object(project, file_uuid, write=True)
+        name, ssec = await self._object(project_id, file_uuid, write=True)
         await _run(self._upload_uploadfile, file, name, ssec)
         return file_uuid
 
@@ -329,10 +329,10 @@ class StorageS3:
             logger.exception(bucket_name=self.bucket_name)
             raise
 
-    async def upload_file(self, file_path: str, *, project: str) -> UUID:
+    async def upload_file(self, file_path: str, *, project_id: UUID) -> UUID:
         """Store the file at `file_path` under a new ID."""
         file_uuid = uuid.uuid4()
-        name, ssec, _ = await self._object(project, file_uuid, write=True)
+        name, ssec = await self._object(project_id, file_uuid, write=True)
         await _run(self._upload_file, file_path, name, ssec)
         return file_uuid
 
@@ -350,10 +350,10 @@ class StorageS3:
             logger.exception(bucket_name=self.bucket_name)
             raise
 
-    async def upload(self, data: bytes, *, project: str) -> UUID:
+    async def upload(self, data: bytes, *, project_id: UUID) -> UUID:
         """Store `data` under a new ID."""
         file_uuid = uuid.uuid4()
-        name, ssec, _ = await self._object(project, file_uuid, write=True)
+        name, ssec = await self._object(project_id, file_uuid, write=True)
         await _run(self._upload, data, name, ssec)
         return file_uuid
 
@@ -374,15 +374,7 @@ class StorageS3:
 
     # --- deletes ---
 
-    async def _project_id(self, project: str) -> UUID | None:
-        """The project's ID, or None when it has no key (then it holds no object: none was stored, or it was
-        expunged)."""
-        try:
-            return (await self.keyring.get(project)).project_id
-        except NoObjectKeyError:
-            return None
-
-    async def delete_object(self, object_id: UUID, *, project: str) -> bool:
+    async def delete_object(self, object_id: UUID, *, project_id: UUID) -> bool:
         """Delete a single object from S3 storage.
 
         An object that is already gone (``NoSuchKey``) counts as deleted, so a cleanup interrupted after its storage
@@ -391,9 +383,6 @@ class StorageS3:
         Returns:
             bool: True if the object no longer exists, False if the delete failed
         """
-        project_id = await self._project_id(project)
-        if project_id is None:
-            return True
         return await _run(self._delete_key, object_name(project_id, object_id))
 
     def _delete_key(self, key: str) -> bool:
@@ -412,15 +401,12 @@ class StorageS3:
             logger.exception(message="Failed to delete object from storage", object_id=key)
             return False
 
-    async def delete_objects_with_status(self, object_ids: list[UUID], *, project: str) -> set[UUID]:
+    async def delete_objects_with_status(self, object_ids: list[UUID], *, project_id: UUID) -> set[UUID]:
         """Delete multiple objects of a project and return the IDs that no longer exist (deleted or already absent).
 
         Callers should only drop their own references (e.g. database rows) to the returned IDs; the rest failed and
         should be kept so a later run can retry them.
         """
-        project_id = await self._project_id(project)
-        if project_id is None:
-            return set(object_ids)
         return await _run(self._delete_objects_with_status, project_id, object_ids)
 
     def _delete_objects_with_status(self, project_id: UUID, object_ids: list[UUID]) -> set[UUID]:
@@ -447,9 +433,9 @@ class StorageS3:
         logger.debug("Deleted objects from storage", count=len(keys) - len(errors), bucket=self.bucket_name)
         return {key for key in keys if key not in errors}
 
-    async def delete_objects(self, object_ids: list[UUID], *, project: str) -> int:
+    async def delete_objects(self, object_ids: list[UUID], *, project_id: UUID) -> int:
         """Delete multiple objects; returns the count that no longer exist (deleted or already absent)."""
-        return len(await self.delete_objects_with_status(object_ids, project=project))
+        return len(await self.delete_objects_with_status(object_ids, project_id=project_id))
 
     async def delete_project_objects(self, project_id: UUID) -> tuple[int, int]:
         """Delete every object under the project's prefix, whether or not a database row names it (orphans too).

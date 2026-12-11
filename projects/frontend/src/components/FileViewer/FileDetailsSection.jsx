@@ -475,7 +475,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
                     </tr>
                     <tr>
                       <td className="py-0.5 pr-4 text-gray-500 dark:text-gray-400 whitespace-nowrap w-40">Project</td>
-                      <td className="py-0.5 font-mono text-sm text-gray-900 dark:text-gray-100 whitespace-nowrap">{fileData?.project}</td>
+                      <td className="py-0.5 font-mono text-sm text-gray-900 dark:text-gray-100 whitespace-nowrap">{fileData?.project?.name ?? fileData?.project_id}</td>
                     </tr>
                     <tr>
                       <td className="py-0.5 pr-4 text-gray-500 dark:text-gray-400 whitespace-nowrap w-40">Upload Time</td>

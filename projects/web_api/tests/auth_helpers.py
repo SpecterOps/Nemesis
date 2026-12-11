@@ -9,12 +9,15 @@ from uuid import UUID
 from common.auth.permissions import SYSTEM_PERMISSIONS, Permission
 from common.auth.principal import Principal
 from common.auth.tokens import TokenKind
+from common.projects import DEFAULT_PROJECT_ID
 from fastapi import Request
 
-# The project name route tests put in /projects/{name} paths (test_auth_coverage fills every path parameter so)
-PLACEHOLDER_PROJECT = "00000000-0000-0000-0000-000000000000"
-# The projects a test principal holds its permissions in, unless it names others ("alpha": the MCP tests' file project)
-DEFAULT_PROJECTS = ("default", PLACEHOLDER_PROJECT, "alpha")
+# The project id route tests put in /projects/{project_id} paths (test_auth_coverage fills every path parameter so)
+PLACEHOLDER_PROJECT = UUID("00000000-0000-0000-0000-000000000000")
+# The MCP tests' file project
+ALPHA_PROJECT_ID = UUID("00000000-0000-0000-0000-0000000a1fa0")
+# The projects a test principal holds its permissions in, unless it names others
+DEFAULT_PROJECTS = (DEFAULT_PROJECT_ID, PLACEHOLDER_PROJECT, ALPHA_PROJECT_ID)
 
 
 def make_principal(*permissions: Permission, projects=DEFAULT_PROJECTS, **overrides) -> Principal:

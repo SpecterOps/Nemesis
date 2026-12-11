@@ -11,7 +11,7 @@ declared here once, with what it holds:
 - GLOBAL: belongs to the deployment, not to a project (accounts, settings, rules).
 
 A new table is added to the schema and declared here; the tests in libs/common/tests/test_data_registry.py fail
-until it is, and until a RAW or RETAINED table has a ``project`` column and the trigger that closes it with its
+until it is, and until a RAW or RETAINED table has a ``project_id`` column and the trigger that closes it with its
 project (reject_closed_project in infra/postgres/01-schema.sql).
 
 Project data outside the database is declared too (STORES): stored objects, workflow state, queued messages and
@@ -31,7 +31,7 @@ class Retention(StrEnum):
 
 
 class ProjectFrom(StrEnum):
-    """Where a row's ``project`` comes from."""
+    """Where a row's ``project_id`` comes from."""
 
     WRITER = "writer"  # whoever inserts the row gives it
     FILE = "file"  # copied from the row's file (object_id) by the set_project_from_file trigger

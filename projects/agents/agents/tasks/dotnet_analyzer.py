@@ -514,7 +514,7 @@ Provide analysis in markdown format with actionable security findings."""
             )
 
             # Download the file to a temporary location for analysis
-            async with self.storage.download(object_id, project=file_enriched.project) as temp_file:
+            async with self.storage.download(object_id, project_id=file_enriched.project_id) as temp_file:
                 # The assembly the tools work on
                 assembly = DotnetReversing.from_file(temp_file.name)
 

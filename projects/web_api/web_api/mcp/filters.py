@@ -4,11 +4,11 @@ A search tool takes the shared parameters by their annotated types, so each tool
 its definition stays short, and builds one `Filters` from them:
 
     async def search_findings(
-        project: Project = None, source: Source = None, agent_id: AgentId = None, path: PathLike = None,
+        project_id: ProjectId = None, source: Source = None, agent_id: AgentId = None, path: PathLike = None,
         start_time: StartTime = None, end_time: EndTime = None, created_after: CreatedAfter = None,
         limit: Limit = DEFAULT_LIMIT, cursor: Cursor = None, ...
     ) -> str:
-        filters = Filters(project=project, source=source, ..., created_after=created_after)
+        filters = Filters(project_id=project_id, source=source, ..., created_after=created_after)
         where = Where()
         apply_filters(where, filters, FINDINGS)        # then the tool's own conditions: where.add(...), ...
         ...cur.execute(f"SELECT ... FROM findings f JOIN files_enriched fe ON ... WHERE {where.sql()}", where.params)
@@ -29,8 +29,9 @@ from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any
+from uuid import UUID
 
-from pydantic import Field
+from pydantic import BeforeValidator, Field
 from web_api.file_browser_routes import _like_escape as like_escape  # the REST routes' rule, not a copy
 
 from mcp.server.mcpserver.exceptions import ToolError
@@ -40,7 +41,13 @@ MAX_LIMIT = 200
 
 # Shared parameter types. Descriptions are short on purpose: tool definitions are sent to the model on every request,
 # and the `guide` reference topic explains each filter once.
-Project = Annotated[str | None, Field(description="Only this project.", max_length=255)]
+
+
+def blank_none(value: Any) -> Any:
+    return None if isinstance(value, str) and not value.strip() else value  # models often send "" for "not given"
+
+
+ProjectId = Annotated[UUID | None, Field(description="Only this project (its id)."), BeforeValidator(blank_none)]
 Source = Annotated[str | None, Field(description="Source contains this text.", max_length=1000)]
 AgentId = Annotated[str | None, Field(description="Only this agent_id.", max_length=255)]
 PathLike = Annotated[str | None, Field(description="Path contains this text.", max_length=1000)]
@@ -103,10 +110,10 @@ class FilterColumns:
     """Which column of one table each shared filter applies to (None: the table has no such column).
 
     Columns are SQL text from this module's constants, qualified with the alias the tool's query uses; a table that
-    reaches project/source/agent_id through a join says so here (see FINDINGS)."""
+    reaches project_id/source/agent_id through a join says so here (see FINDINGS)."""
 
     name: str
-    project: str | None = None
+    project_id: str | None = None
     source: str | None = None
     agent_id: str | None = None
     path: str | None = None
@@ -114,7 +121,7 @@ class FilterColumns:
     created: str | None = None  # created_after: the row's insert time
 
     def supported(self) -> list[str]:
-        found = [k for k in ("project", "source", "agent_id", "path") if getattr(self, k)]
+        found = [k for k in ("project_id", "source", "agent_id", "path") if getattr(self, k)]
         if self.time:
             found += ["start_time", "end_time"]
         if self.created:
@@ -125,17 +132,17 @@ class FilterColumns:
 # The tables the Phase 1 tools query, with the aliases their queries use. The query must join what the columns name.
 FILES = FilterColumns(
     "files_enriched",
-    project="fe.project",
+    project_id="fe.project_id",
     source="fe.source",
     agent_id="fe.agent_id",
     path="fe.path",
     time="fe.timestamp",
     created="fe.created_at",
 )
-# findings has no project, source or agent_id of its own: the query joins `files_enriched fe ON fe.object_id = f.object_id`
+# findings has no project_id, source or agent_id of its own: the query joins `files_enriched fe ON fe.object_id = f.object_id`
 FINDINGS = FilterColumns(
     "findings",
-    project="fe.project",
+    project_id="fe.project_id",
     source="fe.source",
     agent_id="fe.agent_id",
     path="f.file_path",
@@ -147,7 +154,7 @@ FINDINGS = FilterColumns(
 CONTENT = FILES
 LOGINS = FilterColumns(
     "chromium.logins",
-    project="l.project",
+    project_id="l.project_id",
     source="l.source",
     agent_id="l.agent_id",
     time="l.date_created",
@@ -155,7 +162,7 @@ LOGINS = FilterColumns(
 )
 COOKIES = FilterColumns(
     "chromium.cookies",
-    project="c.project",
+    project_id="c.project_id",
     source="c.source",
     agent_id="c.agent_id",
     time="c.creation_utc",
@@ -163,7 +170,7 @@ COOKIES = FilterColumns(
 )
 FILE_LISTINGS = FilterColumns(
     "file_listings",
-    project="fl.project",
+    project_id="fl.project_id",
     source="fl.source",
     path="fl.path",
     time="fl.updated_at",
@@ -256,7 +263,7 @@ def _utc(value: datetime | None) -> datetime | None:
 class Filters:
     """The shared filters of one call. Blank text counts as not given; a time without a zone is UTC."""
 
-    project: str | None = None
+    project_id: UUID | None = None
     source: str | None = None
     agent_id: str | None = None
     path: str | None = None
@@ -265,7 +272,7 @@ class Filters:
     created_after: datetime | None = None
 
     def __post_init__(self) -> None:
-        for key in ("project", "source", "agent_id", "path"):
+        for key in ("source", "agent_id", "path"):
             object.__setattr__(self, key, _text(getattr(self, key)))
         for key in ("start_time", "end_time", "created_after"):
             object.__setattr__(self, key, _utc(getattr(self, key)))
@@ -280,13 +287,13 @@ class Filters:
 def apply_filters(where: Where, filters: Filters, table: FilterColumns) -> Where:
     """Add a condition to WHERE for each filter that is set.
 
-    - project, agent_id: equal. source, path: contains, case-insensitive, wildcards literal.
+    - project_id, agent_id: equal. source, path: contains, case-insensitive, wildcards literal.
     - start_time, end_time: inclusive bounds on the table's time column. created_after: exclusive, on its insert time.
     A filter the table has no column for raises a ToolError naming the filters it does support."""
     unsupported = [
         key
         for key, column in (
-            ("project", table.project),
+            ("project_id", table.project_id),
             ("source", table.source),
             ("agent_id", table.agent_id),
             ("path", table.path),
@@ -301,8 +308,8 @@ def apply_filters(where: Where, filters: Filters, table: FilterColumns) -> Where
             f"{', '.join(unsupported)} {'does' if len(unsupported) == 1 else 'do'} not apply to {table.name}. "
             f"It supports: {', '.join(table.supported())}."
         )
-    if filters.project and table.project:
-        where.equals(table.project, filters.project)
+    if filters.project_id and table.project_id:
+        where.equals(table.project_id, filters.project_id)
     if filters.source and table.source:
         where.contains(table.source, filters.source)
     if filters.agent_id and table.agent_id:

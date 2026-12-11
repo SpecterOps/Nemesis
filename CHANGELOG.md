@@ -30,16 +30,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `YARA_MAX_MATCHES_PER_PATTERN` (default 10000)
 - The Yara page marks rules that don't compile, with the error, and filters them
 - Helm: NetworkPolicies, a ServiceAccount per app, `fileEnrichment.extraEnv`
-- User accounts with sign-in; a system role per account (Admin, Project Creator, Member) and project roles held through grants (Project Manager, Lead, Operator, Op Support), plus custom roles of both kinds ([docs](docs/authentication.md))
-- Projects with grants: an account or group holds a project role in a project, or in every project (global access grants), from a start to an end date and optionally into retention; a user sees only the data their grants give, in the UI, the API and GraphQL
-- A project's access history: every grant given, changed, revoked or removed, kept after its data is deleted
+- User accounts with sign-in; a system role per account and project roles held through grants, seeded under five shared names (Operator, Manager, Pm, Support, Admin; Lead in projects) that can't be changed, plus custom roles of both kinds ([docs](docs/authentication.md))
+- Administrators never choose a password: a new local account or a reset gets a generated one, shown once to copy, which its user must replace at their next sign-in (`POST /api/users/{user_id}/password`)
+- Projects with grants: an account or group holds a project role in a project, or in every project (global access grants), from a start to an end date (never past the project's end, or its retention with retention access) and optionally into retention; a user sees only the data their grants give, in the UI, the API and GraphQL
+- A project's access history: every grant given, changed, revoked or removed, kept after its data is deleted; holders of `projects:ViewAll` still see such a project, its grants and history, read-only (`GET /api/projects?include_closed=true`)
+- `projects:ViewAll` (Admin, Support, Pm, Manager): every project's description, dates, members, tools and history, read-only, without its data
+- Deleting a project's data, now or by bringing its dates forward, needs `project:DeleteData` (Lead); `project:ManageDates` changes the dates otherwise
+- Projects are identified by their id everywhere (database, APIs, `X-Nemesis-Project`, messages, URLs); the name is a label that can be changed (`PATCH /api/projects/{project_id}`), and the CLI, connectors and container drop folders still accept a name (`GET /api/projects?name=`)
 - Groups, optionally following identity provider groups at sign-in
 - Tools switched on or off for the deployment and per project (File Triage: files, findings, credentials, reports, AI assistants); the AI assistants start off in new projects
 - File content needs `files:View`; saving a file (`download=true`) also `files:Download`
 - AI report synthesis is refused (`409 assistants_off`) while the AI assistants are off in a project the report reads
 - A file's findings count shows in GraphQL only to those who may list the project's findings
 - `GET /users/{user_id}/projects` lists the projects an account reaches, for its tokens' project choices
-- Projects have an end date and a data retention (`DEFAULT_RAW_RETENTION_DAYS`); a project's data is deleted when its retention ends, or at once with **Delete project data now** ([docs](docs/housekeeping.md))
+- Projects have a start and an end date, both changeable until the data is being deleted, and a data retention (`DEFAULT_RAW_RETENTION_DAYS`); a project's data is deleted when its retention ends, or at once with **Delete project data now** ([docs](docs/housekeeping.md))
 - Banners warn before the active project ends and before its data is deleted
 - Once a project's data is being deleted the database refuses new data for it, and its queued files are acknowledged without processing
 - A project's deletion also reaches its queued messages, running workflows and scratch files, resumes where a failed run stopped, and is recorded only when no table or store holds anything of the project
@@ -47,7 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The web interface fits phones and tablets: a slide-out menu, tables that scroll sideways and wrapping toolbars
 - Single sign-on with any OpenID Connect provider, with optional group-to-role mapping; a development Keycloak in `infra/keycloak`
 - Accounts made beforehand for single sign-on users: the first sign-in with the account's email address, verified by the provider, takes it ([docs](docs/authentication.md))
-- A local account can be moved to single sign-on, and `OIDC_DEFAULT_ROLE` gives users created at their first sign-in a system role
+- A local account can be moved to single sign-on, and `OIDC_DEFAULT_ROLE` gives users created at their first sign-in a system role, holding at most an Operator's permissions and `projects:Create`; web-api logs an error at start when the SSO role settings name a role sign-ins would be refused for
 - API tokens (optionally limited to projects) and service accounts for the CLI, C2 connectors and scripts
 - Optional acceptance of access tokens issued by the identity provider (`OIDC_ACCEPT_ACCESS_TOKENS`)
 - Connectors: the chatbot can use outside MCP servers as the asking user (OAuth or a pasted token)
@@ -61,7 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MCP server at `/api/mcp` for outside AI clients, under the caller's grants, permissions and tool switches: read tools over files, content, findings and extracted browser data; `read_file` also reads raw bytes (`hex`, `base64`, `strings`) and zip members (`MCP_MAX_ZIP_BYTES`); DPAPI key counts, a decompilers reference topic and three prompts ([docs](docs/mcp.md))
 - MCP write tools (with `MCP_ENABLE_WRITE_TOOLS` on), each acting in one project and needing its permission there: `triage_finding` (`findings:Triage`), `create_finding` (`findings:Create`), `tag_file` (`files:Tag`), `add_transform` (`files:AddTransform`; text inline or by one upload to `PUT /api/transform-uploads/{token}`), `run_enrichment` and `start_decompile` (`files:RunEnrichment`), `submit_dpapi_credential` (`credentials:SubmitDpapi`); `get_action` follows the work they start ([docs](docs/mcp.md#write-tools))
 - MCP approval queue: each write is recorded as an action (`mcp_actions`, deleted with its project) that runs at once, waits for approval or is refused per `MCP_EXTERNAL_WRITE_POLICY`; `MCP_ACTION_TTL_HOURS`, `MCP_MAX_PENDING_ACTIONS`; `/api/mcp-actions` routes and an MCP Actions page to approve and reject (`mcp:ApproveActions` in the action's project; browser sign-in only); an `mcp_action_decided` event on the `mcp` pub/sub component ([docs](docs/mcp.md#write-tools-and-approval))
-- New `mcp` tool in File Triage with `mcp:ApproveActions` (Lead); `findings:Create` and `files:AddTransform` for Lead and Operator
+- New `mcp` tool in File Triage with `mcp:ApproveActions` (Lead, Operator); `findings:Create` and `files:AddTransform` for Lead and Operator
 
 ### Changed
 
@@ -179,6 +183,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Frontend tests run on Vitest, with component tests against a stubbed API
 - A **Release** workflow: `tools/version.py` picks the next version from the changelog's Unreleased headings and writes it everywhere, then the release is tagged, published and its images built
 - `start dev` rebuilds a service when its dependencies or Dockerfile change; alerting reloads code in dev
+- `start dev --seed` writes an account per role (`admin`:`admin`, ..., `lead`:`lead`) and example projects for trying them
 - Dev images keep their dependency layers across code edits; the venv lives at `/venv`
 - Opt-in smoke test suite (`tests/smoke`)
 - The opt-in database tests cover grants, groups, global access grants, tool switches and project dates per seeded role

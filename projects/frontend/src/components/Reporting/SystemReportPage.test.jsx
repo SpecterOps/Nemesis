@@ -13,7 +13,7 @@ import SystemReportPage from './SystemReportPage';
 vi.mock('@/utils/api', async (importOriginal) => ({ ...(await importOriginal()), apiJson: vi.fn(), apiFetch: vi.fn() }));
 vi.mock('@/hooks/useFeatures', () => ({ useFeatures: () => [{ llm: true, monitoring: false }, true] }));
 vi.mock('@/contexts/UserContext', () => ({
-  useUser: () => ({ project: 'alpha', can: (/** @type {string[]} */ ...names) => names.every((n) => n === 'reports:Generate') }),
+  useUser: () => ({ projectId: 'id-alpha', can: (/** @type {string[]} */ ...names) => names.every((n) => n === 'reports:Generate') }),
 }));
 // Charts need a laid-out page, which jsdom doesn't have
 vi.mock('recharts', async (importOriginal) => ({
@@ -32,11 +32,11 @@ const assistants = (enabled, enabledGlobally = true) => [
   { name: 'assistants', title: 'AI assistants', workspace: 'file_triage', enabled, enabled_globally: enabledGlobally, sends_data_out: true },
 ];
 
-/** @param {unknown} tools what GET /projects/alpha/tools answers; an Error is thrown */
+/** @param {unknown} tools what GET /projects/id-alpha/tools answers; an Error is thrown */
 const serve = (tools) => {
   vi.mocked(apiJson).mockImplementation(async (path) => {
     if (path === '/api/reports/system') return REPORT;
-    if (path === '/api/projects/alpha/tools') {
+    if (path === '/api/projects/id-alpha/tools') {
       if (tools instanceof Error) throw tools;
       return tools;
     }
@@ -58,7 +58,7 @@ describe('the AI risk assessment', () => {
     serve(assistants(true));
     renderPage();
     await screen.findByText('System-Wide Report');
-    await waitFor(() => assert.ok(vi.mocked(apiJson).mock.calls.some(([p]) => p === '/api/projects/alpha/tools')));
+    await waitFor(() => assert.ok(vi.mocked(apiJson).mock.calls.some(([p]) => p === '/api/projects/id-alpha/tools')));
     assert.equal(button().disabled, false);
   });
 

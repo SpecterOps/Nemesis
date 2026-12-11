@@ -68,7 +68,7 @@ rule Chrome_Local_State
                 file_bytes = f.read()
         else:
             # Fallback to downloading the file itself
-            file_bytes = await self.storage.download_bytes(file_enriched.object_id, project=file_enriched.project)
+            file_bytes = await self.storage.download_bytes(file_enriched.object_id, project_id=file_enriched.project_id)
 
         # Verify Chrome Local State using Yara
         should_run = len(self.yara_rule.scan(file_bytes).matching_rules) > 0

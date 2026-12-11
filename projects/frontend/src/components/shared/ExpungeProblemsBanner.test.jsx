@@ -13,11 +13,11 @@ vi.mock('@/utils/api', () => api);
 const DUE = '2026-01-10T00:00:00Z';
 /** @type {import('./ExpungeProblemsBanner').ExpungeProblem} */
 const failing = {
-  project: 'alpha', project_id: '1', stage: 'raw', due_at: DUE, attempts: 12, last_error_class: 'StepIncomplete',
+  project_id: 'id-alpha', project_name: 'alpha', stage: 'raw', due_at: DUE, attempts: 12, last_error_class: 'StepIncomplete',
   overdue: false, failing: true,
 };
 /** @type {import('./ExpungeProblemsBanner').ExpungeProblem} */
-const late = { ...failing, project: 'beta', stage: 'retained', attempts: 0, last_error_class: null, overdue: true, failing: false };
+const late = { ...failing, project_id: 'id-beta', project_name: 'beta', stage: 'retained', attempts: 0, last_error_class: null, overdue: true, failing: false };
 
 afterEach(() => api.apiFetch.mockReset());
 

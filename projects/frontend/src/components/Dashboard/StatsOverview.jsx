@@ -247,13 +247,13 @@ const StatsOverview = () => {
   const { canSystem } = useAuth();
   const canReadQueues = canSystem('system:Read');
   // Each tool is its own: someone may see a project's files but not its findings, or the reverse
-  const { can, canInSomeProject, project, activeProject } = useUser();
+  const { can, canInSomeProject, projectId, activeProject } = useUser();
   const canListFiles = can('files:List');
   const canListFindings = can('findings:List');
   // The rules are the deployment's (as on their page)
   const canSeeYaraRules = canSystem('yara:Manage') || canInSomeProject('files:View');
   const canApproveActions = can('mcp:ApproveActions');
-  const waitingActions = useWaitingActionCount(canApproveActions, project);
+  const waitingActions = useWaitingActionCount(canApproveActions, projectId);
   const showsStats = canListFiles || canListFindings;
   const showsAnything = showsStats || canReadQueues || canApproveActions;
   const [stats, setStats] = useState(/** @type {DashboardStats | null} */ (null));

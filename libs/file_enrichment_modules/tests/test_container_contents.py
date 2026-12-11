@@ -15,6 +15,8 @@ from common import helpers
 from common.models import FileEnriched
 from file_enrichment_modules.container_contents import containers
 
+from tests.harness import TEST_PROJECT_ID
+
 FIXTURES_DIR = Path(__file__).parent / "fixtures" / "containers"
 MALICIOUS_SYMLINK_CHAIN_FIXTURE = FIXTURES_DIR / "malicious_symlink_chain.7z"
 
@@ -244,11 +246,11 @@ class _FakeStorage:
         self.uploaded = []
 
     @contextlib.asynccontextmanager
-    async def download(self, _object_id, *, project):
+    async def download(self, _object_id, *, project_id):
         with open(self.archive, "rb") as handle:
             yield handle
 
-    async def upload_file(self, path, *, project):
+    async def upload_file(self, path, *, project_id):
         self.uploaded.append(path)
         return UUID(int=len(self.uploaded))
 
@@ -259,7 +261,7 @@ def _file_enriched(archive: Path, nesting_level: int | None) -> FileEnriched:
         object_id=uuid4(),
         agent_id="a",
         source="host://ws01",
-        project="p",
+        project_id=TEST_PROJECT_ID,
         timestamp=now,
         path=f"/loot/{archive.name}",
         nesting_level=nesting_level,

@@ -1,11 +1,14 @@
 """agents' settings (agents/settings.py): defaults, values from the environment, bad values and startup hints."""
 
 import logging
+import uuid
 
 import pytest
 from agents.settings import ChatbotSettings, LlmSettings, PhoenixSettings, Settings, TaskSettings
 from common.env_hints import warn_unknown_env
 from common.settings import SettingsError, cached_settings, env_names, load_settings
+
+P1 = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 
 VARS = env_names(Settings)
 
@@ -78,10 +81,10 @@ def test_agents_read_at_most_agent_max_text_bytes(monkeypatch):
     assert load_settings(TaskSettings).agent_max_text_bytes == 1234
     storage = MagicMock()
     storage.download_bytes = AsyncMock(return_value=b"text")
-    monkeypatch.setattr(task_io, "get_file_enriched", lambda _id: MagicMock(is_plaintext=True, project="p1"))
+    monkeypatch.setattr(task_io, "get_file_enriched", lambda _id: MagicMock(is_plaintext=True, project_id=P1))
     object_id = __import__("uuid").uuid4()
     assert asyncio.run(task_io.read_text_content(storage, "postgresql://unused", object_id)) == "text"
-    storage.download_bytes.assert_awaited_once_with(object_id, length=1234, project="p1")
+    storage.download_bytes.assert_awaited_once_with(object_id, length=1234, project_id=P1)
     monkeypatch.setenv("AGENT_MAX_TEXT_BYTES", "0")
     with pytest.raises(SettingsError, match="AGENT_MAX_TEXT_BYTES="):
         load_settings(TaskSettings)

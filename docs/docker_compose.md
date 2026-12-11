@@ -99,8 +99,17 @@ Development images are not published and must be built locally. If you make any 
 
 The easiest method to build + run dev images is to just use the `dev` target instead of `prod` with `./tools/nemesis-ctl.sh` :
 ```bash
-./tools/nemesis-ctl.sh start dev [--monitoring] [--llm]
+./tools/nemesis-ctl.sh start dev [--monitoring] [--llm] [--seed]
 ```
+
+`--seed` (dev only; `nemesis start dev --seed` too) writes test accounts and example projects for trying the roles. There is one account per role: `admin`, `support`, `pm`, `manager` and `operator` hold the system role of that name, and `lead` is an Operator with Lead in every project. Each account's password is its name (`admin`:`admin`). Their passwords and roles are reset at every start with `--seed`.
+
+The example projects are:
+- `example-active`: running. operator, manager, pm and support each hold the project role of their name.
+- `example-retention`: ended and in its retention, with the same grants. Only support and lead still read its data.
+- `example-unassigned`: no grants. Holders of `projects:ViewAll` see its details only.
+
+A project is written only when it is missing, so your changes to it last. Without `--seed`, nothing is written, and accounts written earlier stay as they are.
 
 In dev, code changes take effect without a rebuild: the Python services reload from bind-mounted source and the frontend runs Vite's dev server. The start also runs `docker compose watch` in the background (its log path is printed; `stop` and `clean` end it), which rebuilds a service when its `pyproject.toml`, `uv.lock`, `package.json`, `package-lock.json` or Dockerfile changes, and titus-scanner or dotnet-service when any of their source does (`develop.watch` in `compose.override.yaml`). Running compose by hand, `docker compose watch --no-up` does the same.
 

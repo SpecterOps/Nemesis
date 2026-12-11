@@ -7,8 +7,8 @@
  * A project the user has access to now, as GET /api/auth/me lists it (web_api's MyProjectResponse). Dates are ISO
  * 8601 strings.
  * @typedef {object} MyProject
- * @property {string} name
  * @property {string} id
+ * @property {string} name shown only: a project is known by its id, and can be renamed
  * @property {import('./projectLifecycle.js').ProjectPhase} phase
  * @property {string} ends_at
  * @property {string} raw_expunge_at
@@ -19,12 +19,12 @@
 
 /**
  * The project and tool permissions the user holds in a project (none for a project they don't reach).
- * @param {{ name: string, permissions?: string[] }[]} projects
- * @param {string} project
+ * @param {{ id: string, permissions?: string[] }[]} projects
+ * @param {string} projectId
  * @returns {Set<string>}
  */
-export const projectPermissions = (projects, project) =>
-  new Set(projects.find((p) => p.name === project)?.permissions ?? []);
+export const projectPermissions = (projects, projectId) =>
+  new Set(projects.find((p) => p.id === projectId)?.permissions ?? []);
 
 /**
  * A check of permissions against those held: whether every one named is held.

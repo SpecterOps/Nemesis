@@ -23,11 +23,13 @@ async def test_replayed_store_keeps_one_row(monkeypatch):
     object_id, transform_id = uuid.uuid4(), uuid.uuid4()
     try:
         async with pool.acquire() as conn:
-            await conn.execute("INSERT INTO projects (name) VALUES ('docconv-test') ON CONFLICT DO NOTHING")
             await conn.execute(
-                "INSERT INTO files_enriched (object_id, agent_id, source, project, timestamp, path,"
+                "INSERT INTO projects (id, name) VALUES ('00000000-0000-0000-0000-0000000000d1', 'docconv-test') ON CONFLICT DO NOTHING"
+            )
+            await conn.execute(
+                "INSERT INTO files_enriched (object_id, agent_id, source, project_id, timestamp, path,"
                 " file_name, size, magic_type, mime_type, is_plaintext, is_container, hashes)"
-                " VALUES ($1, 'a', 'host://x', 'docconv-test', now(), '/x/a.docx', 'a.docx', 1, 'doc',"
+                " VALUES ($1, 'a', 'host://x', '00000000-0000-0000-0000-0000000000d1', now(), '/x/a.docx', 'a.docx', 1, 'doc',"
                 " 'application/msword', false, false, $2)",
                 object_id,
                 '{"md5": "0", "sha1": "0", "sha256": "0"}',
@@ -44,5 +46,5 @@ async def test_replayed_store_keeps_one_row(monkeypatch):
         assert [r["module_name"] for r in rows] == ["document_conversion"]
     finally:
         async with pool.acquire() as conn:
-            await conn.execute("DELETE FROM files_enriched WHERE project = 'docconv-test'")
+            await conn.execute("DELETE FROM files_enriched WHERE project_id = '00000000-0000-0000-0000-0000000000d1'")
         await pool.close()

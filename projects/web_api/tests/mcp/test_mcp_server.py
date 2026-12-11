@@ -6,7 +6,7 @@ import json
 
 import httpx
 import pytest
-from auth_helpers import make_principal
+from auth_helpers import ALPHA_PROJECT_ID, make_principal
 from common.auth.deps import ACTIVE_PROJECT_HEADER, caller
 from common.auth.permissions import Permission
 from fastapi.testclient import TestClient
@@ -78,7 +78,7 @@ def test_tools(monkeypatch):
                 "state": ctx.request_context.request.state.principal.username,
                 "mcp_caller": current_caller().principal.username,
                 "label": current_caller().client_label,
-                "active_project": caller().active_project,
+                "active_project_id": str(caller().active_project_id),
             }
         )
 
@@ -270,14 +270,14 @@ def test_get_reference_refuses_an_unknown_or_missing_topic(client, tokens, argum
 
 def test_the_caller_reaches_the_handler_its_worker_threads_and_the_request_state(client, tokens):
     token = tokens.issue(
-        make_principal(Permission.FILES_LIST, Permission.FILES_VIEW, username="reader", projects=("alpha one",))
+        make_principal(Permission.FILES_LIST, Permission.FILES_VIEW, username="reader", projects=(ALPHA_PROJECT_ID,))
     )
     text, error = text_of(
         post(
             client,
             call("probe"),
             token,
-            **{CLIENT_LABEL_HEADER: "claude-code", ACTIVE_PROJECT_HEADER: "alpha%20one"},
+            **{CLIENT_LABEL_HEADER: "claude-code", ACTIVE_PROJECT_HEADER: str(ALPHA_PROJECT_ID)},
         )
     )
     assert not error
@@ -288,7 +288,7 @@ def test_the_caller_reaches_the_handler_its_worker_threads_and_the_request_state
         "state": "reader",
         "mcp_caller": "reader",
         "label": "claude-code",
-        "active_project": "alpha one",
+        "active_project_id": str(ALPHA_PROJECT_ID),
     }
 
 

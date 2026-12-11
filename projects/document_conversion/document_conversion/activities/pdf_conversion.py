@@ -46,7 +46,7 @@ async def convert_to_pdf(ctx: WorkflowActivityContext, file_input: dict) -> dict
             ".xlw",
         ]
 
-        async with storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
+        async with storage.download(file_enriched.object_id, project_id=file_enriched.project_id) as temp_file:
             # Gotenberg picks the converter by the file name's extension (`extension` includes the dot)
             filename = f"{os.path.basename(temp_file.name)}{file_enriched.extension or ''}"
             form_headers, body = await multipart_file_upload(
@@ -60,7 +60,7 @@ async def convert_to_pdf(ctx: WorkflowActivityContext, file_input: dict) -> dict
                 )
 
         if response.status_code == 200:
-            object_id = await storage.upload(response.content, project=file_enriched.project)
+            object_id = await storage.upload(response.content, project_id=file_enriched.project_id)
 
             transform = Transform(
                 type="converted_pdf",

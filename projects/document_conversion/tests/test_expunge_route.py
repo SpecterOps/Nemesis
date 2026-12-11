@@ -25,8 +25,14 @@ class _Pool:
         pool = self
 
         class Conn:
-            async def fetchrow(self, sql, project):
-                return None if pool.state is None else {"id": PROJECT_ID, "state": pool.state}
+            async def fetchrow(self, sql, project_id):
+                if pool.state is None or project_id != PROJECT_ID:
+                    return None
+                return {"id": PROJECT_ID, "state": pool.state}
+
+            async def fetchval(self, sql, project_id):
+                row = await self.fetchrow(sql, project_id)
+                return row and row["state"]
 
         yield Conn()
 
@@ -54,18 +60,18 @@ def test_a_claimed_project_loses_its_workflows_and_scratch(client, monkeypatch):
     monkeypatch.setattr(global_vars, "asyncpg_pool", _Pool("expunging_raw"))
     (root / str(PROJECT_ID)).mkdir()
     (root / str(PROJECT_ID) / "left.bin").write_bytes(b"x")
-    response = test_client.post("/internal/projects/expunge", json={"project": "p1", "project_id": str(PROJECT_ID)})
+    response = test_client.post("/internal/projects/expunge", json={"project_id": str(PROJECT_ID)})
     assert response.status_code == 200
     assert response.json() == {"workflows": 0, "scratch": False}
     assert not (root / str(PROJECT_ID)).exists()
-    assert cancel.await_args.args[2:] == ("p1", ["document_conversion"])
+    assert cancel.await_args.args[2:] == (PROJECT_ID, ["document_conversion"])
 
 
 def test_workflows_that_could_not_be_purged_are_reported(client, monkeypatch):
     test_client, cancel, _ = client
     monkeypatch.setattr(global_vars, "asyncpg_pool", _Pool("expunging_raw"))
     cancel.return_value = 2
-    response = test_client.post("/internal/projects/expunge", json={"project": "p1", "project_id": str(PROJECT_ID)})
+    response = test_client.post("/internal/projects/expunge", json={"project_id": str(PROJECT_ID)})
     assert response.json()["workflows"] == 2
 
 
@@ -73,15 +79,15 @@ def test_workflows_that_could_not_be_purged_are_reported(client, monkeypatch):
 def test_an_active_or_unknown_project_is_refused(client, monkeypatch, state, status):
     test_client, cancel, _ = client
     monkeypatch.setattr(global_vars, "asyncpg_pool", _Pool(state))
-    response = test_client.post("/internal/projects/expunge", json={"project": "p1", "project_id": str(PROJECT_ID)})
+    response = test_client.post("/internal/projects/expunge", json={"project_id": str(PROJECT_ID)})
     assert response.status_code == status
     cancel.assert_not_awaited()
 
 
-def test_another_projects_id_is_refused(client, monkeypatch):
+def test_an_unknown_project_id_is_refused(client, monkeypatch):
     test_client, cancel, _ = client
     monkeypatch.setattr(global_vars, "asyncpg_pool", _Pool("expunging_raw"))
-    response = test_client.post("/internal/projects/expunge", json={"project": "p1", "project_id": str(uuid4())})
+    response = test_client.post("/internal/projects/expunge", json={"project_id": str(uuid4())})
     assert response.status_code == 404
     cancel.assert_not_awaited()
 
@@ -99,7 +105,7 @@ def service_client(monkeypatch):
     return TestClient(app), cancel
 
 
-BODY = {"project": "p1", "project_id": str(PROJECT_ID)}
+BODY = {"project_id": str(PROJECT_ID)}
 
 
 def test_the_sidecar_can_expunge(service_client):

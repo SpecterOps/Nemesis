@@ -106,7 +106,6 @@ def storage(monkeypatch):
 
 
 PROJECT_ID = uuid4()
-PROJECT = hk.Project("alpha", PROJECT_ID)
 
 
 class Services:
@@ -115,11 +114,11 @@ class Services:
     def __init__(self, monkeypatch, answers=None, failing=None):
         self.answers = answers or {}
         self.failing = failing or set()
-        self.calls: list[tuple[str, str, object]] = []
+        self.calls: list[tuple[str, object]] = []
         monkeypatch.setattr(hk, "invoke_expunge", self.invoke)
 
-    def invoke(self, app_id, project, project_id, port):
-        self.calls.append((app_id, project, project_id))
+    def invoke(self, app_id, project_id, port):
+        self.calls.append((app_id, project_id))
         if app_id in self.failing:
             raise ExpungeCallError(f"{app_id} can't be reached")
         return self.answers.get(app_id, ExpungeResult())
@@ -149,10 +148,10 @@ class FakeQueues:
             return QueueInfo(name, 0, queue.consumers)
         return queue
 
-    def count_project_messages(self, queue, project):
+    def count_project_messages(self, queue, project_id):
         return self.project_messages.get(queue.name, 0)
 
-    def drain_project(self, queue, project):
+    def drain_project(self, queue, project_id):
         self.drained.append(queue.name)
         return self.project_messages.pop(queue.name, 0)
 
@@ -163,11 +162,11 @@ class FakeQueues:
 @pytest.mark.asyncio
 async def test_project_rows_deleted_from_every_table_for_that_project(conn):
     conn.deleted_rows = 2
-    assert await hk.delete_project_rows("alpha") == 2 * len(hk.PROJECT_TABLES)
+    assert await hk.delete_project_rows(PROJECT_ID) == 2 * len(hk.PROJECT_TABLES)
     for table in hk.PROJECT_TABLES:
         (sql,) = conn.sql(f"DELETE FROM {table} WHERE")
-        assert "project = $1" in sql
-    assert all(args == ("alpha", hk.DELETE_BATCH_ROWS) for _, args in conn.executed)
+        assert "project_id = $1" in sql
+    assert all(args == (PROJECT_ID, hk.DELETE_BATCH_ROWS) for _, args in conn.executed)
     assert not conn.sql("DELETE FROM project_keys")  # the key has its own step
 
 
@@ -181,7 +180,7 @@ async def test_project_rows_are_deleted_in_batches_until_a_short_one(conn, monke
         return next(batches)
 
     conn.execute = execute
-    assert await hk.delete_project_rows("alpha", ("findings",)) == 5
+    assert await hk.delete_project_rows(PROJECT_ID, ("findings",)) == 5
     assert len(conn.executed) == 3 and "LIMIT $2" in conn.executed[0][0]
 
 
@@ -194,17 +193,17 @@ def test_the_tables_come_from_the_registry():
 @pytest.mark.asyncio
 async def test_project_rows_failure_still_tries_the_other_tables(conn):
     conn.fail_on = "dpapi.masterkeys"
-    assert await hk.delete_project_rows("alpha") is None
+    assert await hk.delete_project_rows(PROJECT_ID) is None
     assert conn.sql("DELETE FROM file_linkings")
 
 
 @pytest.mark.asyncio
 async def test_the_rows_step_vacuums_and_fails_when_a_table_fails(conn):
-    await hk.step_rows(PROJECT)
+    await hk.step_rows(PROJECT_ID)
     assert conn.sql("VACUUM (ANALYZE) files")
     conn.fail_on = "DELETE FROM findings"
     with pytest.raises(hk.DataRemains):
-        await hk.step_rows(PROJECT)
+        await hk.step_rows(PROJECT_ID)
 
 
 # --- claiming ---
@@ -238,7 +237,7 @@ def settings(monkeypatch):
 @pytest.mark.asyncio
 async def test_cancelling_workflows_asks_every_service_then_clears_the_dapr_state(conn, settings, monkeypatch):
     services = Services(monkeypatch)
-    await hk.step_cancel_workflows(PROJECT)
+    await hk.step_cancel_workflows(PROJECT_ID)
     assert [c[0] for c in services.calls] == [
         "web-api",
         "file-enrichment",
@@ -246,7 +245,7 @@ async def test_cancelling_workflows_asks_every_service_then_clears_the_dapr_stat
         "decompiler-service",
         "agents",
     ]
-    assert all(c[1:] == ("alpha", PROJECT_ID) for c in services.calls)
+    assert all(c[1:] == (PROJECT_ID,) for c in services.calls)
     (_, args) = next(e for e in conn.executed if e[0].startswith("DELETE FROM dapr_state"))
     assert args == (f"%{PROJECT_ID}%",)
 
@@ -255,7 +254,7 @@ async def test_cancelling_workflows_asks_every_service_then_clears_the_dapr_stat
 async def test_workflows_left_keep_the_step_open(conn, settings, monkeypatch):
     Services(monkeypatch, {"file-enrichment": ExpungeResult(workflows=2)})
     with pytest.raises(hk.WorkflowsRemain):
-        await hk.step_cancel_workflows(PROJECT)
+        await hk.step_cancel_workflows(PROJECT_ID)
     assert not conn.sql("DELETE FROM dapr_state")
 
 
@@ -263,16 +262,16 @@ async def test_workflows_left_keep_the_step_open(conn, settings, monkeypatch):
 async def test_a_service_that_does_not_answer_keeps_the_step_open(conn, settings, monkeypatch):
     Services(monkeypatch, failing={"document-conversion"})
     with pytest.raises(hk.ServiceUnanswered):
-        await hk.step_cancel_workflows(PROJECT)
+        await hk.step_cancel_workflows(PROJECT_ID)
 
 
 @pytest.mark.asyncio
 async def test_scratch_left_keeps_the_step_open(conn, settings, monkeypatch):
     Services(monkeypatch, {"web-api": ExpungeResult(scratch=True)})
     with pytest.raises(hk.ScratchRemains):
-        await hk.step_scratch(PROJECT)
+        await hk.step_scratch(PROJECT_ID)
     Services(monkeypatch)
-    await hk.step_scratch(PROJECT)
+    await hk.step_scratch(PROJECT_ID)
 
 
 # --- queues ---
@@ -289,7 +288,7 @@ async def test_dead_letters_and_unconsumed_queues_lose_the_projects_messages(mon
         {"dlq-files-new_file": 2, "titus-titus_input": 1},
     )
     monkeypatch.setattr(hk, "_management", AsyncMock(return_value=queues))
-    await hk.step_queues(PROJECT)
+    await hk.step_queues(PROJECT_ID)
     assert queues.policy_set
     assert queues.drained == ["dlq-files-new_file", "titus-titus_input"]
 
@@ -299,7 +298,7 @@ async def test_a_consumed_queue_must_be_seen_empty(monkeypatch):
     monkeypatch.setattr(hk, "QUEUE_POLL_SECONDS", 0)
     queues = FakeQueues([QueueInfo("files-new_file", 5, 2)], empties_after=3)
     monkeypatch.setattr(hk, "_management", AsyncMock(return_value=queues))
-    await hk.step_queues(PROJECT)
+    await hk.step_queues(PROJECT_ID)
     assert queues.looks["files-new_file"] == 3 and queues.drained == []
 
 
@@ -310,7 +309,7 @@ async def test_a_queue_never_seen_empty_keeps_the_step_open(monkeypatch):
     queues = FakeQueues([QueueInfo("files-new_file", 5, 2)], empties_after=10**6)
     monkeypatch.setattr(hk, "_management", AsyncMock(return_value=queues))
     with pytest.raises(hk.QueuesBusy):
-        await hk.step_queues(PROJECT)
+        await hk.step_queues(PROJECT_ID)
 
 
 @pytest.mark.asyncio
@@ -323,7 +322,7 @@ async def test_an_unreachable_broker_keeps_the_step_open(monkeypatch):
 
     monkeypatch.setattr(hk, "_management", AsyncMock(return_value=Down()))
     with pytest.raises(hk.QueuesUnreachable):
-        await hk.step_queues(PROJECT)
+        await hk.step_queues(PROJECT_ID)
 
 
 # --- objects and the key ---
@@ -332,7 +331,7 @@ async def test_an_unreachable_broker_keeps_the_step_open(monkeypatch):
 @pytest.mark.asyncio
 async def test_objects_are_deleted_until_two_listings_find_nothing(storage):
     storage.delete_project_objects.side_effect = [(5, 0), (1, 0), (0, 0), (0, 0)]  # a late upload lands in between
-    await hk.step_objects(PROJECT)
+    await hk.step_objects(PROJECT_ID)
     assert storage.delete_project_objects.await_count == 4
     storage.delete_project_objects.assert_awaited_with(PROJECT_ID)
 
@@ -341,19 +340,19 @@ async def test_objects_are_deleted_until_two_listings_find_nothing(storage):
 async def test_objects_that_fail_or_keep_appearing_keep_the_step_open(storage):
     storage.delete_project_objects.side_effect = [(3, 1)]
     with pytest.raises(hk.ObjectsRemain):
-        await hk.step_objects(PROJECT)
+        await hk.step_objects(PROJECT_ID)
     storage.delete_project_objects.side_effect = None
     storage.delete_project_objects.return_value = (1, 0)
     with pytest.raises(hk.ObjectsRemain):
-        await hk.step_objects(PROJECT)
+        await hk.step_objects(PROJECT_ID)
     assert storage.delete_project_objects.await_count == 1 + hk.OBJECT_ROUNDS
 
 
 @pytest.mark.asyncio
 async def test_the_key_step_deletes_the_projects_key(conn):
-    await hk.step_key(PROJECT)
+    await hk.step_key(PROJECT_ID)
     (_, args) = next(e for e in conn.executed if e[0].startswith("DELETE FROM project_keys"))
-    assert args == ("alpha", hk.DELETE_BATCH_ROWS)
+    assert args == (PROJECT_ID, hk.DELETE_BATCH_ROWS)
 
 
 # --- verification ---
@@ -369,10 +368,10 @@ async def test_verification_lists_every_table_and_store_with_something_left(conn
     monkeypatch.setattr(hk, "_management", AsyncMock(return_value=FakeQueues([QueueInfo("dlq-q", 1, 0)], {"dlq-q": 1})))
     storage.project_has_objects.return_value = True
     conn.fetchval_results = {"FROM findings WHERE": True, "FROM dapr_state": True}
-    left = await hk.stores_with_data(PROJECT)
+    left = await hk.stores_with_data(PROJECT_ID)
     assert left == ["findings", "objects", "workflow_state", "queues", "scratch"]
     with pytest.raises(hk.DataRemains):
-        await hk.step_verify(PROJECT)
+        await hk.step_verify(PROJECT_ID)
 
 
 @pytest.mark.asyncio
@@ -380,8 +379,8 @@ async def test_verification_passes_when_nothing_is_left(conn, storage, settings,
     Services(monkeypatch)
     monkeypatch.setattr(hk, "_management", AsyncMock(return_value=FakeQueues([QueueInfo("dlq-q", 1, 0)])))
     conn.fetchval_result = False
-    assert await hk.stores_with_data(PROJECT) == []
-    await hk.step_verify(PROJECT)
+    assert await hk.stores_with_data(PROJECT_ID) == []
+    await hk.step_verify(PROJECT_ID)
 
 
 # --- the procedure ---
@@ -391,7 +390,7 @@ def record_steps(monkeypatch, fail_at: str | None = None, error: type[Exception]
     ran: list[str] = []
 
     def step(name):
-        async def run(project):
+        async def run(project_id):
             ran.append(name)
             if name == fail_at:
                 raise error("stop")
@@ -409,25 +408,25 @@ def record_steps(monkeypatch, fail_at: str | None = None, error: type[Exception]
 )
 async def test_every_step_runs_in_order_then_the_stage_is_verified(conn, monkeypatch, stage, expunging, done):
     ran = record_steps(monkeypatch)
-    assert await hk.expunge_project("alpha", PROJECT_ID, stage) is True
+    assert await hk.expunge_project(PROJECT_ID, stage) is True
     assert ran == list(hk.EXPUNGE_STEPS)
     steps = [args[2] for s, args in conn.executed if s.startswith("UPDATE project_expunge_runs SET step")]
     assert steps == list(hk.EXPUNGE_STEPS[1:])  # each reached step
     # Verified and marked done together
     (_, args) = next(e for e in conn.executed if "SET finished_at = now(), verified_at = now()" in e[0])
-    assert args == ("alpha", stage, hk.STEP_DONE)
+    assert args == (PROJECT_ID, stage, hk.STEP_DONE)
     (_, args) = next(e for e in conn.executed if "UPDATE projects SET state" in e[0])
-    assert args == ("alpha", expunging, done)
+    assert args == (PROJECT_ID, expunging, done)
     assert conn.sql("pg_advisory_unlock")
 
 
 @pytest.mark.asyncio
 async def test_a_failed_step_stops_the_run_and_records_only_its_kind(conn, monkeypatch):
     ran = record_steps(monkeypatch, fail_at="objects")
-    assert await hk.expunge_project("alpha", PROJECT_ID, "raw") is False
+    assert await hk.expunge_project(PROJECT_ID, "raw") is False
     assert ran == ["cancel_workflows", "queues", "rows", "objects"]
     (_, args) = next(e for e in conn.executed if "SET last_error_class" in e[0])
-    assert args == ("alpha", "raw", "ObjectsRemain")
+    assert args == (PROJECT_ID, "raw", "ObjectsRemain")
     assert not conn.sql("verified_at = now()") and not conn.sql("UPDATE projects SET state")
     assert conn.sql("pg_advisory_unlock")
 
@@ -436,7 +435,7 @@ async def test_a_failed_step_stops_the_run_and_records_only_its_kind(conn, monke
 async def test_a_run_resumes_at_the_step_it_reached(conn, monkeypatch):
     conn.fetchrow_result = {"step": "key", "attempts": 3, "due_at": datetime.now(UTC)}
     ran = record_steps(monkeypatch)
-    assert await hk.expunge_project("alpha", PROJECT_ID, "raw") is True
+    assert await hk.expunge_project(PROJECT_ID, "raw") is True
     assert ran == ["key", "scratch", "verify"]
 
 
@@ -444,7 +443,7 @@ async def test_a_run_resumes_at_the_step_it_reached(conn, monkeypatch):
 async def test_a_project_locked_by_another_run_is_left_alone(conn, monkeypatch):
     conn.fetchval_results = {"pg_try_advisory_lock": False}
     ran = record_steps(monkeypatch)
-    assert await hk.expunge_project("alpha", PROJECT_ID, "raw") is False
+    assert await hk.expunge_project(PROJECT_ID, "raw") is False
     assert ran == [] and not conn.sql("INSERT INTO project_expunge_runs")
 
 
@@ -463,7 +462,7 @@ async def test_a_failing_expunge_becomes_an_error_after_attempts_or_a_day(conn, 
     logged: list[str] = []
     monkeypatch.setattr(hk.logger, "warning", lambda *a, **k: logged.append("warning"))
     monkeypatch.setattr(hk.logger, "error", lambda *a, **k: logged.append("error"))
-    await hk.expunge_project("alpha", PROJECT_ID, "raw")
+    await hk.expunge_project(PROJECT_ID, "raw")
     assert logged == [level]
 
 
@@ -472,14 +471,14 @@ async def test_a_failing_expunge_becomes_an_error_after_attempts_or_a_day(conn, 
 
 @pytest.mark.asyncio
 async def test_job_claims_then_expunges_projects_in_both_stages(conn, storage, monkeypatch):
-    conn.fetch_results = {"WHERE state = $1": [{"name": "alpha", "id": PROJECT_ID}]}
+    conn.fetch_results = {"WHERE state = $1": [{"id": PROJECT_ID}]}
     expunge = AsyncMock(return_value=True)
     monkeypatch.setattr(hk, "expunge_project", expunge)
     await hk.run_cleanup_job()
     assert conn.sql("SET state = 'expunging_raw'")
     assert [c.args for c in expunge.await_args_list] == [
-        ("alpha", PROJECT_ID, "raw"),
-        ("alpha", PROJECT_ID, "retained"),
+        (PROJECT_ID, "raw"),
+        (PROJECT_ID, "retained"),
     ]
 
 

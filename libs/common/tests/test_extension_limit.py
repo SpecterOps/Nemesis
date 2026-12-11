@@ -6,6 +6,7 @@ import pytest
 from common import data_issues
 from common.helpers import MAX_EXTENSION_LENGTH, get_file_extension
 from common.models import FileEnriched
+from common.projects import DEFAULT_PROJECT_ID
 from pydantic import ValidationError
 
 
@@ -51,7 +52,7 @@ def enriched(extension):
         "object_id": str(uuid4()),
         "agent_id": "a",
         "source": "host://ws01",
-        "project": "p",
+        "project_id": str(DEFAULT_PROJECT_ID),
         "timestamp": "2026-01-01T00:00:00Z",
         "path": "/x",
         "file_name": "x",

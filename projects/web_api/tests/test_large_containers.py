@@ -31,6 +31,7 @@ from web_api.large_containers import (
 
 
 CID = UUID(int=0xC1D)  # container_processing.container_id is a UUID
+PROJECT_ID = UUID(int=0xA1)
 
 
 @pytest.mark.parametrize(
@@ -68,15 +69,18 @@ def test_source_length_limit_is_1000():
 
 
 def test_validate_container_metadata_coerces_in_place():
-    meta = {"agent_id": 7, "project": 2024, "source": None, "path": "/x"}
+    meta = {"agent_id": 7, "project_id": str(PROJECT_ID), "source": None, "path": "/x"}
     validate_container_metadata(meta)
     # A null source means the origin is unknown
-    assert meta == {"agent_id": "7", "project": "2024", "source": "unknown://unknown", "path": "/x"}
+    assert meta == {"agent_id": "7", "project_id": PROJECT_ID, "source": "unknown://unknown", "path": "/x"}
 
 
 def test_validate_container_metadata_requires_agent_and_project():
     with pytest.raises(ContainerMetadataError, match="agent_id"):
-        validate_container_metadata({"project": "p"})
+        validate_container_metadata({"project_id": PROJECT_ID})
+    for project_id in (None, "p", 2024, ["x"]):
+        with pytest.raises(ContainerMetadataError, match="project_id"):
+            validate_container_metadata({"agent_id": "a", "project_id": project_id})
 
 
 # --- normalize_container_path ------------------------------------------------------------
@@ -118,7 +122,7 @@ def test_naive_or_invalid_times_are_rejected_and_logged(field, value, monkeypatc
     calls = []
     monkeypatch.setattr(data_issues, "logger", type("L", (), {"warning": lambda self, e, **kw: calls.append(kw)})())
     extractor = _extractor()
-    meta = {"agent_id": "a", "project": "p", "path": "/x.zip", field: value}
+    meta = {"agent_id": "a", "project_id": PROJECT_ID, "path": "/x.zip", field: value}
     with pytest.raises(ContainerMetadataError, match=field):
         extractor.set_container_info(CID, meta)
     assert calls and calls[0]["kind"] == "rejected_input" and field in calls[0]["reason"]
@@ -128,7 +132,7 @@ def test_aware_times_are_normalized_to_utc():
     extractor = _extractor()
     meta = {
         "agent_id": "a",
-        "project": "p",
+        "project_id": PROJECT_ID,
         "path": "/x.zip",
         "timestamp": "2021-06-01T02:00:00+02:00",
     }
@@ -138,14 +142,14 @@ def test_aware_times_are_normalized_to_utc():
 
 def test_a_container_gets_no_expiration_of_its_own():
     extractor = _extractor()
-    meta = {"agent_id": "a", "project": "p", "path": "/x.zip"}
+    meta = {"agent_id": "a", "project_id": PROJECT_ID, "path": "/x.zip"}
     extractor.set_container_info(CID, meta)
     assert "expiration" not in meta
 
 
 def test_missing_timestamp_defaults_to_now():
     extractor = _extractor()
-    meta = {"agent_id": "a", "project": "p", "path": "/x.zip"}
+    meta = {"agent_id": "a", "project_id": PROJECT_ID, "path": "/x.zip"}
     before = datetime.now(UTC)
     extractor.set_container_info(CID, meta)
     assert datetime.fromisoformat(meta["timestamp"]) >= before
@@ -154,25 +158,29 @@ def test_missing_timestamp_defaults_to_now():
 def test_invalid_timestamp_raises_metadata_error():
     extractor = _extractor()
     with pytest.raises(ContainerMetadataError, match="timestamp"):
-        extractor.set_container_info(CID, {"agent_id": "a", "project": "p", "path": "/x", "timestamp": "nope"})
+        extractor.set_container_info(
+            CID, {"agent_id": "a", "project_id": PROJECT_ID, "path": "/x", "timestamp": "nope"}
+        )
 
 
 def test_set_container_info_rejects_bad_types_before_extraction():
     extractor = _extractor()
-    with pytest.raises(ContainerMetadataError, match="project"):
-        extractor.set_container_info(CID, {"agent_id": "a", "project": ["x"], "path": "/x.zip"})
+    with pytest.raises(ContainerMetadataError, match="project_id"):
+        extractor.set_container_info(CID, {"agent_id": "a", "project_id": ["x"], "path": "/x.zip"})
 
 
 def test_container_member_path_for_windows_container():
     extractor = _extractor()
-    extractor.set_container_info(CID, {"agent_id": "a", "project": "p", "path": "C:\\Users\\x\\a.zip"})
+    extractor.set_container_info(CID, {"agent_id": "a", "project_id": PROJECT_ID, "path": "C:\\Users\\x\\a.zip"})
     assert extractor.container_member_path("inner/file.txt") == "/C:/Users/x/inner/file.txt"
     assert extractor.container_member_path("inner\\b.txt") == "/C:/Users/x/inner/b.txt"
 
 
 def test_container_member_path_strips_mount_prefix():
     extractor = _extractor()
-    extractor.set_container_info(CID, {"agent_id": "a", "project": "p", "path": "/mounted-containers/c1/a.zip"})
+    extractor.set_container_info(
+        CID, {"agent_id": "a", "project_id": PROJECT_ID, "path": "/mounted-containers/c1/a.zip"}
+    )
     assert extractor.container_member_path("d/f.txt") == "c1/d/f.txt"
 
 
@@ -200,8 +208,8 @@ def storage():
     s = _storage()
     uploaded = []
 
-    def _upload(path, *, project):
-        s.upload_projects.append(project)
+    def _upload(path, *, project_id):
+        s.upload_projects.append(project_id)
         with open(path, "rb") as f:
             uploaded.append((path, f.read()))
         return UUID(int=len(uploaded))
@@ -216,7 +224,7 @@ def storage():
 def _zip_extractor(storage, dapr, **meta):
     extractor = ZipContainerExtractor(storage, dapr, ContainerProgress())
     extractor.set_container_info(
-        CID, {"agent_id": "a", "project": 2024, "source": "s", "path": "C:\\loot\\test.zip", **meta}
+        CID, {"agent_id": "a", "project_id": PROJECT_ID, "source": "s", "path": "C:\\loot\\test.zip", **meta}
     )
     extractor.progress_tracker.initialize(CID, 0, 0)
     return extractor
@@ -230,8 +238,8 @@ def test_zip_extracts_and_publishes_normalized_paths(zip_path, storage):
     assert processed == 3
     messages = [json.loads(c.kwargs["data"]) for c in dapr.publish_event.call_args_list]
     assert sorted(m["path"] for m in messages) == ["/C:/loot/c.txt", "/C:/loot/docs/a.txt", "/C:/loot/docs/b.log"]
-    assert {m["project"] for m in messages} == {"2024"}
-    assert storage.upload_projects == ["2024"] * 3
+    assert {m["project_id"] for m in messages} == {str(PROJECT_ID)}
+    assert storage.upload_projects == [PROJECT_ID] * 3
     assert sorted(c for _, c in storage.uploaded) == [b"alpha", b"bravo", b"charlie"]
     assert all(not os.path.exists(p) for p, _ in storage.uploaded)
     storage.delete_object.assert_not_called()
@@ -275,7 +283,7 @@ def test_zip_publish_failure_with_delete_failure_is_logged_not_raised(zip_path, 
 def test_zip_upload_failure_removes_temp_file(zip_path, storage):
     temp_paths = []
 
-    def failing_upload(path, *, project):
+    def failing_upload(path, *, project_id):
         temp_paths.append(path)
         raise ConnectionError("s3 down")
 
@@ -315,7 +323,7 @@ def test_members_upload_in_parallel_up_to_the_limit(many_zip):
     active = peak = 0
     uploaded: list[bytes] = []
 
-    async def slow_upload(path, *, project):
+    async def slow_upload(path, *, project_id):
         nonlocal active, peak
         with open(path, "rb") as f:
             uploaded.append(f.read())
@@ -364,7 +372,7 @@ def test_cancelled_extraction_stops_the_thread_and_removes_temp_files(many_zip, 
     uploads_started = 0
     slots_full = asyncio.Event()
 
-    async def hanging_upload(path, *, project):
+    async def hanging_upload(path, *, project_id):
         nonlocal uploads_started
         uploads_started += 1
         if uploads_started == MAX_PARALLEL_MEMBER_UPLOADS:
@@ -417,7 +425,7 @@ def mock_dapr():
 
 
 def _meta(**kw):
-    return {"agent_id": "a", "project": "p", "source": "s", "path": "/mounted-containers/test.zip", **kw}
+    return {"agent_id": "a", "project_id": PROJECT_ID, "source": "s", "path": "/mounted-containers/test.zip", **kw}
 
 
 def test_process_container_success(processor, mock_dapr, zip_path):
@@ -460,7 +468,7 @@ def test_process_container_extraction_error_marks_failed_and_raises(processor, m
 
 def test_process_container_bad_metadata_raises_before_record(processor, mock_dapr, zip_path):
     with pytest.raises(ContainerMetadataError):
-        asyncio.run(processor.process_container_from_path(CID, zip_path, _meta(project={"bad": 1})))
+        asyncio.run(processor.process_container_from_path(CID, zip_path, _meta(project_id={"bad": 1})))
     processor.create_container_record.assert_not_called()
     processor.mark_container_failed.assert_not_called()
 
@@ -531,7 +539,7 @@ def source_issues(monkeypatch):
 
 
 def test_missing_container_source_defaults_to_unknown_and_is_logged(source_issues):
-    meta = {"agent_id": "a", "project": "p", "path": "/x.zip"}
+    meta = {"agent_id": "a", "project_id": PROJECT_ID, "path": "/x.zip"}
     _extractor().set_container_info(CID, meta)
     assert meta["source"] == "unknown://unknown"
     assert [i for i in source_issues if i["kind"] == "source_defaulted"] == [
@@ -544,7 +552,7 @@ def test_missing_container_source_defaults_to_unknown_and_is_logged(source_issue
 
 
 def test_given_container_source_is_kept_and_not_logged(source_issues):
-    meta = {"agent_id": "a", "project": "p", "path": "/x.zip", "source": "host://WS01"}
+    meta = {"agent_id": "a", "project_id": PROJECT_ID, "path": "/x.zip", "source": "host://WS01"}
     _extractor().set_container_info(CID, meta)
     assert meta["source"] == "host://WS01"
     assert not [i for i in source_issues if i["kind"] == "source_defaulted"]

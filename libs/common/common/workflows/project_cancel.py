@@ -5,6 +5,7 @@ ones, but neither is at once: an expunge terminates and purges every instance of
 """
 
 from contextlib import suppress
+from uuid import UUID
 
 import asyncpg
 import grpc
@@ -22,9 +23,9 @@ TERMINATE_WAIT_SECONDS = 10
 
 
 async def cancel_project_workflows(
-    db_pool: asyncpg.Pool, workflow_client: DaprWorkflowClient, project: str, workflow_names: list[str]
+    db_pool: asyncpg.Pool, workflow_client: DaprWorkflowClient, project_id: UUID, workflow_names: list[str]
 ) -> int:
-    """Terminate and purge every workflow instance of PROJECT this service started (its wf_id starts with one of
+    """Terminate and purge every workflow instance of project PROJECT_ID this service started (its wf_id starts with one of
     WORKFLOW_NAMES), wherever it is: running, finished or never purged. Used when housekeeping expunges the project:
     its rows in workflows can't be changed any more (the project is closed), so they are only read.
 
@@ -32,8 +33,8 @@ async def cancel_project_workflows(
     """
     async with db_pool.acquire() as conn:
         rows = await conn.fetch(
-            "SELECT wf_id FROM workflows WHERE project = $1 AND wf_id LIKE ANY($2::text[])",
-            project,
+            "SELECT wf_id FROM workflows WHERE project_id = $1 AND wf_id LIKE ANY($2::text[])",
+            project_id,
             [f"{name}.%" for name in workflow_names],
         )
     remaining = 0

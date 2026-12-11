@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 import web_api.main as main
-from auth_helpers import ADMIN, signed_in_as
+from auth_helpers import ADMIN, ALPHA_PROJECT_ID, signed_in_as
 
 
 def _response(status_code: int = 200, body=None, text: str = "") -> MagicMock:
@@ -164,7 +164,7 @@ class TestResetWorkflows:
 
 def test_a_token_limited_to_some_projects_cant_wipe_every_project(test_client, services):
     dapr, purge, reset = services
-    limited = ADMIN.__class__(**{**ADMIN.__dict__, "token_projects": ("alpha",)})
+    limited = ADMIN.__class__(**{**ADMIN.__dict__, "token_project_ids": (ALPHA_PROJECT_ID,)})
     with signed_in_as(limited):
         response = test_client.post("/system/cleanup")
     assert response.status_code == 403

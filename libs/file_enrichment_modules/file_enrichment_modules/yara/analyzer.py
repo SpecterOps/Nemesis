@@ -190,7 +190,9 @@ class YaraScanner(EnrichmentModule):
             if file_path:
                 return await self._analyze_yara(file_path, file_enriched)
             else:
-                async with self.storage.download(file_enriched.object_id, project=file_enriched.project) as temp_file:
+                async with self.storage.download(
+                    file_enriched.object_id, project_id=file_enriched.project_id
+                ) as temp_file:
                     return await self._analyze_yara(temp_file.name, file_enriched)
 
         except Exception:

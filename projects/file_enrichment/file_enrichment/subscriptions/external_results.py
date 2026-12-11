@@ -31,7 +31,7 @@ from fastapi import Body
 from pydantic import TypeAdapter, ValidationError
 
 from ..activities.publish_findings import publish_alerts_for_findings
-from ..transforms_store import delete_unused_transform_files, file_project, store_enrichment_result
+from ..transforms_store import delete_unused_transform_files, file_project_id, store_enrichment_result
 
 logger = get_logger(__name__)
 
@@ -85,7 +85,7 @@ async def store_external_result(
                 replaced_files = await store_enrichment_result(conn, object_id, module_name, enrichment_result)
         if replaced_files:
             await delete_unused_transform_files(
-                pool, global_vars.storage, replaced_files, await file_project(pool, object_id)
+                pool, global_vars.storage, replaced_files, await file_project_id(pool, object_id)
             )
 
     # After the commit: the workflow shows the module as done only once its results are stored. A decompilation is
@@ -127,7 +127,7 @@ async def submit_derived_file(parent: FileEnriched, derived: DerivedFile) -> Non
         object_id=derived.object_id,
         agent_id=parent.agent_id,
         source=parent.source,
-        project=parent.project,
+        project_id=parent.project_id,
         timestamp=parent.timestamp,
         path=f"{parent.path}/{derived.path_suffix}",
         originating_object_id=parent.object_id,

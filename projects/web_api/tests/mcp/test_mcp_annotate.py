@@ -7,9 +7,10 @@ import json
 import re
 from contextlib import contextmanager
 from typing import Any
+from uuid import UUID
 
 import pytest
-from auth_helpers import make_principal
+from auth_helpers import ALPHA_PROJECT_ID, make_principal
 from common.auth.permissions import Permission
 from common.models import TRIAGE_TEXT_MAX_LENGTH
 from fake_actions import FakeActions
@@ -17,6 +18,8 @@ from fastapi.testclient import TestClient
 from mcp_helpers import BASE_URL, Tokens, build_app, call, headers, rpc, text_of
 from web_api.mcp import actions, policy
 from web_api.mcp.tools import annotate
+
+BETA_PROJECT_ID = UUID("00000000-0000-0000-0000-00000000be7a")
 
 WRITER = make_principal(
     Permission.FILES_LIST, Permission.FILES_VIEW, Permission.FINDINGS_LIST, Permission.FINDINGS_VIEW, Permission.FINDINGS_TRIAGE, Permission.FILES_TAG,
@@ -36,8 +39,16 @@ class FakeDb:
     kept when the block ends normally, dropped when it raises."""
 
     def __init__(self) -> None:
-        self.findings: dict[int, str] = {1: "alpha", 2: "alpha", 3: "alpha", 9: "beta"}  # finding_id -> project
-        self.files: dict[str, tuple[str, list[str]]] = {OID: ("alpha", ["keep", "old"]), OTHER_OID: ("beta", [])}
+        self.findings: dict[int, UUID] = {
+            1: ALPHA_PROJECT_ID,
+            2: ALPHA_PROJECT_ID,
+            3: ALPHA_PROJECT_ID,
+            9: BETA_PROJECT_ID,
+        }  # finding_id -> project id
+        self.files: dict[str, tuple[UUID, list[str]]] = {
+            OID: (ALPHA_PROJECT_ID, ["keep", "old"]),
+            OTHER_OID: (BETA_PROJECT_ID, []),
+        }
         self.triage: list[dict[str, Any]] = []
         self.tag_names: set[str] = set()
         self.executed: list[tuple[str, dict[str, Any]]] = []
@@ -227,7 +238,7 @@ def test_triage_waits_for_approval_by_default_and_writes_nothing(env):
     assert not error
     assert json.loads(text) == {"status": "pending_approval", "action_id": 1, "message": actions.QUEUED_MESSAGE}
     action = store.rows[1]
-    assert action.summary == "Triage 2 findings as false_positive" and action.project == "alpha"
+    assert action.summary == "Triage 2 findings as false_positive" and action.project_id == ALPHA_PROJECT_ID
     assert action.arguments == {
         "finding_ids": [2, 1],  # duplicates collapsed, order kept
         "value": "false_positive",
