@@ -408,7 +408,9 @@ def switched_off(world, tool, project=None):
     if project is None:
         owner.execute("UPDATE auth.tool_settings SET enabled = FALSE WHERE tool = %s", (tool,))
     else:
-        owner.execute("UPDATE auth.project_tools SET enabled = FALSE WHERE project_id = %s AND tool = %s", (project, tool))
+        owner.execute(
+            "UPDATE auth.project_tools SET enabled = FALSE WHERE project_id = %s AND tool = %s", (project, tool)
+        )
     try:
         yield
     finally:
@@ -828,7 +830,9 @@ def test_a_project_creator_creates_a_project_with_a_lead_and_no_access_of_their_
         assert created["members"] == 1 and created["permissions"] == []
         outsider = as_user(world, "outsider").project_permissions[created["id"]]
         assert "files:List" in outsider and "findings:List" not in outsider and "assistants:Chat" not in outsider
-        tools = {t["name"]: t["enabled"] for t in manage(world, lambda c: projects.list_project_tools(c, created["id"]))}
+        tools = {
+            t["name"]: t["enabled"] for t in manage(world, lambda c: projects.list_project_tools(c, created["id"]))
+        }
         # What was not asked for takes its default: of the external integrations, only the alerts start on
         assert tools == {
             **dict.fromkeys(TOOLS, True),
@@ -867,9 +871,7 @@ def test_naming_oneself_a_new_projects_lead_is_a_self_grant(world):
             == 1
         )
         admin = as_user(world, "admin")
-        created = manage(
-            world, lambda c: projects.create_project(c, admin, allowed, "", FAR_FUTURE, 90, lead=admin_id)
-        )
+        created = manage(world, lambda c: projects.create_project(c, admin, allowed, "", FAR_FUTURE, 90, lead=admin_id))
         assert created["members"] == 1
         assert "files:List" in as_user(world, "admin").project_permissions[created["id"]]
     finally:
@@ -930,9 +932,7 @@ def test_project_routes_act_on_the_project_they_name_whatever_the_active_one(wor
     assert call("GET", alpha, limited).status_code == 200
     # Deleting a project's data now, from another project
     doomed = f"rls-doomed-{world['tag']}"
-    created = manage(
-        world, lambda c: projects.create_project(c, as_user(world, "admin"), doomed, "", FAR_FUTURE, 90)
-    )
+    created = manage(world, lambda c: projects.create_project(c, as_user(world, "admin"), doomed, "", FAR_FUTURE, 90))
     try:
         expunged = call("POST", f"{created['id']}/expunge", admin, {"confirm_name": doomed})
         assert expunged.status_code == 200 and expunged.json()["phase"] == "expunging_raw"
@@ -1212,17 +1212,17 @@ def test_a_projects_start_date_moves_and_is_only_on_record(world):
 def test_dates_already_past_need_the_name_and_a_claimed_project_no_longer_changes(world):
     alpha, support = world["alpha"], as_user(world, "support")
     long_ago = datetime.now(UTC) - timedelta(days=200)
-    assert (
-        status_of(world, lambda c: projects.update_project(c, support, alpha, None, long_ago, None, None)) == 422
-    )
+    assert status_of(world, lambda c: projects.update_project(c, support, alpha, None, long_ago, None, None)) == 422
     assert status_of(world, lambda c: projects.expunge_project(c, support, alpha, "not-" + world["alpha_name"])) == 422
 
     try:
-        assert manage(world, lambda c: projects.expunge_project(c, support, alpha, world["alpha_name"]))["phase"] == "expunging_raw"
+        assert (
+            manage(world, lambda c: projects.expunge_project(c, support, alpha, world["alpha_name"]))["phase"]
+            == "expunging_raw"
+        )
         assert phase_seen_by(world, as_user(world, "support"), alpha) is None  # no grant reaches it any more
         assert (
-            status_of(world, lambda c: projects.update_project(c, support, alpha, None, FAR_FUTURE, None, None))
-            == 409
+            status_of(world, lambda c: projects.update_project(c, support, alpha, None, FAR_FUTURE, None, None)) == 409
         )
         assert status_of(world, lambda c: projects.expunge_project(c, support, alpha, world["alpha_name"])) == 409
         assert (
