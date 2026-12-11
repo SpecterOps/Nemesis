@@ -172,9 +172,14 @@ def synchronous_spawner(argv, env, cwd, log):
 
 
 def wait_for_watcher(log: Path) -> None:
-    """The script starts the dev watcher in the background: wait until the stub has recorded its call."""
+    """The script starts the dev watcher in the background: wait until the stub has recorded its call, to the last
+    variable (the stub writes a call line by line)."""
+    last_var = re.compile(rf"^  {RECORDED_VARS[-1]}=.*\n", re.M)
     deadline = time.monotonic() + 10
-    while " watch --no-up" not in log.read_text() and time.monotonic() < deadline:
+    while time.monotonic() < deadline:
+        _, found, rest = log.read_text().partition(" watch --no-up")
+        if found and last_var.search(rest):
+            return
         time.sleep(0.05)
 
 
