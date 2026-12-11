@@ -34,7 +34,6 @@ nav:
     - Performance Tuning: performance.md
 
   - Services:
-    - hasura.md
     - housekeeping.md
 
   - Developer:

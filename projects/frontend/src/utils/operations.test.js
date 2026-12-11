@@ -8,12 +8,11 @@ describe('toolPath', () => {
     assert.equal(toolPath('/grafana'), '/grafana');
     assert.equal(toolPath('/grafana/d/abc?from=now-1h'), '/grafana/d/abc?from=now-1h');
     assert.equal(toolPath('/rabbitmq/#/queues'), '/rabbitmq/#/queues');
-    assert.equal(toolPath('/hasura/console/'), '/hasura/console/');
   });
 
   it('refuses everything else', () => {
     for (const next of [null, undefined, '', 'grafana', '/grafanax', '/api/files', '/prometheus/', '//evil.example/grafana',
-      'https://evil.example/grafana', '/\\evil.example', '/grafana/../api']) {
+      'https://evil.example/grafana', '/\\evil.example', '/grafana/../api', '/console/']) {
       assert.equal(toolPath(next), null, String(next));
     }
   });

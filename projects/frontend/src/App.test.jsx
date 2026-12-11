@@ -37,7 +37,15 @@ vi.mock('@/hooks/useActiveContainers', async (importOriginal) => ({
   ...(await importOriginal()),
   useActiveContainers: () => 0,
 }));
-vi.mock('@/utils/hasura', () => ({ hasuraQuery: vi.fn(async () => ({ findings_aggregate: { aggregate: { count: 0 } } })), subscribeToChangeSignal: () => () => {} }));
+vi.mock('@/utils/data', async (importOriginal) => ({
+  ...(await importOriginal()),
+  tableCount: vi.fn(async () => 0),
+}));
+vi.mock('@/utils/changes', async (importOriginal) => ({
+  ...(await importOriginal()),
+  onChangesOf: () => () => {},
+  subscribeToChanges: () => () => {},
+}));
 vi.mock('@/components/shared/ProjectLifecycleBanner', () => ({ default: () => null }));
 vi.mock('@/components/Access/ProjectsTab', () => ({ default: () => <h1>Projects page</h1> }));
 

@@ -100,7 +100,7 @@ const TokenList = ({ path, projects }) => {
       </form>
       <p className="text-xs text-gray-500 dark:text-gray-400">
         A token acts as its owner, with the owner&apos;s current role and projects. Limited to projects, it reaches only
-        those and can&apos;t be used for GraphQL.
+        those.
       </p>
 
       {tokens.rows.length > 0 && (

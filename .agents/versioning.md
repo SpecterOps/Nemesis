@@ -24,8 +24,8 @@ configuration, their scripts and clients, and their deployment.
 ### Major: users must change something to keep working
 
 - **REST API**: a route, field or status code removed, renamed or changed in meaning.
-- **GraphQL**: a table, column, relationship or permission removed, renamed or retyped. Hasura builds GraphQL from the
-  database schema, so this is how a schema change becomes breaking.
+- **Data API** (`/api/data`): a listed table, or a column of one, removed, renamed or retyped. The list routes take
+  their fields from the database's columns, so this is how a schema change becomes breaking.
 - **CLI and connectors**: a command, flag or output removed, or its behaviour changed.
 - **Settings** (`nemesis.toml`, `env.example`, Helm `values.yaml`): a setting renamed, removed or newly required, or a
   default changed so that behaviour changes. Every setting is required and listed in `env.example`, so a new setting is
@@ -37,7 +37,7 @@ configuration, their scripts and clients, and their deployment.
 
 ### Minor: something new, and existing use keeps working
 
-- A new table, nullable column or relationship (old GraphQL queries still work).
+- A new listed table or nullable column (existing `/api/data` requests still work).
 - A new route or field, CLI command or flag, enrichment module or parser, or finding type.
 - A new optional setting that has a default.
 - A deprecation: the old way still works and logs a warning.

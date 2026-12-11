@@ -1,6 +1,6 @@
 import { useFeatures } from '@/hooks/useFeatures';
 import { apiFetch, apiJson, downloadFile, fileSaveUrl, httpError, openTextInNewTab } from '@/utils/api';
-import { getHasuraWsClient } from '@/utils/hasura';
+import { dataJson } from '@/utils/data';
 import MarkdownRenderer from '@/components/shared/MarkdownRenderer';
 import {
   Card,
@@ -52,16 +52,16 @@ const MAX_RENDERABLE_VIEW_SIZE = 100 * 1024 * 1024; // 100MB limit for sqlite/zi
 // Transforms produced on files derived from this one (e.g. a summary of extracted_plaintext.txt).
 // Queried from the transforms side so a container with 100k+ children doesn't return one row per child.
 const DERIVED_TRANSFORM_TYPES = ['text_summary', 'text_translation', 'llm_extracted_credentials'];
-const DERIVED_TRANSFORMS_SELECTION = `
-  derived_transforms: transforms(where: {
-    type: {_in: ${JSON.stringify(DERIVED_TRANSFORM_TYPES)}},
-    files_enriched: {originating_object_id: {_eq: $objectId}}
-  }) {
-    metadata
-    type
-    transform_object_id
-  }
-`;
+
+/**
+ * The file's details with the derived files' transforms (`derived_transforms`).
+ * @param {string} objectId
+ */
+const fileDetailsPath = (objectId) =>
+  `/files/${encodeURIComponent(objectId)}?${DERIVED_TRANSFORM_TYPES.map(t => `derived_types=${t}`).join('&')}`;
+
+/** How often the open file's transforms are checked for changes while the tab is visible */
+const TRANSFORMS_POLL_MS = 3000;
 
 /**
  * A transform row (its metadata is free-form JSON written by the producing module).
@@ -77,7 +77,7 @@ const DERIVED_TRANSFORMS_SELECTION = `
  *   magic_type: string | null, mime_type: string | null, is_plaintext: boolean, is_container: boolean,
  *   updated_at: string, transforms: Transform[],
  *   enrichments: Array<{enrichment_id: number, module_name: string, created_at?: string}>,
- *   findingsByObjectId_aggregate?: {aggregate?: {count: number} | null} | null,
+ *   findings_count?: number | null,
  *   [key: string]: any}} FileRecord
  */
 
@@ -93,7 +93,7 @@ const DERIVED_TRANSFORMS_SELECTION = `
  */
 
 /**
- * Signature of the subscription payload, used to skip refetches when nothing relevant changed.
+ * Signature of a transforms poll's answer, used to skip refetches when nothing relevant changed.
  * @param {string} updatedAt
  * @param {Transform[] | null | undefined} transforms
  */
@@ -310,38 +310,22 @@ const FileViewer = () => {
 
 
   // Record that the user viewed this file, once it has loaded in the active project: a file of another project
-  // (FileInOtherProject offers to switch to it) can't be recorded there, Hasura refuses the insert
+  // (FileInOtherProject offers to switch to it) can't be recorded there, the server marks nothing
   const loadedObjectId = fileData?.object_id;
   useEffect(() => {
     if (!canMarkViewed || !username || !loadedObjectId || loadedObjectId !== objectId || recordedViews.has(objectId)) return;
     recordedViews.set(objectId, true);
     void (async () => {
       try {
-        const response = await apiFetch('/hasura/v1/graphql', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            query: `
-              mutation InsertFileView($object_id: uuid!) {
-                insert_files_view_history_one(object: { object_id: $object_id }) {
-                  id
-                }
-              }
-            `,
-            variables: { object_id: objectId },
-          }),
-        });
-        if (!response.ok) throw new Error(`Request failed (${response.status})`);
-        const result = await response.json();
-        const failure = result.errors?.[0];
-        if (!failure) return;
-        recordedViews.delete(objectId);
+        const result = /** @type {{ affected_rows: number }} */ (
+          await dataJson('/files/views', { method: 'POST', body: { object_ids: [objectId] } }));
         // Not recordable here (the file is gone, or the role may not record views in this project): nothing to report
-        if (['permission-error', 'constraint-violation'].includes(failure.extensions?.code)) return;
-        console.error('Failed to record file view:', failure.message);
+        if (!result.affected_rows) recordedViews.delete(objectId);
       } catch (err) {
         // Retried the next time the file is opened
         recordedViews.delete(objectId);
+        const status = /** @type {{ status?: number }} */ (err).status;
+        if (status === 403 || status === 404) return;
         console.error('Failed to record file view:', err);
       }
     })();
@@ -351,127 +335,109 @@ const FileViewer = () => {
     if (!objectId) return undefined;
     lastTransformsSignatureRef.current = null;
 
-    const subscription = {
-      query: `
-        subscription WatchFileTransforms($objectId: uuid!) {
-          files_enriched(where: {object_id: {_eq: $objectId}}) {
-            object_id
-            transforms {
-              metadata
-              type
-              transform_object_id
-            }
-            updated_at
-          }
-        }
-      `,
-      variables: { objectId }
+    let stopped = false;
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    let timer = null;
+    let polling = false;
+
+    /** @param {{ updated_at: string, transforms: Transform[] }} updatedFile */
+    const applyTransforms = async (updatedFile) => {
+      // The first answer normally matches what the initial load already has; only refetch when the file or its
+      // transforms actually changed. Before the initial load finishes there is nothing to merge into (and that load
+      // already includes these transforms).
+      if (lastTransformsSignatureRef.current === null) return;
+      const signature = transformsSignature(updatedFile.updated_at, updatedFile.transforms);
+      if (signature === lastTransformsSignatureRef.current) {
+        // Same transforms: only metadata may have changed (a decompilation's progress)
+        setFileData(prev => {
+          if (!prev) return prev;
+          const merged = mergeTransformMetadata(prev.transforms, updatedFile.transforms);
+          return !merged || merged === prev.transforms ? prev : { ...prev, transforms: merged };
+        });
+        return;
+      }
+      lastTransformsSignatureRef.current = signature;
+
+      // When the file changes, re-fetch the derived transforms too: simpler than keeping them in sync
+      try {
+        const result = /** @type {{ derived_transforms?: Transform[] }} */ (await dataJson(fileDetailsPath(objectId)));
+        if (stopped) return;
+        /** @type {Transform[]} */
+        const derivedTransforms = result.derived_transforms || [];
+        /** @type {Transform[]} */
+        const allTransforms = [...(updatedFile.transforms || []), ...derivedTransforms];
+
+        // Update fileData with merged transforms
+        setFileData(prev => (prev ? {
+          ...prev,
+          transforms: allTransforms
+        } : prev));
+
+        // Register tab metadata for new displayable transforms (content loads lazily);
+        // the functional update below skips entries whose content was already fetched
+        const newTransforms = allTransforms.filter(isDisplayableTransform);
+
+        newTransforms.forEach(transform => {
+          setTransformData(prev => {
+            const existing = prev[transform.transform_object_id];
+            if (existing?.content) return prev; // Don't overwrite fetched content
+            return {
+              ...prev,
+              [transform.transform_object_id]: {
+                content: null,
+                type: transformDisplayType(transform) ?? undefined,
+                fileName: transform.metadata.file_name
+              }
+            };
+          });
+        });
+      } catch (err) {
+        console.error('Error fetching derived transforms:', err);
+      }
     };
 
-    /** @type {(() => void) | undefined} */
-    let unsubscribe;
+    const schedule = () => {
+      if (stopped || timer) return;
+      timer = setTimeout(() => {
+        timer = null;
+        void poll();
+      }, TRANSFORMS_POLL_MS);
+    };
 
-    try {
-      unsubscribe = getHasuraWsClient().subscribe(
-        subscription,
-        {
-          next: (/** @type {{ data?: any }} */ { data }) => {
-            if (data?.files_enriched && data.files_enriched.length > 0) {
-              const updatedFile = data.files_enriched[0];
+    // Check the file's transforms every few seconds while the browser tab is visible
+    const poll = async () => {
+      if (stopped || polling) return;
+      if (document.visibilityState === 'hidden') {
+        schedule();
+        return;
+      }
+      polling = true;
+      try {
+        const updatedFile = /** @type {{ updated_at: string, transforms: Transform[] }} */ (
+          await dataJson(`/files/${encodeURIComponent(objectId)}/transforms`));
+        if (!stopped) await applyTransforms(updatedFile);
+      } catch (err) {
+        // Retried at the next poll
+        console.error("Couldn't check this file's transforms:", err);
+      } finally {
+        polling = false;
+        schedule();
+      }
+    };
 
-              // The first snapshot normally matches what the initial query already loaded;
-              // only refetch when the file or its transforms actually changed.
-              // Before the initial query finishes there is nothing to merge into (and that
-              // query already includes these transforms).
-              if (lastTransformsSignatureRef.current === null) return;
-              const signature = transformsSignature(updatedFile.updated_at, updatedFile.transforms);
-              if (signature === lastTransformsSignatureRef.current) {
-                // Same transforms: only metadata may have changed (a decompilation's progress)
-                setFileData(prev => {
-                  if (!prev) return prev;
-                  const merged = mergeTransformMetadata(prev.transforms, updatedFile.transforms);
-                  return !merged || merged === prev.transforms ? prev : { ...prev, transforms: merged };
-                });
-                return;
-              }
-              lastTransformsSignatureRef.current = signature;
-
-              // When main file updates, re-fetch everything including derived transforms
-              // This is simpler than trying to maintain sync
-              const refetchData = async () => {
-                try {
-                  const response = await apiFetch('/hasura/v1/graphql', {
-                    method: 'POST',
-                    headers: {
-                      'Content-Type': 'application/json',
-                    },
-                    body: JSON.stringify({
-                      query: `
-                        query GetDerivedFileTransforms($objectId: uuid!) {
-                          ${DERIVED_TRANSFORMS_SELECTION}
-                        }
-                      `,
-                      variables: { objectId }
-                    })
-                  });
-
-                  if (response.ok) {
-                    const result = await response.json();
-                    /** @type {Transform[]} */
-                    const derivedTransforms = result.data?.derived_transforms || [];
-                    /** @type {Transform[]} */
-                    const allTransforms = [...(updatedFile.transforms || []), ...derivedTransforms];
-
-                    // Update fileData with merged transforms
-                    setFileData(prev => (prev ? {
-                      ...prev,
-                      transforms: allTransforms
-                    } : prev));
-
-                    // Register tab metadata for new displayable transforms (content loads lazily);
-                    // the functional update below skips entries whose content was already fetched
-                    const newTransforms = allTransforms.filter(isDisplayableTransform);
-
-                    newTransforms.forEach(transform => {
-                      setTransformData(prev => {
-                        const existing = prev[transform.transform_object_id];
-                        if (existing?.content) return prev; // Don't overwrite fetched content
-                        return {
-                          ...prev,
-                          [transform.transform_object_id]: {
-                            content: null,
-                            type: transformDisplayType(transform) ?? undefined,
-                            fileName: transform.metadata.file_name
-                          }
-                        };
-                      });
-                    });
-                  }
-                } catch (err) {
-                  console.error('Error fetching derived transforms:', err);
-                }
-              };
-
-              void refetchData();
-            }
-          },
-          error: (/** @type {unknown} */ err) => {
-            setError(reportFailure(err, "Couldn't keep this file's details up to date"));
-          },
-          complete: () => {
-            // console.log('Subscription completed');
-          },
-        },
-      );
-    } catch (err) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- only when subscribing throws at once
-      setError(reportFailure(err, "Couldn't keep this file's details up to date"));
-    }
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'visible' || polling) return;
+      if (timer) clearTimeout(timer);
+      timer = null;
+      void poll();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    schedule();
 
     return () => {
-      if (unsubscribe) {
-        unsubscribe();
-      }
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [objectId]);
 
@@ -731,27 +697,13 @@ const FileViewer = () => {
     enrichmentFetchedRef.current[enrichmentId] = true;
     setEnrichmentResults(prev => ({ ...prev, [enrichmentId]: { loading: true } }));
     try {
-      const response = await apiFetch('/hasura/v1/graphql', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          query: `
-            query GetEnrichmentResult($objectId: uuid!, $enrichmentId: bigint!) {
-              enrichments(where: {object_id: {_eq: $objectId}, enrichment_id: {_eq: $enrichmentId}}, limit: 1) {
-                result_data
-              }
-            }
-          `,
-          variables: { objectId, enrichmentId }
-        })
-      });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      // Parsed losslessly: response.json() would round integers above 2^53 (FILETIMEs, LUIDs, inode numbers)
+      const response = await apiFetch(
+        `/api/data/files/${encodeURIComponent(objectId)}/enrichments/${encodeURIComponent(enrichmentId)}`);
+      if (!response.ok) throw await httpError(response);
+      // Parsed losslessly (so not with dataJson): response.json() would round integers above 2^53 (FILETIMEs, LUIDs,
+      // inode numbers)
       const result = parseLossless(await response.text());
-      if (result.errors) throw new Error(result.errors[0].message);
-      const resultData = result.data.enrichments[0]?.result_data ?? null;
+      const resultData = result?.result_data ?? null;
       // Stringify once here instead of on every render
       setEnrichmentResults(prev => ({ ...prev, [enrichmentId]: { json: stringifyLossless(resultData, 2) } }));
     } catch (err) {
@@ -853,88 +805,21 @@ const FileViewer = () => {
     const fetchFileData = async () => {
       let context = "Couldn't load the file";
       try {
-        // Fetch file metadata
-        const query = {
-          query: `
-            query GetFileDetails($objectId: uuid!) {
-              files_enriched(where: {object_id: {_eq: $objectId}}) {
-                object_id
-                agent_id
-                source
-                project_id
-                project { name }
-                timestamp
-                path
-                file_name
-                size
-                magic_type
-                mime_type
-                is_plaintext
-                is_container
-                originating_object_id
-                originating_container_id
-                nesting_level
-                file_creation_time
-                file_access_time
-                file_modification_time
-                security_info
-                hashes
-                file_tags
-                created_at
-                updated_at
-                enrichments {
-                  enrichment_id
-                  module_name
-                  created_at
-                  updated_at
-                }
-                transforms {
-                  metadata
-                  type
-                  transform_object_id
-                }
-                findingsByObjectId_aggregate {
-                  aggregate {
-                    count
-                  }
-                }
-              }
-              ${DERIVED_TRANSFORMS_SELECTION}
-            }
-          `,
-          variables: { objectId }
-        };
-
-        const response = await apiFetch('/hasura/v1/graphql', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(query)
-        });
-
-        if (!response.ok) {
-          throw new Error(`HTTP ${response.status}`);
-        }
-
-        const result = await response.json();
-        if (result.errors) {
-          throw new Error(result.errors[0].message);
-        }
-
-        /** @type {FileRecord | undefined} */
-        const file = result.data.files_enriched[0];
-
-        // Check if file exists
-        if (!file) {
+        /** @type {{ file: FileRecord, derived_transforms?: Transform[] }} */
+        let result;
+        try {
+          result = await dataJson(fileDetailsPath(objectId));
+        } catch (err) {
+          if (/** @type {{ status?: number }} */ (err).status !== 404) throw err;
           context = "Couldn't find this file";
           throw new Error(`No file has the ID ${objectId}`);
         }
+        const { file } = result;
 
         // Merge transforms from derived files (like extracted_plaintext.txt)
         lastTransformsSignatureRef.current = transformsSignature(file.updated_at, file.transforms);
         /** @type {Transform[]} */
-        const derivedTransforms = result.data.derived_transforms || [];
+        const derivedTransforms = result.derived_transforms || [];
         file.transforms = [...(file.transforms || []), ...derivedTransforms];
 
         setFileData(file);
@@ -1299,7 +1184,7 @@ const FileViewer = () => {
   // ← to go back, ] / [ for the next / previous viewer tab, f to jump to findings
   /** @param {KeyboardEvent} e */
   const handleGlobalKeyDown = (e) => {
-    const findingsCount = fileData?.findingsByObjectId_aggregate?.aggregate?.count || 0;
+    const findingsCount = fileData?.findings_count || 0;
     let contentInView = false;
     if (fileContentRef.current) {
       // In view when its top is near the top of the viewport
@@ -1552,12 +1437,12 @@ const FileViewer = () => {
               </button>}
               {canListFindings && <button
                 onClick={() => void navigate(`/findings?object_id=${fileData.object_id}`, { state: { fromFile: fileData.object_id } })}
-                className={`${(fileData.findingsByObjectId_aggregate?.aggregate?.count || 0) > 0
+                className={`${(fileData.findings_count || 0) > 0
                   ? 'bg-red-600 hover:bg-red-700'
                   : 'bg-gray-600 hover:bg-gray-700'
                   } text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium`}
               >
-                Findings: {fileData.findingsByObjectId_aggregate?.aggregate?.count || 0}
+                Findings: {fileData.findings_count || 0}
               </button>}
               {canRunEnrichment && <DecompilePanel fileData={fileData} noticeSlot={noticeSlot} onShowTab={handleTabChange} canDownload={canDownload} />}
               {shouldShowContainerAnalysisButton() && (

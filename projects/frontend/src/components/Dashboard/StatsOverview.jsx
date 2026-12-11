@@ -1,4 +1,5 @@
-import { apiFetch, apiJson, httpError } from '@/utils/api';
+import { apiJson } from '@/utils/api';
+import { dataJson, tableCount, tableRows } from '@/utils/data';
 import { reportFailure } from '@/utils/failure';
 import { useWaitingActionCount } from '@/components/McpActions/useWaitingActionCount';
 import ErrorNotice from '@/components/shared/ErrorNotice';
@@ -177,7 +178,7 @@ const STATS_POLL_INTERVAL = 15000;
 const TIME_SERIES_POLL_INTERVAL = 60000;
 
 // File counts and findings-by-latest-triage-value counts, aggregated server-side by web_api in
-// single table scans (separate Hasura aggregates scanned millions of files four times, and the
+// single table scans (separate counts scanned millions of files four times, and the
 // triage breakdown used to download every finding's latest triage row).
 const fetchDashboardStats = () => apiJson('/api/reports/dashboard-stats');
 
@@ -277,65 +278,28 @@ const StatsOverview = () => {
 
 
   const fetchStats = useCallback(async () => {
-    // File/triage counts (web_api) are fetched in parallel with the (cheap) Hasura aggregates
+    // File/triage counts (web_api) are fetched in parallel with the findings and Yara rule counts
     const dashboardStatsPromise = fetchDashboardStats();
-    // Avoid an unhandled rejection if the Hasura request fails first; the await below rethrows
+    // Avoid an unhandled rejection if another request fails first; the await below rethrows
     dashboardStatsPromise.catch(() => {});
+    // A count that fails (or isn't the caller's to see) shows as 0 without hiding the others
+    /** @param {() => Promise<number>} count @param {string} what */
+    const countOrZero = (count, what) => count().catch((/** @type {unknown} */ err) => {
+      reportFailure(err, `Couldn't count the ${what}`);
+      return 0;
+    });
     try {
-      const query = {
-        query: `
-          query GetStats {
-            titus_findings: findings_aggregate(
-              where: { origin_name: { _eq: "titus" } }
-            ) {
-              aggregate {
-                count
-              }
-            }
-            yara_findings: findings_aggregate(
-              where: { origin_name: { _eq: "yara_scanner" } }
-            ) {
-              aggregate {
-                count
-              }
-            }
-            findings_aggregate {
-              aggregate {
-                count
-              }
-            }
-            yara_rules_aggregate(
-              where: { enabled: { _eq: true } }
-            ) {
-              aggregate {
-                count
-              }
-            }
-          }
-        `,
-        variables: {}
-      };
-
-      const response = await apiFetch('/hasura/v1/graphql', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(query)
-      });
-
-      if (!response.ok) {
-        throw await httpError(response);
-      }
-
-      const result = await response.json();
-
-      if (result.errors) {
-        throw new Error(result.errors[0].message);
-      }
-
-      const titusCount = result.data.titus_findings.aggregate.count;
-      const yaraCount = result.data.yara_findings.aggregate.count;
+      const [titusCount, yaraCount, totalFindings, enabledYaraRules] = await Promise.all([
+        canListFindings ? countOrZero(() => tableCount('findings', { origin_name: { _eq: 'titus' } }), 'Titus findings') : 0,
+        canListFindings ? countOrZero(() => tableCount('findings', { origin_name: { _eq: 'yara_scanner' } }), 'Yara findings') : 0,
+        canListFindings ? countOrZero(() => tableCount('findings'), 'findings') : 0,
+        canSeeYaraRules
+          ? countOrZero(async () => {
+            const rules = /** @type {{ enabled: boolean }[]} */ (await dataJson('/yara-rules'));
+            return rules.filter((r) => r.enabled).length;
+          }, 'enabled Yara rules')
+          : 0,
+      ]);
 
       const { files: fileCounts, triage: triageCounts } = await dashboardStatsPromise;
 
@@ -344,10 +308,10 @@ const StatsOverview = () => {
         processedFiles: fileCounts.submitted,
         containersProcessed: fileCounts.containers,
         unviewedFiles: fileCounts.unviewed,
-        totalFindings: result.data.findings_aggregate.aggregate.count,
+        totalFindings,
         titusMatches: titusCount,
         yaraMatches: yaraCount,
-        enabledYaraRules: result.data.yara_rules_aggregate.aggregate.count,
+        enabledYaraRules,
         untriagedFindings: triageCounts.untriaged || 0,
         truePositiveFindings: triageCounts.true_positive || 0,
         falsePositiveFindings: triageCounts.false_positive || 0,
@@ -363,7 +327,7 @@ const StatsOverview = () => {
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [canListFindings, canSeeYaraRules]);
 
   const fetchEnrichmentStatus = useCallback(async () => {
     try {
@@ -392,38 +356,12 @@ const StatsOverview = () => {
   const fetchTimeSeriesData = useCallback(async () => {
     try {
       // First, get the timestamp of the first uploaded file
-      const firstFileQuery = {
-        query: `
-          query GetFirstFile {
-            files_enriched(
-              where: { originating_object_id: { _is_null: true } }
-              order_by: { created_at: asc }
-              limit: 1
-            ) {
-              created_at
-            }
-          }
-        `,
-        variables: {}
-      };
-
-      const firstFileResponse = await apiFetch('/hasura/v1/graphql', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(firstFileQuery)
+      const { rows: firstFiles } = await tableRows('files_enriched', {
+        where: { originating_object_id: { _is_null: true } },
+        orderBy: [{ created_at: 'asc' }],
+        limit: 1,
+        columns: ['created_at'],
       });
-
-      if (!firstFileResponse.ok) {
-        throw await httpError(firstFileResponse);
-      }
-
-      const firstFileResult = await firstFileResponse.json();
-
-      if (firstFileResult.errors) {
-        throw new Error(firstFileResult.errors[0].message);
-      }
 
       // Get current date and calculate start date
       const endDate = new Date();
@@ -433,8 +371,8 @@ const StatsOverview = () => {
       startDate.setDate(startDate.getDate() - 5);
 
       // If we have a first file, use its date if it's more recent than 5 days ago
-      if (firstFileResult.data.files_enriched && firstFileResult.data.files_enriched.length > 0) {
-        const firstFileDate = new Date(firstFileResult.data.files_enriched[0].created_at);
+      if (firstFiles.length > 0) {
+        const firstFileDate = new Date(firstFiles[0].created_at);
         if (firstFileDate > startDate) {
           // Use the first file's date
           startDate.setTime(firstFileDate.getTime());
@@ -505,67 +443,35 @@ const StatsOverview = () => {
 
       const intervals = getIntervalsArray();
 
-      // Create a batch query for all intervals
-      let filesQueryParts = '';
-
-      intervals.forEach((intervalStart, index) => {
-        // Calculate end of this interval
-        const intervalEnd = new Date(intervalStart);
-
+      // Submitted files per interval, counted by the server in buckets from the first interval's start
+      /** @param {Date} intervalStart */
+      const intervalEnd = (intervalStart) => {
+        const end = new Date(intervalStart);
         if (granularity === 'minute') {
-          intervalEnd.setMinutes(intervalEnd.getMinutes() + 5);
+          end.setMinutes(end.getMinutes() + 5);
         } else if (granularity === 'hour') {
-          intervalEnd.setHours(intervalEnd.getHours() + 1);
+          end.setHours(end.getHours() + 1);
         } else {
-          intervalEnd.setDate(intervalEnd.getDate() + 1);
+          end.setDate(end.getDate() + 1);
         }
-
-        // Convert to ISO strings (which include timezone offset)
-        const startTimestamp = intervalStart.toISOString();
-        const endTimestamp = intervalEnd.toISOString();
-
-
-        filesQueryParts += `
-          files_day_${index}: files_enriched_aggregate(
-            where: {
-              created_at: { _gte: "${startTimestamp}", _lt: "${endTimestamp}" },
-              originating_object_id: { _is_null: true }
-            }
-          ) {
-            aggregate {
-              count
-            }
-          }
-        `;
-      });
-
-      const query = {
-        query: `
-          query GetTimeSeriesData {
-            ${filesQueryParts}
-          }
-        `,
-        variables: {}
+        return end;
       };
-
-      const response = await apiFetch('/hasura/v1/graphql', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(query)
+      const bucket = granularity === 'minute' ? '5m' : granularity === 'hour' ? '1h' : '1d';
+      const timeline = new URLSearchParams({
+        start: intervals[0].toISOString(),
+        end: intervalEnd(intervals[intervals.length - 1]).toISOString(),
+        bucket,
       });
-
-      if (!response.ok) {
-        throw await httpError(response);
+      const buckets = /** @type {{ start: string, count: number }[]} */ (await dataJson(`/timeline/files?${timeline}`));
+      // Each bucket's count goes to the interval it starts in (the last interval starting at or before it; a
+      // local day across a daylight saving change isn't exactly 1d long)
+      const intervalCounts = intervals.map(() => 0);
+      for (const b of buckets) {
+        const t = new Date(b.start).getTime();
+        let index = -1;
+        while (index + 1 < intervals.length && intervals[index + 1].getTime() <= t) index++;
+        if (index >= 0) intervalCounts[index] += Number(b.count) || 0;
       }
-
-      const result = await response.json();
-
-      if (result.errors) {
-        throw new Error(result.errors[0].message);
-      }
-
 
       // Process the response data into time series format
       /** @type {FilesOverTimePoint[]} */
@@ -584,7 +490,7 @@ const StatsOverview = () => {
         }
 
         // Get file count for this interval and add to cumulative total
-        const fileCount = result.data[`files_day_${index}`]?.aggregate?.count || 0;
+        const fileCount = intervalCounts[index];
         cumulativeFileCount += fileCount;
         filesData.push({
           date: formattedLabel,

@@ -1,36 +1,36 @@
-import { apiFetch } from '../../utils/api.js';
-// Symbol stores (symbol_stores rows) on the Settings page: validation and the Hasura operations.
-// The same rules as common.models.SymbolStore and the table's CHECK constraints; auth_secret is write-only (the
-// operator role can set it but not read it; has_secret tells whether one is set).
+// Symbol stores (symbol_stores rows) on the Settings page: validation and the web-api calls.
+// The same rules as common.models.SymbolStore and the table's CHECK constraints; auth_secret is write-only (web-api
+// never returns it; has_secret tells whether one is set).
+import { dataJson } from '../../utils/data.js';
 
 export const STORE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}$/;
 export const AUTH_TYPES = ['none', 'basic', 'bearer'];
 
-export const STORE_FIELDS = 'name url enabled priority auth_type has_secret last_status last_error last_checked_at';
+/**
+ * A symbol store as web-api lists it (never with its secret: has_secret tells whether one is set)
+ * @typedef {{ name: string, url: string, enabled: boolean, priority: number, auth_type: string, has_secret: boolean,
+ *   last_status: string | null, last_error: string | null, last_checked_at: string | null }} SymbolStore
+ */
 
-export const LIST_STORES = `
-  query SymbolStores {
-    symbol_stores(order_by: [{priority: asc}, {name: asc}]) { ${STORE_FIELDS} }
-  }
-`;
+/** @param {string} name */
+const storePath = (name) => `/symbol-stores/${encodeURIComponent(name)}`;
 
-export const INSERT_STORE = `
-  mutation AddSymbolStore($object: symbol_stores_insert_input!) {
-    insert_symbol_stores_one(object: $object) { ${STORE_FIELDS} }
-  }
-`;
+/** The stores, by priority then name. @returns {Promise<SymbolStore[]>} */
+export const listStores = () => dataJson('/symbol-stores');
 
-export const UPDATE_STORE = `
-  mutation UpdateSymbolStore($name: String!, $changes: symbol_stores_set_input!) {
-    update_symbol_stores_by_pk(pk_columns: {name: $name}, _set: $changes) { ${STORE_FIELDS} }
-  }
-`;
+/** Add a store (see insertObject). @param {Record<string, unknown>} store @returns {Promise<SymbolStore>} */
+export const addStore = (store) => dataJson('/symbol-stores', { method: 'POST', body: store });
 
-export const DELETE_STORE = `
-  mutation DeleteSymbolStore($name: String!) {
-    delete_symbol_stores_by_pk(name: $name) { name }
-  }
-`;
+/**
+ * Change some of a store's fields (`auth_secret: ''` clears the secret).
+ * @param {string} name
+ * @param {{ enabled?: boolean, url?: string, priority?: number, auth_type?: string, auth_secret?: string }} changes
+ * @returns {Promise<SymbolStore>}
+ */
+export const changeStore = (name, changes) => dataJson(storePath(name), { method: 'PATCH', body: changes });
+
+/** @param {string} name */
+export const deleteStore = (name) => dataJson(storePath(name), { method: 'DELETE' });
 
 /**
  * The store's URL without a trailing slash, or an error message
@@ -107,20 +107,4 @@ export function storeHost(url) {
   } catch {
     return null;
   }
-}
-
-/**
- * @param {string} query
- * @param {Record<string, unknown>} [variables]
- */
-export async function hasura(query, variables = {}) {
-  const response = await apiFetch('/hasura/v1/graphql', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query, variables }),
-  });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const result = await response.json();
-  if (result.errors?.length) throw new Error(result.errors[0].message);
-  return result.data;
 }

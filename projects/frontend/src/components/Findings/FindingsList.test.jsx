@@ -19,13 +19,12 @@ const FINDING = {
 vi.mock('@/hooks/pagedList', async (importOriginal) => ({
   ...(await importOriginal()),
   fetchPage: vi.fn(async () => ({ rows: [FINDING], total: 1 })),
-  hasuraRequest: vi.fn(async () => ({})),
 }));
-vi.mock('@/utils/hasura', () => ({
-  subscribeToChangeSignal: () => () => {},
-  getHasuraWsClient: () => ({ subscribe: () => () => {} }),
-  hasuraQuery: vi.fn(async () => ({})),
+vi.mock('@/utils/data', () => ({
+  dataJson: vi.fn(async () => ({})),
+  tableRows: vi.fn(async () => ({ rows: [] })),
 }));
+vi.mock('@/utils/changes', () => ({ onChangesOf: () => () => {}, subscribeToChanges: () => () => {} }));
 
 const renderList = () => render(<MemoryRouter initialEntries={['/findings']}><TriageModeProvider><FindingsList /></TriageModeProvider></MemoryRouter>);
 

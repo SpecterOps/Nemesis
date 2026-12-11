@@ -2,12 +2,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 import {
-  andWhere, buildHasuraOrderBy, buildHasuraWhere, cellValue, columnCondition, displayedValues, emptyCondition,
+  buildServerOrderBy, buildServerWhere, cellValue, columnCondition,
   formatBytea, formatTimestamp, hexPrefixRange, NO_MATCH, paramsFromQuery, queryFromParams, timestampPrefixRange,
   unmatchableFilters, uuidPrefixRange,
-} from './hasuraTableQuery.js';
+} from './serverTableQuery.js';
 
-/** @type {import('./hasuraTableQuery.js').QueryColumn[]} */
+/** @type {import('./serverTableQuery.js').QueryColumn[]} */
 const COLS = [
   { field: 'originating_object_id', label: 'Object ID', type: 'uuid' },
   { field: 'is_decrypted', label: 'Decrypted', type: 'bool' },
@@ -102,47 +102,47 @@ test('bytea filters: hex prefix as a byte range, or exact', () => {
   assert.equal(columnCondition(COLS[5], 'not hex'), NO_MATCH);
 });
 
-test('buildHasuraWhere: search ORs the columns it can match, filters AND together', () => {
-  assert.deepEqual(buildHasuraWhere(COLS, { globalFilter: '', columnFilters: [] }), {});
-  assert.deepEqual(buildHasuraWhere(COLS, { globalFilter: 'Corp', columnFilters: [] }), {
+test('buildServerWhere: search ORs the columns it can match, filters AND together', () => {
+  assert.deepEqual(buildServerWhere(COLS, { globalFilter: '', columnFilters: [] }), {});
+  assert.deepEqual(buildServerWhere(COLS, { globalFilter: 'Corp', columnFilters: [] }), {
     _or: [
       { source: { _ilike: '%corp%' } },
       { domain_controller: { _ilike: '%corp%' } },
     ],
   });
   // A number also matches the int column, a year the timestamp, hex the uuid and bytea prefixes
-  const w = /** @type {{ _or: object[] }} */ (buildHasuraWhere(COLS, { globalFilter: '2024', columnFilters: [] }));
+  const w = /** @type {{ _or: object[] }} */ (buildServerWhere(COLS, { globalFilter: '2024', columnFilters: [] }));
   assert.deepEqual(w._or.map(c => Object.keys(c)[0]), [
     'originating_object_id', 'source', 'times_used', 'last_access_utc', 'plaintext_key_sha1', 'domain_controller',
   ]);
   assert.deepEqual(
-    buildHasuraWhere(COLS, { globalFilter: '', columnFilters: [{ id: '2', value: 'a' }, { id: '6', value: '=b' }, { id: '99', value: 'x' }] }),
+    buildServerWhere(COLS, { globalFilter: '', columnFilters: [{ id: '2', value: 'a' }, { id: '6', value: '=b' }, { id: '99', value: 'x' }] }),
     { _and: [{ source: { _ilike: '%a%' } }, { domain_controller: { _eq: 'b' } }] },
   );
   assert.deepEqual(
-    buildHasuraWhere(COLS, { globalFilter: '', columnFilters: [{ id: '3', value: '7' }] }),
+    buildServerWhere(COLS, { globalFilter: '', columnFilters: [{ id: '3', value: '7' }] }),
     { times_used: { _eq: '7' } },
   );
 });
 
-test('buildHasuraWhere: a filter that cannot match its column matches no rows', () => {
-  assert.deepEqual(buildHasuraWhere(COLS, { globalFilter: '', columnFilters: [{ id: '3', value: 'abc' }] }), NONE);
-  assert.deepEqual(buildHasuraWhere([COLS[3]], { globalFilter: 'abc', columnFilters: [] }), NONE);
-  assert.deepEqual(buildHasuraWhere([COLS[3]], { globalFilter: 'abc', columnFilters: [] }, 'pk'), { pk: { _is_null: true } });
+test('buildServerWhere: a filter that cannot match its column matches no rows', () => {
+  assert.deepEqual(buildServerWhere(COLS, { globalFilter: '', columnFilters: [{ id: '3', value: 'abc' }] }), NONE);
+  assert.deepEqual(buildServerWhere([COLS[3]], { globalFilter: 'abc', columnFilters: [] }), NONE);
+  assert.deepEqual(buildServerWhere([COLS[3]], { globalFilter: 'abc', columnFilters: [] }, 'pk'), { pk: { _is_null: true } });
 });
 
-test('buildHasuraOrderBy: sort rules with NULLs last, a default, and the key as tiebreaker', () => {
-  assert.deepEqual(buildHasuraOrderBy(COLS, [], DEFAULT_SORT), [{ last_access_utc: 'desc_nulls_last' }, { id: 'desc' }]);
+test('buildServerOrderBy: sort rules with NULLs last, a default, and the key as tiebreaker', () => {
+  assert.deepEqual(buildServerOrderBy(COLS, [], DEFAULT_SORT), [{ last_access_utc: 'desc_nulls_last' }, { id: 'desc' }]);
   assert.deepEqual(
-    buildHasuraOrderBy(COLS, [{ id: '2', desc: false }, { id: '3', desc: true }], DEFAULT_SORT),
+    buildServerOrderBy(COLS, [{ id: '2', desc: false }, { id: '3', desc: true }], DEFAULT_SORT),
     [{ source: 'asc_nulls_last' }, { times_used: 'desc_nulls_last' }, { id: 'asc' }],
   );
   assert.deepEqual(
-    buildHasuraOrderBy([{ field: 'id', label: 'ID', type: /** @type {const} */ ('int') }], [{ id: '0', desc: true }], DEFAULT_SORT),
+    buildServerOrderBy([{ field: 'id', label: 'ID', type: /** @type {const} */ ('int') }], [{ id: '0', desc: true }], DEFAULT_SORT),
     [{ id: 'desc_nulls_last' }],
   );
   // Unknown column ids fall back to the default
-  assert.deepEqual(buildHasuraOrderBy(COLS, [{ id: '42', desc: false }], DEFAULT_SORT), [{ last_access_utc: 'desc_nulls_last' }, { id: 'desc' }]);
+  assert.deepEqual(buildServerOrderBy(COLS, [{ id: '42', desc: false }], DEFAULT_SORT), [{ last_access_utc: 'desc_nulls_last' }, { id: 'desc' }]);
 });
 
 test('queryFromParams reads filters, search and sort; old * wildcards at the ends become contains', () => {
@@ -189,18 +189,6 @@ test('cell values: booleans as Yes/No, timestamps as UTC seconds, bytea as hex',
   assert.equal(formatBytea(null), null);
   assert.equal(cellValue(COLS[2], undefined), null);
   assert.equal(cellValue(COLS[3], 0), 0);
-});
-
-test('summary helpers: empty conditions per type, AND-ing, and grouping by displayed value', () => {
-  assert.deepEqual(emptyCondition(COLS[2]), { _or: [{ source: { _is_null: true } }, { source: { _eq: '' } }] });
-  assert.deepEqual(emptyCondition(COLS[3]), { times_used: { _is_null: true } });
-  assert.equal(emptyCondition(COLS[1]), null);
-  assert.deepEqual(andWhere({}, { a: 1 }), { a: 1 });
-  assert.deepEqual(andWhere({ b: 2 }, null), { b: 2 });
-  assert.deepEqual(andWhere({ b: 2 }, { a: 1 }), { _and: [{ b: 2 }, { a: 1 }] });
-  assert.deepEqual(displayedValues(COLS[1], [true, false, null]), ['Yes', 'No']);
-  assert.deepEqual(displayedValues(COLS[2], ['a', '', null, 'b', 'a']), ['a', 'b']);
-  assert.deepEqual(displayedValues(COLS[4], ['2024-01-01T00:00:00.1+00:00', '2024-01-01T00:00:00.9+00:00']), ['2024-01-01 00:00:00']);
 });
 
 test('unmatchableFilters explains filters that cannot match their column type', () => {

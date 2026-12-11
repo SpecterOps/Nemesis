@@ -1,8 +1,0 @@
-# hasura/metadata/functions.yaml
-- function:
-    schema: public
-    name: search_documents
-  configuration:
-    exposed_as: query
-    # The function limits a user's search to their projects itself (it reads the session's x-hasura-user-id)
-    session_argument: hasura_session

@@ -35,7 +35,7 @@ RECORDED_VARS = [
     "NEMESIS_MONITORING",
     "NEMESIS_LLM",
     "PHOENIX_ENABLED",
-    "HASURA_ADMIN_SECRET",
+    "DAPR_API_TOKEN",
     "LITELLM_SALT_KEY",
     "LITELLM_ADMIN_PASSWORD",
     "POSTGRES_USER_URLENC",
@@ -362,7 +362,7 @@ def test_without_env_file_the_script_refuses_and_the_cli_creates_one(tmp_path, s
     bash, py = run_both(tmp_path, stub_path, ["start", "prod"], env_content=None)
     assert bash["rc"] != 0 and bash["calls"] == ""
     assert py["rc"] == 0, py
-    assert 'HASURA_ADMIN_SECRET="<random32>"' in py["env"] and "LOG_LEVEL" not in py["env"]
+    assert 'DAPR_API_TOKEN="<random32>"' in py["env"] and "LOG_LEVEL" not in py["env"]
     assert "LOG_LEVEL=INFO" in py["calls"]
 
 
@@ -370,7 +370,7 @@ def test_both_stop_without_env_file(tmp_path, stub_path):
     bash, py = run_both(tmp_path, stub_path, ["stop", "prod"], env_content=None)
     assert bash["rc"] == py["rc"] == 0
     assert without_settings(py["calls"]) == without_settings(bash["calls"])
-    assert "HASURA_ADMIN_SECRET=unused-by-compose-down" in py["calls"]
+    assert "DAPR_API_TOKEN=unused-by-compose-down" in py["calls"]
     assert "LOG_LEVEL=INFO" in py["calls"]  # nemesis.toml's default
 
 
@@ -403,7 +403,7 @@ def test_both_generate_every_credential_for_a_fresh_env_example(tmp_path, stub_p
     env = (REPO / "env.example").read_text()
     bash, py = run_both(tmp_path, stub_path, ["start", "prod", "--llm"], env_content=env)
     assert bash["rc"] == 0 and py == bash
-    for name in GENERATED_CREDENTIALS + ["HASURA_ADMIN_SECRET", "NEMESIS_PASSWORD"]:
+    for name in GENERATED_CREDENTIALS + ["NEMESIS_PASSWORD"]:
         assert f'{name}="<random32>"' in bash["env"], name
     assert 'LITELLM_SALT_KEY="sk-<random32>"' in bash["env"]
     assert "RANDOM_STRING" not in re.sub(r"(?m)^#.*$", "", bash["env"])
@@ -725,7 +725,7 @@ def test_script_start_reads_and_fills_the_env_file_given(tmp_path, stub_path, ar
     assert "POSTGRES_PASSWORD_URLENC=alt-pw" in calls
     # The alternate file got the generated secrets; the checkout's .env is untouched
     assert not re.search(r"(?m)^[^#]*<[0-9]+_CHAR_RANDOM_STRING>", alt.read_text())
-    assert f"Generated a random HASURA_ADMIN_SECRET in {alt}." in proc.stdout
+    assert f"Generated a random DAPR_API_TOKEN in {alt}." in proc.stdout
     assert "<32_CHAR_RANDOM_STRING>" in (checkout / ".env").read_text()
 
 

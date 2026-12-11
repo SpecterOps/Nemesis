@@ -12,14 +12,13 @@ const sentence = (text) => (/[.!?]$/.test(text) ? text : `${text}.`);
 
 /**
  * ERROR as a Failure. CONTEXT says what couldn't be done ("Couldn't load the files"); web-api's explanation (an
- * apiJson error's message) follows it, since it is written for people; anything else (an exception, a GraphQL error,
- * an HTTP status, web-api's `details`) goes in the details.
+ * apiJson error's message) follows it, since it is written for people; anything else (an exception, an HTTP status, web-api's `details`) goes in the details.
  * @param {unknown} error
  * @param {string} context
  * @returns {Failure}
  */
 export function toFailure(error, context) {
-  // An Error, or anything shaped like one (a DOMException, a GraphQL error)
+  // An Error, or anything shaped like one (a DOMException)
   const e = /** @type {{ message?: unknown, status?: unknown, details?: unknown, name?: unknown }} */ (
     typeof error === 'object' && error !== null ? error : {}
   );

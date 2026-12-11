@@ -67,10 +67,6 @@ credentials:
   documentConversionAppApiToken: ""
   # Token decompiler-service's sidecar presents to decompiler-service (stored in the nemesis-decompiler-app-token Secret; generated when empty)
   decompilerAppApiToken: ""
-  hasura:
-    # Leave empty to generate a random secret on install (kept across upgrades); read it back with
-    #   kubectl get secret nemesis-secrets -n <namespace> -o jsonpath='{.data.HASURA_ADMIN_SECRET}' | base64 -d
-    adminSecret: ""
   litellm:
     # LiteLLM master key is "sk-<adminPassword>". Leave empty to generate a random one on install
     # (kept across upgrades); read it back with
@@ -441,22 +437,6 @@ seaweedfs:
     limits:
       cpu: "1"
       memory: 2Gi
-
-# ============================================
-# Hasura
-# ============================================
-hasura:
-  image:
-    repository: hasura/graphql-engine
-    tag: "v2.51.9.cli-migrations-v2@sha256:1fadc2b508c945fd739e571ab3a5afbf82d00f8c41f0c4186f10186b9e95c274"
-  logLevel: warn
-  resources:
-    requests:
-      cpu: 100m
-      memory: 256Mi
-    limits:
-      cpu: "1"
-      memory: 1Gi
 
 # ============================================
 # Traefik / Ingress

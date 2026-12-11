@@ -4,7 +4,8 @@ import { useEffect, useState } from 'react';
 import { Panel } from '@/components/Access/shared';
 import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useUser } from '@/contexts/UserContext';
-import { apiFetch, apiJson } from '@/utils/api';
+import { apiJson } from '@/utils/api';
+import { dataJson } from '@/utils/data';
 import { reportFailure } from '@/utils/failure';
 
 /**
@@ -204,77 +205,13 @@ const AgentsSection = () => {
   // Agent-related handlers
   /** @param {string} agentName @returns {Promise<string>} */
   const fetchCurrentPrompt = async (agentName) => {
-    const query = {
-      query: `
-        query GetAgentPrompt($name: String!) {
-          agent_prompts_by_pk(name: $name) {
-            name
-            description
-            prompt
-            enabled
-          }
-        }
-      `,
-      variables: { name: agentName }
-    };
-
-    const response = await apiFetch('/hasura/v1/graphql', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(query)
-    });
-
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const result = await response.json();
-    if (result.errors) throw new Error(result.errors[0].message);
-
-    return result.data.agent_prompts_by_pk?.prompt || '';
+    const row = await dataJson(`/agent-prompts/${encodeURIComponent(agentName)}`);
+    return row?.prompt || '';
   };
 
   /** @param {string} agentName @param {string} prompt @param {string} description */
-  const savePrompt = async (agentName, prompt, description) => {
-    const mutation = {
-      query: `
-        mutation UpsertAgentPrompt($name: String!, $prompt: String!, $description: String) {
-          insert_agent_prompts_one(
-            object: {
-              name: $name,
-              prompt: $prompt,
-              description: $description,
-              enabled: true
-            },
-            on_conflict: {
-              constraint: agent_prompts_pkey,
-              update_columns: [prompt, description, updated_at]
-            }
-          ) {
-            name
-          }
-        }
-      `,
-      variables: {
-        name: agentName,
-        prompt: prompt,
-        description: description
-      }
-    };
-
-    const response = await apiFetch('/hasura/v1/graphql', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(mutation)
-    });
-
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const result = await response.json();
-    if (result.errors) throw new Error(result.errors[0].message);
-
-    return true;
-  };
+  const savePrompt = (agentName, prompt, description) =>
+    dataJson(`/agent-prompts/${encodeURIComponent(agentName)}`, { method: 'PUT', body: { prompt, description } });
 
   /** @param {Agent} agent */
   const handleEditClick = async (agent) => {

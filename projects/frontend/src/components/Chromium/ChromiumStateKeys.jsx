@@ -1,8 +1,8 @@
-import HasuraTablePage from './HasuraTablePage';
+import ServerTablePage from './ServerTablePage';
 import { csvBool, OBJECT_ID_COLUMN, SOURCE_COLUMNS, todayFilename } from './tableColumns';
-import { csvEscape } from './useHasuraTable';
+import { csvEscape } from './useServerTable';
 
-/** @type {import('./HasuraTablePage').PageColumn[]} */
+/** @type {import('./ServerTablePage').PageColumn[]} */
 const COLUMNS = [
   { ...OBJECT_ID_COLUMN, width: 310 },
   ...SOURCE_COLUMNS,
@@ -12,7 +12,7 @@ const COLUMNS = [
 
 const CSV = {
   headers: ['Object ID', 'Source', 'Username', 'Browser', 'Key Is Decrypted', 'App Bound Key Is Decrypted'],
-  /** @param {import('./hasuraTableQuery').HasuraRow} record */
+  /** @param {import('./serverTableQuery').Row} record */
   toCsvRow: (record) => [
     csvEscape(record.originating_object_id),
     csvEscape(record.source),
@@ -28,7 +28,7 @@ const DEFAULT_SORT = { field: 'originating_object_id', desc: false };
 
 /** @param {{renderActions?: (node: import('react').ReactNode) => void}} props */
 const ChromiumStateKeys = ({ renderActions = undefined }) => (
-  <HasuraTablePage
+  <ServerTablePage
     table="chromium_state_keys"
     columns={COLUMNS}
     defaultSort={DEFAULT_SORT}

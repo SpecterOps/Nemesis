@@ -1112,7 +1112,7 @@ def test_the_authenticator_reads_the_active_project_header(monkeypatch, header, 
     authenticator = Authenticator(connection)
     app = FastAPI(dependencies=[Depends(authenticator)])
 
-    # As the Hasura hook reads it (routes for any project ignore the active project; see the test above)
+    # Routes for any project ignore the active project (see the test above)
     @app.get("/me")
     @public
     def me(request: Request):

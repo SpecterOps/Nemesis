@@ -10,7 +10,6 @@ Every row it creates carries a random suffix and is deleted afterwards, so it ca
 (the history of the test accounts' global access grants stays: it is append-only).
 """
 
-import json
 import os
 import uuid
 from contextlib import contextmanager
@@ -655,78 +654,37 @@ def test_groups_follow_the_identity_provider_at_sign_in(world):
 # --- what the API asks the database ---------------------------------------------------------------------------
 
 
-def test_graphql_is_told_the_projects_the_request_may_see(world):
-    """What the Hasura hook names in X-Hasura-Projects: where the caller holds any permission now."""
-    from web_api.auth.service import visible_projects as hook_projects
+def test_a_files_number_of_findings_shows_only_where_findings_may_be_listed(world):
+    """files_enriched.findings_count as web-api lists it (web_api/data/tables.py, over the stored findings_total):
+    null unless the caller may list findings in the file's project."""
+    from web_api.data.tables import TABLES
 
     alpha, beta = world["alpha"], world["beta"]
-    with psycopg.connect(OWNER_URL) as owner:
-        ours = lambda principal: set(hook_projects(owner, principal)) & {alpha, beta}  # noqa: E731
-        assert ours(as_user(world, "admin")) == {alpha, beta}
-        assert ours(as_user(world, "admin", active_project_id=beta)) == {beta}
-        assert ours(as_user(world, "operator")) == {alpha}
-        assert ours(as_user(world, "pm")) == {alpha}  # the tables then filter by their own permission
-        assert ours(as_user(world, "operator", active_project_id=beta)) == set()
-
-
-def test_graphql_shows_a_files_number_of_findings_only_where_findings_may_be_listed(world):
-    """files_enriched.findings_count in GraphQL (a computed field over the stored findings_total): null unless the
-    hook named the file's project in x-hasura-findings-projects; the planner inlines it, so a sort on it calls no
-    function per row."""
-    from web_api.auth.service import pg_array
-
-    alpha, beta = world["alpha"], world["beta"]
-    sql = (
-        "SELECT fe.project_id, fe.findings_total, files_enriched_findings_count(fe, %s) FROM files_enriched fe "
-        "WHERE fe.project_id = ANY(%s)"
-    )
-    with psycopg.connect(OWNER_URL) as owner:
-
-        def counts(session: dict) -> list[tuple]:
-            return owner.execute(sql, (json.dumps(session), [alpha, beta])).fetchall()
-
-        user = {"x-hasura-role": "user", "x-hasura-user-id": str(world["users"]["operator"])}
-        rows = counts({**user, "x-hasura-findings-projects": pg_array([alpha])})
-        assert {project for project, total, _ in rows if total > 0} == {alpha, beta}  # each has a file with findings
-        assert all(shown == total for project, total, shown in rows if project == alpha)
-        assert all(shown is None for project, _, shown in rows if project == beta)
-        # Not named (an older hook, a files-only user): nothing shows
-        assert all(shown is None for _, _, shown in counts(user))
-        assert all(shown is None for _, _, shown in counts({**user, "x-hasura-findings-projects": "{}"}))
-        # Hasura's own admin role (the admin secret) sees every count
-        assert all(shown == total for _, total, shown in counts({"x-hasura-role": "admin"}))
-        plan = "\n".join(
-            row[0]
-            for row in owner.execute(
-                "EXPLAIN (VERBOSE) SELECT fe.object_id FROM files_enriched fe "
-                "ORDER BY files_enriched_findings_count(fe, %s) DESC NULLS LAST LIMIT 10",
-                (json.dumps({**user, "x-hasura-findings-projects": pg_array([alpha])}),),
-            )
-        )
-        assert "files_enriched_findings_count" not in plan, plan
-        assert "findings_total" in plan
+    count_sql = TABLES["files_enriched"].spec.computed["findings_count"][0]
+    sql = f"SELECT t.project_id, t.findings_total, {count_sql} FROM files_enriched t WHERE t.project_id = ANY(%s)"  # noqa: S608
+    # cross: Operator in alpha (findings:List), Files Viewer in beta (files:List only)
+    with ScopedPool(OnePool(world["api"]), as_user(world, "cross")).connection() as conn:
+        rows = conn.execute(sql, ([alpha, beta],)).fetchall()
+    assert {project for project, total, _ in rows if total > 0} == {alpha, beta}  # each has a file with findings
+    assert all(shown == total for project, total, shown in rows if project == alpha)
+    assert all(shown is None for project, _, shown in rows if project == beta)
 
 
 def test_document_search_needs_files_view_in_each_project(world):
-    from web_api.auth.service import pg_array
-
     alpha, beta = world["alpha"], world["beta"]
-    with psycopg.connect(OWNER_URL) as owner:
 
-        def found(who, projects_named):
-            session = {"x-hasura-role": "user", "x-hasura-user-id": str(world["users"][who])}
-            session["x-hasura-projects"] = pg_array(projects_named)
-            rows = owner.execute(
-                "SELECT DISTINCT project_id FROM search_documents(%s, max_results => 1000, hasura_session => %s)",
-                (f"needle{world['tag']}", json.dumps(session)),
+    def found(who, **overrides):
+        with ScopedPool(OnePool(world["api"]), as_user(world, who, **overrides)).connection() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT project_id FROM search_documents(%s, max_results => 1000)", (f"needle{world['tag']}",)
             ).fetchall()
-            return {row[0] for row in rows}
+        return {row[0] for row in rows}
 
-        assert found("admin", [alpha, beta]) == {alpha, beta}
-        assert found("admin", [beta]) == {beta}
-        assert found("viewer", [alpha]) == {alpha}
-        assert found("pm", [alpha]) == set()
-        assert found("cross", [alpha, beta]) == {alpha, beta}
+    assert found("admin") == {alpha, beta}
+    assert found("admin", active_project_id=beta) == {beta}
+    assert found("viewer") == {alpha}
+    assert found("pm") == set()
+    assert found("cross") == {alpha, beta}
 
 
 def test_a_files_project_is_found_in_any_of_the_callers_projects_but_no_other(world):

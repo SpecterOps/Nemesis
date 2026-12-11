@@ -1,4 +1,4 @@
-// Turns a data table query (search, per-column filters, sorting) into a Hasura where/order_by, for the
+// Turns a data table query (search, per-column filters, sorting) into a where/order_by for web-api's table routes, for the
 // server-paged Chromium and DPAPI tables. Filter text follows the file viewer's tables (FileViewer/tableModel.js):
 // plain text matches cells containing it (case-insensitive), "=value" matches the exact value. Cells are matched
 // as the table displays them, so each column type has its own translation:
@@ -13,12 +13,12 @@ import { escapeLike } from '../../utils/likePattern.js';
 import { parseFilter } from '../FileViewer/tableModel.js';
 
 /** @typedef {'text' | 'int' | 'bool' | 'timestamp' | 'uuid' | 'bytea'} ColumnType */
-/** A value of one of those columns as Hasura's JSON holds it. @typedef {string | number | boolean | null | undefined} HasuraScalar */
+/** A value of one of those columns as the API's JSON holds it. @typedef {string | number | boolean | null | undefined} Scalar */
 /**
  * @typedef {{field: string, label: string, type?: ColumnType, urlParam?: string}} QueryColumn
  * Column of a server-paged table; `urlParam` names its filter in the page URL (default: the field).
  */
-/** A row of a Hasura table, keyed by field. @typedef {Record<string, HasuraScalar>} HasuraRow */
+/** A row of a table, keyed by field. @typedef {Record<string, Scalar>} Row */
 /** @typedef {import('../FileViewer/tableModel').SortRule} SortRule */
 /** @typedef {import('../FileViewer/tableModel').ColumnFilter} ColumnFilter */
 /** @typedef {{sorting: SortRule[], globalFilter: string, columnFilters: ColumnFilter[]}} TableQuery */
@@ -35,7 +35,7 @@ const pad2 = (n) => String(n).padStart(2, '0');
 
 /**
  * A timestamp as the tables show it: "YYYY-MM-DD HH:MM:SS" in UTC (sub-seconds dropped).
- * @param {HasuraScalar} value ISO string from Hasura
+ * @param {Scalar} value ISO string
  * @returns {string | null}
  */
 export const formatTimestamp = (value) => {
@@ -48,7 +48,7 @@ export const formatTimestamp = (value) => {
     + `${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}:${pad2(d.getUTCSeconds())}`;
 };
 
-/** Hasura's bytea text ("\\x0a1b...") as lower-case hex. @param {HasuraScalar} value */
+/** bytea text ("\\x0a1b...") as lower-case hex. @param {Scalar} value */
 export const formatBytea = (value) => {
   if (value === null || value === undefined) return null;
   const s = String(value);
@@ -56,10 +56,10 @@ export const formatBytea = (value) => {
 };
 
 /**
- * The value a cell holds (what it shows, copies and is filtered on) for a raw Hasura value.
+ * The value a cell holds (what it shows, copies and is filtered on) for a raw value.
  * @param {QueryColumn} column
- * @param {HasuraScalar} raw
- * @returns {HasuraScalar}
+ * @param {Scalar} raw
+ * @returns {Scalar}
  */
 export const cellValue = (column, raw) => {
   switch (column.type) {
@@ -98,7 +98,7 @@ export const timestampPrefixRange = (text) => {
 };
 
 /**
- * Byte range covering every value whose hex starts with `prefix`, as Hasura bytea literals.
+ * Byte range covering every value whose hex starts with `prefix`, as bytea literals.
  * @param {string} prefix hex digits (odd length allowed)
  * @returns {{gte: string, lt: string | null} | null} lt is null when no upper bound is needed (prefix of ff..)
  */
@@ -208,13 +208,13 @@ export const unmatchableFilters = (columns, columnFilters) => (columnFilters ?? 
   .map(({ column }) => `${column.label} needs ${(column.type && TYPE_HINTS[column.type]) ?? 'a different value'}`);
 
 /**
- * Hasura `where` for a table query: the search (any column matches) AND every column filter.
+ * The `where` for a table query: the search (any column matches) AND every column filter.
  * @param {QueryColumn[]} columns
  * @param {Pick<TableQuery, 'globalFilter' | 'columnFilters'>} query
  * @param {string} [keyField] a never-NULL column, used to express "no rows"
  * @returns {object}
  */
-export const buildHasuraWhere = (columns, { globalFilter, columnFilters }, keyField = 'id') => {
+export const buildServerWhere = (columns, { globalFilter, columnFilters }, keyField = 'id') => {
   const none = { [keyField]: { _is_null: true } };
   /** @type {object[]} */
   const conditions = [];
@@ -236,14 +236,14 @@ export const buildHasuraWhere = (columns, { globalFilter, columnFilters }, keyFi
 };
 
 /**
- * Hasura `order_by` for the sort rules (NULLs last either way, like the file viewer's tables), falling back to
+ * The `order_by` for the sort rules (NULLs last either way, like the file viewer's tables), falling back to
  * `defaultSort` when there are none, plus the key as a tiebreaker so offset paging is stable.
  * @param {QueryColumn[]} columns
  * @param {SortRule[]} sorting
  * @param {{field: string, desc: boolean}} defaultSort
  * @param {string} [keyField]
  */
-export const buildHasuraOrderBy = (columns, sorting, defaultSort, keyField = 'id') => {
+export const buildServerOrderBy = (columns, sorting, defaultSort, keyField = 'id') => {
   const rules = (sorting ?? [])
     .filter(s => columns[Number(s.id)])
     .map(s => ({ field: columns[Number(s.id)].field, desc: Boolean(s.desc) }));
@@ -315,45 +315,4 @@ export const paramsFromQuery = (query, columns, current, keep = ['tab']) => {
     params.set('sort_direction', sorting.map(s => (s.desc ? 'desc' : 'asc')).join(','));
   }
   return params;
-};
-
-// ---- Column summaries ----
-
-/**
- * Condition for a column's empty cells (NULL, or '' for text); null when its cells are never empty
- * (booleans show NULL as No).
- * @param {QueryColumn} column
- */
-export const emptyCondition = (column) => {
-  const { field } = column;
-  switch (column.type ?? 'text') {
-    case 'bool': return null;
-    case 'text': return { _or: [{ [field]: { _is_null: true } }, { [field]: { _eq: '' } }] };
-    default: return { [field]: { _is_null: true } };
-  }
-};
-
-/** where AND extra (either may be empty). @param {object} where @param {object | null} extra */
-export const andWhere = (where, extra) => {
-  if (!extra) return where;
-  if (!where || !Object.keys(where).length) return extra;
-  return { _and: [where, extra] };
-};
-
-/**
- * Distinct raw values grouped by the cell they show as (e.g. NULL and false both show as No; timestamps that
- * differ below a second show the same), dropping empty cells.
- * @param {QueryColumn} column
- * @param {HasuraScalar[]} rawValues
- * @returns {string[]} distinct displayed values
- */
-export const displayedValues = (column, rawValues) => {
-  /** @type {Set<string>} */
-  const out = new Set();
-  for (const raw of rawValues) {
-    const v = cellValue(column, raw);
-    if (v === null || v === undefined || v === '') continue;
-    out.add(String(v));
-  }
-  return [...out];
 };

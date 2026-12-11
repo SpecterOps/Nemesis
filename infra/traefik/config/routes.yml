@@ -3,10 +3,9 @@
 # host); services are reached by their Compose service name instead of container labels.
 #
 # Two kinds of route:
-# - Nemesis itself (the UI, /api, and the GraphQL endpoint under /hasura) has no login here: users sign in to
-#   Nemesis (docs/authentication.md), and web-api and Hasura refuse every request without a valid session or API
-#   token.
-# - The operations tools (RabbitMQ, Grafana, LiteLLM, Phoenix; Hasura's console and admin APIs in development) know
+# - Nemesis itself (the UI and /api) has no login here: users sign in to Nemesis (docs/authentication.md), and
+#   web-api refuses every request without a valid session or API token.
+# - The operations tools (RabbitMQ, Grafana, LiteLLM, Phoenix) know
 #   nothing of Nemesis users and see every project's data. They have the `operations-auth` middleware (auth.yml):
 #   web-api lets through only users with `system:Operate`.
 #
@@ -25,24 +24,6 @@ http:
       entryPoints: [websecure]
       tls: {}
       service: web-api
-    # The GraphQL endpoint (queries and subscriptions): Hasura asks web-api who each caller is
-    hasura:
-      rule: PathPrefix(`/hasura/v1/graphql`)
-      entryPoints: [websecure]
-      tls: {}
-      middlewares: [hasura-stripprefix]
-      service: hasura
-    {{- if eq (env "HASURA_CONSOLE") "true" }}
-    # Development only (HASURA_CONSOLE, set by compose.override.yaml): everything else Hasura serves (the console,
-    # the metadata and schema APIs), behind the operations sign-in, then Hasura's admin secret. Production has no
-    # route to them: nobody but the services holds the admin secret. (The longer rule above wins for the endpoint.)
-    hasura-admin:
-      rule: PathPrefix(`/hasura`)
-      entryPoints: [websecure]
-      tls: {}
-      middlewares: [operations-auth, hasura-stripprefix]
-      service: hasura
-    {{- end }}
     # The RabbitMQ UI routers are in rabbitmq.yml
     # --profile monitoring
     grafana:
@@ -72,9 +53,6 @@ http:
       redirectRegex:
         regex: "^(https?://[^/]+)/grafana/login(\\?.*)?$"
         replacement: "${1}/grafana/"
-    hasura-stripprefix:
-      stripPrefix:
-        prefixes: [/hasura]
     phoenix-stripprefix:
       stripPrefix:
         prefixes: [/phoenix]
@@ -86,9 +64,6 @@ http:
     web-api:
       loadBalancer:
         servers: [{url: "http://web-api:8000"}]
-    hasura:
-      loadBalancer:
-        servers: [{url: "http://hasura:8080"}]
     rabbitmq-ui:
       loadBalancer:
         servers: [{url: "http://rabbitmq:15672"}]

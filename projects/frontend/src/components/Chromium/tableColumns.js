@@ -1,8 +1,8 @@
 // Columns and CSV cell formats shared by the Chromium and DPAPI tables.
-import { cellValue } from './hasuraTableQuery';
-import { csvEscape } from './useHasuraTable';
+import { cellValue } from './serverTableQuery';
+import { csvEscape } from './useServerTable';
 
-/** @typedef {import('./HasuraTablePage').PageColumn} PageColumn */
+/** @typedef {import('./ServerTablePage').PageColumn} PageColumn */
 
 /** The file a row was extracted from, linking to it */
 /** @type {PageColumn} */
@@ -22,7 +22,7 @@ export const SOURCE_COLUMNS = [
 /** A boolean as the CSV exports have always written it. @param {unknown} value */
 export const csvBool = (value) => (value ? 'true' : 'false');
 
-/** A timestamp as a quoted ISO string (empty when NULL). @param {import('./hasuraTableQuery').HasuraScalar} value */
+/** A timestamp as a quoted ISO string (empty when NULL). @param {import('./serverTableQuery').Scalar} value */
 export const csvTimestamp = (value) => (value ? `"${new Date(String(value)).toISOString()}"` : '""');
 
 /** `<prefix>_<YYYY-MM-DD>.csv`, dated when the export runs. @param {string} prefix */
@@ -35,7 +35,7 @@ export const todayFilename = (prefix) => () => `${prefix}_${new Date().toISOStri
  */
 export const columnsCsv = (columns, prefix) => ({
   headers: columns.map(c => csvEscape(c.label)),
-  /** @param {import('./hasuraTableQuery').HasuraRow} record */
+  /** @param {import('./serverTableQuery').Row} record */
   toCsvRow: (record) => columns.map(c => csvEscape(cellValue(c, record[c.field]))),
   filename: todayFilename(prefix),
 });

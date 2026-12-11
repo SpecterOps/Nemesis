@@ -2,13 +2,13 @@
 // The Agents settings: listed for those who run agents or manage the settings, prompts edited only by the latter,
 // and the spend shown with system:Read.
 import assert from 'node:assert/strict';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, it, vi } from 'vitest';
 
-import { apiFetch, apiJson } from '@/utils/api';
+import { apiJson } from '@/utils/api';
 import AgentsSection from './AgentsSection';
 
-vi.mock('@/utils/api', async (importOriginal) => ({ ...(await importOriginal()), apiJson: vi.fn(), apiFetch: vi.fn() }));
+vi.mock('@/utils/api', async (importOriginal) => ({ ...(await importOriginal()), apiJson: vi.fn() }));
 const me = vi.hoisted(() => ({ project: /** @type {string[]} */ ([]), system: /** @type {string[]} */ ([]) }));
 vi.mock('@/contexts/UserContext', () => ({
   useUser: () => ({
@@ -20,18 +20,17 @@ vi.mock('@/contexts/UserContext', () => ({
 const AGENTS = { agents: [{ name: 'summarizer', type: 'llm_based', description: 'Summarizes text', enabled: true, has_prompt: true }] };
 
 /** The paths requested. */
-const requested = () => [
-  ...vi.mocked(apiJson).mock.calls.map(([path]) => path),
-  ...vi.mocked(apiFetch).mock.calls.map(([path]) => (typeof path === 'string' ? path : '')),
-];
+const requested = () => vi.mocked(apiJson).mock.calls.map(([path]) => path);
 
 beforeEach(() => {
   me.project = [];
   me.system = [];
   vi.mocked(apiJson).mockReset();
-  vi.mocked(apiJson).mockImplementation(async (path) => (path === '/api/agents' ? AGENTS : {}));
-  vi.mocked(apiFetch).mockReset();
-  vi.mocked(apiFetch).mockImplementation(async () => Response.json({}));
+  vi.mocked(apiJson).mockImplementation(async (path) => {
+    if (path === '/api/agents') return AGENTS;
+    if (path === '/api/data/agent-prompts/summarizer') return { name: 'summarizer', prompt: 'Old prompt' };
+    return {};
+  });
 });
 
 describe('AgentsSection', () => {
@@ -41,6 +40,18 @@ describe('AgentsSection', () => {
     await screen.findByText('Summarizes text');
     screen.getByRole('button', { name: /Edit/ });
     assert.equal(requested().some((path) => path.includes('spend')), false);
+  });
+
+  it("loads an agent's prompt for editing and saves the new one", async () => {
+    me.system = ['settings:Manage'];
+    render(<AgentsSection />);
+    fireEvent.click(await screen.findByRole('button', { name: /Edit/ }));
+    const box = /** @type {HTMLTextAreaElement} */ (await screen.findByDisplayValue('Old prompt'));
+    fireEvent.change(box, { target: { value: 'New prompt' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save/ }));
+    await waitFor(() => assert.ok(vi.mocked(apiJson).mock.calls.some(([path, options]) =>
+      path === '/api/data/agent-prompts/summarizer' && options?.method === 'PUT'
+      && JSON.stringify(options.body) === JSON.stringify({ prompt: 'New prompt', description: 'Summarizes text' }))));
   });
 
   it('lists the agents read only to someone who runs them', async () => {

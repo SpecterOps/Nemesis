@@ -120,7 +120,7 @@ check("postgres gets NEMESIS_ALERTING_DB_PASSWORD from the secret", from_secret(
 alerting_env = env_of(full, "Deployment", "alerting", "alerting")
 check("alerting gets NEMESIS_ALERTING_DB_PASSWORD from the secret, and not the owner's credentials",
       from_secret(alerting_env, "NEMESIS_ALERTING_DB_PASSWORD")
-      and not {"POSTGRES_USER", "POSTGRES_PASSWORD", "HASURA_ADMIN_SECRET"} & set(alerting_env))
+      and not {"POSTGRES_USER", "POSTGRES_PASSWORD"} & set(alerting_env))
 agents_env = env_of(full, "Deployment", "agents", "agents")
 check("agents (the chatbot's data tools) gets NEMESIS_API_DB_PASSWORD from the secret (not a literal)",
       from_secret(agents_env, "NEMESIS_API_DB_PASSWORD"))
@@ -234,18 +234,6 @@ for name, objs in (("full", full), ("minimal", docs("minimal.yaml"))):
         check(f"{name}/{app}: only its callers may invoke it",
               all(policy_rule(p) for p in policies) and len(policies) == len(expected_callers)
               and dict(policy_rule(p) for p in policies if policy_rule(p)) == expected_callers)
-    readers = {
-        annotations(d)["dapr.io/app-id"] for d in dapr_pods
-        if "HASURA_ADMIN_SECRET" in (configs[annotations(d)["dapr.io/config"]]["spec"]["secrets"]["scopes"][0].get("allowedSecrets") or [])
-    }
-    check(f"{name}: no app may read the Hasura admin secret", readers == set())
-    holders = {
-        d["metadata"]["name"] for d in pods(objs)
-        for c in d["spec"]["template"]["spec"]["containers"] + d["spec"]["template"]["spec"].get("initContainers", [])
-        for e in c.get("env", [])
-        if e.get("valueFrom", {}).get("secretKeyRef", {}).get("key") == "HASURA_ADMIN_SECRET"
-    }
-    check(f"{name}: only Hasura holds its admin secret", holders <= {"hasura"})
     check(f"{name}: no Service exposes a Dapr API port",
           not any(p.get("port") in (3500, 50001) for d in objs if d["kind"] == "Service" for p in d["spec"].get("ports", [])))
     # No app may operate on another app's workflows: one policy whose rules allow nothing, for the

@@ -2,9 +2,10 @@ import { CheckCell, CheckHeaderCell, LIST_ROW_HEIGHT, SortableHeader, listRowCla
 import ErrorNotice from '@/components/shared/ErrorNotice';
 import Tooltip from '@/components/shared/Tooltip2';
 import { useUser } from '@/contexts/UserContext';
-import { fetchPage, forEachIdChunk, hasuraRequest, isEditableTarget, isKeyboardFocusedControl } from '@/hooks/pagedList';
+import { fetchPage, forEachIdChunk, isEditableTarget, isKeyboardFocusedControl } from '@/hooks/pagedList';
 import { useBulkAction } from '@/hooks/useBulkAction';
 import { usePagedList } from '@/hooks/usePagedList';
+import { dataJson } from '@/utils/data';
 import { toFailure } from '@/utils/failure';
 import { AlertTriangle, ChevronDown, Eye, Search, Tag, X } from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -115,28 +116,18 @@ export const FileRow = ({ file, index, isTriageMode, isSelected, isChecked, onRo
 const Row = React.memo(FileRow);
 
 // Sortable header component
-const FILE_FIELDS = `
-  object_id
-  agent_id
-  source
-  file_name
-  size
-  path
-  timestamp
-  extension
-  magic_type
-  mime_type
-  is_plaintext
-  file_tags
-  findings_count
-  files_view_histories(where: {username: {_eq: $username}}, order_by: {timestamp: desc}, limit: 1) { username timestamp }`;
-
-// Tiny live queries: new files, new findings or new views refresh the current page
-const SIGNAL_QUERIES = [
-  'subscription FilesChanged { files_enriched_aggregate { aggregate { max { created_at } } } }',
-  'subscription FindingsChanged { findings_aggregate { aggregate { max { finding_id } } } }',
-  'subscription FileViewsChanged { files_view_history_aggregate { aggregate { max { id } } } }',
+// files_view_histories: the signed-in user's latest view (a list of at most one), computed by the server
+const FILE_COLUMNS = [
+  'object_id', 'agent_id', 'source', 'file_name', 'size', 'path', 'timestamp', 'extension', 'magic_type', 'mime_type',
+  'is_plaintext', 'file_tags', 'findings_count', 'files_view_histories',
 ];
+
+/** New files, new findings or new views refresh the current page */
+const CHANGE_KEYS = /** @type {import('@/utils/changes').ChangeKey[]} */ (['files', 'findings', 'views']);
+
+/** Mark files viewed by the signed-in user
+ * @param {string[]} objectIds */
+const markViewed = (objectIds) => dataJson('/files/views', { method: 'POST', body: { object_ids: objectIds } });
 
 // Text filter box that updates its (server-side) filter after a short pause in typing
 /**
@@ -257,12 +248,10 @@ const FileList = () => {
 
   const fetcher = useCallback((/** @type {PageRequest} */ { offset, limit, knownTotal, withCount, signal }) => fetchPage({
     table: 'files_enriched',
-    fields: FILE_FIELDS,
+    columns: FILE_COLUMNS,
     where: buildFilesWhere({ ...filters, username }),
     orderBy: buildFilesOrderBy(sortColumn, sortDirection),
     offset, limit, knownTotal: knownTotal ?? undefined, withCount, signal,
-    varDefs: ', $username: String!',
-    vars: { username: username || '' },
   }), [queryKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const list = usePagedList({
@@ -275,7 +264,7 @@ const FileList = () => {
     fetcher,
     getId: (f) => f.object_id,
     transformRows,
-    signalQueries: SIGNAL_QUERIES,
+    changeKeys: CHANGE_KEYS,
   });
   const listRef = useRef(list);
   // eslint-disable-next-line react-hooks/refs -- latest-value ref read by the window key handler
@@ -318,10 +307,7 @@ const FileList = () => {
 
     writeQueue.current = writeQueue.current.then(async () => {
       try {
-        await hasuraRequest(`
-          mutation InsertFileViews($objects: [files_view_history_insert_input!]!) {
-            insert_files_view_history(objects: $objects) { affected_rows }
-          }`, { objects: ids.map((id) => ({ object_id: id })) });
+        await markViewed(ids);
         const doneAt = Date.now();
         ids.forEach((id) => {
           const p = pendingViews.current.get(id);
@@ -352,10 +338,7 @@ const FileList = () => {
         where,
         chunkSize: 5000,
         onChunk: async (ids) => {
-          await hasuraRequest(`
-            mutation InsertFileViews($objects: [files_view_history_insert_input!]!) {
-              insert_files_view_history(objects: $objects) { affected_rows }
-            }`, { objects: ids.map((id) => ({ object_id: id })) });
+          await markViewed(ids);
           progress(ids.length);
         },
       }),
@@ -393,8 +376,7 @@ const FileList = () => {
   useEffect(() => {
     const fetchAvailableTags = async () => {
       try {
-        const data = await hasuraRequest('query GetAllTags { file_tags { tag_name } }');
-        setAvailableTags(data.file_tags.map((/** @type {{tag_name: string}} */ tag) => tag.tag_name));
+        setAvailableTags(/** @type {string[]} */ (await dataJson('/file-tags')));
       } catch (err) {
         console.error('Failed to fetch available tags:', err);
       }

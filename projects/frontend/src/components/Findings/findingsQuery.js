@@ -1,26 +1,19 @@
-// Server-side (Hasura) filter/sort builders for the Findings list. Plain JS with no React or alias
+// Server-side filter/sort builders for the Findings list. Plain JS with no React or alias
 // imports so it can be unit-checked from node.
 import { escapeLike } from '../../utils/likePattern.js';
-import { TRIAGE_ENTRY_FIELDS } from './triageSource.js';
 
 // Escape LIKE metacharacters so the search text matches literally (e.g. "C:\Users", "file_1")
 export { escapeLike };
 
 export const FINDINGS_PAGE_SIZE = 100;
 
-// A finding row as the list fetches it (and the modal, plus `data`): only what is shown, with its latest triage
-// entry, including the MCP action that wrote it (action_id)
-export const FINDING_ROW_FIELDS = `
-  finding_id
-  finding_name
-  object_id
-  origin_type
-  origin_name
-  category
-  severity
-  created_at
-  files_enriched { path agent_id source magic_type }
-  finding_triage_histories(order_by: {timestamp: desc}, limit: 1) { ${TRIAGE_ENTRY_FIELDS} }`;
+// A finding row as the list fetches it: only what is shown, with its file (files_enriched: path, agent_id, source,
+// magic_type) and its latest triage entry (finding_triage_histories, a list of at most one), including the MCP action
+// that wrote it (action_id)
+export const FINDING_ROW_COLUMNS = [
+  'finding_id', 'finding_name', 'object_id', 'origin_type', 'origin_name', 'category', 'severity', 'created_at',
+  'files_enriched', 'finding_triage_histories',
+];
 
 export const ALL_CATEGORIES = [
   'credential', 'extracted_hash', 'extracted_data', 'vulnerability', 'yara_match', 'pii', 'misc', 'informational',
@@ -114,7 +107,7 @@ export const buildFindingsWhere = ({ categories, severities, search, triageState
     });
   }
   if (objectId) {
-    // object_id is a uuid: an invalid value can't match anything (and would make Hasura error)
+    // object_id is a uuid: an invalid value can't match anything (and the server would reject it)
     const valid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(objectId.trim());
     and.push(valid ? { object_id: { _eq: objectId.trim() } } : { finding_id: { _is_null: true } });
   }

@@ -190,8 +190,8 @@ def get_sources_list(
 def get_dashboard_stats(pool: ScopedPool) -> dict[str, Any]:
     """File counts and findings triage counts for the dashboard, each computed in a single scan.
 
-    (Separate Hasura aggregates scanned files_enriched four times; the latest-triage breakdown
-    previously required downloading every finding's latest triage row to the browser.)
+    (Separate count queries would scan files_enriched four times; the latest-triage breakdown would need every
+    finding's latest triage row.)
     """
     with pool.connection() as conn:
         with conn.cursor() as cur:

@@ -111,8 +111,8 @@ CREATE TABLE IF NOT EXISTS files_enriched (
     security_info JSONB,
     hashes JSONB NOT NULL,
     file_tags TEXT[] DEFAULT '{}',
-    -- Number of findings for this file, kept current by the findings_count triggers on findings. GraphQL serves
-    -- it as findings_count, only to those who may list the file's findings (files_enriched_findings_count)
+    -- Number of findings for this file, kept current by the findings_count triggers on findings. web-api serves it
+    -- as findings_count, only to those who may list the file's findings (web_api/data/tables.py)
     findings_total INTEGER NOT NULL DEFAULT 0,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
@@ -184,8 +184,7 @@ CREATE TABLE IF NOT EXISTS files_feedback (
 -- queued for a person to approve or reject, or refused. The caller is copied onto the row (who, with which kind of
 -- credential and its project limit, through which client), with the one project everything the call names is in.
 -- Only web-api's MCP server (web_api/mcp/actions.py) reads and writes it, as the owner, with the caller and project
--- filters in its own queries: no other role is granted anything on it (see the end of this file), and it is not
--- tracked in Hasura.
+-- filters in its own queries: no other role is granted anything on it (see the end of this file).
 -- Project data like the rest (the arguments hold what the caller wrote about the project's files): deleted with the
 -- project's raw data, after the triage entries that point at it (findings_triage_history.action_id), and closed with
 -- the project. Its other ids (user, file, finding) are a record, not foreign keys: like the usernames in
@@ -331,7 +330,7 @@ CREATE INDEX IF NOT EXISTS idx_files_view_history_username ON files_view_history
 CREATE INDEX IF NOT EXISTS idx_files_view_history_composite ON files_view_history(object_id, username, timestamp);
 
 -- Performance indexes for findings and workflow tracking
--- Used by GraphQL subscription ordering (FindingsList.jsx: order_by created_at desc)
+-- The Findings list's default order (created_at desc)
 CREATE INDEX IF NOT EXISTS idx_findings_created_at ON findings(created_at DESC);
 -- Used by publish_findings.py for alert generation queries
 CREATE INDEX IF NOT EXISTS idx_findings_object_id ON findings(object_id);
@@ -419,23 +418,6 @@ CREATE OR REPLACE TRIGGER findings_count_object_id_update
     FOR EACH ROW WHEN (OLD.object_id IS DISTINCT FROM NEW.object_id)
     EXECUTE FUNCTION update_file_findings_count();
 
--- A file's number of findings as GraphQL serves it (Hasura's computed field files_enriched.findings_count): NULL
--- unless the caller may list findings in the file's project. Files are read with files:List, findings with
--- findings:List: without this, the count would tell a user who may list files but not findings which files have
--- them. x-hasura-findings-projects is set by web-api's authentication hook (the projects of the request where the
--- caller holds findings:List). A single expression, so the planner inlines it: no call per row when sorting or
--- filtering on it.
-CREATE OR REPLACE FUNCTION public.files_enriched_findings_count(file files_enriched, hasura_session json)
-RETURNS integer
-STABLE
-LANGUAGE sql
-AS $$
-    SELECT CASE
-        WHEN hasura_session ->> 'x-hasura-role' = 'admin'
-          OR file.project_id = ANY ((hasura_session ->> 'x-hasura-findings-projects')::uuid[])
-        THEN file.findings_total
-    END
-$$;
 
 
 
@@ -597,7 +579,7 @@ INSERT INTO alert_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
 -----------------------
 -- Symbol stores (PDB symbol servers, SYMSRV layout) the decompiler service queries, one row each, lowest
 -- priority first. Seeded by name from SYMBOL_STORES at decompiler service start; edited on the Settings page.
--- auth_secret is write-only for the UI (not selectable by the operator role, see Hasura metadata).
+-- auth_secret is write-only for the UI: web-api's role may set it but not read it (has_secret says whether one is set).
 -----------------------
 CREATE TABLE IF NOT EXISTS symbol_stores (
     name TEXT PRIMARY KEY CHECK (name ~ '^[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}$'),
@@ -1440,7 +1422,7 @@ CREATE INDEX IF NOT EXISTS idx_auth_cli_access_tokens_expires ON auth.cli_access
 --   user_connections: one user's credential for one connector, encrypted by web-api (NEMESIS_SECRETS_KEY). The
 --                     database never holds it in the clear.
 --   connector_logins: a user was sent to a connector's authorization server; used once, within minutes.
--- None of it is exposed through Hasura or to the nemesis_api role.
+-- None of it is exposed to the nemesis_api role.
 CREATE TABLE IF NOT EXISTS auth.connectors (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name VARCHAR(64) NOT NULL CHECK (name ~ '^[a-z0-9][a-z0-9_-]*$'),
@@ -1689,10 +1671,9 @@ CREATE INDEX IF NOT EXISTS idx_files_enriched_project ON files_enriched (project
 -- WHO CAN ACCESS WHAT: THE ONE DEFINITION
 -----------------------
 -- These views are the only place the access rules are written. Everything that limits what a user sees reads
--- them: the row-level security policies below (web-api's queries), the Hasura permissions
--- (infra/hasura/metadata/tables.yaml) and every service's permission check (common/auth/store.py). They read now()
--- when queried, so a grant that starts, ends or is revoked, a project that ends, or a disabled account applies to
--- the next query, open subscriptions included.
+-- them: the row-level security policies below (web-api's queries) and every service's permission check
+-- (common/auth/store.py). They read now() when queried, so a grant that starts, ends or is revoked, a project that
+-- ends, or a disabled account applies to the next query.
 
 -- The system permissions a user holds through their (system) role
 CREATE OR REPLACE VIEW auth.user_permissions AS
@@ -1749,10 +1730,7 @@ CREATE OR REPLACE FUNCTION public.search_documents(
     start_date timestamp with time zone DEFAULT NULL,
     end_date timestamp with time zone DEFAULT NULL,
     max_results integer DEFAULT 100,
-    source_pattern text DEFAULT NULL,
-    -- Filled in by Hasura with the caller's session (functions.yaml: session_argument). Direct SQL callers leave it
-    -- out and search everything.
-    hasura_session json DEFAULT NULL
+    source_pattern text DEFAULT NULL
 ) RETURNS SETOF document_search_results
 STABLE
 LANGUAGE sql
@@ -1775,22 +1753,8 @@ AS $$
             AND (start_date IS NULL OR ef."timestamp" >= start_date)
             AND (end_date IS NULL OR ef."timestamp" <= end_date)
             AND (source_pattern IS NULL OR ef.source LIKE source_pattern)
-            -- A user's search covers the projects where they may read files' content only, before the limit:
-            -- otherwise the newest matches of other projects would use up max_results and be dropped afterwards by
-            -- Hasura's row filter
-            AND (
-                hasura_session IS NULL
-                OR hasura_session ->> 'x-hasura-role' = 'admin'
-                OR (
-                    ef.project_id IN (
-                        SELECT pa.project_id FROM auth.project_access pa
-                        WHERE pa.user_id = (hasura_session ->> 'x-hasura-user-id')::uuid
-                          AND pa.permission = 'files:View'
-                    )
-                    -- and the projects this request may see (the active project, when one is chosen)
-                    AND ef.project_id = ANY ((hasura_session ->> 'x-hasura-projects')::uuid[])
-                )
-            )
+        -- Called by web-api as nemesis_api, the rows of the projects where the caller may read files' content are all
+        -- there is (row-level security), before the limit
         ORDER BY ef."timestamp" DESC
         LIMIT max_results
     )
@@ -1856,8 +1820,8 @@ GRANT USAGE ON SCHEMA public, chromium, dpapi TO nemesis_api;
 -- Every table of project data, with the tool permission that reads it: a row is visible (and, where web-api writes
 -- the table, writable) when the caller holds that permission in the row's project. What a write needs beyond that
 -- (uploading, tagging, running an enrichment) the route checks in the project it writes to.
--- projects/web_api/tests/test_hasura_metadata.py holds the same table for the GraphQL permissions and fails when the
--- two differ. (SELECT auth.current_projects(...)) is evaluated once per query, not per row.
+-- web_api/data/tables.py names the same permission for each table the web interface lists (a web-api test keeps the
+-- two equal). (SELECT auth.current_projects(...)) is evaluated once per query, not per row.
 DO $$
 DECLARE
     t regclass;
@@ -1919,8 +1883,30 @@ GRANT SELECT ON projects, project_lifecycle TO nemesis_api;
 -- Finding an object by the ID of something derived from it (web-api checks a download against the caller's projects)
 CREATE INDEX IF NOT EXISTS idx_transforms_transform_object_id ON transforms (transform_object_id);
 
--- Shared configuration, the same for every project: readable, and changed only through its own routes
+-- Shared configuration, the same for every project: readable, and changed through web-api's routes (/data/...), which
+-- check the permission each change needs (yara:Manage, settings:Manage). A rule's change bumps the ruleset's version.
 GRANT SELECT ON yara_rules, yara_ruleset TO nemesis_api;
+GRANT INSERT (name, content, source, enabled, alert_enabled), UPDATE (content, enabled, updated_at)
+    ON yara_rules TO nemesis_api;
+GRANT UPDATE (version) ON yara_ruleset TO nemesis_api;
+GRANT SELECT, INSERT (name, description, prompt, enabled), UPDATE (description, prompt, updated_at)
+    ON agent_prompts TO nemesis_api;
+GRANT SELECT, INSERT (id),
+    UPDATE (alerting_enabled, minimum_severity, category_excluded, category_included, file_path_excluded_regex,
+            file_path_included_regex, llm_triage_values_to_alert, updated_at)
+    ON alert_settings TO nemesis_api;
+-- A symbol store's secret can be set, never read back (has_secret says whether there is one)
+GRANT SELECT (name, url, enabled, priority, auth_type, has_secret, last_status, last_error, last_checked_at,
+              created_at, updated_at),
+    INSERT (name, url, enabled, priority, auth_type, auth_secret),
+    UPDATE (url, enabled, priority, auth_type, auth_secret, updated_at),
+    DELETE
+    ON symbol_stores TO nemesis_api;
+-- A link between files is written by the pipeline; a user with files:Link in its project may delete it
+DROP POLICY IF EXISTS link_delete ON file_linkings;
+CREATE POLICY link_delete ON file_linkings FOR DELETE TO nemesis_api
+    USING (project_id = ANY ((SELECT auth.current_projects('files:Link'))::uuid[]));
+GRANT DELETE ON file_linkings TO nemesis_api;
 -- The list of tag names, shared by every project (no project column, no row-level security): readable, and a name
 -- can be added (the MCP server's tag_file adds the names it tags a file with, as the web interface does)
 GRANT SELECT, INSERT ON file_tags TO nemesis_api;

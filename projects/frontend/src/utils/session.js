@@ -1,5 +1,5 @@
 // The signed-in session: the token web-api issued, kept in localStorage so a reload or a second tab stays signed in.
-// Everything that talks to the API reads it from here (utils/api.js, utils/hasura.js); AuthContext listens for
+// Everything that talks to the API reads it from here (utils/api.js); AuthContext listens for
 // changes, so signing out in one place (or a 401 from any request) returns every tab to the sign-in page.
 
 const STORAGE_KEY = 'nemesis.session';

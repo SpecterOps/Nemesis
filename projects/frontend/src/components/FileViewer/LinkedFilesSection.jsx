@@ -1,6 +1,6 @@
 import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useUser } from '@/contexts/UserContext';
-import { apiFetch } from '@/utils/api';
+import { dataJson, tableRows } from '@/utils/data';
 import { reportFailure } from '@/utils/failure';
 import {
   Card,
@@ -60,61 +60,28 @@ const LinkedFilesSection = ({ filePath, source, projectId }) => {
 
     const fetchLinkedFiles = async () => {
       try {
-        const query = {
-          query: `
-            query GetLinkedFiles($where: file_linkings_bool_exp!, $limit: Int!) {
-              file_linkings(where: $where, order_by: {linking_id: asc}, limit: $limit) {
-                linking_id
-                file_path_1
-                file_path_2
-                link_type
-                created_at
-              }
-              file_linkings_aggregate(where: $where) {
-                aggregate {
-                  count
-                }
-              }
-            }
-          `,
-          variables: {
-            limit: MAX_LINKINGS,
-            where: {
-              _and: [
-                { project_id: { _eq: projectId } },
-                { source: { _eq: source } },
-                { _or: [
-                  { file_path_1: { _eq: filePath } },
-                  { file_path_2: { _eq: filePath } }
-                ]}
-              ]
-            }
-          }
-        };
-
-        const response = await apiFetch('/hasura/v1/graphql', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
+        const { rows, total } = await tableRows('file_linkings', {
+          where: {
+            _and: [
+              { project_id: { _eq: projectId } },
+              { source: { _eq: source } },
+              { _or: [
+                { file_path_1: { _eq: filePath } },
+                { file_path_2: { _eq: filePath } }
+              ]}
+            ]
           },
-          body: JSON.stringify(query)
+          orderBy: [{ linking_id: 'asc' }],
+          limit: MAX_LINKINGS,
+          columns: ['linking_id', 'file_path_1', 'file_path_2', 'link_type', 'created_at'],
+          count: true,
         });
-
-        if (!response.ok) {
-          throw new Error(`HTTP ${response.status}`);
-        }
-
-        const result = await response.json();
-        if (result.errors) {
-          throw new Error(result.errors[0].message);
-        }
-
-        const linkedFilesResult = result.data.file_linkings || [];
+        const linkedFilesResult = /** @type {Linking[]} */ (rows);
 
         statusRequestedRef.current = new Set();
         setFileStatusMap(new Map());
         setVisibleCount(INITIAL_VISIBLE);
-        setTotalLinkings(result.data.file_linkings_aggregate?.aggregate?.count ?? linkedFilesResult.length);
+        setTotalLinkings(total ?? linkedFilesResult.length);
         setLinkedFiles(linkedFilesResult);
       } catch (err) {
         setError(reportFailure(err, "Couldn't load the linked files"));
@@ -168,37 +135,13 @@ const LinkedFilesSection = ({ filePath, source, projectId }) => {
     let done = false;
     void (async () => {
       try {
-        const statusResponse = await apiFetch('/hasura/v1/graphql', {
+        /** @type {Array<{path: string, status: string, object_id: string | null}>} */
+        const fileListingsResult = await dataJson('/file-listings/statuses', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            query: `
-              query GetFileStatuses($paths: [String!]!, $source: String!, $projectId: uuid!) {
-                file_listings(where: {
-                  _and: [
-                    { project_id: { _eq: $projectId } },
-                    { source: { _eq: $source } },
-                    { path_lower: { _in: $paths } }
-                  ]
-                }) {
-                  path
-                  status
-                  object_id
-                }
-              }
-            `,
-            variables: { paths, source, projectId }
-          })
+          body: { project_id: projectId, source, paths },
         });
-        if (!statusResponse.ok || cancelled) return;
-        const statusResult = await statusResponse.json();
         if (cancelled) return;
         done = true;
-        if (statusResult.errors) return;
-        /** @type {Array<{path: string, status: string, object_id: string | null}>} */
-        const fileListingsResult = statusResult.data.file_listings || [];
         if (fileListingsResult.length === 0) return;
         setFileStatusMap(prev => {
           const next = new Map(prev);
@@ -249,33 +192,7 @@ const LinkedFilesSection = ({ filePath, source, projectId }) => {
     if (!linkingToDelete) return;
 
     try {
-      const mutation = {
-        query: `
-          mutation DeleteLinking($linkingId: bigint!) {
-            delete_file_linkings_by_pk(linking_id: $linkingId) {
-              linking_id
-            }
-          }
-        `,
-        variables: { linkingId: linkingToDelete }
-      };
-
-      const response = await apiFetch('/hasura/v1/graphql', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(mutation)
-      });
-
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-
-      const result = await response.json();
-      if (result.errors) {
-        throw new Error(result.errors[0].message);
-      }
+      await dataJson(`/file-linkings/${linkingToDelete}`, { method: 'DELETE' });
 
       // Remove the deleted linking from the state
       setLinkedFiles(linkedFiles.filter(linking => linking.linking_id !== linkingToDelete));

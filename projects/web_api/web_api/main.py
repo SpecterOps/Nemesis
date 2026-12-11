@@ -99,6 +99,7 @@ from web_api.connectors.routes import connections_for
 from web_api.connectors.routes import router as connectors_router
 from web_api.container_monitor import get_monitor, remove_project_containers, start_monitor, stop_monitor
 from web_api.cross_site import CrossSiteRequestBlocker
+from web_api.data.routes import router as data_router
 from web_api.db import get_db_pool, user_db, user_db_any_project
 from web_api.errors import ServiceError, add_service_error_handler
 from web_api.large_containers import (
@@ -381,6 +382,8 @@ app.include_router(operations_router)
 app.include_router(connectors_router, dependencies=[Depends(require_llm)])
 # The MCP approval queue (/mcp-actions): project-scoped like the data it changes, so not any_project
 app.include_router(mcp_actions_router)
+# The data the web interface shows and the changes it makes, as the caller (/data/...)
+app.include_router(data_router)
 
 # The MCP server at /mcp (public URL /api/mcp). A plain route that authenticates every request itself, since the
 # app-level dependencies don't run for it (web_api/mcp/caller.py; tests/mcp/test_mcp_route.py).

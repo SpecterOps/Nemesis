@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
-import { test } from 'vitest';
-import { LIST_STORES, checkUrl, insertObject, storeHost, validateStore } from './symbolStores.js';
+import { afterEach, test, vi } from 'vitest';
+import {
+  addStore, changeStore, checkUrl, deleteStore, insertObject, listStores, storeHost, validateStore,
+} from './symbolStores.js';
+
+const realFetch = globalThis.fetch;
+afterEach(() => {
+  globalThis.fetch = realFetch;
+});
 
 test('checkUrl accepts http(s) store URLs and drops a trailing slash', () => {
   assert.deepEqual(checkUrl(' https://msdl.microsoft.com/download/symbols/ '), {
@@ -36,9 +43,21 @@ test('insertObject sends the secret only with an auth type', () => {
   assert.equal('auth_secret' in insertObject({ ...base, auth_type: 'none', secret: 'tok' }), false);
 });
 
-test('the secret is never queried back', () => {
-  assert.equal(LIST_STORES.includes('auth_secret'), false);
-  assert.ok(LIST_STORES.includes('has_secret'));
+test('the stores are listed, added, changed and deleted through web-api', async () => {
+  const fetch = vi.fn(async () => Response.json([]));
+  globalThis.fetch = /** @type {any} */ (fetch);
+  await listStores();
+  await addStore({ name: 'MS', url: 'https://sym.example' });
+  await changeStore('My store', { auth_secret: '' });
+  fetch.mockImplementationOnce(async () => new Response(null, { status: 204 }));
+  assert.equal(await deleteStore('My store'), null);
+  const calls = fetch.mock.calls.map((/** @type {any[]} */ [url, init]) => [url, init.method, init.body]);
+  assert.deepEqual(calls, [
+    ['/api/data/symbol-stores', 'GET', undefined],
+    ['/api/data/symbol-stores', 'POST', JSON.stringify({ name: 'MS', url: 'https://sym.example' })],
+    ['/api/data/symbol-stores/My%20store', 'PATCH', JSON.stringify({ auth_secret: '' })],
+    ['/api/data/symbol-stores/My%20store', 'DELETE', undefined],
+  ]);
 });
 
 test('storeHost', () => {

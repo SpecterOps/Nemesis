@@ -1,8 +1,7 @@
 # Scripting
 
-Scripts reach Nemesis the way the web interface does: the REST API under `/api` and the GraphQL API under
-`/hasura/v1/graphql`, with your account and permissions. Run them wherever suits you: a terminal, your own Jupyter
-or an editor's notebook, or a scheduled job. Nemesis doesn't run them for you.
+Scripts reach Nemesis the way the web interface does: the REST API under `/api`, with your account and permissions.
+Run them wherever suits you: a terminal, your own Jupyter or an editor's notebook, or a scheduled job. Nemesis doesn't run them for you.
 
 ## Before you start
 
@@ -15,8 +14,8 @@ export NEMESIS_URL=https://nemesis.example.com:7443
 export NEMESIS_API_TOKEN=nem_...
 ```
 
-A token limited to some projects works with the REST API only: GraphQL refuses it. For an unattended job, create a
-service account (**Settings > Accounts**), give it only the projects it needs, and use its token.
+A token can be limited to some of your projects. For an unattended job, create a service account
+(**Settings > Accounts**), give it only the projects it needs, and use its token.
 
 **The certificate.** Nemesis uses its own certificate unless you gave it one. Point your client at it
 (`infra/traefik/certs/server.crt` in the deployment's checkout) rather than turning verification off: without
@@ -25,7 +24,7 @@ verification, anyone on the network path can read the token.
 **The project.** Projects are identified by their id (a UUID); the name is a label that can change. Find a
 project's id by its name with `GET /api/projects?name=<name>` (case-insensitive). Without a project named, a request
 reaches every project you can reach. To work in one, send its id in the `X-Nemesis-Project` header (a malformed id
-is a 400); both APIs then read and write only that project.
+is a 400); the API then reads and writes only that project.
 
 ## The REST API
 
@@ -61,115 +60,152 @@ print(uploaded.json()["object_id"])
 
 To upload whole folders or follow a folder for new files, use the [CLI](cli.md) instead of writing it yourself.
 
-## The GraphQL API
+## The data API
 
-Files, enrichments, findings and almost everything else the web interface shows come from GraphQL. Explore the
-schema by introspection (or in Hasura's console, in the development environment). With
-[gql](https://gql.readthedocs.io/) (`pip install "gql[requests]"`):
+Files, enrichments, findings and almost everything else the web interface shows come from the data routes under
+`/api/data` (the **data** section of `/api/docs`). Each request runs under the database's row-level security: it
+reads and writes only the rows of your projects where you hold the table's permission.
+
+### Lists
+
+These tables can be listed with a filter, a sort and a page: `files_enriched`, `findings`, `container_processing`,
+`file_linkings`, `chromium_history`, `chromium_downloads`, `chromium_logins`, `chromium_cookies`,
+`chromium_state_keys`, `chromium_chrome_keys`, `dpapi_masterkeys`, `dpapi_domain_backup_keys` and
+`dpapi_system_credentials`. Their fields are the table's columns (`files_enriched` has `findings_count`, `null` unless
+you hold `findings:List` in the file's project).
+
+| Route | Answer |
+|---|---|
+| `POST /api/data/tables/{table}/rows` | `{"rows": [...]}`, and `"total"` with `"count": true` |
+| `POST /api/data/tables/{table}/count` | `{"count": n}` |
+| `POST /api/data/tables/{table}/summary` | One column's totals and most common values (`"column"`, `"top"`) |
+
+The body takes:
+
+- `where`: a filter. `_and` and `_or` take a list of filters, `_not` one. A field takes operators on its value:
+  `_eq`, `_neq`, `_gt`, `_gte`, `_lt`, `_lte`, `_in`, `_nin`, `_is_null`, `_like`, `_ilike` (text) and `_contains`
+  (lists of text). JSON fields can only be tested with `_is_null`. A few relations take a filter on the related
+  rows and match when one of them does: `files_view_histories` on `files_enriched` (`username`, `timestamp`), and
+  `findings_triage_history` on `findings` (the latest triage entry: `username`, `value`, `automated`, `action_id`).
+- `order_by`: a list of `{field: direction}`, `asc` or `desc` (or `asc_nulls_first`, `desc_nulls_last`, ...). Rows
+  are then sorted by the table's key, so pages are stable.
+- `limit` (default 100, at most 2000) and `offset`.
+- `columns`: the fields to return (default: every column).
+
+An unknown table is a 404; an unknown field or operator, or a value that doesn't fit its field, is a 400 that names
+it. Reusing the client from above:
 
 ```python
-import os
-
-from gql import Client, gql
-from gql.transport.requests import RequestsHTTPTransport
-
-transport = RequestsHTTPTransport(
-    url=f"{os.environ['NEMESIS_URL']}/hasura/v1/graphql",
-    headers={
-        "Authorization": f"Bearer {os.environ['NEMESIS_API_TOKEN']}",
-        "X-Nemesis-Project": os.environ["NEMESIS_PROJECT_ID"],  # the project's id
-    },
-    verify="server.crt",
-)
-# Hasura rejects the includeDeprecated introspection argument that gql 4 sends by default
-client = Client(
-    transport=transport, fetch_schema_from_transport=True, introspection_args={"input_value_deprecation": False}
+# The newest files, with their number of findings
+files = (
+    nemesis.post(
+        "/data/tables/files_enriched/rows",
+        json={
+            "columns": ["object_id", "path", "magic_type", "size", "findings_count"],
+            "order_by": [{"created_at": "desc"}],
+            "limit": 10,
+        },
+    )
+    .raise_for_status()
+    .json()["rows"]
 )
 
-result = client.execute(
-    gql("""
-    query {
-        files_enriched(limit: 10, order_by: {created_at: desc}) {
-            object_id
-            path
-            magic_type
-            size
-            findingsByObjectId { finding_name category severity }
-        }
-    }
-    """)
+# Credentials and vulnerabilities of severity 7 or more, not yet triaged
+findings = (
+    nemesis.post(
+        "/data/tables/findings/rows",
+        json={
+            "where": {
+                "_and": [
+                    {"severity": {"_gte": 7}},
+                    {"category": {"_in": ["credential", "vulnerability"]}},
+                    {"triage_value": {"_is_null": True}},
+                ]
+            },
+            "columns": ["finding_id", "finding_name", "severity", "file_path"],
+            "order_by": [{"severity": "desc"}, {"created_at": "desc"}],
+            "limit": 500,
+            "count": True,
+        },
+    )
+    .raise_for_status()
+    .json()
 )
-for f in result["files_enriched"]:
-    print(f["path"], [x["finding_name"] for x in f["findingsByObjectId"]])
+print(findings["total"], [f["finding_name"] for f in findings["rows"]])
 ```
 
-The results load straight into pandas (`pd.DataFrame(result["files_enriched"])`) for analysis and plots.
+The rows load straight into pandas (`pd.DataFrame(files)`) for analysis and plots.
+
+The other data routes (a file with its enrichments, a finding, full-text search, Yara rules, ...) are listed in
+`/api/docs`.
 
 ### Writing
 
-GraphQL accepts the writes the web interface makes, each with the permission it needs (see [Hasura](hasura.md#access-model)).
+The data routes accept the writes the web interface makes, each with the permission it needs in the row's project.
 Triage entries are recorded under your own username. For example, marking findings as false positives
-(`findings:Triage`):
+(`findings:Triage`, at most 5000 per request):
 
 ```python
-findings = client.execute(
-    gql("""
-    query {
-        findings(where: {finding_name: {_eq: "titus_secret"}}) { finding_id raw_data }
-    }
-    """)
-)["findings"]
+findings = (
+    nemesis.post(
+        "/data/tables/findings/rows",
+        json={"where": {"finding_name": {"_eq": "titus_secret"}}, "columns": ["finding_id", "raw_data"], "limit": 2000},
+    )
+    .raise_for_status()
+    .json()["rows"]
+)
 
 generic = [f["finding_id"] for f in findings if f["raw_data"].get("match", {}).get("rule_name") == "Generic Password"]
 
-mutation = gql("""
-    mutation Triage($objects: [findings_triage_history_insert_input!]!) {
-        insert_findings_triage_history(objects: $objects) { affected_rows }
-    }
-""")
-mutation.variable_values = {
-    "objects": [{"finding_id": i, "automated": True, "value": "false_positive"} for i in generic]
-}
-print(client.execute(mutation)["insert_findings_triage_history"]["affected_rows"])
+if generic:
+    triaged = nemesis.post(
+        "/data/findings/triage",
+        json={"entries": [{"finding_id": i, "value": "false_positive"} for i in generic]},
+    ).raise_for_status()
+    print(triaged.json()["affected_rows"])
 ```
 
-### Subscriptions
+The value is `true_positive`, `false_positive` or `needs_review`. If you may not triage one of the findings, the
+request is refused with 403 and nothing is recorded.
 
-Subscriptions push new rows as they arrive. Over a websocket the token goes in the connection's `headers` payload
-(`pip install "gql[websockets]"`):
+### Following new data
+
+`GET /api/data/changes` returns markers of the latest changes in your projects: the newest file's `created_at`
+(`files`), the highest `finding_id` (`findings`), the latest triage entry and file view (`triage`, `views`), and the
+number of containers being processed (`active_containers`). The web interface asks for it every 3 seconds and reloads
+what it shows when a marker moves. A script can do the same:
 
 ```python
-import os
-import ssl
+import time
 
-from gql import Client, gql
-from gql.transport.websockets import WebsocketsTransport
-
-url = os.environ["NEMESIS_URL"].replace("https://", "wss://") + "/hasura/v1/graphql"
-transport = WebsocketsTransport(
-    url=url,
-    init_payload={"headers": {"Authorization": f"Bearer {os.environ['NEMESIS_API_TOKEN']}"}},
-    ssl=ssl.create_default_context(cafile="server.crt"),
-)
-
-subscription = gql("""
-    subscription {
-        findings(order_by: {created_at: desc}, limit: 5) { finding_name severity created_at }
-    }
-""")
-
-with Client(transport=transport) as session:
-    for result in session.subscribe(subscription):
-        print(result["findings"])
+last = nemesis.get("/data/changes").raise_for_status().json()["findings"] or 0
+while True:
+    time.sleep(10)
+    newest = nemesis.get("/data/changes").raise_for_status().json()["findings"] or 0
+    if newest > last:
+        new = (
+            nemesis.post(
+                "/data/tables/findings/rows",
+                json={
+                    "where": {"finding_id": {"_gt": last}},
+                    "columns": ["finding_id", "finding_name", "severity", "created_at"],
+                    "order_by": [{"finding_id": "asc"}],
+                    "limit": 2000,
+                },
+            )
+            .raise_for_status()
+            .json()["rows"]
+        )
+        print(new)
+        last = max([last, *(f["finding_id"] for f in new)])
 ```
-
-Hasura checks the token when the connection opens; the connection is closed when the token expires.
 
 ## When a request is refused
 
 | Answer | Why |
 |---|---|
-| 401 | The token is missing, wrong, revoked or expired, or its owner is disabled. GraphQL also gives 401 for a token limited to projects. |
+| 400 | A malformed `X-Nemesis-Project`, or a data filter, sort or page the table doesn't allow; the answer says which. |
+| 401 | The token is missing, wrong, revoked or expired, or its owner is disabled. |
 | 403 | Your role lacks the permission the route needs; the answer names it. |
 | 404 on a file you know exists | It is in a project you can't reach, or not in the `X-Nemesis-Project` you named. |
-| An empty GraphQL result | Same as above: rows outside your projects are filtered out rather than refused. |
+| An empty list from `/api/data` | Same as above: rows outside your projects are filtered out rather than refused. |

@@ -7,7 +7,7 @@ from common.models import Alert
 
 # Mock DaprClient before importing alerting.main (it runs DaprClient at module level)
 _mock_secret = MagicMock()
-_mock_secret.secret = {"HASURA_ADMIN_SECRET": "test-secret"}
+_mock_secret.secret = {}
 _mock_dapr = MagicMock()
 _mock_dapr.get_secret.return_value = _mock_secret
 _mock_dapr.__enter__ = MagicMock(return_value=_mock_dapr)

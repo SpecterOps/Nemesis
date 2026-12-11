@@ -2,6 +2,7 @@ import AssistantsWarning from '@/components/shared/AssistantsWarning';
 import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useUser } from '@/contexts/UserContext';
 import { apiFetch, readError } from '@/utils/api';
+import { dataJson } from '@/utils/data';
 import { reportFailure } from '@/utils/failure';
 import { AlertCircle, Bot, Send, Settings as SettingsIcon, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -101,31 +102,8 @@ const ChatbotPage = () => {
 
   const fetchSystemPrompt = async () => {
     try {
-      const query = {
-        query: `
-          query GetChatbotPrompt {
-            agent_prompts_by_pk(name: "chatbot") {
-              name
-              prompt
-              description
-            }
-          }
-        `
-      };
-
-      const response = await apiFetch('/hasura/v1/graphql', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(query)
-      });
-
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const result = await response.json();
-      if (result.errors) throw new Error(result.errors[0].message);
-
-      const prompt = result.data.agent_prompts_by_pk?.prompt || '';
+      const row = await dataJson('/agent-prompts/chatbot');
+      const prompt = row?.prompt || '';
       setSystemPrompt(prompt);
       setOriginalPrompt(prompt);
     } catch (err) {
@@ -163,39 +141,10 @@ const ChatbotPage = () => {
     setPromptError(null);
 
     try {
-      const mutation = {
-        query: `
-          mutation UpsertChatbotPrompt($prompt: String!) {
-            insert_agent_prompts_one(
-              object: {
-                name: "chatbot",
-                prompt: $prompt,
-                description: "Interactive chatbot for querying Nemesis data"
-              },
-              on_conflict: {
-                constraint: agent_prompts_pkey,
-                update_columns: [prompt]
-              }
-            ) {
-              name
-              prompt
-            }
-          }
-        `,
-        variables: { prompt: systemPrompt }
-      };
-
-      const response = await apiFetch('/hasura/v1/graphql', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(mutation)
+      await dataJson('/agent-prompts/chatbot', {
+        method: 'PUT',
+        body: { prompt: systemPrompt, description: 'Interactive chatbot for querying Nemesis data' },
       });
-
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const result = await response.json();
-      if (result.errors) throw new Error(result.errors[0].message);
 
       setOriginalPrompt(systemPrompt);
       alert('System prompt saved successfully!');

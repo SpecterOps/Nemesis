@@ -1,4 +1,4 @@
-// Server-side (Hasura) filter/sort builders for the Files list. Plain JS with no React or alias
+// Server-side filter/sort builders for the Files list. Plain JS with no React or alias
 // imports so it can be checked from node.
 import { wildcardToLike } from '../../utils/likePattern.js';
 import { CONFIG_FILE_EXTENSIONS, OFFICE_EXTENSIONS, SOURCE_CODE_EXTENSIONS } from './fileExtensions.js';
@@ -18,7 +18,7 @@ export const wildcardToIlike = wildcardToLike;
  * @returns {BoolExp}
  */
 export const buildFilesWhere = ({ fileType, source, path, objectId, tag, viewState, onlyWithFindings, username }) => {
-  /** @type {BoolExp[]} Hasura bool_exp conditions, ANDed together */
+  /** @type {BoolExp[]} conditions, ANDed together */
   const and = [
     // Top-level files, plus extracted children that have a nesting level
     {
@@ -33,7 +33,7 @@ export const buildFilesWhere = ({ fileType, source, path, objectId, tag, viewSta
 
   if (objectId) {
     const valid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(objectId.trim());
-    // An invalid uuid can't match anything (and would make Hasura reject the query)
+    // An invalid uuid can't match anything (and the server would reject the query)
     and.push(valid ? { object_id: { _eq: objectId.trim() } } : { object_id: { _is_null: true } });
   }
 

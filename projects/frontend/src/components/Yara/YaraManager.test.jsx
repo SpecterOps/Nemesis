@@ -1,16 +1,16 @@
 // @vitest-environment jsdom
-// The Yara page against a stubbed Hasura: rules that don't compile are marked, and saves apply without a reload step.
+// The Yara page against a stubbed web-api: rules that don't compile are marked, and saves apply without a reload step.
 import assert from 'node:assert/strict';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, it, vi } from 'vitest';
 
-import { apiFetch } from '@/utils/api';
+import { apiJson } from '@/utils/api';
 import YaraRulesManager from './YaraManager';
 
 vi.mock('@/utils/api', async (importOriginal) => ({
   ...(await importOriginal()),
-  apiFetch: vi.fn(),
+  apiJson: vi.fn(),
 }));
 vi.mock('@/utils/monacoSetup', () => ({}));
 vi.mock('@/components/ThemeProvider', () => ({ useTheme: () => ({ isDark: false }) }));
@@ -44,22 +44,21 @@ function rule(overrides) {
 /** @type {{ rules: ReturnType<typeof rule>[], requests: string[] }} */
 const db = { rules: [], requests: [] };
 
-/** @param {unknown} body */
-const ok = (body) => /** @type {Response} */ (/** @type {unknown} */ ({ ok: true, json: async () => body }));
-
 beforeEach(() => {
   me.manage = true;
   db.rules = [rule({ name: 'rule_ok' }), rule({ name: 'rule_broken', compile_error: ERROR })];
   db.requests = [];
-  vi.mocked(apiFetch).mockReset();
-  vi.mocked(apiFetch).mockImplementation(async (url, init) => {
-    assert.equal(url, '/hasura/v1/graphql');
-    const { query } = JSON.parse(/** @type {string} */ (init?.body));
-    db.requests.push(query);
-    if (query.includes('YaraQuery')) return ok({ data: { yara_rules: db.rules.map((r) => ({ ...r })) } });
-    if (query.includes('GetYaraRuleContent')) return ok({ data: { yara_rules_by_pk: { content: 'rule x { condition: nope }' } } });
-    if (query.includes('ToggleRule')) return ok({ data: { update_yara_rules: { affected_rows: 1 } } });
-    throw new Error(`unexpected query ${query}`);
+  vi.mocked(apiJson).mockReset();
+  vi.mocked(apiJson).mockImplementation(async (path, options) => {
+    const request = `${options?.method ?? 'GET'} ${path}`;
+    db.requests.push(request);
+    if (request === 'GET /api/data/yara-rules') return db.rules.map((r) => ({ ...r }));
+    if (request === 'GET /api/data/yara-rules/rule_broken') return { name: 'rule_broken', content: 'rule x { condition: nope }' };
+    if (request === 'PATCH /api/data/yara-rules/rule_broken') {
+      assert.deepEqual(options?.body, { enabled: false });
+      return { affected_rows: 1 };
+    }
+    throw new Error(`unexpected request ${request}`);
   });
 });
 
@@ -75,7 +74,7 @@ const row = (name) => {
   return tr;
 };
 
-const listFetches = () => db.requests.filter((q) => q.includes('YaraQuery')).length;
+const listFetches = () => db.requests.filter((q) => q === 'GET /api/data/yara-rules').length;
 
 describe('YaraRulesManager', () => {
   it('marks only the rules that do not compile', async () => {

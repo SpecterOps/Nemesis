@@ -1,7 +1,7 @@
 {{- if .Values.ingress.enabled }}
 ---
-# The sign-in in front of the operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix, Hasura's console). They know
-# nothing of Nemesis users and show every project's data, so Traefik asks web-api about every request to them:
+# The sign-in in front of the operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix). They know nothing
+# of Nemesis users and show every project's data, so Traefik asks web-api about every request to them:
 # web-api admits a browser holding the cookie the web interface gets for a signed-in user with system:Operate, or a
 # script with such a user's API token, and sends a browser without one to the web interface's /operations page.
 apiVersion: traefik.io/v1alpha1
@@ -47,18 +47,6 @@ spec:
   ipAllowList:
     sourceRange:
       - 255.255.255.255/32
----
-apiVersion: traefik.io/v1alpha1
-kind: Middleware
-metadata:
-  name: nemesis-strip-hasura
-  namespace: {{ include "nemesis.namespace" . }}
-  labels:
-    {{- include "nemesis.labels" . | nindent 4 }}
-spec:
-  stripPrefix:
-    prefixes:
-      - /hasura
 ---
 # The operations sign-in for the RabbitMQ UI, which then asks for RabbitMQ's own account. The UI sends RabbitMQ's
 # token in the Authorization header, so only the cookie is forwarded: web-api never sees the RabbitMQ credentials.

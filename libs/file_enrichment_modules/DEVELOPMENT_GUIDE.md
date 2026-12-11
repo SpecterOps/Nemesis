@@ -560,7 +560,7 @@ For full integration testing with Nemesis running:
 cd projects/cli
 uv run python -m nemesis_cli.main submit --file /path/to/sample
 
-# Check results in Hasura or via SQL
+# Check results in the web interface (the file viewer) or via SQL
 ```
 
 ---

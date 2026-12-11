@@ -6,7 +6,7 @@ input is generated in `generators.py`: nothing is read from disk or downloaded.
 | File | Purpose |
 | --- | --- |
 | `generators.py` | Reusable builders: ZipCrypto zip with mixed members, nested zips, a docm with a real `vbaProject.bin` (minimal compound file + MS-OVBA streams) and no `docProps/core.xml`, an agile-encrypted docx, an RC4-encrypted PDF, KeePass 1.x/KDBX 3/KDBX 4 headers, native and .NET PE32+ images, a fake GitHub token, text ending in the base64 DPAPI signature, a YARA marker and a condition-only rule |
-| `nemesis_client.py` | Upload and manual enrichments (REST API); YARA rules and workflow/enrichment/finding lookups (Hasura) |
+| `nemesis_client.py` | Upload and manual enrichments (REST API); YARA rules and workflow/enrichment/finding lookups (`/api/data`) |
 | `test_stack.py` | The smoke tests; skipped unless `NEMESIS_SMOKE_URL` is set |
 | `test_generators.py` | Offline checks that the generators produce valid files (no stack needed) |
 
@@ -21,7 +21,7 @@ input is generated in `generators.py`: nothing is read from disk or downloaded.
 | `test_keepass_database_finding[kdb1,kdbx3,kdbx4]` | `encrypted_kdbx` finding and the right `format` / `major_version` |
 | `test_pe_dotnet_detection[native,dotnet]` | `pe` reports `is_dotnet` false / true (with the metadata version) |
 | `test_dotnet_service_analyzes_a_managed_assembly` | The .NET service reads the assembly from the object store and its `dotnet_service` result is stored |
-| `test_condition_only_yara_rule_alerts_once` | A rule without strings, added through Hasura and picked up by the workers on their own, yields exactly one `yara_match` finding |
+| `test_condition_only_yara_rule_alerts_once` | A rule without strings, added through the API and picked up by the workers on their own, yields exactly one `yara_match` finding |
 | `test_yara_rule_that_does_not_compile_records_its_error` | A rule that does not compile gets its error in `yara_rules.compile_error`; disabling the rule clears it |
 | `test_fake_github_token_yields_titus_finding` | Titus reports the token as a credential |
 | `test_dpapi_signature_at_end_of_file_does_not_hang` | A file ending in the DPAPI base64 signature finishes its workflow, with `dpapi_blob` run and not failed |
@@ -30,8 +30,8 @@ Each test uses its own files in a project named `smoke-<timestamp>-<random>`, so
 creates that project and deletes its data when it ends (a project that holds data can't be deleted). A run takes
 about a minute, most of it the nested-archive test.
 
-The YARA tests leave their rules behind **disabled**: through Hasura, users can insert and
-update YARA rules but not delete them. Delete `nemesis_smoke_*` rules from the Hasura console if they bother you.
+The YARA tests leave their rules behind **disabled**: users can add and change YARA rules but not delete them.
+Delete `nemesis_smoke_*` rules in PostgreSQL if they bother you.
 
 ## Running
 
@@ -55,11 +55,11 @@ $PY -m pytest tests/smoke -v
 
 `NEMESIS_API_TOKEN` is an API token of an account with the Admin role, created in the web interface under
 **Settings > API tokens** and not limited to projects: the suite creates its own project, uploads to it, runs
-enrichments, adds a YARA rule and reads the results through Hasura.
+enrichments, adds a YARA rule and reads the results through the API.
 
 ### Directly on the Docker network
 
-Talks to `web-api` and `hasura` without Traefik, with the same `NEMESIS_API_TOKEN`. From a
+Talks to `web-api` without Traefik, with the same `NEMESIS_API_TOKEN`. From a
 container on the `nemesis_internal` network the defaults work:
 
 ```bash
@@ -73,7 +73,6 @@ On a Linux Docker host the containers' bridge addresses are reachable from the h
 ip() { docker inspect -f '{{(index .NetworkSettings.Networks "nemesis_internal").IPAddress}}' "$1"; }
 NEMESIS_SMOKE_MODE=direct NEMESIS_API_TOKEN='nem_...' \
 NEMESIS_SMOKE_URL=http://$(ip nemesis-web-api-1):8000 \
-NEMESIS_SMOKE_HASURA_URL=http://$(ip nemesis-hasura-1):8080/v1/graphql \
 $PY -m pytest tests/smoke -v
 ```
 
@@ -82,8 +81,7 @@ $PY -m pytest tests/smoke -v
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `NEMESIS_SMOKE_URL` | (unset: tests skipped) | Traefik base URL, or the web-api root in direct mode |
-| `NEMESIS_SMOKE_MODE` | `traefik` | `traefik` (API under `/api`, Hasura under `/hasura`) or `direct` |
-| `NEMESIS_SMOKE_HASURA_URL` | derived from the mode | Hasura GraphQL endpoint |
+| `NEMESIS_SMOKE_MODE` | `traefik` | `traefik` (API under `/api`) or `direct` |
 | `NEMESIS_API_TOKEN` | (required) | API token of an Admin account, not limited to projects |
 | `NEMESIS_SMOKE_VERIFY_TLS` | `1` | `0` to skip TLS verification |
 | `NEMESIS_SMOKE_TIMEOUT` | `180` | Seconds to wait for a workflow to finish |

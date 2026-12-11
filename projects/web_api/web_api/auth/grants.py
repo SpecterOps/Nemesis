@@ -292,7 +292,7 @@ def update_grant(
 
 
 def revoke_grant(conn: Any, principal: Principal, project_id: UUID | None, grant_id: UUID) -> None:
-    """End a grant now, for good. Takes effect on the holder's next request, open subscriptions included."""
+    """End a grant now, for good. Takes effect on the holder's next request."""
     with conn.cursor() as cur:
         grant = _get_grant(cur, grant_id, project_id)
         if grant["revoked_at"] is not None:

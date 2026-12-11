@@ -6,12 +6,11 @@ import { reportFailure } from '@/utils/failure';
 
 import {
   AUTH_TYPES,
-  DELETE_STORE,
-  INSERT_STORE,
-  LIST_STORES,
-  UPDATE_STORE,
-  hasura,
+  addStore,
+  changeStore,
+  deleteStore,
   insertObject,
+  listStores,
   storeHost,
   validateStore,
 } from './symbolStores.js';
@@ -21,11 +20,7 @@ const INPUT =
 // Form values are strings (as inputs give them); priority is converted when saved
 const EMPTY = { name: '', url: '', priority: '100', auth_type: 'none', secret: '', enabled: false };
 
-/**
- * A symbol_stores row as LIST_STORES returns it
- * @typedef {{ name: string, url: string, enabled: boolean, priority: number, auth_type: string, has_secret: boolean,
- *   last_status: string | null, last_error: string | null, last_checked_at: string | null }} SymbolStore
- */
+/** @typedef {import('./symbolStores.js').SymbolStore} SymbolStore */
 
 /** @type {Record<string, string>} */
 const statusStyle = {
@@ -70,11 +65,10 @@ const StoreRow = ({ store, onSaved, onDeleted }) => {
     }
   };
 
-  /** @param {{ enabled?: boolean, url?: string, priority?: number, auth_type?: string, auth_secret?: string | null }} changes */
+  /** @param {{ enabled?: boolean, url?: string, priority?: number, auth_type?: string, auth_secret?: string }} changes */
   const save = (changes) =>
     run(`Couldn't save the symbol store ${store.name}`, async () => {
-      const data = await hasura(UPDATE_STORE, { name: store.name, changes });
-      onSaved(data.update_symbol_stores_by_pk);
+      onSaved(await changeStore(store.name, changes));
       setDraft((d) => ({ ...d, secret: '' }));
     });
 
@@ -82,16 +76,16 @@ const StoreRow = ({ store, onSaved, onDeleted }) => {
     const found = validateStore({ url: draft.url, priority: draft.priority, auth_type: draft.auth_type });
     setErrors(found);
     if (Object.keys(found).length) return;
-    /** @type {{ url: string, priority: number, auth_type: string, auth_secret?: string | null }} */
+    /** @type {{ url: string, priority: number, auth_type: string, auth_secret?: string }} */
     const changes = { url: draft.url.trim().replace(/\/+$/, ''), priority: Number(draft.priority), auth_type: draft.auth_type };
-    if (draft.auth_type === 'none') changes.auth_secret = null;
+    if (draft.auth_type === 'none') changes.auth_secret = '';
     else if (draft.secret) changes.auth_secret = draft.secret;
     void save(changes);
   };
 
   const handleDelete = () =>
     run(`Couldn't delete the symbol store ${store.name}`, async () => {
-      await hasura(DELETE_STORE, { name: store.name });
+      await deleteStore(store.name);
       onDeleted(store.name);
     });
 
@@ -203,9 +197,9 @@ const SymbolStoresEditor = () => {
 
   useEffect(() => {
     let cancelled = false;
-    hasura(LIST_STORES)
-      .then((data) => {
-        if (!cancelled) setStores(data.symbol_stores);
+    listStores()
+      .then((list) => {
+        if (!cancelled) setStores(list);
       })
       .catch((/** @type {unknown} */ error) => {
         if (!cancelled) setLoadError(reportFailure(error, "Couldn't load the symbol stores"));
@@ -225,8 +219,8 @@ const SymbolStoresEditor = () => {
     setAdding(true);
     setAddError(null);
     try {
-      const data = await hasura(INSERT_STORE, { object: insertObject(draft) });
-      setStores((list) => sortStores([...(list || []), data.insert_symbol_stores_one]));
+      const added = await addStore(insertObject(draft));
+      setStores((list) => sortStores([...(list || []), added]));
       setDraft(EMPTY);
     } catch (error) {
       setAddError(reportFailure(error, "Couldn't add the symbol store"));

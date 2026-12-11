@@ -34,19 +34,23 @@ import httpx
 DEFAULT_API_HOST = "localhost:7443"
 DEFAULT_USERNAME = "n"
 DEFAULT_PASSWORD = "n"
-# No built-in default: deployments generate a random secret (see tools/nemesis-ctl.sh / .env)
-DEFAULT_HASURA_ADMIN_SECRET = os.environ.get("HASURA_ADMIN_SECRET", "")
 DEFAULT_PROJECT = "e2e-test"
 MAX_WAIT_SECONDS = 120
 POLL_INTERVAL_SECONDS = 5
 
 
-def project_filter(project: str) -> dict:
-    """A files_enriched filter for PROJECT, given by id or by name."""
+def project_id(host: str, username: str, password: str, project: str) -> str | None:
+    """The id of PROJECT, given by id or by name (None: no such project)."""
     try:
-        return {"project_id": {"_eq": str(uuid.UUID(project))}}
+        return str(uuid.UUID(project))
     except ValueError:
-        return {"project": {"name": {"_ilike": project.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")}}}
+        pass
+    response = httpx.get(
+        f"https://{host}/api/projects", params={"name": project}, auth=(username, password), verify=False, timeout=10
+    )
+    response.raise_for_status()
+    found = response.json()
+    return found[0]["id"] if found else None
 
 
 def check_nemesis_health(host: str, username: str, password: str) -> bool:
@@ -189,7 +193,6 @@ def wait_for_enrichment(
     host: str,
     username: str,
     password: str,
-    hasura_admin_secret: str,
     project: str,
     module_name: str,
     max_wait: int = MAX_WAIT_SECONDS,
@@ -197,8 +200,7 @@ def wait_for_enrichment(
     """Wait for enrichment to complete and return the result."""
     print(f"Waiting for enrichment by module '{module_name}' (max {max_wait}s)...")
 
-    # Query Hasura for enrichment results
-    hasura_url = f"https://{host}/hasura/v1/graphql"
+    data_url = f"https://{host}/api/data"
 
     # Map module names to their analyzer names
     module_to_analyzer = {
@@ -211,76 +213,48 @@ def wait_for_enrichment(
 
     analyzer_name = module_to_analyzer.get(module_name, f"{module_name}_analyzer")
 
-    query = """
-    query GetEnrichment(
-        $module_name: String!, $finding_origin_name: String!, $in_project: files_enriched_bool_exp!
-    ) {
-        enrichments(
-            where: {
-                module_name: {_eq: $module_name},
-                files_enriched: $in_project
-            },
-            order_by: {created_at: desc},
-            limit: 1
-        ) {
-            object_id
-            module_name
-            created_at
-            result_data
-        }
-        findings(
-            where: {
-                origin_name: {_eq: $finding_origin_name},
-                files_enriched: $in_project
-            },
-            order_by: {created_at: desc},
-            limit: 10
-        ) {
-            finding_id
-            object_id
-            category
-            finding_name
-            severity
-            raw_data
-            created_at
-        }
-    }
-    """
+    def call(method: str, path: str, body: dict | None = None):
+        response = httpx.request(
+            method, f"{data_url}{path}", json=body, auth=(username, password), verify=False, timeout=10
+        )
+        response.raise_for_status()
+        return response.json()
+
+    def rows(table: str, where: dict, columns: list[str], limit: int) -> list[dict]:
+        body = {"where": where, "columns": columns, "order_by": [{"created_at": "desc"}], "limit": limit}
+        return call("POST", f"/tables/{table}/rows", body)["rows"]
 
     start_time = time.time()
     while time.time() - start_time < max_wait:
         try:
-            response = httpx.post(
-                hasura_url,
-                json={
-                    "query": query,
-                    "variables": {
-                        "module_name": module_name,
-                        "finding_origin_name": analyzer_name,
-                        "in_project": project_filter(project),
-                    },
-                },
-                auth=(username, password),
-                headers={"x-hasura-admin-secret": hasura_admin_secret},
-                verify=False,
-                timeout=10,
+            pid = project_id(host, username, password, project)
+            if pid is None:
+                print(f"  No project named {project!r} yet, waiting {POLL_INTERVAL_SECONDS}s...")
+                time.sleep(POLL_INTERVAL_SECONDS)
+                continue
+            in_project = {"project_id": {"_eq": pid}}
+            findings = rows(
+                "findings",
+                {"_and": [in_project, {"origin_name": {"_eq": analyzer_name}}]},
+                ["finding_id", "object_id", "category", "finding_name", "severity", "raw_data", "created_at"],
+                10,
             )
+            # The newest result of the module among the project's latest files
+            enrichments = []
+            for file in rows("files_enriched", in_project, ["object_id"], 20):
+                details = call("GET", f"/files/{file['object_id']}")["file"]
+                mine = [e for e in details["enrichments"] if e["module_name"] == module_name]
+                if mine:
+                    newest = max(mine, key=lambda e: e["created_at"])
+                    result = call("GET", f"/files/{file['object_id']}/enrichments/{newest['enrichment_id']}")
+                    enrichments.append({**newest, "object_id": file["object_id"], **result})
+                    break
 
-            if response.status_code == 200:
-                data = response.json()
-                if "data" in data:
-                    enrichments = data["data"].get("enrichments", [])
-                    findings = data["data"].get("findings", [])
-
-                    if enrichments or findings:
-                        return {
-                            "enrichments": enrichments,
-                            "findings": findings,
-                        }
-                elif "errors" in data:
-                    print(f"  GraphQL errors: {data['errors']}")
-            else:
-                print(f"  GraphQL HTTP {response.status_code}: {response.text}")
+            if enrichments or findings:
+                return {
+                    "enrichments": enrichments,
+                    "findings": findings,
+                }
 
             print(f"  No results yet, waiting {POLL_INTERVAL_SECONDS}s...")
             time.sleep(POLL_INTERVAL_SECONDS)
@@ -393,11 +367,6 @@ def main():
         help=f"API password (default: {DEFAULT_PASSWORD})",
     )
     parser.add_argument(
-        "--hasura-admin-secret",
-        default=DEFAULT_HASURA_ADMIN_SECRET,
-        help="Hasura admin secret (default: HASURA_ADMIN_SECRET env var; required)",
-    )
-    parser.add_argument(
         "--project",
         default=DEFAULT_PROJECT,
         help=f"Project name or id (default: {DEFAULT_PROJECT})",
@@ -415,8 +384,6 @@ def main():
     )
 
     args = parser.parse_args()
-    if not args.hasura_admin_secret:
-        parser.error("set --hasura-admin-secret or the HASURA_ADMIN_SECRET env var (see .env)")
 
     # Suppress SSL warnings
     import urllib3
@@ -480,7 +447,6 @@ def main():
         args.host,
         args.username,
         args.password,
-        args.hasura_admin_secret,
         args.project,
         args.module,
         args.max_wait,

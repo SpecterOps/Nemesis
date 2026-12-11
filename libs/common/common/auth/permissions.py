@@ -27,7 +27,7 @@ class Permission(StrEnum):
     SETTINGS_MANAGE = "settings:Manage"  # deployment settings: alerts, agent prompts, symbol stores, connectors
     YARA_MANAGE = "yara:Manage"  # detection rules
     SYSTEM_READ = "system:Read"  # health, queues, workflows, storage figures
-    # The operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix, Hasura's console): they see every project's data
+    # The operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix): they see every project's data
     SYSTEM_OPERATE = "system:Operate"
     SYSTEM_RESET = "system:Reset"  # deletes the data of every project
     TOKENS_MANAGE = "tokens:Manage"  # the caller's own API tokens and command-line sign-ins
@@ -107,7 +107,7 @@ DESCRIPTIONS: dict[Permission, str] = {
     Permission.SETTINGS_MANAGE: "Change deployment settings: alerts, agent prompts, symbol stores and connectors.",
     Permission.YARA_MANAGE: "Add, change and delete YARA detection rules.",
     Permission.SYSTEM_READ: "See the deployment's health, queues, workflows and storage.",
-    Permission.SYSTEM_OPERATE: "Open the operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix, Hasura), which show "
+    Permission.SYSTEM_OPERATE: "Open the operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix), which show "
     "every project's data.",
     Permission.SYSTEM_RESET: "Delete the data of every project.",
     Permission.TOKENS_MANAGE: "Create and revoke your own API tokens, and sign in the command-line tools.",

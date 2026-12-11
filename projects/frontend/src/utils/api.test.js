@@ -19,7 +19,7 @@ function respond(status = 200, body = {}, headers = {}) {
 describe('sameOriginPath', () => {
   it('gives the path of relative and same-origin URLs', () => {
     assert.equal(sameOriginPath('/api/files?x=1', ORIGIN), '/api/files');
-    assert.equal(sameOriginPath(`${ORIGIN}/hasura/v1/graphql`, ORIGIN), '/hasura/v1/graphql');
+    assert.equal(sameOriginPath(`${ORIGIN}/api/data/changes`, ORIGIN), '/api/data/changes');
     assert.equal(sameOriginPath(new URL('/api/x#y', ORIGIN), ORIGIN), '/api/x');
   });
 
@@ -50,7 +50,7 @@ describe('withAuthorization', () => {
   });
 
   it('names the active project by its id, as it is', () => {
-    const headers = withAuthorization('/hasura/v1/graphql', undefined, 'nms_t', ORIGIN, ALPHA);
+    const headers = withAuthorization('/api/data/changes', undefined, 'nms_t', ORIGIN, ALPHA);
     assert.equal(headers.get('X-Nemesis-Project'), ALPHA);
   });
 

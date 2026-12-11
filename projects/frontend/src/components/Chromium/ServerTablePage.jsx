@@ -5,15 +5,15 @@ import { Download } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
-  buildHasuraOrderBy, buildHasuraWhere, cellValue, paramsFromQuery, queryFromParams, unmatchableFilters,
-} from './hasuraTableQuery';
-import { exportHasuraTableToCsv, summarizeHasuraColumn, useHasuraTable } from './useHasuraTable';
+  buildServerOrderBy, buildServerWhere, cellValue, paramsFromQuery, queryFromParams, unmatchableFilters,
+} from './serverTableQuery';
+import { exportServerTableToCsv, summarizeServerColumn, useServerTable } from './useServerTable';
 
 const PAGE_SIZES = [100, 250, 500, 1000];
 const DEFAULT_PAGE_SIZE = 250;
 
 /**
- * @typedef {import('./hasuraTableQuery').QueryColumn & {
+ * @typedef {import('./serverTableQuery').QueryColumn & {
  *   width?: number, hidden?: boolean, mono?: boolean, placeholder?: string,
  *   link?: (value: string) => string,
  * }} PageColumn
@@ -21,9 +21,9 @@ const DEFAULT_PAGE_SIZE = 250;
  * `placeholder` (muted text for an empty cell, e.g. "Not decrypted"; copies as empty), `link` (the cell links
  * to that route, e.g. the originating file). Booleans show as Yes/No badges.
  */
-/** @typedef {import('./hasuraTableQuery').TableQuery} TableQuery */
+/** @typedef {import('./serverTableQuery').TableQuery} TableQuery */
 
-/** @param {{value: import('./hasuraTableQuery').HasuraScalar}} props */
+/** @param {{value: import('./serverTableQuery').Scalar}} props */
 const YesNoBadge = ({ value }) => (
   <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${
     value === 'Yes'
@@ -35,19 +35,19 @@ const YesNoBadge = ({ value }) => (
 );
 
 /**
- * A server-paged Hasura table (the Chromium and DPAPI lists) on the shared data table: search, per-column
+ * A server-paged table (the Chromium and DPAPI lists) on the shared data table: search, per-column
  * filters, sorting, column show/hide and resizing, cell copy and per-column summaries, all run by the database.
  * The query lives in the URL (`q`, one parameter per filtered column, `sort_column`/`sort_direction`) so a
  * filtered view can be linked to. With `csv`, a Download CSV button exports every matching row; it goes to the
  * parent's tab bar through `renderActions` when given, else into the table toolbar.
  * @param {{table: string, columns: PageColumn[], defaultSort: {field: string, desc: boolean}, keyField?: string,
  *   label: string, emptyMessage: string,
- *   csv?: {headers: string[], toCsvRow: (record: import('./hasuraTableQuery').HasuraRow) => (string | number | boolean)[],
+ *   csv?: {headers: string[], toCsvRow: (record: import('./serverTableQuery').Row) => (string | number | boolean)[],
  *     filename: () => string,
  *     extraFields?: string[]},
  *   renderActions?: (node: any) => void}} props
  */
-const HasuraTablePage = ({ table, columns, defaultSort, keyField = 'id', label, emptyMessage, csv, renderActions }) => {
+const ServerTablePage = ({ table, columns, defaultSort, keyField = 'id', label, emptyMessage, csv, renderActions }) => {
   const [searchParams, setSearchParams] = useSearchParams();
   const [initialQuery] = useState(() => queryFromParams(searchParams, columns, defaultSort));
   const [query, setQuery] = useState(/** @type {TableQuery} */ (initialQuery));
@@ -63,25 +63,23 @@ const HasuraTablePage = ({ table, columns, defaultSort, keyField = 'id', label, 
   }, [query, columns, setSearchParams]);
 
   const fields = useMemo(
-    () => [...new Set([keyField, ...columns.map(c => c.field), ...(csv?.extraFields ?? [])])].join(' '),
+    () => [...new Set([keyField, ...columns.map(c => c.field), ...(csv?.extraFields ?? [])])],
     [keyField, columns, csv],
   );
-  const where = useMemo(() => buildHasuraWhere(columns, query, keyField), [columns, query, keyField]);
-  const orderBy = useMemo(() => buildHasuraOrderBy(columns, query.sorting, defaultSort, keyField), [columns, query, defaultSort, keyField]);
-  const { records, totalCount, isLoading, error } = useHasuraTable({
+  const where = useMemo(() => buildServerWhere(columns, query, keyField), [columns, query, keyField]);
+  const orderBy = useMemo(() => buildServerOrderBy(columns, query.sorting, defaultSort, keyField), [columns, query, defaultSort, keyField]);
+  const { records, totalCount, isLoading, error } = useServerTable({
     table, label, fields, where, orderBy, currentPage: page, pageSize,
   });
 
   const columnNames = useMemo(() => columns.map(c => c.label), [columns]);
   const rows = useMemo(() => records.map(r => columns.map(c => cellValue(c, r[c.field]))), [records, columns]);
-  const rowsRef = useRef(rows);
-  useEffect(() => { rowsRef.current = rows; }, [rows]);
   const initialWidths = useMemo(() => columns.map(c => c.width), [columns]);
   const defaultHidden = useMemo(() => columns.flatMap((c, i) => (c.hidden ? [i] : [])), [columns]);
 
   const renderCell = useCallback((/** @type {unknown} */ cell, /** @type {number} */ colIndex) => {
     // Cells are the cellValue()s built into `rows` above
-    const value = /** @type {import('./hasuraTableQuery').HasuraScalar} */ (cell);
+    const value = /** @type {import('./serverTableQuery').Scalar} */ (cell);
     const c = columns[colIndex];
     if (c.type === 'bool') return <YesNoBadge value={value} />;
     const empty = value === null || value === undefined || value === '';
@@ -98,7 +96,7 @@ const HasuraTablePage = ({ table, columns, defaultSort, keyField = 'id', label, 
 
   const onQueryChange = useCallback((/** @type {TableQuery} */ q) => { setQuery(q); setPage(1); }, []);
   const summarize = useCallback(
-    (/** @type {number} */ colIndex, /** @type {TableQuery} */ q) => summarizeHasuraColumn({ table, columns, colIndex, query: q, keyField, pageRows: rowsRef.current }),
+    (/** @type {number} */ colIndex, /** @type {TableQuery} */ q) => summarizeServerColumn({ table, columns, colIndex, query: q, keyField }),
     [table, columns, keyField],
   );
   const manual = useMemo(() => ({ totalRows: totalCount, loading: isLoading, onQueryChange, summarize }), [totalCount, isLoading, onQueryChange, summarize]);
@@ -117,7 +115,7 @@ const HasuraTablePage = ({ table, columns, defaultSort, keyField = 'id', label, 
     setExportError(null);
     try {
       // Stream ALL rows matching the current filters in chunks (tables can hold millions of rows)
-      const exported = await exportHasuraTableToCsv({
+      const exported = await exportServerTableToCsv({
         table, fields, where, orderBy,
         headers: csv.headers,
         toCsvRow: csv.toCsvRow,
@@ -201,4 +199,4 @@ const HasuraTablePage = ({ table, columns, defaultSort, keyField = 'id', label, 
   );
 };
 
-export default HasuraTablePage;
+export default ServerTablePage;

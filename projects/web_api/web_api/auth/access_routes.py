@@ -345,8 +345,7 @@ def update_project_grant(
     "/projects/{project_id}/grants/{grant_id}",
     tags=["projects"],
     summary="Revoke a grant",
-    description="Takes effect on the holder's next request, including queries and subscriptions that are already "
-    "open. The grant stays in the history.",
+    description="Takes effect on the holder's next request. The grant stays in the history.",
     status_code=204,
     dependencies=_MEMBERS,
 )

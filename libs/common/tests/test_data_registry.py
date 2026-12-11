@@ -57,7 +57,7 @@ def test_copied_projects_have_the_trigger_that_copies_them():
     from_finding = {t.name for t in PROJECT_DATA if t.project_from is ProjectFrom.FINDING}
     assert trigger_tables("a_set_project", "set_project_from_file") == from_file
     assert trigger_tables("a_set_project", "set_project_from_finding") == from_finding
-    # On insert and on any update of the column: Hasura's update permissions cover every column
+    # On insert and on any update of the column: a row may not move to another project
     assert SCHEMA.count("TRIGGER a_set_project BEFORE INSERT OR UPDATE OF project_id ON") == 2
     assert "TRIGGER a_set_project BEFORE INSERT ON" not in SCHEMA
     for table in (*from_file, *from_finding):

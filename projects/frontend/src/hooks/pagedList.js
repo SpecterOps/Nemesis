@@ -1,14 +1,15 @@
-import { apiFetch, httpError } from '../utils/api.js';
-// Shared helpers for the server-paginated Files / Findings lists: Hasura paging and keyboard
+import { tableRows } from '../utils/data.js';
+
+// Shared helpers for the server-paginated Files / Findings lists: paging through web-api's table rows and keyboard
 // paging (PageUp / PageDown) math.
 
 /**
- * A Hasura `<table>_bool_exp` condition
+ * A filter condition for a table's rows (utils/data.js)
  * @typedef {Record<string, unknown>} BoolExp
  */
 /**
- * A Hasura order_by: a direction, a column (or relation) to its order, or a list of those. The list is its own
- * typedef: written inline, tsc rejects the recursion.
+ * A sort: a direction, a column (or relation) to its order, or a list of those. The list is its own typedef: written
+ * inline, tsc rejects the recursion.
  * @typedef {string | OrderByList | { [column: string]: OrderBy }} OrderBy
  * @typedef {OrderBy[]} OrderByList
  */
@@ -17,26 +18,7 @@ import { apiFetch, httpError } from '../utils/api.js';
  * @typedef {{ tagName?: string, isContentEditable?: boolean, closest?: (selector: string) => unknown }} TargetLike
  */
 
-/**
- * POST a GraphQL query to Hasura and return its `data` (shaped by the query).
- * @param {string} query
- * @param {Record<string, unknown>} [variables]
- * @param {AbortSignal} [signal]
- */
-export const hasuraRequest = async (query, variables, signal) => {
-  const response = await apiFetch('/hasura/v1/graphql', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ query, variables }),
-    signal,
-  });
-  if (!response.ok) throw await httpError(response);
-  const result = await response.json();
-  if (result.errors) throw new Error(result.errors[0].message);
-  return result.data;
-};
+export { forEachIdChunk } from '../utils/data.js';
 
 /** @type {Record<string, string>} */
 const REVERSED = {
@@ -49,7 +31,7 @@ const REVERSED = {
 };
 
 /**
- * Exact reverse of a Hasura order_by (including nulls placement)
+ * Exact reverse of a sort (including nulls placement)
  * @param {OrderBy} orderBy
  * @returns {OrderBy}
  */
@@ -66,20 +48,18 @@ export const reverseOrderBy = (orderBy) => {
  *
  * @param {object} args
  * @param {string} args.table
- * @param {string} args.fields
+ * @param {string[]} args.columns
  * @param {BoolExp} args.where
  * @param {OrderBy} args.orderBy
  * @param {number} args.offset
  * @param {number} args.limit
  * @param {number} [args.knownTotal]
  * @param {boolean} [args.withCount]
- * @param {string} [args.varDefs]
- * @param {Record<string, unknown>} [args.vars]
  * @param {AbortSignal} [args.signal]
  * @returns {Promise<{rows: any[], total: number | undefined}>}
  */
 export const fetchPage = async ({
-  table, fields, where, orderBy, offset, limit, knownTotal, withCount, varDefs = '', vars = {}, signal,
+  table, columns, where, orderBy, offset, limit, knownTotal, withCount, signal,
 }) => {
   let reverse = false;
   let qOffset = offset;
@@ -90,18 +70,12 @@ export const fetchPage = async ({
     qOffset = knownTotal - end;
     qLimit = end - offset;
   }
-  const query = `
-    query PagedList($where: ${table}_bool_exp!, $order_by: [${table}_order_by!], $limit: Int!, $offset: Int!${varDefs}) {
-      ${withCount ? `total: ${table}_aggregate(where: $where) { aggregate { count } }` : ''}
-      rows: ${table}(where: $where, order_by: $order_by, limit: $limit, offset: $offset) { ${fields} }
-    }`;
-  const data = await hasuraRequest(
-    query,
-    { where, order_by: reverse ? reverseOrderBy(orderBy) : orderBy, limit: qLimit, offset: qOffset, ...vars },
-    signal,
-  );
+  const sort = /** @type {import('../utils/data.js').OrderBy} */ (reverse ? reverseOrderBy(orderBy) : orderBy);
+  const data = await tableRows(table, {
+    where, orderBy: sort, limit: qLimit, offset: qOffset, columns, count: !!withCount, signal,
+  });
   const rows = reverse ? [...data.rows].reverse() : data.rows;
-  return { rows, total: withCount ? data.total.aggregate.count : undefined };
+  return { rows, total: withCount ? data.total : undefined };
 };
 
 /**
@@ -201,39 +175,4 @@ export const jumpSelection = ({ page, index, step, total, pageSize }) => {
   const current = (page - 1) * pageSize + Math.max(0, index);
   const target = Math.min(Math.max(0, current + step), Math.max(0, total - 1));
   return { page: Math.floor(target / pageSize) + 1, index: target % pageSize };
-};
-
-// Visit every id matching `where` in `idField` order, `chunkSize` ids at a time (keyset paging,
-// so rows that stop matching once a chunk is processed don't shift later chunks). Calls
-// `onChunk(ids)` and awaits it before fetching the next chunk; resolves to the number of ids.
-/**
- * @param {object} args
- * @param {string} args.table
- * @param {string} args.idField
- * @param {BoolExp} args.where
- * @param {number} [args.chunkSize]
- * @param {(ids: any[]) => Promise<unknown>} args.onChunk
- * @param {AbortSignal} [args.signal]
- * @returns {Promise<number>}
- */
-export const forEachIdChunk = async ({ table, idField, where, chunkSize = 2000, onChunk, signal }) => {
-  /** @type {unknown} */
-  let last = null;
-  let done = 0;
-  for (;;) {
-    const chunkWhere = last === null ? where : { _and: [where, { [idField]: { _gt: last } }] };
-    const data = await hasuraRequest(
-      `query ChunkIds($where: ${table}_bool_exp!, $limit: Int!) {
-        ${table}(where: $where, order_by: { ${idField}: asc }, limit: $limit) { ${idField} }
-      }`,
-      { where: chunkWhere, limit: chunkSize },
-      signal,
-    );
-    const ids = data[table].map((/** @type {Record<string, unknown>} */ r) => r[idField]);
-    if (ids.length === 0) return done;
-    await onChunk(ids);
-    done += ids.length;
-    last = ids[ids.length - 1];
-    if (ids.length < chunkSize) return done;
-  }
 };

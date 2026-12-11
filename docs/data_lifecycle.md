@@ -77,7 +77,6 @@ How that is kept:
 | LiteLLM | No prompts or responses in its spend logs (`store_prompts_in_spend_logs: false`), no rows for failed requests (`disable_error_logs: true`), none in its own logs (`turn_off_message_logging`, `redact_messages_in_exceptions`). |
 | Traefik access log | Request headers (`Authorization`, cookies, `X-Nemesis-Project`) and the request path (query strings can name files) are dropped; the router, method, status and timings are kept. Downloads carry the object id only: the browser names the saved file itself. |
 | frontend (nginx) | No access log. |
-| Hasura | Only `startup` and `webhook-log`: query, HTTP and websocket logs carry GraphQL variables. |
 | PostgreSQL | Errors without DETAIL (a failing row's values) and without the failing statement (`log_error_verbosity=terse`, `log_min_error_statement=panic`). |
 | uvicorn (development) | Access log lines without query strings; a path segment after `/projects/` that isn't a project id is replaced by `{project}`. |
 
@@ -121,7 +120,7 @@ accounts whose tokens AI clients use, or switch the tools off in the project. Th
 
 **Anything already sent out is outside this guarantee:** what an LLM provider, an alert channel, a validation API or
 an outside MCP server or an MCP client received is theirs to keep or delete. So are the results of reads that span several projects
-(the API and GraphQL answer them; Nemesis stores none), once an analyst or a script has taken them out of Nemesis.
+(the API answers them; Nemesis stores none), once an analyst or a script has taken them out of Nemesis.
 The egress proxy logs the destination host of each outbound connection (for secret validation, a host may come from
 the scanned data).
 

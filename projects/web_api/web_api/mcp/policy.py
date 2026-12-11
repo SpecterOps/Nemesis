@@ -1,6 +1,6 @@
 """Which MCP tools a caller may see and call, and what happens to a write (the permissions are listed in docs/mcp.md).
 
-Every tool needs the existing Nemesis permission its REST route or Hasura permission uses, so MCP never grants more
+Every tool needs the existing Nemesis permission its REST route uses, so MCP never grants more
 than the rest of the product. A tool the caller holds the permission for in no project is left out of `tools/list`
 and refused if called anyway (server.py does both, from this table). Permissions are held per project, through
 grants (with the tool switched on there): a read reaches the projects where the caller holds it, a write the one
@@ -61,7 +61,7 @@ def _write(permission: Permission) -> ToolPolicy:
 
 
 # A tool can only be registered once it has an entry here (server.py), so a tool can't ship without stating
-# who may call it. Each tool needs the permission its REST route or GraphQL table needs (docs/mcp.md):
+# who may call it. Each tool needs the permission its REST route or data table needs (docs/mcp.md):
 # - a read tool is listed and callable while the caller holds its permissions in at least one project; what it reads
 #   spans every project where they do, row-level security keeping each row to its own project and permission;
 # - a write tool likewise, and each call then needs the permission in the one project it writes to

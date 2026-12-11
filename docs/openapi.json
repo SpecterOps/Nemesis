@@ -233,32 +233,6 @@
         }
       }
     },
-    "/auth/hasura": {
-      "get": {
-        "tags": [
-          "auth"
-        ],
-        "summary": "Who a GraphQL request acts as",
-        "description": "Hasura's authentication hook: Hasura calls it with the caller's Authorization header for every request and every new subscription connection, and applies the answer to its row filters.",
-        "operationId": "hasura_session_auth_hasura_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "type": "object",
-                  "title": "Response Hasura Session Auth Hasura Get"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/auth/password": {
       "put": {
         "tags": [
@@ -1255,6 +1229,33 @@
         }
       }
     },
+    "/projects/alert-destination-options": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "The alert providers a project's finding alerts may go to",
+        "description": "The providers the deployment allows (PROJECT_ALERT_PROVIDERS), each with its configuration methods, their fields and, for a self-hosted provider, its approved servers (PROJECT_ALERT_SERVERS). For those who create projects or switch a project's tools.",
+        "operationId": "alert_destination_options_projects_alert_destination_options_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array",
+                  "title": "Response Alert Destination Options Projects Alert Destination Options Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/system/project-expunges": {
       "get": {
         "tags": [
@@ -1544,6 +1545,101 @@
         }
       }
     },
+    "/projects/{project_id}/alert-destination": {
+      "put": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Send a project's finding alerts to its own destination",
+        "description": "Instead of the deployment's alert channels, while alert notifications are on in the project. The destination is write-only: it is never shown again, only whether one is set. Needs project:ManageTools.",
+        "operationId": "set_alert_destination_projects__project_id__alert_destination_put",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DestinationInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Send a project's finding alerts to the deployment's channels again",
+        "operationId": "clear_alert_destination_projects__project_id__alert_destination_delete",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/projects/{project_id}/grants": {
       "get": {
         "tags": [
@@ -1723,7 +1819,7 @@
           "projects"
         ],
         "summary": "Revoke a grant",
-        "description": "Takes effect on the holder's next request, including queries and subscriptions that are already open. The grant stays in the history.",
+        "description": "Takes effect on the holder's next request. The grant stays in the history.",
         "operationId": "revoke_project_grant_projects__project_id__grants__grant_id__delete",
         "parameters": [
           {
@@ -3284,6 +3380,1471 @@
                 "schema": {
                   "$ref": "#/components/schemas/TransformUploadResponse"
                 }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/data/tables/{table}/rows": {
+      "post": {
+        "tags": [
+          "data"
+        ],
+        "summary": "A page of a table's rows",
+        "description": "The rows of TABLE matching `where`, sorted by `order_by` (then the key) and paged; with `count`, also how many rows match. Only the rows of the caller's projects exist for the query.",
+        "operationId": "table_rows_data_tables__table__rows_post",
+        "parameters": [
+          {
+            "name": "table",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Table"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RowsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Table Rows Data Tables  Table  Rows Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/data/tables/{table}/count": {
+      "post": {
+        "tags": [
+          "data"
+        ],
+        "summary": "How many of a table's rows match a filter",
+        "operationId": "table_count_data_tables__table__count_post",
+        "parameters": [
+          {
+            "name": "table",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Table"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CountRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer"
+                  },
+                  "title": "Response Table Count Data Tables  Table  Count Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/data/tables/{table}/summary": {
+      "post": {
+        "tags": [
+          "data"
+        ],
+        "summary": "Summary of one column over the rows matching a filter",
+        "description": "Rows, empty cells, distinct values, min/max/average of a number column, and its most common values.",
+        "operationId": "table_summary_data_tables__table__summary_post",
+        "parameters": [
+          {
+            "name": "table",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Table"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SummaryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Table Summary Data Tables  Table  Summary Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/data/changes": {
+      "get": {
+        "tags": [
+          "data"
+        ],
+        "summary": "Markers of the latest changes",
+        "description": "The newest file, finding, triage entry and file view, and the containers being processed, in the caller's projects: a page reloads when one of them moves.",
+        "operationId": "changes_data_changes_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Changes Data Changes Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/data/files/{object_id}": {
+      "get": {
+        "tags": [
+          "data"
+        ],
+        "summary": "A file, with its enrichments and transforms",
+        "description": "`derived_transforms` are the transforms of the given types (`derived_types`) of the files derived from this one.",
+        "operationId": "file_details_data_files__object_id__get",
+        "parameters": [
+          {
+            "name": "object_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Object Id"
+            }
+          },
+          {
+            "name": "derived_types",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "default": [],
+              "title": "Derived Types"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response File Details Data Files  Object Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/data/files/{object_id}/transforms": {
+      "get": {
+        "tags": [
+          "data"
+        ],
+        "summary": "A file's transforms, and when the file last changed",
+        "operationId": "file_transforms_data_files__object_id__transforms_get",
+        "parameters": [
+          {
+            "name": "object_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Object Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response File Transforms Data Files  Object Id  Transforms Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/data/files/{object_id}/enrichments/{enrichment_id}": {
+      "get": {
+        "tags": [
+          "data"
+        ],
+        "summary": "The result of one of a file's enrichments",
+        "operationId": "enrichment_result_data_files__object_id__enrichments__enrichment_id__get",
+        "parameters": [
+          {
+            "name": "object_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Object Id"
+            }
+          },
+          {
+            "name": "enrichment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Enrichment Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Enrichment Result Data Files  Object Id  Enrichments  Enrichment Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/data/files/{object_id}/workflows": {
+      "get": {
+        "tags": [
+          "data"
+        ],
+        "summary": "The enrichment workflows of a file",
+        "operationId": "file_workflows_data_files__object_id__workflows_get",
+        "parameters": [
+          {
+            "name": "object_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Object Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response File Workflows Data Files  Object Id  Workflows Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/data/files/{object_id}/feedback": {
+      "get": {
+        "tags": [
+          "data"
+        ],
+        "summary": "The feedback left on a file",
+        "operationId": "file_feedback_data_files__object_id__feedback_get",
+        "parameters": [
+          {
+            "name": "object_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Object Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response File Feedback Data Files  Object Id  Feedback Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "data"
+        ],
+        "summary": "Leave (or replace) feedback on a file",
+        "operationId": "put_file_feedback_data_files__object_id__feedback_put",
+        "parameters": [
+          {
+            "name": "object_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Object Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Feedback"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Put File Feedback Data Files  Object Id  Feedback Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/data/files/{object_id}/tags": {
+      "put": {
+        "tags": [
+          "data"
+        ],
+        "summary": "Set a file's tags",
+        "operationId": "put_file_tags_data_files__object_id__tags_put",
+        "parameters": [
+          {
+            "name": "object_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Object Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FileTags"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Put File Tags Data Files  Object Id  Tags Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/data/files/views": {
+      "post": {
+        "tags": [
+          "data"
+        ],
+        "summary": "Mark files viewed by the caller",
+        "description": "Only files of projects where the caller holds files:MarkViewed are marked; the answer says how many.",
+        "operationId": "mark_viewed_data_files_views_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FileViews"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "integer"
+                  },
+                  "type": "object",
+                  "title": "Response Mark Viewed Data Files Views Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/data/file-tags": {
+      "get": {
+        "tags": [
+          "data"
+        ],
+        "summary": "Every tag name",
+        "operationId": "file_tags_data_file_tags_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array",
+                  "title": "Response File Tags Data File Tags Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "data"
+        ],
+        "summary": "Add a tag name",
+        "operationId": "add_file_tag_data_file_tags_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewTag"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object",
+                  "title": "Response Add File Tag Data File Tags Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/data/file-listings/statuses": {
+      "post": {
+        "tags": [
+          "data"
+        ],
+        "summary": "Collection status of paths in a source's file listing",
+        "description": "`paths` are lower-case (file_listings.path_lower).",
+        "operationId": "listing_statuses_data_file_listings_statuses_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ListingStatuses"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array",
+                  "title": "Response Listing Statuses Data File Listings Statuses Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/data/file-linkings/{linking_id}": {
+      "delete": {
+        "tags": [
+          "data"
+        ],
+        "summary": "Delete a link between files",
+        "operationId": "delete_linking_data_file_linkings__linking_id__delete",
+        "parameters": [
+          {
+            "name": "linking_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Linking Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/data/findings/{finding_id}": {
+      "get": {
+        "tags": [
+          "data"
+        ],
+        "summary": "A finding, with its file and latest triage entry",
+        "operationId": "finding_data_findings__finding_id__get",
+        "parameters": [
+          {
+            "name": "finding_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Finding Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Finding Data Findings  Finding Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/data/findings/triage": {
+      "post": {
+        "tags": [
+          "data"
+        ],
+        "summary": "Triage findings",
+        "description": "Records the caller's triage of each finding. 403, and nothing recorded, when the caller may not triage one of them; 404 when one is not theirs to see.",
+        "operationId": "triage_data_findings_triage_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Triage"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "integer"
+                  },
+                  "type": "object",
+                  "title": "Response Triage Data Findings Triage Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/data/search": {
+      "post": {
+        "tags": [
+          "data"
+        ],
+        "summary": "Full-text search of the files' text",
+        "description": "Patterns are LIKE patterns. The newest matching files first, one chunk each.",
+        "operationId": "search_data_search_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Search"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array",
+                  "title": "Response Search Data Search Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/data/timeline/files": {
+      "get": {
+        "tags": [
+          "data"
+        ],
+        "summary": "Submitted files per interval",
+        "description": "Files submitted (not derived from another) in [start, end), counted per `bucket` from `start`.",
+        "operationId": "files_timeline_data_timeline_files_get",
+        "parameters": [
+          {
+            "name": "start",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time",
+              "title": "Start"
+            }
+          },
+          {
+            "name": "end",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time",
+              "title": "End"
+            }
+          },
+          {
+            "name": "bucket",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "5m",
+                "1h",
+                "1d"
+              ],
+              "type": "string",
+              "default": "1h",
+              "title": "Bucket"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response Files Timeline Data Timeline Files Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/data/yara-rules": {
+      "get": {
+        "tags": [
+          "data"
+        ],
+        "summary": "The Yara rules (without their text)",
+        "operationId": "yara_rules_data_yara_rules_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array",
+                  "title": "Response Yara Rules Data Yara Rules Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "data"
+        ],
+        "summary": "Add a Yara rule",
+        "operationId": "add_yara_rule_data_yara_rules_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewYaraRule"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Add Yara Rule Data Yara Rules Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/data/yara-rules/{name}": {
+      "get": {
+        "tags": [
+          "data"
+        ],
+        "summary": "A Yara rule, with its text",
+        "operationId": "yara_rule_data_yara_rules__name__get",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Yara Rule Data Yara Rules  Name  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "data"
+        ],
+        "summary": "Change a Yara rule",
+        "operationId": "change_yara_rule_data_yara_rules__name__patch",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/YaraRuleChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer"
+                  },
+                  "title": "Response Change Yara Rule Data Yara Rules  Name  Patch"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/data/agent-prompts/{name}": {
+      "get": {
+        "tags": [
+          "data"
+        ],
+        "summary": "An agent's prompt",
+        "operationId": "agent_prompt_data_agent_prompts__name__get",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Agent Prompt Data Agent Prompts  Name  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "data"
+        ],
+        "summary": "Set an agent's prompt",
+        "operationId": "put_agent_prompt_data_agent_prompts__name__put",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentPrompt"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Put Agent Prompt Data Agent Prompts  Name  Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/data/alert-settings": {
+      "get": {
+        "tags": [
+          "data"
+        ],
+        "summary": "The alert settings",
+        "operationId": "alert_settings_data_alert_settings_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Alert Settings Data Alert Settings Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "data"
+        ],
+        "summary": "Change the alert settings",
+        "description": "Only the settings given change.",
+        "operationId": "change_alert_settings_data_alert_settings_patch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlertSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Change Alert Settings Data Alert Settings Patch"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/data/symbol-stores": {
+      "get": {
+        "tags": [
+          "data"
+        ],
+        "summary": "The symbol stores",
+        "operationId": "symbol_stores_data_symbol_stores_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array",
+                  "title": "Response Symbol Stores Data Symbol Stores Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "data"
+        ],
+        "summary": "Add a symbol store",
+        "operationId": "add_symbol_store_data_symbol_stores_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SymbolStore"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Add Symbol Store Data Symbol Stores Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/data/symbol-stores/{name}": {
+      "patch": {
+        "tags": [
+          "data"
+        ],
+        "summary": "Change a symbol store",
+        "operationId": "change_symbol_store_data_symbol_stores__name__patch",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SymbolStoreChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Change Symbol Store Data Symbol Stores  Name  Patch"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "data"
+        ],
+        "summary": "Delete a symbol store",
+        "operationId": "delete_symbol_store_data_symbol_stores__name__delete",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
               }
             }
           },
@@ -6149,6 +7710,131 @@
         ],
         "title": "ActiveWorkflowDetail"
       },
+      "AgentPrompt": {
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Prompt"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          }
+        },
+        "type": "object",
+        "required": [
+          "prompt"
+        ],
+        "title": "AgentPrompt"
+      },
+      "AlertSettings": {
+        "properties": {
+          "alerting_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alerting Enabled"
+          },
+          "minimum_severity": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Minimum Severity"
+          },
+          "category_excluded": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category Excluded"
+          },
+          "category_included": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category Included"
+          },
+          "file_path_excluded_regex": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Path Excluded Regex"
+          },
+          "file_path_included_regex": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Path Included Regex"
+          },
+          "llm_triage_values_to_alert": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Llm Triage Values To Alert"
+          }
+        },
+        "type": "object",
+        "title": "AlertSettings"
+      },
       "AuthConfigResponse": {
         "properties": {
           "local_login": {
@@ -6939,6 +8625,24 @@
         ],
         "title": "ContainerSubmissionResponse"
       },
+      "CountRequest": {
+        "properties": {
+          "where": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Where"
+          }
+        },
+        "type": "object",
+        "title": "CountRequest"
+      },
       "CreateConnectorRequest": {
         "properties": {
           "name": {
@@ -7209,6 +8913,17 @@
             ],
             "title": "Tools",
             "description": "Tools switched on or off in the project (GET /workspaces lists them). Tools left out take their default: on, unless the tool sends data outside Nemesis."
+          },
+          "alert_destination": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DestinationInput"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where the project's finding alerts go instead of the deployment's channels (GET /projects/alert-destination-options lists the providers). Write-only: never shown again"
           }
         },
         "additionalProperties": false,
@@ -7838,6 +9553,46 @@
         ],
         "title": "DecompilersResponse"
       },
+      "DestinationInput": {
+        "properties": {
+          "provider": {
+            "type": "string",
+            "title": "Provider"
+          },
+          "mode": {
+            "type": "string",
+            "title": "Mode"
+          },
+          "server": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Server"
+          },
+          "fields": {
+            "additionalProperties": {
+              "type": "string",
+              "format": "password",
+              "writeOnly": true
+            },
+            "type": "object",
+            "title": "Fields"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "provider",
+          "mode",
+          "fields"
+        ],
+        "title": "DestinationInput"
+      },
       "DomainBackupKeyCredential": {
         "properties": {
           "type": {
@@ -8091,6 +9846,41 @@
         ],
         "title": "FailedWorkflowsResponse"
       },
+      "Feedback": {
+        "properties": {
+          "missing_parser": {
+            "type": "boolean",
+            "title": "Missing Parser"
+          },
+          "missing_file_viewer": {
+            "type": "boolean",
+            "title": "Missing File Viewer"
+          },
+          "sensitive_info_not_detected": {
+            "type": "boolean",
+            "title": "Sensitive Info Not Detected"
+          },
+          "comments": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 10000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comments"
+          }
+        },
+        "type": "object",
+        "required": [
+          "missing_parser",
+          "missing_file_viewer",
+          "sensitive_info_not_detected"
+        ],
+        "title": "Feedback"
+      },
       "FileProjectResponse": {
         "properties": {
           "project_id": {
@@ -8110,6 +9900,42 @@
         ],
         "title": "FileProjectResponse",
         "description": "The project a file is in."
+      },
+      "FileTags": {
+        "properties": {
+          "file_tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "title": "File Tags"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file_tags"
+        ],
+        "title": "FileTags"
+      },
+      "FileViews": {
+        "properties": {
+          "object_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 2000,
+            "minItems": 1,
+            "title": "Object Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "object_ids"
+        ],
+        "title": "FileViews"
       },
       "FileWithMetadataResponse": {
         "properties": {
@@ -8689,6 +10515,34 @@
         ],
         "title": "LLMSynthesisResponse"
       },
+      "ListingStatuses": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Project Id"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 5000,
+            "title": "Paths"
+          }
+        },
+        "type": "object",
+        "required": [
+          "project_id",
+          "source",
+          "paths"
+        ],
+        "title": "ListingStatuses"
+      },
       "LoginRequest": {
         "properties": {
           "username": {
@@ -8978,6 +10832,64 @@
         ],
         "title": "MyProjectResponse",
         "description": "A project the caller has access to now, with what they may do there."
+      },
+      "NewTag": {
+        "properties": {
+          "tag_name": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Tag Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "tag_name"
+        ],
+        "title": "NewTag"
+      },
+      "NewYaraRule": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "content": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Content"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "default": true
+          },
+          "alert_enabled": {
+            "type": "boolean",
+            "title": "Alert Enabled",
+            "default": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "content"
+        ],
+        "title": "NewYaraRule"
       },
       "NtlmHashCredentialKey": {
         "properties": {
@@ -9281,6 +11193,11 @@
             ],
             "title": "Access Ends At",
             "description": "When the caller's access ends (null: they have none now)"
+          },
+          "alert_destination_configured": {
+            "type": "boolean",
+            "title": "Alert Destination Configured",
+            "description": "Whether the project's finding alerts go to its own destination instead of the deployment's"
           }
         },
         "type": "object",
@@ -9298,7 +11215,8 @@
           "created_at",
           "members",
           "permissions",
-          "access_ends_at"
+          "access_ends_at",
+          "alert_destination_configured"
         ],
         "title": "ProjectResponse"
       },
@@ -9576,6 +11494,162 @@
           "retention_access_default"
         ],
         "title": "RoleResponse"
+      },
+      "RowsRequest": {
+        "properties": {
+          "where": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Where",
+            "description": "Filter (web_api.data.query), e.g. {'severity': {'_gte': 7}}"
+          },
+          "order_by": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Order By",
+            "description": "[{field: asc|desc|..._nulls_last}]"
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 2000.0,
+            "minimum": 0.0,
+            "title": "Limit",
+            "default": 100
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Offset",
+            "default": 0
+          },
+          "columns": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Columns",
+            "description": "Fields to return (default: every column)"
+          },
+          "count": {
+            "type": "boolean",
+            "title": "Count",
+            "description": "Also count every row the filter matches",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "RowsRequest"
+      },
+      "Search": {
+        "properties": {
+          "search_query": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Search Query"
+          },
+          "path_pattern": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path Pattern"
+          },
+          "source_pattern": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Pattern"
+          },
+          "agent_pattern": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Pattern"
+          },
+          "start_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Date"
+          },
+          "end_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Date"
+          },
+          "max_results": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 1.0,
+            "title": "Max Results",
+            "default": 100
+          }
+        },
+        "type": "object",
+        "required": [
+          "search_query"
+        ],
+        "title": "Search"
       },
       "SessionResponse": {
         "properties": {
@@ -9856,6 +11930,158 @@
           "disks"
         ],
         "title": "StorageStatusResponse"
+      },
+      "SummaryRequest": {
+        "properties": {
+          "where": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Where"
+          },
+          "column": {
+            "type": "string",
+            "title": "Column"
+          },
+          "top": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Top",
+            "default": 10
+          }
+        },
+        "type": "object",
+        "required": [
+          "column"
+        ],
+        "title": "SummaryRequest"
+      },
+      "SymbolStore": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "default": false
+          },
+          "priority": {
+            "type": "integer",
+            "maximum": 100000.0,
+            "minimum": 0.0,
+            "title": "Priority",
+            "default": 100
+          },
+          "auth_type": {
+            "type": "string",
+            "enum": [
+              "none",
+              "basic",
+              "bearer"
+            ],
+            "title": "Auth Type",
+            "default": "none"
+          },
+          "auth_secret": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auth Secret"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "url"
+        ],
+        "title": "SymbolStore"
+      },
+      "SymbolStoreChange": {
+        "properties": {
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 100000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Priority"
+          },
+          "auth_type": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "basic",
+                  "bearer"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auth Type"
+          },
+          "auth_secret": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auth Secret",
+            "description": "'' clears it"
+          }
+        },
+        "type": "object",
+        "title": "SymbolStoreChange"
       },
       "SystemHealthResponse": {
         "properties": {
@@ -10182,6 +12408,47 @@
           "result"
         ],
         "title": "TransformUploadResponse"
+      },
+      "Triage": {
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/TriageEntry"
+            },
+            "type": "array",
+            "maxItems": 5000,
+            "minItems": 1,
+            "title": "Entries"
+          }
+        },
+        "type": "object",
+        "required": [
+          "entries"
+        ],
+        "title": "Triage"
+      },
+      "TriageEntry": {
+        "properties": {
+          "finding_id": {
+            "type": "integer",
+            "title": "Finding Id"
+          },
+          "value": {
+            "type": "string",
+            "enum": [
+              "true_positive",
+              "false_positive",
+              "needs_review"
+            ],
+            "title": "Value"
+          }
+        },
+        "type": "object",
+        "required": [
+          "finding_id",
+          "value"
+        ],
+        "title": "TriageEntry"
       },
       "UpdateConnectorRequest": {
         "properties": {
@@ -10876,6 +13143,35 @@
           "tools"
         ],
         "title": "WorkspaceResponse"
+      },
+      "YaraRuleChange": {
+        "properties": {
+          "content": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content"
+          },
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          }
+        },
+        "type": "object",
+        "title": "YaraRuleChange"
       }
     }
   },

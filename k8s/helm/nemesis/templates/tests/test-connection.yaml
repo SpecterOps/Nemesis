@@ -38,7 +38,6 @@ spec:
           {{- if eq .Values.storage.backend "seaweedfs" }}
           check "SeaweedFS S3"        seaweedfs           8333
           {{- end }}
-          check "Hasura"              hasura              8080
           check "Web API"             web-api             {{ .Values.webApi.port }}
           check "File Enrichment"     file-enrichment     {{ .Values.fileEnrichment.port }}
           check "Document Conversion" document-conversion {{ .Values.documentConversion.port }}

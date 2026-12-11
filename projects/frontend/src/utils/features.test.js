@@ -39,6 +39,5 @@ describe('hasToolFor', () => {
     assert.equal(hasToolFor(llmOnly, '/grafana/'), false);
     assert.equal(hasToolFor(NO_FEATURES, '/llm/'), false);
     assert.equal(hasToolFor(NO_FEATURES, '/llmx/'), true);
-    assert.equal(hasToolFor(NO_FEATURES, '/hasura/console/'), true);
   });
 });

@@ -1,4 +1,4 @@
-import { apiFetch } from '@/utils/api';
+import { dataJson } from '@/utils/data';
 import { reportFailure } from '@/utils/failure';
 import ErrorNotice from '@/components/shared/ErrorNotice';
 import { ChevronDown, FileText, Filter, Loader2, Search } from 'lucide-react';
@@ -18,7 +18,7 @@ const MAX_LISTED_LINE_NUMBERS = 20;
  *   timestamp: string}} SearchResult
  */
 /**
- * One search_documents row (a matched chunk) as Hasura returns it.
+ * One search result row (a matched chunk) as POST /api/data/search returns it.
  * @typedef {{object_id: string, chunk_number: number, content: string | null, file_name: string, path: string,
  *   extension: string | null, agent_id: string | null, source: string | null, timestamp: string}} SearchDocumentRow
  */
@@ -225,61 +225,21 @@ const DocumentSearch = () => {
           }
         }
 
-        const query = {
-          query: `
-            query SearchDocuments($searchQuery: String!, $pathPattern: String!, $sourcePattern: String!, $agentPattern: String!, $startDate: timestamptz, $endDate: timestamptz) {
-              search_documents(
-                args: {
-                  search_query: $searchQuery,
-                  path_pattern: $pathPattern,
-                  source_pattern: $sourcePattern,
-                  agent_pattern: $agentPattern,
-                  start_date: $startDate,
-                  end_date: $endDate,
-                  max_results: 100
-                }
-              ) {
-                object_id
-                chunk_number
-                content
-                file_name
-                path
-                extension
-                agent_id
-                source
-                timestamp
-              }
-            }
-          `,
-          variables: {
-            searchQuery: formatSearchQuery(debouncedQuery),
-            pathPattern: convertWildcardToLike(debouncedFilters.pathPattern),
-            sourcePattern: convertWildcardToLike(debouncedFilters.sourcePattern),
-            agentPattern: convertWildcardToLike(debouncedFilters.agentPattern),
-            startDate: startDate?.toISOString() || null,
-            endDate: endDate?.toISOString() || null
-          }
-        };
-
-        const response = await apiFetch('/hasura/v1/graphql', {
+        const rows = /** @type {SearchDocumentRow[]} */ (await dataJson('/search', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
+          body: {
+            search_query: formatSearchQuery(debouncedQuery),
+            path_pattern: convertWildcardToLike(debouncedFilters.pathPattern),
+            source_pattern: convertWildcardToLike(debouncedFilters.sourcePattern),
+            agent_pattern: convertWildcardToLike(debouncedFilters.agentPattern),
+            start_date: startDate?.toISOString() || null,
+            end_date: endDate?.toISOString() || null,
+            max_results: 100,
           },
-          body: JSON.stringify(query)
-        });
-
-        if (!response.ok) {
-          throw new Error(`Network response error: ${response.status}`);
-        }
-
-        const data = await response.json();
-        if (data.errors) {
-          throw new Error(data.errors[0].message);
-        }
+        }));
 
         const searchTerms = getSearchTerms(debouncedQuery);
-        const processedResults = data.data.search_documents.map((/** @type {SearchDocumentRow} */ result) => {
+        const processedResults = rows.map((result) => {
           const { snippet, matchedLineNumbers, totalMatches } = getContextSnippet(result.content ?? '', searchTerms);
 
           return {

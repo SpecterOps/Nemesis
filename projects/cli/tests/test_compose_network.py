@@ -415,7 +415,6 @@ PLACEHOLDERS = {
     "RABBITMQ_PASSWORD": "p",
     "S3_ACCESS_KEY": "a",
     "S3_SECRET_KEY": "s",
-    "HASURA_ADMIN_SECRET": "h",
     "LITELLM_ADMIN_PASSWORD": "l",
     "LITELLM_SALT_KEY": "sk-s",
     "NEMESIS_URL": "https://localhost:7443/",

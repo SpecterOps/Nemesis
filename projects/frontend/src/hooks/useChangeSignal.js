@@ -1,33 +1,28 @@
 import { useEffect, useRef } from 'react';
 
-import { getHasuraWsClient } from '@/utils/hasura';
+import { onChangesOf } from '@/utils/changes';
 
 /**
- * Subscribe to a few tiny aggregate queries (e.g. a table's max id / count) and call `onChange`
- * when any of their results changes, so a list can refetch just its current page instead of
- * streaming the whole result set. Calls are debounced (trailing) and spaced at least
- * `minIntervalMs` apart. The first result of each subscription only sets the baseline.
- *
- * `queries` must be stable strings (one root field each: Hasura subscriptions allow only one).
- * @param {string[]} queries
+ * Call `onChange` when one of the change markers named in `keys` moves (utils/changes.js: the newest file, finding,
+ * triage entry or file view, or the containers being processed), so a list can refetch just its current page.
+ * Calls are debounced (trailing) and spaced at least `minIntervalMs` apart. The first markers only set the baseline.
+ * @param {import('@/utils/changes').ChangeKey[]} keys
  * @param {() => void} onChange
  * @param {{ debounceMs?: number, minIntervalMs?: number, enabled?: boolean }} [options]
  */
-export const useChangeSignal = (queries, onChange, { debounceMs = 800, minIntervalMs = 2500, enabled = true } = {}) => {
+export const useChangeSignal = (keys, onChange, { debounceMs = 800, minIntervalMs = 2500, enabled = true } = {}) => {
   const onChangeRef = useRef(onChange);
-  // eslint-disable-next-line react-hooks/refs -- latest-value ref so the subscription never goes stale
+  // eslint-disable-next-line react-hooks/refs -- latest-value ref so the listener never goes stale
   onChangeRef.current = onChange;
-  const key = queries.join('\n');
+  const key = keys.join(',');
 
   useEffect(() => {
     if (!enabled) return undefined;
-    /** @type {Record<number, string>} */
-    const last = {};
     /** @type {ReturnType<typeof setTimeout> | null} */
     let timer = null;
     let lastFired = 0;
 
-    const schedule = () => {
+    const stop = onChangesOf(/** @type {import('@/utils/changes').ChangeKey[]} */ (key.split(',')), () => {
       if (timer) clearTimeout(timer);
       const wait = Math.max(debounceMs, lastFired + minIntervalMs - Date.now());
       timer = setTimeout(() => {
@@ -35,27 +30,11 @@ export const useChangeSignal = (queries, onChange, { debounceMs = 800, minInterv
         lastFired = Date.now();
         onChangeRef.current?.();
       }, wait);
-    };
-
-    const unsubscribers = queries.map((query, i) =>
-      getHasuraWsClient().subscribe(
-        { query },
-        {
-          next: ({ data }) => {
-            const value = JSON.stringify(data);
-            if (i in last && last[i] !== value) schedule();
-            last[i] = value;
-          },
-          error: (err) => console.error('Change-signal subscription error:', err),
-          complete: () => {},
-        },
-      ),
-    );
+    });
 
     return () => {
       if (timer) clearTimeout(timer);
-      unsubscribers.forEach((unsubscribe) => unsubscribe());
+      stop();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, enabled, debounceMs, minIntervalMs]);
 };

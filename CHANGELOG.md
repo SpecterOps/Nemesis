@@ -32,7 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Helm: NetworkPolicies, a ServiceAccount per app, `fileEnrichment.extraEnv`
 - User accounts with sign-in; a system role per account and project roles held through grants, seeded under five shared names (Operator, Manager, Pm, Support, Admin; Lead in projects) that can't be changed, plus custom roles of both kinds ([docs](docs/authentication.md))
 - Administrators never choose a password: a new local account or a reset gets a generated one, shown once to copy, which its user must replace at their next sign-in (`POST /api/users/{user_id}/password`)
-- Projects with grants: an account or group holds a project role in a project, or in every project (global access grants), from a start to an end date (never past the project's end, or its retention with retention access) and optionally into retention; a user sees only the data their grants give, in the UI, the API and GraphQL
+- Projects with grants: an account or group holds a project role in a project, or in every project (global access grants), from a start to an end date (never past the project's end, or its retention with retention access) and optionally into retention; a user sees only the data their grants give, in the UI and the API
 - A project's access history: every grant given, changed, revoked or removed, kept after its data is deleted; holders of `projects:ViewAll` still see such a project, its grants and history, read-only (`GET /api/projects?include_closed=true`)
 - `projects:ViewAll` (Admin, Support, Pm, Manager): every project's description, dates, members, tools and history, read-only, without its data
 - Deleting a project's data, now or by bringing its dates forward, needs `project:DeleteData` (Lead); `project:ManageDates` changes the dates otherwise
@@ -42,7 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tools switched on or off for the deployment and per project (File Triage: files, findings, credentials, reports, AI assistants); the AI assistants start off in new projects
 - File content needs `files:View`; saving a file (`download=true`) also `files:Download`
 - AI report synthesis is refused (`409 assistants_off`) while the AI assistants are off in a project the report reads
-- A file's findings count shows in GraphQL only to those who may list the project's findings
+- A file's findings count shows only to those who may list the project's findings
 - `GET /users/{user_id}/projects` lists the projects an account reaches, for its tokens' project choices
 - Projects have a start and an end date, both changeable until the data is being deleted, and a data retention (`DEFAULT_RAW_RETENTION_DAYS`); a project's data is deleted when its retention ends, or at once with **Delete project data now** ([docs](docs/housekeeping.md))
 - Banners warn before the active project ends and before its data is deleted
@@ -56,7 +56,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - API tokens (optionally limited to projects) and service accounts for the CLI, C2 connectors and scripts
 - Optional acceptance of access tokens issued by the identity provider (`OIDC_ACCEPT_ACCESS_TOKENS`)
 - Connectors: the chatbot can use outside MCP servers as the asking user (OAuth or a pasted token)
-- [Scripting](docs/scripting.md) docs: the REST and GraphQL APIs from your own code with an API token
+- [Scripting](docs/scripting.md) docs: the REST API from your own code with an API token
 - Grafana searches traces (Explore, Tempo data source); **Help > Grafana Dashboard > Traces**
 - Docker Compose: the Dapr sidecars and Scheduler use mTLS, each sidecar with a certificate for its own app ID only (Sentry, per-deployment CA and tokens in `infra/dapr/pki`); no app may operate on another app's workflows (Compose and Helm); each app may be invoked only by its callers; web-api's sidecar token is its own secret, `DAPR_APP_API_TOKEN` ([docs](docs/network.md#dapr-sidecar-identities))
 - Each service has its own S3 identity in the bundled SeaweedFS, allowed only what it does on the bucket; SeaweedFS serves only S3 and metrics on the network ([docs](docs/network.md#object-store-identities))
@@ -95,7 +95,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Manual and bulk enrichment run as single-module workflows
 - Failing pub/sub messages are retried, then dead-lettered
 - Re-running a module replaces its transforms
-- Alerting starts without waiting for Hasura or agents
+- Alerting starts without waiting for agents
 - Settings use pydantic-settings; connectors no longer use dynaconf
 - `DOCUMENTCONVERSION_WORKERS` is now `DOCUMENTCONVERSION_MAX_PARALLEL_WORKFLOWS`; `MCP_MAX_RESULTS` defaults to 100
 - Without `--llm` (Helm: `llm.enabled`), the LLM features are hidden in the web interface and refused by the API, and no service calls the agents (findings alert at once) ([docs](docs/agents.md#setup)); `GET /system/features` replaces `/system/available-services`
@@ -110,12 +110,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CLI `submit`/`monitor` and the C2 connectors authenticate with an API token (`--token` / `NEMESIS_API_TOKEN`) and need `--project`; basic-auth credentials are no longer accepted
 - A project must be created (on the Projects page) before data is submitted to it
 - `NEMESIS_USER`/`NEMESIS_PASSWORD` is the first administrator account
-- The operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix, Hasura's console) need a Nemesis user with `system:Operate` instead of a separate basic-auth login ([docs](docs/authentication.md#the-operations-tools)); RabbitMQ's UI then asks for its own account and keeps an encrypted token (`RABBITMQ_UI_TOKEN_KEY`) in the browser, not the password
+- The operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix) need a Nemesis user with `system:Operate` instead of a separate basic-auth login ([docs](docs/authentication.md#the-operations-tools)); RabbitMQ's UI then asks for its own account and keeps an encrypted token (`RABBITMQ_UI_TOKEN_KEY`) in the browser, not the password
 - Grafana has no accounts: its default `admin`/`admin` login, login form and basic auth are gone; everyone is its anonymous Editor, so Explore works
 - AI agents act with the access of the user who started them; the chatbot reads as the user, within their grants and tool switches; automatic triage is recorded as `triage-agent` and runs only where the AI assistants are on
-- GraphQL clients send a session or API token; `username` fields are set by the server
 - Logs and traces hold ids only: no file names, paths, host or user names, project names (a project is logged by its id), content or secrets; tracebacks leave out exception messages; spans leave out URLs, SQL, exception text and LLM prompts and responses (Phoenix keeps models, timings and token counts); LiteLLM stores no prompts and no failed requests
-- Traefik's access log leaves out the request path; the frontend has no access log; Hasura logs only `startup` and `webhook-log`; PostgreSQL logs errors without their detail or statement
+- Traefik's access log leaves out the request path; the frontend has no access log; PostgreSQL logs errors without their detail or statement
 - Titus validates found secrets only for projects with secret validation on (`validate_secrets` in its input message)
 
 ### Removed
@@ -134,6 +133,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `name` on file downloads (`GET /files/{object_id}?name=`): the client names the saved file, so no file name travels in a URL
 - `filename` of workflows: the column, and the field in `/workflows/status` and `/workflows/failed`; a workflow is identified by its id and object id
 - `POST /system/yara/reload` and the Yara page's **Reload Yara Engine** button: saved rules apply on their own
+- Hasura and its GraphQL API (`/hasura`), console and `HASURA_ADMIN_SECRET`: the web interface reads and changes data through web-api's `/api/data` routes, as the signed-in user under row-level security, and polls `/api/data/changes` for live updates ([docs](docs/scripting.md))
 
 ### Fixed
 
@@ -154,7 +154,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Various UI bugs
 - C2 connectors ignored unexpected HTTP statuses
 - Helm: Alloy crash-looped (its storage path), and Prometheus couldn't scrape the OpenTelemetry collector
-- Workflows of files extracted from archives were hidden from every user (GraphQL and the API)
+- Workflows of files extracted from archives were hidden from every user (the web interface and the API)
 - A workflow Dapr lost, or that finished without recording it, stayed RUNNING forever; it now times out
 
 ### Security
@@ -163,7 +163,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Per-deployment self-signed TLS certificate; TLS 1.2 forward-secret AEAD ciphers only
 - Dapr sidecars need the API token; apps read only their own secrets
 - RabbitMQ and LiteLLM UIs are behind the Nemesis login; cross-site requests are blocked; HTTPS only
-- The browser no longer gets the Hasura admin secret
 - CLI and connectors verify TLS certificates
 - Compose services are on internal networks; Helm uses an internal-only DNS resolver
 - All internet egress goes through the authenticated, allowlisted egress proxy
@@ -172,10 +171,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - XML from collected files is parsed without entity expansion or external entities
 - Helm: no ServiceAccount reads Secrets; pods don't mount API tokens
 - Debug ports bind to localhost; `.env` stays out of the frontend; SVG previews open as text
-- Every API route requires a signed-in user and a permission; Hasura no longer serves unauthenticated requests
-- Project access is enforced in the database (row-level security) for the API and by the same rule in Hasura
-- The alerting service logs in to the database as `nemesis_alerting` (`NEMESIS_ALERTING_DB_PASSWORD`, generated), which may only read what an alert says, of projects whose alerts are on; it no longer holds the Hasura admin secret or the database owner's password
-- No service holds the Hasura admin secret any more: only Hasura has it; LLM triage reads and writes the database directly
+- Every API route requires a signed-in user and a permission
+- Project access is enforced in the database (row-level security) for every request of the web interface and the API
+- The alerting service logs in to the database as `nemesis_alerting` (`NEMESIS_ALERTING_DB_PASSWORD`, generated), which may only read what an alert says, of projects whose alerts are on; it doesn't hold the database owner's password
+- LLM triage reads and writes the database directly
 - Stored files are encrypted with a key per project (S3 SSE-C), kept wrapped by `NEMESIS_SECRETS_KEY` and destroyed when the project's data is deleted; an external object store must support SSE-C
 - Internal routes of agents, file-enrichment, document-conversion and decompiler-service require each service's own sidecar token: `AGENTS_APP_API_TOKEN`, `FILE_ENRICHMENT_APP_API_TOKEN`, `DOCUMENT_CONVERSION_APP_API_TOKEN`, `DECOMPILER_APP_API_TOKEN` (generated; Helm `credentials.<service>AppApiToken`)
 - Dead-lettered queue messages are dropped after 7 days

@@ -52,12 +52,6 @@ scrape_configs:
     static_configs:
       - targets: ['rabbitmq:15692']
 
-  # Reserved for enterprise edition only?
-  # - job_name: 'hasura'
-  #   metrics_path: '/v1/metrics'
-  #   static_configs:
-  #     - targets: ['hasura:8080']
-
   # Only file-enrichment serves app metrics (DB pool gauges). The other services have no /metrics
   # route; their Dapr sidecars (network_mode: service:<app>) serve Dapr metrics on <app>:9090:
   # pub/sub, service invocation, workflow and activity counts/latency.

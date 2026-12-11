@@ -29,7 +29,7 @@ The service is configured using environment variables:
 
 ## Database access
 
-The service holds no Dapr secret, no Hasura admin secret and not the database owner's password. It logs in as
+The service holds no Dapr secret and not the database owner's password. It logs in as
 `nemesis_alerting`, a role granted no table: it may only call the functions of the `alerting` schema
 (`infra/postgres/01-schema.sql`, "THE ALERTING SERVICE"), which hand it what an alert says (the alert settings, file
 feedback, LLM triage results, a project's name and alert destination) of the projects whose alerts are on.

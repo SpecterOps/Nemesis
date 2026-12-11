@@ -147,8 +147,7 @@ curl -ks -H "Authorization: Bearer $TOKEN" https://localhost:7443/api/auth/me
 The answer names `dev-operator` with the Operator role and its permissions: who the token is comes from the provider.
 With `OIDC_GROUP_ROLE_MAP` set, as here, the role comes from the access token's `groups` claim too, exactly as at
 sign-in, so the realm puts that claim in access tokens; a token without it would leave the user with no role.
-Projects come from Nemesis. The same header works on the other `/api` routes and on
-`/hasura/v1/graphql`.
+Projects come from Nemesis. The same header works on the other `/api` routes.
 
 What must be refused, each with HTTP 401:
 

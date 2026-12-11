@@ -1,4 +1,4 @@
-"""The schema enforces the same rules as the Python writers, so Hasura/frontend/notebook writes can't bypass them."""
+"""The schema enforces the same rules as the Python writers, so writes from web-api or a notebook can't bypass them."""
 
 import re
 from pathlib import Path

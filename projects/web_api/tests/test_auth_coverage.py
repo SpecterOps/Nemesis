@@ -31,7 +31,6 @@ PUBLIC = {
     ("POST", "/auth/sso/token"),  # takes the one-time code of a completed sign-on (from its cookie)
     ("POST", "/auth/cli/token"),  # takes a one-time code with its PKCE verifier, or a refresh token
     ("GET", "/connectors/oauth/callback/{connector_name}"),  # the browser returns by navigation; the state says whose
-    ("GET", "/auth/hasura"),  # authenticates the caller itself: Hasura needs 401, never a redirect or 403
     ("GET", "/auth/operations/check"),  # the proxy's check for the operations tools: authenticates the caller itself
     ("PUT", "/transform-uploads/{token}"),  # MCP add_transform's upload: the single-use token in the URL authorizes it
 }
@@ -166,6 +165,21 @@ ANY_OF = {
     ("GET", "/projects/alert-destination-options"): (Permission.PROJECTS_CREATE, Permission.PROJECT_MANAGE_TOOLS),
     # The dashboard's counts: each covers only the rows the caller may read
     ("GET", "/reports/dashboard-stats"): (Permission.FILES_LIST, Permission.FINDINGS_LIST),
+    # The lists the web interface filters (web_api.data): each table then needs its own permission
+    **{
+        ("POST", f"/data/tables/{{table}}/{action}"): (
+            Permission.FILES_LIST,
+            Permission.FINDINGS_LIST,
+            Permission.CREDENTIALS_VIEW_CHROMIUM,
+            Permission.CREDENTIALS_VIEW_DPAPI,
+        )
+        for action in ("rows", "count", "summary")
+    },
+    # Yara rules are read by those who look at files (the matches name them) and those who manage them
+    ("GET", "/data/yara-rules"): (Permission.FILES_VIEW, Permission.YARA_MANAGE),
+    ("GET", "/data/yara-rules/{name}"): (Permission.FILES_VIEW, Permission.YARA_MANAGE),
+    # The chatbot reads its prompt; settings managers edit every agent's
+    ("GET", "/data/agent-prompts/{name}"): (Permission.ASSISTANTS_CHAT, Permission.SETTINGS_MANAGE),
 }
 
 

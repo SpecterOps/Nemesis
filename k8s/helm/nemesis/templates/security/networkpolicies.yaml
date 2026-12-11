@@ -35,15 +35,13 @@ control plane (dapr-system) and are never dialed by it. The sidecar API ports (3
   (dict "name" "frontend" "rules" (list
     (dict "traefik" true "ports" (list $v.frontend.port))))
   (dict "name" "web-api" "rules" (list
-    (dict "traefik" true "from" (list "hasura") "ports" (list $v.webApi.port))))
-  (dict "name" "hasura" "rules" (list
-    (dict "traefik" true "ports" (list 8080))))
+    (dict "traefik" true "ports" (list $v.webApi.port))))
   (dict "name" "rabbitmq" "rules" (list
     (dict "from" $amqpClients "keda" true "ports" (list 5672))
     (dict "traefik" true "from" (list "web-api" "housekeeping") "ports" (list 15672))
     (dict "from" $prom "ports" (list 15692))))
   (dict "name" "pgbouncer" "rules" (list
-    (dict "from" (append $stateApps "hasura") "ports" (list $v.pgbouncer.port))))
+    (dict "from" $stateApps "ports" (list $v.pgbouncer.port))))
   (dict "name" "postgres" "rules" (list
     (dict "from" $pgDirect "ports" (list 5432))))
 }}

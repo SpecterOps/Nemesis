@@ -98,20 +98,6 @@ const allServices = [
       }
     ]
   },
-  // Development only: production has no console (its admin secret is for the services alone)
-  ...(import.meta.env.DEV
-    ? [
-        {
-          path: '/hasura/console/',
-          link: '/hasura/console/',
-          title: 'Hasura Interface',
-          description: 'Explore and query Nemesis data through the Hasura GraphQL interface',
-          credential: 'HASURA_ADMIN_SECRET',
-          operations: true,
-          alwaysShow: true
-        }
-      ]
-    : []),
   {
     path: '/phoenix/',
     link: '/phoenix/',

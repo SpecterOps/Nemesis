@@ -78,16 +78,6 @@ How users can sign in
 
 ---
 
-### `GET /auth/hasura`
-
-Who a GraphQL request acts as
-
-Hasura's authentication hook: Hasura calls it with the caller's Authorization header for every request and every new subscription connection, and applies the answer to its row filters.
-
-**Returns:** 200 on success
-
----
-
 ### `POST /auth/login`
 
 Sign in with a username and password
@@ -503,6 +493,397 @@ Removes your stored credential. Access you approved at the server itself is revo
 - `connector_id` (string, **required**):
 
 **Returns:** 204 on success
+
+---
+
+
+## Data
+
+### `GET /data/agent-prompts/{name}`
+
+An agent's prompt
+
+**Parameters:**
+
+- `name` (string, **required**):
+
+**Returns:** 200 on success
+
+---
+
+### `PUT /data/agent-prompts/{name}`
+
+Set an agent's prompt
+
+**Parameters:**
+
+- `name` (string, **required**):
+
+**Request Body:** `AgentPrompt` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /data/alert-settings`
+
+The alert settings
+
+**Returns:** 200 on success
+
+---
+
+### `PATCH /data/alert-settings`
+
+Change the alert settings
+
+Only the settings given change.
+
+**Request Body:** `AlertSettings` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /data/changes`
+
+Markers of the latest changes
+
+The newest file, finding, triage entry and file view, and the containers being processed, in the caller's projects: a page reloads when one of them moves.
+
+**Returns:** 200 on success
+
+---
+
+### `DELETE /data/file-linkings/{linking_id}`
+
+Delete a link between files
+
+**Parameters:**
+
+- `linking_id` (integer, **required**):
+
+**Returns:** 200 on success
+
+---
+
+### `POST /data/file-listings/statuses`
+
+Collection status of paths in a source's file listing
+
+`paths` are lower-case (file_listings.path_lower).
+
+**Request Body:** `ListingStatuses` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /data/file-tags`
+
+Every tag name
+
+**Returns:** 200 on success
+
+---
+
+### `POST /data/file-tags`
+
+Add a tag name
+
+**Request Body:** `NewTag` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `POST /data/files/views`
+
+Mark files viewed by the caller
+
+Only files of projects where the caller holds files:MarkViewed are marked; the answer says how many.
+
+**Request Body:** `FileViews` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /data/files/{object_id}`
+
+A file, with its enrichments and transforms
+
+`derived_transforms` are the transforms of the given types (`derived_types`) of the files derived from this one.
+
+**Parameters:**
+
+- `object_id` (string, **required**):
+- `derived_types` (array, optional):
+
+**Returns:** 200 on success
+
+---
+
+### `GET /data/files/{object_id}/enrichments/{enrichment_id}`
+
+The result of one of a file's enrichments
+
+**Parameters:**
+
+- `object_id` (string, **required**):
+- `enrichment_id` (integer, **required**):
+
+**Returns:** 200 on success
+
+---
+
+### `GET /data/files/{object_id}/feedback`
+
+The feedback left on a file
+
+**Parameters:**
+
+- `object_id` (string, **required**):
+
+**Returns:** 200 on success
+
+---
+
+### `PUT /data/files/{object_id}/feedback`
+
+Leave (or replace) feedback on a file
+
+**Parameters:**
+
+- `object_id` (string, **required**):
+
+**Request Body:** `Feedback` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `PUT /data/files/{object_id}/tags`
+
+Set a file's tags
+
+**Parameters:**
+
+- `object_id` (string, **required**):
+
+**Request Body:** `FileTags` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /data/files/{object_id}/transforms`
+
+A file's transforms, and when the file last changed
+
+**Parameters:**
+
+- `object_id` (string, **required**):
+
+**Returns:** 200 on success
+
+---
+
+### `GET /data/files/{object_id}/workflows`
+
+The enrichment workflows of a file
+
+**Parameters:**
+
+- `object_id` (string, **required**):
+
+**Returns:** 200 on success
+
+---
+
+### `POST /data/findings/triage`
+
+Triage findings
+
+Records the caller's triage of each finding. 403, and nothing recorded, when the caller may not triage one of them; 404 when one is not theirs to see.
+
+**Request Body:** `Triage` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /data/findings/{finding_id}`
+
+A finding, with its file and latest triage entry
+
+**Parameters:**
+
+- `finding_id` (integer, **required**):
+
+**Returns:** 200 on success
+
+---
+
+### `POST /data/search`
+
+Full-text search of the files' text
+
+Patterns are LIKE patterns. The newest matching files first, one chunk each.
+
+**Request Body:** `Search` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /data/symbol-stores`
+
+The symbol stores
+
+**Returns:** 200 on success
+
+---
+
+### `POST /data/symbol-stores`
+
+Add a symbol store
+
+**Request Body:** `SymbolStore` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `DELETE /data/symbol-stores/{name}`
+
+Delete a symbol store
+
+**Parameters:**
+
+- `name` (string, **required**):
+
+**Returns:** 200 on success
+
+---
+
+### `PATCH /data/symbol-stores/{name}`
+
+Change a symbol store
+
+**Parameters:**
+
+- `name` (string, **required**):
+
+**Request Body:** `SymbolStoreChange` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `POST /data/tables/{table}/count`
+
+How many of a table's rows match a filter
+
+**Parameters:**
+
+- `table` (string, **required**):
+
+**Request Body:** `CountRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `POST /data/tables/{table}/rows`
+
+A page of a table's rows
+
+The rows of TABLE matching `where`, sorted by `order_by` (then the key) and paged; with `count`, also how many rows match. Only the rows of the caller's projects exist for the query.
+
+**Parameters:**
+
+- `table` (string, **required**):
+
+**Request Body:** `RowsRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `POST /data/tables/{table}/summary`
+
+Summary of one column over the rows matching a filter
+
+Rows, empty cells, distinct values, min/max/average of a number column, and its most common values.
+
+**Parameters:**
+
+- `table` (string, **required**):
+
+**Request Body:** `SummaryRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /data/timeline/files`
+
+Submitted files per interval
+
+Files submitted (not derived from another) in [start, end), counted per `bucket` from `start`.
+
+**Parameters:**
+
+- `start` (string, **required**):
+- `end` (string, **required**):
+- `bucket` (string, optional):
+
+**Returns:** 200 on success
+
+---
+
+### `GET /data/yara-rules`
+
+The Yara rules (without their text)
+
+**Returns:** 200 on success
+
+---
+
+### `POST /data/yara-rules`
+
+Add a Yara rule
+
+**Request Body:** `NewYaraRule` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /data/yara-rules/{name}`
+
+A Yara rule, with its text
+
+**Parameters:**
+
+- `name` (string, **required**):
+
+**Returns:** 200 on success
+
+---
+
+### `PATCH /data/yara-rules/{name}`
+
+Change a Yara rule
+
+**Parameters:**
+
+- `name` (string, **required**):
+
+**Request Body:** `YaraRuleChange` (JSON)
+
+**Returns:** 200 on success
 
 ---
 
@@ -1076,6 +1457,16 @@ Data can only be submitted to a project that exists. A project is worked on unti
 
 ---
 
+### `GET /projects/alert-destination-options`
+
+The alert providers a project's finding alerts may go to
+
+The providers the deployment allows (PROJECT_ALERT_PROVIDERS), each with its configuration methods, their fields and, for a self-hosted provider, its approved servers (PROJECT_ALERT_SERVERS). For those who create projects or switch a project's tools.
+
+**Returns:** 200 on success
+
+---
+
 ### `GET /projects/{project_id}`
 
 A project
@@ -1099,6 +1490,34 @@ Needs project:ManageDates in the project (`name` renames it: 409 when another pr
 - `project_id` (string, **required**):
 
 **Request Body:** `UpdateProjectRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `DELETE /projects/{project_id}/alert-destination`
+
+Send a project's finding alerts to the deployment's channels again
+
+**Parameters:**
+
+- `project_id` (string, **required**):
+
+**Returns:** 200 on success
+
+---
+
+### `PUT /projects/{project_id}/alert-destination`
+
+Send a project's finding alerts to its own destination
+
+Instead of the deployment's alert channels, while alert notifications are on in the project. The destination is write-only: it is never shown again, only whether one is set. Needs project:ManageTools.
+
+**Parameters:**
+
+- `project_id` (string, **required**):
+
+**Request Body:** `DestinationInput` (JSON)
 
 **Returns:** 200 on success
 
@@ -1155,7 +1574,7 @@ Any project role can be given, including ones you don't hold. Your own access (o
 
 Revoke a grant
 
-Takes effect on the holder's next request, including queries and subscriptions that are already open. The grant stays in the history.
+Takes effect on the holder's next request. The grant stays in the history.
 
 **Parameters:**
 

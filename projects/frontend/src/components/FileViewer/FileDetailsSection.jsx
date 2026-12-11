@@ -1,4 +1,4 @@
-import { apiFetch } from '@/utils/api';
+import { dataJson } from '@/utils/data';
 import '@/utils/monacoSetup';
 import ErrorNotice from '@/components/shared/ErrorNotice';
 import Tooltip from '@/components/shared/Tooltip';
@@ -112,40 +112,12 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
   }, []);
 
   const fetchExistingFeedback = async () => {
-    const query = {
-      query: `
-        query GetFileFeedback($object_id: uuid!) {
-          files_feedback(where: {object_id: {_eq: $object_id}}) {
-            missing_parser
-            missing_file_viewer
-            sensitive_info_not_detected
-            comments
-            timestamp
-            username
-          }
-        }
-      `,
-      variables: {
-        object_id: fileData.object_id
-      }
-    };
-
     try {
-      const response = await apiFetch('/hasura/v1/graphql', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(query)
-      });
+      const rows = /** @type {Array<Record<string, any>>} */ (
+        await dataJson(`/files/${encodeURIComponent(fileData.object_id)}/feedback`));
 
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-
-      const result = await response.json();
-      if (result.errors) throw new Error(result.errors[0].message);
-
-      if (result.data.files_feedback.length > 0) {
-        const existingFeedback = result.data.files_feedback[0];
+      if (rows.length > 0) {
+        const existingFeedback = rows[0];
         const newFeedback = {
           missing_parser: existingFeedback.missing_parser || false,
           missing_file_viewer: existingFeedback.missing_file_viewer || false,
@@ -165,31 +137,8 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
   };
 
   const fetchAvailableTags = async () => {
-    const query = {
-      query: `
-        query GetAllTags {
-          file_tags {
-            tag_name
-          }
-        }
-      `
-    };
-
     try {
-      const response = await apiFetch('/hasura/v1/graphql', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(query)
-      });
-
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-
-      const result = await response.json();
-      if (result.errors) throw new Error(result.errors[0].message);
-
-      const tags = result.data.file_tags.map((/** @type {{tag_name: string}} */ tag) => tag.tag_name);
+      const tags = /** @type {string[]} */ (await dataJson('/file-tags'));
       setAvailableTags(tags);
     } catch (err) {
       console.error('Failed to fetch available tags:', err);
@@ -230,69 +179,13 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
 
   /** @param {string} tagName */
   const createNewTag = async (tagName) => {
-    const mutation = {
-      query: `
-        mutation CreateNewTag($tag_name: String!) {
-          insert_file_tags_one(object: {tag_name: $tag_name}) {
-            tag_name
-          }
-        }
-      `,
-      variables: {
-        tag_name: tagName
-      }
-    };
-
-    const response = await apiFetch('/hasura/v1/graphql', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(mutation)
-    });
-
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-
-    const result = await response.json();
-    if (result.errors) throw new Error(result.errors[0].message);
-
-    return result.data.insert_file_tags_one;
+    return /** @type {{tag_name: string}} */ (await dataJson('/file-tags', { method: 'POST', body: { tag_name: tagName } }));
   };
 
   /** @param {string[]} tags */
   const updateFileTags = async (tags) => {
-    // In Hasura, array types often need specific handling
-    const mutation = {
-      query: `
-        mutation UpdateFileTags($object_id: uuid!, $file_tags: [String!]) {
-          update_files_enriched_by_pk(
-            pk_columns: {object_id: $object_id},
-            _set: {file_tags: $file_tags}
-          ) {
-            object_id
-            file_tags
-          }
-        }
-      `,
-      variables: {
-        object_id: fileData.object_id,
-        file_tags: tags
-      }
-    };
-
     try {
-      const response = await apiFetch('/hasura/v1/graphql', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(mutation)
-      });
-
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-
-      const result = await response.json();
-      if (result.errors) throw new Error(result.errors[0].message);
+      await dataJson(`/files/${encodeURIComponent(fileData.object_id)}/tags`, { method: 'PUT', body: { file_tags: tags } });
       setSaveError(null);
 
       // Update parent state
@@ -339,49 +232,16 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
   const handleFeedback = async () => {
     const commentsToSave = editorValue === placeholderText ? '' : editorValue.trim();
 
-    const mutation = {
-      query: `
-        mutation InsertFileFeedback($object_id: uuid!, $missing_parser: Boolean!, $missing_file_viewer: Boolean!, $sensitive_info_not_detected: Boolean!, $comments: String) {
-          insert_files_feedback_one(
-            object: {
-              object_id: $object_id,
-              missing_parser: $missing_parser,
-              missing_file_viewer: $missing_file_viewer,
-              sensitive_info_not_detected: $sensitive_info_not_detected,
-              comments: $comments
-            },
-            on_conflict: {
-              constraint: files_feedback_pkey,
-              update_columns: [missing_parser, missing_file_viewer, sensitive_info_not_detected, comments]
-            }
-          ) {
-            object_id
-            timestamp
-          }
-        }
-      `,
-      variables: {
-        object_id: fileData.object_id,
-        missing_parser: feedback.missing_parser,
-        missing_file_viewer: feedback.missing_file_viewer,
-        sensitive_info_not_detected: feedback.sensitive_info_not_detected,
-        comments: commentsToSave
-      }
-    };
-
     try {
-      const response = await apiFetch('/hasura/v1/graphql', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
+      await dataJson(`/files/${encodeURIComponent(fileData.object_id)}/feedback`, {
+        method: 'PUT',
+        body: {
+          missing_parser: feedback.missing_parser,
+          missing_file_viewer: feedback.missing_file_viewer,
+          sensitive_info_not_detected: feedback.sensitive_info_not_detected,
+          comments: commentsToSave,
         },
-        body: JSON.stringify(mutation)
       });
-
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-
-      const result = await response.json();
-      if (result.errors) throw new Error(result.errors[0].message);
       setSaveError(null);
 
       // Update local state

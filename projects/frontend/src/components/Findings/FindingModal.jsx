@@ -8,7 +8,7 @@ import { useFileNavigation } from './navigation';
 /**
  * @param {{ isOpen: boolean, onClose: () => void,
  *   finding: ({ object_id: string, [field: string]: any }) | null, canOpenFile: boolean }} props
- *   finding: a findings row (+ its data), any as it comes from Hasura; canOpenFile: the user may look at its file
+ *   finding: a findings row (+ its data), any as it comes from the server; canOpenFile: the user may look at its file
  *   (files:View), so its path links to it and → opens it
  */
 const FindingModal = ({

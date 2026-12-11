@@ -8,7 +8,7 @@ import { beforeEach, describe, it, vi } from 'vitest';
 
 import { apiFetch, apiJson } from '@/utils/api';
 import { cachedFetch } from '@/utils/fileCache';
-import { getHasuraWsClient } from '@/utils/hasura';
+import { dataJson } from '@/utils/data';
 import FileViewer from './FileViewer';
 
 vi.mock('@/utils/api', async (importOriginal) => ({
@@ -17,7 +17,7 @@ vi.mock('@/utils/api', async (importOriginal) => ({
   apiJson: vi.fn(),
 }));
 vi.mock('@/utils/fileCache', () => ({ cachedFetch: vi.fn() }));
-vi.mock('@/utils/hasura', () => ({ getHasuraWsClient: vi.fn(() => ({ subscribe: () => () => {} })) }));
+vi.mock('@/utils/data', () => ({ dataJson: vi.fn() }));
 vi.mock('@/hooks/useFeatures', () => ({ useFeatures: () => [{ llm: true }] }));
 // What the user holds in the active project (a Lead's file permissions by default; each test may narrow it)
 const LEAD = [
@@ -59,30 +59,34 @@ function fileRecord(overrides = {}) {
     updated_at: '2026-12-01T00:00:00Z',
     enrichments: [],
     transforms: [],
-    findingsByObjectId_aggregate: { aggregate: { count: 0 } },
+    findings_count: /** @type {number | null} */ (0),
     ...overrides,
   };
 }
 
-/** @param {unknown} body */
-const json = (body) => new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } });
-
 /**
- * Serve FILE from Hasura and its bytes (and those of any transform, from TRANSFORM_BYTES) from the files API.
+ * Serve FILE (and its transforms, until the returned answer is changed) from the data API and its bytes (and those of any transform, from TRANSFORM_BYTES) from the files API.
  * @param {ReturnType<typeof fileRecord>} file
  * @param {Uint8Array<ArrayBuffer>} bytes
  * @param {Record<string, Uint8Array<ArrayBuffer>>} [transformBytes]
+ * @returns {{ updated_at: string, transforms: unknown[] }} what the transforms poll answers
  */
 function serve(file, bytes, transformBytes = {}) {
-  vi.mocked(apiFetch).mockImplementation(async (url) => {
-    if (url === '/hasura/v1/graphql') return json({ data: { files_enriched: [file], derived_transforms: [] } });
-    return new Response(null, { status: 404 });
+  /** @type {{ updated_at: string, transforms: unknown[] }} */
+  const transforms = { updated_at: file.updated_at, transforms: file.transforms };
+  vi.mocked(dataJson).mockImplementation(async (path) => {
+    if (path.startsWith(`/files/${file.object_id}?`)) return { file, derived_transforms: [] };
+    if (path === `/files/${file.object_id}/transforms`) return transforms;
+    if (path === '/files/views') return { affected_rows: 1 };
+    throw Object.assign(new Error('Not found'), { status: 404 });
   });
+  vi.mocked(apiFetch).mockImplementation(async () => new Response(null, { status: 404 }));
   vi.mocked(cachedFetch).mockImplementation(async (url) => {
     const id = String(url).match(/^\/api\/files\/([^?]+)/)?.[1];
     const body = id === OBJECT_ID ? bytes : id ? transformBytes[id] : undefined;
     return body ? new Response(body) : new Response(null, { status: 404 });
   });
+  return transforms;
 }
 
 function renderFile() {
@@ -101,6 +105,7 @@ beforeEach(() => {
   me.held = LEAD;
   me.missing = [];
   vi.mocked(apiFetch).mockClear();
+  vi.mocked(dataJson).mockReset();
   vi.mocked(cachedFetch).mockClear();
   sessionStorage.clear();
   vi.mocked(apiJson).mockReset();
@@ -149,17 +154,9 @@ describe('the LLM action buttons', () => {
 
 describe('a job that fails after it started', () => {
   it("shows the agents service's record of the failure, live, with a retry", async () => {
-    // The agents service records a failure as an agent_run transform; the page's subscription brings it in
-    /** @type {((payload: { data: unknown }) => void) | undefined} */
-    let push;
-    vi.mocked(getHasuraWsClient).mockReturnValue(/** @type {any} */ ({
-      subscribe: (/** @type {unknown} */ _query, /** @type {{ next: (p: { data: unknown }) => void }} */ sink) => {
-        push = sink.next;
-        return () => {};
-      },
-    }));
+    // The agents service records a failure as an agent_run transform; the page's transforms poll brings it in
     const file = fileRecord();
-    serve(file, new TextEncoder().encode('hello world'));
+    const polled = serve(file, new TextEncoder().encode('hello world'));
     vi.mocked(apiJson).mockResolvedValueOnce({ success: true, run_id: 'run-1' });
     const user = userEvent.setup();
     const view = renderFile();
@@ -175,7 +172,10 @@ describe('a job that fails after it started', () => {
         details: 'ModelHTTPError: status_code: 401',
       },
     };
-    push?.({ data: { files_enriched: [{ object_id: OBJECT_ID, updated_at: 'later', transforms: [failed] }] } });
+    polled.updated_at = 'later';
+    polled.transforms = [failed];
+    // Coming back to the browser tab polls at once
+    document.dispatchEvent(new Event('visibilitychange'));
 
     const alert = await screen.findByRole('alert');
     assert.match(alert.textContent ?? '', /refused the request's credentials/);
@@ -337,8 +337,32 @@ describe('what the user may do with the file', () => {
       </MemoryRouter>,
     );
     await screen.findByRole('button', { name: 'Download' });
-    const bodies = vi.mocked(apiFetch).mock.calls.map(([, init]) => (typeof init?.body === 'string' ? init.body : ''));
-    assert.equal(bodies.some((body) => body.includes('InsertFileView')), false);
+    assert.equal(vi.mocked(dataJson).mock.calls.some(([path]) => path === '/files/views'), false);
+  });
+
+  it('records the view with files:MarkViewed', async () => {
+    const id = '88888888-8888-8888-8888-888888888888';
+    serve(fileRecord({ object_id: id }), new TextEncoder().encode('hello world'));
+    render(
+      <MemoryRouter initialEntries={[`/files/${id}`]}>
+        <Routes>
+          <Route path="/files/:objectId" element={<FileViewer />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await waitFor(() => assert.ok(vi.mocked(dataJson).mock.calls.some(
+      ([path, init]) => path === '/files/views' && JSON.stringify(init?.body) === JSON.stringify({ object_ids: [id] }),
+    )));
+  });
+
+  it('counts the findings, and shows none when the count is hidden', async () => {
+    serve(fileRecord({ findings_count: 3 }), new TextEncoder().encode('hello world'));
+    const view = renderFile();
+    await screen.findByRole('button', { name: /Findings: 3/ });
+    view.unmount();
+    serve(fileRecord({ findings_count: null }), new TextEncoder().encode('hello world'));
+    renderFile();
+    await screen.findByRole('button', { name: /Findings: 0/ });
   });
 
   it('warns before an agent run what the agents will leave out', async () => {

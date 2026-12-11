@@ -32,20 +32,6 @@ export function onProjectAccessEnded(listener) {
   return () => accessEndedListeners.delete(listener);
 }
 
-/** @type {Set<(projectId: string) => void>} */
-const projectDataListeners = new Set();
-
-/**
- * Be told when a GraphQL query for the active project has been answered. Hasura answers a project the user no longer
- * reaches with no rows rather than a refusal, so UserContext checks again then whether the user still reaches it.
- * @param {(projectId: string) => void} listener called with the id of the project the query named
- * @returns {() => void} unsubscribe
- */
-export function onProjectDataRead(listener) {
-  projectDataListeners.add(listener);
-  return () => projectDataListeners.delete(listener);
-}
-
 /**
  * Whether a response is the refusal of a project the user no longer reaches (403 `project_access_ended`).
  * @param {Response} response
@@ -123,9 +109,6 @@ export async function apiFetch(input, init = {}) {
   }
   if (response.status === 403 && path !== null && projectId && accessEndedListeners.size > 0 && await isProjectAccessEnded(response)) {
     accessEndedListeners.forEach((listener) => listener(projectId));
-  }
-  if (response.ok && projectId && path === '/hasura/v1/graphql') {
-    projectDataListeners.forEach((listener) => listener(projectId));
   }
   return response;
 }

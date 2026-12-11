@@ -270,7 +270,7 @@ def recorded(monkeypatch):
 
 def test_start_reads_its_settings_from_the_environment(checkout, recorded):
     (checkout / "tools").mkdir()
-    (checkout / ".env").write_text('HASURA_ADMIN_SECRET="x"\nLITELLM_SALT_KEY="y"\nLITELLM_ADMIN_PASSWORD="z"\n')
+    (checkout / ".env").write_text('DAPR_API_TOKEN="x"\nLITELLM_SALT_KEY="y"\nLITELLM_ADMIN_PASSWORD="z"\n')
     (checkout / "projects" / "frontend" / "public").mkdir(parents=True)
     result = invoke(
         "start", "--project-dir", str(checkout), env={"NEMESIS_ENVIRONMENT": "prod", "NEMESIS_PROFILES": "monitoring"}
@@ -283,7 +283,7 @@ def test_start_reads_its_settings_from_the_environment(checkout, recorded):
 
 def test_a_flag_beats_the_environment_for_start(checkout, recorded):
     (checkout / "tools").mkdir()
-    (checkout / ".env").write_text('HASURA_ADMIN_SECRET="x"\nLITELLM_SALT_KEY="y"\nLITELLM_ADMIN_PASSWORD="z"\n')
+    (checkout / ".env").write_text('DAPR_API_TOKEN="x"\nLITELLM_SALT_KEY="y"\nLITELLM_ADMIN_PASSWORD="z"\n')
     (checkout / "projects" / "frontend" / "public").mkdir(parents=True)
     result = invoke(
         "start", "prod", "--no-monitoring", "--project-dir", str(checkout), env={"NEMESIS_PROFILES": "monitoring"}

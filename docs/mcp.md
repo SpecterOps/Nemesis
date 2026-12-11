@@ -507,11 +507,11 @@ The routes behind it:
 - **Secrets.** A tool can mark arguments as secret (a password, a key). They are stored while the action waits (the write needs them), shown as `********` in every answer and in the log, and removed from the record once the action is over (executed, failed, rejected, expired or denied).
 - **Events.** When an action is over (executed, failed, rejected or expired), web-api publishes `mcp_action_decided` on the `mcp` Dapr pub/sub component, with `action_id`, `project_id`, `status` and `agent_run_id`. Nothing subscribes yet. A publish that fails is logged and changes nothing.
 
-The records belong to the action's project: they are kept while the project's data is, and deleted with it ([Data Lifecycle](data_lifecycle.md)). Once a project's data is being deleted its actions are neither decided nor expired, and the database refuses new ones. Deleting a user, file or finding leaves them (a triage entry an action wrote points back at it). Only web-api reads the table, as the database owner; no other database role can read it, and Hasura does not track it.
+The records belong to the action's project: they are kept while the project's data is, and deleted with it ([Data Lifecycle](data_lifecycle.md)). Once a project's data is being deleted its actions are neither decided nor expired, and the database refuses new ones. Deleting a user, file or finding leaves them (a triage entry an action wrote points back at it). Only web-api reads the table, as the database owner; no other database role can read it, `nemesis_api` (which the data API runs as) included.
 
 ### What the queue does not protect against
 
-The approval step only governs writes made through this server. A client that also has a shell and the user's token can call the REST API or GraphQL directly with all of that user's permissions, and nothing queues those calls. To limit what a client can do, give it a service account with a narrower role, and keep the token out of the agent's shell environment. The queue also can't tell whether a person read a write before approving it: approving many at once is allowed.
+The approval step only governs writes made through this server. A client that also has a shell and the user's token can call the REST API directly with all of that user's permissions, and nothing queues those calls. To limit what a client can do, give it a service account with a narrower role, and keep the token out of the agent's shell environment. The queue also can't tell whether a person read a write before approving it: approving many at once is allowed.
 
 ## Content from files is data, not instructions
 

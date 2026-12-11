@@ -180,7 +180,7 @@ def checkout(tmp_path, monkeypatch):
     root = tmp_path / "nemesis"
     (root / "tools").mkdir(parents=True)
     (root / "compose.base.yaml").write_text("")
-    (root / ".env").write_text('HASURA_ADMIN_SECRET="x"\nLITELLM_SALT_KEY="y"\nLITELLM_ADMIN_PASSWORD="z"\n')
+    (root / ".env").write_text('DAPR_API_TOKEN="x"\nLITELLM_SALT_KEY="y"\nLITELLM_ADMIN_PASSWORD="z"\n')
     (root / "projects" / "frontend" / "public").mkdir(parents=True)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     for name in ("NEMESIS_CONFIG", "NEMESIS_PROJECT_DIR", "PHOENIX_ENABLED"):

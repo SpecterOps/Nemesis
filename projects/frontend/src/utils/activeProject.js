@@ -1,6 +1,5 @@
-// The project the web interface works in, by id. Every request to Nemesis names it (apiFetch, and the GraphQL
-// websocket when it connects), and the server then shows and accepts only that project's data. Without one, a request
-// reaches all of the user's projects.
+// The project the web interface works in, by id. Every request to Nemesis names it (apiFetch), and the server then
+// shows and accepts only that project's data. Without one, a request reaches all of the user's projects.
 
 import { takesData } from './projectLifecycle.js';
 import { onSessionChange } from './session.js';
@@ -59,8 +58,8 @@ export function resetActiveProject() {
   listeners.forEach((listener) => listener(''));
 }
 
-// On sign-out (here, in another tab, or a 401). Registered before anything else listens to the session, so the
-// GraphQL socket that reopens for the next user already waits for their project.
+// On sign-out (here, in another tab, or a 401). Registered before anything else listens to the session, so whatever
+// reloads for the next user already waits for their project.
 onSessionChange((session) => {
   if (session === null) resetActiveProject();
 });

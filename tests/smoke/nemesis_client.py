@@ -1,15 +1,13 @@
 """Small synchronous client for the parts of Nemesis the smoke suite uses.
 
 Two ways to reach a stack:
-- through Traefik (default): NEMESIS_SMOKE_URL=https://host:7443, the REST API under /api and Hasura under
-  /hasura/v1/graphql;
+- through Traefik (default): NEMESIS_SMOKE_URL=https://host:7443, the REST API under /api;
 - directly on the internal Docker network (NEMESIS_SMOKE_MODE=direct): NEMESIS_SMOKE_URL is the web-api root
-  (e.g. http://web-api:8000) and NEMESIS_SMOKE_HASURA_URL the Hasura endpoint (default http://hasura:8080/v1/graphql).
+  (e.g. http://web-api:8000).
 
-Either way every request carries a Nemesis API token (NEMESIS_API_TOKEN), as a bearer token: the REST API and Hasura
-both resolve the caller from it. The suite creates its own project, uploads, runs enrichments and adds a YARA rule, so
-the token's owner needs the Admin role (or a role with those permissions), and the token must not be limited to
-projects (such a token can neither create a project nor use GraphQL).
+Either way every request carries a Nemesis API token (NEMESIS_API_TOKEN), as a bearer token. The suite creates its own
+project, uploads, runs enrichments and adds a YARA rule, so the token's owner needs the Admin role (or a role with
+those permissions), and the token must not be limited to projects (such a token can't create a project).
 """
 
 import json
@@ -28,7 +26,6 @@ TERMINAL_WORKFLOW_STATES = {"COMPLETED", "FAILED", "TIMEOUT"}
 @dataclass
 class SmokeConfig:
     api_url: str
-    hasura_url: str
     token: str
     verify_tls: bool
     workflow_timeout: float
@@ -41,10 +38,8 @@ class SmokeConfig:
         mode = os.getenv("NEMESIS_SMOKE_MODE", "traefik").lower()
         if mode == "direct":
             api_url = base
-            hasura_url = os.getenv("NEMESIS_SMOKE_HASURA_URL", "http://hasura:8080/v1/graphql")
         elif mode == "traefik":
             api_url = f"{base}/api"
-            hasura_url = os.getenv("NEMESIS_SMOKE_HASURA_URL", f"{base}/hasura/v1/graphql")
         else:
             raise ValueError(f"NEMESIS_SMOKE_MODE must be 'traefik' or 'direct', not {mode!r}")
         token = os.getenv("NEMESIS_API_TOKEN", "")
@@ -52,7 +47,7 @@ class SmokeConfig:
             raise ValueError("NEMESIS_API_TOKEN must hold a Nemesis API token (see tests/smoke/README.md)")
         verify = os.getenv("NEMESIS_SMOKE_VERIFY_TLS", "1").lower() not in ("0", "false", "no")
         timeout = float(os.getenv("NEMESIS_SMOKE_TIMEOUT", "180"))
-        return cls(api_url, hasura_url, token, verify, timeout)
+        return cls(api_url, token, verify, timeout)
 
 
 class SmokeError(AssertionError):
@@ -125,102 +120,63 @@ class NemesisClient:
         """Run a module on demand, as the UI does for manual enrichments like container_contents."""
         return self._api("POST", f"/enrichments/{module}", json={"object_id": object_id}, timeout=120.0).json()
 
-    # Hasura -----------------------------------------------------------------------------------------------------------
+    # Data (the routes the web interface reads through) ----------------------------------------------------------------
 
-    def graphql(self, query: str, variables: dict | None = None) -> dict:
-        response = self.http.post(self.config.hasura_url, json={"query": query, "variables": variables or {}})
-        if response.status_code >= 400:
-            raise SmokeError(f"Hasura returned {response.status_code}: {response.text[:500]}")
-        body = response.json()
-        if body.get("errors"):
-            raise SmokeError(f"Hasura error: {body['errors']}")
-        return body["data"]
+    def rows(self, table: str, where: dict, columns: list[str], order_by: list[dict] | None = None) -> list[dict]:
+        body = {"where": where, "columns": columns, "order_by": order_by, "limit": 1000}
+        return self._api("POST", f"/data/tables/{table}/rows", json=body).json()["rows"]
 
     def workflow(self, object_id: str) -> dict | None:
-        data = self.graphql(
-            """query($id: uuid!) {
-                 workflows(where: {object_id: {_eq: $id}}, order_by: {start_time: desc}, limit: 1) {
-                   wf_id status runtime_seconds enrichments_success enrichments_failure
-                 }
-               }""",
-            {"id": object_id},
-        )
-        return data["workflows"][0] if data["workflows"] else None
+        response = self.http.get(f"{self.config.api_url}/data/files/{object_id}/workflows")
+        if response.status_code == 404:  # not stored yet
+            return None
+        if response.status_code >= 400:
+            raise SmokeError(f"GET workflows of {object_id} returned {response.status_code}: {response.text[:500]}")
+        workflows = response.json()  # oldest first
+        return workflows[-1] if workflows else None
 
     def file_enriched(self, object_id: str) -> dict | None:
-        data = self.graphql(
-            """query($id: uuid!) {
-                 files_enriched_by_pk(object_id: $id) {
-                   object_id path file_name magic_type mime_type is_plaintext is_container nesting_level
-                   originating_object_id
-                 }
-               }""",
-            {"id": object_id},
-        )
-        return data["files_enriched_by_pk"]
+        columns = ["object_id", "path", "file_name", "magic_type", "mime_type", "is_plaintext", "is_container",
+                   "nesting_level", "originating_object_id"]  # fmt: skip
+        found = self.rows("files_enriched", {"object_id": {"_eq": object_id}}, columns)
+        return found[0] if found else None
 
     def enrichments(self, object_id: str, module: str) -> list[dict]:
-        data = self.graphql(
-            """query($id: uuid!, $module: String!) {
-                 enrichments(where: {object_id: {_eq: $id}, module_name: {_eq: $module}}, order_by: {created_at: asc}) {
-                   result_data
-                 }
-               }""",
-            {"id": object_id, "module": module},
-        )
-        return [row["result_data"] for row in data["enrichments"]]
+        file = self._api("GET", f"/data/files/{object_id}").json()["file"]
+        ids = sorted((e["created_at"], e["enrichment_id"]) for e in file["enrichments"] if e["module_name"] == module)
+        return [self._api("GET", f"/data/files/{object_id}/enrichments/{eid}").json()["result_data"] for _, eid in ids]
 
     def findings(self, object_id: str) -> list[dict]:
-        data = self.graphql(
-            """query($id: uuid!) {
-                 findings(where: {object_id: {_eq: $id}}, order_by: {finding_id: asc}) {
-                   finding_name category origin_name raw_data
-                 }
-               }""",
-            {"id": object_id},
+        return self.rows(
+            "findings",
+            {"object_id": {"_eq": object_id}},
+            ["finding_name", "category", "origin_name", "raw_data"],
+            [{"finding_id": "asc"}],
         )
-        return data["findings"]
 
     def children(self, object_id: str) -> list[dict]:
         """Files extracted from (or derived as originating from) `object_id`."""
-        data = self.graphql(
-            """query($id: uuid!) {
-                 files_enriched(where: {originating_object_id: {_eq: $id}}, order_by: {path: asc}) {
-                   object_id path file_name nesting_level is_container
-                 }
-               }""",
-            {"id": object_id},
+        return self.rows(
+            "files_enriched",
+            {"originating_object_id": {"_eq": object_id}},
+            ["object_id", "path", "file_name", "nesting_level", "is_container"],
+            [{"path": "asc"}],
         )
-        return data["files_enriched"]
 
     def add_yara_rule(self, name: str, content: str) -> None:
-        self.graphql(
-            """mutation($name: String!, $content: String!) {
-                 insert_yara_rules_one(object: {name: $name, content: $content, source: "smoke-test",
-                                                enabled: true, alert_enabled: true}) { name }
-               }""",
-            {"name": name, "content": content},
-        )
+        rule = {"name": name, "content": content, "source": "smoke-test", "enabled": True, "alert_enabled": True}
+        self._api("POST", "/data/yara-rules", json=rule)
 
     def yara_rule_compile_error(self, name: str) -> str | None:
         """The error file enrichment recorded for the rule when it last compiled the rules (None: it compiles)."""
-        data = self.graphql(
-            "query($name: String!) { yara_rules_by_pk(name: $name) { compile_error } }",
-            {"name": name},
-        )
-        rule = data["yara_rules_by_pk"]
+        rule = next((r for r in self._api("GET", "/data/yara-rules").json() if r["name"] == name), None)
         if rule is None:
             raise SmokeError(f"no yara rule named {name}")
         return rule["compile_error"]
 
     def disable_yara_rule(self, name: str) -> None:
-        # The UI's Hasura role can insert and update rules but not delete them, so the rule is disabled instead.
-        self.graphql(
-            """mutation($name: String!) {
-                 update_yara_rules_by_pk(pk_columns: {name: $name}, _set: {enabled: false}) { name }
-               }""",
-            {"name": name},
-        )
+        # Rules can be added and changed but not deleted, so the rule is disabled instead.
+        self._api("PATCH", f"/data/yara-rules/{name}", json={"enabled": False})
 
     # Waiting ----------------------------------------------------------------------------------------------------------
 

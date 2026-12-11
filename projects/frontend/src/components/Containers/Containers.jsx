@@ -1,4 +1,4 @@
-import { apiFetch, httpError } from '@/utils/api';
+import { tableCount, tableRows } from '@/utils/data';
 import { reportFailure } from '@/utils/failure';
 import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useCallback, useEffect, useState, useRef } from 'react';
@@ -487,8 +487,17 @@ const FilterControls = ({ filters, onFilterChange, sortBy, sortOrder, onSortChan
   );
 };
 
+/** The container_processing columns the list loads */
+const CONTAINER_COLUMNS = [
+  'container_id', 'container_type', 'original_filename', 'original_size', 'agent_id', 'source', 'project_id', 'status',
+  'total_files_extracted', 'total_bytes_extracted', 'submitted_at', 'processing_started_at', 'processing_completed_at',
+  'error_message', 'workflows_completed', 'workflows_failed', 'workflows_total', 'total_bytes_processed',
+];
+/** Most rows one request returns */
+const MAX_ROWS_PER_REQUEST = 2000;
+
 /**
- * A container_processing row as the GetContainers query selects it (only container_id is read here; the card
+ * A container_processing row as the list loads it (only container_id is read here; the card
  * renders the rest).
  * @typedef {{container_id: string} & Record<string, any>} ContainerRow
  */
@@ -535,15 +544,9 @@ const Containers = () => {
   // loaded so far in one request (used by polling, so live refreshes don't drop scrolled pages).
   const fetchContainers = useCallback(async (pageNum = 0, reset = false, refreshLoaded = false) => {
     try {
-      // Build filter variables instead of inline conditions
       const limit = refreshLoaded ? (pageRef.current + 1) * PAGE_SIZE : PAGE_SIZE;
-      /** @type {{limit: number, offset: number} & Record<string, unknown>} */
-      const variables = {
-        limit,
-        offset: refreshLoaded ? 0 : pageNum * PAGE_SIZE
-      };
+      const offset = refreshLoaded ? 0 : pageNum * PAGE_SIZE;
 
-      // Build where conditions as GraphQL variables
       /** @type {object[]} */
       const whereConditions = [];
 
@@ -560,87 +563,45 @@ const Containers = () => {
         whereConditions.push({ status: { _eq: filters.status } });
       }
       if (filters.container_id) {
-        // Only filter when we have a complete UUID to avoid casting errors
-        // Check if it's a valid UUID format (8-4-4-4-12 hex characters)
+        // Only filter on a complete UUID (8-4-4-4-12 hex characters); a partial one can't be compared
         const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
         if (uuidRegex.test(filters.container_id)) {
           whereConditions.push({ container_id: { _eq: filters.container_id } });
         }
-        // If we want to support partial matching, we'd need a computed field or custom function in Hasura
       }
 
-      // Only add where clause if we have conditions
-      if (whereConditions.length > 0) {
-        variables.where = { _and: whereConditions };
-      }
+      const where = whereConditions.length > 0 ? { _and: whereConditions } : undefined;
 
-      // Summary counts are server-side aggregates over all matching containers (not just loaded ones)
+      // Summary counts are server-side counts over all matching containers (not just loaded ones)
       /** @param {string[]} statuses */
       const withStatus = (statuses) => ({ _and: [...whereConditions, { status: { _in: statuses } }] });
-      variables.where_completed = withStatus(['completed', 'workflows_complete']);
-      variables.where_processing = withStatus(['processing', 'extracting', 'extracted']);
-      variables.where_failed = withStatus(['failed']);
 
-      // Build order by
       // container_id tie-breaker keeps offset paging stable when many rows share the sort value
-      variables.order_by = [{ [sortBy]: sortOrder }, { container_id: 'asc' }];
+      const orderBy = [{ [sortBy]: sortOrder }, { container_id: 'asc' }];
 
-      const query = `
-        query GetContainers($where: container_processing_bool_exp, $where_completed: container_processing_bool_exp, $where_processing: container_processing_bool_exp, $where_failed: container_processing_bool_exp, $order_by: [container_processing_order_by!], $limit: Int!, $offset: Int!) {
-          total: container_processing_aggregate(where: $where) { aggregate { count } }
-          completed: container_processing_aggregate(where: $where_completed) { aggregate { count } }
-          processing: container_processing_aggregate(where: $where_processing) { aggregate { count } }
-          failed: container_processing_aggregate(where: $where_failed) { aggregate { count } }
-          container_processing(
-            where: $where
-            order_by: $order_by
-            limit: $limit
-            offset: $offset
-          ) {
-            container_id
-            container_type
-            original_filename
-            original_size
-            agent_id
-            source
-            project_id
-            status
-            total_files_extracted
-            total_bytes_extracted
-            submitted_at
-            processing_started_at
-            processing_completed_at
-            error_message
-            workflows_completed
-            workflows_failed
-            workflows_total
-            total_bytes_processed
-          }
+      // A refresh of many scrolled pages can exceed the most rows one request returns; fetch it in parts
+      const loadRows = async () => {
+        /** @type {ContainerRow[]} */
+        const rows = [];
+        while (rows.length < limit) {
+          const want = Math.min(limit - rows.length, MAX_ROWS_PER_REQUEST);
+          const { rows: part } = await tableRows('container_processing', {
+            where, orderBy, limit: want, offset: offset + rows.length, columns: CONTAINER_COLUMNS,
+          });
+          rows.push(.../** @type {ContainerRow[]} */ (part));
+          if (part.length < want) break;
         }
-      `;
+        return rows;
+      };
 
-      const response = await apiFetch('/hasura/v1/graphql', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          query,
-          variables
-        })
-      });
+      const [newContainers, total, completed, processing, failed] = await Promise.all([
+        loadRows(),
+        tableCount('container_processing', where),
+        tableCount('container_processing', withStatus(['completed', 'workflows_complete'])),
+        tableCount('container_processing', withStatus(['processing', 'extracting', 'extracted'])),
+        tableCount('container_processing', withStatus(['failed'])),
+      ]);
 
-      if (!response.ok) {
-        throw await httpError(response);
-      }
-
-      const result = await response.json();
-
-      if (result.errors) {
-        throw new Error(result.errors[0].message);
-      }
-
-      const newContainers = result.data.container_processing || [];
 
       if (refreshLoaded || reset || pageNum === 0) {
         setContainers(newContainers);
@@ -648,12 +609,7 @@ const Containers = () => {
         setContainers(prev => [...prev, ...newContainers]);
       }
 
-      setStats({
-        total: result.data.total.aggregate.count,
-        completed: result.data.completed.aggregate.count,
-        processing: result.data.processing.aggregate.count,
-        failed: result.data.failed.aggregate.count,
-      });
+      setStats({ total, completed, processing, failed });
       setHasMore(newContainers.length === limit);
       setLastUpdated(new Date());
       setError(null);

@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'vitest';
 
 import {
-  buildFindingsWhere, FINDING_ROW_FIELDS, matchesAfterHumanTriage, triageSourceCondition, triageStateCondition, TRIAGE_SOURCES,
+  buildFindingsWhere, FINDING_ROW_COLUMNS, matchesAfterHumanTriage, triageSourceCondition, triageStateCondition, TRIAGE_SOURCES,
 } from './findingsQuery.js';
-import { mcpActionHref, TRIAGE_ENTRY_FIELDS, triageActionId, triageSource } from './triageSource.js';
+import { mcpActionHref, triageActionId, triageSource } from './triageSource.js';
 
 describe('triageSource', () => {
   it('is mcp for an entry with an action id (automated, as MCP entries are)', () => {
@@ -37,12 +37,9 @@ describe('triageSource', () => {
 });
 
 describe('the findings queries read action_id', () => {
-  it('asks for the latest triage entry with its action_id', () => {
-    assert.ok(TRIAGE_ENTRY_FIELDS.split(/\s+/).includes('action_id'));
-    const history = FINDING_ROW_FIELDS.match(/finding_triage_histories\([^)]*\)\s*\{([^}]*)\}/);
-    assert.ok(history, FINDING_ROW_FIELDS);
-    assert.ok(history[1].split(/\s+/).includes('action_id'), history[1]);
-    for (const field of ['automated', 'username', 'value', 'explanation']) assert.ok(history[1].includes(field));
+  it('asks for the latest triage entry (the server returns it with its action_id)', () => {
+    assert.ok(FINDING_ROW_COLUMNS.includes('finding_triage_histories'));
+    assert.ok(FINDING_ROW_COLUMNS.includes('files_enriched'));
   });
 });
 

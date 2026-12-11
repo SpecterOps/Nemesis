@@ -1,5 +1,5 @@
 // src/components/Yara/YaraManager.jsx
-import { apiFetch, httpError } from '@/utils/api';
+import { dataJson } from '@/utils/data';
 import { reportFailure } from '@/utils/failure';
 import ErrorNotice from '@/components/shared/ErrorNotice';
 import '@/utils/monacoSetup';
@@ -119,44 +119,17 @@ const STATUS_REFRESH_INTERVAL_MS = 3000;
 const STATUS_REFRESH_COUNT = 5;
 
 /**
- * A yara_rules row as the list query returns it (the rule body is loaded on demand). compile_error is set by file
+ * A Yara rule as the list returns it (the rule body is loaded on demand). compile_error is set by file
  * enrichment when the rule doesn't compile (null: it compiles, is disabled, or hasn't been checked yet)
  * @typedef {{ name: string, source: string | null, enabled: boolean, alert_enabled: boolean,
  *   compile_error: string | null, created_at: string, updated_at: string }} YaraRule
  */
 
-const RULES_QUERY = `
-  query YaraQuery {
-    yara_rules {
-      created_at
-      source
-      updated_at
-      enabled
-      name
-      alert_enabled
-      compile_error
-    }
-  }
-`;
+/** @param {string} name */
+const rulePath = (name) => `/yara-rules/${encodeURIComponent(name)}`;
 
 /** @returns {Promise<YaraRule[]>} */
-async function fetchRules() {
-  const response = await apiFetch('/hasura/v1/graphql', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ query: RULES_QUERY })
-  });
-  if (!response.ok) {
-    throw await httpError(response);
-  }
-  const result = await response.json();
-  if (result.errors) {
-    throw new Error(result.errors[0].message);
-  }
-  return result.data.yara_rules;
-}
+const fetchRules = () => dataJson('/yara-rules');
 
 const YaraRulesManager = () => {
   const { isDark } = useTheme();
@@ -251,24 +224,7 @@ const YaraRulesManager = () => {
   /** @param {YaraRule} rule */
   const openRuleEditor = async (rule) => {
     try {
-      const response = await apiFetch('/hasura/v1/graphql', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          query: `
-            query GetYaraRuleContent($name: String!) {
-              yara_rules_by_pk(name: $name) { content }
-            }
-          `,
-          variables: { name: rule.name }
-        })
-      });
-      if (!response.ok) throw await httpError(response);
-      const result = await response.json();
-      if (result.errors) throw new Error(result.errors[0].message);
-      const content = result.data.yara_rules_by_pk?.content ?? '';
+      const { content } = await dataJson(rulePath(rule.name));
       setSelectedRule({ ...rule, content });
       setEditedContent(content);
       setIsEditorOpen(true);
@@ -282,35 +238,7 @@ const YaraRulesManager = () => {
   /** @param {YaraRule} rule @param {string} newContent */
   const updateRule = async (rule, newContent) => {
     try {
-      const mutation = {
-        query: `
-          mutation UpdateRule($name: String!, $content: String!) {
-            update_yara_rules(
-              where: { name: { _eq: $name }},
-              _set: { content: $content, updated_at: "now()" }
-            ) {
-              affected_rows
-            }
-          }
-        `,
-        variables: {
-          name: rule.name,
-          content: newContent
-        }
-      };
-
-      const response = await apiFetch('/hasura/v1/graphql', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(mutation)
-      });
-
-      if (!response.ok) throw await httpError(response);
-
-      const result = await response.json();
-      if (result.errors) throw new Error(result.errors[0].message);
+      await dataJson(rulePath(rule.name), { method: 'PATCH', body: { content: newContent } });
 
       // Update local state
       setRules(rules.map(r =>
@@ -342,48 +270,14 @@ const YaraRulesManager = () => {
         throw new Error(`A rule named "${ruleName}" already exists. Change the rule name to create a new rule.`);
       }
 
-      const mutation = {
-        query: `
-          mutation CreateRule($rule: yara_rules_insert_input!) {
-            insert_yara_rules_one(object: $rule) {
-              name
-              content
-              source
-              enabled
-              alert_enabled
-              compile_error
-              created_at
-              updated_at
-            }
-          }
-        `,
-        variables: {
-          rule: {
-            name: ruleName,
-            content: editedContent,
-            source: newRuleSource,
-            enabled: true,
-            alert_enabled: true,
-          }
-        }
-      };
-
-      const response = await apiFetch('/hasura/v1/graphql', {
+      const created = await dataJson('/yara-rules', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(mutation)
+        body: { name: ruleName, content: editedContent, source: newRuleSource, enabled: true, alert_enabled: true },
       });
-
-      if (!response.ok) throw await httpError(response);
-
-      const result = await response.json();
-      if (result.errors) throw new Error(result.errors[0].message);
 
       // Update local state
       /** @type {YaraRule & { content?: string }} */
-      const createdRule = { ...result.data.insert_yara_rules_one };
+      const createdRule = { ...created };
       delete createdRule.content;
       setRules([...rules, createdRule]);
       refreshStatusSoon();
@@ -400,35 +294,7 @@ const YaraRulesManager = () => {
   /** @param {YaraRule} rule */
   const toggleRuleEnabled = async (rule) => {
     try {
-      const mutation = {
-        query: `
-          mutation ToggleRule($name: String!, $enabled: Boolean!) {
-            update_yara_rules(
-              where: { name: { _eq: $name }},
-              _set: { enabled: $enabled }
-            ) {
-              affected_rows
-            }
-          }
-        `,
-        variables: {
-          name: rule.name,
-          enabled: !rule.enabled
-        }
-      };
-
-      const response = await apiFetch('/hasura/v1/graphql', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(mutation)
-      });
-
-      if (!response.ok) throw await httpError(response);
-
-      const result = await response.json();
-      if (result.errors) throw new Error(result.errors[0].message);
+      await dataJson(rulePath(rule.name), { method: 'PATCH', body: { enabled: !rule.enabled } });
 
       // Update local state
       setRules(rules.map(r =>

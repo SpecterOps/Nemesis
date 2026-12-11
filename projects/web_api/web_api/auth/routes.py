@@ -5,12 +5,10 @@ The handlers are synchronous (FastAPI runs them in worker threads): each is a fe
 """
 
 import secrets
-from datetime import UTC, datetime, timedelta
-from email.utils import format_datetime
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from common.auth.deps import PASSWORD_CHANGE_REQUIRED, open_before_password_change, public, require
+from common.auth.deps import open_before_password_change, public, require
 from common.auth.oidc import OidcError, OidcProvider
 from common.auth.permissions import DESCRIPTIONS, Permission, permission_group, tool_of
 from common.auth.principal import Principal
@@ -20,7 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from web_api.auth import cli, service, sso
 from web_api.auth.access_routes import router as access_router
-from web_api.auth.deps import CurrentPrincipal, authenticator
+from web_api.auth.deps import CurrentPrincipal
 from web_api.auth.models import (
     AccountProjectResponse,
     AuthConfigResponse,
@@ -115,7 +113,6 @@ def login(body: LoginRequest, request: Request) -> SessionResponse:
 # nor the session token is ever in a URL.
 
 STATE_COOKIE = "nemesis_sso_state"
-MAX_SUBSCRIPTION_CONNECTION = timedelta(minutes=5)
 
 
 def _code_cookie() -> tuple[str, bool]:
@@ -339,57 +336,6 @@ def set_active_project(body: SetActiveProjectRequest, principal: CurrentPrincipa
     with get_db_pool().connection() as conn:
         service.set_active_project(conn, principal, body.project_id)
     return Response(status_code=204)
-
-
-@router.get(
-    "/auth/hasura",
-    tags=["auth"],
-    summary="Who a GraphQL request acts as",
-    description="Hasura's authentication hook: Hasura calls it with the caller's Authorization header for every "
-    "request and every new subscription connection, and applies the answer to its row filters.",
-)
-@public
-def hasura_session(request: Request, response: Response) -> dict[str, str]:
-    try:
-        principal = authenticator.resolve(request)  # 401 without a valid token: Hasura then refuses the request
-    except HTTPException as e:
-        if e.detail != PASSWORD_CHANGE_REQUIRED:
-            raise
-        # Hasura takes only 200 or 401 from its hook
-        raise HTTPException(status_code=401, detail=PASSWORD_CHANGE_REQUIRED) from e
-    if principal.token_project_ids is not None:
-        # Hasura's filters know the user, not the token: a token limited to some projects would see all of its
-        # owner's. Such tokens use the REST API.
-        raise HTTPException(status_code=401, detail="An API token limited to some projects can't use GraphQL")
-    # Hasura checks the credential only when a subscription's connection opens, and closes it at this time. Never
-    # later than a few minutes away: a signed-out session or a revoked token then loses its open subscriptions within
-    # that time, not when the credential would have run out (never, for some API tokens). The web interface's
-    # client opens a new connection by itself, with the current token.
-    expires = datetime.now(UTC) + MAX_SUBSCRIPTION_CONNECTION
-    if principal.expires_at is not None:
-        expires = min(expires, principal.expires_at.astimezone(UTC))
-    response.headers["Expires"] = format_datetime(expires, usegmt=True)
-    if principal.credential is TokenKind.SESSION and principal.active_project_id is None:
-        # The web interface without an active project (none chosen yet): no project's rows, as the REST API refuses
-        # such requests. The tables of no project (settings) still answer.
-        projects = []
-    else:
-        with get_db_pool().connection() as conn:
-            projects = service.visible_projects(conn, principal)
-    # Every caller gets the one role; what they see is decided per query from these values
-    # (infra/hasura/metadata/tables.yaml), against the same views the REST API's row filters use.
-    # X-Hasura-Projects narrows that to the projects this request may see: the active project when one is chosen.
-    # X-Hasura-Findings-Projects are those of them where the caller may list findings: a file's number of findings
-    # (files_enriched.findings_count) shows there only. Fixed for an open subscription's connection, as the projects
-    # are: never longer than MAX_SUBSCRIPTION_CONNECTION.
-    findings_projects = [p for p in projects if principal.has_in(p, Permission.FINDINGS_LIST)]
-    return {
-        "X-Hasura-Role": "user",
-        "X-Hasura-User-Id": str(principal.user_id),
-        "X-Hasura-User-Name": principal.username,
-        "X-Hasura-Projects": service.pg_array(projects),
-        "X-Hasura-Findings-Projects": service.pg_array(findings_projects),
-    }
 
 
 @router.put(

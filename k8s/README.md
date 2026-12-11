@@ -254,7 +254,7 @@ k8s/helm/nemesis/
     ├── secrets.yaml
     ├── configmap-*.yaml
     ├── dapr/                # Dapr CRDs (secretstore, statestore, pubsub, configs)
-    ├── infra/               # PostgreSQL, RabbitMQ, SeaweedFS, Hasura
+    ├── infra/               # PostgreSQL, RabbitMQ, SeaweedFS
     ├── apps/                # Application deployments + services
     ├── ingress/             # Traefik IngressRoute + middleware
     ├── keda/                # KEDA ScaledObjects + TriggerAuthentication

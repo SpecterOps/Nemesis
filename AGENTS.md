@@ -123,7 +123,7 @@ Warnings fail like errors: ESLint runs with `--max-warnings=0` and each project'
 
 ### Versioning & Releases
 
-Nemesis has one SemVer version, in the repo-root `VERSION` file; `tools/version.py` writes it into every manifest (never edit those versions by hand). **Read [.agents/versioning.md](./.agents/versioning.md) before recording a change in `CHANGELOG.md`**: it says what is a major, minor or patch change (API, GraphQL and schema, CLI, settings, deployment) and how the changelog headings choose the release bump.
+Nemesis has one SemVer version, in the repo-root `VERSION` file; `tools/version.py` writes it into every manifest (never edit those versions by hand). **Read [.agents/versioning.md](./.agents/versioning.md) before recording a change in `CHANGELOG.md`**: it says what is a major, minor or patch change (API and schema, CLI, settings, deployment) and how the changelog headings choose the release bump.
 
 ### Type Checking (ty)
 
@@ -219,7 +219,7 @@ infra/              # Infrastructure configuration
 2. **file_enrichment** receives file events via Dapr pub/sub
 3. Dapr workflow orchestrates enrichment modules in parallel
 4. Results written to **PostgreSQL**, findings published for alerting
-5. **frontend** displays results via Hasura GraphQL
+5. **frontend** displays results via web-api's data routes (`/api/data`)
 
 ### Key Configuration
 - Root `pyproject.toml`: Ruff linting config (line-length: 120, Python 3.12)

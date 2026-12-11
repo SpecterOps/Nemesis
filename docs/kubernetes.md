@@ -239,7 +239,7 @@ All services connect to `pgbouncer:5432` instead of `postgres:5432`. The `postgr
 
 `templates/security/networkpolicies.yaml` denies all ingress in the namespace and then allows only the
 connections Nemesis makes: Traefik (kube-system) to the routed services, each app to the data stores it uses
-(PgBouncer, RabbitMQ, SeaweedFS S3, Hasura), Dapr sidecar to sidecar on the internal gRPC port 50002 for
+(PgBouncer, RabbitMQ, SeaweedFS S3), Dapr sidecar to sidecar on the internal gRPC port 50002 for
 service invocation, KEDA to RabbitMQ, and Prometheus/Alloy/Grafana/OpenTelemetry inside the monitoring stack.
 The Dapr sidecar API ports (3500, 50001) are reachable from no other pod, and SeaweedFS's master, volume and filer
 servers listen on loopback only. Each app has its own S3 keys in its environment, allowed only what it does on the
@@ -340,7 +340,7 @@ k8s/helm/nemesis/
     ├── secrets.yaml
     ├── configmap-*.yaml
     ├── dapr/                # Dapr CRDs (secretstore, statestore, pubsub, configs)
-    ├── infra/               # PostgreSQL, RabbitMQ, SeaweedFS, Hasura, egress proxy, internal DNS resolver
+    ├── infra/               # PostgreSQL, RabbitMQ, SeaweedFS, egress proxy, internal DNS resolver
     ├── apps/                # Application deployments + services
     ├── ingress/             # Traefik IngressRoute + middleware
     ├── keda/                # KEDA ScaledObjects + TriggerAuthentication
@@ -382,7 +382,7 @@ All configuration is in `k8s/helm/nemesis/values.yaml`. Key sections:
 
 | Section | Description |
 |---------|-------------|
-| `credentials.*` | PostgreSQL, RabbitMQ, S3 (SeaweedFS), Hasura, chatbot DB passwords, the Dapr API token and the apps' sidecar tokens (`credentials.*AppApiToken`); generated on install when empty (no defaults) and kept on upgrades |
+| `credentials.*` | PostgreSQL, RabbitMQ, S3 (SeaweedFS), chatbot DB passwords, the Dapr API token and the apps' sidecar tokens (`credentials.*AppApiToken`); generated on install when empty (no defaults) and kept on upgrades |
 | `nemesis.*` | URL, log level, retention defaults |
 | `autoscaling.*` | KEDA scaling thresholds and limits |
 | `fileEnrichment.*` | File enrichment replicas, resources, env vars |

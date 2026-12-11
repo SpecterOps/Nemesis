@@ -11,7 +11,6 @@ Project roles give no system permission: what they give is decided per project, 
 """
 
 import re
-from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -38,24 +37,6 @@ SEED_LOCK = "SELECT pg_advisory_xact_lock(hashtext('nemesis_auth_seed'))"
 
 
 # --- startup -------------------------------------------------------------------------------------------------
-
-
-def visible_projects(conn: Any, principal: Principal) -> list[UUID]:
-    """The projects PRINCIPAL's request may see: those where the user holds any permission now, within the request's
-    project limit. (Which rows of each they see is decided per table and permission.)"""
-    limit = principal.project_limit
-    with conn.cursor() as cur:
-        cur.execute(
-            "SELECT DISTINCT project_id FROM auth.project_access WHERE user_id = %(user)s "
-            "AND (%(limit)s::uuid[] IS NULL OR project_id = ANY(%(limit)s::uuid[])) ORDER BY project_id",
-            {"user": principal.user_id, "limit": list(limit) if limit is not None else None},
-        )
-        return [row[0] for row in cur.fetchall()]
-
-
-def pg_array(values: Iterable[UUID]) -> str:
-    """VALUES (project ids) as a Postgres array literal, the form Hasura reads an array session variable in."""
-    return "{" + ",".join(str(UUID(str(v))) for v in values) + "}"
 
 
 def sync_builtin_roles(conn: Any) -> None:

@@ -1,5 +1,5 @@
 import ErrorNotice from '@/components/shared/ErrorNotice';
-import { apiFetch } from '@/utils/api';
+import { dataJson } from '@/utils/data';
 import { reportFailure } from '@/utils/failure';
 import { useState, useEffect } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -7,7 +7,7 @@ import { CheckCircle, XCircle, Clock, AlertCircle } from 'lucide-react';
 import Tooltip from '@/components/shared/Tooltip';
 
 /**
- * A workflow row from Hasura.
+ * One of the file's enrichment workflows.
  * @typedef {{wf_id: string, enrichments_success: string[] | null, enrichments_failure: string[] | null,
  *   status: string | null, runtime_seconds: number | null, start_time: string | null}} WorkflowRow
  */
@@ -21,40 +21,7 @@ const EnrichmentStatusSection = ({ objectId }) => {
   useEffect(() => {
     const fetchWorkflowData = async () => {
       try {
-        const query = {
-          query: `
-            query GetWorkflowData($objectId: uuid!) {
-              workflows(where: {object_id: {_eq: $objectId}}) {
-                wf_id
-                enrichments_success
-                enrichments_failure
-                status
-                runtime_seconds
-                start_time
-              }
-            }
-          `,
-          variables: { objectId }
-        };
-
-        const response = await apiFetch('/hasura/v1/graphql', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(query)
-        });
-
-        if (!response.ok) {
-          throw new Error(`HTTP ${response.status}`);
-        }
-
-        const result = await response.json();
-        if (result.errors) {
-          throw new Error(result.errors[0].message);
-        }
-
-        setWorkflowData(result.data.workflows);
+        setWorkflowData(/** @type {WorkflowRow[]} */ (await dataJson(`/files/${encodeURIComponent(objectId)}/workflows`)));
       } catch (err) {
         setError(reportFailure(err, "Couldn't load the enrichment status"));
       } finally {

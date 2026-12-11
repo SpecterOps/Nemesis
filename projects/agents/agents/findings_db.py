@@ -1,5 +1,4 @@
-"""What automated finding triage reads and writes, straight from the database (agents already holds its login; it
-holds no Hasura admin secret)."""
+"""What automated finding triage reads and writes, straight from the database (with the login agents already holds)."""
 
 from collections import Counter
 from typing import Any, LiteralString

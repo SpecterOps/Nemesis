@@ -11,9 +11,9 @@ import {
   triageRowClasses,
 } from './pagedList.js';
 
-// The tests stub the browser globals that hasuraRequest uses
+// The tests stub the browser globals that the data requests use
 const g = /** @type {any} */ (globalThis);
-/** @typedef {{ body: string }} StubInit what the stubbed fetch gets: hasuraRequest always sends a JSON body */
+/** @typedef {{ body: string }} StubInit what the stubbed fetch gets: table-row requests always send a JSON body */
 
 const defaults = {
   categories: ALL_CATEGORIES, severities: ALL_SEVERITIES, search: '', triageState: 'all', triageSource: 'all', objectId: '',
@@ -79,31 +79,38 @@ test('isEditableTarget ignores inputs, textareas, selects and contenteditable', 
 });
 
 test('fetchPage reads back-half pages in reverse order from the end', async () => {
-  /** @type {Record<string, unknown>[]} */
+  /** @type {Record<string, any>[]} */
   const calls = [];
+  /** @type {string[]} */
+  const urls = [];
   g.window = {};
   g.fetch = async (/** @type {string} */ url, /** @type {StubInit} */ opts) => {
     const body = JSON.parse(opts.body);
-    calls.push(body.variables);
-    const rows = Array.from({ length: body.variables.limit }, (_, i) => ({ id: body.variables.offset + i }));
-    return { ok: true, json: async () => ({ data: { rows, total: { aggregate: { count: 1050 } } } }) };
+    urls.push(url);
+    calls.push(body);
+    const rows = Array.from({ length: body.limit }, (_, i) => ({ id: body.offset + i }));
+    return { ok: true, status: 200, json: async () => ({ rows, ...(body.count ? { total: 1050 } : {}) }) };
   };
   // last page of 1050 rows (offset 1000, 50 rows) -> reversed query at offset 0
-  const last = await fetchPage({ table: 't', fields: 'id', where: {}, orderBy: [{ a: 'asc' }], offset: 1000, limit: 100, knownTotal: 1050 });
+  const last = await fetchPage({ table: 't', columns: ['id'], where: {}, orderBy: [{ a: 'asc' }], offset: 1000, limit: 100, knownTotal: 1050 });
+  assert.equal(urls[0], '/api/data/tables/t/rows');
   assert.deepEqual(calls[0].order_by, [{ a: 'desc' }]);
+  assert.deepEqual(calls[0].columns, ['id']);
   assert.equal(calls[0].offset, 0);
   assert.equal(calls[0].limit, 50);
+  assert.equal(calls[0].count, false);
+  assert.equal(last.total, undefined);
   assert.deepEqual(last.rows.map((r) => r.id), Array.from({ length: 50 }, (_, i) => 49 - i));
   // first page and unknown total -> forward
-  await fetchPage({ table: 't', fields: 'id', where: {}, orderBy: [{ a: 'asc' }], offset: 0, limit: 100, knownTotal: 1050, withCount: true });
+  const first = await fetchPage({ table: 't', columns: ['id'], where: {}, orderBy: [{ a: 'asc' }], offset: 0, limit: 100, knownTotal: 1050, withCount: true });
   assert.deepEqual(calls[1].order_by, [{ a: 'asc' }]);
-  await fetchPage({ table: 't', fields: 'id', where: {}, orderBy: [{ a: 'asc' }], offset: 900, limit: 100 });
+  assert.equal(calls[1].count, true);
+  assert.equal(first.total, 1050);
+  await fetchPage({ table: 't', columns: ['id'], where: {}, orderBy: [{ a: 'asc' }], offset: 900, limit: 100 });
   assert.equal(calls[2].offset, 900);
   // errors surface
-  g.fetch = async () => ({ ok: true, json: async () => ({ errors: [{ message: 'boom' }] }) });
-  await assert.rejects(() => fetchPage({ table: 't', fields: 'id', where: {}, orderBy: [], offset: 0, limit: 1 }), /boom/);
-  g.fetch = async () => ({ ok: false, status: 500 });
-  await assert.rejects(() => fetchPage({ table: 't', fields: 'id', where: {}, orderBy: [], offset: 0, limit: 1 }), /500/);
+  g.fetch = async () => ({ ok: false, status: 500, headers: { get: () => null }, json: async () => ({}), text: async () => '' });
+  await assert.rejects(() => fetchPage({ table: 't', columns: ['id'], where: {}, orderBy: [], offset: 0, limit: 1 }), /500/);
 });
 
 test('findings where: defaults are unfiltered, each filter maps to a server condition', () => {
@@ -191,11 +198,11 @@ test('forEachIdChunk walks every matching id by keyset, even when rows stop matc
   /** @type {unknown[]} */
   const wheres = [];
   g.fetch = async (/** @type {string} */ url, /** @type {StubInit} */ opts) => {
-    const { variables } = JSON.parse(opts.body);
-    wheres.push(variables.where);
-    const after = variables.where._and ? variables.where._and[1].finding_id._gt : -Infinity;
-    const ids = matching.filter((id) => id > after).slice(0, variables.limit);
-    return { ok: true, json: async () => ({ data: { findings: ids.map((finding_id) => ({ finding_id })) } }) };
+    const body = JSON.parse(opts.body);
+    wheres.push(body.where);
+    const after = body.where._and ? body.where._and[1].finding_id._gt : -Infinity;
+    const ids = matching.filter((id) => id > after).slice(0, body.limit);
+    return { ok: true, status: 200, json: async () => ({ rows: ids.map((finding_id) => ({ finding_id })) }) };
   };
   /** @type {unknown[][]} */
   const seen = [];
@@ -215,26 +222,26 @@ test('forEachIdChunk: no matches, exact multiple of the chunk size, and errors',
   let calls = 0;
   g.fetch = async (/** @type {string} */ url, /** @type {StubInit} */ opts) => {
     calls++;
-    const { variables } = JSON.parse(opts.body);
-    const after = variables.where._and ? variables.where._and[1].id._gt : -Infinity;
-    const ids = all.filter((id) => id > after).slice(0, variables.limit);
-    return { ok: true, json: async () => ({ data: { t: ids.map((id) => ({ id })) } }) };
+    const body = JSON.parse(opts.body);
+    const after = body.where._and ? body.where._and[1].id._gt : -Infinity;
+    const ids = all.filter((id) => id > after).slice(0, body.limit);
+    return { ok: true, status: 200, json: async () => ({ rows: ids.map((id) => ({ id })) }) };
   };
   /** @type {unknown[][]} */
   const chunks = [];
-  assert.equal(await forEachIdChunk({ table: 't', idField: 'id', where: {}, chunkSize: 2, onChunk: async (ids) => chunks.push(ids) }), 4);
+  assert.equal(await forEachIdChunk({ table: 't', idField: 'id', where: {}, chunkSize: 2, onChunk: async (ids) => { chunks.push(ids); } }), 4);
   assert.deepEqual(chunks, [[1, 2], [3, 4]]);
   assert.equal(calls, 3, 'a full last chunk needs one more (empty) fetch to know it is done');
 
-  g.fetch = async () => ({ ok: true, json: async () => ({ data: { t: [] } }) });
+  g.fetch = async () => ({ ok: true, status: 200, json: async () => ({ rows: [] }) });
   let called = false;
   assert.equal(await forEachIdChunk({ table: 't', idField: 'id', where: {}, onChunk: async () => { called = true; } }), 0);
   assert.equal(called, false);
 
-  g.fetch = async () => ({ ok: false, status: 503 });
+  g.fetch = async () => ({ ok: false, status: 503, headers: { get: () => null }, json: async () => ({}), text: async () => '' });
   await assert.rejects(() => forEachIdChunk({ table: 't', idField: 'id', where: {}, onChunk: async () => {} }), /503/);
   // a failing chunk action stops the walk
-  g.fetch = async () => ({ ok: true, json: async () => ({ data: { t: [{ id: 1 }] } }) });
+  g.fetch = async () => ({ ok: true, status: 200, json: async () => ({ rows: [{ id: 1 }] }) });
   await assert.rejects(() => forEachIdChunk({ table: 't', idField: 'id', where: {}, onChunk: async () => { throw new Error('insert failed'); } }), /insert failed/);
 });
 

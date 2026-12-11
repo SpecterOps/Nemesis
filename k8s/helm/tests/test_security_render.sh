@@ -229,26 +229,17 @@ check("no RabbitMQ UI gate cookie machinery",
       not [d for d in default if d["kind"] in ("Middleware", "Secret") and any(
           x in d["metadata"]["name"] for x in ("rabbitmq-auth", "rabbitmq-session", "rabbitmq-anonymous", "gate-cookie"))])
 
-# Nemesis itself is not behind the operations sign-in (users sign in to Nemesis; web-api and Hasura check every
-# request); the operations tools are
-ui, api, graphql = (
-    next(r for r in routes if r["match"] == f"PathPrefix(`{p}`)") for p in ("/", "/api", "/hasura/v1/graphql"))
-check("the UI, the API and the GraphQL endpoint have no operations sign-in",
-      all(OPS not in mw_names(r) for r in (ui, api, graphql)))
-# The console and the metadata API need the admin secret, which also works on the GraphQL endpoint and never expires:
-# nobody but the services may hold it, so they have neither a route nor (for the console) Hasura's own switch
-check("nothing of Hasura but the GraphQL endpoint is routed",
-      [r["match"] for r in routes if "/hasura" in r["match"]] == ["PathPrefix(`/hasura/v1/graphql`)"])
-check("Hasura's console is off",
-      container_env(find(default, "Deployment", "hasura"), "hasura")["HASURA_GRAPHQL_ENABLE_CONSOLE"]["value"] == "false")
+# Nemesis itself is not behind the operations sign-in (users sign in to Nemesis; web-api checks every request); the
+# operations tools are
+ui, api = (next(r for r in routes if r["match"] == f"PathPrefix(`{p}`)") for p in ("/", "/api"))
+check("the UI and the API have no operations sign-in", all(OPS not in mw_names(r) for r in (ui, api)))
 check("every other route needs the operations sign-in",
-      all(SIGN_INS & set(mw_names(r)) for r in routes if r not in (ui, api, graphql) and "Sec-Fetch-Site" not in r["match"]))
+      all(SIGN_INS & set(mw_names(r)) for r in routes if r not in (ui, api) and "Sec-Fetch-Site" not in r["match"]))
 check("the MCP endpoint is not routed", not [r for r in routes if "/mcp" in r["match"]])
 hosted_routes = find(docs("hosted.yaml"), "IngressRoute", "nemesis-ingress")["spec"]["routes"]
 check("with ingress.host, every route still starts with the rate limit", all(all_mw_names(r)[:1] == [RATE] for r in hosted_routes))
 check("with ingress.host, the operations routes keep the operations sign-in",
-      all(mw_names(r)[:1] and mw_names(r)[0] in SIGN_INS for r in hosted_routes if any(f"PathPrefix(`{p}`)" in r["match"] for p in ops_paths)
-          and "/hasura/v1/graphql" not in r["match"]))
+      all(mw_names(r)[:1] and mw_names(r)[0] in SIGN_INS for r in hosted_routes if any(f"PathPrefix(`{p}`)" in r["match"] for p in ops_paths)))
 minimal = docs("minimal.yaml")
 for app in ("web-api", "alerting"):
     check(f"{app}: NEMESIS_LLM follows llm.enabled (on here, off in the plain chart)",
@@ -384,7 +375,7 @@ for d in quoted:
             urls += [e["value"] for e in c.get("env", []) if "://" in str(e.get("value", "")) and "@" in str(e.get("value", ""))]
 pg_urls = [u for u in urls if u.startswith("postgresql://")]
 amqp_urls = [u for u in urls if u.startswith("amqp://")]
-check("found postgres URLs with credentials", len(pg_urls) >= 6)
+check("found postgres URLs with credentials", len(pg_urls) >= 5)
 check("found amqp URLs with credentials", len(amqp_urls) >= 2)
 check("every postgres URL decodes to the password", all(url_password(u) == PG_PW for u in pg_urls))
 check("every amqp URL decodes to the password", all(url_password(u) == RMQ_PW for u in amqp_urls))
@@ -406,8 +397,6 @@ check("each alloy pod's own metrics are scraped",
       jobs["alloy"]["metrics_path"] == "/metrics" and jobs["alloy"]["kubernetes_sd_configs"][0]["role"] == "pod"
       and {"source_labels": ["__meta_kubernetes_pod_label_app_kubernetes_io_name", "__meta_kubernetes_pod_container_port_name"],
            "regex": "alloy;http-metrics", "action": "keep"} in jobs["alloy"]["relabel_configs"])
-check("hasura's auth hook is web-api on its port",
-      container_env(find(default, "Deployment", "hasura"), "hasura")["HASURA_GRAPHQL_AUTH_HOOK"]["value"] == "http://web-api:8000/auth/hasura")
 
 litellm_cfg = yaml.safe_load(find(default, "ConfigMap", "litellm-config")["data"]["config.yml"])
 check("litellm reads keys from x-litellm-api-key", litellm_cfg["general_settings"]["litellm_key_header_name"] == "x-litellm-api-key")

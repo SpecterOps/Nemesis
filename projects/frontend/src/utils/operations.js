@@ -1,13 +1,13 @@
-// The operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix, Hasura's console) sit behind a sign-in the proxy asks
+// The operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix) sit behind a sign-in the proxy asks
 // web-api about for every request. A browser can't add the session token to a navigation, so the /operations page
 // first asks web-api for a cookie (POST /api/auth/operations), sent only to the tools' paths, then opens the tool.
 // The proxy also sends a browser that arrives at a tool without the cookie to /operations?next=<the tool's URL>.
 
 /** The tools' paths at the proxy; keep in step with PATHS in projects/web_api/web_api/auth/operations.py. */
-export const OPERATIONS_PATHS = ['/grafana', '/hasura', '/llm', '/phoenix', '/rabbitmq'];
+export const OPERATIONS_PATHS = ['/grafana', '/llm', '/phoenix', '/rabbitmq'];
 
 /** @type {Record<string, string>} */
-const TOOL_NAMES = { '/grafana': 'Grafana', '/hasura': 'Hasura', '/llm': 'LiteLLM', '/phoenix': 'Phoenix', '/rabbitmq': 'RabbitMQ' };
+const TOOL_NAMES = { '/grafana': 'Grafana', '/llm': 'LiteLLM', '/phoenix': 'Phoenix', '/rabbitmq': 'RabbitMQ' };
 
 /**
  * The name of the tool a path (accepted by toolPath) leads to.

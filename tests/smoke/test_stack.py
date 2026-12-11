@@ -1,7 +1,7 @@
 """End-to-end smoke tests against a running Nemesis (skipped unless NEMESIS_SMOKE_URL is set; see README.md).
 
 Each test uploads its own synthetic file(s) into this run's project, waits for the enrichment workflow, and checks the
-outcome through the REST API and Hasura.
+outcome through the REST API.
 """
 
 import json

@@ -237,17 +237,6 @@ def test_the_invoke_callers_match_the_code_and_helm():
     assert helm_ops == INVOKE_OPERATIONS
 
 
-def test_only_hasura_holds_its_admin_secret():
-    """No service reads it (they use the database); it works on the public GraphQL endpoint and never expires."""
-    assert not any("HASURA_ADMIN_SECRET" in allowed for allowed in ALLOWED_SECRETS.values())
-    holders = {
-        name
-        for name, svc in _services().items()
-        if any("HASURA_ADMIN_SECRET" in f"{key}={value}" for key, value in _env(svc).items())
-    }
-    assert holders == {"hasura"}
-
-
 def test_every_app_sends_the_token_and_gotenberg_gets_none():
     services = _services()
     apps = {
@@ -361,7 +350,7 @@ def test_no_public_default_credentials():
 
 SECRETS = (
     "NEMESIS_PASSWORD", "POSTGRES_PASSWORD", "RABBITMQ_PASSWORD", "S3_SECRET_KEY",
-    "DAPR_API_TOKEN", *APP_TOKENS, "HASURA_ADMIN_SECRET", "LITELLM_ADMIN_PASSWORD", "LITELLM_SALT_KEY",
+    "DAPR_API_TOKEN", *APP_TOKENS, "LITELLM_ADMIN_PASSWORD", "LITELLM_SALT_KEY",
     "EGRESS_PROXY_LLM_PASSWORD", "EGRESS_PROXY_ALERTING_PASSWORD", "EGRESS_PROXY_TITUS_PASSWORD",
     "EGRESS_PROXY_SYMBOLS_PASSWORD", "EGRESS_PROXY_SSO_PASSWORD",
     "EGRESS_PROXY_CONNECTORS_PASSWORD", "NEMESIS_API_DB_PASSWORD", "NEMESIS_SECRETS_KEY", "RABBITMQ_UI_TOKEN_KEY",

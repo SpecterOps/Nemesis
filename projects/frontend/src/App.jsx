@@ -22,8 +22,8 @@ import {
 } from 'lucide-react';
 import { Fragment, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { LoadingState } from '@/components/shared/LoadingSpinner';
-import { hasuraQuery, subscribeToChangeSignal } from '@/utils/hasura';
-import { getToken } from '@/utils/session';
+import { onChangesOf } from '@/utils/changes';
+import { tableCount } from '@/utils/data';
 import { Link, Navigate, Route, BrowserRouter as Router, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
 
 // Providers
@@ -213,10 +213,8 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
     if (!canReadFindings) return undefined;
 
     // Untriaged findings count for the nav badge.
-    // This runs on every page, so instead of a live subscription on the (expensive) anti-join
-    // count, subscribe to a tiny change signal (index-only max(id) lookups) and re-run the
-    // count only when findings or triage history actually change (plus a slow safety refresh
-    // to catch deletions).
+    // This runs on every page, so the count is re-run only when the change markers for findings
+    // or triage entries move (utils/changes.js), plus a slow safety refresh to catch deletions.
     let cancelled = false;
     let inFlight = false;
     let rerun = false;
@@ -227,14 +225,8 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
       }
       inFlight = true;
       try {
-        const data = await hasuraQuery(`
-          query GetCountOfFindingsWithNoTriageHistories {
-            findings_aggregate(where: { triage_id: { _is_null: true } }) {
-              aggregate { count }
-            }
-          }
-        `);
-        if (!cancelled) setFindingsCount(data.findings_aggregate.aggregate.count);
+        const count = await tableCount('findings', { triage_id: { _is_null: true } });
+        if (!cancelled) setFindingsCount(count);
       } catch (err) {
         console.error('Error fetching findings count:', err);
       } finally {
@@ -246,26 +238,13 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
       }
     };
 
-    const unsubscribe = subscribeToChangeSignal(
-      [
-        `subscription WatchFindingsChangeSignal {
-          findings_aggregate { aggregate { max { finding_id } } }
-        }`,
-        `subscription WatchTriageChangeSignal {
-          findings_triage_history_aggregate { aggregate { max { id } } }
-        }`,
-      ],
-      () => void fetchFindingsCount(),
-      {
-        debounceMs: 1000,
-        onError: (error) => {
-          // Signing out closes the socket on purpose: nothing to report, and no session to count with
-          if (cancelled || getToken() === null) return;
-          console.error('Subscription error:', error);
-          void fetchFindingsCount();
-        },
-      }
-    );
+    void fetchFindingsCount();
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let debounce;
+    const unsubscribe = onChangesOf(['findings', 'triage'], () => {
+      clearTimeout(debounce);
+      debounce = setTimeout(() => void fetchFindingsCount(), 1000);
+    });
 
     const refreshId = setInterval(() => {
       if (!document.hidden) void fetchFindingsCount();
@@ -274,6 +253,7 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
     return () => {
       cancelled = true;
       clearInterval(refreshId);
+      clearTimeout(debounce);
       unsubscribe();
     };
   }, [canReadFindings, projectId]);

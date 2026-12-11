@@ -1,9 +1,9 @@
 // src/contexts/UserContext.jsx
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 
 import { useAuth } from '@/contexts/AuthContext';
 import { currentProject, setActiveProject } from '@/utils/activeProject';
-import { apiJson, onProjectAccessEnded, onProjectDataRead } from '@/utils/api';
+import { apiJson, onProjectAccessEnded } from '@/utils/api';
 import { lostReason, rememberedProject, rememberProject } from '@/utils/lostProject';
 import { holdsAll, holdsAny, projectPermissions } from '@/utils/permissions';
 
@@ -33,10 +33,8 @@ import { holdsAll, holdsAny, projectPermissions } from '@/utils/permissions';
 
 const UserContext = createContext(/** @type {UserContextValue | null} */ (null));
 
-// How often the user's projects are looked at again while the tab is open, and at most how often a GraphQL answer
-// for the active project makes them be looked at again
+// How often the user's projects are looked at again while the tab is open
 const PROJECTS_RECHECK_MS = 60 * 1000;
-const PROJECT_DATA_RECHECK_MS = 30 * 1000;
 // The longest a timer can wait (setTimeout's limit, about 24.8 days)
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
@@ -68,15 +66,10 @@ export const UserProvider = ({ children }) => {
   }, [userId, activeProject]);
 
   // Access can end or be revoked, a project can end, a role can change while the user works: look again when they
-  // come back to the tab, every minute, after a GraphQL answer for the active project (at most every half minute:
-  // Hasura answers a project the user lost with no rows, not a refusal), and at once when the server says the access
-  // to the active project has ended. Without the active project the pages show the picker, which says so.
-  const lastCheck = useRef(0);
+  // come back to the tab, every minute, and at once when the server says the access to the active project has
+  // ended. Without the active project the pages show the picker, which says so.
   useEffect(() => {
-    // The user was just loaded: that counts as a check
-    lastCheck.current = Date.now();
     const check = () => {
-      lastCheck.current = Date.now();
       void refresh();
     };
     const onVisible = () => {
@@ -86,15 +79,11 @@ export const UserProvider = ({ children }) => {
     window.addEventListener('focus', onVisible);
     const timer = setInterval(onVisible, PROJECTS_RECHECK_MS);
     const stopEnded = onProjectAccessEnded(check);
-    const stopRead = onProjectDataRead(() => {
-      if (Date.now() - lastCheck.current >= PROJECT_DATA_RECHECK_MS) check();
-    });
     return () => {
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('focus', onVisible);
       clearInterval(timer);
       stopEnded();
-      stopRead();
     };
   }, [refresh]);
 

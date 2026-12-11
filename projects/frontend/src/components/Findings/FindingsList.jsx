@@ -2,17 +2,18 @@ import PaginationControls from '@/components/FileList/PaginationControls';
 import { LIST_ROW_HEIGHT } from '@/components/shared/ListTable';
 import { useUser } from '@/contexts/UserContext';
 import BulkActionBar from '@/components/FileList/BulkActionBar';
-import { fetchPage, forEachIdChunk, hasuraRequest, isEditableTarget } from '@/hooks/pagedList';
+import { fetchPage, forEachIdChunk, isEditableTarget } from '@/hooks/pagedList';
 import { useBulkAction } from '@/hooks/useBulkAction';
 import { usePagedList } from '@/hooks/usePagedList';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import ErrorNotice from '@/components/shared/ErrorNotice';
+import { dataJson, tableRows } from '@/utils/data';
 import { toFailure } from '@/utils/failure';
 import FindingModal from './FindingModal';
 import FindingsFilters from './FindingsFilters';
 import {
-  ALL_CATEGORIES, ALL_SEVERITIES, DEFAULT_TRIAGE_STATE, FINDING_ROW_FIELDS, FINDINGS_PAGE_SIZE, SORT_COLUMNS,
+  ALL_CATEGORIES, ALL_SEVERITIES, DEFAULT_TRIAGE_STATE, FINDING_ROW_COLUMNS, FINDINGS_PAGE_SIZE, SORT_COLUMNS,
   TRIAGE_SOURCES, TRIAGE_STATES, buildFindingsOrderBy, buildFindingsWhere, matchesAfterHumanTriage,
 } from './findingsQuery';
 import { keyboardFocusedElement } from '@/utils/inputModality';
@@ -26,11 +27,17 @@ import { TableHeaders, TableRow } from './Table';
 const ROW_HEIGHT = LIST_ROW_HEIGHT;
 const PAGE_SIZE = FINDINGS_PAGE_SIZE;
 
-// Tiny live queries: any new/deleted finding or new triage entry refreshes the current page
-const SIGNAL_QUERIES = [
-  'subscription FindingsChanged { findings_aggregate { aggregate { max { finding_id } } } }',
-  'subscription FindingsTriageChanged { findings_triage_history_aggregate { aggregate { max { id } } } }',
-];
+/** Any new/deleted finding or new triage entry refreshes the current page */
+const CHANGE_KEYS = /** @type {import('@/utils/changes').ChangeKey[]} */ (['findings', 'triage']);
+
+/**
+ * Add a triage entry to each finding (a database trigger points its triage_id/triage_value at the new entry)
+ * @param {number[]} findingIds
+ * @param {string} value
+ */
+const recordTriage = (findingIds, value) => dataJson('/findings/triage', {
+  method: 'POST', body: { entries: findingIds.map((id) => ({ finding_id: id, value })) },
+});
 
 /**
  * @param {string | null} value
@@ -149,7 +156,7 @@ const FindingsList = () => {
 
   const fetcher = useCallback((/** @type {PageRequest} */ { offset, limit, knownTotal, withCount, signal }) => fetchPage({
     table: 'findings',
-    fields: FINDING_ROW_FIELDS,
+    columns: FINDING_ROW_COLUMNS,
     where: buildFindingsWhere(filters),
     orderBy: buildFindingsOrderBy(sortColumn, sortDirection),
     offset, limit, knownTotal: knownTotal ?? undefined, withCount, signal,
@@ -165,7 +172,7 @@ const FindingsList = () => {
     fetcher,
     getId: (f) => f.finding_id,
     transformRows,
-    signalQueries: SIGNAL_QUERIES,
+    changeKeys: CHANGE_KEYS,
   });
   const listRef = useRef(list);
   // eslint-disable-next-line react-hooks/refs -- latest-value ref read by the window key handler
@@ -200,13 +207,7 @@ const FindingsList = () => {
 
     writeQueue.current = writeQueue.current.then(async () => {
       try {
-        // A database trigger points each finding's triage_id/triage_value at this new entry
-        await hasuraRequest(`
-          mutation InsertTriage($objects: [findings_triage_history_insert_input!]!) {
-            insert_findings_triage_history(objects: $objects) { affected_rows }
-          }`, {
-          objects: ids.map((id) => ({ finding_id: id, value })),
-        });
+        await recordTriage(ids, value);
         const doneAt = Date.now();
         ids.forEach((id) => {
           const p = pendingTriage.current.get(id);
@@ -243,10 +244,7 @@ const FindingsList = () => {
         where,
         chunkSize: 2000,
         onChunk: async (ids) => {
-          await hasuraRequest(`
-            mutation InsertTriage($objects: [findings_triage_history_insert_input!]!) {
-              insert_findings_triage_history(objects: $objects) { affected_rows }
-            }`, { objects: ids.map((id) => ({ finding_id: id, value })) });
+          await recordTriage(ids, value);
           progress(ids.length);
         },
       }),
@@ -311,16 +309,13 @@ const FindingsList = () => {
 
   const modalFindingId = isModalOpen ? (selectedRow && (isTriageMode || String(selectedRow.finding_id) === selectedParam)
     ? selectedRow.finding_id : (selectedParam ? parseInt(selectedParam, 10) : null)) : null;
-  // findings_by_pk: the row fields plus the finding's data; null until loaded (or not found)
+  // The finding with every column (incl. its data); null until loaded
   const [modalDetails, setModalDetails] = useState(/** @type {{ finding_id: number, data: unknown, [field: string]: unknown } | null} */ (null));
   useEffect(() => {
     if (!modalFindingId) return undefined;
     let cancelled = false;
-    hasuraRequest(`
-      query FindingDetails($id: bigint!) {
-        findings_by_pk(finding_id: $id) { ${FINDING_ROW_FIELDS} data }
-      }`, { id: modalFindingId })
-      .then((data) => { if (!cancelled) setModalDetails(data.findings_by_pk); })
+    dataJson(`/findings/${encodeURIComponent(modalFindingId)}`)
+      .then((data) => { if (!cancelled) setModalDetails(data); })
       .catch((err) => console.error('Failed to load finding details:', err));
     return () => { cancelled = true; };
   }, [modalFindingId]);
@@ -605,8 +600,8 @@ const FindingsList = () => {
 const NoResults = () => {
   const [anyFindings, setAnyFindings] = useState(/** @type {boolean | null} */ (null));
   useEffect(() => {
-    hasuraRequest('query AnyFinding { findings(limit: 1) { finding_id } }')
-      .then((data) => setAnyFindings(data.findings.length > 0))
+    tableRows('findings', { limit: 1, columns: ['finding_id'] })
+      .then(({ rows }) => setAnyFindings(rows.length > 0))
       .catch(() => setAnyFindings(true));
   }, []);
   if (anyFindings === null) return null;

@@ -3,9 +3,6 @@
 // (`action_id`, which only the server sets); it is also `automated`, like the built-in agent's, which has no action_id.
 // No imports, so it runs in any test.
 
-/** The fields of a triage entry the findings page reads (the list rows, and the finding in the modal). */
-export const TRIAGE_ENTRY_FIELDS = 'id automated username value explanation confidence true_positive_context timestamp action_id';
-
 /**
  * @typedef {object} TriageEntry
  * @property {boolean | null} [automated]

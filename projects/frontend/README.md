@@ -35,7 +35,7 @@ This service delivers a comprehensive dashboard for security analysts to upload,
 ### User Experience
 - **Dark/light themes**: Toggle between light and dark interface modes
 - **Responsive design**: Optimized for desktop and mobile viewing
-- **Real-time updates**: Live data refresh using GraphQL subscriptions
+- **Live updates**: Lists refresh when files, findings or triage change
 - **Contextual help**: Built-in help system and documentation
 
 ## Technical Architecture
@@ -47,9 +47,8 @@ This service delivers a comprehensive dashboard for security analysts to upload,
 - **TypeScript**: Type-safe JavaScript for enhanced development experience
 
 ### Data Integration
-- **Hasura GraphQL**: Real-time data queries and subscriptions
-- **WebSocket connections**: Live updates for findings and file processing
-- **RESTful APIs**: Integration with backend services for file operations
+- **web-api REST routes**: Data queries and changes under `/api/data`, file operations under `/api`
+- **Change polling**: `/api/data/changes` is polled while a page shows live data
 
 ### Specialized Components
 - **Monaco Editor**: Code syntax highlighting and editing
@@ -65,6 +64,5 @@ Available at the root path `/` when Nemesis is running, typically accessed throu
 
 The frontend adapts to the Nemesis environment through:
 - Environment-specific API endpoints
-- Hasura admin secret configuration
 - Theme persistence in local storage
 - User preference management

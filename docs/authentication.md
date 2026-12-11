@@ -19,7 +19,7 @@ Open Nemesis (`NEMESIS_URL`, by default `https://localhost:7443/`) and sign in w
 
 **The first administrator.** `NEMESIS_USER` (default `nemesis`) and `NEMESIS_PASSWORD` name the first account. The password is generated on the first start; read it from `.env` (or `nemesis config show --secrets`; with Helm, from the `nemesis-secrets` Secret, key `NEMESIS_PASSWORD`). Nemesis rewrites this account from the two settings at every start, as an enabled Admin with that password, so it is always a way back in. Create every other account under **Settings > Accounts**.
 
-**Accounts an administrator creates** get a generated password (20 random characters in four groups), shown once for the administrator to copy and hand over; administrators never choose a person's password. Its user chooses their own at their first sign-in: until then the web interface shows only that form, and the server refuses every other request with `403 password_change_required` (any credential; the GraphQL hook answers 401). `GET /api/auth/me` (`password_must_change`), `PUT /api/auth/password` and `POST /api/auth/logout` still answer. The new password must differ from the generated one.
+**Accounts an administrator creates** get a generated password (20 random characters in four groups), shown once for the administrator to copy and hand over; administrators never choose a person's password. Its user chooses their own at their first sign-in: until then the web interface shows only that form, and the server refuses every other request with `403 password_change_required` (any credential). `GET /api/auth/me` (`password_must_change`), `PUT /api/auth/password` and `POST /api/auth/logout` still answer. The new password must differ from the generated one.
 
 **Passwords** are at least 12 characters and stored as Argon2 hashes. After five wrong passwords from one client address, that address is locked out of the account for 30 seconds, and the lock doubles with each further failure up to 15 minutes. The lock applies to that address only, so someone who knows a username can't keep its owner from signing in. After 50 wrong passwords from all addresses together, the account is locked for everyone for 15 minutes, then the count starts again. An administrator who resets the password clears every lock on the account; re-enabling it clears the account-wide one.
 
@@ -27,7 +27,7 @@ Open Nemesis (`NEMESIS_URL`, by default `https://localhost:7443/`) and sign in w
 
 **Password sign-in can be turned off.** With single sign-on configured, set `NEMESIS_LOCAL_LOGIN=false` and the server refuses every password sign-in.
 
-A user's roles, grants, groups and disabled state, and the tool switches, are read from the database on every request. A change applies to requests already signed in, including open GraphQL subscriptions. Signing out, a password change or a revoked API token ends REST access at once; an open GraphQL subscription connection is checked only when it opens, and closes within 5 minutes (the web interface reconnects by itself with its current token).
+A user's roles, grants, groups and disabled state, and the tool switches, are read from the database on every request. A change applies to the next request of a user already signed in. Signing out, a password change or a revoked API token ends access at once.
 
 ## Roles and permissions
 
@@ -129,7 +129,7 @@ A grant gives an account or a group one project role in one project, from its st
 - **Global access grants** have no project: they reach every project, projects created later included (`projects:ManageGlobalAccess`, **Settings > Global project access**). A project's access list shows them on request (**Show global project access**), marked Global.
 - The accounts and groups a grant can be given to (`GET /api/people`, `GET /api/people/groups`: names and system roles only) are listed for holders of `project:ManageMembers`, `projects:ManageGlobalAccess` or `projects:Create` (who names a new project's first Lead).
 - Grants are **revoked, never deleted** (removing an account or group removes its grants). Every grant given, changed, revoked or removed is written to the project's **access history** (`project:View`), with the names as they were then. The history is append-only and is kept after the project's data is deleted.
-- A grant, a revocation, a date change on the project and a tool switch apply to the holder's next request, open GraphQL subscriptions included. A web interface working in a project the user no longer reaches gets `403 project_access_ended` and asks them to choose another.
+- A grant, a revocation, a date change on the project and a tool switch apply to the holder's next request. A web interface working in a project the user no longer reaches gets `403 project_access_ended` and asks them to choose another.
 
 **Groups** (`groups:Manage`, **Settings > Groups**) let one grant reach many accounts. A group can follow an identity provider group (`oidc_group`): its members are then set from the provider's groups claim at each single sign-on, and are not edited in Nemesis.
 
@@ -148,17 +148,17 @@ The same two switches govern the **external integrations**, listed after the too
 
 The web interface works in one project at a time, chosen on the Dashboard or under **Settings > Profile**. Every page shows only that project's data, and uploads and DPAPI credentials go to it. A project in retention can be chosen to look at (with retention access), but takes no new data. The choice is kept on the user's account (`PUT /api/auth/me/project` with `project_id`, returned as `active_project_id` by `GET /api/auth/me`). `GET /api/auth/me` also lists the user's projects, each with its phase, when the user's access ends (`access_ends_at`) and the project and tool permissions they hold there.
 
-The web interface names the active project's id in an `X-Nemesis-Project` header on each request (a value that isn't a project id is refused with 400). web-api narrows the request's database role to that project, and Hasura's auth hook names it in the `X-Hasura-Projects` session variable. The header only narrows: it never reaches a project the caller has no grant in. A browser session must send it: web-api answers 400 to a session request that names no project, except on the routes that hold no project's data (accounts, projects, grants, groups, tools, connectors, settings and system status, marked `any_project` in the code and listed in `projects/web_api/tests/test_auth_coverage.py`). Those routes ignore the header: `/api/projects/{project_id}` acts on the project it names, whichever project is active.
+The web interface names the active project's id in an `X-Nemesis-Project` header on each request (a value that isn't a project id is refused with 400). web-api narrows the request's database role to that project. The header only narrows: it never reaches a project the caller has no grant in. A browser session must send it: web-api answers 400 to a session request that names no project, except on the routes that hold no project's data (accounts, projects, grants, groups, tools, connectors, settings and system status, marked `any_project` in the code and listed in `projects/web_api/tests/test_auth_coverage.py`). Those routes ignore the header: `/api/projects/{project_id}` acts on the project it names, whichever project is active.
 
 A client that doesn't send the header (the CLI, the connectors, scripts) reads across all of its projects at once: each row is shown only where the caller holds that table's permission in the row's own project. A route that needs a permission accepts the caller when they hold it in at least one project, and a write or a request about one object checks the object's own project.
 
 A link to a file in another of the user's projects opens the file viewer in the active project, which doesn't have the file: the viewer then offers to switch to the file's project (`GET /api/files/{object_id}/project`).
 
-The rule for who reaches what is defined once, in the database: the views `auth.effective_grants` (grants in force, groups expanded, global access grants spread over every project), `auth.project_access` (each user's project and tool permissions per project, tools switched on only) and `auth.user_permissions` (system permissions). The REST API runs each request's queries as a database role that row-level security limits per table and permission, and Hasura's row filters use the same views. See [Hasura](hasura.md).
+The rule for who reaches what is defined once, in the database: the views `auth.effective_grants` (grants in force, groups expanded, global access grants spread over every project), `auth.project_access` (each user's project and tool permissions per project, tools switched on only) and `auth.user_permissions` (system permissions). web-api runs each request's queries as `nemesis_api`, a database login that row-level security limits per table and permission with the same rule (`auth.current_projects`, in `infra/postgres/01-schema.sql`): a query sees only the rows of the projects where the caller holds the table's permission, within their API token's project limit.
 
 **Content can overlap between projects.** The same file (or the same host's credentials) can be submitted to several projects. Each project holds its own copy of the rows, and a user sees only the copies of projects they can reach: removing someone's access to one project doesn't hide the same content they still reach through another.
 
-**Permissions within a project are kept apart, counts included.** A file's number of findings is a finding detail: GraphQL's `files_enriched.findings_count` is `null` unless the caller holds `findings:List` in the file's project (Hasura's auth hook names those projects in `X-Hasura-Findings-Projects`), so a Files Viewer can't tell which files have findings. The stored count itself (`findings_total`) is not in the API.
+**Permissions within a project are kept apart, counts included.** A file's number of findings is a finding detail: a file's `findings_count` is `null` unless the caller holds `findings:List` in the file's project, so a Files Viewer can't tell which files have findings. The stored count itself (`findings_total`) is not in the API.
 
 ## API tokens and service accounts
 
@@ -176,7 +176,7 @@ An API token can't do these things, which need a signed-in session:
 
 An API token can list its owner's tokens and revoke them, so automation can retire its own credentials. It can't create tokens or read any token back.
 
-A token limited to some projects also can't use GraphQL, or a system permission that reaches every project (`system:Operate`, `system:Reset`, `users:Manage`, `groups:Manage`, `roles:Manage`, `projects:ManageGlobalAccess`, `projects:Create`, `projects:ViewAll`, `tools:ManageGlobal`).
+A token limited to some projects also can't use a system permission that reaches every project (`system:Operate`, `system:Reset`, `users:Manage`, `groups:Manage`, `roles:Manage`, `projects:ManageGlobalAccess`, `projects:Create`, `projects:ViewAll`, `tools:ManageGlobal`).
 
 **Service accounts** are for automation such as a C2 connector. An administrator creates one under **Settings > Accounts** with a system role, and gives it grants in projects. It has no password and can't sign in; the administrator creates its API tokens there, limited to some of the projects the account reaches (`GET /api/users/{user_id}/projects`, `users:Manage`: as far as the administrator reaches them too). A token for an account that reaches data its creator can't is refused.
 
@@ -200,7 +200,7 @@ See the [CLI documentation](cli.md) for passing a token to `submit`, `monitor` a
    endpoint before the access token runs out.
 
 The access token acts as the user, with their current role and all of their projects, like an API token without a
-project limit: it needs no `X-Nemesis-Project` header and works for GraphQL. A refresh token works once. One presented
+project limit: it needs no `X-Nemesis-Project` header. A refresh token works once. One presented
 a second time was copied, so the sign-in is revoked and neither copy works any more; the CLI serializes renewals with a
 lock on its credentials file so that it never does this itself. A sign-in ends when its refresh token goes unused for
 30 days, when it is revoked (**Settings > API tokens**, "CLI sign-ins", `DELETE /api/auth/cli/logins/{id}`, or
@@ -324,10 +324,9 @@ While a user is connected, the chatbot gets that server's tools for that user's 
 
 ## The operations tools
 
-Grafana, RabbitMQ's management UI, LiteLLM and Phoenix (and, in the development environment only, Hasura's console) are for the people who run the deployment. They know nothing of Nemesis users and show every project's data, so the proxy asks web-api about every request to them and lets through only users whose system role holds `system:Operate` (Admin, or a custom system role with it):
+Grafana, RabbitMQ's management UI, LiteLLM and Phoenix are for the people who run the deployment. They know nothing of Nemesis users and show every project's data, so the proxy asks web-api about every request to them and lets through only users whose system role holds `system:Operate` (Admin, or a custom system role with it):
 
 - `/grafana`, `/phoenix`, `/llm`, `/rabbitmq`
-- In development only: Hasura's console and its metadata and schema APIs, everything under `/hasura` except the GraphQL endpoint `/hasura/v1/graphql`. The console asks for the Hasura admin secret as well. Production has no route to them: the admin secret also works on the public GraphQL endpoint (where the proxy can't refuse it inside websocket messages) and never expires, so only the services hold it. See [Hasura](hasura.md).
 
 **In a browser**, open them from **Help**. A browser can't send the Nemesis session token with a page load, so the link first asks web-api for a cookie (`nemesis_operations`): `HttpOnly`, `SameSite=Strict`, sent only to the paths above, and stored by web-api as a hash. It ends with the session it came from: signing out, a password change or a disabled account ends it, and so does losing `system:Operate`, which is checked on every request. A browser that arrives at a tool without the cookie is sent to the web interface, which signs in if needed, gets the cookie and returns to the tool.
 
@@ -335,13 +334,13 @@ Grafana, RabbitMQ's management UI, LiteLLM and Phoenix (and, in the development 
 
 Prometheus and Tempo have no route: Grafana shows their metrics and traces.
 
-The tools still have their own logins where they have one (Hasura's admin secret, the LiteLLM master key, the RabbitMQ account), and those apply after this check. Grafana and Phoenix have none, so `system:Operate` is the only thing in front of them. Grafana has no accounts at all (no admin user, login form or basic auth): everyone who gets past the check is its anonymous Editor. Grafana has no data source for the Nemesis database: an Editor can read a data source's stored credentials from Grafana's API.
+The tools still have their own logins where they have one (the LiteLLM master key, the RabbitMQ account), and those apply after this check. Grafana and Phoenix have none, so `system:Operate` is the only thing in front of them. Grafana has no accounts at all (no admin user, login form or basic auth): everyone who gets past the check is its anonymous Editor. Grafana has no data source for the Nemesis database: an Editor can read a data source's stored credentials from Grafana's API.
 
 **RabbitMQ** asks for its own account: `RABBITMQ_USER` and `RABBITMQ_PASSWORD` (`nemesis config show --secrets`, or `.env`; in Kubernetes, `credentials.rabbitmq` and the `nemesis-secrets` Secret). It is a single administrator account shared by everyone who opens the UI, and Nemesis' services use it as well, so changing the password means restarting them too. After the login, the UI keeps a token encrypted with `RABBITMQ_UI_TOKEN_KEY` in the browser rather than the password; it expires after 8 hours. The proxy holds no RabbitMQ credentials and doesn't send the UI's `Authorization` header to web-api.
 
 ## What is not limited by project
 
-- **The [operations tools](#the-operations-tools)**, including the Hasura console in development (`system:Operate`).
+- **The [operations tools](#the-operations-tools)** (`system:Operate`).
 - **Automatic finding triage**, which reads findings of every active project where the AI assistants are on, as `triage-agent`.
 - **Bulk enrichment runs** (`system:Operate`) and **deleting all data** (`system:Reset`).
 - **Password resets**: a holder of `users:Manage` can reset the password of an account whose role is within theirs and sign in with the generated one, and so act as someone who has grants in projects they don't reach (after choosing a new password for it). The reset ends the account's sessions, CLI sign-ins and API tokens, so the person notices.

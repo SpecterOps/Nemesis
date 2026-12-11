@@ -218,7 +218,7 @@ def test_build_rejected_for_stop_and_clean(checkout, calls):
 
 
 def test_seed_writes_the_development_accounts_on_a_dev_start_only(checkout, calls, spawned):
-    (checkout / ".env").write_text('HASURA_ADMIN_SECRET="x"\nLITELLM_SALT_KEY="y"\nLITELLM_ADMIN_PASSWORD="z"\n')
+    (checkout / ".env").write_text('DAPR_API_TOKEN="x"\nLITELLM_SALT_KEY="y"\nLITELLM_ADMIN_PASSWORD="z"\n')
     (checkout / "projects" / "frontend" / "public").mkdir(parents=True)
     result = invoke("start", "dev", "--seed", "--project-dir", str(checkout))
     assert result.exit_code == 0, result.output
@@ -245,17 +245,17 @@ def test_start_without_env_example_fails(checkout, calls):
 
 
 def test_start_creates_a_secrets_only_env_file(checkout, calls):
-    (checkout / "env.example").write_text('LOG_LEVEL="INFO"\nHASURA_ADMIN_SECRET="<32_CHAR_RANDOM_STRING>"\n')
+    (checkout / "env.example").write_text('LOG_LEVEL="INFO"\nDAPR_API_TOKEN="<32_CHAR_RANDOM_STRING>"\n')
     (checkout / "projects" / "frontend" / "public").mkdir(parents=True)
     result = invoke("start", "prod", "--project-dir", str(checkout), "--enrichment-replicas", "1")
     assert result.exit_code == 0, result.output
     env = (checkout / ".env").read_text()
-    assert "LOG_LEVEL" not in env and re.search(r'^HASURA_ADMIN_SECRET="[A-Za-z0-9]{32}"$', env, re.M)
+    assert "LOG_LEVEL" not in env and re.search(r'^DAPR_API_TOKEN="[A-Za-z0-9]{32}"$', env, re.M)
     assert calls[-1][1]["LOG_LEVEL"] == "INFO"  # from nemesis.toml's defaults
 
 
 def test_start_uses_config_build_and_phoenix(checkout, calls):
-    (checkout / ".env").write_text('HASURA_ADMIN_SECRET="x"\nLITELLM_SALT_KEY="y"\nLITELLM_ADMIN_PASSWORD="z"\n')
+    (checkout / ".env").write_text('DAPR_API_TOKEN="x"\nLITELLM_SALT_KEY="y"\nLITELLM_ADMIN_PASSWORD="z"\n')
     (checkout / "projects" / "frontend" / "public").mkdir(parents=True)
     write_toml(checkout / "nemesis.toml", '[deploy]\nbuild = true\nprofiles = ["llm"]\nphoenix_enabled = false\n')
     result = invoke("start", "prod", "--project-dir", str(checkout))
@@ -274,7 +274,7 @@ def test_start_uses_config_build_and_phoenix(checkout, calls):
 def test_start_checks_a_nemesis_url_from_the_environment(checkout, calls, monkeypatch, url, ok):
     """nemesis.toml's access.url gets its "/" added; a NEMESIS_URL in the environment wins and must have one, as
     compose builds GF_SERVER_ROOT_URL as ${NEMESIS_URL}grafana."""
-    (checkout / ".env").write_text('HASURA_ADMIN_SECRET="x"\n')
+    (checkout / ".env").write_text('DAPR_API_TOKEN="x"\n')
     (checkout / "projects" / "frontend" / "public").mkdir(parents=True)
     monkeypatch.setenv("NEMESIS_URL", url)
     result = invoke("start", "prod", "--project-dir", str(checkout))
@@ -290,7 +290,7 @@ def test_start_checks_a_nemesis_url_from_the_environment(checkout, calls, monkey
 def test_dev_start_writes_version_json_only_at_the_repo_root(checkout, calls):
     """Dev mounts the repo-root version.json (served by vite.config.js); a copy under projects/ would be written by
     the root-run dev container's bind mount and block the next start."""
-    (checkout / ".env").write_text('HASURA_ADMIN_SECRET="x"\nLITELLM_SALT_KEY="y"\nLITELLM_ADMIN_PASSWORD="z"\n')
+    (checkout / ".env").write_text('DAPR_API_TOKEN="x"\nLITELLM_SALT_KEY="y"\nLITELLM_ADMIN_PASSWORD="z"\n')
     (checkout / "projects" / "frontend" / "public").mkdir(parents=True)
     result = invoke("start", "dev", "--project-dir", str(checkout))
     assert result.exit_code == 0, result.output
@@ -300,11 +300,11 @@ def test_dev_start_writes_version_json_only_at_the_repo_root(checkout, calls):
 
 
 def test_dry_run_runs_nothing_and_writes_nothing(checkout, calls):
-    (checkout / ".env").write_text('HASURA_ADMIN_SECRET=""\n')
+    (checkout / ".env").write_text('DAPR_API_TOKEN=""\n')
     result = invoke("start", "dev", "--monitoring", "--dry-run", "--project-dir", str(checkout))
     assert result.exit_code == 0, result.output
     assert calls == []
-    assert (checkout / ".env").read_text() == 'HASURA_ADMIN_SECRET=""\n'
+    assert (checkout / ".env").read_text() == 'DAPR_API_TOKEN=""\n'
     assert (
         "NEMESIS_MONITORING=enabled docker compose --profile monitoring --profile seaweedfs up --build -d"
         in result.output
@@ -314,7 +314,7 @@ def test_dry_run_runs_nothing_and_writes_nothing(checkout, calls):
 
 def test_status_and_logs(checkout, calls):
     # stop/status/logs supply throwaway values for the settings compose.yaml requires
-    (checkout / "compose.yaml").write_text("x: ${HASURA_ADMIN_SECRET:?must be set}\n")
+    (checkout / "compose.yaml").write_text("x: ${DAPR_API_TOKEN:?must be set}\n")
     assert invoke("status", "prod", "--llm", "--project-dir", str(checkout)).exit_code == 0
     assert calls[-1][0] == [
         "docker",
@@ -348,7 +348,7 @@ def test_status_and_logs(checkout, calls):
         "50",
         "web-api",
     ]
-    assert calls[-1][1]["HASURA_ADMIN_SECRET"] == "unused-by-compose-down"
+    assert calls[-1][1]["DAPR_API_TOKEN"] == "unused-by-compose-down"
 
 
 def test_config_init_and_show(checkout):
@@ -446,7 +446,7 @@ def test_invalid_egress_config_is_rejected(tmp_path, body, message):
 def test_start_passes_egress_allowlists_to_compose(checkout, calls, monkeypatch):
     monkeypatch.delenv("EGRESS_PROXY_LLM_ALLOW", raising=False)
     monkeypatch.setenv("EGRESS_PROXY_ALERTING_ALLOW", "from-environment.example")
-    (checkout / ".env").write_text('HASURA_ADMIN_SECRET="x"\nLITELLM_SALT_KEY="y"\nLITELLM_ADMIN_PASSWORD="z"\n')
+    (checkout / ".env").write_text('DAPR_API_TOKEN="x"\nLITELLM_SALT_KEY="y"\nLITELLM_ADMIN_PASSWORD="z"\n')
     (checkout / "projects" / "frontend" / "public").mkdir(parents=True)
     write_toml(
         checkout / "nemesis.toml",
@@ -578,7 +578,7 @@ def test_regex_destinations_are_kept_as_written(tmp_path):
 
 def test_dev_start_watches_for_dependency_changes(checkout, calls, spawned):
     """After `up`, `docker compose watch --no-up` in the background with the same profiles; prod has none."""
-    (checkout / ".env").write_text('HASURA_ADMIN_SECRET="x"\nLITELLM_SALT_KEY="y"\nLITELLM_ADMIN_PASSWORD="z"\n')
+    (checkout / ".env").write_text('DAPR_API_TOKEN="x"\nLITELLM_SALT_KEY="y"\nLITELLM_ADMIN_PASSWORD="z"\n')
     (checkout / "projects" / "frontend" / "public").mkdir(parents=True)
     result = invoke("start", "dev", "--llm", "--project-dir", str(checkout))
     assert result.exit_code == 0, result.output
@@ -592,7 +592,7 @@ def test_dev_start_watches_for_dependency_changes(checkout, calls, spawned):
 
 
 def test_dry_run_shows_the_watcher_without_starting_it(checkout, calls, spawned):
-    (checkout / ".env").write_text('HASURA_ADMIN_SECRET=""\n')
+    (checkout / ".env").write_text('DAPR_API_TOKEN=""\n')
     result = invoke("start", "dev", "--dry-run", "--project-dir", str(checkout))
     assert result.exit_code == 0, result.output
     assert spawned == []
@@ -711,7 +711,7 @@ def test_unknown_service_fails_before_any_docker_call(checkout, calls, compose_c
 
 
 def test_dry_run_lists_the_services_and_runs_nothing(checkout, calls, compose_config):
-    (checkout / ".env").write_text('HASURA_ADMIN_SECRET=""\n')
+    (checkout / ".env").write_text('DAPR_API_TOKEN=""\n')
     result = invoke("start", "prod", "--build", "--dry-run", "web-api", "--project-dir", str(checkout),
                     "--enrichment-replicas", "1")  # fmt: skip
     assert result.exit_code == 0, result.output

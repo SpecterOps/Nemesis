@@ -562,7 +562,7 @@ cd projects/cli
 # (NEMESIS_API_TOKEN holds an API token; the project must exist: see docs/authentication.md)
 uv run python -m nemesis_cli.main submit --file /path/to/sample --project my-project
 
-# Check results in Hasura or via SQL
+# Check results in the web interface (the file viewer) or via SQL
 ```
 
 ---

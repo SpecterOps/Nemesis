@@ -24,7 +24,7 @@ describe('toFailure', () => {
     });
   });
 
-  it('keeps any other error, a GraphQL one or a bug, for the details', () => {
+  it('keeps any other error, such as a bug, for the details', () => {
     assert.deepEqual(toFailure(new Error('field "x" not found in type: query_root'), "Couldn't load the findings"), {
       message: "Couldn't load the findings.",
       details: 'field "x" not found in type: query_root',

@@ -32,8 +32,8 @@ spec:
         - name: frontend
           port: {{ .Values.frontend.port }}
 
-    # Nemesis itself (the UI, /api and the GraphQL endpoint) has no sign-in at the proxy: users sign in to Nemesis,
-    # and web-api and Hasura refuse every request without a valid session or API token. The operations tools
+    # Nemesis itself (the UI and /api) has no sign-in at the proxy: users sign in to Nemesis, and web-api refuses
+    # every request without a valid session or API token. The operations tools
     # below know nothing of Nemesis users and see every project's data: Traefik asks web-api about every request
     # to them (nemesis-operations-auth), which admits only users with the system:Operate permission.
 
@@ -58,22 +58,6 @@ spec:
       services:
         - name: web-api
           port: {{ .Values.webApi.port }}
-
-    # Hasura's GraphQL endpoint (queries and subscriptions): Hasura asks web-api who each caller is
-    - match: {{ $hostMatch }}PathPrefix(`/hasura/v1/graphql`)
-      kind: Rule
-      priority: 20
-      middlewares:
-        - name: nemesis-rate-limit
-          namespace: {{ include "nemesis.namespace" . }}
-        - name: nemesis-strip-hasura
-          namespace: {{ include "nemesis.namespace" . }}
-      services:
-        - name: hasura
-          port: 8080
-
-    # Nothing else Hasura serves (the console, the metadata and schema APIs) has a route: they need the admin secret,
-    # which only the services hold
 
     # RabbitMQ Management: the operations sign-in, then RabbitMQ's own login (credentials.rabbitmq)
     - match: {{ $hostMatch }}PathPrefix(`/rabbitmq`)

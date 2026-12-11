@@ -137,13 +137,11 @@ check(
 
 expected = [
     # Traefik -> every routed service
-    ("frontend", TRAEFIK, 3000), ("web-api", TRAEFIK, 8000), ("hasura", TRAEFIK, 8080),
-    # Hasura asks web-api who each GraphQL caller is
-    ("web-api", "hasura", 8000),
+    ("frontend", TRAEFIK, 3000), ("web-api", TRAEFIK, 8000),
     ("rabbitmq", TRAEFIK, 15672), ("grafana", TRAEFIK, 3000), ("litellm", TRAEFIK, 4000),
     ("phoenix", TRAEFIK, 6006),
     # data stores
-    ("pgbouncer", "web-api", 5432), ("pgbouncer", "file-enrichment", 5432), ("pgbouncer", "hasura", 5432),
+    ("pgbouncer", "web-api", 5432), ("pgbouncer", "file-enrichment", 5432),
     ("pgbouncer", "titus-scanner", 5432), ("pgbouncer", "agents", 5432), ("pgbouncer", "housekeeping", 5432),
     ("postgres", "pgbouncer", 5432), ("postgres", "litellm", 5432), ("postgres", "phoenix", 5432),
     ("postgres", "postgres-exporter", 5432), ("postgres", "agents", 5432),
@@ -183,8 +181,7 @@ forbidden = [
     ("alloy", "grafana", 12345),
     ("pgbouncer", "gotenberg", 5432), ("rabbitmq", "gotenberg", 5672),
     ("seaweedfs", "gotenberg", 8333), ("seaweedfs", "loki", 8333), ("seaweedfs", "web-api", 9333), ("seaweedfs", "web-api", 8080),
-    ("seaweedfs", "web-api", 8888), ("hasura", "file-enrichment", 8080), ("hasura", "gotenberg", 8080),
-    ("hasura", "agents", 8080), ("hasura", "alerting", 8080), ("hasura", "web-api", 8080),
+    ("seaweedfs", "web-api", 8888), ("web-api", "frontend", 8000), ("web-api", "gotenberg", 8000),
     ("web-api", "gotenberg", 50002), ("agents", "file-enrichment", 50002), ("web-api", "alerting", 50002),
     ("housekeeping", "file-enrichment", 50002), ("alerting", "housekeeping", 50002),
     ("file-enrichment", "web-api", 8001), ("litellm", "file-enrichment", 4000), ("postgres", TRAEFIK, 5432),
@@ -241,7 +238,7 @@ others_with_internet = [a for a, n in egress.items() if a != "egress-proxy" and 
 check("only the egress proxy has internet egress", not others_with_internet)
 for client in ("alerting", "titus-scanner", "litellm", "web-api", "agents"):
     check(f"allows {client} -> egress-proxy:3128", allowed(edges, "egress-proxy", client, 3128))
-for other in ("phoenix", "housekeeping", "file-enrichment", "gotenberg", "hasura", "frontend"):
+for other in ("phoenix", "housekeeping", "file-enrichment", "gotenberg", "frontend"):
     check(f"denies {other} -> egress-proxy:3128", not allowed(edges, "egress-proxy", other, 3128))
 
 workloads = {d["metadata"]["name"]: d for d in kind(objs, "Deployment")}
@@ -276,7 +273,7 @@ for name, role in (("alerting", "alerting"), ("litellm", "llm")):
           all(env[k]["valueFrom"]["secretKeyRef"] == {"name": "nemesis-egress-proxy", "key": f"{role}-url"}
               for k in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy")))
     no_proxy = env["NO_PROXY"]["value"].split(",")
-    check(f"{name}: NO_PROXY covers loopback and the cluster", {"localhost", "127.0.0.1", "::1", ".svc", ".cluster.local", "hasura", "postgres"} <= set(no_proxy))
+    check(f"{name}: NO_PROXY covers loopback and the cluster", {"localhost", "127.0.0.1", "::1", ".svc", ".cluster.local", "postgres"} <= set(no_proxy))
 check("litellm: aiohttp honors the proxy variables", env_of("litellm")["AIOHTTP_TRUST_ENV"]["value"] == "True")
 titus_env = env_of("titus-scanner")
 check("titus-scanner: only the validation proxy URL, no proxy variables",
@@ -300,7 +297,7 @@ check("web-api: single sign-on is off by default, with every setting passed",
 check("web-api: the client secret comes from nemesis-secrets",
       web_env["OIDC_CLIENT_SECRET"]["valueFrom"]["secretKeyRef"] == {"name": "nemesis-secrets", "key": "OIDC_CLIENT_SECRET"})
 check("web-api: links and the redirect URI use the deployment's URL", web_env["NEMESIS_URL"]["value"].endswith("/"))
-for name in ("web-api", "file-enrichment", "document-conversion", "dotnet-service", "gotenberg", "housekeeping", "agents", "hasura"):
+for name in ("web-api", "file-enrichment", "document-conversion", "dotnet-service", "gotenberg", "housekeeping", "agents"):
     check(f"{name}: no proxy variables", not {"HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"} & set(env_of(name)))
 secret = next(d for d in kind(objs, "Secret") if d["metadata"]["name"] == "nemesis-egress-proxy")
 check("the proxy URLs carry the generated passwords",

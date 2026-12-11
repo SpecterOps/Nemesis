@@ -30,7 +30,7 @@ import { useChangeSignal } from './useChangeSignal';
  * State and keyboard navigation for a server-paginated list (Files, Findings).
  *
  * - Fetches only the current page (+ the filtered total when filters change or data changed).
- * - Live updates come from small change-signal subscriptions that trigger a debounced refetch.
+ * - Live updates come from the change markers (utils/changes.js), which trigger a debounced refetch.
  * - Selection (triage mode) is a row index within the current page, kept per list in the
  *   TriageMode context and re-anchored by row id whenever the rows change.
  * - All keyboard handlers read/write `nav.current` synchronously, so rapid key repeats act on
@@ -51,10 +51,10 @@ import { useChangeSignal } from './useChangeSignal';
  * @param {(request: PageRequest) => Promise<{rows: Row[], total?: number | null}>} opts.fetcher  total: undefined when not counted
  * @param {(row: Row) => unknown} opts.getId
  * @param {(rows: Row[], fetchStartedAt: number) => {rows: Row[], dropped: number}} [opts.transformRows] applies optimistic edits
- * @param {string[]} opts.signalQueries  change-signal subscriptions
+ * @param {import('@/utils/changes').ChangeKey[]} opts.changeKeys  change markers that trigger a refetch (utils/changes.js)
  */
 export const usePagedList = ({
-  listKey, pageSize, rowHeight, page: urlPage, setPage: setUrlPage, queryKey, fetcher, getId, transformRows, signalQueries,
+  listKey, pageSize, rowHeight, page: urlPage, setPage: setUrlPage, queryKey, fetcher, getId, transformRows, changeKeys,
 }) => {
   const [page, setPageState] = useState(urlPage);
   const { isTriageMode, setIsTriageMode, selectedIndex, setSelectedIndex } = useTriageMode(listKey);
@@ -182,7 +182,7 @@ export const usePagedList = ({
     const q = queueRef.current;
     while (q.length && !nav.current.loading) q.shift()?.();
   };
-  useChangeSignal(signalQueries, refetch);
+  useChangeSignal(changeKeys, refetch);
 
   // Show a fetched page: apply optimistic edits, re-anchor the selection
   /** @param {number} p @param {Row[]} fetched @param {number | null | undefined} fetchedTotal @param {number} startedAt */

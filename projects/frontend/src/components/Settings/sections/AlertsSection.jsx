@@ -5,7 +5,8 @@ import { useEffect, useState } from 'react';
 import { Panel } from '@/components/Access/shared';
 import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useAuth } from '@/contexts/AuthContext';
-import { apiFetch, apiJson } from '@/utils/api';
+import { apiJson } from '@/utils/api';
+import { dataJson } from '@/utils/data';
 import { reportFailure } from '@/utils/failure';
 
 /** @typedef {import('@/utils/failure').Failure} Failure */
@@ -60,45 +61,20 @@ const AlertsSection = () => {
     if (!manage) return;
     const fetchAlertSettings = async () => {
       try {
-        const response = await apiFetch('/hasura/v1/graphql', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            query: `
-              query GetAlertSettings {
-                alert_settings(limit: 1) {
-                  alerting_enabled
-                  minimum_severity
-                  category_excluded
-                  category_included
-                  file_path_excluded_regex
-                  file_path_included_regex
-                  llm_triage_values_to_alert
-                }
-              }
-            `
-          })
-        });
-
-        if (response.ok) {
-          const result = await response.json();
-          if (result.data?.alert_settings?.[0]) {
-            const settings = result.data.alert_settings[0];
-            setAlertSettings({
-              alerting_enabled: settings.alerting_enabled,
-              minimum_severity: settings.minimum_severity,
-              category_excluded: settings.category_excluded || [],
-              category_included: settings.category_included || [],
-              file_path_excluded_regex: settings.file_path_excluded_regex || [],
-              file_path_included_regex: settings.file_path_included_regex || [],
-              llm_triage_values_to_alert: settings.llm_triage_values_to_alert || ['true_positive']
-            });
-          }
-          // Always mark as loaded, even if no settings exist (will use defaults)
-          setAlertSettingsLoaded(true);
+        const settings = await dataJson('/alert-settings');
+        if (settings) {
+          setAlertSettings({
+            alerting_enabled: settings.alerting_enabled,
+            minimum_severity: settings.minimum_severity,
+            category_excluded: settings.category_excluded || [],
+            category_included: settings.category_included || [],
+            file_path_excluded_regex: settings.file_path_excluded_regex || [],
+            file_path_included_regex: settings.file_path_included_regex || [],
+            llm_triage_values_to_alert: settings.llm_triage_values_to_alert || ['true_positive']
+          });
         }
+        // Always mark as loaded, even if no settings exist (will use defaults)
+        setAlertSettingsLoaded(true);
       } catch (error) {
         setAlertSettingsError(reportFailure(error, "Couldn't load the alert settings"));
         // Still mark as loaded so user can save default values
@@ -117,42 +93,7 @@ const AlertsSection = () => {
     setAlertSettings({ ...alertSettings, alerting_enabled: newValue });
 
     try {
-      const response = await apiFetch('/hasura/v1/graphql', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          query: `
-            mutation UpdateAlertingEnabled($alerting_enabled: Boolean!) {
-              insert_alert_settings_one(
-                object: {
-                  id: 1,
-                  alerting_enabled: $alerting_enabled
-                },
-                on_conflict: {
-                  constraint: alert_settings_pkey,
-                  update_columns: [alerting_enabled]
-                }
-              ) {
-                id
-              }
-            }
-          `,
-          variables: {
-            alerting_enabled: newValue
-          }
-        })
-      });
-
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-
-      const result = await response.json();
-      if (result.errors) {
-        throw new Error(result.errors[0].message);
-      }
+      await dataJson('/alert-settings', { method: 'PATCH', body: { alerting_enabled: newValue } });
     } catch (error) {
       // Revert local state on error
       setAlertSettings({ ...alertSettings, alerting_enabled: !newValue });
@@ -166,70 +107,18 @@ const AlertsSection = () => {
     setAlertSettingsError(null);
 
     try {
-      const response = await apiFetch('/hasura/v1/graphql', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          query: `
-            mutation UpdateAlertSettings(
-              $alerting_enabled: Boolean!,
-              $minimum_severity: Int!,
-              $category_excluded: [String!]!,
-              $category_included: [String!]!,
-              $file_path_excluded_regex: [String!]!,
-              $file_path_included_regex: [String!]!,
-              $llm_triage_values_to_alert: [String!]!
-            ) {
-              insert_alert_settings_one(
-                object: {
-                  id: 1,
-                  alerting_enabled: $alerting_enabled,
-                  minimum_severity: $minimum_severity,
-                  category_excluded: $category_excluded,
-                  category_included: $category_included,
-                  file_path_excluded_regex: $file_path_excluded_regex,
-                  file_path_included_regex: $file_path_included_regex,
-                  llm_triage_values_to_alert: $llm_triage_values_to_alert
-                },
-                on_conflict: {
-                  constraint: alert_settings_pkey,
-                  update_columns: [
-                    alerting_enabled,
-                    minimum_severity,
-                    category_excluded,
-                    category_included,
-                    file_path_excluded_regex,
-                    file_path_included_regex,
-                    llm_triage_values_to_alert
-                  ]
-                }
-              ) {
-                id
-              }
-            }
-          `,
-          variables: {
-            alerting_enabled: alertSettings.alerting_enabled,
-            minimum_severity: parseInt(String(alertSettings.minimum_severity)),
-            category_excluded: alertSettings.category_excluded,
-            category_included: alertSettings.category_included,
-            file_path_excluded_regex: alertSettings.file_path_excluded_regex,
-            file_path_included_regex: alertSettings.file_path_included_regex,
-            llm_triage_values_to_alert: alertSettings.llm_triage_values_to_alert
-          }
-        })
+      await dataJson('/alert-settings', {
+        method: 'PATCH',
+        body: {
+          alerting_enabled: alertSettings.alerting_enabled,
+          minimum_severity: parseInt(String(alertSettings.minimum_severity)),
+          category_excluded: alertSettings.category_excluded,
+          category_included: alertSettings.category_included,
+          file_path_excluded_regex: alertSettings.file_path_excluded_regex,
+          file_path_included_regex: alertSettings.file_path_included_regex,
+          llm_triage_values_to_alert: alertSettings.llm_triage_values_to_alert
+        }
       });
-
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-
-      const result = await response.json();
-      if (result.errors) {
-        throw new Error(result.errors[0].message);
-      }
 
       setAlertSettingsSaved(true);
       setTimeout(() => setAlertSettingsSaved(false), 3000);

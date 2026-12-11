@@ -153,7 +153,7 @@ do_install() {
         log "Deployment complete!"
         log "Sign in to Nemesis as the admin (user nemesis by default; credentials.admin). Its password:"
         log "  kubectl get secret nemesis-secrets -n ${NAMESPACE} -o jsonpath='{.data.NEMESIS_PASSWORD}' | base64 -d"
-        log "The operations tools (Grafana, RabbitMQ, the Hasura console, ...) need a user with the system:Operate permission"
+        log "The operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix) need a user with the system:Operate permission"
         echo ""
         do_status
     fi

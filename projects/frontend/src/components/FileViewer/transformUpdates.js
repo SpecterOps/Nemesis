@@ -1,6 +1,6 @@
 // Live transform updates on the file page.
 //
-// The transforms subscription refetches everything only when transforms are added or removed. A transform whose
+// The transforms poll refetches everything only when transforms are added or removed. A transform whose
 // metadata changes in place (a decompilation's progress, refreshed every few seconds) is merged here instead.
 
 /**

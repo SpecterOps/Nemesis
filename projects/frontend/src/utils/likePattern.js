@@ -1,4 +1,4 @@
-// Helpers for putting user text into SQL LIKE / ILIKE patterns (Hasura `_like` / `_ilike`, Postgres
+// Helpers for putting user text into SQL LIKE / ILIKE patterns (`_like` / `_ilike` filters, Postgres
 // functions that use LIKE, and SQLite `LIKE ... ESCAPE '\'`). Plain JS so it can be checked from node.
 //
 // Backslash is the escape character (the Postgres default), so `\`, `%` and `_` in user text are escaped

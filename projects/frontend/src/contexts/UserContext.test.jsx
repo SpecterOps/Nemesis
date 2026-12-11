@@ -105,19 +105,6 @@ describe('UserProvider', () => {
     screen.getByRole('button', { name: /beta/ });
   });
 
-  it('looks again when a GraphQL answer for the active project comes back, at most every half minute', async () => {
-    const start = Date.now();
-    const now = vi.spyOn(Date, 'now').mockReturnValue(start);
-    render(<UserProvider><Probe /></UserProvider>);
-    globalThis.fetch = vi.fn(async () => Response.json({ data: { files_enriched: [] } }));
-    await apiFetch('/hasura/v1/graphql', { method: 'POST', body: '{}' });
-    assert.equal(auth.refresh.mock.calls.length, 0);
-    now.mockReturnValue(start + 31_000);
-    await apiFetch('/hasura/v1/graphql', { method: 'POST', body: '{}' });
-    await apiFetch('/hasura/v1/graphql', { method: 'POST', body: '{}' });
-    assert.equal(auth.refresh.mock.calls.length, 1);
-  });
-
   it('looks again the moment the access to the active project is due to end', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
     auth.user.projects[0] = { ...auth.user.projects[0], access_ends_at: new Date(Date.now() + 5000).toISOString() };

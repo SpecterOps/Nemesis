@@ -1,10 +1,10 @@
-import HasuraTablePage from './HasuraTablePage';
+import ServerTablePage from './ServerTablePage';
 import { csvBool, OBJECT_ID_COLUMN, SOURCE_COLUMNS, todayFilename } from './tableColumns';
-import { csvEscape } from './useHasuraTable';
+import { csvEscape } from './useServerTable';
 
 const [SOURCE, USERNAME, BROWSER] = SOURCE_COLUMNS;
 
-/** @type {import('./HasuraTablePage').PageColumn[]} */
+/** @type {import('./ServerTablePage').PageColumn[]} */
 const COLUMNS = [
   OBJECT_ID_COLUMN,
   { field: 'is_decrypted', label: 'Decrypted', type: 'bool', width: 110 },
@@ -20,7 +20,7 @@ const COLUMNS = [
 
 const CSV = {
   headers: ['Object ID', 'Decrypted', 'Source', 'Username', 'Password', 'Browser', 'Origin URL', 'Signon Realm', 'Username Value', 'Times Used'],
-  /** @param {import('./hasuraTableQuery').HasuraRow} record */
+  /** @param {import('./serverTableQuery').Row} record */
   toCsvRow: (record) => [
     csvEscape(record.originating_object_id),
     csvBool(record.is_decrypted),
@@ -40,7 +40,7 @@ const DEFAULT_SORT = { field: 'times_used', desc: true };
 
 /** @param {{renderActions?: (node: import('react').ReactNode) => void}} props */
 const ChromiumLogins = ({ renderActions = undefined }) => (
-  <HasuraTablePage
+  <ServerTablePage
     table="chromium_logins"
     columns={COLUMNS}
     defaultSort={DEFAULT_SORT}

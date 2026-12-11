@@ -1,7 +1,7 @@
-import HasuraTablePage from '../Chromium/HasuraTablePage';
+import ServerTablePage from '../Chromium/ServerTablePage';
 import { columnsCsv } from '../Chromium/tableColumns';
 
-/** @type {import('../Chromium/HasuraTablePage').PageColumn[]} */
+/** @type {import('../Chromium/ServerTablePage').PageColumn[]} */
 const COLUMNS = [
   { field: 'guid', label: 'GUID', width: 330, mono: true },
   { field: 'plaintext_key_sha1', label: 'Plaintext Key SHA1', type: 'bytea', width: 360, mono: true, placeholder: 'Not decrypted' },
@@ -14,7 +14,7 @@ const CSV = columnsCsv(COLUMNS, 'dpapi_masterkeys');
 const DEFAULT_SORT = { field: 'guid', desc: false };
 
 const DpapiMasterKeys = () => (
-  <HasuraTablePage
+  <ServerTablePage
     table="dpapi_masterkeys"
     columns={COLUMNS}
     defaultSort={DEFAULT_SORT}
