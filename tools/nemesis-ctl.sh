@@ -5,28 +5,36 @@
 # Exit on any error, and on unset variables.
 set -euo pipefail
 
-# Deprecated: the nemesis CLI (projects/cli, `nemesis start|stop|clean`) takes the same arguments and will replace
-# this script. Shown first and again when the script exits (however it exits), on stderr so it never mixes with
-# output a caller parses.
+# The nemesis CLI (projects/cli, `nemesis start|stop|clean`) will replace this script.
+# Print the deprecation banner to stderr on entry and exit so it stays separate from stdout.
 # --env-file is left out of the suggested command: the CLI has no such option.
 declare -a DEPRECATED_ARGV=()
+declare -a DEPRECATED_CLEAN_ARGV=()
 deprecated_skip=false
+deprecated_clear=false
 for deprecated_arg in "$@"; do
   if $deprecated_skip; then
     deprecated_skip=false
   elif [ "$deprecated_arg" = "--env-file" ]; then
     deprecated_skip=true
+  elif [ "$deprecated_arg" = "--clear-volumes" ]; then
+    deprecated_clear=true
   elif [[ "$deprecated_arg" != --env-file=* ]]; then
     DEPRECATED_ARGV+=("$deprecated_arg")
+    [ "$deprecated_arg" = "--build" ] || DEPRECATED_CLEAN_ARGV+=("$deprecated_arg")
   fi
 done
 DEPRECATED_ARGS="${DEPRECATED_ARGV[*]:-start prod}"
 deprecation_banner() {
+  local command="uv run nemesis ${DEPRECATED_ARGS}"
+  if $deprecated_clear && [ "${DEPRECATED_CLEAN_ARGV[0]:-}" = "start" ]; then
+    command="uv run nemesis clean ${DEPRECATED_CLEAN_ARGV[*]:1} && ${command}"
+  fi
   cat >&2 << EOF
 ##############################################################################################################
 #
 #  DEPRECATED: tools/nemesis-ctl.sh will be replaced by the nemesis CLI in a future release.
-#  It takes the same arguments: (cd projects/cli && uv run nemesis ${DEPRECATED_ARGS})
+#  CLI equivalent: (cd projects/cli && ${command})
 #
 ##############################################################################################################
 EOF
@@ -61,6 +69,7 @@ Environments:
 
 Options:
   --build         Build images before starting (not for 'stop' or 'clean' actions).
+  --clear-volumes Delete data volumes as 'clean' does before starting (start only).
   --monitoring    Enable the monitoring profile (Grafana, Prometheus).
   --llm           Enable the LLM services profile.
   --seed          dev start only: write an account per role, its name as its password (admin:admin, ...).
@@ -76,6 +85,9 @@ Examples:
 
   # Stop services and remove all associated data volumes for the dev environment
   $0 clean dev
+
+  # Delete development data volumes and start with fresh ones
+  $0 start dev --clear-volumes
 
   # Build and start all development services
   $0 start dev --build
@@ -150,6 +162,7 @@ if [[ "$ENVIRONMENT" != "dev" && "$ENVIRONMENT" != "prod" ]]; then
 fi
 
 BUILD=false
+CLEAR_VOLUMES=false
 MONITORING=false
 LLM=false
 SEED=false
@@ -160,6 +173,7 @@ declare -a SERVICES=()
 while [[ "$#" -gt 0 ]]; do
   case $1 in
     --build) BUILD=true; shift ;;
+    --clear-volumes) CLEAR_VOLUMES=true; shift ;;
     --monitoring) MONITORING=true; shift ;;
     --llm) LLM=true; shift ;;
     --seed) SEED=true; shift ;;
@@ -171,6 +185,10 @@ done
 # Validate flag combinations
 if ( [ "$ACTION" = "stop" ] || [ "$ACTION" = "clean" ] ) && [ "$BUILD" = "true" ]; then
   echo "Error: The --build flag cannot be used with the 'stop' or 'clean' actions." >&2
+  exit 1
+fi
+if [ "$ACTION" != "start" ] && [ "$CLEAR_VOLUMES" = "true" ]; then
+  echo "Error: The --clear-volumes flag can only be used with the 'start' action." >&2
   exit 1
 fi
 if [ "$SEED" = "true" ] && { [ "$ACTION" != "start" ] || [ "$ENVIRONMENT" != "dev" ]; }; then
@@ -406,9 +424,9 @@ if [ ${#SERVICES[@]} -gt 0 ]; then
   while IFS= read -r service; do SERVICES+=("$service"); done <<< "$SELECTED"
   echo "Services: $(printf '%s\n' "${SERVICES[@]}" | paste -sd, - | sed 's/,/, /g')"
 fi
-# clean of some services: the named volumes only they use, of every service with every profile enabled
+# For scoped cleanup, find the named volumes only the selected services use across all profiles.
 declare -a OWNED_VOLUMES=()
-if [ "$ACTION" = "clean" ] && [ ${#SERVICES[@]} -gt 0 ]; then
+if { [ "$ACTION" = "clean" ] || [ "$CLEAR_VOLUMES" = "true" ]; } && [ ${#SERVICES[@]} -gt 0 ]; then
   COMPOSE_CONFIG=$(compose_query "${DOCKER_CMD[@]:0:2}" --profile '*' "${DOCKER_CMD[@]:2}" config) || exit 1
   OWNED=$(owned_volumes "${SERVICES[@]}" <<< "$COMPOSE_CONFIG")
   [ -z "$OWNED" ] || while IFS= read -r volume; do OWNED_VOLUMES+=("$volume"); done <<< "$OWNED"
@@ -427,10 +445,8 @@ if [ "$ACTION" = "start" ]; then
 
   if [ "$BUILD" = "true" ]; then
     # The python base images (compose.base.yaml) build as part of this: the build files include them
-    echo "Building and starting services..."
     DOCKER_CMD+=("up" "--build" "-d")
   else
-    echo "Starting services..."
     DOCKER_CMD+=("up" "-d")
   fi
   # Removes containers of services this start doesn't define, such as file-enrichment replicas
@@ -444,17 +460,6 @@ elif [ "$ACTION" = "stop" ]; then
   # file-enrichment replicas `nemesis start` adds through its own compose override (not when services are named)
   DOCKER_CMD+=("down")
   [ ${#SERVICES[@]} -gt 0 ] || DOCKER_CMD+=("--remove-orphans")
-
-elif [ "$ACTION" = "clean" ]; then
-  echo "--- Preparing to Clean Services and Volumes for '$ENVIRONMENT' environment ---"
-  if [ ${#SERVICES[@]} -gt 0 ]; then
-    # Their containers and anonymous volumes; the named volumes only they use go after (\`down --volumes SERVICE\`
-    # would remove every volume of the services it depends on as well)
-    DOCKER_CMD+=("rm" "--stop" "--force" "--volumes")
-  else
-    # The --volumes flag removes named volumes defined in the compose file.
-    DOCKER_CMD+=("down" "--volumes" "--remove-orphans")
-  fi
 fi
 DOCKER_CMD+=(${SERVICES[@]+"${SERVICES[@]}"})
 
@@ -497,29 +502,54 @@ if [ "$ACTION" = "start" ] || [ ${#SERVICES[@]} -eq 0 ]; then
   stop_dev_watch
 fi
 
-# --- Execute Command ---
-echo
-echo "Running command:"
-
-# Build final command with environment variables if needed
-if [ ${#ENV_VARS[@]} -gt 0 ]; then
-  FINAL_CMD=("env" "${ENV_VARS[@]}" "${DOCKER_CMD[@]}")
-else
-  FINAL_CMD=("${DOCKER_CMD[@]}")
-fi
-
-(
-  set -x # This makes the shell print the exact command before executing it.
-  "${FINAL_CMD[@]}"
-)
-if [ ${#OWNED_VOLUMES[@]} -gt 0 ]; then
-  # --force: one never created is no error; one a container still uses is
+run_compose() {
+  echo
+  echo "Running command:"
   (
-    set -x
-    docker volume rm --force "${OWNED_VOLUMES[@]}"
+    [ ${#ENV_VARS[@]} -eq 0 ] || export "${ENV_VARS[@]}"
+    set -x # Print the exact command before executing it.
+    "$@"
   )
-elif [ "$ACTION" = "clean" ] && [ ${#SERVICES[@]} -gt 0 ]; then
-  echo "No named volume belongs to these services alone; none removed."
+}
+
+clean_volumes() {
+  local -a clean_cmd=("${COMPOSE_BASE_CMD[@]}")
+  echo "--- Preparing to Clean Services and Volumes for '$ENVIRONMENT' environment ---"
+  if [ ${#SERVICES[@]} -eq 0 ]; then
+    # Include built-in services whose profiles may have been enabled on a previous start.
+    [ "$STORAGE_SEAWEEDFS" = "true" ] || clean_cmd+=("--profile" "seaweedfs")
+    [ "$PII_MODEL" = "true" ] || clean_cmd+=("--profile" "pii")
+    [ "$OCR_LANGUAGES" = "true" ] || clean_cmd+=("--profile" "ocr")
+    run_compose "${clean_cmd[@]}" down --volumes --remove-orphans
+    return
+  fi
+
+  # Remove their containers and anonymous volumes. Named volumes can be shared with other services.
+  run_compose "${clean_cmd[@]}" rm --stop --force --volumes "${SERVICES[@]}"
+  if [ ${#OWNED_VOLUMES[@]} -gt 0 ]; then
+    # --force: one never created is no error; one a container still uses is.
+    (
+      set -x
+      docker volume rm --force "${OWNED_VOLUMES[@]}"
+    )
+  else
+    echo "No named volume belongs to these services alone; none removed."
+  fi
+}
+
+# --- Execute Command ---
+if [ "$ACTION" = "clean" ] || [ "$CLEAR_VOLUMES" = "true" ]; then
+  clean_volumes
+fi
+if [ "$ACTION" = "start" ]; then
+  if [ "$BUILD" = "true" ]; then
+    echo "Building and starting services..."
+  else
+    echo "Starting services..."
+  fi
+fi
+if [ "$ACTION" != "clean" ]; then
+  run_compose "${DOCKER_CMD[@]}"
 fi
 
 echo
