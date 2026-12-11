@@ -86,6 +86,11 @@ spec:
                 secretKeyRef:
                   name: nemesis-secrets
                   key: NEMESIS_API_DB_PASSWORD
+            - name: NEMESIS_ALERTING_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: nemesis-secrets
+                  key: NEMESIS_ALERTING_DB_PASSWORD
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql

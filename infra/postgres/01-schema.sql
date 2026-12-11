@@ -11,6 +11,7 @@ CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
 CREATE TABLE IF NOT EXISTS projects (
     name VARCHAR(255) PRIMARY KEY CHECK (btrim(name) <> '' AND name = btrim(name)),
     description TEXT NOT NULL DEFAULT '',
+    alert_apprise_url TEXT CHECK (length(alert_apprise_url) BETWEEN 1 AND 8192),
     archived BOOLEAN NOT NULL DEFAULT FALSE,  -- kept and readable, but takes no new data
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -1598,7 +1599,28 @@ ALTER TABLE projects ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS project_access ON projects;
 CREATE POLICY project_access ON projects FOR SELECT TO nemesis_api
     USING (name = ANY ((SELECT auth.current_projects())::text[]));
-GRANT SELECT ON projects TO nemesis_api;
+REVOKE SELECT ON projects FROM nemesis_api;
+GRANT SELECT (name, description, archived, created_at, updated_at) ON projects TO nemesis_api;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'nemesis_alerting') THEN
+        CREATE ROLE nemesis_alerting LOGIN;
+    END IF;
+END
+$$;
+
+CREATE OR REPLACE FUNCTION auth.project_alert_destination(file_id UUID)
+RETURNS TABLE (apprise_url TEXT)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog
+AS $$
+    SELECT p.alert_apprise_url FROM public.files_enriched f
+    JOIN public.projects p ON p.name = f.project
+    WHERE f.object_id = file_id
+$$;
+REVOKE ALL ON FUNCTION auth.project_alert_destination(UUID) FROM PUBLIC;
+GRANT USAGE ON SCHEMA auth TO nemesis_alerting;
+GRANT EXECUTE ON FUNCTION auth.project_alert_destination(UUID) TO nemesis_alerting;
 
 -- The chatbot's read-only role reads every project. Row-level security denies a role that no policy names, so
 -- without these chatbot_readonly would see no rows in the tables it was granted. web-api allows the chatbot only

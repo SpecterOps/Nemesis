@@ -45,11 +45,25 @@ spec:
             # LLM triage decides on findings; disabled, they alert at once and the agents service is never called
             - name: NEMESIS_LLM
               value: {{ ternary "enabled" "disabled" .Values.llm.enabled | quote }}
+            - name: PROJECT_ALERT_PROVIDERS
+              value: {{ join "," .Values.alerting.env.projectProviders | quote }}
+            - name: PROJECT_ALERT_SERVERS
+              value: {{ .Values.alerting.env.projectServers | toJson | quote }}
             - name: APPRISE_URLS
               value: {{ .Values.alerting.env.appriseUrls | quote }}
             # Notifications go out through the egress proxy (role alerting: egressProxy.allow.alerting)
             {{- include "nemesis.egressProxyEnv" (dict "context" . "role" "alerting") | nindent 12 }}
-            {{- include "nemesis.postgresEnv" . | nindent 12 }}
+            - name: POSTGRES_HOST
+              value: "pgbouncer"
+            - name: POSTGRES_PORT
+              value: {{ .Values.pgbouncer.port | quote }}
+            - name: POSTGRES_DB
+              value: {{ .Values.postgres.database | quote }}
+            - name: NEMESIS_ALERTING_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: nemesis-secrets
+                  key: NEMESIS_ALERTING_DB_PASSWORD
           readinessProbe:
             httpGet:
               path: /healthz

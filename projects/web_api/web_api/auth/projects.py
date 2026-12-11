@@ -18,14 +18,22 @@ from psycopg.errors import ForeignKeyViolation, RestrictViolation, UniqueViolati
 
 _PROJECT_SELECT = """
     SELECT p.name, p.description, p.archived, p.created_at,
-           (SELECT count(*) FROM auth.project_members m WHERE m.project = p.name)
+           (SELECT count(*) FROM auth.project_members m WHERE m.project = p.name),
+           p.alert_apprise_url IS NOT NULL
     FROM projects p
     WHERE p.name = ANY (auth.current_projects())
 """
 
 
 def _project_row(row: tuple) -> dict[str, Any]:
-    return {"name": row[0], "description": row[1], "archived": row[2], "created_at": row[3], "members": row[4]}
+    return {
+        "name": row[0],
+        "description": row[1],
+        "archived": row[2],
+        "created_at": row[3],
+        "members": row[4],
+        "alert_destination_configured": row[5],
+    }
 
 
 def _set_management_scope(conn: Any, principal: Principal) -> None:
@@ -49,7 +57,9 @@ def _get_project(cur: Any, name: str) -> dict[str, Any]:
     return _project_row(row)
 
 
-def create_project(conn: Any, principal: Principal, name: str, description: str) -> dict[str, Any]:
+def create_project(
+    conn: Any, principal: Principal, name: str, description: str, *, alert_apprise_url: str | None = None
+) -> dict[str, Any]:
     if principal.token_projects is not None:
         # The new project isn't in the token's list, so the token couldn't use or manage what it made
         raise HTTPException(status_code=403, detail="An API token limited to some projects can't create projects")
@@ -60,22 +70,33 @@ def create_project(conn: Any, principal: Principal, name: str, description: str)
     _set_management_scope(conn, principal)
     with conn.cursor() as cur:
         try:
-            cur.execute("INSERT INTO projects (name, description) VALUES (%s, %s)", (name, description))
+            cur.execute(
+                "INSERT INTO projects (name, description, alert_apprise_url) VALUES (%s, %s, %s)",
+                (name, description, alert_apprise_url),
+            )
         except UniqueViolation as e:
             raise HTTPException(status_code=409, detail="A project with that name already exists") from e
         return _get_project(cur, name)
 
 
 def update_project(
-    conn: Any, principal: Principal, name: str, description: str | None, archived: bool | None
+    conn: Any,
+    principal: Principal,
+    name: str,
+    description: str | None,
+    archived: bool | None,
+    *,
+    alert_apprise_url: str | None = None,
+    update_alert_destination: bool = False,
 ) -> dict[str, Any]:
     _set_management_scope(conn, principal)
     with conn.cursor() as cur:
         _get_project(cur, name)
         cur.execute(
             "UPDATE projects SET description = COALESCE(%s, description), archived = COALESCE(%s, archived), "
+            "alert_apprise_url = CASE WHEN %s THEN %s ELSE alert_apprise_url END, "
             "updated_at = now() WHERE name = %s",
-            (description, archived, name),
+            (description, archived, update_alert_destination, alert_apprise_url, name),
         )
         return _get_project(cur, name)
 

@@ -122,7 +122,7 @@ export const formatDate = (value) => (value ? new Date(value).toLocaleString() :
 
 /**
  * Load a list from the REST API, and reload it on demand.
- * @param {string} path
+ * @param {string | null} path
  * @param {string} context what failed, if it fails, in plain words ("Couldn't load the users")
  * @returns {{ rows: any[], loading: boolean, error: Failure | null, reload: () => Promise<void> }}
  */
@@ -133,6 +133,10 @@ export function useRows(path, context) {
   const [error, setError] = useState(/** @type {Failure | null} */ (null));
 
   const reload = useCallback(async () => {
+    if (path === null) {
+      setLoading(false);
+      return;
+    }
     try {
       setRows(await apiJson(path));
       setError(null);

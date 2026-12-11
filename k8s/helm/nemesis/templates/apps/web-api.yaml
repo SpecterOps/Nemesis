@@ -53,6 +53,10 @@ spec:
                   name: nemesis-secrets
                   key: NEMESIS_PASSWORD
             # Password of nemesis_api, the database role a request's queries run as
+            - name: PROJECT_ALERT_PROVIDERS
+              value: {{ join "," .Values.alerting.env.projectProviders | quote }}
+            - name: PROJECT_ALERT_SERVERS
+              value: {{ .Values.alerting.env.projectServers | toJson | quote }}
             - name: NEMESIS_API_DB_PASSWORD
               valueFrom:
                 secretKeyRef:

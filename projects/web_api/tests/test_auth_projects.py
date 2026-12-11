@@ -32,7 +32,7 @@ def sql_of(pool):
 
 
 def project_row(name="alpha", description="", archived=False, members=0):
-    return (name, description, archived, NOW, members)
+    return (name, description, archived, NOW, members, False)
 
 
 class Refusing:
@@ -103,7 +103,7 @@ def test_create_project_with_access_to_every_project_adds_no_member():
     conn, pool = conn_for([SET_CALLER, [], [project_row()]])
     assert projects.create_project(conn, MANAGER, "alpha", "first")["name"] == "alpha"
     statements = sql_of(pool)
-    assert statements[1].startswith("INSERT INTO projects") and pool.executed[1][1] == ("alpha", "first")
+    assert statements[1].startswith("INSERT INTO projects") and pool.executed[1][1] == ("alpha", "first", None)
     assert not any("project_members (project, user_id)" in s and s.startswith("INSERT") for s in statements)
 
 
@@ -133,7 +133,7 @@ def test_a_token_limited_to_projects_cannot_create_one():
 def test_update_project_changes_only_what_was_given():
     conn, pool = conn_for([SET_CALLER, [project_row()], [], [project_row(archived=True)]])
     assert projects.update_project(conn, MANAGER, "alpha", None, True)["archived"] is True
-    assert pool.executed[2][1] == (None, True, "alpha")
+    assert pool.executed[2][1] == (None, True, False, None, "alpha")
     assert "COALESCE(%s, description)" in sql_of(pool)[2]
 
 
@@ -312,3 +312,34 @@ def test_people_lists_who_can_be_assigned(test_client, svc):
         response = test_client.get("/people")
     assert response.status_code == 200
     assert set(response.json()[0]) == {"id", "username", "display_name", "kind", "role", "disabled", "all_projects"}
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_project_alert_destination_is_write_only(test_client, svc, monkeypatch, enabled):
+    from common.project_alerts import Policy
+
+    token = "example-secret-abcdef"
+    monkeypatch.setattr(routes, "get_project_alert_policy", lambda: Policy(("discord",) if enabled else (), {}))
+    svc.create_project.return_value = project(alert_destination_configured=True)
+    destination = {"provider": "discord", "mode": "webhook", "fields": {"webhook_id": "1234", "token": token}}
+    with signed_in_as(MANAGER):
+        response = test_client.post("/projects", json={"name": "alpha", "alert_destination": destination})
+        invalid = test_client.patch("/projects/alpha", json={"alert_destination": {token: token}})
+    assert invalid.status_code == 422
+    assert token not in invalid.text
+    assert token not in response.text
+    assert response.status_code == (201 if enabled else 422)
+    if enabled:
+        assert response.json()["alert_destination_configured"]
+        assert "alert_destination" not in response.json()
+        assert svc.create_project.call_args.kwargs["alert_apprise_url"] == f"discord://1234/{token}?footer=no"
+    else:
+        svc.create_project.assert_not_called()
+
+
+def test_patch_project_can_clear_alert_destination(test_client, svc):
+    svc.update_project.return_value = project()
+    with signed_in_as(MANAGER):
+        response = test_client.patch("/projects/alpha", json={"alert_destination": None})
+    assert response.status_code == 200
+    assert svc.update_project.call_args.kwargs == {"update_alert_destination": True, "alert_apprise_url": None}

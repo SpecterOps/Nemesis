@@ -96,6 +96,8 @@ services:
       - OIDC_API_AUDIENCE=${OIDC_API_AUDIENCE:?OIDC_API_AUDIENCE must be set}
       - OIDC_PROXY_URL=http://sso:${EGRESS_PROXY_SSO_PASSWORD_URLENC:-${EGRESS_PROXY_SSO_PASSWORD:?EGRESS_PROXY_SSO_PASSWORD must be set}}@egress-proxy:3128
       # Password of nemesis_api, the database role a request's queries run as (it sees only the caller's projects)
+      - PROJECT_ALERT_PROVIDERS=${PROJECT_ALERT_PROVIDERS?PROJECT_ALERT_PROVIDERS must be set}
+      - PROJECT_ALERT_SERVERS=${PROJECT_ALERT_SERVERS?PROJECT_ALERT_SERVERS must be set}
       - NEMESIS_API_DB_PASSWORD=${NEMESIS_API_DB_PASSWORD:?NEMESIS_API_DB_PASSWORD must be set}
       # Whether the MCP server has write tools, and the most characters one tool result holds
       - MCP_ENABLE_WRITE_TOOLS=${MCP_ENABLE_WRITE_TOOLS:?MCP_ENABLE_WRITE_TOOLS must be set}
@@ -707,6 +709,12 @@ services:
       DAPR_HTTP_PORT: 3508
       DAPR_GRPC_PORT: 50008
       APPRISE_URLS: ${APPRISE_URLS?APPRISE_URLS must be set (empty for no alerts)}
+      PROJECT_ALERT_PROVIDERS: ${PROJECT_ALERT_PROVIDERS?PROJECT_ALERT_PROVIDERS must be set}
+      PROJECT_ALERT_SERVERS: ${PROJECT_ALERT_SERVERS?PROJECT_ALERT_SERVERS must be set}
+      POSTGRES_HOST: ${POSTGRES_HOST:?POSTGRES_HOST must be set}
+      POSTGRES_PORT: ${POSTGRES_PORT:?POSTGRES_PORT must be set}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB must be set}
+      NEMESIS_ALERTING_DB_PASSWORD: ${NEMESIS_ALERTING_DB_PASSWORD:?NEMESIS_ALERTING_DB_PASSWORD must be set}
       NEMESIS_URL: ${NEMESIS_URL:?NEMESIS_URL must be set}
       LOG_LEVEL: ${LOG_LEVEL:?LOG_LEVEL must be set}
       # enabled with --profile llm (nemesis-ctl sets it): LLM triage decides on findings; disabled, they alert at once
@@ -1202,6 +1210,7 @@ services:
       CHATBOT_DB_PASSWORD: ${CHATBOT_DB_PASSWORD:?CHATBOT_DB_PASSWORD must be set}
       # 04-api-password.sh sets the password of nemesis_api (web-api's project-limited role) from it
       NEMESIS_API_DB_PASSWORD: ${NEMESIS_API_DB_PASSWORD:?NEMESIS_API_DB_PASSWORD must be set}
+      NEMESIS_ALERTING_DB_PASSWORD: ${NEMESIS_ALERTING_DB_PASSWORD:?NEMESIS_ALERTING_DB_PASSWORD must be set}
     volumes:
       - ./infra/postgres:/docker-entrypoint-initdb.d:ro
       - postgres_data:/var/lib/postgresql

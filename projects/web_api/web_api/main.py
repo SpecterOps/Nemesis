@@ -50,6 +50,7 @@ from common.models2.api import (
 )
 from common.models2.dpapi import DpapiCredentialRequest
 from common.models2.enrichments import EnrichmentRequest
+from common.project_alerts import get_project_alert_policy
 from common.queues import (
     DECOMPILE_REQUEST_TOPIC,
     DECOMPILER_PUBSUB,
@@ -65,6 +66,8 @@ from common.tracing import setup_tracing
 from dapr.aio.clients import DaprClient
 from dapr.ext.fastapi import DaprApp
 from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Path, Query, Request, UploadFile
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
@@ -126,6 +129,7 @@ DAPR_PORT = get_settings().dapr_http_port
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Manage application lifespan events"""
+    get_project_alert_policy()
     # Variables that look meant for this service but aren't read as written (typos, wrong case or underscores)
     warn_unknown_env(Settings, logger)
     # In the background (never delays startup); the reference keeps the task alive
@@ -304,6 +308,17 @@ def require_llm() -> None:
 # without an active project (it has none until the user chooses one)
 for _router in (auth_router, operations_router, connectors_router):
     any_project_routes(_router)
+
+
+@app.exception_handler(RequestValidationError)
+async def redact_project_validation(request: Request, exc: RequestValidationError) -> Response:
+    route = request.scope.get("route")
+    path = getattr(route, "path", "")
+    if (request.method, path) in {("POST", "/projects"), ("PATCH", "/projects/{name}")}:
+        return JSONResponse(status_code=422, content={"detail": "Invalid project settings or alert destination fields"})
+    return await request_validation_exception_handler(request, exc)
+
+
 app.include_router(auth_router)
 app.include_router(operations_router)
 # Connectors are for the agents (the chatbot): there are none without the LLM services

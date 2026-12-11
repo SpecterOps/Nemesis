@@ -15,6 +15,7 @@ from common.auth.permissions import REQUIRES, Permission
 from common.auth.principal import Principal
 from common.auth.tokens import TokenKind
 from common.logger import get_logger
+from common.project_alerts import DestinationInput, build_destination, get_project_alert_policy
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from web_api.auth import cli, projects, service, sso
@@ -671,6 +672,20 @@ def list_projects(principal: CurrentPrincipal) -> list[dict]:
         return projects.list_projects(conn, principal)
 
 
+@router.get("/projects/alert-destination-options", tags=["projects"], dependencies=_PROJECTS)
+def alert_destination_options() -> list[dict]:
+    return get_project_alert_policy().catalog()
+
+
+def _build_alert_destination(destination: DestinationInput | None) -> str | None:
+    if destination is None:
+        return None
+    try:
+        return build_destination(destination, get_project_alert_policy())
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from None
+
+
 @router.post(
     "/projects",
     tags=["projects"],
@@ -682,8 +697,9 @@ def list_projects(principal: CurrentPrincipal) -> list[dict]:
     dependencies=_PROJECTS,
 )
 def create_project(body: CreateProjectRequest, principal: CurrentPrincipal) -> dict:
+    url = _build_alert_destination(body.alert_destination)
     with get_db_pool().connection() as conn:
-        return projects.create_project(conn, principal, body.name, body.description)
+        return projects.create_project(conn, principal, body.name, body.description, alert_apprise_url=url)
 
 
 @router.patch(
@@ -694,8 +710,17 @@ def create_project(body: CreateProjectRequest, principal: CurrentPrincipal) -> d
     dependencies=_PROJECTS,
 )
 def update_project(name: ProjectName, body: UpdateProjectRequest, principal: CurrentPrincipal) -> dict:
+    url = _build_alert_destination(body.alert_destination)
     with get_db_pool().connection() as conn:
-        return projects.update_project(conn, principal, name, body.description, body.archived)
+        return projects.update_project(
+            conn,
+            principal,
+            name,
+            body.description,
+            body.archived,
+            alert_apprise_url=url,
+            update_alert_destination="alert_destination" in body.model_fields_set,
+        )
 
 
 @router.delete(

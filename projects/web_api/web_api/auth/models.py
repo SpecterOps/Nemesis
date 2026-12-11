@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from common.models2.api import ensure_utc_datetime
+from common.project_alerts import DestinationInput
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from web_api.auth.passwords import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH
 
@@ -150,16 +151,19 @@ class ProjectResponse(BaseModel):
     archived: bool
     created_at: datetime
     members: int
+    alert_destination_configured: bool = False
 
 
 class CreateProjectRequest(_Strict):
     name: ProjectName
     description: str = Field("", max_length=2000)
+    alert_destination: DestinationInput | None = None
 
 
 class UpdateProjectRequest(_Strict):
     description: str | None = Field(None, max_length=2000)
     archived: bool | None = Field(None, description="An archived project stays readable but takes no new data")
+    alert_destination: DestinationInput | None = None
 
 
 class PersonResponse(BaseModel):

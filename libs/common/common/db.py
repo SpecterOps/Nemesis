@@ -170,3 +170,18 @@ async def pool_stats_logger(pool: asyncpg.Pool, logger, interval: int = 30):
             logger.warning(
                 f"DB pool near capacity — in_use={stats['pool_in_use']}/{stats['pool_max']}, idle={stats['pool_idle']}"
             )
+
+
+async def create_project_alert_pool(host: str, port: int, database: str, password: str) -> asyncpg.Pool:
+    """The dedicated alerting login can resolve a destination by file ID."""
+    return await asyncpg.create_pool(
+        host=host,
+        port=port,
+        database=database,
+        user="nemesis_alerting",
+        password=password,
+        min_size=0,
+        max_size=5,
+        command_timeout=10,
+        timeout=5,
+    )

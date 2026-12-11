@@ -47,6 +47,7 @@ credentials:
   # Password of nemesis_api, the Postgres role web-api runs each request's queries as (it sees only the rows of the
   # projects the signed-in user can access)
   apiDbPassword: ""
+  alertingDbPassword: ""
   # Key web-api encrypts the connectors' stored credentials with (tokens, client secrets). Leave empty to generate
   # one on install (kept across upgrades). Never change it once connectors are set up: their credentials become
   # unreadable and each one has to be connected again
@@ -736,6 +737,8 @@ alerting:
     config: alerting-config
   env:
     appriseUrls: ""
+    projectProviders: []
+    projectServers: {}
   resources:
     requests:
       cpu: 100m

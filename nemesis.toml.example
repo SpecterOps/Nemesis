@@ -125,6 +125,9 @@ ocr_languages = "eng"
 # Apprise URLs (https://github.com/caronc/apprise/wiki#notification-services; add "?tag=feedback" to route user
 # feedback to one). Also allow the hosts they call in [egress] alerting.
 apprise_urls = []
+# Providers project managers may configure, and named HTTPS servers for self-hosted providers.
+project_providers = []
+project_servers = {}
 # The web UI warns while free space on a SeaweedFS data disk is below this percentage (read from the metrics URL).
 disk_space_alerts_enabled = true
 disk_space_alert_threshold_percent = 5

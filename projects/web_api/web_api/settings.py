@@ -5,6 +5,7 @@ for mistyped names."""
 import json
 from typing import Annotated, Literal
 
+from common.project_alerts import ProjectAlertSettings
 from common.settings import (
     DaprSettings,
     DbPoolSettings,
@@ -155,6 +156,7 @@ class McpSettings(ServiceSettings):
 
 
 class Settings(
+    ProjectAlertSettings,
     LoggingSettings,
     TracingSettings,
     LlmSettings,
