@@ -58,6 +58,8 @@ Follow the [quickstart guide](https://docs.specterops.io/nemesis-docs/docs/quick
 ## Usage
 See the [Nemesis Usage Guide](https://docs.specterops.io/nemesis-docs/docs).
 
+The LLM agents and chatbot (`--llm`) can get their models from an existing LiteLLM gateway instead of a cloud provider: see [Using Another LiteLLM as the Model Provider](docs/llm_upstream.md) and [Agents](docs/agents.md).
+
 ## Additional Information
 Blog Posts:
 

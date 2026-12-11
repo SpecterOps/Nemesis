@@ -19,7 +19,7 @@ The five built-in definitions are seeded from `projects/agents/agents/builtin/*.
 
 ## Setup
 
-In order to enable any LLM-powered agents, you first need to configure one or more models in `./infra/litellm/config.yaml` . You can use any model provider that LiteLLM supports (more details [here](https://docs.litellm.ai/docs/proxy/configs)) - **ensure that at a minimum you have a model called "default"**. In the `agents` section of `./compose.yaml` you can adjust the MAX_BUDGET (default $100) and BUDGET_DURATION (default 30d) enrivonment variables as wanted. Then launch the "llm" profile for Nemesis by supplying `--llm` to the `./tools/nemesis-ctl.sh` script.
+In order to enable any LLM-powered agents, you first need to configure one or more models in `./infra/litellm/config.yaml` . You can use any model provider that LiteLLM supports (more details [here](https://docs.litellm.ai/docs/proxy/configs)) - **ensure that at a minimum you have a model called "default"**. In the `agents` section of `./compose.yaml` you can adjust the MAX_BUDGET (default $100) and BUDGET_DURATION (default 30d) enrivonment variables as wanted. To use a LiteLLM gateway that someone else runs as the model provider, see [Using Another LiteLLM as the Model Provider](llm_upstream.md). Then launch the "llm" profile for Nemesis by supplying `--llm` to the `./tools/nemesis-ctl.sh` script.
 
 Without `--llm` (Helm: `llm.enabled: false`) none of this is deployed, and Nemesis acts as if it didn't exist: the web interface hides the chatbot, the file viewer's summarize, translate and analysis actions, the reports' AI risk assessment, the LLM triage options of the alert settings, the automated triage filter of the findings, and the Agents, Connectors and Connections settings; web-api answers 404 to their routes, and findings alert at once instead of waiting for LLM triage. Nothing calls or waits on the agents service. (`nemesis-ctl` and the chart tell the services with `NEMESIS_LLM=enabled` or `disabled`.)
 
@@ -343,44 +343,9 @@ The agents can use a LiteLLM gateway outside Nemesis (one your organisation alre
 
 ### Chaining to another LiteLLM
 
-The bundled LiteLLM can serve its `default` model from another LiteLLM gateway (any OpenAI-compatible endpoint), with the
-gateway's address and key kept out of git. This differs from [a LiteLLM you don't run](#a-litellm-you-dont-run): the
-agents still talk to the bundled LiteLLM, which forwards the model calls to the upstream.
+The bundled LiteLLM can serve its `default` model from another LiteLLM gateway (any OpenAI-compatible endpoint), with the gateway's address and key kept out of git. This differs from [a LiteLLM you don't run](#a-litellm-you-dont-run): the agents still talk to the bundled LiteLLM, which forwards the model calls to the upstream, so they need no route out and their per-agent keys and budgets keep working. It is the recommended way to use a gateway you don't run.
 
-1. Copy `infra/litellm/config.upstream.example.yml` to `infra/litellm/config.local.yml` (git ignores it) and set
-   `model` to `openai/` plus the model's name on the upstream. The file reads the upstream's address and key from the
-   environment (`os.environ/UPSTREAM_LITELLM_API_BASE` and `os.environ/UPSTREAM_LITELLM_API_KEY`), so neither is written
-   in it.
-2. Tell Nemesis to use that file, and give it the upstream's address and key, in `nemesis.toml` (or `.env`, with
-   `tools/nemesis-ctl.sh`). Both are git-ignored; the values here are placeholders:
-
-   ```toml
-   [llm]
-   litellm_config = "./infra/litellm/config.local.yml"             # LITELLM_CONFIG_FILE
-   upstream_litellm_api_base = "https://litellm.example.com/v1"    # UPSTREAM_LITELLM_API_BASE
-
-   [secrets]
-   upstream_litellm_api_key = "sk-..."                             # UPSTREAM_LITELLM_API_KEY
-
-   [egress]
-   llm = ["litellm.example.com"]
-   ports = [443, 4000]                                             # only if the upstream is not on 443 or 80
-   ```
-
-   Start fails, naming the file, if `litellm_config` points at a file that doesn't exist.
-3. Allow the upstream's host in `[egress] llm` ([network.md](network.md#the-egress-proxy)); the bundled LiteLLM reaches
-   it only through the egress proxy. For a port other than 443 or 80, add it to `[egress] ports` (`EGRESS_PROXY_ALLOWED_PORTS`
-   with `tools/nemesis-ctl.sh`): that list applies to every role, not just LLM. An upstream at a private address is
-   refused like any other private destination.
-4. Start with `--llm`. Only the bundled LiteLLM gets the two variables; no other service does.
-
-**Pricing.** LiteLLM prices a call from its model cost map. A model it doesn't know (the upstream's own name for a model)
-has no price, and LiteLLM then records every call as $0, so the agents' budgets and spend never trip. Give the model its
-prices in the config's `model_info` (`input_cost_per_token` and `output_cost_per_token`, USD per token), as the example
-does.
-
-**Keys and budgets keep working.** The agents still authenticate to the bundled LiteLLM, which issues each agent's key
-and budget (`per_agent` mode) and records the spend; the upstream sees only the one key you gave it.
+In short: copy `infra/litellm/config.upstream.example.yml` to `infra/litellm/config.local.yml` (git ignores it), set `[llm] litellm_config`, `[llm] upstream_litellm_api_base` (with `/v1`) and `[secrets] upstream_litellm_api_key`, allow the host in `[egress] llm` (and its port in `[egress] ports`), put the model's prices in `model_info`, and start with `--llm`. The full guide, with how to verify it, a troubleshooting table, how to keep the URL and key out of git and what Kubernetes needs, is [Using Another LiteLLM as the Model Provider](llm_upstream.md).
 
 ## Agent Details
 

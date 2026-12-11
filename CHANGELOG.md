@@ -178,6 +178,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Replacing a file's transforms by module is shared code, `common.transforms_store`, used by enrichment and by the MCP `add_transform`
 - Services call Dapr (secrets, state, publishing, workflows) through its async clients, not blocking calls on worker threads
 - The agents project no longer depends on `gql`, `websockets` or Dapr's workflow extension
+- Documentation: a guide to using another LiteLLM as the model provider ([docs](docs/llm_upstream.md)), with `infra/litellm/README.md`
 - Commit and push hooks refuse an added line that looks like an API key (`sk-...`) or holds a string of a local denylist kept inside `.git`; `tools/check-secret-denylist.sh --history` scans every commit
 
 ## [2.2.3]

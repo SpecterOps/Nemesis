@@ -2,7 +2,7 @@
 # upstream. Copy this file to infra/litellm/config.local.yml (gitignored), edit it, and point [llm] litellm_config
 # (LITELLM_CONFIG_FILE) at it. The upstream's URL and key never go in this file: set [llm] upstream_litellm_api_base
 # (UPSTREAM_LITELLM_API_BASE, e.g. https://litellm.example.com/v1) and the [secrets] upstream_litellm_api_key
-# (UPSTREAM_LITELLM_API_KEY). See docs/agents.md, "Chaining to another LiteLLM".
+# (UPSTREAM_LITELLM_API_KEY). Full guide: docs/llm_upstream.md (Using Another LiteLLM as the Model Provider).
 model_list:
   # used if other task models are not defined
   - model_name: default
