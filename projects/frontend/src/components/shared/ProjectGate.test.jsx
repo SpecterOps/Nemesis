@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// The project picker: a project the user only runs is marked so, and opens in Settings › Projects.
+// The project picker: a project the user only runs is marked so, and opens on its project page.
 import assert from 'node:assert/strict';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -18,24 +18,24 @@ vi.mock('@/contexts/UserContext', () => ({
   }),
 }));
 
-const Settings = () => <p>{`projects settings${useLocation().search}`}</p>;
+const ProjectPage = () => <p>{`project page ${useLocation().pathname}`}</p>;
 
 const renderGate = () => render(
   <MemoryRouter initialEntries={['/files']}>
     <Routes>
       <Route path="/files" element={<ProjectGate />} />
-      <Route path="/settings/projects" element={<Settings />} />
+      <Route path="/projects/:projectId" element={<ProjectPage />} />
     </Routes>
   </MemoryRouter>,
 );
 
 describe('ProjectGate', () => {
-  it('marks a project the user only runs, and opens it in Settings › Projects', async () => {
+  it('marks a project the user only runs, and opens its project page', async () => {
     renderGate();
     assert.equal(screen.getByRole('button', { name: /^work/ }).textContent, 'work');
     await userEvent.click(screen.getByRole('button', { name: /^run\s*Manage only/ }));
     assert.deepEqual(setProjectId.mock.calls, [['id-run']]);
-    screen.getByText('projects settings?open=id-run');
+    screen.getByText('project page /projects/id-run');
   });
 
   it('stays on the page for a project with data to work with', async () => {

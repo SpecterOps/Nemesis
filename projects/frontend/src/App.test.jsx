@@ -39,6 +39,7 @@ vi.mock('@/hooks/useActiveContainers', async (importOriginal) => ({
 }));
 vi.mock('@/utils/hasura', () => ({ hasuraQuery: vi.fn(async () => ({ findings_aggregate: { aggregate: { count: 0 } } })), subscribeToChangeSignal: () => () => {} }));
 vi.mock('@/components/shared/ProjectLifecycleBanner', () => ({ default: () => null }));
+vi.mock('@/components/Access/ProjectsTab', () => ({ default: () => <h1>Projects page</h1> }));
 
 /** @param {string} path */
 const renderAt = (path) => {
@@ -72,5 +73,27 @@ describe('the MCP Actions page', () => {
     assert.equal(screen.queryByRole('heading', { name: 'MCP actions page' }), null);
     assert.equal(within(mainNav()).queryByRole('button', { name: /MCP Actions/ }), null);
     assert.equal(vi.mocked(useWaitingActionCount).mock.calls.at(-1)?.[0], false);
+  });
+});
+
+describe('the Projects page', () => {
+  it('is in the menu just above Settings, and opens at /projects', async () => {
+    me.held = ['files:List'];
+    renderAt('/projects');
+    await screen.findByRole('heading', { name: 'Projects page' });
+    const labels = within(screen.getByRole('navigation', { name: 'Utility' })).getAllByRole('button').map((b) => b.getAttribute('aria-label') ?? b.textContent);
+    const at = labels.findIndex((l) => /^Projects/.test(l ?? ''));
+    assert.ok(at >= 0 && /^Settings/.test(labels[at + 1] ?? ''), JSON.stringify(labels));
+  });
+
+  it("serves a project's page at /projects/<id>", async () => {
+    renderAt('/projects/id-red-team');
+    await screen.findByRole('heading', { name: 'Projects page' });
+  });
+
+  it('takes the old Settings addresses to the project pages', async () => {
+    renderAt('/settings/projects?open=id-red-team');
+    await screen.findByRole('heading', { name: 'Projects page' });
+    assert.equal(window.location.pathname, '/projects/id-red-team');
   });
 });

@@ -630,7 +630,7 @@ TOKEN_REFUSED = (
     "Authentication failed: the token was not accepted (wrong, expired or revoked). "
     "Sign in again with `nemesis login`, or pass an API token with --token or NEMESIS_API_TOKEN."
 )
-PROJECT_HELP = "Projects are created, and access to them given, under Settings > Projects."
+PROJECT_HELP = "Projects are created, and access to them given, on the Projects page."
 # What a project grant must give to submit data to it
 UPLOAD_PERMISSION = "files:Upload"
 
@@ -718,7 +718,7 @@ def validate_project(
         return None
     if found.get("phase") != "active":
         raise SubmissionRefused(
-            f"Project '{project}' has ended and takes no new data. Extend its end date under Settings > Projects, "
+            f"Project '{project}' has ended and takes no new data. Extend its end date on the Projects page, "
             "or submit to another project."
         )
     if not _may_upload(found):

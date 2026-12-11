@@ -24,7 +24,7 @@ const shown = (system, project = [], { llm = true, managesMembers = false } = {}
 
 describe('the Settings sections', () => {
   it('shows a Member their account, their projects and nothing of the system', () => {
-    assert.deepEqual(shown(['tokens:Manage', 'connectors:Manage']), ['profile', 'password', 'tokens', 'connections', 'projects', 'version']);
+    assert.deepEqual(shown(['tokens:Manage', 'connectors:Manage']), ['profile', 'password', 'tokens', 'connections', 'version']);
   });
 
   it('shows the access and system sections to those who hold their permissions', () => {
@@ -34,7 +34,7 @@ describe('the Settings sections', () => {
       'tokens:Manage', 'connectors:Manage',
     ];
     assert.deepEqual(shown(admin), [
-      'profile', 'password', 'tokens', 'connections', 'projects', 'global-project-access', 'accounts', 'groups', 'roles', 'tools',
+      'profile', 'password', 'tokens', 'connections', 'global-project-access', 'accounts', 'groups', 'roles', 'tools',
       'alerts', 'agents', 'connectors', 'symbol-stores', 'data', 'version',
     ]);
   });

@@ -144,7 +144,7 @@ does this for you through `NEMESIS_CA_FILE` and `MYTHIC_CA_FILE`, which override
   `./tools/monitor_folder.sh` pass `NEMESIS_API_TOKEN` on to the container (they don't see the sign-in, which is kept
   on the host).
 - **For an unattended connector** (Mythic, Cobalt Strike, Outflank, Velociraptor): under **Settings > Accounts** create a
-  service account, add it to the connector's project (**Settings > Projects**), and create a token for it. Limit the
+  service account, add it to the connector's project (**Projects**), and create a token for it. Limit the
   token to that project, so a leaked token reaches nothing else. Put it in the connector's config as
   `nemesis.credential.token`.
 

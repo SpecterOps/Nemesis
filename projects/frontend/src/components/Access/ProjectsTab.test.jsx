@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { fireEvent, render as renderBare, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, useLocation } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, it, vi } from 'vitest';
 
 import { apiJson } from '@/utils/api';
@@ -14,13 +14,19 @@ import ProjectsTab from './ProjectsTab';
 
 vi.mock('@/utils/api', async (importOriginal) => ({ ...(await importOriginal()), apiJson: vi.fn() }));
 const reloadProjects = vi.hoisted(() => vi.fn(async () => {}));
+const setProjectId = vi.hoisted(() => vi.fn());
 // The user's system permissions, and their projects as /auth/me lists them (for the people a Lead is chosen from)
-const me = vi.hoisted(() => ({ system: /** @type {string[]} */ ([]), managesMembers: true }));
+const me = vi.hoisted(() => ({ system: /** @type {string[]} */ ([]), managesMembers: true, active: 'id-alpha' }));
 vi.mock('@/contexts/UserContext', () => ({
   useUser: () => ({
     reloadProjects,
     canSystem: (/** @type {string[]} */ ...names) => names.every((n) => me.system.includes(n)),
-    projects: [{ id: 'id-alpha', name: 'alpha', permissions: me.managesMembers ? ['project:ManageMembers'] : [] }],
+    projects: [
+      { id: 'id-alpha', name: 'alpha', permissions: me.managesMembers ? ['project:ManageMembers'] : [] },
+      { id: 'id-beta', name: 'beta', permissions: ['files:List'] },
+    ],
+    projectId: me.active,
+    setProjectId,
   }),
 }));
 
@@ -106,8 +112,16 @@ const Address = () => {
 const address = () => screen.getByTestId('address').textContent;
 
 /** The page in the app's router, at ENTRY. @param {import('react').ReactElement} ui @param {string} [entry] */
-const render = (ui, entry = '/settings/projects') =>
-  renderBare(<MemoryRouter initialEntries={[entry]}>{ui}<Address /></MemoryRouter>);
+const render = (ui, entry = '/projects') =>
+  renderBare(
+    <MemoryRouter initialEntries={[entry]}>
+      <Routes>
+        <Route path="/projects" element={ui} />
+        <Route path="/projects/:projectId" element={ui} />
+      </Routes>
+      <Address />
+    </MemoryRouter>,
+  );
 
 /** GET /api/workspaces: the tools with what they do */
 const CATALOGUE = [{
@@ -123,15 +137,17 @@ const addProject = async () => userEvent.click(await screen.findByRole('button',
 beforeEach(() => {
   me.system = ['projects:Create'];
   me.managesMembers = true;
+  me.active = 'id-alpha';
+  setProjectId.mockClear();
   vi.mocked(apiJson).mockReset();
   reloadProjects.mockClear();
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 
 describe('the list', () => {
-  it('opens the project whose id is in ?open', async () => {
+  it('opens the project whose id is in its address', async () => {
     serve([project()]);
-    render(<ProjectsTab />, '/settings/projects?open=id-alpha');
+    render(<ProjectsTab />, '/projects/id-alpha');
     await screen.findByRole('tab', { name: 'Access' });
     screen.getByRole('heading', { name: 'alpha' });
     // The project's page stands in place of the list
@@ -140,21 +156,21 @@ describe('the list', () => {
 
   it('keeps a renamed project open at the same address, under its new name', async () => {
     serve([project({ id: 'id-alpha', name: 'renamed' })]);
-    render(<ProjectsTab />, '/settings/projects?open=id-alpha');
+    render(<ProjectsTab />, '/projects/id-alpha');
     await screen.findByRole('tab', { name: 'Access' });
     screen.getByRole('heading', { name: 'renamed' });
   });
 
-  it('opens nothing for a project name in ?open: only an id', async () => {
+  it('opens nothing for a project name in the address: only an id', async () => {
     serve([project()]);
-    render(<ProjectsTab />, '/settings/projects?open=alpha');
+    render(<ProjectsTab />, '/projects/alpha');
     await screen.findByText("That project doesn't exist, or you have no access to it.");
     screen.getByRole('button', { name: 'Details of alpha' });
   });
 
-  it('says so when the project in ?open is not among the projects', async () => {
+  it('says so when the project in the address is not among the projects', async () => {
     serve([project()]);
-    render(<ProjectsTab />, '/settings/projects?open=id-gone');
+    render(<ProjectsTab />, '/projects/id-gone');
     await screen.findByText("That project doesn't exist, or you have no access to it.");
     screen.getByRole('button', { name: 'Details of alpha' });
   });
@@ -188,6 +204,26 @@ describe('the list', () => {
     assert.equal(within(row).queryByRole('button', { name: 'Edit name and dates' }), null);
     assert.equal(within(row).queryByRole('button', { name: 'Delete project data now' }), null);
     assert.equal(within(row).queryByRole('button', { name: 'Delete project' }), null);
+  });
+});
+
+describe('the active project', () => {
+  it("is made active from a project's page, which says when it already is", async () => {
+    serve([project(), project({ name: 'beta' })]);
+    render(<ProjectsTab />, '/projects/id-beta');
+    await userEvent.click(await screen.findByRole('button', { name: 'Make active project' }));
+    assert.deepEqual(setProjectId.mock.calls, [['id-beta']]);
+    me.active = 'id-beta';
+    render(<ProjectsTab />, '/projects/id-beta');
+    await screen.findByText(/This is your active project/);
+  });
+
+  it('is not offered for a project the user only sees the details of', async () => {
+    me.system = ['projects:ViewAll'];
+    serve([project({ name: 'gamma', permissions: [] })]);
+    render(<ProjectsTab />, '/projects/id-gamma');
+    await screen.findByRole('heading', { name: 'gamma' });
+    assert.equal(screen.queryByRole('button', { name: 'Make active project' }), null);
   });
 });
 
@@ -245,12 +281,12 @@ describe('a project\'s details', () => {
     serve([project()]);
     render(<ProjectsTab />);
     await openDetails('Access');
-    assert.equal(address(), '/settings/projects?open=id-alpha');
+    assert.equal(address(), '/projects/id-alpha');
     assert.equal(screen.queryByRole('dialog'), null);
     screen.getByRole('heading', { name: 'alpha' });
     assert.equal(screen.queryByRole('button', { name: 'Add project' }), null);
     await userEvent.click(screen.getByRole('button', { name: 'All projects' }));
-    assert.equal(address(), '/settings/projects');
+    assert.equal(address(), '/projects');
     await screen.findByRole('button', { name: 'Details of alpha' });
     assert.equal(screen.queryByRole('tab', { name: 'Access' }), null);
   });
@@ -343,7 +379,7 @@ describe('creating a project', () => {
     // The form's dialog gives way to the new project's page
     await screen.findByRole('heading', { name: 'beta' });
     assert.equal(screen.queryByRole('dialog'), null);
-    assert.equal(address(), '/settings/projects?open=id-beta');
+    assert.equal(address(), '/projects/id-beta');
     screen.getByRole('tab', { name: 'Access' });
     assert.equal(screen.getByRole('status').textContent, 'Created the project beta.');
   });

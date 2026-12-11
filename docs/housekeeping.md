@@ -4,7 +4,7 @@ The [housekeeping](https://github.com/SpecterOps/Nemesis/tree/main/projects/hous
 
 What is guaranteed, what logs and traces may hold, your part (backups, disks) and what is outside the guarantee (data sent to an LLM provider, alert channels, validation APIs or connectors) are in [Data Lifecycle](data_lifecycle.md). This page is how the deletion works.
 
-Data has no expiration of its own: a file, and everything derived from it, lives as long as its project. A project has an end date and two retention periods, set when it is created under **Settings > Projects** and changeable until its data is deleted:
+Data has no expiration of its own: a file, and everything derived from it, lives as long as its project. A project has an end date and two retention periods, set when it is created under **Projects** and changeable until its data is deleted:
 
 | Value | Meaning | Default |
 |-------|---------|---------|

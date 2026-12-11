@@ -111,7 +111,7 @@ nemesis init                                   # ~/.local/share/nemesis (mode 07
 nemesis init --project-dir /opt/nemesis        # or anywhere else (also $NEMESIS_PROJECT_DIR)
 nemesis start prod --monitoring --llm          # the secrets (.env) and TLS certificate are generated on first start
 nemesis config show --secrets                  # the settings, and the generated password of the first administrator
-                                               # (NEMESIS_USER / NEMESIS_PASSWORD: sign in with it, then add users and projects under Settings > Accounts and Settings > Projects)
+                                               # (NEMESIS_USER / NEMESIS_PASSWORD: sign in with it, then add users and projects under Settings > Accounts and Projects)
 ```
 
 In a deployment:

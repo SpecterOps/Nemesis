@@ -18,7 +18,7 @@ export const assistantsOffReason = (tools) => {
   const tool = tools.find((t) => t.name === ASSISTANTS_TOOL);
   if (!tool) return null;
   if (!tool.enabled_globally) return 'AI assistants are switched off for the whole deployment. They are switched on in Settings › Tools.';
-  if (!tool.enabled) return "AI assistants are switched off for this project. They are switched on in the project's Tools tab (Settings › Projects).";
+  if (!tool.enabled) return "AI assistants are switched off for this project. They are switched on in the project's Tools tab (Projects).";
   return null;
 };
 

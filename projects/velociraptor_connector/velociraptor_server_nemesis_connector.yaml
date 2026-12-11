@@ -9,8 +9,8 @@ description: |
   project, and create a token for it that is limited to that project. It is
   a parameter with no default, so it is not stored in the artifact
   definition. ProjectID is the Nemesis project's id (a UUID), not its name:
-  open the project under Settings > Projects in Nemesis and copy the id at
-  the end of the address (?open=<id>), or look it up with
+  open the project under Projects in Nemesis and copy the id at
+  the end of its address (/projects/<id>), or look it up with
   GET /api/projects?name=<name>.
 
   Every upload produces one output row: forwarded, failed after all retries,

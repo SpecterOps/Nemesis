@@ -56,10 +56,10 @@
 export const projectPath = (projectId) => `/api/projects/${encodeURIComponent(projectId)}`;
 
 /**
- * The page of a project in Settings › Projects.
+ * The page of a project (Projects in the sidebar).
  * @param {string} projectId
  */
-export const projectSettingsPath = (projectId) => `/settings/projects?open=${encodeURIComponent(projectId)}`;
+export const projectPagePath = (projectId) => `/projects/${encodeURIComponent(projectId)}`;
 
 /** @type {Record<GrantStatus, string>} */
 export const GRANT_STATUS_LABELS = { current: 'Current', scheduled: 'Scheduled', ended: 'Ended', revoked: 'Revoked' };

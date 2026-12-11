@@ -1,6 +1,6 @@
-import { ArrowLeft, FolderOpen, FolderPlus } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, FolderOpen, FolderPlus } from 'lucide-react';
 import { useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 
 import ErrorNotice from '@/components/shared/ErrorNotice';
 import Dialog from '@/components/ui/dialog';
@@ -10,7 +10,7 @@ import {
   DEFAULT_RAW_RETENTION_DAYS, deletionText, endOfDay, endText, formatDay, monthAfter, phaseLabel, toDateInput,
 } from '@/utils/projectLifecycle';
 
-import { personLabel, startOfDay } from './access';
+import { personLabel, projectPagePath, startOfDay } from './access';
 import ProjectDetail from './ProjectDetail';
 import { LifetimeFields, parseDays, RETENTION_PROBLEM } from './ProjectSettings';
 import { Badge, Button, inputClass, labelClass, Panel, requiredLabelClass, useAction, useRows } from './shared';
@@ -145,18 +145,18 @@ const NewProject = ({ onCreated, onClose }) => {
 };
 
 const ProjectsTab = () => {
-  const { reloadProjects, canSystem } = useUser();
+  const { reloadProjects, canSystem, projectId: activeId, projects: workable, setProjectId } = useUser();
   const canCreate = canSystem('projects:Create');
   // Holders of projects:ViewAll see every project's details without access to its data, those whose data is being
   // deleted or is gone included: their dates, grants and history stay on record
   const seesAll = canSystem('projects:ViewAll');
   const projects = useRows(seesAll ? '/api/projects?include_closed=true' : '/api/projects', "Couldn't load the projects");
-  // The project whose page is shown in place of the list: ?open=<project id>, so it has an address that survives a
-  // rename and the browser's Back returns to the list (a user who only runs a project is sent straight to theirs)
-  const [params, setParams] = useSearchParams();
-  const open = params.get('open');
+  // The project whose page is shown in place of the list: /projects/<project id>, an address that survives a rename;
+  // the browser's Back returns to the list (a user who only runs a project is sent straight to theirs)
+  const open = useParams().projectId ?? null;
+  const navigate = useNavigate();
   /** @param {string | null} projectId */
-  const setOpen = (projectId) => setParams(projectId ? { open: projectId } : {});
+  const setOpen = (projectId) => void navigate(projectId ? projectPagePath(projectId) : '/projects');
   const [adding, setAdding] = useState(false);
   // The project just created, for the notice that says so
   const [created, setCreated] = useState(/** @type {Project | null} */ (null));
@@ -196,6 +196,11 @@ const ProjectsTab = () => {
             description={`${phaseLabel(shown.phase)} · ${endText(shown)} · Data ${deletionText(shown, 'raw')}${shown.description ? ` · ${shown.description}` : ''}`}
           >
             {created?.id === shown.id && createdNotice}
+            {shown.id === activeId
+              ? <p className="text-sm text-gray-600 dark:text-gray-400">This is your active project: every page shows its data.</p>
+              : workable.some((p) => p.id === shown.id) && (
+                <Button size="sm" icon={CheckCircle2} onClick={() => setProjectId(shown.id)}>Make active project</Button>
+              )}
             <ProjectDetail project={shown} onChanged={reload} seesAll={seesAll} />
           </Panel>
         )}

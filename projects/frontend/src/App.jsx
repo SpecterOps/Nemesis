@@ -9,6 +9,7 @@ import {
   ClipboardCheck,
   FileSearch,
   FileText,
+  FolderOpen,
   FolderTree,
   Globe,
   HelpCircle,
@@ -61,6 +62,7 @@ const SourceReportPage = lazy(importWithReload(() => import('./components/Report
 const SystemReportPage = lazy(importWithReload(() => import('./components/Reporting/SystemReportPage')));
 const DocumentSearch = lazy(importWithReload(() => import('./components/Search/DocumentSearch')));
 const SettingsPage = lazy(importWithReload(() => import('./components/Settings/SettingsPage')));
+const ProjectsTab = lazy(importWithReload(() => import('./components/Access/ProjectsTab')));
 const YaraRulesManager = lazy(importWithReload(() => import('./components/Yara/YaraManager')));
 
 // Assets
@@ -99,7 +101,7 @@ const NavItem = ({ item, isCollapsed, onClose }) => {
 
   const itemPath = item.path.split('?')[0];
   const isActive = location.pathname === itemPath
-    || (['/settings', '/upload'].includes(itemPath) && location.pathname.startsWith(`${itemPath}/`));
+    || (['/settings', '/upload', '/projects'].includes(itemPath) && location.pathname.startsWith(`${itemPath}/`));
   const isFindingsItem = item.id === 'findings';
   const count = item.count ?? 0;
   const busy = item.busy ?? 0;
@@ -305,6 +307,7 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
   ].filter((item) => pageAllowed(item.path, { can, canAny, canInSomeProject, canSystem }));
 
   const utilityItems = [
+    { id: 'projects', label: 'Projects', icon: FolderOpen, path: '/projects' },
     { id: 'settings', label: 'Settings', icon: Settings, path: '/settings' },
     { id: 'help', label: 'Help', icon: HelpCircle, path: '/help' }
   ];
@@ -372,6 +375,19 @@ const MovedTo = ({ path }) => {
   return <Navigate to={`${path}${location.search}${location.hash}`} replace />;
 };
 
+// Projects were a section of Settings: their old addresses (?open=<project id>) lead to the project pages
+const ProjectsMoved = () => {
+  const open = new URLSearchParams(useLocation().search).get('open');
+  return <Navigate to={open ? `/projects/${encodeURIComponent(open)}` : '/projects'} replace />;
+};
+
+// The projects: their list, and each project's page (/projects/<project id>)
+const ProjectsPage = () => (
+  <div className="max-w-5xl mx-auto px-4 py-6">
+    <ProjectsTab />
+  </div>
+);
+
 // Pages that need the LLM services (--llm): the dashboard instead when the deployment has none
 /** @param {{ children: import('react').ReactNode }} props */
 const LlmOnly = ({ children }) => {
@@ -410,10 +426,10 @@ const FileViewerRoute = () => {
   return <FileViewer key={objectId} />;
 };
 
-// Pages that don't show project data: usable without an active project (a manager creates the first project in
-// Settings, and anyone can change their account)
+// Pages that don't show project data: usable without an active project (a manager creates the first project under
+// Projects, and anyone can change their account)
 // The YARA rules are the deployment's, so they need no project either
-const PROJECT_FREE = ['/settings', '/help', '/operations', '/account', '/access', '/cli-login', '/yara-rules'];
+const PROJECT_FREE = ['/projects', '/settings', '/help', '/operations', '/account', '/access', '/cli-login', '/yara-rules'];
 /** @param {string} path */
 const projectFree = (path) => PROJECT_FREE.some((p) => path === p || path.startsWith(`${p}/`));
 
@@ -543,7 +559,10 @@ const Shell = () => {
                     <Route path="/reporting/system" element={<Needs path="/reporting" what="reports"><SystemReportPage /></Needs>} />
                     <Route path="/mcp-actions" element={<Needs path="/mcp-actions" what="MCP actions"><McpActionsPage /></Needs>} />
                     {/* The former Access and Account pages are sections of Settings now */}
-                    <Route path="/access" element={<Navigate to="/settings/projects" replace />} />
+                    <Route path="/projects" element={<ProjectsPage />} />
+                    <Route path="/projects/:projectId" element={<ProjectsPage />} />
+                    <Route path="/settings/projects" element={<ProjectsMoved />} />
+                    <Route path="/access" element={<Navigate to="/projects" replace />} />
                     <Route path="/account" element={<MovedTo path="/settings/profile" />} />
                     <Route path="/settings" element={<SettingsPage />} />
                     <Route path="/settings/:section" element={<SettingsPage />} />
