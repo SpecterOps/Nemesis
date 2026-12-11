@@ -196,3 +196,4 @@ async def test_get_litellm_token_lists_models_with_key_header():
     ):
         assert await helpers.get_litellm_token() == KEY
     assert fake_openai.call_args.kwargs["default_headers"] == {"x-litellm-api-key": f"Bearer {KEY}"}
+    assert fake_openai.call_args.kwargs["base_url"] == "http://litellm:4000"  # LITELLM_API_URL, not a literal

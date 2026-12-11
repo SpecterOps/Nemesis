@@ -5,7 +5,9 @@ names.
 Not settings: PHOENIX_MODEL_NAME, PHOENIX_MODEL_PROVIDER, PHOENIX_INPUT_COST_PER_TOKEN and
 PHOENIX_OUTPUT_COST_PER_TOKEN, which phoenix_cost_sync writes into its own environment as runtime state."""
 
-from typing import Annotated
+import os
+import socket
+from typing import Annotated, Literal
 
 from common.settings import (
     DaprSettings,
@@ -52,11 +54,49 @@ class ConnectorSettings(ServiceSettings):
 
 class TaskSettings(ServiceSettings):
     triage_consensus_threshold: PositiveInt = 3
-    dotnet_analysis_run_request_limit: PositiveInt = 25
-    dotnet_analysis_run_tokens_limit: PositiveInt = 1_000_000
     # The most text an agent reads from a file (a ranged read: never the whole object of a large file); more than a
     # model's context can use
     agent_max_text_bytes: PositiveInt = 2_000_000
+
+
+def _default_worker_id() -> str:
+    return f"{socket.gethostname()}-{os.getpid()}"
+
+
+# A LiteLLM budget period: a number and a unit (seconds, minutes, hours, days), as LiteLLM's budget_duration takes it
+BUDGET_DURATION_PATTERN = r"^[1-9][0-9]{0,5}[smhd]$"
+
+
+class RuntimeSettings(ServiceSettings):
+    """The agent runtime: the run queue, its safeguards and the defaults of an agent definition's limits and budget
+    (agents/definitions.py, worker.py, limits.py, keys.py). Not active until the agents are ported to it."""
+
+    agents_paused: bool = False  # the global pause: no run is claimed or started
+    agents_max_concurrent_runs: PositiveInt = 4  # runs in flight across every agent and replica
+    agent_max_depth: Annotated[int, Field(ge=0)] = 2  # a run this deep can't launch another
+    agent_max_batch_size: PositiveInt = 1000
+    # Defaults for what a definition's `limits` leaves out. Single-shot: no tools; tool loop: an MCP allowlist
+    agent_max_attempts: PositiveInt = 2  # the first try and one retry (transient errors only)
+    agent_single_shot_max_requests: PositiveInt = 3
+    agent_single_shot_timeout_seconds: PositiveInt = 60
+    agent_tool_loop_max_requests: PositiveInt = 30
+    agent_tool_loop_max_tool_calls: PositiveInt = 50
+    agent_tool_loop_timeout_seconds: PositiveInt = 600
+    agent_max_total_tokens: PositiveInt = 300_000  # input and output tokens of one attempt
+    agent_max_concurrent_runs: PositiveInt = 2  # runs of one agent in flight
+    agent_max_runs_per_hour: PositiveInt = 500  # runs one agent's triggers may create in an hour (batches exempt)
+    # Defaults for a definition's `budget`: USD per period
+    agent_max_budget: Annotated[float, Field(ge=0)] = 10
+    agent_budget_duration: Annotated[str, Field(pattern=BUDGET_DURATION_PATTERN)] = "30d"
+    agent_breaker_threshold: PositiveInt = 5  # consecutive failed runs that pause an agent
+    agent_lease_seconds: Annotated[int, Field(ge=60)] = 120  # renewed every 30 s, so at least twice that
+    agent_shutdown_grace_seconds: Annotated[int, Field(ge=0)] = 8  # within compose's 10 s stop timeout
+    agent_worker_id: str = Field(default_factory=_default_worker_id)  # this replica's name on the runs it holds
+    # per_agent: a LiteLLM key per agent, created with LITELLM_ADMIN_KEY; single: one key for every agent, budgets
+    # enforced from the spend ledger; auto: per_agent when LITELLM_ADMIN_KEY is set, else single
+    agent_litellm_key_mode: Literal["auto", "per_agent", "single"] = "auto"
+    # The one key of single mode (a remote LiteLLM). Unset: the key the runtime provisions with LITELLM_ADMIN_KEY
+    litellm_api_key: str | None = None
 
 
 class Settings(
@@ -70,6 +110,7 @@ class Settings(
     ChatbotSettings,
     ConnectorSettings,
     TaskSettings,
+    RuntimeSettings,
 ):
     """Every agents setting (checked at startup)."""
 

@@ -474,3 +474,120 @@ def test_port_placeholders_are_numbers(tmp_path):
         "DECOMPILER_MEMORY": "1g",
         "X": "unused-by-compose-down",
     }
+
+
+EXAMPLE_WITH_SECRETS = """\
+# A comment with <32_CHAR_RANDOM_STRING>
+PLAIN_SETTING="x"
+ALPHA_TOKEN="<32_CHAR_RANDOM_STRING>"
+  BETA_PASSWORD=<12_CHAR_RANDOM_STRING>
+GAMMA_KEY="sk-<20_CHAR_RANDOM_STRING>"
+OPTIONAL_SECRET=""
+"""
+
+
+def _added(tmp_path, env_text, skip=(), mode=0o600):
+    env = tmp_path / ".env"
+    example = tmp_path / "env.example"
+    env.write_bytes(env_text)
+    env.chmod(mode)
+    example.write_text(EXAMPLE_WITH_SECRETS)
+    return env, envfile.add_missing_generated_secrets(env, example, skip)
+
+
+def test_add_missing_generated_secrets_appends_only_the_missing_one(tmp_path, capsys):
+    before = b'PLAIN_SETTING="x"\nALPHA_TOKEN="a"\nBETA_PASSWORD=\n# GAMMA_KEY="old"\n'
+    env, added = _added(tmp_path, before)
+    # BETA_PASSWORD is present (empty): untouched; GAMMA_KEY is only commented out: missing
+    assert added == ["GAMMA_KEY"]
+    data = env.read_bytes()
+    assert data.startswith(before)
+    assert re.fullmatch(rb'GAMMA_KEY="sk-[A-Za-z0-9]{20}"\n', data[len(before) :])
+    assert env.stat().st_mode & 0o777 == 0o600
+    out = capsys.readouterr().out
+    assert "GAMMA_KEY" in out and data[len(before) + 13 : len(before) + 33].decode() not in out
+
+
+def test_add_missing_generated_secrets_each_has_its_length_and_charset(tmp_path):
+    env, added = _added(tmp_path, b'PLAIN_SETTING="x"\n')
+    assert added == ["ALPHA_TOKEN", "BETA_PASSWORD", "GAMMA_KEY"]
+    lines = env.read_text().splitlines()
+    assert lines[0] == 'PLAIN_SETTING="x"'
+    assert re.fullmatch(r'ALPHA_TOKEN="[A-Za-z0-9]{32}"', lines[1])
+    assert re.fullmatch(r"BETA_PASSWORD=[A-Za-z0-9]{12}", lines[2])  # the indent is not copied
+    assert re.fullmatch(r'GAMMA_KEY="sk-[A-Za-z0-9]{20}"', lines[3])
+    assert "OPTIONAL_SECRET" not in env.read_text() and "RANDOM_STRING" not in env.read_text()
+
+
+def test_add_missing_generated_secrets_keeps_existing_lines_and_ends_the_last_one(tmp_path):
+    before = b'  ALPHA_TOKEN="a"\r\nBETA_PASSWORD=b\n\xff odd line\nPLAIN_SETTING="x"'  # no final newline
+    env, added = _added(tmp_path, before)
+    assert added == ["GAMMA_KEY"]
+    assert env.read_bytes().startswith(before + b"\nGAMMA_KEY=")
+
+
+def test_add_missing_generated_secrets_leaves_a_complete_file_alone(tmp_path):
+    before = b'ALPHA_TOKEN=""\nBETA_PASSWORD="b"\nGAMMA_KEY="g"\n'
+    env, added = _added(tmp_path, before, mode=0o644)
+    assert added == [] and env.read_bytes() == before
+    assert env.stat().st_mode & 0o777 == 0o644  # nothing written: the mode is not touched either
+
+
+def test_add_missing_generated_secrets_skips_names_set_in_nemesis_toml(tmp_path):
+    env, added = _added(tmp_path, b"", skip={"ALPHA_TOKEN", "GAMMA_KEY"})
+    assert added == ["BETA_PASSWORD"]
+    assert "ALPHA_TOKEN" not in env.read_text() and "GAMMA_KEY" not in env.read_text()
+
+
+def test_add_missing_generated_secrets_restricts_the_mode(tmp_path):
+    env, added = _added(tmp_path, b"", mode=0o644)
+    assert added and env.stat().st_mode & 0o777 == 0o600
+
+
+def test_add_missing_generated_secrets_without_files(tmp_path):
+    example = tmp_path / "env.example"
+    example.write_text(EXAMPLE_WITH_SECRETS)
+    assert envfile.add_missing_generated_secrets(tmp_path / "missing", example) == []
+    env = tmp_path / ".env"
+    env.write_text("A=1\n")
+    assert envfile.add_missing_generated_secrets(env, tmp_path / "nope") == [] and env.read_text() == "A=1\n"
+
+
+def test_add_missing_generated_secrets_refuses_odd_lengths(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("A=1\n")
+    example = tmp_path / "env.example"
+    example.write_text('NEW_SECRET="<4_CHAR_RANDOM_STRING>"\n')
+    with pytest.raises(envfile.EnvFileError, match="8 to 256"):
+        envfile.add_missing_generated_secrets(env, example)
+    assert env.read_text() == "A=1\n"
+
+
+def test_the_repo_env_example_secrets_are_all_addable(tmp_path):
+    """Every generated secret of env.example (the agents sidecar's app token among them) is added to an empty .env,
+    and no optional secret is."""
+    from nemesis_cli.ctl import registry
+
+    env = tmp_path / ".env"
+    env.write_text("")
+    added = envfile.add_missing_generated_secrets(env, REPO / "env.example")
+    assert "DAPR_AGENTS_APP_API_TOKEN" in added
+    assert not set(added) & set(registry.OPTIONAL_SECRETS)
+    assert set(added) <= set(registry.SECRETS)
+
+
+@needs_bash
+def test_bash_adds_missing_generated_secrets_the_same_way(tmp_path):
+    env = tmp_path / ".env"
+    before = 'PLAIN_SETTING="x"\nALPHA_TOKEN="a"\nBETA_PASSWORD=\nOTHER="no newline"'
+    env.write_text(before)
+    env.chmod(0o644)
+    example = tmp_path / "env.example"
+    example.write_text(EXAMPLE_WITH_SECRETS)
+    out = bash('add_missing_generated_secrets "$1" "$2"', str(env), str(example))
+    assert out.splitlines() == ["Added a generated GAMMA_KEY to .env (it was missing)."]
+    text = env.read_text()
+    assert text.startswith(before + "\n")
+    assert re.fullmatch(r'GAMMA_KEY="sk-[A-Za-z0-9]{20}"\n', text[len(before) + 1 :])
+    assert env.stat().st_mode & 0o777 == 0o600
+    assert bash('add_missing_generated_secrets "$1" "$2"', str(env), str(example)) == ""

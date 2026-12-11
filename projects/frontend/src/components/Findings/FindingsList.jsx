@@ -1,6 +1,7 @@
 import PaginationControls from '@/components/FileList/PaginationControls';
 import { LIST_ROW_HEIGHT } from '@/components/shared/ListTable';
 import { useUser } from '@/contexts/UserContext';
+import { RunAgentButton } from '@/components/AgentBatches/RunAgentDialog';
 import BulkActionBar from '@/components/FileList/BulkActionBar';
 import { fetchPage, forEachIdChunk, hasuraRequest, isEditableTarget } from '@/hooks/pagedList';
 import { useBulkAction } from '@/hooks/useBulkAction';
@@ -510,7 +511,7 @@ const FindingsList = () => {
   return (
     <div className="bg-white dark:bg-dark-secondary rounded-lg shadow flex flex-col h-[calc(100dvh-4rem)] md:h-[calc(100vh-1rem)]">
       {/* Triage mode indicator */}
-      <div className={`${isTriageMode ? '' : 'hidden md:block '}p-1 bg-blue-50 dark:bg-blue-900/20 border-b dark:border-gray-700`}>
+      <div className={`${isTriageMode ? 'flex' : 'hidden md:flex'} items-center gap-2 p-1 bg-blue-50 dark:bg-blue-900/20 border-b dark:border-gray-700`}>
         <p className="text-sm text-blue-600 dark:text-blue-400">
           {isTriageMode
             ? 'Triage Mode Active: ↑↓ to navigate (PgUp/PgDn to jump), → to view details. Select multiple with Shift + ↑↓, hitting space, or Ctrl+A (press again to select all results). Clear selection with ESC. Triage selected results with 1, 2, or 3 keys.'
@@ -523,6 +524,10 @@ const FindingsList = () => {
             </span>
           )}
         </p>
+        {/* Picked rows only: "all results" is a filter the batch vocabulary can't state exactly */}
+        {isTriageMode && !allSelected && checked.size > 0 && (
+          <RunAgentButton inputKind="finding_id" initial={{ findingIds: /** @type {number[]} */ ([...checked]) }} className="shrink-0" />
+        )}
       </div>
 
       <BulkActionBar bulk={bulkAction.bulk} onConfirm={bulkAction.confirm} onCancel={bulkAction.cancel} />

@@ -10,6 +10,7 @@ import {
 } from "@/components/ui/card";
 import Dialog from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useAuth } from '@/contexts/AuthContext';
 import { useUser } from '@/contexts/UserContext';
 import { cachedFetch } from '@/utils/fileCache';
 import { Archive, ArrowLeft, Database, Download, Eye, File, FileText, Image } from 'lucide-react';
@@ -18,7 +19,7 @@ import ErrorNotice, { noticeActionClass } from '@/components/shared/ErrorNotice'
 import { reportFailure } from '@/utils/failure';
 import { useDismissed } from '@/hooks/useDismissed';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useLocation, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { BlobFrame } from './blobUrl';
 import PreviewImage from './PreviewImage';
 import { parseLossless, prettyJson, stringifyLossless } from '@/utils/losslessJson';
@@ -36,7 +37,9 @@ import SQLiteViewer from './SQLiteViewer';
 import ZipFileViewer from './ZipFileViewer';
 import { createEnrichmentTabs, enrichmentIdFromTab } from './enrichmentTabs';
 import { initialFileTab } from './initialFileTab';
+import { runPagePath } from '@/components/AgentRuns/agentRunModel.js';
 import { NO_RUNS, agentButtonLabel, agentRunStatus, offersAgentRun, startAgentRun } from './agentRuns';
+import { useFileAgentRuns } from './useFileAgentRuns';
 import { transformDisplayType } from './transformDisplay';
 import { EncodingSelect } from './StatusBar';
 import { searchReturnPath } from '@/utils/searchState';
@@ -227,6 +230,15 @@ const isDisplayableImage = (fileName, mimeType) => {
     displayableImageTypes.mimeTypes.has(mimeType ?? '');
 };
 
+/**
+ * A link to the page of the run behind an action (when it has one).
+ * @param {{ run: import('./agentRuns').AgentRun, className?: string }} props
+ */
+const RunLink = ({ run, className = 'underline' }) => {
+  const runId = run.state === 'started' || run.state === 'error' ? run.runId : undefined;
+  return runId ? <Link to={runPagePath(runId)} className={className}>View run</Link> : null;
+};
+
 const FileViewer = () => {
   // main File viewing functionality
   // The route is /files/:objectId, so the parameter is always there
@@ -247,18 +259,18 @@ const FileViewer = () => {
   const [containerAnalysis, setContainerAnalysis] = useState(/** @type {{state: 'idle' | 'running' | 'started' | 'error', failure?: import('@/utils/failure').Failure}} */ ({ state: 'idle' }));
   const containerAbortRef = useRef(/** @type {AbortController | null} */ (null));
   useEffect(() => () => containerAbortRef.current?.abort(), []);
-  // The LLM actions: a failed request offers its button again, to retry
+  // The LLM actions: this page's own requests (a refused one offers its button again, to retry), and the file's agent
+  // runs, which say how a started one goes (read again while one is queued or running)
   const [agentRuns, setAgentRuns] = useState(NO_RUNS);
   const { isDismissed, dismiss } = useDismissed();
-  // Re-read each minute, so a run left marked running (the AI service restarted mid-job) is offered again
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 60 * 1000);
-    return () => clearInterval(timer);
-  }, []);
+  // The summarize, translate and analysis actions need the LLM services (--llm), and agents:Run to start and follow
+  const [{ llm: isLiteLLMAvailable }] = useFeatures();
+  const { can } = useAuth();
+  const canRunAgents = isLiteLLMAvailable && can('agents:Run');
+  const { runs: fileRuns, refresh: refreshFileRuns } = useFileAgentRuns(objectId, canRunAgents);
   /** @param {import('./agentRuns').AgentName} agent */
-  const runOf = (agent) => agentRunStatus(agentRuns[agent], fileData?.transforms, agent, now, isDismissed);
-  // Dismissing a failure: the page's own refusal goes; one recorded on the file stays hidden for this session
+  const runOf = (agent) => agentRunStatus(agentRuns[agent], fileRuns, agent, isDismissed);
+  // Dismissing a failure: the page's own refusal goes; one read from a run stays hidden for this session
   /** @param {import('./agentRuns').AgentName} agent */
   const dismissRun = (agent) => {
     const run = runs[agent];
@@ -267,17 +279,12 @@ const FileViewer = () => {
   };
   // Each action as the page shows it: this page's request, or the agents service's record of the job's run
   const runs = {
-    text_summarizer: runOf('text_summarizer'),
-    llm_credential_analysis: runOf('llm_credential_analysis'),
-    dotnet_analysis: runOf('dotnet_analysis'),
-    translate: runOf('translate'),
+    'text-summarizer': runOf('text-summarizer'),
+    'credential-analyzer': runOf('credential-analyzer'),
+    translator: runOf('translator'),
   };
-  const [showConfirmDialog, setShowConfirmDialog] = useState(false);
-  const [showSuccessDialog, setShowSuccessDialog] = useState(false);
   const [showTranslateDialog, setShowTranslateDialog] = useState(false);
   const [targetLanguage, setTargetLanguage] = useState('English');
-  // The summarize, translate and analysis actions need the LLM services (--llm)
-  const [{ llm: isLiteLLMAvailable }] = useFeatures();
 
   // Determine where we came from
   const isFromSearch = location.state?.from === 'search';
@@ -574,7 +581,7 @@ const FileViewer = () => {
   };
 
   const shouldShowSummarizationButton = () => {
-    if (!isLiteLLMAvailable || !offersAgentRun(runs.text_summarizer)) return false;
+    if (!canRunAgents || !offersAgentRun(runs['text-summarizer'])) return false;
 
     // Check if a text_summary transform already exists
     const hasTextSummaryTransform = fileData?.transforms?.some(transform =>
@@ -592,7 +599,7 @@ const FileViewer = () => {
   };
 
   const shouldShowCredentialAnalysisButton = () => {
-    if (!isLiteLLMAvailable || !offersAgentRun(runs.llm_credential_analysis)) return false;
+    if (!canRunAgents || !offersAgentRun(runs['credential-analyzer'])) return false;
 
     // Check if a llm_extracted_credentials transform already exists
     const hasExtractedCredentialTransform = fileData?.transforms?.some(transform =>
@@ -609,22 +616,8 @@ const FileViewer = () => {
     return fileData?.is_plaintext || hasExtractedTextTransform;
   };
 
-  const shouldShowDotNetAnalysisButton = () => {
-    if (!isLiteLLMAvailable || !offersAgentRun(runs.dotnet_analysis)) return false;
-
-    // Check if a dotnet_analysis transform already exists
-    const hasDotNetAnalysisTransform = fileData?.transforms?.some(transform =>
-      transform.type === 'dotnet_analysis'
-    );
-
-    if (hasDotNetAnalysisTransform) return false;
-
-    // Check if file is a .NET assembly based on magic_type
-    return fileData?.magic_type && fileData.magic_type.toLowerCase().includes('mono/.net assembly');
-  };
-
   const shouldShowTranslationButton = () => {
-    if (!isLiteLLMAvailable || !offersAgentRun(runs.translate)) return false;
+    if (!canRunAgents || !offersAgentRun(runs.translator)) return false;
 
     // Check if a text_translation transform already exists
     const hasTranslationTransform = fileData?.transforms?.some(transform =>
@@ -1397,50 +1390,31 @@ const FileViewer = () => {
   };
 
   /**
-   * Ask the agents service to start AGENT's job; while asking, its button is disabled, and a refusal brings the
-   * button back with the reason (clicking it again retries).
+   * Ask the agents service to start a run of AGENT; while asking, its button is disabled, and a refusal brings the
+   * button back with the reason (clicking it again retries). A started run is followed through the file's runs.
    * @param {import('./agentRuns').AgentName} agent
-   * @param {Record<string, unknown>} body
+   * @param {Record<string, unknown>} input
    * @returns {Promise<boolean>} whether the job started
    */
-  const runAgent = async (agent, body) => {
+  const runAgent = async (agent, input) => {
     if (agentRuns[agent].state === 'running') return false;
     setAgentRuns((runs) => ({ ...runs, [agent]: { state: 'running' } }));
-    const run = await startAgentRun(agent, body, apiJson);
+    const run = await startAgentRun(agent, input, apiJson);
     if (run.state === 'error') console.error(`Starting ${agent} failed:`, run.message, run.details ?? '');
     setAgentRuns((runs) => ({ ...runs, [agent]: run }));
+    if (run.state === 'started') refreshFileRuns();
     return run.state === 'started';
   };
 
-  /** The text the LLM reads: the extracted_text transform's object if there is one, else the (plaintext) file. */
-  const textObjectId = () => {
-    const extractedTextTransform = fileData?.transforms?.find(transform => transform.type === 'extracted_text');
-    return extractedTextTransform ? extractedTextTransform.transform_object_id : fileData?.object_id;
-  };
-
+  // The agents read the file itself: its text, or its extracted text when it is not plain text
   const handleSummarization = async () => {
     if (!fileData) return;
-    await runAgent('text_summarizer', { object_id: textObjectId() });
+    await runAgent('text-summarizer', { object_id: fileData.object_id });
   };
 
   const handleCredentialAnalysis = async () => {
     if (!fileData) return;
-    await runAgent('llm_credential_analysis', { object_id: textObjectId() });
-  };
-
-  const handleDotNetAnalysis = () => {
-    // Show confirmation dialog
-    setShowConfirmDialog(true);
-  };
-
-  const handleConfirmAnalysis = async () => {
-    setShowConfirmDialog(false);
-    if (!fileData) return;
-    if (await runAgent('dotnet_analysis', { object_id: fileData.object_id })) setShowSuccessDialog(true);
-  };
-
-  const handleCancelAnalysis = () => {
-    setShowConfirmDialog(false);
+    await runAgent('credential-analyzer', { object_id: fileData.object_id });
   };
 
   const handleTranslation = () => {
@@ -1451,8 +1425,7 @@ const FileViewer = () => {
   const handleConfirmTranslation = async () => {
     setShowTranslateDialog(false);
     if (!fileData) return;
-    // Always the original file's object_id: the backend finds the text to translate
-    await runAgent('translate', { object_id: fileData.object_id, target_language: targetLanguage });
+    await runAgent('translator', { object_id: fileData.object_id, target_language: targetLanguage });
   };
 
   const handleCancelTranslation = () => {
@@ -1569,54 +1542,52 @@ const FileViewer = () => {
                 <button
                   type="button"
                   onClick={() => void handleSummarization()}
-                  disabled={runs.text_summarizer.state === 'running'}
-                  aria-busy={runs.text_summarizer.state === 'running'}
+                  disabled={runs['text-summarizer'].state === 'running'}
+                  aria-busy={runs['text-summarizer'].state === 'running'}
                   className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 disabled:cursor-wait text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
                 >
-                  {agentButtonLabel(runs.text_summarizer, 'Summarize Document Text (via LLM)')}
+                  {agentButtonLabel(runs['text-summarizer'], 'Summarize Document Text (via LLM)')}
                 </button>
               )}
               {shouldShowCredentialAnalysisButton() && (
                 <button
                   type="button"
                   onClick={() => void handleCredentialAnalysis()}
-                  disabled={runs.llm_credential_analysis.state === 'running'}
-                  aria-busy={runs.llm_credential_analysis.state === 'running'}
+                  disabled={runs['credential-analyzer'].state === 'running'}
+                  aria-busy={runs['credential-analyzer'].state === 'running'}
                   className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 disabled:cursor-wait text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
                 >
-                  {agentButtonLabel(runs.llm_credential_analysis, 'Extract Credentials (via LLM)')}
-                </button>
-              )}
-              {shouldShowDotNetAnalysisButton() && (
-                <button
-                  type="button"
-                  onClick={handleDotNetAnalysis}
-                  disabled={runs.dotnet_analysis.state === 'running'}
-                  aria-busy={runs.dotnet_analysis.state === 'running'}
-                  className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 disabled:cursor-wait text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
-                >
-                  {agentButtonLabel(runs.dotnet_analysis, 'Analyze .NET Assembly (via LLM)')}
+                  {agentButtonLabel(runs['credential-analyzer'], 'Extract Credentials (via LLM)')}
                 </button>
               )}
               {shouldShowTranslationButton() && (
                 <button
                   type="button"
                   onClick={handleTranslation}
-                  disabled={runs.translate.state === 'running'}
-                  aria-busy={runs.translate.state === 'running'}
+                  disabled={runs.translator.state === 'running'}
+                  aria-busy={runs.translator.state === 'running'}
                   className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 disabled:cursor-wait text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
                 >
-                  {agentButtonLabel(runs.translate, 'Translate Document (via LLM)')}
+                  {agentButtonLabel(runs.translator, 'Translate Document (via LLM)')}
                 </button>
               )}
-              {runs.text_summarizer.state === 'started' && (
-                <span role="status" className="text-sm text-green-700 dark:text-green-400">Summarization started: results appear here when done</span>
+              {runs['text-summarizer'].state === 'started' && (
+                <span role="status" className="text-sm text-green-700 dark:text-green-400">
+                  Summarization started: results appear here when done{' '}
+                  <RunLink run={runs['text-summarizer']} />
+                </span>
               )}
-              {runs.llm_credential_analysis.state === 'started' && (
-                <span role="status" className="text-sm text-green-700 dark:text-green-400">Credential extraction started: results appear here when done</span>
+              {runs['credential-analyzer'].state === 'started' && (
+                <span role="status" className="text-sm text-green-700 dark:text-green-400">
+                  Credential extraction started: results appear here when done{' '}
+                  <RunLink run={runs['credential-analyzer']} />
+                </span>
               )}
-              {runs.translate.state === 'started' && (
-                <span role="status" className="text-sm text-green-700 dark:text-green-400">Translation started: results appear here when done</span>
+              {runs.translator.state === 'started' && (
+                <span role="status" className="text-sm text-green-700 dark:text-green-400">
+                  Translation started: results appear here when done{' '}
+                  <RunLink run={runs.translator} />
+                </span>
               )}
             </div>
             {/* What failed among the actions above, each in its own box (the decompiler's are placed here too) */}
@@ -1625,17 +1596,20 @@ const FileViewer = () => {
               {containerAnalysis.failure && (
                 <ErrorNotice message={containerAnalysis.failure.message} details={containerAnalysis.failure.details} onDismiss={() => setContainerAnalysis({ state: 'idle' })} />
               )}
-              {runs.text_summarizer.state === 'error' && (
-                <ErrorNotice message={runs.text_summarizer.message} details={runs.text_summarizer.details} onDismiss={() => dismissRun('text_summarizer')} />
+              {runs['text-summarizer'].state === 'error' && (
+                <ErrorNotice message={runs['text-summarizer'].message} details={runs['text-summarizer'].details} onDismiss={() => dismissRun('text-summarizer')}>
+                  <RunLink run={runs['text-summarizer']} className={noticeActionClass} />
+                </ErrorNotice>
               )}
-              {runs.llm_credential_analysis.state === 'error' && (
-                <ErrorNotice message={runs.llm_credential_analysis.message} details={runs.llm_credential_analysis.details} onDismiss={() => dismissRun('llm_credential_analysis')} />
+              {runs['credential-analyzer'].state === 'error' && (
+                <ErrorNotice message={runs['credential-analyzer'].message} details={runs['credential-analyzer'].details} onDismiss={() => dismissRun('credential-analyzer')}>
+                  <RunLink run={runs['credential-analyzer']} className={noticeActionClass} />
+                </ErrorNotice>
               )}
-              {runs.dotnet_analysis.state === 'error' && (
-                <ErrorNotice message={runs.dotnet_analysis.message} details={runs.dotnet_analysis.details} onDismiss={() => dismissRun('dotnet_analysis')} />
-              )}
-              {runs.translate.state === 'error' && (
-                <ErrorNotice message={runs.translate.message} details={runs.translate.details} onDismiss={() => dismissRun('translate')} />
+              {runs.translator.state === 'error' && (
+                <ErrorNotice message={runs.translator.message} details={runs.translator.details} onDismiss={() => dismissRun('translator')}>
+                  <RunLink run={runs.translator} className={noticeActionClass} />
+                </ErrorNotice>
               )}
             </div>
           </CardHeader>
@@ -1721,50 +1695,6 @@ const FileViewer = () => {
       />
 
       <EnrichmentStatusSection objectId={objectId} />
-
-      {/* Confirmation Dialog */}
-      <Dialog open={showConfirmDialog} onOpenChange={setShowConfirmDialog}>
-        <div className="text-center">
-          <h3 className="text-lg font-semibold mb-4 text-gray-900 dark:text-gray-100">
-            Confirm .NET Analysis
-          </h3>
-          <p className="text-gray-600 dark:text-gray-300 mb-6">
-            This could take a bit of time and tokens, continue?
-          </p>
-          <div className="flex gap-3 justify-center">
-            <button
-              onClick={handleCancelAnalysis}
-              className="px-4 py-2 bg-gray-300 hover:bg-gray-400 text-gray-800 rounded-lg transition-colors"
-            >
-              No
-            </button>
-            <button
-              onClick={() => void handleConfirmAnalysis()}
-              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors"
-            >
-              Yes
-            </button>
-          </div>
-        </div>
-      </Dialog>
-
-      {/* Success Dialog */}
-      <Dialog open={showSuccessDialog} onOpenChange={setShowSuccessDialog}>
-        <div className="text-center">
-          <h3 className="text-lg font-semibold mb-4 text-gray-900 dark:text-gray-100">
-            Analysis Started
-          </h3>
-          <p className="text-gray-600 dark:text-gray-300 mb-6">
-            Analysis started, results will appear here when completed
-          </p>
-          <button
-            onClick={() => setShowSuccessDialog(false)}
-            className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors"
-          >
-            OK
-          </button>
-        </div>
-      </Dialog>
 
       {/* Translation Dialog */}
       <Dialog open={showTranslateDialog} onOpenChange={setShowTranslateDialog}>

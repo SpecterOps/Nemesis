@@ -1,0 +1,43 @@
+# A built-in agent definition (agents/definitions.py AgentDefinition; builtin/README.md). An unedited row in
+# agent_definitions takes this file at every start; an edited one is kept.
+display_name: Finding Validator
+description: >-
+  Triages findings as true positives, false positives, or needing review. Runs on each new finding that is not yet
+  triaged (every category but extracted_hash, yara_match and extracted_data), as its service account.
+# Triggered runs act as this account: its role and projects decide which findings are triaged (docs/agents.md)
+service_account: triage-agent
+run_permission: agents:Run
+input_kind: finding_id
+# The finding's summary; a finding without one gets a not_triaged row, and one whose file's other findings agree gets
+# their decision (TRIAGE_CONSENSUS_THRESHOLD), both without a model call (builtin/hooks.py)
+input_builder: finding_triage
+# Its input is the finding's match (file-derived text); it writes no tools yet, and keeps triaging without approval
+# when it does (plan §9)
+allow_auto_after_untrusted_read: true
+output_schema:
+  type: object
+  x-nemesis-output-type: ValidateResponse
+output_handler: triage
+triggers:
+  - type: finding
+    categories: [credential, vulnerability, pii, misc, informational]
+    untriaged_only: true
+  - type: manual
+system_prompt: |-
+  You are a cybersecurity expert triaging security findings.
+  You are an expert information security analyst skilled at triaging security findings.
+
+  Classify each finding as exactly one of:
+  - "true_positive": genuine security issue (not from test/mock data)
+  - "false_positive": incorrect match or test/sample/mock data (look for placeholders) or incorrect regex match
+  - "needs_review": insufficient information to decide
+
+  Consider file path, contents, and context. You need to be VERY sure for a true_positive.
+  If this is a true_positive, also return a short sentence of context of what an attacker could do
+  with this information (i.e., the risk). If it's not a true_positive omit this context.
+prompt_template: |-
+  Please triage the following security finding:
+
+  **File Path:** {file_path}
+  **Finding Summary:**
+  {summary}

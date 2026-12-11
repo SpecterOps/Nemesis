@@ -26,7 +26,7 @@ False positives are a fact of life, and types of files on your operation may cre
 
 Here alerting can be enabled/disabled, and specific filters can be used to only allow alerts with specific criteria to be delivered.
 
-If [LLM Agents](./agents.md) are enabled, the **LLM Triage Values to Alert On** will allow you to filter on whether findings were true positives or not.
+If [LLM Agents](./agents.md) are enabled, the **LLM Triage Values to Alert On** will allow you to filter on whether findings were true positives or not. A finding's alert then waits for its LLM triage (except the categories triage skips, which alert at once). If someone cancels that triage run, the finding stays untriaged and its alert is sent at once as an untriaged finding, with the note "LLM triage was cancelled", so a cancel never swallows an alert ([Finding Validator](./agents.md#finding-validator)).
 
 ## Project alert destinations
 
@@ -43,7 +43,7 @@ Matrix, Mattermost, Signal API, and Gotify also need a named server. In TOML, se
 
 In **Settings → Projects**, select an alert provider while creating a project or open **Alert destination** for an existing project. Slack accepts the exact incoming webhook URL from Slack, its three component tokens, or an OAuth token and a channel. Nemesis stores the destination in PostgreSQL and only shows whether it is configured. Choose **Shared default** and save to clear a project override.
 
-Immediate and LLM-triaged finding alerts use the project destination. If a configured provider or server is disabled, delivery stops for that project until it is re-enabled, replaced, or cleared. Projects with no override use the shared default. User feedback keeps its own routing. If you tried the draft tagged-channel selector, re-enter the destination using the provider form.
+Immediate and LLM-triaged finding alerts, and the alerts a cancelled triage run releases, use the project destination. If a configured provider or server is disabled, delivery stops for that project until it is re-enabled, replaced, or cleared. Projects with no override use the shared default. User feedback keeps its own routing. If you tried the draft tagged-channel selector, re-enter the destination using the provider form.
 
 Project deliveries use only the configured HTTPS hostname and port for that destination. Nemesis disables redirects and sends every request through the authenticated alerting proxy, which checks the hostname allowlist and the resolved address at connection time. Matrix uses the approved homeserver directly with discovery disabled.
 

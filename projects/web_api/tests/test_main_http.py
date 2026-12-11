@@ -268,7 +268,6 @@ LLM_ROUTES = [
     ("GET", "/agents/spend-data", None),
     ("POST", "/agents/text_summarizer", {"object_id": "00000000-0000-0000-0000-0000000000ab"}),
     ("POST", "/agents/llm_credential_analysis", {"object_id": "00000000-0000-0000-0000-0000000000ab"}),
-    ("POST", "/agents/dotnet_analysis", {"object_id": "00000000-0000-0000-0000-0000000000ab"}),
     ("POST", "/agents/translate", {"object_id": "00000000-0000-0000-0000-0000000000ab"}),
     ("POST", "/chatbot/stream", {"message": "hi"}),
     ("POST", "/reports/source/synthesize?source=host://a", None),
@@ -305,6 +304,30 @@ class TestTimeoutMiddleware:
         response = asyncio.run(main.timeout_middleware(request, call_next))
         assert response.status_code == 504
         assert json.loads(response.body) == {"detail": "Request timeout"}
+
+    def test_an_agent_start_may_wait_for_its_run(self, monkeypatch):
+        seen = {}
+
+        async def wait_for(awaitable, timeout):  # noqa: ASYNC109  # asyncio.wait_for's signature
+            seen["timeout"] = timeout
+            return await awaitable
+
+        async def call_next(request):
+            return "ok"
+
+        monkeypatch.setattr(main.asyncio, "wait_for", wait_for)
+        scope = {
+            "type": "http",
+            "path": "/agents/translator/runs",
+            "method": "POST",
+            "headers": [],
+            "query_string": b"",
+        }
+        assert asyncio.run(main.timeout_middleware(Request(scope), call_next)) == "ok"
+        assert seen["timeout"] > 60 + 10  # wait_seconds is at most 60, the call to the agents service a bit more
+        seen.clear()
+        asyncio.run(main.timeout_middleware(Request({**scope, "path": "/agent-runs"}), call_next))
+        assert seen["timeout"] == 60
 
     def test_passes_through_response(self):
         sentinel = MagicMock()

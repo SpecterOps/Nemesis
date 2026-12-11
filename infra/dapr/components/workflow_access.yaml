@@ -1,8 +1,8 @@
-# Workflow access policy (Compose; Helm: templates/dapr/workflow-access-policy.yaml), for every app with the actor
-# state store that workflows need. The apps that run workflows only operate on their own, so no other app may start,
-# read, signal, pause, terminate, purge or rerun them, or schedule their activities. Dapr denies whatever a loaded
-# policy's rules don't allow, and these rules allow nothing; an app's calls on its own workflows are always allowed.
-# The caller's app ID comes from its sidecar's mTLS certificate.
+# Workflow access policy (Compose; Helm: templates/dapr/workflow-access-policy.yaml), for every app that runs workflows
+# (agents has the actor state store, for its LiteLLM keys, but runs none). These apps only operate on their own
+# workflows, so no other app may start, read, signal, pause, terminate, purge or rerun them, or schedule their
+# activities. Dapr denies whatever a loaded policy's rules don't allow, and these rules allow nothing; an app's calls
+# on its own workflows are always allowed. The caller's app ID comes from its sidecar's mTLS certificate.
 apiVersion: dapr.io/v1alpha1
 kind: WorkflowAccessPolicy
 metadata:
@@ -10,7 +10,6 @@ metadata:
 scopes:
   - file-enrichment
   - document-conversion
-  - agents
   - housekeeping
 spec:
   rules: []

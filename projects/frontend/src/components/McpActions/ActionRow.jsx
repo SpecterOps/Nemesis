@@ -6,7 +6,7 @@ import { Link } from 'react-router-dom';
 
 import { Button } from '@/components/Access/shared';
 
-import { actionLinks, blockText, callerText, formatTime, oneLine, statusOf, valueText } from './actionModel.js';
+import { EXPIRED_DETAILS, actionLinks, blockText, callerText, detailsExpired, formatTime, oneLine, statusOf, valueText } from './actionModel.js';
 
 /** @typedef {import('./actionModel.js').McpAction} McpAction */
 
@@ -108,7 +108,8 @@ const Touches = ({ args }) => {
 const ActionRow = ({ action, selected, onSelect, onDecide, busy }) => {
   const [open, setOpen] = useState(false);
   const status = statusOf(action);
-  const summary = oneLine(action.summary || '(no summary)');
+  const expired = detailsExpired(action);
+  const summary = expired ? 'Details expired' : oneLine(action.summary || '(no summary)');
   const tool = oneLine(action.tool_name, 64);
   const waiting = status.tone === 'waiting';
   const detailsId = `mcp-action-${action.id}-details`;
@@ -136,7 +137,10 @@ const ActionRow = ({ action, selected, onSelect, onDecide, busy }) => {
             </span>
             <span className="text-xs text-gray-500 dark:text-gray-400">#{action.id}</span>
           </div>
-          <p className="text-sm font-medium text-gray-900 dark:text-gray-100 break-words" data-testid="summary">
+          <p
+            className={`text-sm font-medium break-words ${expired ? 'italic text-gray-500 dark:text-gray-400' : 'text-gray-900 dark:text-gray-100'}`}
+            data-testid="summary"
+          >
             <bdi>{summary}</bdi>
           </p>
           <p className="text-xs text-gray-600 dark:text-gray-400 break-words">
@@ -182,11 +186,19 @@ const ActionRow = ({ action, selected, onSelect, onDecide, busy }) => {
 
       {open && (
         <div id={detailsId} className="px-3 pb-4 pl-11 space-y-4">
-          <Touches args={action.arguments} />
-          <div>
-            <h4 className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Arguments</h4>
-            <Arguments args={action.arguments} />
-          </div>
+          {expired ? (
+            <p className="text-sm text-gray-600 dark:text-gray-300" data-testid="details-expired">
+              {EXPIRED_DETAILS} Removed {formatTime(action.content_expired_at)}.
+            </p>
+          ) : (
+            <>
+              <Touches args={action.arguments} />
+              <div>
+                <h4 className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Arguments</h4>
+                <Arguments args={action.arguments} />
+              </div>
+            </>
+          )}
           <dl className="grid gap-3 sm:grid-cols-2">
             <Field term="Policy">{oneLine(action.policy, 20)}</Field>
             {action.token_projects && (

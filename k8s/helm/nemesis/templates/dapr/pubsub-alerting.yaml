@@ -35,6 +35,11 @@ spec:
       value: {{ .Values.dapr.pubsub.alerting.prefetchCount | quote }}
 auth:
   secretStore: nemesis-secret-store
+# file-enrichment publishes finding_alert; agents (llm.enabled) publishes finding_triage_cancelled (a cancelled triage
+# run hands its finding back) and subscribes to nothing here; alerting subscribes
 scopes:
   - alerting
   - file-enrichment
+  {{- if .Values.llm.enabled }}
+  - {{ .Values.llm.agents.dapr.appId }}
+  {{- end }}

@@ -35,6 +35,9 @@ spec:
       value: {{ .Values.dapr.pubsub.mcp.prefetchCount | quote }}
 auth:
   secretStore: nemesis-secret-store
-# web-api publishes mcp_action_decided (an MCP write reached its end); nothing subscribes yet
+# web-api publishes mcp_action_decided (an MCP write reached its end); agents subscribes (it wakes its dispatcher)
 scopes:
   - web-api
+  {{- if .Values.llm.enabled }}
+  - {{ .Values.llm.agents.dapr.appId }}
+  {{- end }}

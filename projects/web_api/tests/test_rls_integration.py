@@ -639,12 +639,13 @@ def test_automated_triage_has_an_account_nobody_can_sign_in_as(world):
     row = (
         world["owner"]
         .execute(
-            "SELECT kind, role_id, password_hash, oidc_subject, (SELECT count(*) FROM auth.api_tokens t WHERE t.user_id = u.id) "
-            "FROM auth.users u WHERE username = 'triage-agent'"
+            "SELECT kind, r.name, password_hash, oidc_subject, (SELECT count(*) FROM auth.api_tokens t WHERE t.user_id = u.id) "
+            "FROM auth.users u LEFT JOIN auth.roles r ON r.id = u.role_id WHERE username = 'triage-agent'"
         )
         .fetchone()
     )
-    assert row == ("service", None, None, None, 0)
+    # The Agent role, given by the start that created that role (test_agent_schema_integration.py covers the rule)
+    assert row == ("service", "Agent", None, None, 0)
     with pytest.raises(psycopg.errors.UniqueViolation), world["owner"].transaction():
         world["owner"].execute("INSERT INTO auth.users (username) VALUES ('Triage-Agent')")
 

@@ -147,6 +147,38 @@ describe('the list', () => {
     assert.deepEqual(listCalls(), ['limit=50']);
   });
 
+  it('shows an action whose details expired as such, keeping who asked, the tool, the status and who decided', async () => {
+    serve(pageOf([
+      action({
+        status: 'executed', arguments: {}, summary: '[expired]', decided_at: '2026-01-08T11:00:00Z', decided_by: 'carol',
+        executed_at: '2026-01-08T11:00:01Z', content_expired_at: '2026-12-09T03:00:00Z', can_decide: false,
+      }),
+      action({ id: 6, status: 'executed', can_decide: false }),
+    ]));
+    const user = userEvent.setup();
+    renderPage('/mcp-actions?status=all');
+
+    const expired = await screen.findByTestId('action-5');
+    assert.equal(within(expired).getByTestId('summary').textContent, 'Details expired');
+    assert.doesNotMatch(expired.textContent ?? '', /\[expired\]/);
+    within(expired).getByText('tag_file');
+    within(expired).getByText('Executed');
+    within(expired).getByText('alice (client claude-code, API token)');
+    within(expired).getByText('carol');
+    assert.equal(within(expired).queryByRole('button', { name: /Approve/ }), null);
+    await user.click(within(expired).getByRole('button', { name: 'Details' }));
+    assert.match(within(expired).getByTestId('details-expired').textContent ?? '', /Details expired: the arguments, summary, note, result and error were removed/);
+    assert.equal(within(expired).queryByText('Arguments'), null);
+    assert.equal(within(expired).queryByText('No arguments.'), null);
+    within(expired).getByText('Policy'); // the record is still shown
+
+    const kept = screen.getByTestId('action-6');
+    within(kept).getByText('Tag the file with interesting');
+    await user.click(within(kept).getByRole('button', { name: 'Details' }));
+    assert.equal(within(kept).queryByTestId('details-expired'), null);
+    within(kept).getByText('Arguments');
+  });
+
   it('says so when nothing is waiting', async () => {
     serve(pageOf([]));
     renderPage();

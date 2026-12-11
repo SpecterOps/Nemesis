@@ -128,7 +128,7 @@ INVOKE_CALLERS = {
     "decompiler-service": {"web-api"},
     "alerting": {"web-api"},
     "housekeeping": {"web-api"},
-    "gotenberg": {"web-api", "file-enrichment", "document-conversion", "agents"},
+    "gotenberg": {"web-api", "file-enrichment", "document-conversion"},
     "agents": {"web-api", "alerting"},
 }
 
@@ -239,13 +239,28 @@ def test_sentry_signs_only_for_a_valid_token_and_the_scheduler_uses_mtls():
     assert holders == set(_sidecars()) | {"scheduler"}
 
 
-def test_only_web_api_and_its_sidecar_hold_its_app_token():
+# Each app that checks the token its sidecar presents has its own: (app and its sidecar) -> the .env variable
+APP_TOKENS = {
+    ("web-api", "web-api-dapr"): "DAPR_APP_API_TOKEN",
+    ("agents", "agents-dapr"): "DAPR_AGENTS_APP_API_TOKEN",
+}
+
+
+@pytest.mark.parametrize(("pair", "variable"), APP_TOKENS.items())
+def test_only_an_app_and_its_sidecar_hold_its_app_token(pair, variable):
     services = _services()
-    holders = {n for n, svc in services.items() if "DAPR_APP_API_TOKEN" in str(svc.get("environment"))}
-    assert holders == {"web-api", "web-api-dapr"}
+    holders = {n for n, svc in services.items() if f"${{{variable}:" in str(svc.get("environment"))}
+    assert holders == set(pair)
     for name in holders:
-        assert _env(services[name])["APP_API_TOKEN"].startswith("${DAPR_APP_API_TOKEN:?")
-    assert not [n for n, svc in services.items() if "APP_API_TOKEN" in _env(svc) and n not in holders]
+        assert _env(services[name])["APP_API_TOKEN"].startswith(f"${{{variable}:?")
+
+
+def test_no_other_service_gets_an_app_token():
+    holders = {name for pair in APP_TOKENS for name in pair}
+    assert not [n for n, svc in _services().items() if "APP_API_TOKEN" in _env(svc) and n not in holders]
+
+
+STATE_STORE_ONLY = {"agents"}  # the Dapr state store without workflows
 
 
 def test_no_app_may_operate_on_another_apps_workflows():
@@ -254,12 +269,13 @@ def test_no_app_may_operate_on_another_apps_workflows():
     # Rules allow; none here, so only an app's own calls (always allowed) reach its workflows
     assert not policy["spec"].get("rules")
     mount = "./infra/dapr/components/workflow_access.yaml:/dapr/components/workflow_access.yaml:ro"
-    # Every sidecar that runs workflows (has the workflow state store) loads the policy, and the policy names it
+    # Every sidecar that runs workflows (has the workflow state store) loads the policy, and the policy names it.
+    # agents has the state store for its LiteLLM keys but runs no workflows
     hosts = {
         _flag(svc["command"], "--app-id")
         for svc in _sidecars().values()
         if any("workflowstate.yaml" in v for v in svc.get("volumes", []))
-    }
+    } - STATE_STORE_ONLY
     loaders = {_flag(svc["command"], "--app-id") for svc in _sidecars().values() if mount in svc.get("volumes", [])}
     assert hosts == loaders == set(policy["scopes"])
 
@@ -279,7 +295,7 @@ def test_no_public_default_credentials():
 
 SECRETS = (
     "NEMESIS_PASSWORD", "POSTGRES_PASSWORD", "RABBITMQ_PASSWORD", "S3_SECRET_KEY", "CHATBOT_DB_PASSWORD",
-    "DAPR_API_TOKEN", "DAPR_APP_API_TOKEN", "HASURA_ADMIN_SECRET", "LITELLM_ADMIN_PASSWORD", "LITELLM_SALT_KEY",
+    "DAPR_API_TOKEN", "DAPR_APP_API_TOKEN", "DAPR_AGENTS_APP_API_TOKEN", "HASURA_ADMIN_SECRET", "LITELLM_ADMIN_PASSWORD", "LITELLM_SALT_KEY",
     "EGRESS_PROXY_LLM_PASSWORD", "EGRESS_PROXY_ALERTING_PASSWORD", "EGRESS_PROXY_TITUS_PASSWORD",
     "EGRESS_PROXY_SYMBOLS_PASSWORD", "EGRESS_PROXY_SSO_PASSWORD",
     "EGRESS_PROXY_CONNECTORS_PASSWORD", "NEMESIS_API_DB_PASSWORD", "NEMESIS_SECRETS_KEY", "RABBITMQ_UI_TOKEN_KEY",

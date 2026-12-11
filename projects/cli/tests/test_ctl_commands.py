@@ -17,6 +17,10 @@ def checkout(tmp_path, monkeypatch):
     root = tmp_path / "nemesis"
     (root / "tools").mkdir(parents=True)
     (root / "compose.base.yaml").write_text("")
+    (root / "infra" / "litellm").mkdir(parents=True)
+    (root / "infra" / "litellm" / "config.yml").write_text(
+        "model_list: []\n"
+    )  # with --llm, LiteLLM's config must exist
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     monkeypatch.delenv("NEMESIS_CONFIG", raising=False)
     monkeypatch.delenv("NEMESIS_PROJECT_DIR", raising=False)
@@ -542,6 +546,53 @@ def test_no_symbols_table_changes_nothing(tmp_path):
 def test_invalid_symbol_stores_are_rejected(tmp_path, body, message):
     with pytest.raises(ConfigError, match=re.escape(message)):
         load_config(write_toml(tmp_path / "n.toml", body))
+
+
+def test_start_with_llm_needs_the_litellm_config_file(checkout, calls):
+    (checkout / ".env").write_text('HASURA_ADMIN_SECRET="x"\nLITELLM_SALT_KEY="y"\nLITELLM_ADMIN_PASSWORD="z"\n')
+    (checkout / "projects" / "frontend" / "public").mkdir(parents=True)
+    write_toml(checkout / "nemesis.toml", '[llm]\nlitellm_config = "./infra/litellm/config.local.yml"\n')
+    result = invoke("start", "prod", "--llm", "--project-dir", str(checkout), "--enrichment-replicas", "1")
+    assert result.exit_code == 1
+    assert "config.local.yml" in result.output and "LITELLM_CONFIG_FILE" in result.output
+    assert "config.upstream.example.yml" in result.output
+    assert calls == []
+
+
+def test_start_with_llm_uses_a_local_litellm_config_file_that_exists(checkout, calls):
+    (checkout / ".env").write_text('HASURA_ADMIN_SECRET="x"\nLITELLM_SALT_KEY="y"\nLITELLM_ADMIN_PASSWORD="z"\n')
+    (checkout / "projects" / "frontend" / "public").mkdir(parents=True)
+    (checkout / "infra" / "litellm" / "config.local.yml").write_text("model_list: []\n")
+    write_toml(
+        checkout / "nemesis.toml",
+        '[llm]\nlitellm_config = "./infra/litellm/config.local.yml"\n'
+        'upstream_litellm_api_base = "https://litellm.example.com/v1"\n'
+        '[secrets]\nupstream_litellm_api_key = "sk-..."\n',
+    )
+    result = invoke("start", "prod", "--llm", "--project-dir", str(checkout), "--enrichment-replicas", "1")
+    assert result.exit_code == 0, result.output
+    env = calls[-1][1]
+    assert env["LITELLM_CONFIG_FILE"] == "./infra/litellm/config.local.yml"
+    assert env["UPSTREAM_LITELLM_API_BASE"] == "https://litellm.example.com/v1"
+    assert env["UPSTREAM_LITELLM_API_KEY"] == "sk-..."
+
+
+def test_the_litellm_config_file_is_not_needed_without_llm(checkout, calls):
+    (checkout / ".env").write_text('HASURA_ADMIN_SECRET="x"\nLITELLM_SALT_KEY="y"\nLITELLM_ADMIN_PASSWORD="z"\n')
+    (checkout / "projects" / "frontend" / "public").mkdir(parents=True)
+    write_toml(checkout / "nemesis.toml", '[llm]\nlitellm_config = "./infra/litellm/config.local.yml"\n')
+    result = invoke("start", "prod", "--project-dir", str(checkout), "--enrichment-replicas", "1")
+    assert result.exit_code == 0, result.output
+
+
+def test_the_upstream_litellm_variables_are_empty_by_default(checkout, calls):
+    (checkout / ".env").write_text('HASURA_ADMIN_SECRET="x"\nLITELLM_SALT_KEY="y"\nLITELLM_ADMIN_PASSWORD="z"\n')
+    (checkout / "projects" / "frontend" / "public").mkdir(parents=True)
+    result = invoke("start", "prod", "--llm", "--project-dir", str(checkout), "--enrichment-replicas", "1")
+    assert result.exit_code == 0, result.output
+    env = calls[-1][1]
+    assert env["UPSTREAM_LITELLM_API_BASE"] == "" and env["UPSTREAM_LITELLM_API_KEY"] == ""
+    assert env["LITELLM_CONFIG_FILE"] == "./infra/litellm/config.yml"
 
 
 def test_example_config_symbols_section_lists_microsoft_enabled(checkout):

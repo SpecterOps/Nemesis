@@ -1,7 +1,7 @@
 name: Web API Tests
 
 # The web_api unit tests, then the tests that need a real PostgreSQL: row-level security and the MCP server's tools,
-# project isolation and read-only SQL role (tests/test_rls_integration.py, tests/mcp/test_mcp_integration_*.py).
+# project isolation (tests/test_rls_integration.py, tests/mcp/test_mcp_integration_*.py).
 # The database is a throwaway service container loaded with infra/postgres/01-schema.sql; its passwords are literals
 # that exist only for this job.
 

@@ -23,7 +23,8 @@ and writes through the scoped pool as that principal (it is bound as the request
 web_api.db.user_db()), so row-level security still applies.
 
 The table: only this module reads and writes it, through the owner's pool (web_api.db.get_db_pool), because no other
-role has any grant on it. Every query here carries its caller filter (the caller's own actions) and project filter
+role has any grant on it (housekeeping aside: it clears a decided action's content DEFAULT_EXPIRATION_DAYS after the
+decision and sets content_expired_at; the REST routes and get_action then say its details expired). Every query here carries its caller filter (the caller's own actions) and project filter
 (auth.current_projects() for that caller) written out, except the system's own work on an action already in hand
 (finishing it, expiring overdue ones).
 
@@ -245,7 +246,7 @@ def _cleared_arguments(tool_name: str, arguments: Mapping[str, Any]) -> dict[str
 _COLUMNS = (
     "id, created_at, tool_name, arguments, summary, user_id, username, principal_kind, credential_kind, "
     "token_projects, client_label, agent_name, agent_run_id, project, policy, status, decided_by_user_id, decided_by, "
-    "decided_at, decision_note, executed_at, result, error, downstream_ref, expires_at"
+    "decided_at, decision_note, executed_at, result, error, downstream_ref, expires_at, content_expired_at"
 )
 
 
@@ -278,6 +279,9 @@ class Action:
     error: str | None
     downstream_ref: Any
     expires_at: datetime | None
+    # When housekeeping cleared its content (arguments, summary, note, result, error, downstream_ref), long after it
+    # was decided; None while it still has it
+    content_expired_at: datetime | None = None
 
     @classmethod
     def of(cls, row: Sequence[Any]) -> "Action":
@@ -290,6 +294,11 @@ class Action:
     def running(self) -> bool:
         """Approved (or auto) and not finished yet."""
         return self.status == ActionStatus.PENDING and (self.decided_at is not None or self.policy != Policy.APPROVE)
+
+    @property
+    def content_expired(self) -> bool:
+        """Its content was cleared by housekeeping: only the record of who, what tool, when and how it ended is left."""
+        return self.content_expired_at is not None
 
     @property
     def waiting(self) -> bool:

@@ -49,7 +49,7 @@ def _helm_requeue() -> dict[str, str]:
 
 def test_only_files_requeues_and_everything_dead_letters():
     components = _compose_components()
-    assert len(components) == 9
+    assert len(components) == 10
     for name, meta in components.items():
         assert meta["enabledeadletter"] == "true", name
         assert meta["requeueinfailure"] == ("true" if name in REQUEUEING else "false"), name
@@ -85,12 +85,26 @@ def test_helm_matches_compose():
     assert {n.strip('"') for n in names.split()} == set(_compose_components()) - REQUEUEING
 
 
+def test_agents_may_publish_to_alerting_in_compose_and_helm():
+    """A cancelled triage run hands its finding back to alerting (finding_triage_cancelled on the alerting component):
+    the agents sidecar loads that component, and Helm scopes it to agents too when the LLM services are deployed."""
+    services = yaml.safe_load(COMPOSE.read_text())["services"]
+    assert (
+        "./infra/dapr/components/pubsub/alerting.yaml:/dapr/components/alerting.yaml:ro"
+        in (services["agents-dapr"]["volumes"])
+    )
+    scopes = (HELM_DAPR / "pubsub-alerting.yaml").read_text().split("\nscopes:\n", 1)[1]
+    assert scopes.splitlines()[:2] == ["  - alerting", "  - file-enrichment"]
+    assert "{{- if .Values.llm.enabled }}\n  - {{ .Values.llm.agents.dapr.appId }}\n  {{- end }}" in scopes
+
+
 # --- prefetch vs RabbitMQ's consumer_timeout (#225) ---
 
 RABBITMQ_CONFS = [REPO / "infra/rabbitmq/rabbitmq.conf", REPO / "k8s/helm/nemesis/files/rabbitmq.conf"]
 HELM_VALUES = REPO / "k8s/helm/nemesis/values.yaml"
 # Helm values key for each component
 HELM_KEYS = {
+    "agents": "agents",
     "alerting": "alerting",
     "decompiler": "decompiler",
     "document-conversion": "documentConversion",

@@ -1648,6 +1648,9 @@ services:
     environment:
       # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # What the sidecar presents on the calls it makes to this app (pub/sub deliveries); other callers are refused.
+      # Its own secret, held by agents and its sidecar only (not web-api's DAPR_APP_API_TOKEN)
+      - APP_API_TOKEN=${DAPR_AGENTS_APP_API_TOKEN:?DAPR_AGENTS_APP_API_TOKEN must be set}
       # The object store (env.example); the start scripts set S3_PROXY_URL for an external store
       - STORAGE_BACKEND=${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
       - S3_ENDPOINT=${S3_ENDPOINT:?S3_ENDPOINT must be set}
@@ -1659,15 +1662,35 @@ services:
       - S3_PROXY_URL=${S3_PROXY_URL?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_HTTP_PORT=3509
       - DAPR_GRPC_PORT=50009
-      - WORKFLOW_RUNTIME_LOG_LEVEL=${WORKFLOW_RUNTIME_LOG_LEVEL:?WORKFLOW_RUNTIME_LOG_LEVEL must be set}
-      - WORKFLOW_CLIENT_LOG_LEVEL=${WORKFLOW_CLIENT_LOG_LEVEL:?WORKFLOW_CLIENT_LOG_LEVEL must be set}
+      # LiteLLM's address (the bundled one, or a remote LiteLLM) and the one key of AGENT_LITELLM_KEY_MODE "single"
+      # (empty unless set: env.example)
+      - LITELLM_API_URL=${LITELLM_API_URL:?LITELLM_API_URL must be set}
+      - LITELLM_API_KEY=${LITELLM_API_KEY?LITELLM_API_KEY must be set}
       - LITELLM_ADMIN_KEY=sk-${LITELLM_ADMIN_PASSWORD:?LITELLM_ADMIN_PASSWORD must be set}
       - MAX_BUDGET=${LLM_MAX_BUDGET:?LLM_MAX_BUDGET must be set}
       - BUDGET_DURATION=${LLM_BUDGET_DURATION:?LLM_BUDGET_DURATION must be set}
-      - DOTNET_ANALYSIS_RUN_REQUEST_LIMIT=${DOTNET_ANALYSIS_RUN_REQUEST_LIMIT:?DOTNET_ANALYSIS_RUN_REQUEST_LIMIT must be set} # max LLM calls to use per .NET program analysis run
-      - DOTNET_ANALYSIS_RUN_TOKENS_LIMIT=${DOTNET_ANALYSIS_RUN_TOKENS_LIMIT:?DOTNET_ANALYSIS_RUN_TOKENS_LIMIT must be set} # max tokens to use per .NET program analysis run
       # if we hit this number of the same triage values for the same file, all future findings get that value
       - TRIAGE_CONSENSUS_THRESHOLD=${TRIAGE_CONSENSUS_THRESHOLD:?TRIAGE_CONSENSUS_THRESHOLD must be set}
+      # The agent runtime: its global pause, concurrency, per-agent defaults and LiteLLM keys (env.example)
+      - AGENTS_PAUSED=${AGENTS_PAUSED:?AGENTS_PAUSED must be set}
+      - AGENTS_MAX_CONCURRENT_RUNS=${AGENTS_MAX_CONCURRENT_RUNS:?AGENTS_MAX_CONCURRENT_RUNS must be set}
+      - AGENT_MAX_DEPTH=${AGENT_MAX_DEPTH:?AGENT_MAX_DEPTH must be set}
+      - AGENT_MAX_BATCH_SIZE=${AGENT_MAX_BATCH_SIZE:?AGENT_MAX_BATCH_SIZE must be set}
+      - AGENT_MAX_ATTEMPTS=${AGENT_MAX_ATTEMPTS:?AGENT_MAX_ATTEMPTS must be set}
+      - AGENT_SINGLE_SHOT_MAX_REQUESTS=${AGENT_SINGLE_SHOT_MAX_REQUESTS:?AGENT_SINGLE_SHOT_MAX_REQUESTS must be set}
+      - AGENT_SINGLE_SHOT_TIMEOUT_SECONDS=${AGENT_SINGLE_SHOT_TIMEOUT_SECONDS:?AGENT_SINGLE_SHOT_TIMEOUT_SECONDS must be set}
+      - AGENT_TOOL_LOOP_MAX_REQUESTS=${AGENT_TOOL_LOOP_MAX_REQUESTS:?AGENT_TOOL_LOOP_MAX_REQUESTS must be set}
+      - AGENT_TOOL_LOOP_MAX_TOOL_CALLS=${AGENT_TOOL_LOOP_MAX_TOOL_CALLS:?AGENT_TOOL_LOOP_MAX_TOOL_CALLS must be set}
+      - AGENT_TOOL_LOOP_TIMEOUT_SECONDS=${AGENT_TOOL_LOOP_TIMEOUT_SECONDS:?AGENT_TOOL_LOOP_TIMEOUT_SECONDS must be set}
+      - AGENT_MAX_TOTAL_TOKENS=${AGENT_MAX_TOTAL_TOKENS:?AGENT_MAX_TOTAL_TOKENS must be set}
+      - AGENT_MAX_CONCURRENT_RUNS=${AGENT_MAX_CONCURRENT_RUNS:?AGENT_MAX_CONCURRENT_RUNS must be set}
+      - AGENT_MAX_RUNS_PER_HOUR=${AGENT_MAX_RUNS_PER_HOUR:?AGENT_MAX_RUNS_PER_HOUR must be set}
+      - AGENT_MAX_BUDGET=${AGENT_MAX_BUDGET:?AGENT_MAX_BUDGET must be set}
+      - AGENT_BUDGET_DURATION=${AGENT_BUDGET_DURATION:?AGENT_BUDGET_DURATION must be set}
+      - AGENT_BREAKER_THRESHOLD=${AGENT_BREAKER_THRESHOLD:?AGENT_BREAKER_THRESHOLD must be set}
+      - AGENT_LEASE_SECONDS=${AGENT_LEASE_SECONDS:?AGENT_LEASE_SECONDS must be set}
+      - AGENT_SHUTDOWN_GRACE_SECONDS=${AGENT_SHUTDOWN_GRACE_SECONDS:?AGENT_SHUTDOWN_GRACE_SECONDS must be set}
+      - AGENT_LITELLM_KEY_MODE=${AGENT_LITELLM_KEY_MODE:?AGENT_LITELLM_KEY_MODE must be set}
       # Phoenix LLM tracing configuration
       - PHOENIX_ENABLED=${PHOENIX_ENABLED:?PHOENIX_ENABLED must be set}
       - PHOENIX_ENDPOINT=${PHOENIX_ENDPOINT:?PHOENIX_ENDPOINT must be set}
@@ -1727,10 +1750,17 @@ services:
       ]
     volumes:
       - ./infra/dapr/pki/agents.token:/dapr/sentry-token:ro
-      - ./infra/dapr/components/workflow_access.yaml:/dapr/components/workflow_access.yaml:ro
       - ./infra/dapr/components/secretstore.yaml:/dapr/components/secretstore.yaml:ro
       - ./infra/dapr/components/resiliency.yaml:/dapr/components/resiliency.yaml:ro
+      # The Dapr state store (component statestore) agents keeps its LiteLLM keys in; agents runs no workflows
       - ./infra/dapr/components/workflowstate.yaml:/dapr/components/workflowstate.yaml:ro
+      # Its own copy of finding_alert and workflow_completed (component agents), and mcp_action_decided (component mcp):
+      # the events only wake its dispatcher
+      - ./infra/dapr/components/pubsub/agents.yaml:/dapr/components/agents.yaml:ro
+      - ./infra/dapr/components/pubsub/mcp.yaml:/dapr/components/mcp.yaml:ro
+      # Publishes only: finding_triage_cancelled (component alerting) hands a cancelled triage run's finding back to
+      # alerting. It subscribes to nothing through this component (its consumerID is alerting's)
+      - ./infra/dapr/components/pubsub/alerting.yaml:/dapr/components/alerting.yaml:ro
       - ./infra/dapr/configuration/:/dapr/configuration/
     environment:
       # Required on every call to this sidecar's API (the app sends it too)
@@ -1738,6 +1768,8 @@ services:
       # Sentry's root certificate and this app's token (see web-api-dapr)
       - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
+      # Sent to agents with every call the sidecar makes to it; agents refuses its pub/sub routes without it
+      - APP_API_TOKEN=${DAPR_AGENTS_APP_API_TOKEN:?DAPR_AGENTS_APP_API_TOKEN must be set}
       - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       # Dapr state store: a URL with encoded credentials (its separate user/password fields are not escaped)
@@ -1765,6 +1797,9 @@ services:
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID?AWS_ACCESS_KEY_ID must be set}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY?AWS_SECRET_ACCESS_KEY must be set}
       AWS_REGION_NAME: ${AWS_REGION_NAME:?AWS_REGION_NAME must be set}
+      # The upstream LiteLLM a local config file (LITELLM_CONFIG_FILE) chains to; empty unless set (docs/agents.md)
+      UPSTREAM_LITELLM_API_BASE: ${UPSTREAM_LITELLM_API_BASE?UPSTREAM_LITELLM_API_BASE must be set}
+      UPSTREAM_LITELLM_API_KEY: ${UPSTREAM_LITELLM_API_KEY?UPSTREAM_LITELLM_API_KEY must be set}
       LITELLM_MASTER_KEY: sk-${LITELLM_ADMIN_PASSWORD:?LITELLM_ADMIN_PASSWORD must be set}
       LITELLM_SALT_KEY: ${LITELLM_SALT_KEY:?LITELLM_SALT_KEY must be set}
       SERVER_ROOT_PATH: /llm
@@ -1785,7 +1820,7 @@ services:
       # Use the model cost map bundled with LiteLLM instead of fetching it from GitHub at startup
       LITELLM_LOCAL_MODEL_COST_MAP: "True"
     volumes:
-      - ./infra/litellm/config.yml:/app/config.yml:ro
+      - ${LITELLM_CONFIG_FILE:?LITELLM_CONFIG_FILE must be set}:/app/config.yml:ro
     # LiteLLM appends /llm/login to this URL. Trim the deployment URL's trailing slash before starting it.
     entrypoint:
       - /bin/sh

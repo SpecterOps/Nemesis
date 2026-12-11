@@ -85,6 +85,13 @@ class FindingAlert(NemesisModel):
     validation_status: Literal["valid", "invalid", "undetermined"] | None = None
 
 
+class FindingTriageCancelled(NemesisModel):
+    """A triage run of the finding was cancelled, so no triage row will come for it (agents -> alerting). Alerting sends
+    the alert it held for LLM triage, as an untriaged finding, unless the finding is gone or has been triaged since."""
+
+    finding_id: int
+
+
 class Alert(NemesisModel):
     body: str
     title: str | None = None  # title is optional, will have a default

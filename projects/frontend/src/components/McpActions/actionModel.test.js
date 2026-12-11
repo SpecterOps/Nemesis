@@ -6,6 +6,7 @@ import {
   actionLinks,
   blockText,
   callerText,
+  detailsExpired,
   fileId,
   findingCount,
   findingHref,
@@ -80,6 +81,15 @@ describe('parsing what the API sent', () => {
     assert.equal(a.can_decide, false);
     assert.equal(a.running, false);
     assert.deepEqual(a.token_projects, ['p']);
+  });
+
+  it('reads when an action\'s details expired, and nothing else as expired', () => {
+    const stripped = action({ status: 'executed', arguments: {}, summary: '[expired]', content_expired_at: '2026-12-09T03:00:00Z' });
+    assert.equal(stripped.content_expired_at, '2026-12-09T03:00:00Z');
+    assert.equal(detailsExpired(stripped), true);
+    assert.equal(detailsExpired(action()), false); // a server that doesn't send the field
+    assert.equal(detailsExpired(action({ content_expired_at: null })), false);
+    assert.equal(detailsExpired(action({ content_expired_at: 12 })), false); // not a timestamp: not expired
   });
 
   it('reads a page and the bulk outcomes', () => {

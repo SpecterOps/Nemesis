@@ -8,10 +8,13 @@ import apprise
 import common.helpers as helpers
 from alerting.finding_alerts import (
     LLM_STATUS_TTL_SECONDS,
+    TRIAGE_CANCELLED_NOTE,
+    ReleasedFindings,
     build_finding_alert,
     is_llm_enabled,
     left_to_llm_triage,
     llm_deployed,
+    load_untriaged_finding,
 )
 from alerting.mentions import neutralize_mentions
 from alerting.project_delivery import deliver_project_alert
@@ -20,12 +23,13 @@ from common.db import create_project_alert_pool
 from common.env_hints import warn_unknown_env
 from common.log_safety import mask
 from common.logger import get_logger
-from common.models import Alert, CloudEvent, FindingAlert
+from common.models import Alert, CloudEvent, FindingAlert, FindingTriageCancelled
 from common.project_alerts import destination_authority, get_project_alert_policy
 from common.queues import (
     ALERTING_FINDING_ALERT_TOPIC,
     ALERTING_NEW_ALERT_TOPIC,
     ALERTING_PUBSUB,
+    ALERTING_TRIAGE_CANCELLED_TOPIC,
 )
 from common.settings import load_settings
 from dapr.aio.clients import DaprClient
@@ -823,9 +827,39 @@ async def handle_finding_alert(event: CloudEvent[FindingAlert]):
         raise
 
 
+# The findings whose held alert a cancelled triage run released (a duplicate message sends nothing)
+released_findings = ReleasedFindings()
+
+
+async def handle_finding_triage_cancelled(event: CloudEvent[FindingTriageCancelled]):
+    """Handler for a cancelled triage run: no triage row comes for the finding, so send the alert held for LLM triage
+    now, as an untriaged finding, once, unless the finding is gone or has been triaged since."""
+    finding_id = event.data.finding_id
+    if not released_findings.claim(finding_id):
+        logger.info("Cancelled triage already handled for this finding", finding_id=finding_id)
+        return {}
+    try:
+        await wait_for_settings()
+        finding, why = await load_untriaged_finding(finding_id, hasura_admin_secret)
+    except Exception:
+        released_findings.forget(finding_id)  # not read: the redelivered message tries again
+        logger.exception(message="Could not read a finding whose triage was cancelled", finding_id=finding_id)
+        raise
+    if finding is None:
+        logger.info("No alert for a finding whose triage was cancelled", finding_id=finding_id, reason=why)
+        return {}
+    result = await send_alert_with_retries(
+        build_finding_alert(finding, nemesis_url, note=TRIAGE_CANCELLED_NOTE), object_id=finding.object_id
+    )
+    if result == "failed":
+        logger.error("Finding alert could not be delivered after maximum retries", finding_id=finding_id)
+    return {}
+
+
 # Registered without the decorator, which returns None (the handlers stay callable, e.g. in tests)
 dapr_app.subscribe(pubsub=ALERTING_PUBSUB, topic=ALERTING_NEW_ALERT_TOPIC)(handle_alert)
 dapr_app.subscribe(pubsub=ALERTING_PUBSUB, topic=ALERTING_FINDING_ALERT_TOPIC)(handle_finding_alert)
+dapr_app.subscribe(pubsub=ALERTING_PUBSUB, topic=ALERTING_TRIAGE_CANCELLED_TOPIC)(handle_finding_triage_cancelled)
 
 
 @app.get("/apprise-info")

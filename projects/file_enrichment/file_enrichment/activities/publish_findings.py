@@ -4,13 +4,13 @@ Each new finding is claimed once (findings.alerted_at) and handed to the alertin
 builds the message and decides whether LLM triage takes the finding instead.
 """
 
-import json
-from typing import Any, Literal, get_args
+from typing import Any
 from uuid import UUID
 
+from common.finding_alert import finding_alert
+from common.finding_alert import titus_details as _titus_details  # noqa: F401  (tests read it here)
 from common.helpers import as_uuid
 from common.logger import get_logger
-from common.models import FindingAlert
 from common.queues import ALERTING_FINDING_ALERT_TOPIC, ALERTING_PUBSUB
 from common.state_helpers import get_file_enriched_async
 from common.workflows.setup import workflow_activity
@@ -19,48 +19,6 @@ from dapr.ext.workflow.workflow_activity_context import WorkflowActivityContext
 from .. import global_vars
 
 logger = get_logger(__name__)
-
-ValidationStatus = Literal["valid", "invalid", "undetermined"]
-
-
-def _titus_details(raw_data: Any) -> tuple[str | None, str | None, ValidationStatus | None]:
-    """(rule name, rule ID, validation status) from a Titus finding's raw_data ({"match": MatchInfo}); Nones when absent.
-    An unrecognized validation status counts as undetermined."""
-    if isinstance(raw_data, str):
-        try:
-            raw_data = json.loads(raw_data)
-        except json.JSONDecodeError:
-            return None, None, None
-    match = raw_data.get("match") if isinstance(raw_data, dict) else None
-    if not isinstance(match, dict):
-        return None, None, None
-    rule_name = match.get("rule_name")
-    rule_id = match.get("rule_id") or None
-    validation = match.get("validation_result")
-    status: ValidationStatus | None = None
-    if isinstance(validation, dict) and validation:
-        raw_status = validation.get("status", "undetermined")
-        status = raw_status if raw_status in get_args(ValidationStatus) else "undetermined"
-    return (str(rule_name) if rule_name is not None else None), (str(rule_id) if rule_id else None), status
-
-
-def finding_alert(row: Any, object_id: UUID, file_path: str) -> FindingAlert:
-    """The FindingAlert for a claimed findings row."""
-    rule_name = rule_id = validation_status = None
-    if row["finding_name"].startswith("titus_"):
-        rule_name, rule_id, validation_status = _titus_details(row["raw_data"])
-    return FindingAlert(
-        finding_id=row["finding_id"],
-        finding_name=row["finding_name"],
-        category=row["category"],
-        severity=row["severity"],
-        origin_name=row["origin_name"],
-        object_id=object_id,
-        file_path=file_path,
-        rule_name=rule_name,
-        rule_id=rule_id,
-        validation_status=validation_status,
-    )
 
 
 async def publish_alerts_for_findings(

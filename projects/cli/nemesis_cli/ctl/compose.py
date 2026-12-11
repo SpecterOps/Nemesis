@@ -255,6 +255,20 @@ class Controller:
         if url is not None and not url.endswith("/"):
             raise CtlError(f"NEMESIS_URL must end in '/', got {url!r} (e.g. https://nemesis.example.com:7443/).")
 
+    def check_litellm_config(self, d: Deployment) -> None:
+        """With the llm profile, the LiteLLM config file (LITELLM_CONFIG_FILE, relative to the deployment directory)
+        must exist: compose would otherwise mount an empty directory there. A local one is gitignored, so it is the
+        file most likely to be missing."""
+        if "llm" not in d.profiles:
+            return
+        name = self.environ.get("LITELLM_CONFIG_FILE") or envfile.env_file_value(self.env_file, "LITELLM_CONFIG_FILE")
+        if name and not (self.project_dir / name).is_file():
+            raise CtlError(
+                f"LiteLLM's config file {name} (LITELLM_CONFIG_FILE, nemesis.toml's [llm] litellm_config) does not "
+                "exist. To chain to another LiteLLM, copy infra/litellm/config.upstream.example.yml to it "
+                "(docs/agents.md, Chaining to another LiteLLM)."
+            )
+
     @property
     def compose_file(self) -> Path:
         return self.project_dir / "compose.yaml"
@@ -292,8 +306,12 @@ class Controller:
         envfile.warn_renamed_names(self.env_file, self.environ)
         try:
             if self.dry_run:
-                self.echo("(dry run: secrets in .env are not generated)")
+                self.echo("(dry run: secrets in .env are not generated or added)")
             else:
+                # A .env from an older release lacks the generated secrets added since (nemesis.toml's win)
+                envfile.add_missing_generated_secrets(
+                    self.env_file, self.project_dir / "env.example", self.settings_names
+                )
                 envfile.fill_random_placeholders(self.env_file)
             # Every setting compose needs must be in .env: there are no hidden defaults
             envfile.check_required_settings(self.env_file, self.compose_file, self.environ)
@@ -389,6 +407,7 @@ class Controller:
         self.ensure_env_file()
         self.apply_settings(d)
         self.check_nemesis_url()
+        self.check_litellm_config(d)
         self.prepare_start_secrets()
         d = self.prepare_storage(d)
         self.echo(f"--- Preparing to Start Services for '{d.environment}' environment ---")

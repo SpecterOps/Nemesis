@@ -10,19 +10,6 @@ spec:
   # The secrets API refuses every secret but these (components still resolve their own secretKeyRefs)
   {{- include "nemesis.daprSecretsApiScopes" (concat (include "nemesis.daprDbSecrets" . | fromJsonArray) (list "HASURA_ADMIN_SECRET" "LITELLM_ADMIN_KEY")) | nindent 2 }}
   {{- include "nemesis.daprAccessControl" (dict "context" . "apps" (list "agents")) | nindent 2 }}
-  # Workflow activities and timers are driven in the sidecar instead of through scheduler reminders.
-  # Don't set scheduler-enforced limits (globalMaxConcurrent*, workflowConcurrencyLimits, activityConcurrencyLimits):
-  # Dapr turns the fast path off when any is set. Per-host limits live in the Python SDK
-  # (WORKFLOW_MAX_CONCURRENT_* in libs/common/common/workflows/setup.py).
-  workflow:
-    # Dapr purges a finished workflow's state itself, after these delays (one Scheduler job per instance).
-    stateRetentionPolicy:
-      completed: "60s"
-      terminated: "60s"
-      failed: "1h"
-  features:
-    - name: WorkflowsFastPath
-      enabled: true
   metric:
     enabled: true
   {{- if .Values.monitoring.enabled }}

@@ -1,7 +1,7 @@
 """Permission names and the built-in roles.
 
-A role is a named set of permissions. The three built-in roles are written to the database at startup and can't be
-edited; other roles are created through the API from the permissions below. A permission is `area:Action`.
+A role is a named set of permissions. The built-in roles are written to the database at startup and can't be edited;
+other roles are created through the API from the permissions below. A permission is `area:Action`.
 """
 
 from dataclasses import dataclass
@@ -105,14 +105,30 @@ _MANAGER = _OPERATOR | {
     Permission.ACTIONS_APPROVE,
 }
 
+# The automated agents' service account (triage-agent): what the built-in agents' triggered runs may do. Every project
+# to start with; an administrator confines the agents by giving the account another role and project memberships.
+_AGENT = frozenset(
+    {
+        Permission.FILES_READ,
+        Permission.FINDINGS_READ,
+        Permission.FINDINGS_TRIAGE,
+        Permission.FILES_ANNOTATE,
+        Permission.FINDINGS_CREATE,
+        Permission.TRANSFORMS_CREATE,
+        Permission.PROJECTS_ACCESS_ALL,
+    }
+)
+
 OPERATOR = "Operator"
 MANAGER = "Manager"
 ADMIN = "Admin"
+AGENT = "Agent"
 
 BUILTIN_ROLES: tuple[BuiltinRole, ...] = (
     BuiltinRole(OPERATOR, "Works with the data of the projects they are assigned to", _OPERATOR),
     BuiltinRole(MANAGER, "Sees every project; creates projects and assigns people to them", _MANAGER),
     BuiltinRole(ADMIN, "Everything, including users, roles and system settings", frozenset(Permission)),
+    BuiltinRole(AGENT, "The automated agents' service account: triages and annotates files and findings", _AGENT),
 )
 
 

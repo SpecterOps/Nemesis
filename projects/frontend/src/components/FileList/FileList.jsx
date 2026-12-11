@@ -10,6 +10,7 @@ import { AlertTriangle, ChevronDown, Eye, Search, Tag, X } from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { FILES_PAGE_SIZE, FILE_SORT_COLUMNS, buildFilesOrderBy, buildFilesWhere } from './fileQuery';
+import { RunAgentButton } from '@/components/AgentBatches/RunAgentDialog';
 import BulkActionBar from './BulkActionBar';
 import PaginationControls from './PaginationControls';
 import { keyboardFocusedElement } from '@/utils/inputModality';
@@ -533,7 +534,7 @@ const FileList = () => {
   return (
     <div className="bg-white dark:bg-dark-secondary rounded-lg shadow flex flex-col h-[calc(100dvh-4rem)] md:h-[calc(100vh-1rem)]">
       {isTriageMode && (
-        <div className="p-1 bg-blue-50 dark:bg-blue-900/20 border-b dark:border-gray-700">
+        <div className="p-1 bg-blue-50 dark:bg-blue-900/20 border-b dark:border-gray-700 flex items-center gap-2">
           <p className="text-sm text-blue-600 dark:text-blue-400">
             Triage Mode Active(<a href="https://specterops.github.io/Nemesis/usage_guide/#file-triage-mode" target="_blank" rel="noopener noreferrer" className="underline hover:text-blue-700 dark:hover:text-blue-300">more info</a>) - Use ↑ ↓ ← → to navigate (PgUp/PgDn to jump). Space or Shift+↑↓ to select, Ctrl/Cmd+A to select all on the current page (press again to select all results).
             &apos;v&apos; to mark{allSelected || selectedFiles.size > 0 ? ' selected files' : ''} as viewed,
@@ -547,6 +548,10 @@ const FileList = () => {
             )}
 
           </p>
+          {/* Picked rows only: "all results" is a filter the batch vocabulary can't state exactly */}
+          {!allSelected && selectedFiles.size > 0 && (
+            <RunAgentButton inputKind="object_id" initial={{ objectIds: /** @type {string[]} */ ([...selectedFiles]) }} className="shrink-0" />
+          )}
         </div>
       )}
       <BulkActionBar bulk={bulkAction.bulk} onConfirm={bulkAction.confirm} onCancel={bulkAction.cancel} />

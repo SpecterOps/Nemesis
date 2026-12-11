@@ -314,6 +314,17 @@ def test_a_service_token_is_limited_to_projects_of_the_service_account_not_of_it
     assert svc.create_token.call_args.args[1:4] == (UUID(UID), "svc", ["beta"])
 
 
+@pytest.mark.parametrize("path", ["/tokens", f"/users/{UID}/tokens"])
+def test_both_token_routes_answer_the_agent_account_refusal(test_client, svc, path):
+    """service.create_token refuses an account an agent acts as; each route that creates a token passes it on."""
+    svc.get_user.return_value = user(kind="service")
+    svc.create_token.side_effect = HTTPException(status_code=409, detail="separate service account")
+    with signed_in_as(ADMIN):
+        response = test_client.post(path, json={"name": "tool"})
+    assert response.status_code == 409 and "separate service account" in response.json()["detail"]
+    svc.create_token.assert_called_once()
+
+
 # --- Hasura's authentication hook ----------------------------------------------------------------------------
 
 

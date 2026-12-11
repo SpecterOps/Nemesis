@@ -634,9 +634,37 @@ budget_duration = "30d"
 mcp_max_results = 100                        # results the chatbot's tools return at most
 phoenix_endpoint = "http://phoenix:6006/v1/traces"
 triage_consensus_threshold = 3               # agents that must agree on an alert's triage
-dotnet_analysis_run_request_limit = 25       # LLM calls one .NET program analysis may use
-dotnet_analysis_run_tokens_limit = 1000000   # and its tokens
 aws_region = "us-east-1"                     # Bedrock models' region (credentials: [secrets])
+# The agent runtime (not active until the agents are ported to it: docs/agents.md#the-agent-runtime)
+agents_paused = false                        # the global pause: no agent run starts
+agents_max_concurrent_runs = 4               # runs in flight across every agent
+agent_max_depth = 2                          # a run this deep can't launch another
+agent_max_batch_size = 1000                  # runs one batch may create
+# Each agent's defaults, for what its definition leaves out (single-shot: no tools; tool loop: MCP tools)
+agent_max_attempts = 2                       # the first try and one retry (transient errors only)
+agent_single_shot_max_requests = 3
+agent_single_shot_timeout_seconds = 60
+agent_tool_loop_max_requests = 30
+agent_tool_loop_max_tool_calls = 50
+agent_tool_loop_timeout_seconds = 600
+agent_max_total_tokens = 300000              # input and output tokens of one attempt
+agent_max_concurrent_runs = 2                # runs of one agent in flight
+agent_max_runs_per_hour = 500                # runs one agent's triggers may start in an hour
+agent_max_budget = 10                        # USD per agent_budget_duration, per agent
+agent_budget_duration = "30d"
+agent_breaker_threshold = 5                  # failed runs in a row that pause an agent
+agent_lease_seconds = 120                    # a run's lease; a lapsed one is run again or failed
+agent_shutdown_grace_seconds = 8             # time running runs get to end on stop
+agent_litellm_key_mode = "auto"              # per_agent, single, or auto (per_agent with LiteLLM's admin key)
+# LiteLLM's address: point it at a remote LiteLLM (then also set agent_litellm_key_mode = "single" and the
+# litellm_api_key secret, that LiteLLM's key)
+litellm_url = "http://litellm:4000"
+# The bundled LiteLLM's config file (relative to the deployment directory). To serve its models from another LiteLLM, copy
+# infra/litellm/config.upstream.example.yml to infra/litellm/config.local.yml (gitignored) and point this at it, then set
+# upstream_litellm_api_base (e.g. "https://litellm.example.com/v1") and the upstream_litellm_api_key secret
+# (docs/agents.md#chaining-to-another-litellm)
+litellm_config = "./infra/litellm/config.yml"
+upstream_litellm_api_base = ""
 
 [titus]
 max_concurrent_files = 2
@@ -723,4 +751,6 @@ rabbitmq_user = "nemesis"
 # aws_access_key_id = "..."
 # aws_secret_access_key = "..."
 # oidc_client_secret = "..."
+# litellm_api_key = "..."           # the agents' one LiteLLM key (agent_litellm_key_mode = "single")
+# upstream_litellm_api_key = "..."  # the key of the LiteLLM the bundled one chains to (upstream_litellm_api_base)
 """

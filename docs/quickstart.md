@@ -39,7 +39,7 @@ Then review the values in the `.env` file with a text editor.
 
 `.env` holds every setting Nemesis uses, each explained in the file. There are no hidden defaults: every setting in it must be set (the start script refuses to start without one, naming it), and its value is the one Nemesis uses. The first administrator account is the user in `NEMESIS_USER` (`nemesis`) with the password in `NEMESIS_PASSWORD`; see [Users, Roles and Access](authentication.md) for adding users, roles, projects and single sign-on.
 
-There are no default passwords either: the passwords and secrets in `env.example` (PostgreSQL, RabbitMQ, SeaweedFS, Hasura, the Nemesis login, the Dapr API token, ...) are `<32_CHAR_RANDOM_STRING>` placeholders, which `./tools/nemesis-ctl.sh` replaces with random values on the first start and saves in `.env`. Read them back from `.env` when you need one (e.g. `NEMESIS_PASSWORD` to log in, `RABBITMQ_PASSWORD` for the RabbitMQ UI).
+There are no default passwords either: the passwords and secrets in `env.example` (PostgreSQL, RabbitMQ, SeaweedFS, Hasura, the Nemesis login, the Dapr API token, ...) are `<32_CHAR_RANDOM_STRING>` placeholders, which `./tools/nemesis-ctl.sh` replaces with random values on the first start and saves in `.env` (at a later start it appends any secret an older `.env` lacks, without touching the other lines). Read them back from `.env` when you need one (e.g. `NEMESIS_PASSWORD` to log in, `RABBITMQ_PASSWORD` for the RabbitMQ UI).
 
 Some Nemesis enrichments allow for (or require) configuration. See the [enrichment configuration](./enrichment_configuration.md) guide for details, for example to enable PII detection (which can be a performance hit).
 

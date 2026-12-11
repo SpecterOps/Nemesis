@@ -33,6 +33,11 @@ DOWNSTREAM: dict[str, Callable[[Mapping[str, Any]], Awaitable[Mapping[str, Any]]
 
 
 def _what_next(action: actions.Action) -> str | None:
+    if action.content_expired:
+        return (
+            "Its details expired: the arguments, summary, note, result and error were removed after the retention "
+            "period. Its status, tool and times are kept."
+        )
     if action.waiting:
         return "Waiting for a person to approve or reject it; call get_action again later."
     if action.running:
@@ -50,11 +55,10 @@ async def get_action(
     action = await asyncio.to_thread(actions.own_action, caller, action_id)
     if action is None:
         raise ToolError(f"No action {action_id} of yours was found.")
-    data: dict[str, Any] = {
-        "project": action.project,
-        "summary": action.summary,
-        "arguments": actions.shown_arguments(action.tool_name, action.arguments),
-    }
+    data: dict[str, Any] = {"project": action.project}
+    if not action.content_expired:  # a stripped action keeps only a placeholder summary and no arguments
+        data["summary"] = action.summary
+        data["arguments"] = actions.shown_arguments(action.tool_name, action.arguments)
     if action.decided_by is not None:
         data["decided_by"] = action.decided_by
     if action.decision_note is not None:
@@ -78,6 +82,7 @@ async def get_action(
         else None,
         "decided_at": cell(action.decided_at),
         "executed_at": cell(action.executed_at),
+        "content_expired_at": cell(action.content_expired_at),
     }
     next_step = _what_next(action)
     return render(

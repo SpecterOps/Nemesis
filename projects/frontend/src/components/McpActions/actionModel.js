@@ -35,6 +35,8 @@
  * @property {string | null} error
  * @property {unknown} downstream_ref
  * @property {string | null} expires_at
+ * @property {string | null} content_expired_at when housekeeping cleared its content (arguments, summary, note,
+ *   result, error), long after it was decided; null while it still has it
  * @property {boolean} can_decide whether the signed-in user may approve or reject it now (the server's answer)
  */
 
@@ -114,6 +116,7 @@ export function parseAction(raw) {
     error: strOrNull(raw.error),
     downstream_ref: raw.downstream_ref ?? null,
     expires_at: strOrNull(raw.expires_at),
+    content_expired_at: strOrNull(raw.content_expired_at),
     can_decide: raw.can_decide === true,
   };
 }
@@ -266,6 +269,17 @@ export function findingCount(action) {
  */
 export const hidesFindings = (action) =>
   action.tool_name === 'triage_finding' && action.arguments.value === 'false_positive';
+
+/**
+ * Whether ACTION's details (arguments, summary, note, result, error) expired: housekeeping clears them
+ * DEFAULT_EXPIRATION_DAYS after the decision and keeps who asked, the tool, the status and the times.
+ * @param {McpAction} action
+ */
+export const detailsExpired = (action) => action.content_expired_at !== null;
+
+/** What the page says of an action whose details expired. */
+export const EXPIRED_DETAILS =
+  'Details expired: the arguments, summary, note, result and error were removed after the retention period. Who asked, the tool, the status and the times are kept.';
 
 // --- status and caller ----------------------------------------------------------------------------------------------
 

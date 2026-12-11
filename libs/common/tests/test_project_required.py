@@ -17,13 +17,22 @@ def project_columns(schema: str) -> list[str]:
     return [line.strip() for line in schema.splitlines() if re.match(r"\s+project\s+(VARCHAR|TEXT)", line)]
 
 
+# The one project column that may be NULL: an agent run over text or report input works in no project (a run about a
+# file or finding must have one: a table CHECK in agent_runs)
+NULLABLE_PROJECT = "project VARCHAR(255) CHECK (btrim(project) <> ''),  -- the project it works in; NULL only for text"
+
+
 @pytest.mark.parametrize("path", SCHEMAS, ids=lambda p: p.parent.name)
 def test_every_project_column_is_required_and_non_blank(path):
     columns = project_columns(path.read_text())
     assert len(columns) >= 12
+    nullable = [column for column in columns if column.startswith(NULLABLE_PROJECT)]
+    assert len(nullable) == 1
     for column in columns:
-        assert "NOT NULL" in column, column
+        if column not in nullable:
+            assert "NOT NULL" in column, column
         assert "CHECK (btrim(project) <> '')" in column, column
+    assert "CHECK (project IS NOT NULL OR (object_id IS NULL AND finding_id IS NULL))" in path.read_text()
 
 
 @pytest.mark.parametrize("path", SCHEMAS, ids=lambda p: p.parent.name)
