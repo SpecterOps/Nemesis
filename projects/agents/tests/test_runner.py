@@ -11,7 +11,7 @@ import httpx
 import pytest
 from agents import hooks, limits, runs
 from agents.definitions import AgentDefinition
-from agents.helpers import BudgetRefused, CostMeter, create_rate_limit_client
+from agents.helpers import BudgetRefused, CostMeter, create_rate_limit_client, error_detail
 from agents.hooks import HookContext, NothingToDo
 from agents.runner import COMBINE_PROMPT, Runner
 from agents.untrusted import DATA_TAG, PREAMBLE
@@ -459,3 +459,58 @@ async def test_a_refused_budget_error_carries_the_body_for_the_classifier():
     with pytest.raises(BudgetRefused) as caught:
         await transport_client.post("http://litellm.test/chat/completions", json={})
     assert limits.classify(caught.value).kind == limits.BUDGET_EXCEEDED
+
+
+UNSUPPORTED = {
+    "error": {
+        "message": "litellm.UnsupportedParamsError: model-x does not support temperature=0.2. Only temperature=1 is "
+        "supported.",
+        "type": None,
+        "code": "400",
+    }
+}
+
+
+async def test_a_refusal_keeps_what_litellm_said_and_is_not_retried():
+    calls = []
+
+    def answer(request):
+        calls.append(request)
+        return httpx.Response(400, json=UNSUPPORTED)
+
+    client = create_rate_limit_client(wrapped=httpx.MockTransport(answer), wait=wait_none())
+    with pytest.raises(httpx.HTTPStatusError) as caught:
+        await client.post("http://litellm.test/chat/completions", json={})
+    assert str(caught.value).startswith(
+        "LiteLLM answered 400: litellm.UnsupportedParamsError: model-x does not support"
+    )
+    assert len(calls) == 1
+    assert limits.classify(caught.value).kind == limits.MODEL
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ({"detail": "Unknown model"}, "Unknown model"),
+        ({"error": "plain"}, "plain"),
+        ("not json\nat all", "not json at all"),
+        ("", ""),
+    ],
+)
+def test_the_error_detail_reads_litellms_message_or_the_text(body, expected):
+    response = httpx.Response(400, json=body) if isinstance(body, dict) else httpx.Response(400, text=body)
+    assert error_detail(response) == expected
+
+
+def test_the_error_detail_masks_keys_and_is_cut_short():
+    response = httpx.Response(401, json={"error": {"message": "bad key sk-abcdefghijklmnop " + "x" * 900}})
+    detail = error_detail(response)
+    assert "sk-abcdefghijklmnop" not in detail and "sk-[redacted]" in detail
+    assert len(detail) == 501 and detail.endswith("…")
+
+
+def test_the_error_detail_of_an_unread_stream_is_empty():
+    async def body():
+        yield b"{}"
+
+    assert error_detail(httpx.Response(500, content=body())) == ""

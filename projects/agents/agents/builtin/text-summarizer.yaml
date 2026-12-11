@@ -3,7 +3,6 @@
 display_name: Text Summarizer
 description: Creates concise summaries of text content using LLM analysis
 run_permission: agents:Run
-temperature: 0.3
 input_kind: object_id
 input_builder: file_text
 output_schema:

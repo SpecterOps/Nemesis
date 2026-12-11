@@ -1,5 +1,7 @@
 """Rate limit handling for HTTP clients with Retry-After support."""
 
+import json
+import re
 from typing import TYPE_CHECKING
 
 import openai
@@ -72,6 +74,32 @@ class _ErrorBodyTransport(AsyncBaseTransport):
         await self.wrapped.aclose()
 
 
+# How much of LiteLLM's error message a run keeps, and what in it looks like a key (masked before it is kept)
+_ERROR_DETAIL_CHARS = 500
+_KEY_LIKE = re.compile(r"sk-[A-Za-z0-9_-]{8,}")
+
+
+def error_detail(response: Response) -> str:
+    """What LiteLLM said about an error response (its JSON `error.message`, else the body's text), on one line, cut to
+    _ERROR_DETAIL_CHARS, with anything that looks like a key masked; "" without a readable body."""
+    try:
+        text = response.text
+    except Exception:  # the body was never read (a stream): nothing to say
+        return ""
+    try:
+        body = json.loads(text)
+    except ValueError:
+        body = None
+    if isinstance(body, dict):
+        error = body.get("error", body.get("detail"))
+        if isinstance(error, dict):
+            error = error.get("message", error)
+        if error is not None:
+            text = str(error)
+    text = _KEY_LIKE.sub("sk-[redacted]", " ".join(text.split()))
+    return text[:_ERROR_DETAIL_CHARS] + ("…" if len(text) > _ERROR_DETAIL_CHARS else "")
+
+
 def _is_retryable(error: BaseException) -> bool:
     if isinstance(error, BudgetRefused) or not isinstance(error, HTTPStatusError):
         return False
@@ -102,7 +130,14 @@ def create_rate_limit_client(
             # Check if response has a status_code attribute
             if hasattr(response, "status_code"):
                 if response.status_code >= 400:
-                    response.raise_for_status()
+                    # raise_for_status's message names only the status: keep what LiteLLM said (an unsupported
+                    # parameter, an unknown model, a bad key), so the run's error says why
+                    detail = error_detail(response)
+                    raise HTTPStatusError(
+                        f"LiteLLM answered {response.status_code}" + (f": {detail}" if detail else ""),
+                        request=response.request,
+                        response=response,
+                    )
             else:
                 logger.warning("Response object has no status_code", response_type=type(response).__name__)
         except Exception as e:

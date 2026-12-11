@@ -122,6 +122,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The built-in agents asked for a temperature of 0.2 or 0.3, which current Claude models refuse (a 400: only their default is accepted); they now send none, and a definition sets one only for a model that takes it
+- A run LiteLLM refused recorded only "400 Bad Request"; its error now carries LiteLLM's message (shortened, key-like strings masked)
 - The agents called LiteLLM at `http://litellm:4000` whatever `LITELLM_API_URL` said; they now use it (a LiteLLM you don't run), Phoenix's pricing sync included
 - A file whose text couldn't be read from storage was treated as having no text; the run is now retried
 - Phoenix labelled concurrent agent runs' spans with each other's metadata

@@ -20,7 +20,7 @@ SYNTHESIS = {
 }
 
 
-def test_the_seeds_are_the_five_built_in_agents_with_todays_prompts_and_temperatures():
+def test_the_seeds_are_the_five_built_in_agents_with_todays_prompts_and_no_temperature():
     assert sorted(SEEDS) == [
         "credential-analyzer",
         "finding-validator",
@@ -28,14 +28,9 @@ def test_the_seeds_are_the_five_built_in_agents_with_todays_prompts_and_temperat
         "text-summarizer",
         "translator",
     ]
-    temperatures = {name: d.temperature for name, d in SEEDS.items()}
-    assert temperatures == {
-        "credential-analyzer": 0.2,
-        "finding-validator": 0.2,
-        "report-synthesizer": 0.3,
-        "text-summarizer": 0.3,
-        "translator": 0.3,
-    }
+    # Current Claude models accept only their default temperature (Bedrock refuses any other with a 400), so the
+    # built-in agents send none
+    assert {name: d.temperature for name, d in SEEDS.items()} == dict.fromkeys(SEEDS)
     assert SEEDS["finding-validator"].system_prompt.startswith("You are a cybersecurity expert triaging")
     assert SEEDS["text-summarizer"].prompt_template == "Please summarize this text:\n\n{content}"
     assert SEEDS["report-synthesizer"].run_permission == "reports:Read"
