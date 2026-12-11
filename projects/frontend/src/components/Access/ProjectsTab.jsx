@@ -10,7 +10,7 @@ import {
   DEFAULT_RAW_RETENTION_DAYS, deletionText, endOfDay, endText, formatDay, monthAfter, phaseLabel, toDateInput,
 } from '@/utils/projectLifecycle';
 
-import { personLabel, projectPagePath, startOfDay } from './access';
+import { personLabel, PROJECTS_PATH, projectSettingsPath, startOfDay } from './access';
 import { ALERT_OPTIONS, DestinationFields, readDestination } from './AlertDestination';
 import ProjectDetail from './ProjectDetail';
 import { LifetimeFields, parseDays, RETENTION_PROBLEM } from './ProjectSettings';
@@ -89,53 +89,57 @@ const NewProject = ({ onCreated, onClose }) => {
   };
 
   return (
-    <Dialog open onOpenChange={onClose} size="lg">
-      <form onSubmit={(e) => void create(e)} noValidate aria-label="New project" className="space-y-3 max-h-[80vh] overflow-y-auto p-1">
+    <Dialog open onOpenChange={onClose} size="xl">
+      {/* As tall as the window allows (its 8vh margins and the dialog's padding): the form scrolls past that */}
+      <form onSubmit={(e) => void create(e)} noValidate aria-label="New project" className="space-y-3 max-h-[calc(84vh-3rem)] overflow-y-auto p-1">
         <div className="flex items-baseline justify-between gap-3">
           <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">New project</h2>
           <p className="text-xs text-gray-500 dark:text-gray-400"><span className="text-red-500" aria-hidden="true">*</span> Required</p>
         </div>
-        <div className="flex flex-wrap items-end gap-3">
-          <div className="flex-1 min-w-48">
-            <label htmlFor="project-name" className={requiredLabelClass}>Name</label>
-            <input id="project-name" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} className={inputClass} placeholder="ASSESS-123" required maxLength={255} />
+        {/* Wide screens: the project's details on the left, its tools beside them */}
+        <div className="space-y-3 lg:space-y-0 lg:grid lg:grid-cols-2 lg:gap-6 lg:items-start">
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-end gap-3">
+              <div className="flex-1 min-w-48">
+                <label htmlFor="project-name" className={requiredLabelClass}>Name</label>
+                <input id="project-name" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} className={inputClass} placeholder="ASSESS-123" required maxLength={255} />
+              </div>
+              <div className="flex-[2] min-w-48">
+                <label htmlFor="project-description" className={labelClass}>Description</label>
+                <input id="project-description" value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} className={inputClass} maxLength={2000} />
+              </div>
+            </div>
+            <div className="flex flex-wrap items-end gap-3">
+              <LifetimeFields
+                ids="project" startDate={draft.startDate} endDate={draft.endDate} raw={draft.raw} placeholders
+                onChange={(field, value) =>
+                  // A new start moves the end to a month after it
+                  setDraft({ ...draft, [field]: value, ...(field === 'startDate' && monthAfter(value) ? { endDate: monthAfter(value) } : {}) })}
+              />
+            </div>
+            <div>
+              <label htmlFor="project-lead" className={labelClass}>First Lead (optional)</label>
+              <select id="project-lead" value={draft.lead} onChange={(e) => setDraft({ ...draft, lead: e.target.value })} className={inputClass}>
+                <option value="">No one yet</option>
+                {/** @type {Person[]} */ (people.rows).filter((p) => !p.disabled).map((p) => (
+                  <option key={p.id} value={p.id}>{personLabel(p)}</option>
+                ))}
+              </select>
+            </div>
+            {alertProviders.rows.length > 0 && (
+              <DestinationFields options={/** @type {import('./AlertDestination').AlertProvider[]} */ (alertProviders.rows)} />
+            )}
           </div>
-          <div className="flex-[2] min-w-48">
-            <label htmlFor="project-description" className={labelClass}>Description</label>
-            <input id="project-description" value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} className={inputClass} maxLength={2000} />
-          </div>
+          {workspaces.rows.length > 0 && (
+            <fieldset>
+              <legend className={labelClass}>Tools</legend>
+              <ToolSections
+                workspaces={/** @type {WorkspaceInfo[]} */ (workspaces.rows)}
+                checked={(t) => tools[t.name] ?? false} onToggle={(t, on) => setToolChoices({ ...toolChoices, [t.name]: on })}
+              />
+            </fieldset>
+          )}
         </div>
-        <div className="flex flex-wrap items-end gap-3">
-          <LifetimeFields
-            ids="project" startDate={draft.startDate} endDate={draft.endDate} raw={draft.raw} placeholders
-            onChange={(field, value) =>
-              // A new start moves the end to a month after it
-              setDraft({ ...draft, [field]: value, ...(field === 'startDate' && monthAfter(value) ? { endDate: monthAfter(value) } : {}) })}
-          />
-        </div>
-        <div className="max-w-md">
-          <label htmlFor="project-lead" className={labelClass}>First Lead (optional)</label>
-          <select id="project-lead" value={draft.lead} onChange={(e) => setDraft({ ...draft, lead: e.target.value })} className={inputClass}>
-            <option value="">No one yet</option>
-            {/** @type {Person[]} */ (people.rows).filter((p) => !p.disabled).map((p) => (
-              <option key={p.id} value={p.id}>{personLabel(p)}</option>
-            ))}
-          </select>
-        </div>
-        {workspaces.rows.length > 0 && (
-          <fieldset>
-            <legend className={labelClass}>Tools</legend>
-            <ToolSections
-              workspaces={/** @type {WorkspaceInfo[]} */ (workspaces.rows)}
-              checked={(t) => tools[t.name] ?? false} onToggle={(t, on) => setToolChoices({ ...toolChoices, [t.name]: on })}
-            />
-          </fieldset>
-        )}
-        {alertProviders.rows.length > 0 && (
-          <div className="max-w-md">
-            <DestinationFields options={/** @type {import('./AlertDestination').AlertProvider[]} */ (alertProviders.rows)} />
-          </div>
-        )}
         {/* Always in view, with what is wrong beside the buttons: the list of tools is longer than the window. Held
             at the very bottom (-bottom-1, over the form's p-1), so nothing shows through below it while scrolling */}
         <div className="sticky -bottom-1 flex items-start gap-3 pt-3 pb-1 border-t border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800">
@@ -160,12 +164,13 @@ const ProjectsTab = () => {
   // deleted or is gone included: their dates, grants and history stay on record
   const seesAll = canSystem('projects:ViewAll');
   const projects = useRows(seesAll ? '/api/projects?include_closed=true' : '/api/projects', "Couldn't load the projects");
-  // The project whose page is shown in place of the list: /projects/<project id>, an address that survives a rename;
-  // the browser's Back returns to the list (a user who only runs a project is sent straight to theirs)
-  const open = useParams().projectId ?? null;
+  // The project whose page is shown in place of the list, and its tab: /settings/projects/<project id>/<tab>, an
+  // address that survives a rename; the browser's Back returns to the list (a user who only runs a project is sent
+  // straight to theirs)
+  const { projectId: open = null, tab } = useParams();
   const navigate = useNavigate();
-  /** @param {string | null} projectId */
-  const setOpen = (projectId) => void navigate(projectId ? projectPagePath(projectId) : '/projects');
+  /** @param {string | null} projectId @param {string} [toTab] */
+  const setOpen = (projectId, toTab) => void navigate(projectId ? projectSettingsPath(projectId, toTab) : PROJECTS_PATH);
   const [adding, setAdding] = useState(false);
   // The project just created, for the notice that says so
   const [created, setCreated] = useState(/** @type {Project | null} */ (null));
@@ -210,7 +215,7 @@ const ProjectsTab = () => {
               : workable.some((p) => p.id === shown.id) && (
                 <Button size="sm" icon={CheckCircle2} onClick={() => setProjectId(shown.id)}>Make active project</Button>
               )}
-            <ProjectDetail project={shown} onChanged={reload} seesAll={seesAll} />
+            <ProjectDetail project={shown} onChanged={reload} seesAll={seesAll} tab={tab} onTab={(id) => setOpen(shown.id, id)} />
           </Panel>
         )}
       </div>

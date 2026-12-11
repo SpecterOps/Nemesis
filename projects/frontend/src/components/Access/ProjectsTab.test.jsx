@@ -14,8 +14,8 @@ import ProjectsTab from './ProjectsTab';
 
 vi.mock('@/utils/api', async (importOriginal) => ({ ...(await importOriginal()), apiJson: vi.fn() }));
 const reloadProjects = vi.hoisted(() => vi.fn(async () => {}));
-const setProjectId = vi.hoisted(() => vi.fn());
 // The user's system permissions, and their projects as /auth/me lists them (for the people a Lead is chosen from)
+const setProjectId = vi.hoisted(() => vi.fn());
 const me = vi.hoisted(() => ({ system: /** @type {string[]} */ ([]), managesMembers: true, active: 'id-alpha' }));
 vi.mock('@/contexts/UserContext', () => ({
   useUser: () => ({
@@ -112,13 +112,10 @@ const Address = () => {
 const address = () => screen.getByTestId('address').textContent;
 
 /** The page in the app's router, at ENTRY. @param {import('react').ReactElement} ui @param {string} [entry] */
-const render = (ui, entry = '/projects') =>
+const render = (ui, entry = '/settings/projects') =>
   renderBare(
     <MemoryRouter initialEntries={[entry]}>
-      <Routes>
-        <Route path="/projects" element={ui} />
-        <Route path="/projects/:projectId" element={ui} />
-      </Routes>
+      <Routes><Route path="/settings/:section/:projectId?/:tab?" element={ui} /></Routes>
       <Address />
     </MemoryRouter>,
   );
@@ -147,7 +144,7 @@ beforeEach(() => {
 describe('the list', () => {
   it('opens the project whose id is in its address', async () => {
     serve([project()]);
-    render(<ProjectsTab />, '/projects/id-alpha');
+    render(<ProjectsTab />, '/settings/projects/id-alpha');
     await screen.findByRole('tab', { name: 'Access' });
     screen.getByRole('heading', { name: 'alpha' });
     // The project's page stands in place of the list
@@ -156,21 +153,21 @@ describe('the list', () => {
 
   it('keeps a renamed project open at the same address, under its new name', async () => {
     serve([project({ id: 'id-alpha', name: 'renamed' })]);
-    render(<ProjectsTab />, '/projects/id-alpha');
+    render(<ProjectsTab />, '/settings/projects/id-alpha');
     await screen.findByRole('tab', { name: 'Access' });
     screen.getByRole('heading', { name: 'renamed' });
   });
 
   it('opens nothing for a project name in the address: only an id', async () => {
     serve([project()]);
-    render(<ProjectsTab />, '/projects/alpha');
+    render(<ProjectsTab />, '/settings/projects/alpha');
     await screen.findByText("That project doesn't exist, or you have no access to it.");
     screen.getByRole('button', { name: 'Details of alpha' });
   });
 
   it('says so when the project in the address is not among the projects', async () => {
     serve([project()]);
-    render(<ProjectsTab />, '/projects/id-gone');
+    render(<ProjectsTab />, '/settings/projects/id-gone');
     await screen.findByText("That project doesn't exist, or you have no access to it.");
     screen.getByRole('button', { name: 'Details of alpha' });
   });
@@ -207,21 +204,38 @@ describe('the list', () => {
   });
 });
 
+describe("a project's tabs", () => {
+  it('have addresses: a tab opens from its address, and choosing another changes it', async () => {
+    serve([project()]);
+    render(<ProjectsTab />, '/settings/projects/id-alpha/history');
+    assert.equal((await screen.findByRole('tab', { name: 'History' })).getAttribute('aria-selected'), 'true');
+    await userEvent.click(screen.getByRole('tab', { name: 'Settings' }));
+    assert.equal(address(), '/settings/projects/id-alpha/settings');
+    assert.equal(screen.getByRole('tab', { name: 'Settings' }).getAttribute('aria-selected'), 'true');
+  });
+
+  it('open on the first tab for a tab the user may not see, or an unknown one', async () => {
+    serve([project()]);
+    render(<ProjectsTab />, '/settings/projects/id-alpha/nope');
+    assert.equal((await screen.findByRole('tab', { name: 'Access' })).getAttribute('aria-selected'), 'true');
+  });
+});
+
 describe('the active project', () => {
   it("is made active from a project's page, which says when it already is", async () => {
     serve([project(), project({ name: 'beta' })]);
-    render(<ProjectsTab />, '/projects/id-beta');
+    render(<ProjectsTab />, '/settings/projects/id-beta');
     await userEvent.click(await screen.findByRole('button', { name: 'Make active project' }));
     assert.deepEqual(setProjectId.mock.calls, [['id-beta']]);
     me.active = 'id-beta';
-    render(<ProjectsTab />, '/projects/id-beta');
+    render(<ProjectsTab />, '/settings/projects/id-beta');
     await screen.findByText(/This is your active project/);
   });
 
   it('is not offered for a project the user only sees the details of', async () => {
     me.system = ['projects:ViewAll'];
     serve([project({ name: 'gamma', permissions: [] })]);
-    render(<ProjectsTab />, '/projects/id-gamma');
+    render(<ProjectsTab />, '/settings/projects/id-gamma');
     await screen.findByRole('heading', { name: 'gamma' });
     assert.equal(screen.queryByRole('button', { name: 'Make active project' }), null);
   });
@@ -281,12 +295,12 @@ describe('a project\'s details', () => {
     serve([project()]);
     render(<ProjectsTab />);
     await openDetails('Access');
-    assert.equal(address(), '/projects/id-alpha');
+    assert.equal(address(), '/settings/projects/id-alpha');
     assert.equal(screen.queryByRole('dialog'), null);
     screen.getByRole('heading', { name: 'alpha' });
     assert.equal(screen.queryByRole('button', { name: 'Add project' }), null);
     await userEvent.click(screen.getByRole('button', { name: 'All projects' }));
-    assert.equal(address(), '/projects');
+    assert.equal(address(), '/settings/projects');
     await screen.findByRole('button', { name: 'Details of alpha' });
     assert.equal(screen.queryByRole('tab', { name: 'Access' }), null);
   });
@@ -379,7 +393,7 @@ describe('creating a project', () => {
     // The form's dialog gives way to the new project's page
     await screen.findByRole('heading', { name: 'beta' });
     assert.equal(screen.queryByRole('dialog'), null);
-    assert.equal(address(), '/projects/id-beta');
+    assert.equal(address(), '/settings/projects/id-beta');
     screen.getByRole('tab', { name: 'Access' });
     assert.equal(screen.getByRole('status').textContent, 'Created the project beta.');
   });

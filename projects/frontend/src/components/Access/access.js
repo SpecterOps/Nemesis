@@ -55,11 +55,16 @@
  */
 export const projectPath = (projectId) => `/api/projects/${encodeURIComponent(projectId)}`;
 
+/** The list of projects, in Settings */
+export const PROJECTS_PATH = '/settings/projects';
+
 /**
- * The page of a project (Projects in the sidebar).
+ * The page of a project in Settings › Projects, on TAB (access, tools, settings, history) when one is named.
  * @param {string} projectId
+ * @param {string} [tab]
  */
-export const projectPagePath = (projectId) => `/projects/${encodeURIComponent(projectId)}`;
+export const projectSettingsPath = (projectId, tab) =>
+  `${PROJECTS_PATH}/${encodeURIComponent(projectId)}${tab ? `/${encodeURIComponent(tab)}` : ''}`;
 
 /** @type {Record<GrantStatus, string>} */
 export const GRANT_STATUS_LABELS = { current: 'Current', scheduled: 'Scheduled', ended: 'Ended', revoked: 'Revoked' };

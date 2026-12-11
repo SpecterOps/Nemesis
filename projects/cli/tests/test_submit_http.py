@@ -490,7 +490,7 @@ def test_validate_project_refuses_an_unknown_name_and_lists_the_active_ones():
     message = str(refused.value)
     assert "Project 'nope' does not exist or these credentials can't reach it" in message
     assert "beta, proj" in message and "old" not in message and "seen" not in message
-    assert "Projects page" in message
+    assert "Settings > Projects" in message
     assert transport.requests[1]["url"] == f"https://{HOST}/api/projects"
 
 
@@ -524,7 +524,7 @@ def test_validate_project_refuses_a_project_that_is_not_active(phase):
         pytest.raises(SubmissionRefused, match="'old' has ended and takes no new data") as refused,
     ):
         validate_project(client, HOST, "nem_abc_secret", "old")
-    assert "Projects page" in str(refused.value)
+    assert "Settings > Projects" in str(refused.value)
 
 
 def test_validate_project_lists_only_active_projects_as_reachable():

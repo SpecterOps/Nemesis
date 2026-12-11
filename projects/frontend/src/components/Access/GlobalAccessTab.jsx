@@ -14,7 +14,7 @@ const GlobalAccessTab = () => (
       description="Access given here spans across all projects, including projects created later."
     >
       <p className="text-sm text-gray-600 dark:text-gray-400">
-        To give access to one project only, open its details under <a href="/projects" className={linkClass}>Projects</a>.
+        To give access to one project only, open its details under <a href="/settings/projects" className={linkClass}>Projects</a>.
       </p>
       <GrantsPanel project={null} manage />
     </Panel>

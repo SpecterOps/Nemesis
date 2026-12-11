@@ -37,7 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `projects:ViewAll` (Admin, Support, Pm, Manager): every project's description, dates, members, tools and history, read-only, without its data
 - Deleting a project's data, now or by bringing its dates forward, needs `project:DeleteData` (Lead); `project:ManageDates` changes the dates otherwise
 - Projects are identified by their id everywhere (database, APIs, `X-Nemesis-Project`, messages, URLs); the name is a label that can be changed (`PATCH /api/projects/{project_id}`), and the CLI, connectors and container drop folders still accept a name (`GET /api/projects?name=`)
-- A Projects page above Settings in the menu lists the projects, each with its own page at `/projects/<project id>`
+- Each project has a page under Settings › Projects (`/settings/projects/<project id>`), with an address for each tab, and a Make active project button
 - Groups, optionally following identity provider groups at sign-in
 - Tools switched on or off for the deployment and per project (File Triage: files, findings, credentials, reports, AI assistants); the AI assistants start off in new projects
 - File content needs `files:View`; saving a file (`download=true`) also `files:Download`
@@ -108,7 +108,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Triage written by an AI client through MCP is shown as "via MCP", linked to its action, with an MCP Triage filter on the findings page
 - Full-text document search (web interface, chatbot, MCP `search_content`) also finds words inside XML/HTML tags, attribute values included (e.g. the passwords in `tomcat-users.xml`); tag and attribute names match too
 - CLI `submit`/`monitor` and the C2 connectors authenticate with an API token (`--token` / `NEMESIS_API_TOKEN`) and need `--project`; basic-auth credentials are no longer accepted
-- A project must be created (on the Projects page) before data is submitted to it
+- A project must be created (Settings > Projects) before data is submitted to it
 - `NEMESIS_USER`/`NEMESIS_PASSWORD` is the first administrator account
 - The operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix, Hasura's console) need a Nemesis user with `system:Operate` instead of a separate basic-auth login ([docs](docs/authentication.md#the-operations-tools)); RabbitMQ's UI then asks for its own account and keeps an encrypted token (`RABBITMQ_UI_TOKEN_KEY`) in the browser, not the password
 - Grafana has no accounts: its default `admin`/`admin` login, login form and basic auth are gone; everyone is its anonymous Editor, so Explore works

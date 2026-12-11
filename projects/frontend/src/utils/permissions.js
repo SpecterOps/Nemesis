@@ -68,7 +68,7 @@ export const permissionLabel = (permission) =>
 
 /**
  * Whether PERMISSIONS (held in a project) are only for running the project (project:View, ManageMembers, …), with
- * no tool to work with its data: the user manages the project on its project page and has no page of its data.
+ * no tool to work with its data: the user manages the project in Settings › Projects and has no page of its data.
  * @param {string[]} permissions
  */
 export const managesOnly = (permissions) => permissions.length > 0 && permissions.every((p) => p.startsWith('project:'));

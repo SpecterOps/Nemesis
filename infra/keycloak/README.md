@@ -116,7 +116,7 @@ Pm and Operator.
    sessions apart). Settings > Profile shows the mapped role, and the navigation shows only what that role may use.
 2. Sign in as `dev-outsider`: the sign-in works, Settings > Profile shows no role, and nothing else is available.
 3. `dev-operator` is an Operator but sees no files: a system role reaches no project. As the bootstrap admin, create a
-   project under **Projects** and give `dev-operator` the project role Operator there. Grants are always
+   project under **Settings > Projects** and give `dev-operator` the project role Operator there. Grants are always
    given in Nemesis, never by the provider (a Nemesis group that follows a provider group can hold them).
 4. Change a group at the provider: in the Keycloak admin console (`http://idp.nemesis.test:8180`, realm `nemesis-dev`,
    **Users > dev-operator > Groups**), leave `nemesis-operators` and join `nemesis-managers`. The role in Nemesis

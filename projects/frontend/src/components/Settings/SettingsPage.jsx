@@ -6,6 +6,7 @@ import { Navigate, useNavigate, useParams } from 'react-router-dom';
 import CliLogins from '@/components/Access/CliLogins';
 import Connections from '@/components/Access/Connections';
 import ConnectorsTab from '@/components/Access/ConnectorsTab';
+import ProjectsTab from '@/components/Access/ProjectsTab';
 import RolesTab from '@/components/Access/RolesTab';
 import { inputClass, Panel } from '@/components/Access/shared';
 import TokenList from '@/components/Access/TokenList';
@@ -81,11 +82,12 @@ export const SECTIONS = [
   { group: 'Account', id: 'password', title: 'Password', keywords: 'change password', show: (user) => user.has_password, Component: PasswordSection },
   { group: 'Account', id: 'tokens', title: 'API tokens', keywords: 'cli scripts token key', show: (_, { canSystem }) => canSystem('tokens:Manage'), Component: TokensSection },
   { group: 'Account', id: 'connections', title: 'Connections', keywords: 'chatbot mcp connect oauth', show: (_, { canSystem }, features) => features.llm && canSystem('connectors:Manage'), Component: ConnectionsSection },
-  { group: 'Access', id: 'global-project-access', title: 'Global project access', keywords: 'global access grants every project all projects access permissions', show: (_, { canSystem }) => canSystem('projects:ManageGlobalAccess'), Component: GlobalAccessTab },
-  { group: 'Access', id: 'accounts', title: 'Accounts', keywords: 'users service accounts disable', show: (_, { canSystem }) => canSystem('users:Manage'), Component: UsersTab },
-  { group: 'Access', id: 'groups', title: 'Groups', keywords: 'groups members sso oidc identity provider', show: (_, { canSystem }) => canSystem('groups:Manage'), Component: GroupsTab },
+  { group: 'Projects & Access', id: 'projects', title: 'Projects', keywords: 'members grants access tools retention project', show: () => true, Component: ProjectsTab },
+  { group: 'Projects & Access', id: 'global-project-access', title: 'Global project access', keywords: 'global access grants every project all projects access permissions', show: (_, { canSystem }) => canSystem('projects:ManageGlobalAccess'), Component: GlobalAccessTab },
+  { group: 'Projects & Access', id: 'accounts', title: 'Accounts', keywords: 'users service accounts disable', show: (_, { canSystem }) => canSystem('users:Manage'), Component: UsersTab },
+  { group: 'Projects & Access', id: 'groups', title: 'Groups', keywords: 'groups members sso oidc identity provider', show: (_, { canSystem }) => canSystem('groups:Manage'), Component: GroupsTab },
   // Read by those who manage roles, and by those who give them in a project
-  { group: 'Access', id: 'roles', title: 'Roles', keywords: 'permissions operator lead viewer manager admin', show: (user, { canSystem }) => canSystem('roles:Manage') || inSomeProject(user, 'project:ManageMembers'), Component: RolesTab },
+  { group: 'Projects & Access', id: 'roles', title: 'Roles', keywords: 'permissions operator lead viewer manager admin', show: (user, { canSystem }) => canSystem('roles:Manage') || inSomeProject(user, 'project:ManageMembers'), Component: RolesTab },
   { group: 'System', id: 'tools', title: 'Tools', keywords: 'tools workspaces switch enable disable assistants', show: (_, { canSystem }) => canSystem('tools:ManageGlobal'), Component: ToolsTab },
   { group: 'System', id: 'alerts', title: 'Alerts', keywords: 'severity notifications apprise channels', show: (_, { canSystem }) => canSystem('settings:Manage') || canSystem('system:Read'), Component: AlertsSection },
   { group: 'System', id: 'agents', title: 'Agents', keywords: 'llm prompts ai spend cost', show: (_, { can, canSystem }, features) => features.llm && (can('assistants:RunAnalysis') || canSystem('settings:Manage') || canSystem('system:Read')), Component: AgentsSection },

@@ -1,6 +1,6 @@
 import { Link, useNavigate } from 'react-router-dom';
 
-import { projectPagePath } from '@/components/Access/access';
+import { projectSettingsPath } from '@/components/Access/access';
 import { useUser } from '@/contexts/UserContext';
 import { projectPrompt } from '@/utils/activeProject';
 import { managesOnly } from '@/utils/permissions';
@@ -18,11 +18,11 @@ const ProjectGate = () => {
   const { lost, choices } = projectPrompt(storedProjectId, projects);
   const navigate = useNavigate();
 
-  // A project the user only runs has no pages of data for them: its project page opens
+  // A project the user only runs has no pages of data for them: it opens in Settings › Projects
   /** @param {import('@/utils/permissions').MyProject} p */
   const choose = (p) => {
     setProjectId(p.id);
-    if (managesOnly(p.permissions)) void navigate(projectPagePath(p.id));
+    if (managesOnly(p.permissions)) void navigate(projectSettingsPath(p.id));
   };
 
   return (
@@ -64,7 +64,7 @@ const ProjectGate = () => {
           {canSystem('projects:Create') ? (
             <p className="text-sm text-gray-600 dark:text-gray-400">
               You have access to no project.{' '}
-              <Link to="/projects" className="text-blue-600 dark:text-blue-400 hover:underline">Create one under Projects</Link>.
+              <Link to="/settings/projects" className="text-blue-600 dark:text-blue-400 hover:underline">Create one in Settings</Link>.
             </p>
           ) : (
             <p className="text-sm text-gray-600 dark:text-gray-400">
