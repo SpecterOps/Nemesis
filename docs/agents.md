@@ -82,6 +82,9 @@ the inference budget:
 - **Leases and shutdown.** A worker holds a run for `AGENT_LEASE_SECONDS` (120) without renewing it before another
   may take it up. On stop, running runs get `AGENT_SHUTDOWN_GRACE_SECONDS` (8, within Docker Compose's 10 second stop
   timeout) to end; the rest are run again at the next start.
+- **Retention.** A run about a file or finding is deleted with it; any other run, and an empty or old batch, is deleted
+  `DEFAULT_EXPIRATION_DAYS` after it ended ([Housekeeping](housekeeping.md)). The spend record each run leaves is kept
+  for the longest budget period, so purging data never resets a budget.
 
 ### Controlling the agents
 
