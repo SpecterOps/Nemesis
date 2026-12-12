@@ -69,6 +69,9 @@ class ActionResponse(BaseModel):
     error: str | None
     downstream_ref: Any
     expires_at: datetime | None
+    # When its content (arguments, summary, note, result, error, downstream_ref) was cleared by housekeeping,
+    # DEFAULT_EXPIRATION_DAYS after the decision; null while it still has it
+    content_expired_at: datetime | None = None
     can_decide: bool  # whether this caller may approve or reject it now
 
 
@@ -136,6 +139,7 @@ def _response(action: actions.Action, principal: Principal) -> ActionResponse:
         error=action.error,
         downstream_ref=action.downstream_ref,
         expires_at=action.expires_at,
+        content_expired_at=action.content_expired_at,
         can_decide=actions.may_decide(principal, action),
     )
 

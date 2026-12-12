@@ -27,6 +27,8 @@ export const PAGE_ACCESS = {
   '/yara-rules': ({ canInSomeProject, canSystem }) => canSystem('yara:Manage') || canInSomeProject('files:View'),
   '/reporting': ({ can }) => can('reports:View'),
   '/chatbot': ({ can }) => can('assistants:Chat'),
+  // The agents' runs and batches in the project: for those who may start one
+  '/agent-runs': ({ canAny }) => canAny('assistants:RunAnalysis', 'assistants:RunTriage'),
   // The MCP writes waiting for a person's decision, and those decided
   '/mcp-actions': ({ can }) => can('mcp:ApproveActions'),
 };

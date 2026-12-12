@@ -26,7 +26,9 @@ async def fetch_litellm_model_info(admin_key: str) -> dict | None:
     try:
         async with httpx.AsyncClient() as client:
             response = await client.get(
-                "http://litellm:4000/model/info", headers=litellm_auth_headers(admin_key), timeout=10.0
+                load_settings(LlmSettings).litellm_api_url.rstrip("/") + "/model/info",
+                headers=litellm_auth_headers(admin_key),
+                timeout=10.0,
             )
             response.raise_for_status()
             return response.json()

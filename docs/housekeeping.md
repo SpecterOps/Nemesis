@@ -34,7 +34,7 @@ Housekeeping deletes a claimed project in steps, one project at a time (a databa
 
 | Step | What happens |
 |------|--------------|
-| `cancel_workflows` | Each service that runs workflows (web-api, file-enrichment, document-conversion, decompiler-service, and agents when the LLM services are on) terminates and purges the project's workflows. Then any workflow state left in `dapr_state` is deleted. |
+| `cancel_workflows` | Each service that runs workflows (web-api, file-enrichment, document-conversion, decompiler-service) terminates and purges the project's workflows, and the agents service (when the LLM services are on) cancels the project's queued and running agent runs and batches. Then any workflow state left in `dapr_state` is deleted. |
 | `queues` | The project's messages are removed from the dead-letter queues and from any queue nobody consumes. A queue that has consumers must be seen empty, so the messages already in it are acknowledged unprocessed. |
 | `rows` | The project's rows are deleted from every table that holds project data. |
 | `objects` | Everything under the project's prefix in the object store is deleted, until two listings a minute apart find nothing. |
@@ -43,6 +43,16 @@ Housekeeping deletes a claimed project in steps, one project at a time (a databa
 | `verify` | Every table and every other store (objects, workflow state, queues, scratch files) is checked for anything of the project. |
 
 Every step can be run again safely. A step that can't finish stops the run, and the next run resumes at that step; `project_expunge_runs` keeps the step reached, the number of attempts and, for a failed run, only the kind of error. A stage is recorded as finished (`verified_at`) only when the last step finds nothing of the project anywhere. An expunge that has failed 12 runs, or is a day past due (whether or not it has started), is logged as an error with the project's id and shown to holders of `system:Read` in a banner in the web interface (`GET /api/system/project-expunges`). No alert is sent out.
+
+## Agent runs, MCP actions and agent spend
+
+Agent runs, batches of runs and MCP actions are project data: they are deleted with their project, whatever their state, and a run about a file or finding goes with it. Until then, housekeeping trims them at every run:
+
+- **Agent runs** about no file or finding (a run on a source, on text or of a report) are deleted `DEFAULT_EXPIRATION_DAYS` (100) after they finished; queued and running ones are never trimmed. A batch of runs is deleted when it has no runs left, or when it is that old and nothing in it is still to run; its remaining runs are kept and follow their own rule.
+- **MCP actions** lose their content (arguments, summary, note, result, error) `DEFAULT_EXPIRATION_DAYS` after they were decided, and keep the record of who asked, the tool, the outcome and the times ([details](mcp.md#approving-and-rejecting)).
+- **Agent spend** (what each agent cost, for its budget) names no project and holds no content. It is kept as long as the longest agent budget period, and at least 30 days.
+
+Deleting the data of every project (`POST /trigger-cleanup` with `{"all": true}`, the deployment reset) deletes every run, batch and action too. It keeps the agents' definitions and their spend, so that a reset does not reset the agents' budgets.
 
 ## Stored files are encrypted per project
 
@@ -59,6 +69,7 @@ Each project's files are encrypted in the object store with the project's own 25
 ## Configuration
 
 - `CLEANUP_SCHEDULE`: Cron expression for the cleanup schedule (default: `*/5 * * * *`, every five minutes)
+- `DEFAULT_EXPIRATION_DAYS`: Days an agent run about no file or finding, and the content of a decided MCP action, are kept after they ended (default: `100`)
 - `LOG_LEVEL`: Set the logging level (default: `INFO`)
 
 `DEFAULT_RAW_RETENTION_DAYS` is web-api's setting: it fills in a new project's data retention when none is given.

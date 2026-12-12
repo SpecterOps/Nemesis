@@ -333,6 +333,43 @@ def test_get_action_shows_the_queued_triage_with_its_text_in_the_data_block(env)
     assert data(text)["arguments"]["explanation"] == NASTY
 
 
+def test_get_action_says_when_an_actions_details_expired(env):
+    """Housekeeping clears a decided action's content long after the decision: get_action says so, without the
+    placeholder summary or the (empty) arguments, and keeps the record of what it was and how it ended."""
+    from dataclasses import replace  # noqa: PLC0415
+    from datetime import UTC, datetime  # noqa: PLC0415
+
+    do, _listed, store, _db, _server = env
+    do("triage_finding", finding_ids=[1], value="false_positive", explanation=NASTY)
+    expired_at = datetime(2026, 1, 2, tzinfo=UTC)
+    store.rows[1] = replace(
+        store.rows[1],
+        status="rejected",
+        arguments={},
+        summary="[expired]",
+        decided_by="boss",
+        decision_note=None,
+        content_expired_at=expired_at,
+    )
+    text, error = do("get_action", action_id=1)
+    assert not error, text
+    head = outside(text)
+    assert "status: rejected" in head and "tool: triage_finding" in head
+    assert f"content_expired_at: {expired_at.isoformat()}" in head
+    assert "note: Its details expired" in head
+    shown = data(text)
+    assert "summary" not in shown and "arguments" not in shown
+    assert shown["decided_by"] == "boss" and shown["project_id"]
+    assert NASTY not in text and "IGNORE" not in text
+
+
+def test_get_action_of_an_action_with_its_content_does_not_say_it_expired(env):
+    do, _listed, _store, _db, _server = env
+    do("triage_finding", finding_ids=[1], value="false_positive", explanation="fine")
+    text, error = do("get_action", action_id=1)
+    assert not error and "content_expired_at" not in text and "expired" not in outside(text)
+
+
 # --- tag_file ------------------------------------------------------------------------------------------------------
 
 

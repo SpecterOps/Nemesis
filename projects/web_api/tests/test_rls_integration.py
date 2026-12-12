@@ -1266,12 +1266,16 @@ def test_automated_triage_has_an_account_nobody_can_sign_in_as(world):
     row = (
         world["owner"]
         .execute(
-            "SELECT kind, (SELECT count(*) FROM auth.grants g WHERE g.user_id = u.id), password_hash, oidc_subject, "
-            "(SELECT count(*) FROM auth.api_tokens t WHERE t.user_id = u.id) FROM auth.users u WHERE username = 'triage-agent'"
+            "SELECT kind, password_hash, oidc_subject, "
+            "(SELECT count(*) FROM auth.api_tokens t WHERE t.user_id = u.id), "
+            "ARRAY(SELECT r.name || ':' || g.role_kind || ':' || (g.project_id IS NULL)::text FROM auth.grants g "
+            "JOIN auth.roles r ON r.id = g.role_id WHERE g.user_id = u.id AND g.revoked_at IS NULL) "
+            "FROM auth.users u WHERE username = 'triage-agent'"
         )
         .fetchone()
     )
-    assert row == ("service", 0, None, None, 0)
+    # Its one grant: the project role Agent in every project, given by the start that created that role
+    assert row == ("service", None, None, 0, ["Agent:project:true"])
     with pytest.raises(psycopg.errors.UniqueViolation), world["owner"].transaction():
         world["owner"].execute("INSERT INTO auth.users (username) VALUES ('Triage-Agent')")
 

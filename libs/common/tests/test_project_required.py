@@ -39,7 +39,7 @@ def test_only_grants_and_their_history_may_name_no_project():
 @pytest.mark.parametrize("path", SCHEMAS, ids=lambda p: p.parent.name)
 def test_every_project_column_is_a_required_project_id(path):
     columns = project_columns(path.read_text())
-    assert len(columns) >= 12
+    assert len(columns) >= 14  # the agents' runs and batches included: every run works in a project
     for column in columns:
         assert column.startswith("project_id UUID NOT NULL "), column
         assert "REFERENCES projects(id)" in column, column

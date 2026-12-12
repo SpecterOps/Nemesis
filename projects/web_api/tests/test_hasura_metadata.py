@@ -251,18 +251,19 @@ def test_tables_the_database_filters_by_project_are_filtered_here_too_with_the_s
 def test_every_project_data_table_is_filtered_by_the_database():
     """Every table the data registry calls project data has a row-level security rule, or is the owner's only:
     row-level security on with no policy, and nothing granted to the API's roles (mcp_actions, read by web-api's
-    owner connection after its own checks)."""
+    owner connection after its own checks; the agents' runs and batches, read by the agents service the same way)."""
     from common.data_registry import project_tables
 
     rules = database_rules()
     sql = SCHEMA.read_text()
-    owner_only = {
-        t
-        for t in project_tables()
-        if f"ALTER TABLE {t} ENABLE ROW LEVEL SECURITY;" in sql
-        and f"REVOKE ALL ON {t} FROM PUBLIC, nemesis_api, nemesis_alerting;" in sql
+    # The tables a REVOKE takes from the API's roles: "REVOKE ALL ON a, b\n    FROM PUBLIC, nemesis_api, ..."
+    revoked = {
+        name.strip()
+        for tables in re.findall(r"REVOKE ALL ON ((?:(?!SEQUENCE)[^;])+?)\s+FROM PUBLIC, nemesis_api\b", sql)
+        for name in tables.split(",")
     }
-    assert owner_only == {"mcp_actions"}
+    owner_only = {t for t in project_tables() if f"ALTER TABLE {t} ENABLE ROW LEVEL SECURITY;" in sql and t in revoked}
+    assert owner_only == {"mcp_actions", "agent_runs", "agent_batches"}
     missing = [t for t in project_tables() if (t if "." in t else f"public.{t}") not in rules and t not in owner_only]
     assert missing == []
 

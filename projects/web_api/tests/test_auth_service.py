@@ -8,7 +8,7 @@ from uuid import UUID
 import pytest
 from auth_helpers import ADMIN, make_principal
 from common.auth.permissions import Permission
-from common.auth.roles import SEEDED_ROLES
+from common.auth.roles import AGENT, PROJECT, SEEDED_ROLES
 from common.auth.tokens import TokenKind, token_hash, token_kind
 from common.workspaces import SWITCHES
 from fake_db import FakePool
@@ -194,12 +194,18 @@ def test_change_own_password_signs_out_the_other_sessions():
 # --- startup -------------------------------------------------------------------------------------------------
 
 
-def test_sync_builtin_roles_writes_the_missing_roles_with_their_permissions_and_every_tool_switch():
+def sync_results(created=False):
+    """Scripted results for sync_builtin_roles: each role's upsert says whether it was CREATED."""
     results = [[]]
     for role in SEEDED_ROLES:
-        results += [[(RID,)], [], *[[] for _ in role.permissions]]
-    results += [[]] * (2 * len(SWITCHES))
-    conn, pool = conn_for(results)
+        results += [[(RID, created)], [], *[[] for _ in role.permissions]]
+        if created and role.name == AGENT and role.kind == PROJECT:
+            results.append([])  # the agents' account's global access grant
+    return results + [[]] * (2 * len(SWITCHES))
+
+
+def test_sync_builtin_roles_writes_the_missing_roles_with_their_permissions_and_every_tool_switch():
+    conn, pool = conn_for(sync_results())
 
     service.sync_builtin_roles(conn)
 
@@ -213,23 +219,68 @@ def test_sync_builtin_roles_writes_the_missing_roles_with_their_permissions_and_
     assert switched == list(SWITCHES)  # the external integrations too
     per_project = [params for sql, params in pool.executed if "INSERT INTO auth.project_tools" in sql]
     assert per_project == [(name, tool.default_in_project) for name, tool in SWITCHES.items()]
+    # every role already existed: nobody is granted anything
+    assert not [sql for sql in sql_of(pool) if "INSERT INTO auth.grants" in sql]
 
 
 def test_sync_builtin_roles_rewrites_every_seeded_role_as_the_code_defines_it():
     """Seeded roles can't be edited: each start writes them again, existing ones included."""
-    results = [[]]
-    for role in SEEDED_ROLES:
-        results += [[(RID,)], [], *[[] for _ in role.permissions]]
-    results += [[]] * (2 * len(SWITCHES))
-    conn, pool = conn_for(results)
+    conn, pool = conn_for(sync_results())
 
     service.sync_builtin_roles(conn)
 
     upserts = [" ".join(sql.split()) for sql, _ in pool.executed if "INSERT INTO auth.roles" in sql]
     assert len(upserts) == len(SEEDED_ROLES)
     assert all("ON CONFLICT (name, kind) DO UPDATE SET description = EXCLUDED.description" in sql for sql in upserts)
+    # the upsert tells a new role from an existing one
+    assert all(sql.endswith("RETURNING id, (xmax = 0) AS created") for sql in upserts)
     rewritten = [sql for sql, _ in pool.executed if "DELETE FROM auth.role_permissions" in sql]
     assert len(rewritten) == len(SEEDED_ROLES)
+
+
+def test_the_start_that_creates_the_agent_role_gives_it_to_the_agents_account_in_every_project():
+    conn, pool = conn_for(sync_results(created=True))
+
+    service.sync_builtin_roles(conn)
+
+    granted = [(sql, params) for sql, params in pool.executed if "INSERT INTO auth.grants" in sql]
+    assert len(granted) == 1  # for the project role Agent only, not for the other roles created in the same start
+    sql, params = granted[0]
+    statement = " ".join(sql.split())
+    # A global access grant (no project) of the project role, to the service account of that name, by nobody
+    assert statement.startswith(
+        "INSERT INTO auth.grants (project_id, user_id, role_id, role_kind) "
+        "SELECT NULL, u.id, %(role)s, 'project' FROM auth.users u "
+        "WHERE lower(u.username) = lower(%(user)s) AND u.kind = 'service'"
+    )
+    assert params == {"role": RID, "user": "triage-agent"}
+    # after the Agent role's upsert and permissions, under the seed lock taken first
+    upsert = next(
+        i for i, (q, p) in enumerate(pool.executed) if "INSERT INTO auth.roles" in q and p[:2] == (AGENT, PROJECT)
+    )
+    assert pool.executed.index(granted[0]) > upsert
+    assert "pg_advisory_xact_lock" in pool.executed[0][0]
+
+
+def test_a_later_start_gives_the_agents_account_nothing_so_a_revoked_grant_stays_revoked():
+    """The Agent role exists from the second start on: its upsert reports it as not created, and no grant is made,
+    whatever became of the first one."""
+    conn, pool = conn_for(sync_results(created=False))
+    service.sync_builtin_roles(conn)
+    assert not [sql for sql in sql_of(pool) if "INSERT INTO auth.grants" in sql]
+
+
+def test_the_start_that_creates_the_agent_role_goes_on_without_the_agents_account():
+    """The grant is an INSERT ... SELECT from the account: no account (or one that already has a global access
+    grant), no row and no error."""
+    conn, pool = conn_for(sync_results(created=True))
+    pool.cursor_obj.rowcount = 0  # no account of that name
+    service.sync_builtin_roles(conn)  # does not raise
+    statement = " ".join(next(sql for sql in sql_of(pool) if "INSERT INTO auth.grants" in sql).split())
+    assert (
+        "AND NOT EXISTS (SELECT 1 FROM auth.grants g WHERE g.user_id = u.id AND g.project_id IS NULL "
+        "AND g.role_kind = 'project')"
+    ) in statement
 
 
 def test_the_bootstrap_admin_gets_a_global_lead_grant_once():
@@ -727,38 +778,58 @@ def test_delete_user_deletes():
 # --- API tokens ----------------------------------------------------------------------------------------------
 
 
+# The lock and the agent-account check come first: no rows from either is an account no agent acts as
+NOT_AN_AGENT_ACCOUNT = [[], []]
+
+
 def test_create_token_returns_the_token_once_and_stores_its_hash():
     expires = NOW + timedelta(days=30)
-    conn, pool = conn_for([[(ALPHA,)], [(RID,)], [(RID, "ci", [ALPHA], ["alpha"], NOW, expires, None, None)]])
+    conn, pool = conn_for(
+        [*NOT_AN_AGENT_ACCOUNT, [(ALPHA,)], [(RID,)], [(RID, "ci", [ALPHA], ["alpha"], NOW, expires, None, None)]]
+    )
 
     created = service.create_token(conn, UID, " ci ", [ALPHA], expires)
 
     token = created["token"]
     assert token_kind(token) is TokenKind.API
-    assert pool.executed[0][1] == (UID, [ALPHA])  # the owner's projects are checked first
-    params = pool.executed[1][1]
+    assert pool.executed[2][1] == (UID, [ALPHA])  # the owner's projects are checked first
+    params = pool.executed[3][1]
     assert params == (token_hash(token), UID, "ci", [ALPHA], expires)
-    assert pool.executed[2][1] == (RID,)  # read back with its project names
+    assert pool.executed[4][1] == (RID,)  # read back with its project names
     assert created["project_ids"] == [ALPHA] and created["project_names"] == ["alpha"]
     assert created["expires_at"] == expires
 
 
 def test_create_token_without_a_project_list_checks_nothing():
-    conn, pool = conn_for([[(RID,)], [(RID, "ci", None, None, NOW, None, None, None)]])
+    conn, pool = conn_for([*NOT_AN_AGENT_ACCOUNT, [(RID,)], [(RID, "ci", None, None, NOW, None, None, None)]])
     created = service.create_token(conn, UID, "ci", None, None)
     assert created["project_ids"] is None and created["project_names"] is None
-    assert len(pool.executed) == 2
+    assert len(pool.executed) == 4
 
 
 def test_create_token_rejects_a_project_its_owner_is_not_assigned_to():
-    conn, pool = conn_for([[(ALPHA,)]])
+    conn, pool = conn_for([*NOT_AN_AGENT_ACCOUNT, [(ALPHA,)]])
     with pytest.raises(HTTPException) as e:
         service.create_token(conn, UID, "ci", [ALPHA, BETA, TYPO], None)
     assert e.value.status_code == 422 and f"{BETA}, {TYPO}" in e.value.detail
-    assert len(pool.executed) == 1  # nothing was stored
+    assert len(pool.executed) == 3  # nothing was stored
     # Checked against the owner's projects (auth.project_access: where their grants give them access now)
-    sql, params = pool.executed[0]
+    sql, params = pool.executed[2]
     assert "FROM auth.project_access WHERE user_id = %s" in sql and params == (UID, [ALPHA, BETA, TYPO])
+
+
+def test_create_token_refuses_an_account_an_agent_acts_as():
+    conn, pool = conn_for([[], [("Triage-Agent",)]])
+    with pytest.raises(HTTPException) as e:
+        service.create_token(conn, UID, "ci", None, None)
+    assert e.value.status_code == 409
+    assert "Triage-Agent" in e.value.detail and "separate service account" in e.value.detail
+    statements = sql_of(pool)
+    assert len(statements) == 2  # nothing was stored
+    # Serialized with the agents service's definition saves, then checked against every definition, case-insensitively
+    assert "pg_advisory_xact_lock(hashtext('nemesis_agent_service_accounts'))" in statements[0]
+    assert "lower(username) IN (" in statements[1] and "lower(service_account) FROM agent_definitions" in statements[1]
+    assert pool.executed[1][1] == {"id": UID, "agent_account": "triage-agent"}
 
 
 def test_list_tokens_never_includes_token_material():

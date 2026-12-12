@@ -139,6 +139,38 @@ def test_one_action(test_client, faked):
         assert test_client.get("/mcp-actions/0").status_code == 422
 
 
+def test_an_action_whose_content_expired_is_returned_with_when(test_client, faked, monkeypatch):
+    expired_at = datetime.now(UTC)
+    stripped = an_action(
+        7,
+        status="executed",
+        arguments={},
+        summary="[expired]",
+        decided_by="tester",
+        decided_at=expired_at - timedelta(days=200),
+        content_expired_at=expired_at,
+    )
+    monkeypatch.setattr(actions, "visible_action", lambda principal, action_id: stripped)
+    with signed_in_as(OPERATOR):
+        body = test_client.get("/mcp-actions/7").json()
+    assert body["arguments"] == {} and body["summary"] == "[expired]"
+    assert body["result"] is None and body["error"] is None and body["decision_note"] is None
+    assert datetime.fromisoformat(body["content_expired_at"]) == expired_at
+    # the audit trail stays
+    assert (body["username"], body["tool_name"], body["status"], body["decided_by"]) == (
+        "tester",
+        "probe_write",
+        "executed",
+        "tester",
+    )
+    assert body["can_decide"] is False
+
+
+def test_an_action_with_its_content_has_no_expiry_time(test_client, faked):
+    with signed_in_as(OPERATOR):
+        assert test_client.get("/mcp-actions/7").json()["content_expired_at"] is None
+
+
 def test_can_decide_is_false_from_a_token(test_client, faked):
     with signed_in_as(replace(OPERATOR, credential=TokenKind.API)):
         assert test_client.get("/mcp-actions/7").json()["can_decide"] is False

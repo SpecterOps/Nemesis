@@ -13,13 +13,14 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path as PathLib
 from typing import Annotated, Any
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 from uuid import UUID
 
 import httpx
 import psycopg
 from common.auth.access import tool_off_in
 from common.auth.deps import (
+    ACTIVE_PROJECT_HEADER,
     any_project,
     any_project_routes,
     bind_caller,
@@ -295,6 +296,13 @@ async def timeout_middleware(request: Request, call_next):
             or ("/transform-uploads/" in request.url.path and request.method == "PUT")
         ):
             timeout = 600
+        elif (
+            request.url.path.endswith("/runs")
+            and request.url.path.startswith(("/agents/", "/api/agents/"))
+            and request.method == "POST"
+        ):
+            # Starting an agent run may wait up to 60 seconds for its output (wait_seconds)
+            timeout = AGENT_START_TIMEOUT + 15
         elif "/pdf" in request.url.path or "/synthesize" in request.url.path:
             # PDF generation and AI synthesis can take longer
             timeout = 300
@@ -507,15 +515,23 @@ async def _dapr_request(
     return await _http_request(method, url, timeout=timeout, json_body=json_body, headers=dapr_api_headers())
 
 
-AGENTS_URL = f"http://localhost:{DAPR_PORT}/v1.0/invoke/agents/method/agents"
+# The agents service's routes, through the local Dapr sidecar; AGENTS_URL is its /agents/... routes
+AGENTS_APP_URL = f"http://localhost:{DAPR_PORT}/v1.0/invoke/agents/method"
+AGENTS_URL = f"{AGENTS_APP_URL}/agents"
 
 
 def _agents_headers() -> dict[str, str]:
-    """Headers for a call to the agents service on behalf of the request's caller: the sidecar's token, and a token
-    with which the agents service acts as that user (it checks the user's permissions and projects itself)."""
+    """Headers for a call to the agents service on behalf of the request's caller: the sidecar's token, a token with
+    which the agents service acts as that user (it checks the user's permissions and projects itself), and the
+    caller's active project (X-Nemesis-Project, its id), which narrows what the agents service reaches as it does
+    here."""
+    principal = caller()
     with get_db_pool().connection() as conn:
-        token = mint_delegated_token(conn, caller(), AGENTS_AUDIENCE)
-    return dapr_api_headers({"Authorization": f"Bearer {token}"})
+        token = mint_delegated_token(conn, principal, AGENTS_AUDIENCE)
+    headers = {"Authorization": f"Bearer {token}"}
+    if principal.active_project_id is not None:
+        headers[ACTIVE_PROJECT_HEADER] = str(principal.active_project_id)
+    return dapr_api_headers(headers)
 
 
 async def _agents_request(
@@ -525,10 +541,24 @@ async def _agents_request(
     timeout: float,  # noqa: ASYNC109  # passed on to _http_request
     json_body: Any = None,
 ) -> httpx.Response:
-    """_http_request to the agents service (through the local Dapr sidecar), as the request's caller."""
+    """_http_request to the agents service's /agents/PATH (through the local Dapr sidecar), as the request's caller."""
+    return await _agents_call(method, f"/agents/{path}", timeout=timeout, json_body=json_body)
+
+
+async def _agents_call(
+    method: str,
+    service_path: str,
+    *,
+    timeout: float,  # noqa: ASYNC109  # passed on to _http_request
+    json_body: Any = None,
+) -> httpx.Response:
+    """_http_request to the agents service's SERVICE_PATH (from its root, e.g. /agent-runs), as the request's
+    caller: with a delegated token minted for them and their active project (_agents_headers)."""
     require_llm()
     headers = await asyncio.to_thread(_agents_headers)
-    return await _http_request(method, f"{AGENTS_URL}/{path}", timeout=timeout, json_body=json_body, headers=headers)
+    return await _http_request(
+        method, f"{AGENTS_APP_URL}{service_path}", timeout=timeout, json_body=json_body, headers=headers
+    )
 
 
 # Enrichment module names are plain identifiers; anything else (e.g. "..") could be normalized
@@ -2173,7 +2203,6 @@ async def get_agents_spend_data():
 AGENT_JOBS = {
     "text_summarizer": "summarization",
     "llm_credential_analysis": "credential extraction",
-    "dotnet_analysis": ".NET analysis",
     "translate": "translation",
 }
 
@@ -2272,18 +2301,6 @@ async def run_llm_credential_analysis(request: dict = Body(..., description="Req
 
 
 @app.post(
-    "/agents/dotnet_analysis",
-    dependencies=[Depends(require(Permission.ASSISTANTS_RUN_ANALYSIS)), Depends(require_llm)],
-    tags=["system"],
-    summary="Run .NET assembly analysis",
-    description="Trigger .NET assembly analysis in background (non-blocking)",
-)
-async def run_dotnet_analysis(request: dict = Body(..., description="Request containing object_id")):
-    """Trigger .NET assembly analysis in agents service (returns immediately)."""
-    return await _start_agent_job("dotnet_analysis", request)
-
-
-@app.post(
     "/agents/translate",
     dependencies=[Depends(require(Permission.ASSISTANTS_RUN_ANALYSIS)), Depends(require_llm)],
     tags=["system"],
@@ -2295,6 +2312,370 @@ async def run_translation(
 ):
     """Trigger text translation in agents service (returns immediately)."""
     return await _start_agent_job("translate", request)
+
+
+# --- the agents' control surface (plan §11), forwarded to the agents service as the caller ---
+# Each route checks its permission here (and require_llm), then the agents service checks it again for the user the
+# delegated token names, with what only it knows: the agent's run_permission, the permissions its writes need, and
+# which runs the caller may see. Its answer (status code and body) is passed through as it is.
+
+AGENT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+AGENT_NAME_DOC = "The agent's name (its definition's slug)"
+AGENT_CALL_TIMEOUT = 30.0
+AGENT_START_TIMEOUT = 75.0  # a start may wait up to 60 s for its run (wait_seconds)
+
+
+def _agent_name(name: str = Path(..., description=AGENT_NAME_DOC)) -> str:
+    """NAME as a path segment of the agents service: an agent's name is a slug, and anything else (e.g. "..") could be
+    normalized into a different Dapr method path. 404 otherwise: there is no such agent."""
+    if not AGENT_NAME_RE.fullmatch(name):
+        raise HTTPException(status_code=404, detail=f"No agent named {name}")
+    return name
+
+
+async def _agents_forward(
+    method: str,
+    service_path: str,
+    *,
+    json_body: Any = None,
+    timeout: float = AGENT_CALL_TIMEOUT,  # noqa: ASYNC109  # passed on to _http_request
+) -> Response:
+    """Call the agents service's SERVICE_PATH as the caller and answer with its status code and body as they are (a
+    403 or 409 stays one). Not reaching it is 503 (504 when it didn't answer in time); an answer that isn't JSON, 502."""
+    try:
+        response = await _agents_call(method, service_path, timeout=timeout, json_body=json_body)
+    except httpx.TimeoutException as e:
+        logger.exception("Timed out calling the agents service", method=method)
+        raise ServiceError(504, "The AI service took too long to answer. Try again shortly.", repr(e)) from e
+    except UPSTREAM_ERRORS as e:
+        logger.exception("Could not reach the agents service", method=method)
+        raise ServiceError(503, AGENTS_SERVICE_UNREACHABLE, repr(e)) from e
+    body = response.text
+    # Dapr answers for the agents service when it can't reach it (not running, restarting)
+    if response.status_code >= 400 and "ERR_DIRECT_INVOKE" in body:
+        logger.error("Could not reach the agents service", method=method, status=response.status_code)
+        raise ServiceError(503, AGENTS_SERVICE_UNREACHABLE, body[:2000])
+    if not body:
+        return Response(status_code=response.status_code)
+    try:
+        content = response.json()
+    except json.JSONDecodeError as e:
+        logger.exception(
+            "The agents service answered with something other than JSON", method=method, status=response.status_code
+        )
+        raise ServiceError(502, "The AI service gave an unreadable answer.", body[:2000]) from e
+    if response.status_code >= 500:
+        logger.error("The agents service failed", method=method, status=response.status_code)
+    return JSONResponse(content, status_code=response.status_code)
+
+
+AGENTS_SERVICE_UNREACHABLE = (
+    "The AI service isn't reachable. Try again shortly; if it keeps failing, check that the agents service is running."
+)
+
+# Reading the definitions and the pause: those who run agents and those who edit them
+_AGENTS_READ = [
+    Depends(
+        require_any(Permission.ASSISTANTS_RUN_ANALYSIS, Permission.ASSISTANTS_RUN_TRIAGE, Permission.SETTINGS_MANAGE)
+    ),
+    Depends(require_llm),
+]
+# Runs and batches: one of the assistants' run permissions, in the active project (or, without one, in any)
+_AGENTS_RUN = [
+    Depends(require_any(Permission.ASSISTANTS_RUN_ANALYSIS, Permission.ASSISTANTS_RUN_TRIAGE)),
+    Depends(require_llm),
+]
+_AGENTS_MANAGE = [Depends(require(Permission.SETTINGS_MANAGE)), Depends(require_llm)]
+
+
+@app.get(
+    "/agents/definitions",
+    dependencies=_AGENTS_READ,
+    tags=["agents"],
+    summary="List agent definitions",
+    description="Every agent definition with its effective limits, budget and write policy, its status (enabled, "
+    "paused and why, the global pause, the dispatcher's last word), its spend over its budget period and its runs "
+    "(queued, running, and the failure rate of those that ended in the last 24 hours). Needs assistants:RunAnalysis, assistants:RunTriage or settings:Manage.",
+)
+@any_project
+async def list_agent_definitions():
+    return await _agents_forward("GET", "/agents/definitions")
+
+
+@app.post(
+    "/agents/definitions",
+    dependencies=_AGENTS_MANAGE,
+    tags=["agents"],
+    summary="Create an agent definition",
+    description="Save a new, UI-defined agent (generic hooks only); 422 lists every problem in `problems`, 409 when "
+    "the name is taken or the service_account has active API tokens. Naming a service_account also needs "
+    "users:Manage. Needs settings:Manage.",
+)
+@any_project
+async def create_agent_definition(body: dict = Body(..., description="The agent definition")):
+    return await _agents_forward("POST", "/agents/definitions", json_body=body)
+
+
+@app.get(
+    "/agents/definitions/{name}",
+    dependencies=_AGENTS_READ,
+    tags=["agents"],
+    summary="Get an agent definition",
+    description="One agent definition, as the list shows it. Needs assistants:RunAnalysis, assistants:RunTriage or settings:Manage.",
+)
+@any_project
+async def get_agent_definition(name: str = Path(..., description=AGENT_NAME_DOC)):
+    return await _agents_forward("GET", f"/agents/definitions/{_agent_name(name)}")
+
+
+@app.put(
+    "/agents/definitions/{name}",
+    dependencies=_AGENTS_MANAGE,
+    tags=["agents"],
+    summary="Save an agent definition",
+    description="Save the definition (a built-in one keeps the edit over its default); 422 lists every problem in "
+    "`problems`; 409 when its service_account has active API tokens. Changing its service_account also needs "
+    "users:Manage. Needs settings:Manage.",
+)
+@any_project
+async def update_agent_definition(
+    name: str = Path(..., description=AGENT_NAME_DOC), body: dict = Body(..., description="The agent definition")
+):
+    return await _agents_forward("PUT", f"/agents/definitions/{_agent_name(name)}", json_body=body)
+
+
+@app.delete(
+    "/agents/definitions/{name}",
+    dependencies=_AGENTS_MANAGE,
+    tags=["agents"],
+    summary="Delete an agent definition",
+    description="Delete a UI-defined agent; a built-in one can't be deleted (409): disable or reset it. Needs "
+    "settings:Manage.",
+)
+@any_project
+async def delete_agent_definition(name: str = Path(..., description=AGENT_NAME_DOC)):
+    return await _agents_forward("DELETE", f"/agents/definitions/{_agent_name(name)}")
+
+
+@app.post(
+    "/agents/definitions/{name}/reset",
+    dependencies=_AGENTS_MANAGE,
+    tags=["agents"],
+    summary="Reset a built-in agent to its default",
+    description="Restore a built-in agent's definition to its default, which it then follows again (409 for an agent "
+    "that isn't built in). Needs settings:Manage.",
+)
+@any_project
+async def reset_agent_definition(name: str = Path(..., description=AGENT_NAME_DOC)):
+    return await _agents_forward("POST", f"/agents/definitions/{_agent_name(name)}/reset")
+
+
+@app.post(
+    "/agents/definitions/{name}/resume",
+    dependencies=_AGENTS_MANAGE,
+    tags=["agents"],
+    summary="Resume a paused agent",
+    description="Clear the agent's pause (after failed runs in a row, or a spent budget); `resumed` says whether it "
+    "was paused. Needs settings:Manage.",
+)
+@any_project
+async def resume_agent(name: str = Path(..., description=AGENT_NAME_DOC)):
+    return await _agents_forward("POST", f"/agents/definitions/{_agent_name(name)}/resume")
+
+
+@app.get(
+    "/agents/pause",
+    dependencies=_AGENTS_READ,
+    tags=["agents"],
+    summary="Get the global agent pause",
+    description="Whether every agent is paused: by the AGENTS_PAUSED setting or by the switch (either one). Needs "
+    "assistants:RunAnalysis, assistants:RunTriage or settings:Manage.",
+)
+@any_project
+async def get_agents_pause():
+    return await _agents_forward("GET", "/agents/pause")
+
+
+@app.put(
+    "/agents/pause",
+    dependencies=_AGENTS_MANAGE,
+    tags=["agents"],
+    summary="Switch the global agent pause",
+    description='Body `{"paused": true, "reason": "..."}`. While on, no agent run starts; queued runs wait. It '
+    "doesn't lift AGENTS_PAUSED. Needs settings:Manage.",
+)
+@any_project
+async def set_agents_pause(body: dict = Body(..., description='{"paused": bool, "reason": optional text}')):
+    return await _agents_forward("PUT", "/agents/pause", json_body=body)
+
+
+# Start, cancel and re-run need the run's agent's run_permission, which only the agents service knows: web-api checks
+# one of the assistants' run permissions and the agents service makes the precise check, with the permissions the
+# agent's writes need and whether the caller can see the file, finding or run.
+@app.post(
+    "/agents/{name}/runs",
+    dependencies=_AGENTS_RUN,
+    tags=["agents"],
+    summary="Start an agent run",
+    description='Body `{"input": {...}, "wait_seconds": optional, at most 60}`. The input is what the agent\'s '
+    "input_kind takes: object_id (and target_language), finding_id, source (in the active project), text, or "
+    "report_data. The run acts as the caller. Refused (403, naming it) when the caller lacks the agent's "
+    "run_permission or a permission its writes need; 409 while the agent is disabled or paused.",
+    status_code=201,
+)
+async def start_agent_run(
+    name: str = Path(..., description=AGENT_NAME_DOC),
+    body: dict = Body(..., description="The run's input, and wait_seconds"),
+):
+    return await _agents_forward(
+        "POST", f"/agents/{_agent_name(name)}/runs", json_body=body, timeout=AGENT_START_TIMEOUT
+    )
+
+
+@app.get(
+    "/agent-runs",
+    dependencies=_AGENTS_RUN,
+    tags=["agents"],
+    summary="List agent runs",
+    description="The runs the caller may see, newest first: those in their projects (the active project's), and a "
+    "run with no project only to whoever started it, never through a token limited to projects. Needs "
+    "assistants:RunAnalysis or assistants:RunTriage.",
+)
+async def list_agent_runs(
+    agent: str | None = Query(default=None, max_length=64, description="Only this agent's runs"),
+    status: str | None = Query(
+        default=None,
+        max_length=16,
+        description="Only runs in this status: queued, running, succeeded, failed, cancelled, budget_exceeded, skipped",
+    ),
+    object_id: UUID | None = Query(default=None, description="Only runs about this file"),
+    finding_id: int | None = Query(default=None, ge=1, description="Only runs about this finding"),
+    batch_id: UUID | None = Query(default=None, description="Only runs of this batch"),
+    limit: int = Query(
+        default=50, ge=1, le=200, description="At most this many runs (has_more says if there are more)"
+    ),
+    offset: int = Query(default=0, ge=0, description="Skip this many runs"),
+):
+    query = {
+        "agent": agent,
+        "status": status,
+        "object_id": object_id,
+        "finding_id": finding_id,
+        "batch_id": batch_id,
+        "limit": limit,
+        "offset": offset,
+    }
+    params = urlencode({k: str(v) for k, v in query.items() if v is not None})
+    return await _agents_forward("GET", f"/agent-runs?{params}")
+
+
+@app.get(
+    "/agent-runs/{run_id}",
+    dependencies=_AGENTS_RUN,
+    tags=["agents"],
+    summary="Get an agent run",
+    description="One run in full (input, output, attempts, usage, error, tool calls); 404 when the caller may not "
+    "see it. Needs assistants:RunAnalysis or assistants:RunTriage.",
+)
+async def get_agent_run(run_id: UUID = Path(..., description="The run's ID")):
+    return await _agents_forward("GET", f"/agent-runs/{run_id}")
+
+
+@app.post(
+    "/agent-runs/{run_id}/cancel",
+    dependencies=_AGENTS_RUN,
+    tags=["agents"],
+    summary="Cancel an agent run",
+    description="Cancel a queued or running run the caller can see, with its agent's run_permission (409 once it "
+    "has ended).",
+)
+async def cancel_agent_run(run_id: UUID = Path(..., description="The run's ID")):
+    return await _agents_forward("POST", f"/agent-runs/{run_id}/cancel")
+
+
+@app.post(
+    "/agent-runs/{run_id}/rerun",
+    dependencies=_AGENTS_RUN,
+    tags=["agents"],
+    summary="Re-run an agent run",
+    description="Start a run the caller can see again, acting as the caller, checked as a start.",
+    status_code=201,
+)
+async def rerun_agent_run(run_id: UUID = Path(..., description="The run's ID")):
+    return await _agents_forward("POST", f"/agent-runs/{run_id}/rerun")
+
+
+# Batches (plan §7.1): many runs of one agent in the caller's active project, acting as the caller. As for a start,
+# web-api checks one of the assistants' run permissions and the agents service the agent's run_permission, its writes and the caller's projects.
+@app.post(
+    "/agents/{name}/batches",
+    dependencies=_AGENTS_RUN,
+    tags=["agents"],
+    summary="Start or preview an agent batch",
+    description='Body `{"selection": {...}, "input": {...}, "rerun": false, "dry_run": false}`. Runs the agent on '
+    "every file (object_id agents: source, path_prefix, extensions, mime_types, tags, has_findings, or object_ids) "
+    "or finding (finding_id agents: source, categories, min_severity, untriaged_only, triage_values, or "
+    "finding_ids) of the active project (required) that the caller can see, acting as the caller. Items this agent "
+    "already succeeded on are skipped unless rerun. With dry_run (200): matched, skipped_done, not_visible, "
+    "would_create, over_limit against AGENT_MAX_BATCH_SIZE and the worst-case spend (price null with the reason "
+    "when LiteLLM's prices can't be read); nothing is created. Without (201): batch_id and total. 422 for an agent "
+    "that takes other input, a bad selection, no active project, too many items or nothing to run; 403 without the "
+    "project or the agent's permissions; 409 while the agent is disabled or paused.",
+    status_code=201,
+)
+async def create_agent_batch(
+    name: str = Path(..., description=AGENT_NAME_DOC),
+    body: dict = Body(..., description="The selection, the runs' shared input, rerun and dry_run"),
+):
+    return await _agents_forward("POST", f"/agents/{_agent_name(name)}/batches", json_body=body)
+
+
+@app.get(
+    "/agent-batches",
+    dependencies=_AGENTS_RUN,
+    tags=["agents"],
+    summary="List agent batches",
+    description="The batches the caller may see (their projects', the active project's in the web interface, within "
+    "their token's limit), newest first, with their status (running, completed, cancelled, or stopped while the "
+    "agent can't run, with the reason) and their runs counted by status. Needs assistants:RunAnalysis or assistants:RunTriage.",
+)
+async def list_agent_batches(
+    agent: str | None = Query(default=None, max_length=64, description="Only this agent's batches"),
+    status: str | None = Query(
+        default=None, max_length=16, description="Only batches in this status: running, completed, cancelled, stopped"
+    ),
+    limit: int = Query(
+        default=50, ge=1, le=200, description="At most this many batches (has_more says if there are more)"
+    ),
+    offset: int = Query(default=0, ge=0, description="Skip this many batches"),
+):
+    query = {"agent": agent, "status": status, "limit": limit, "offset": offset}
+    params = urlencode({k: str(v) for k, v in query.items() if v is not None})
+    return await _agents_forward("GET", f"/agent-batches?{params}")
+
+
+@app.get(
+    "/agent-batches/{batch_id}",
+    dependencies=_AGENTS_RUN,
+    tags=["agents"],
+    summary="Get an agent batch",
+    description="One batch: its selection, status, runs counted by status and its first failed runs (run id, error "
+    "kind, error); 404 when the caller may not see it. Needs assistants:RunAnalysis or assistants:RunTriage.",
+)
+async def get_agent_batch(batch_id: UUID = Path(..., description="The batch's ID")):
+    return await _agents_forward("GET", f"/agent-batches/{batch_id}")
+
+
+@app.post(
+    "/agent-batches/{batch_id}/cancel",
+    dependencies=_AGENTS_RUN,
+    tags=["agents"],
+    summary="Cancel an agent batch",
+    description="Cancel a batch the caller can see, with its agent's run_permission: its queued runs are cancelled "
+    "and its running ones finish (409 once it was cancelled or has completed).",
+)
+async def cancel_agent_batch(batch_id: UUID = Path(..., description="The batch's ID")):
+    return await _agents_forward("POST", f"/agent-batches/{batch_id}/cancel")
 
 
 def _chat_connections(principal: Principal) -> list[dict[str, str]]:

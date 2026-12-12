@@ -90,6 +90,7 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("YARA_RULESET_CHECK_SECONDS", "processing", "yara_ruleset_check_seconds", INT, minimum=1),
     Setting("MAX_EXTRACTION_NESTING_LEVEL", "processing", "max_extraction_nesting_level", INT),
     Setting("DEFAULT_RAW_RETENTION_DAYS", "processing", "default_raw_retention_days", INT, minimum=1),
+    Setting("DEFAULT_EXPIRATION_DAYS", "processing", "default_expiration_days", INT, minimum=1),
     Setting("MOUNTED_CONTAINER_PATH", "processing", "mounted_container_path", TEXT),
     Setting("ENABLE_PII_DETECTION", "processing", "enable_pii_detection", BOOL),
     Setting("PII_DETECTION_THRESHOLD", "processing", "pii_detection_threshold", NUMBER, maximum=1),
@@ -115,9 +116,29 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("MCP_MAX_RESULTS", "llm", "mcp_max_results", INT, minimum=1),
     Setting("PHOENIX_ENDPOINT", "llm", "phoenix_endpoint", TEXT),
     Setting("TRIAGE_CONSENSUS_THRESHOLD", "llm", "triage_consensus_threshold", INT, minimum=1),
-    Setting("DOTNET_ANALYSIS_RUN_REQUEST_LIMIT", "llm", "dotnet_analysis_run_request_limit", INT, minimum=1),
-    Setting("DOTNET_ANALYSIS_RUN_TOKENS_LIMIT", "llm", "dotnet_analysis_run_tokens_limit", INT, minimum=1),
     Setting("AWS_REGION_NAME", "llm", "aws_region", TEXT),
+    Setting("AGENTS_PAUSED", "llm", "agents_paused", BOOL),
+    Setting("AGENTS_MAX_CONCURRENT_RUNS", "llm", "agents_max_concurrent_runs", INT, minimum=1),
+    Setting("AGENT_MAX_DEPTH", "llm", "agent_max_depth", INT),
+    Setting("AGENT_MAX_BATCH_SIZE", "llm", "agent_max_batch_size", INT, minimum=1),
+    Setting("AGENT_MAX_ATTEMPTS", "llm", "agent_max_attempts", INT, minimum=1),
+    Setting("AGENT_SINGLE_SHOT_MAX_REQUESTS", "llm", "agent_single_shot_max_requests", INT, minimum=1),
+    Setting("AGENT_SINGLE_SHOT_TIMEOUT_SECONDS", "llm", "agent_single_shot_timeout_seconds", INT, minimum=1),
+    Setting("AGENT_TOOL_LOOP_MAX_REQUESTS", "llm", "agent_tool_loop_max_requests", INT, minimum=1),
+    Setting("AGENT_TOOL_LOOP_MAX_TOOL_CALLS", "llm", "agent_tool_loop_max_tool_calls", INT, minimum=1),
+    Setting("AGENT_TOOL_LOOP_TIMEOUT_SECONDS", "llm", "agent_tool_loop_timeout_seconds", INT, minimum=1),
+    Setting("AGENT_MAX_TOTAL_TOKENS", "llm", "agent_max_total_tokens", INT, minimum=1),
+    Setting("AGENT_MAX_CONCURRENT_RUNS", "llm", "agent_max_concurrent_runs", INT, minimum=1),
+    Setting("AGENT_MAX_RUNS_PER_HOUR", "llm", "agent_max_runs_per_hour", INT, minimum=1),
+    Setting("AGENT_MAX_BUDGET", "llm", "agent_max_budget", NUMBER),
+    Setting("AGENT_BUDGET_DURATION", "llm", "agent_budget_duration", TEXT),
+    Setting("AGENT_BREAKER_THRESHOLD", "llm", "agent_breaker_threshold", INT, minimum=1),
+    Setting("AGENT_LEASE_SECONDS", "llm", "agent_lease_seconds", INT, minimum=60),
+    Setting("AGENT_SHUTDOWN_GRACE_SECONDS", "llm", "agent_shutdown_grace_seconds", INT),
+    Setting("AGENT_LITELLM_KEY_MODE", "llm", "agent_litellm_key_mode", CHOICE, choices=("auto", "per_agent", "single")),
+    Setting("LITELLM_API_URL", "llm", "litellm_url", TEXT),
+    Setting("LITELLM_CONFIG_FILE", "llm", "litellm_config", TEXT, "the bundled LiteLLM's config file (a path)"),
+    Setting("UPSTREAM_LITELLM_API_BASE", "llm", "upstream_litellm_api_base", TEXT, empty_ok=True),
     # [titus]
     Setting("TITUS_MAX_CONCURRENT_FILES", "titus", "max_concurrent_files", INT, minimum=1),
     Setting("MAX_FILE_SIZE_MB", "titus", "max_file_size_mb", INT, minimum=1),
@@ -165,8 +186,8 @@ def keys_of(table: str) -> dict[str, Setting]:
 
 
 # Secrets: generated into .env on the first start (env.example's <N_CHAR_RANDOM_STRING> values), or set in
-# nemesis.toml's [secrets] table (key: the variable's name in lower case), which wins. AWS_* and OIDC_CLIENT_SECRET have no generated value:
-# empty unless set.
+# nemesis.toml's [secrets] table (key: the variable's name in lower case), which wins. AWS_*, OIDC_CLIENT_SECRET,
+# LITELLM_API_KEY and UPSTREAM_LITELLM_API_KEY have no generated value: empty unless set.
 SECRETS: tuple[str, ...] = (
     "NEMESIS_PASSWORD",
     "S3_SECRET_KEY",
@@ -196,8 +217,16 @@ SECRETS: tuple[str, ...] = (
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
     "OIDC_CLIENT_SECRET",
+    "LITELLM_API_KEY",
+    "UPSTREAM_LITELLM_API_KEY",
 )
-OPTIONAL_SECRETS = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "OIDC_CLIENT_SECRET")  # empty unless set
+OPTIONAL_SECRETS = (
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "OIDC_CLIENT_SECRET",
+    "LITELLM_API_KEY",
+    "UPSTREAM_LITELLM_API_KEY",
+)  # empty unless set
 
 
 def check(setting: Setting, value: object) -> str | None:

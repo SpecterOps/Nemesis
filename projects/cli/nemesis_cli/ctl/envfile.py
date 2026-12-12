@@ -11,7 +11,7 @@ import secrets
 import stat
 import string
 import sys
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from pathlib import Path
 from urllib.parse import quote
 
@@ -189,6 +189,38 @@ def fill_random_placeholders(env_file: Path) -> list[str]:
     for name in filled:
         print(f"Generated a random {name} in .env.")
     return filled
+
+
+def add_missing_generated_secrets(env_file: Path, env_example: Path, skip: Collection[str] = ()) -> list[str]:
+    """Append to ENV_FILE each generated secret of ENV_EXAMPLE (a <N_CHAR_RANDOM_STRING> value) that it has no line for
+    at all, with a fresh random value (an older .env lacks a secret a newer release added). A name in SKIP (set in
+    nemesis.toml's [secrets]) is left out, a key that is present, even empty, is never touched, and existing lines are
+    not rewritten. Saves the file (mode 0600), names each secret added (never its value) and returns the names."""
+    if not env_file.is_file() or not env_example.is_file():
+        return []
+    present = _read_lines(env_file)
+    added: list[tuple[str, str]] = []
+    for example_line in secrets_env_lines(env_example):
+        name = example_line.split("=", 1)[0].strip()
+        if "=" not in example_line or name in skip or any(_line_pattern(name).match(line) for line in present):
+            continue
+
+        def replace(match: re.Match[str], name: str = name) -> str:
+            n = int(match.group(1))
+            if not 8 <= n <= 256:
+                raise EnvFileError(f"{name}: <{n}_CHAR_RANDOM_STRING> must ask for 8 to 256 characters")
+            return random_alnum(n)
+
+        added.append((name, RANDOM_PLACEHOLDER.sub(replace, example_line.lstrip(_SPACE))))
+    if not added:
+        return []
+    needs_newline = env_file.stat().st_size > 0 and not env_file.read_bytes().endswith(b"\n")
+    with env_file.open("a", encoding="utf-8", newline="") as f:
+        f.write(("\n" if needs_newline else "") + "".join(line + "\n" for _, line in added))
+    restrict_env_file_permissions(env_file)
+    for name, _ in added:
+        print(f"Added a generated {name} to .env (it was missing).")
+    return [name for name, _ in added]
 
 
 SECRETS_ENV_HEADER = (
@@ -409,6 +441,8 @@ def placeholders_for_compose_down(
     def placeholder(name: str) -> str:
         if name == "MOUNTED_CONTAINER_PATH":  # a volume source: the named volume compose.yaml declares for it
             return "empty-mounted-containers"
+        if name == "LITELLM_CONFIG_FILE":  # a bind mount's source: a path, since a bare name is a named volume
+            return "./unused-by-compose-down"
         return next((value for suffix, value in typed.items() if name.endswith(suffix)), "unused-by-compose-down")
 
     return {name: placeholder(name) for name, non_empty in sorted(required.items()) if missing(name, non_empty)}

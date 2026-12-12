@@ -250,6 +250,8 @@ PII_MODEL=true
 OCR_LANGUAGES=true
 if [ "$ACTION" = "start" ]; then
   # env.example's secrets are <N_CHAR_RANDOM_STRING> placeholders: replace them with random values, saved in .env
+  # (a settings file from an older release lacks the generated secrets added since: append those first)
+  add_missing_generated_secrets "$ENV_FILE" env.example || exit 1
   fill_random_placeholders "$ENV_FILE" || exit 1
   # Every setting compose needs must be in .env: there are no hidden defaults
   check_required_settings "$ENV_FILE" compose.yaml || exit 1
@@ -305,6 +307,13 @@ if [ "$LLM" = "true" ]; then
   phoenix_enabled="${PHOENIX_ENABLED:-$(env_file_value "$ENV_FILE" PHOENIX_ENABLED)}"
   if [ "$ACTION" = "start" ] && [ "$phoenix_enabled" != "true" ] && [ "$phoenix_enabled" != "false" ]; then
     echo "Error: PHOENIX_ENABLED must be 'true' or 'false', got '$phoenix_enabled'." >&2
+    exit 1
+  fi
+  # LiteLLM's config file (relative to this directory) must exist: a local one is gitignored (docs/agents.md)
+  litellm_config="${LITELLM_CONFIG_FILE:-$(env_file_value "$ENV_FILE" LITELLM_CONFIG_FILE)}"
+  if [ "$ACTION" = "start" ] && [ -n "$litellm_config" ] && [ ! -f "$litellm_config" ]; then
+    echo "Error: LiteLLM's config file ${litellm_config} (LITELLM_CONFIG_FILE) does not exist." >&2
+    echo "To chain to another LiteLLM, copy infra/litellm/config.upstream.example.yml to it (docs/agents.md)." >&2
     exit 1
   fi
 fi

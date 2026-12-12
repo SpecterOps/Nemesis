@@ -157,7 +157,7 @@ expected = [
     ("file-enrichment", "web-api", 50002), ("housekeeping", "web-api", 50002), ("alerting", "web-api", 50002),
     ("agents", "web-api", 50002), ("agents", "alerting", 50002),
     ("gotenberg", "web-api", 50002), ("gotenberg", "file-enrichment", 50002),
-    ("gotenberg", "document-conversion", 50002), ("gotenberg", "agents", 50002),
+    ("gotenberg", "document-conversion", 50002),
     ("file-enrichment", "file-enrichment", 50002), ("document-conversion", "document-conversion", 50002),
     # Object keys: every service that reads or writes objects asks web-api
     ("web-api", "file-enrichment", 50002), ("web-api", "document-conversion", 50002),

@@ -109,7 +109,7 @@ directory, with a `nemesis.toml` (mode 0600) to edit:
 ```bash
 nemesis init                                   # ~/.local/share/nemesis (mode 0700)
 nemesis init --project-dir /opt/nemesis        # or anywhere else (also $NEMESIS_PROJECT_DIR)
-nemesis start prod --monitoring --llm          # the secrets (.env) and TLS certificate are generated on first start
+nemesis start prod --monitoring --llm          # the secrets (.env) and TLS certificate are generated on first start; later starts add missing secrets
 nemesis config show --secrets                  # the settings, and the generated password of the first administrator
                                                # (NEMESIS_USER / NEMESIS_PASSWORD: sign in with it, then add users and projects under Settings > Accounts and Settings > Projects)
 ```

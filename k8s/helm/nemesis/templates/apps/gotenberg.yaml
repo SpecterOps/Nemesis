@@ -66,7 +66,7 @@ spec:
             - --libreoffice-deny-public-ips=true
             - --api-disable-download-from=true
             - --webhook-disable=true
-            # Only /forms/libreoffice/convert (agents, document-conversion, file-enrichment) and
+            # Only /forms/libreoffice/convert (document-conversion, file-enrichment) and
             # /forms/chromium/convert/html (web-api) are used: no PDF engine routes (merge, split,
             # encrypt, metadata, ...) and no PDF stages on the conversion routes
             - --pdf-disable-routes=true

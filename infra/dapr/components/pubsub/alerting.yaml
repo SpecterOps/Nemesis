@@ -1,3 +1,5 @@
+# file-enrichment publishes finding_alert; agents publishes finding_triage_cancelled (a cancelled triage run hands its
+# finding back to alerting). Only alerting subscribes (consumerID alerting).
 apiVersion: dapr.io/v1alpha1
 kind: Component
 metadata:

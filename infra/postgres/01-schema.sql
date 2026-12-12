@@ -188,7 +188,10 @@ CREATE TABLE IF NOT EXISTS files_feedback (
 -- Project data like the rest (the arguments hold what the caller wrote about the project's files): deleted with the
 -- project's raw data, after the triage entries that point at it (findings_triage_history.action_id), and closed with
 -- the project. Its other ids (user, file, finding) are a record, not foreign keys: like the usernames in
--- findings_triage_history, they outlive what they name.
+-- findings_triage_history, they outlive what they name. The one exception is agent_run_id, which points at the agent
+-- run that asked (agent_runs, below) and is cleared when that run is deleted. Housekeeping strips a decided action's
+-- content DEFAULT_EXPIRATION_DAYS after the decision (arguments, summary, note, result, error, downstream_ref) and
+-- keeps the rest as the audit trail: content_expired_at says when.
 CREATE TABLE IF NOT EXISTS mcp_actions (
     id BIGSERIAL PRIMARY KEY,
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -202,7 +205,7 @@ CREATE TABLE IF NOT EXISTS mcp_actions (
     token_project_ids UUID[],  -- the credential's project limit (NULL: none), applied again when an approved action runs
     client_label VARCHAR(64),  -- X-Nemesis-Client: the client's own label, for the record only
     agent_name VARCHAR(255),  -- set for an agent run (not yet: no agent calls the MCP server)
-    agent_run_id UUID,
+    agent_run_id UUID,  -- references agent_runs(id) ON DELETE SET NULL (added below, after that table)
     project_id UUID NOT NULL REFERENCES projects(id),
     policy VARCHAR(16) NOT NULL CHECK (policy IN ('auto', 'approve', 'deny')),
     status VARCHAR(16) NOT NULL CHECK (status IN (
@@ -219,7 +222,9 @@ CREATE TABLE IF NOT EXISTS mcp_actions (
     error TEXT,
     downstream_ref JSONB,  -- what the action started, for get_action to follow
     expires_at TIMESTAMP WITH TIME ZONE,  -- a pending action not decided by then expires (MCP_ACTION_TTL_HOURS)
-    upload_token_hash CHAR(64)  -- an upload's single-use token (SHA-256), while the action is awaiting_upload
+    upload_token_hash CHAR(64),  -- an upload's single-use token (SHA-256), while the action is awaiting_upload
+    -- When housekeeping cleared the content of this decided action (NULL: never). The summary then reads '[expired]'
+    content_expired_at TIMESTAMP WITH TIME ZONE
 );
 CREATE INDEX IF NOT EXISTS idx_mcp_actions_status_created ON mcp_actions (status, created_at);
 CREATE INDEX IF NOT EXISTS idx_mcp_actions_user_status ON mcp_actions (user_id, status);
@@ -435,6 +440,166 @@ AS $$
         THEN file.findings_total
     END
 $$;
+
+
+-----------------------
+-- AGENTS
+-----------------------
+-- The agents runtime (projects/agents): agents defined as data, and a record of every run, which is also the queue
+-- the runtime's workers claim from. Only the runtime reads and writes these tables, as the owner; housekeeping deletes
+-- old rows, and a project's runs and batches with the project. No other role is granted anything on them (see the end
+-- of this file) and Hasura does not track them: they hold model input and output of every project.
+
+-- One agent. Built-in rows are seeded from the runtime's own definitions; on start, a built-in row nobody has edited
+-- (updated_by NULL) takes the current seed, and an edited one is kept.
+CREATE TABLE IF NOT EXISTS agent_definitions (
+    name VARCHAR(64) PRIMARY KEY CHECK (name ~ '^[a-z0-9][a-z0-9_-]*$'),  -- a slug: agent_runs.agent_name, agent:<name>
+    display_name VARCHAR(255) NOT NULL CHECK (btrim(display_name) <> ''),
+    description TEXT NOT NULL DEFAULT '',
+    -- Username of the auth.users service account (kind 'service') that triggered runs act as. A username, not a
+    -- foreign key: the runtime starts no run for an account that is missing or disabled, and its runs start only in
+    -- the projects where it holds run_permission
+    service_account VARCHAR(255),
+    -- The tool permission whoever a run acts as needs in the run's project (a person starting it, or service_account)
+    run_permission VARCHAR(64) NOT NULL DEFAULT 'assistants:RunAnalysis',
+    builtin BOOLEAN NOT NULL DEFAULT FALSE,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    paused_reason TEXT,  -- set by the circuit breaker or a spent budget; the dispatcher skips a paused agent
+    system_prompt TEXT NOT NULL DEFAULT '',
+    prompt_template TEXT NOT NULL DEFAULT '',  -- named placeholders only ({content}, ...), filled from the run input
+    model VARCHAR(255) NOT NULL DEFAULT 'default',  -- a LiteLLM model alias
+    temperature REAL CHECK (temperature >= 0),  -- NULL: the model's default
+    max_output_tokens INTEGER CHECK (max_output_tokens > 0),
+    input_kind VARCHAR(16) NOT NULL CHECK (input_kind IN ('object_id', 'finding_id', 'source', 'text', 'report_data')),
+    input_builder VARCHAR(64) NOT NULL DEFAULT 'none',  -- a hook name (code, never stored here)
+    -- The tool allowlist, [{"server": "nemesis", "tools": [...]}], and {tool: "auto" | "approve" | "deny"} for its
+    -- write tools. web-api reads both (and name, enabled, input_builder, allow_auto_after_untrusted_read)
+    toolsets JSONB NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(toolsets) = 'array'),
+    write_policy JSONB NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(write_policy) = 'object'),
+    allow_auto_after_untrusted_read BOOLEAN NOT NULL DEFAULT FALSE,
+    output_schema JSONB,  -- a JSON Schema; NULL for free text
+    output_handler VARCHAR(64) NOT NULL DEFAULT 'none',  -- a hook name
+    -- What the `transform` handler records the output as: the transform's type and its tab's title in the file viewer.
+    -- NULL: the agent's name (hyphens as underscores) and its display name
+    transform_type VARCHAR(255) CHECK (transform_type ~ '^[a-z0-9][a-z0-9_]*$'),
+    transform_title VARCHAR(255) CHECK (btrim(transform_title) <> ''),
+    chunking JSONB NOT NULL DEFAULT '{"mode": "none"}' CHECK (jsonb_typeof(chunking) = 'object'),
+    triggers JSONB NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(triggers) = 'array'),
+    limits JSONB NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(limits) = 'object'),
+    -- {max_budget, budget_duration}; what is left out takes the runtime's defaults
+    budget JSONB NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(budget) = 'object'),
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_by VARCHAR(255)  -- the last editor's username; NULL: never edited (reset to default clears it)
+);
+
+-- Many runs of one agent started together by one person, in one project ("run this agent on everything in this
+-- source that matches"). Its progress is counted from its runs.
+CREATE TABLE IF NOT EXISTS agent_batches (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    agent_name VARCHAR(64) NOT NULL CHECK (btrim(agent_name) <> ''),
+    started_by VARCHAR(255) NOT NULL CHECK (btrim(started_by) <> ''),
+    principal_user_id UUID NOT NULL,
+    token_project_ids UUID[],
+    project_id UUID NOT NULL REFERENCES projects(id),
+    selection JSONB NOT NULL,  -- the filter or the explicit ids it was created from
+    total INTEGER NOT NULL DEFAULT 0 CHECK (total >= 0),  -- runs created
+    status VARCHAR(16) NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'completed', 'cancelled', 'stopped')),
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- One run of an agent, and the queue: a worker claims queued rows (FOR UPDATE SKIP LOCKED), owns a running one through
+-- its lease (locked_by, locked_until), and spends an attempt before any model call.
+-- Like mcp_actions, it names its agent and principal without foreign keys (the run keeps its snapshot when its
+-- definition is deleted, and the runtime fails a run whose principal no longer resolves). Every run works in one
+-- project, and is project data: it goes with the file or finding it is about and with its project; a run about
+-- neither is also deleted by housekeeping DEFAULT_EXPIRATION_DAYS after it finished.
+-- Deleting its batch only detaches it (batch_id NULL): each run then follows its own rule.
+CREATE TABLE IF NOT EXISTS agent_runs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    agent_name VARCHAR(64) NOT NULL CHECK (btrim(agent_name) <> ''),
+    definition_snapshot JSONB NOT NULL,  -- the definition as it was when the run was created
+    trigger_type VARCHAR(32) NOT NULL CHECK (btrim(trigger_type) <> ''),  -- manual, finding, file, action_decided, batch
+    trigger_key VARCHAR(255),  -- e.g. finding:1234: one run per agent and key, whatever its outcome
+    parent_run_id UUID REFERENCES agent_runs(id) ON DELETE SET NULL,  -- the run that launched it (run_agent, follow-up)
+    depth INTEGER NOT NULL DEFAULT 0 CHECK (depth >= 0),
+    batch_id UUID REFERENCES agent_batches(id) ON DELETE SET NULL,
+    -- 'trigger', or the username of whoever started it. The run acts as principal_user_id, within token_project_ids
+    -- (the project limit of the credential the starter used; NULL: none)
+    started_by VARCHAR(255) NOT NULL CHECK (btrim(started_by) <> ''),
+    principal_user_id UUID NOT NULL,
+    token_project_ids UUID[],
+    project_id UUID NOT NULL REFERENCES projects(id),  -- the project it works in (its file's or finding's)
+    object_id UUID REFERENCES files_enriched(object_id) ON DELETE CASCADE,
+    finding_id BIGINT REFERENCES findings(finding_id) ON DELETE CASCADE,
+    input JSONB NOT NULL DEFAULT '{}',
+    output JSONB,
+    status VARCHAR(16) NOT NULL DEFAULT 'queued' CHECK (status IN (
+        'queued', 'running', 'succeeded', 'failed', 'cancelled', 'budget_exceeded', 'skipped'
+    )),
+    attempt INTEGER NOT NULL DEFAULT 0 CHECK (attempt >= 0),
+    max_attempts INTEGER NOT NULL DEFAULT 2 CHECK (max_attempts >= 1),
+    priority SMALLINT NOT NULL DEFAULT 1 CHECK (priority IN (0, 1, 2)),  -- 0 a person waits, 1 trigger, 2 batch
+    next_attempt_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,  -- not claimed before (retry backoff)
+    locked_by VARCHAR(255),  -- the worker instance that owns a running run...
+    locked_until TIMESTAMP WITH TIME ZONE,  -- ...until its lease lapses
+    error_kind VARCHAR(16) CHECK (error_kind IN ('transient', 'model', 'limit', 'tool', 'internal')),
+    error TEXT,
+    usage JSONB NOT NULL DEFAULT '{}',  -- requests, input and output tokens, tool calls, cost
+    tool_calls JSONB NOT NULL DEFAULT '[]',  -- in order: tool, masked arguments, ids touched, result size, action_id
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    started_at TIMESTAMP WITH TIME ZONE,
+    finished_at TIMESTAMP WITH TIME ZONE,
+    CHECK (attempt <= max_attempts)
+);
+-- Layer 4 of the safeguards: a trigger creates a run for a given finding or file once
+CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_runs_trigger_key ON agent_runs (agent_name, trigger_key)
+    WHERE trigger_key IS NOT NULL;
+-- The claim: queued runs by priority, then age (next_attempt_at is checked from the index)
+CREATE INDEX IF NOT EXISTS idx_agent_runs_claim ON agent_runs (priority, created_at, next_attempt_at)
+    WHERE status = 'queued';
+-- Recovery: running runs whose lease has lapsed
+CREATE INDEX IF NOT EXISTS idx_agent_runs_lease ON agent_runs (locked_until) WHERE status = 'running';
+CREATE INDEX IF NOT EXISTS idx_agent_runs_object_id ON agent_runs (object_id);
+CREATE INDEX IF NOT EXISTS idx_agent_runs_finding_id ON agent_runs (finding_id);
+CREATE INDEX IF NOT EXISTS idx_agent_runs_batch_id ON agent_runs (batch_id);
+CREATE INDEX IF NOT EXISTS idx_agent_runs_agent_status ON agent_runs (agent_name, status);
+-- ON DELETE SET NULL from a deleted parent finds its children by this
+CREATE INDEX IF NOT EXISTS idx_agent_runs_parent ON agent_runs (parent_run_id) WHERE parent_run_id IS NOT NULL;
+
+-- What each agent spent, for its budget when the runtime has one LiteLLM key for every agent. No content and no link
+-- to files, so deleting data never resets an agent's spend; housekeeping trims rows older than the longest
+-- budget_duration (at least 30 days), and keeps them in the "all" cleanup.
+CREATE TABLE IF NOT EXISTS agent_spend (
+    id BIGSERIAL PRIMARY KEY,
+    agent_name VARCHAR(64) NOT NULL CHECK (btrim(agent_name) <> ''),
+    run_id UUID,  -- no foreign key: it outlives the run
+    cost NUMERIC NOT NULL CHECK (cost >= 0),
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_agent_spend_agent_created ON agent_spend (agent_name, created_at);
+CREATE INDEX IF NOT EXISTS idx_agent_spend_created ON agent_spend (created_at);
+
+-- The global pause switch (PUT /agents/pause): one row, shared by every replica of the runtime. While it is on, or the
+-- AGENTS_PAUSED setting is set, no run is claimed and no trigger queues one; queued runs wait. No row: off.
+CREATE TABLE IF NOT EXISTS agent_global_pause (
+    id INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    paused BOOLEAN NOT NULL DEFAULT FALSE,
+    reason TEXT,
+    updated_by VARCHAR(255),  -- who last switched it
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- An action outlives the run that asked for it: deleting the run clears agent_run_id
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_mcp_actions_agent_run_id') THEN
+        ALTER TABLE mcp_actions
+        ADD CONSTRAINT fk_mcp_actions_agent_run_id
+        FOREIGN KEY (agent_run_id)
+        REFERENCES agent_runs(id)
+        ON DELETE SET NULL;
+    END IF;
+END $$;
 
 
 
@@ -802,6 +967,11 @@ CREATE OR REPLACE TRIGGER update_yara_rules_updated_at
 
 CREATE OR REPLACE TRIGGER update_agent_prompts_updated_at
     BEFORE UPDATE ON agent_prompts
+    FOR EACH ROW
+    EXECUTE FUNCTION update_updated_at_column();
+
+CREATE OR REPLACE TRIGGER update_agent_definitions_updated_at
+    BEFORE UPDATE ON agent_definitions
     FOR EACH ROW
     EXECUTE FUNCTION update_updated_at_column();
 
@@ -1321,8 +1491,10 @@ CREATE TABLE IF NOT EXISTS auth.login_failures (
 );
 
 -- The account that automated finding triage is recorded under (findings_triage_history.username; the agents
--- service, TRIAGE_AGENT_USERNAME). It has no grants and no tokens, so nothing can sign in as it; it exists so that
--- no person can be given its name.
+-- hooks, common.auth.agent_accounts.BUILTIN_AGENT_ACCOUNT), and that the built-in agents' triggered runs act as. It
+-- has no password and no tokens, so nothing can sign in as it, and it exists so that no person can be given its name.
+-- web-api gives it the seeded project role Agent in every project (a global access grant) once, in the start that
+-- creates that role (auth/service.py); after that its grants are an administrator's to change.
 INSERT INTO auth.users (username, kind, display_name)
 VALUES ('triage-agent', 'service', 'Automated finding triage')
 ON CONFLICT DO NOTHING;
@@ -2046,12 +2218,18 @@ BEGIN
             'CREATE OR REPLACE TRIGGER b_reject_closed_project BEFORE INSERT OR UPDATE ON %s '
             'FOR EACH ROW EXECUTE FUNCTION reject_closed_project()', t);
     END LOOP;
+    -- Agent runs and batches: a closed project takes no new ones. The rows there may still change (a running run
+    -- ends, a queued one is cancelled) until they are deleted with the project: what a run writes is fenced above.
+    EXECUTE 'CREATE OR REPLACE TRIGGER b_reject_closed_project BEFORE INSERT ON agent_runs '
+            'FOR EACH ROW EXECUTE FUNCTION reject_closed_project()';
+    EXECUTE 'CREATE OR REPLACE TRIGGER b_reject_closed_project BEFORE INSERT ON agent_batches '
+            'FOR EACH ROW EXECUTE FUNCTION reject_closed_project()';
 
     -- Housekeeping deletes by project_id; the other tables already have an index that starts with it
     FOREACH t IN ARRAY ARRAY[
         'enrichments', 'transforms', 'findings', 'findings_triage_history', 'files_feedback',
         'files_view_history', 'plaintext_content', 'workflows', 'container_processing', 'chromium.chrome_keys',
-        'mcp_actions'
+        'mcp_actions', 'agent_runs', 'agent_batches'
     ]::regclass[]
     LOOP
         EXECUTE format(
@@ -2169,12 +2347,40 @@ BEGIN
 END
 $$;
 
+-- Finding FID when the alert held for its LLM triage is still owed (its triage run was cancelled): it has never been
+-- triaged, no agent run of it is queued or running, and its project's alerts may go out. No row otherwise. raw_data
+-- holds only what the alert says of a secret-scanner finding: the rule that matched and the validation outcome.
+CREATE OR REPLACE FUNCTION alerting.untriaged_finding(fid bigint)
+RETURNS TABLE (finding_id bigint, finding_name text, category text, severity integer, origin_name text,
+               raw_data jsonb, object_id uuid, file_path text, project_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+    SELECT f.finding_id, f.finding_name::text, f.category::text, f.severity, f.origin_name::text,
+           CASE WHEN jsonb_typeof(f.raw_data -> 'match') = 'object' THEN
+               jsonb_build_object('match', jsonb_strip_nulls(jsonb_build_object(
+                   'rule_name', f.raw_data -> 'match' -> 'rule_name',
+                   'rule_id', f.raw_data -> 'match' -> 'rule_id',
+                   'validation_result',
+                   CASE WHEN jsonb_typeof(f.raw_data -> 'match' -> 'validation_result') = 'object'
+                             AND f.raw_data -> 'match' -> 'validation_result' <> '{}'::jsonb
+                        THEN jsonb_build_object('status', COALESCE(
+                            f.raw_data -> 'match' -> 'validation_result' -> 'status', '"undetermined"'::jsonb))
+                   END)))
+           ELSE '{}'::jsonb END,
+           f.object_id, f.file_path, f.project_id
+    FROM findings f
+    WHERE f.finding_id = fid
+      AND f.triage_id IS NULL
+      AND NOT EXISTS (SELECT 1 FROM findings_triage_history h WHERE h.finding_id = f.finding_id)
+      AND NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r.finding_id = f.finding_id AND r.status IN ('queued', 'running'))
+      AND alerting.alerts_on(f.project_id)
+$$;
+
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA alerting FROM PUBLIC;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA alerting TO nemesis_alerting;
 
 
 -----------------------
--- MCP ACTIONS: THE OWNER ONLY
+-- MCP ACTIONS AND AGENTS: THE OWNER ONLY
 -----------------------
 -- mcp_actions (above) is read and written by web-api's MCP server as the owner, which row-level security does not
 -- apply to. Row-level security is on with no policy, and every other role loses whatever it was given, so a role
@@ -2183,3 +2389,14 @@ GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA alerting TO nemesis_alerting;
 ALTER TABLE mcp_actions ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON mcp_actions FROM PUBLIC, nemesis_api, nemesis_alerting;
 REVOKE ALL ON SEQUENCE mcp_actions_id_seq FROM PUBLIC, nemesis_api, nemesis_alerting;
+
+-- The agents' tables (AGENTS, above) the same way: the runtime and housekeeping use them as the owner. They hold model
+-- input and output of every project, so the API's role may not read them.
+ALTER TABLE agent_definitions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE agent_runs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE agent_batches ENABLE ROW LEVEL SECURITY;
+ALTER TABLE agent_spend ENABLE ROW LEVEL SECURITY;
+ALTER TABLE agent_global_pause ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON agent_definitions, agent_runs, agent_batches, agent_spend, agent_global_pause
+    FROM PUBLIC, nemesis_api, nemesis_alerting;
+REVOKE ALL ON SEQUENCE agent_spend_id_seq FROM PUBLIC, nemesis_api, nemesis_alerting;

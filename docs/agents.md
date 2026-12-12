@@ -1,24 +1,25 @@
 # Nemesis Agents
 
-Nemesis integrates a number of LLM agents as well as some rule-based agents for different actions. These agents are run from the `agents` container and utilize Dapr workflows as well as [Pydantic AI](https://ai.pydantic.dev/) for the core agent execution. LLM powered agents are not enabled by default (see Setup and Configuration below for details).
+Nemesis integrates a number of LLM agents. They run in the `agents` container on the agent runtime described below: each agent is a definition (data, not code), every run is queued and recorded in Postgres (`agent_runs`) and bounded by limits and budgets, and [Pydantic AI](https://ai.pydantic.dev/) makes the model calls through LiteLLM. LLM powered agents are not enabled by default (see Setup and Configuration below for details).
 
 ## Overview
 
 Nemesis currently has the following agents:
 
-| Agent Name               | Runs Automatically | Purpose                                                                                            |
-| ------------------------ | ------------------ | -------------------------------------------------------------------------------------------------- |
-| `Finding Validator`      | true               | Validates security findings by triaging them as true positives, false positives, or needing review |
-| `Credential Analyzer`    | false              | Extracts credentials and passwords from text content using LLM analysis                            |
-| `.NET Assembly Analyzer` | false              | Adapted .NET vulnerability analyzer from @Dreadnode.                                               |
-| `Text Summarizer`        | false              | Creates concise summaries of text content using LLM analysis                                       |
-| `Text Translator`        | false              | Uses an LLM to translate a document to a target language.                                          |
-| `Report Generator`       | false              | Uses an LLM to translate a document to a target language.                                          |
-| `Chatbot`                | false              | Allows LLM-powered chat over Nemesis data via the "Chatbot" icon on the left nav bar               |
+| Agent (definition)                          | Runs automatically | Acts as                    | Purpose                                                                    |
+| ------------------------------------------- | ------------------ | -------------------------- | -------------------------------------------------------------------------- |
+| Finding Validator (`finding-validator`)     | yes, per finding   | `triage-agent`             | Triages findings as true positives, false positives, or needing review     |
+| Credential Analyzer (`credential-analyzer`) | no                 | the person who starts it   | Extracts credentials and passwords from a file's text                      |
+| Text Summarizer (`text-summarizer`)         | no                 | the person who starts it   | Summarizes a file's text                                                   |
+| Text Translator (`translator`)              | no                 | the person who starts it   | Translates a file's text to a target language                              |
+| Report Generator (`report-synthesizer`)     | no                 | the person who asks for it | Writes the AI risk assessment of a source's or the whole system's report   |
+| Chatbot                                     | no                 | the person chatting        | Chat over Nemesis data via the "Chatbot" icon (not on the runtime)         |
+
+The five built-in definitions are seeded from `projects/agents/agents/builtin/*.yaml` at every start of the agents service: a built-in definition nobody has edited takes the file's version, an edited one is kept. Every run works in one project, and only while the AI assistants tool is switched on for the deployment and in that project ([Authentication](authentication.md#tool-switches)). A run started from the web interface acts as the person who started it, with the permissions they hold in the run's project (within their API token's project limit); it is refused, without a model call, if they may not open the file there. Triage acts as the `triage-agent` service account, and only in the projects where that account holds what triage needs (see [Triggers](#triggers)).
 
 ## Setup
 
-In order to enable any LLM-powered agents, you first need to configure one or more models in `./infra/litellm/config.yaml` . You can use any model provider that LiteLLM supports (more details [here](https://docs.litellm.ai/docs/proxy/configs)) - **ensure that at a minimum you have a model called "default"**. In the `agents` section of `./compose.yaml` you can adjust the MAX_BUDGET (default $100) and BUDGET_DURATION (default 30d) enrivonment variables as wanted. Then launch the "llm" profile for Nemesis by supplying `--llm` to the `./tools/nemesis-ctl.sh` script.
+In order to enable any LLM-powered agents, you first need to configure one or more models in `./infra/litellm/config.yaml` . You can use any model provider that LiteLLM supports (more details [here](https://docs.litellm.ai/docs/proxy/configs)) - **ensure that at a minimum you have a model called "default"**. In the `agents` section of `./compose.yaml` you can adjust the MAX_BUDGET (default $100) and BUDGET_DURATION (default 30d) enrivonment variables as wanted. To use a LiteLLM gateway that someone else runs as the model provider, see [Using Another LiteLLM as the Model Provider](llm_upstream.md). Then launch the "llm" profile for Nemesis by supplying `--llm` to the `./tools/nemesis-ctl.sh` script.
 
 Without `--llm` (Helm: `llm.enabled: false`) none of this is deployed, and Nemesis acts as if it didn't exist: the web interface hides the chatbot, the file viewer's summarize, translate and analysis actions, the reports' AI risk assessment, the LLM triage options of the alert settings, the automated triage filter of the findings, and the Agents, Connectors and Connections settings; web-api answers 404 to their routes, and findings alert at once instead of waiting for LLM triage. Nothing calls or waits on the agents service. (`nemesis-ctl` and the chart tell the services with `NEMESIS_LLM=enabled` or `disabled`.)
 
@@ -28,69 +29,420 @@ Without `--llm` (Helm: `llm.enabled: false`) none of this is deployed, and Nemes
 
 ## Agent Settings
 
-Agent settings/prompts can be viewed and modified in the `Settings` tab on the left, in the "Agents Configuration" section. This includes the LLM usage statistics for all LLM usage across Nemesis:
+The agents have three screens in the web interface. All of them need the LLM services (`--llm`); the first two need `assistants:RunAnalysis` or `assistants:RunTriage` in a project (Settings, Agents also opens with `settings:Manage`), and what changes anything needs `settings:Manage` (the server checks each, the page only hides what you couldn't use).
+
+**Settings, Agents.** One card per agent (built-in and UI-defined), from `GET /api/agents/definitions`:
+
+- its name and description, whether it is enabled and, if the circuit breaker or a spent budget paused it, why;
+- why its triggers start nothing, when they don't (the global pause, a service account that is missing or disabled, a full allowance);
+- its queued and running runs, and how many of the runs that ended in the last 24 hours failed;
+- its spend against its budget, or why the spend could not be read;
+- the write policy in effect (after the untrusted-read rule) and the permissions its writes need, read-only.
+
+With `settings:Manage` each card has **Edit**, an editor holding the definition as JSON (prompts, model, limits, budget, triggers, input and output): saving lists every problem the service found (a 422) and keeps what you typed. Naming or changing the `service_account` that triggered runs act as also needs `users:Manage`; the page shows the service's refusal. **Resume** clears a pause, **Reset to default** returns a built-in agent to its seed (which it follows again at every start), and **Delete** removes a UI-defined one (built-in agents can't be deleted: disable them). **New agent** starts a UI-defined one, which may use only the generic hooks.
+
+The global pause switch is on this page too. While every agent is paused a banner says which source paused them: the `AGENTS_PAUSED` setting, the switch (with who turned it on, when and why), or both. Only `settings:Manage` can turn the switch on or off, and turning it off doesn't lift the setting: while `AGENTS_PAUSED` is set the agents stay paused, and the banner says so.
+
+The page also has the LLM usage statistics for all LLM usage across Nemesis (with `system:Read`), and the chatbot's system prompt, which is still kept apart from the definitions: **Edit**, change it and **Save** (`settings:Manage`). The other agents' prompts are part of their definitions and are edited in the definition's JSON (`system_prompt`, `prompt_template`).
 
 ![Nemesis Agents Configuration](./images/nemesis_agents_configuration.png)
 
-You can modify agent system prompts by clicking "Edit", making your changes to the prompt, and clicking "Save":
+**Agent Runs** (in the left navigation, and linked from Settings, Agents). Every run the caller may see, newest first, with filters for the agent and the status and paging. A run opens to its status, agent, who started it and how (manual, a trigger, a batch), its project, file and finding, its timings and attempts, its error kind and message, its tokens and cost, its output (pretty-printed) and its tool calls. **Cancel run** stops a queued or running run and **Run again** starts it again as a new run acting as you; each shows the service's refusal when it has one. Text in a run's input, output and error can come from files or from a model that read them, so the page shows it as plain text, never as formatting or links. Who sees which runs is described under [Controlling the agents](#controlling-the-agents) ("Who sees which runs").
 
-![Agents Web Interface Prompts](images/nemesis_dashboard_agents_prompt.png)
+**The file page.** The summarize, extract credentials and translate buttons (shown with `assistants:RunAnalysis` in the file's project) start a run of `text-summarizer`, `credential-analyzer` or `translator` for the file. The page reads the file's runs (`GET /api/agent-runs?object_id=`) every few seconds while one is queued or running, shows a started run with a link to it, and shows a failed run with its error kind and message and the button again to retry. A refused start shows the service's reason (for example the permission you lack) and the button comes back. A button is hidden once the file has the result as a transform.
+
+## The Agent Runtime
+
+Every agent run is a row in the `agent_runs` table, which is also the queue: a worker in the agents service claims
+queued runs, holds each through a lease it renews every 30 seconds, and runs it. A run whose worker goes away (a
+crash, a restart) is taken up again once its lease lapses. The safeguards that keep a failing agent from draining
+the inference budget:
+
+- **Attempts.** A run gets `AGENT_MAX_ATTEMPTS` tries (default 2: the first and one retry), counted before any model
+  call, including after a crash. Only transient errors (the model provider unreachable, a timeout, a 5xx or rate
+  limit) are retried, after a backoff of 30 seconds doubling up to 10 minutes. Bad model output, a limit reached, a
+  tool failure or a configuration error ends the run at once.
+- **Per-run limits.** An agent without tools gets `AGENT_SINGLE_SHOT_MAX_REQUESTS` model requests (3) and
+  `AGENT_SINGLE_SHOT_TIMEOUT_SECONDS` (60); an agent with tools `AGENT_TOOL_LOOP_MAX_REQUESTS` (30),
+  `AGENT_TOOL_LOOP_MAX_TOOL_CALLS` (50) and `AGENT_TOOL_LOOP_TIMEOUT_SECONDS` (600). Every run is held to
+  `AGENT_MAX_TOTAL_TOKENS` (300,000 input and output tokens per attempt). Raise or lower it for every agent in
+  `nemesis.toml` (`[llm] agent_max_total_tokens`; `AGENT_MAX_TOTAL_TOKENS` in `.env`; `llm.agents.env.agentMaxTotalTokens`
+  in the Helm values), or for one agent with `limits.max_total_tokens` in its definition.
+- **Concurrency.** At most `AGENTS_MAX_CONCURRENT_RUNS` runs (4) are in flight across every agent and replica, and at
+  most `AGENT_MAX_CONCURRENT_RUNS` (2) of one agent. Runs a person is waiting on go first, then triggered runs, then
+  batch runs. An agent's triggers start at most `AGENT_MAX_RUNS_PER_HOUR` runs (500) an hour; batches are exempt.
+  `AGENT_MAX_DEPTH` (2) bounds agents launching agents, and `AGENT_MAX_BATCH_SIZE` (1000) one batch.
+- **The breaker.** After `AGENT_BREAKER_THRESHOLD` failed runs in a row (5), the agent is paused with the reason. It
+  stays paused until someone resumes it; its count starts again from there.
+- **The global pause.** With `AGENTS_PAUSED` set to `true`, or the pause switch on (`PUT /api/agents/pause`, see
+  [Controlling the agents](#controlling-the-agents)), no agent run starts. Queued runs wait.
+- **Budgets.** Each agent has a budget, `AGENT_MAX_BUDGET` US dollars per `AGENT_BUDGET_DURATION` ($10 per `30d`)
+  unless its definition sets its own, within `LLM_MAX_BUDGET` for all agents together. A spent agent is paused with
+  the reason. How the budget is kept depends on the LiteLLM key mode below.
+- **Leases and shutdown.** A worker holds a run for `AGENT_LEASE_SECONDS` (120) without renewing it before another
+  may take it up. On stop, running runs get `AGENT_SHUTDOWN_GRACE_SECONDS` (8, within Docker Compose's 10 second stop
+  timeout) to end; the rest are run again at the next start.
+- **Retention.** Runs and batches are project data: they are deleted with their project, and a run about a file or
+  finding is deleted with it. Until then, a finished run about no file or finding, and an empty or old batch, is deleted
+  `DEFAULT_EXPIRATION_DAYS` after it ended ([Housekeeping](housekeeping.md)). The spend record each run leaves names no
+  project and is kept for the longest budget period, so deleting data never resets a budget.
+
+### Controlling the agents
+
+The agents, their runs and the global pause are managed through web-api (`/api/...`, [API docs](api.md#agents)),
+which checks the caller's permission, then forwards the request to the agents service with a two-minute token acting
+as the caller and the caller's active project (`X-Nemesis-Project`, the project's ID); the agents service checks again
+and its answer (status code and error) comes back as it is.
+
+Permissions are held per project, and the AI assistants' permissions count in a project only while the AI assistants
+tool is switched on there. In the table, "runs agents" is `assistants:RunAnalysis` or `assistants:RunTriage`: in the active project, or, when the request names none
+(an API token), in any project the caller reaches. What a run itself needs is checked in the run's project.
+
+| Route | Needs | Does |
+| --- | --- | --- |
+| `GET /agents/definitions`, `GET /agents/definitions/{name}` | runs agents, or `settings:Manage` | Each definition with what is in effect (limits and budget with the defaults filled in, the write policy after the untrusted-read rule, the permissions its writes need), its status (enabled, why it is paused, the global pause, why its triggers start nothing), its spend over its budget period (from LiteLLM per key, or from the spend recorded per run with one key) and its runs (queued, running, and how many of those that ended in the last 24 hours failed) |
+| `POST /agents/definitions`, `PUT /agents/definitions/{name}` | `settings:Manage` | Save a definition. Every problem is listed (422, `problems`). A new one is UI-defined: it may name only the generic hooks (`none`, `file_text`, `finding_summary`; `none`, `transform`, `findings`). An edited built-in keeps the edit instead of its default. Naming or changing the `service_account` triggered runs act as also needs `users:Manage`, since those runs act with that account's grants |
+| `DELETE /agents/definitions/{name}` | `settings:Manage` | Delete a UI-defined agent (its runs stay). A built-in one can't be deleted (409): disable it, or reset it |
+| `POST /agents/definitions/{name}/reset` | `settings:Manage` | A built-in agent back to its default, which it follows again at every start |
+| `POST /agents/definitions/{name}/resume` | `settings:Manage` | Clear the agent's pause (after `AGENT_BREAKER_THRESHOLD` failed runs in a row, or a spent budget); its count of failed runs starts again from here |
+| `GET /agents/pause` / `PUT /agents/pause` (`{"paused": true, "reason": "..."}`) | runs agents, or `settings:Manage` / `settings:Manage` | The global pause switch, shared by every replica of the agents service |
+| `POST /agents/{name}/runs` | runs agents; in the run's project, the agent's `run_permission` and the permissions its writes need | Start a run as the caller (below) |
+| `GET /agent-runs` (filters `agent`, `status`, `object_id`, `finding_id`, `batch_id`; `limit`, `offset`), `GET /agent-runs/{id}` | runs agents | The runs the caller may see (below); the list leaves out each run's snapshot, input, output and tool calls, which its detail has |
+| `POST /agent-runs/{id}/cancel`, `POST /agent-runs/{id}/rerun` | runs agents, sight of the run, and the agent's `run_permission` in the run's project (a re-run also the permissions its writes need) | Cancel a queued or running run (409 once it ended), or start it again as a new run with the same input, file, finding and project, acting as the person re-running it |
+| `POST /agents/{name}/batches` (`dry_run` for the preview) | runs agents; in the batch's project, the agent's `run_permission`, the permissions its writes need, and `files:View` or `findings:View` | Run the agent on every file or finding of the project that a selection matches ([Batches](#batches)) |
+| `GET /agent-batches` (filters `agent`, `status`; `limit`, `offset`), `GET /agent-batches/{id}` | runs agents | The batches the caller may see (below), with their status, their runs counted by status and, in the detail, the first failed runs |
+| `POST /agent-batches/{id}/cancel` | runs agents, sight of the batch, and the agent's `run_permission` in its project | Cancel the batch's queued runs; running ones finish |
+
+**The global pause.** Either source pauses every agent: the `AGENTS_PAUSED` setting or the switch. Switching the
+switch off doesn't lift the setting. While paused, no run is claimed and no trigger queues one; a run started by hand
+is still queued, and waits.
+
+**Starting a run.** The body is `{"input": {...}, "wait_seconds": ...}`, where the input is what the agent's
+`input_kind` takes:
+
+| `input_kind` | Input | The run works in |
+| --- | --- | --- |
+| `object_id` | `object_id` (and `target_language`) | the file's project; 404 unless the caller holds `files:View` there |
+| `finding_id` | `finding_id` | the finding's project; 404 unless the caller holds `findings:View` there |
+| `source` | `source` | the caller's working project |
+| `text` | `text` (at most `AGENT_MAX_TEXT_BYTES`; and `target_language`) | the caller's working project |
+| `report_data` | `report_data` (and `report_type`, `source_name`, `max_tokens`) | the caller's working project |
+
+Every run has a project (`project_id` in the API's answers); there are no runs without one. The **working project** is
+the caller's active project, or, when the request names none (an API token without `X-Nemesis-Project`), the one
+project where the caller holds the agent's `run_permission`. When that leaves a choice, or no project, the start is
+refused (422): name the project to work in.
+
+With `wait_seconds` (at most 60) the answer waits for the run to end and carries its output (or error) and usage;
+otherwise, or if it is still going, it carries the `run_id` to follow. A disabled or paused agent takes no run (409).
+
+**The up-front refusal.** A run acts as the person who starts it, so its results are written as them. A start, a
+re-run or a batch is refused before any run is created (403, naming the missing permission) when the caller lacks, in
+the run's project, the agent's `run_permission` or a permission its writes need, instead of letting the run spend
+tokens and fail when it writes:
+
+| Output handler | Its writes need |
+| --- | --- |
+| `none` | nothing |
+| `transform`, `translation` (summaries, translations) | `files:AddTransform` |
+| `credential_analysis` | `files:AddTransform` and `findings:Create` |
+| `triage` (finding triage) | `findings:Triage` |
+| `findings` | `findings:Create` |
+
+An agent's `run_permission` is part of its definition and must be a tool's permission: `assistants:RunAnalysis` unless
+the definition says otherwise. Of the built-in agents, `text-summarizer`, `translator` and `credential-analyzer` need
+`assistants:RunAnalysis`, `finding-validator` `assistants:RunTriage` and `report-synthesizer` `reports:Generate`. Since
+an AI assistants permission counts only where the tool is switched on, an agent that needs one starts in no project
+where the AI assistants are off.
+
+The old routes that start the file agents (`/agents/text_summarizer`, `/agents/llm_credential_analysis`,
+`/agents/translate`; `assistants:RunAnalysis`) are refused the same way.
+
+**Who sees which runs.** A run is seen by those who could start it: the callers who hold its agent's `run_permission`
+(as the run recorded it) in the run's project, within their API token's project limit, and only the active project's
+runs when the request names one (the web interface always does). A run the caller can't see is answered 404, as one
+that doesn't exist. A run's `token_project_ids` is the project limit of the API token it was started with (`null`:
+none).
+
+**Resuming a paused agent.** An agent the breaker or a spent budget paused stays paused, with the reason shown, until
+someone with `settings:Manage` resumes it. Resuming a spent agent before its budget period has turned over pauses it
+again at its next run.
+
+### Batches
+
+A batch runs one agent on many files or findings at once ("everything from this host that matches"): one request
+creates one ordinary run per item, and every limit, retry and budget above applies to each of them. Only agents that
+take a file (`input_kind` `object_id`) or a finding (`finding_id`) can be batched; any other agent is refused (422).
+The body of `POST /api/agents/{name}/batches` is `{"selection": {...}, "input": {...}, "rerun": false, "dry_run":
+false}`:
+
+| The agent takes | `selection` (every field given must match; a list matches any of its values) |
+| --- | --- |
+| a file | `source`, `path_prefix`, `extensions` (with or without the dot, any case), `mime_types` (any case), `tags` (any of them), `has_findings` (true or false); or an explicit `object_ids` list |
+| a finding | `source`, `categories`, `min_severity`, `untriaged_only` (never triaged), `triage_values` (the latest triage: `true_positive`, `false_positive`, `needs_review`, `not_triaged`, `error`); or an explicit `finding_ids` list |
+
+The words are the `file` and `finding` triggers' (plus `source`, `path_prefix` and `triage_values`). An explicit list
+takes no filter beside it, and an empty selection matches everything in the project. `input` is what every run shares
+besides its item: `target_language` for a file agent (the translator).
+
+- **It runs as you, in one project.** The batch's project is your working project (above: the active project, or the
+  one project where you hold the agent's `run_permission`; 422 otherwise). Starting a batch is refused up front, like a
+  run, when you lack there the agent's `run_permission`, a permission its writes need, or the permission that opens
+  its items (`files:View` or `findings:View`) (403), and while the agent is disabled or paused (409). The selection
+  only matches items in that project, and every run acts as you within your token's limit, so it can do no more than
+  you could. Explicit ids in another project or that don't exist are left out and only counted (`not_visible`), never
+  named.
+- **Preview first.** With `"dry_run": true` nothing is created, and the answer (200) says how many items match
+  (`matched`), how many are skipped (`skipped_done`), how many explicit ids were left out (`not_visible`), how many runs
+  it would create (`would_create`), whether that is over the cap (`over_limit`, `max_batch_size`), and the worst-case
+  spend: `worst_case.tokens` is the runs times the agent's token limit per run (`max_total_tokens`, per attempt; a
+  retry after a transient error could add to it), and `worst_case.price` prices that at the model's dearest token
+  (input or output) from LiteLLM's `/model/info`. Reading prices needs LiteLLM's admin key: in `single` key mode with
+  only `LITELLM_API_KEY` (a LiteLLM you don't run), or when LiteLLM can't be read or has no price for the model,
+  `price` is `null` and `price_unavailable` says why; the preview still answers. The preview counts with the same query
+  as the create, so it creates what the preview said (unless files or findings arrived in between).
+- **The size cap.** A batch that would create more than `AGENT_MAX_BATCH_SIZE` runs (1000; `nemesis.toml` `[llm]`, or
+  the Helm values) is refused (422, with the preview's counts) and nothing is created: narrow the selection. A
+  selection with nothing to run is refused the same way.
+- **Done items.** Items this agent already has a `succeeded` run for (from any batch or start) are skipped, unless the
+  request sets `"rerun": true`. Re-running an agent that writes a transform replaces its earlier transform. Creating
+  the same request twice makes two batches; within one batch an item gets one run.
+- **Pacing.** A batch's runs are queued at batch priority: runs a person waits on and triggered runs (the finding
+  validator's triage) are claimed first, so a large batch never holds up triage. They run within the agent's
+  `max_concurrent_runs` and `AGENTS_MAX_CONCURRENT_RUNS`, and are exempt from `max_runs_per_hour`, which is there to
+  stop trigger storms; the size cap and the agent's budget bound a batch instead.
+- **Status.** `running` while runs are queued or running; `completed` once none is; `cancelled` once cancelled; and
+  `stopped`, with `stopped_reason`, while runs are queued but the agent can't run them: it is paused (the breaker, a
+  spent budget), disabled or deleted, or every agent is paused. Its queued runs wait, and the batch is `running` again
+  once the agent is resumed (or cancel it). The counts per run status (`runs`) come from the batch's runs; the detail
+  (`GET /api/agent-batches/{id}`) also lists the first 20 failed runs with their error kind and error, and the runs
+  themselves are listed by `GET /api/agent-runs?batch_id=`.
+- **Cancel.** `POST /api/agent-batches/{id}/cancel` cancels the batch's queued runs and lets running ones finish; it
+  needs the agent's `run_permission` in the batch's project and sight of the batch, and is refused (409) once the batch
+  was cancelled or has completed. A cancelled triage run writes no triage row and hands the finding's alert back to
+  alerting, as a single cancelled run does ([Finding Validator](#finding-validator)).
+- **Who sees which batch.** A caller sees the batches of the projects where they hold `assistants:RunAnalysis` or
+  `assistants:RunTriage` (within their API token's project limit, and only the active project's when the request
+  names one); another is answered 404. A batch has its project's `project_id` and its token limit
+  (`token_project_ids`), like a run.
+
+**In the web interface.** With the LLM services, `assistants:RunAnalysis` or `assistants:RunTriage` in the active project, **Run agent on...** is offered in three
+places: in triage mode on the Files list and on the Findings list once rows are picked (the batch is those rows, by id;
+"all results" selected is not offered, because the list's filters are not the batch's), and twice on a source's report
+(**Run agent on files...** and **Run agent on findings...**, the whole source as a `source` filter). The dialog lists the
+agents that take that input and are enabled and runnable; one that is paused or disabled, or whose permissions you lack,
+is shown disabled with the reason. A filter selection can be narrowed (files: path prefix, extensions, MIME types, tags,
+findings or not; findings: categories, minimum severity, untriaged only, latest triage), the translator asks for its
+target language, and "Run again" is `rerun`. **Preview** shows what the dry run answers: how many matched, were skipped
+(already succeeded), were not visible and would run, the worst-case tokens and price (or that the price is unavailable,
+with the reason), and a warning when the count is over `AGENT_MAX_BATCH_SIZE`; **Start the batch** is enabled only for a
+preview of the current form that would create runs within the limit, and opens the batch's page. A refusal (403, 409,
+422) is shown as text and nothing is created.
+
+The **Batches** link on the Agent Runs page lists the batches you may see (filters for the agent and status, paging). A
+batch's page shows its status (for a `stopped` batch the reason, and that resuming the agent continues it), a progress
+bar of its runs by status, who started it, the project and the selection as text, the first failed runs (each links to
+its run, with its error), a link to the batch's runs (Agent Runs filtered by `batch_id`) and **Cancel batch**, which
+reports how many queued runs were cancelled and how many are still running, or the refusal. The page is read again
+every few seconds until the batch is completed or cancelled.
+
+Not in this version: starting a batch through MCP (`run_agent` starts one run), and combining a batch's results into
+one report (run a second agent over the source afterwards).
+
+### How a run is built
+
+A run acts as a principal: the person who started it, within the project limit of the API token they used, or, for
+a triggered run, the agent's service account. It works in one project. Everything below happens in the agents service,
+for one attempt:
+
+1. **Access check.** The runtime reads files and findings with its own database login, which row-level security does
+   not filter, so before any input builder reads anything it checks that the run's principal may do, now, what the
+   run does in the run's project: the account must exist and be enabled; the AI assistants must be switched on for
+   the deployment and in the project, and the project must still hold its data; the principal must hold there (within
+   the token's project limit) the agent's `run_permission`, the permissions its writes need, and `files:View` or
+   `findings:View` for what the run is about; and the file or finding must exist and be in the run's project. A run
+   that fails the check ends as `internal` with the reason, makes no model call and is not retried; so does a run
+   whose user was disabled, lost a permission or the project, or whose project had the AI assistants switched off,
+   while it waited.
+2. **Input.** The definition's input builder (`file_text`: the file's text, read from the file when it is plain text,
+   else from its extracted text, at most `AGENT_MAX_TEXT_BYTES`; `finding_summary`: the finding's name, category,
+   severity, file path and match, read from Postgres; or `none`; the built-in agents also have their own:
+   `finding_triage`, `translation_text` and `report_data`)
+   gives the values of the `prompt_template`'s `{placeholders}`. Values are put in literally and never formatted
+   again, so braces in a file stay as they are. A placeholder with no value ends the run as `internal` before the
+   model is called; a file with no text, or a finding with no match, ends the run as `skipped`, also with no call.
+   Storage or the database failing while the text is read is not "no text": the run ends as `transient` and is
+   retried.
+3. **Untrusted content.** Text from files is data, not instructions. Every agent's system prompt starts with a fixed
+   notice saying so, and what a builder returns (file text, names, paths, a finding's match) is placed in a delimited
+   field, `<untrusted-data-<random id>> ... </untrusted-data-<random id>>`, the same one the
+   [MCP server](mcp.md) uses for file-derived text; the random id is new for every field, so file text cannot close
+   it.
+4. **Model call.** One request to LiteLLM (`LITELLM_API_URL`) with the agent's key. The output is the definition's
+   `output_schema` (checked against the schema; output that does not match is sent back to the model for a
+   correction, and a run that cannot produce valid output ends as `model`), or free text when there is none.
+5. **Large input** (`chunking`). With `map` the text is split at paragraph boundaries into pieces of `chunk_chars`
+   (a longer paragraph is cut), the model is called once per piece, and the outputs are joined in order (for a
+   structured output, text fields are joined, lists concatenated, anything else comes from the last piece). With
+   `map_reduce` a last call combines the per-piece results, which are themselves placed in untrusted-data fields.
+   If the pieces (plus the combining call) need more requests than the agent's `max_requests`, the run ends as
+   `limit` before any call. Usage is summed over every call.
+6. **Between steps** the runtime checks that the run was not cancelled and that its worker still holds it, and stops
+   if not; a step already under way finishes first and nothing is written.
+7. **After the model.** The output handler writes what the output means: `transform` attaches the output to the file
+   as a markdown tab (the definition's `transform_type` and `transform_title`, else its name and display name; a
+   `target_language` in the run's input is added to the title), and replaces the agent's earlier transform of the
+   same type (and language) on that file; `none` does nothing (the output stays on the run). The built-in agents
+   have their own: `triage`, `translation` and `credential_analysis` (below). A handler failure ends the run as
+   `tool` and is not retried, so the model calls are not paid for twice. (The `findings` handler is not implemented
+   yet.)
+8. **Tools.** A definition with MCP `toolsets` runs without them for now and says so in the run's usage notes;
+   connecting them comes with the next phase.
+
+A request LiteLLM refuses because a budget is spent is **never retried**, whatever its status (LiteLLM answers 429 or
+400): the run ends as `budget_exceeded` and the agent is paused. Ordinary rate limits and server errors are retried
+(honouring `Retry-After`), and a run whose model stays unavailable is queued again after a backoff, as above.
+
+### Triggers
+
+**An agent's service account takes no API tokens.** The triggered runs act as the definition's `service_account`,
+so a token for that account would act with its grants wherever they reach, outside any agent. web-api refuses to
+create an API token for an account an agent definition names, or for `triage-agent` (409: create a separate service
+account for the tool instead), a definition can't be saved naming an account that has active tokens (409: revoke them
+under Settings > Accounts first), and every start of the agents service revokes the active tokens such accounts still
+have, logging each by its token id ([Authentication](authentication.md#the-agents-service-account)).
+
+An enabled, unpaused agent with a `finding` trigger gets a run for each finding that matches the trigger's
+`categories`, `min_severity` and `untriaged_only` (never triaged), unless it has had a run for that finding before
+(of any kind, a manual, rerun or batch run too, and whatever became of it: a failed or cancelled run stays so until a
+person re-runs it) or created the finding itself. Each run
+is queued at trigger priority, acts as the definition's service account, and works in the finding's project.
+
+**Where triggers start runs.** Only findings in projects where a triggered run would pass the access check start
+runs: the projects where the AI assistants are switched on (for the deployment and in the project) and the service
+account holds, together, the agent's `run_permission`, the permissions its writes need and `findings:View`. For the
+finding validator that is `assistants:RunTriage`, `findings:Triage` and `findings:View`, all of which the seeded
+project role **Agent** holds (with `files:List`, `files:View`, `files:Tag`, `files:AddTransform`, `findings:List` and
+`findings:Create`). The first start gives `triage-agent` that role in every project, as a global access grant, once;
+Nemesis never changes the account's grants afterwards. To confine the agents to some projects, an administrator
+revokes that grant (**Settings > Global access**) and grants `triage-agent` the Agent role (or a narrower custom
+project role) in the projects they may work in; switching the AI assistants off in a project stops them there
+([Authentication](authentication.md#the-agents-service-account)). A new project starts with the AI assistants off, so
+nothing in it is triaged until someone switches them on.
+
+A pass creates at most as many runs as the agent has free slots under its `max_concurrent_runs` (queued and running
+runs count) and its `max_runs_per_hour` allowance, oldest findings first; the next ones follow as runs end. An agent
+whose service account does not exist, is disabled, is not a service account, or holds what its runs need in no
+project where the AI assistants are on starts nothing, and the agents page says why (as it does for a disabled or
+paused agent and the global pause).
+
+**Projects that end.** A project that is closed takes no new run or batch. When a project's data is deleted, its
+queued and running runs and its running batches are cancelled first (no alert is handed back for a cancelled triage),
+and its runs and batches are deleted with the rest of its data ([Housekeeping](housekeeping.md)).
+
+Postgres is the source of truth: new findings, runs that ended, and Dapr events (`finding_alert`,
+`workflow_completed`, `mcp_action_decided`) only make the dispatcher look sooner, and it looks at least every 30
+seconds regardless, so a lost event delays a run and never loses it, and findings that arrived while the agents service
+was down are picked up when it returns.
+
+### LiteLLM keys
+
+`AGENT_LITELLM_KEY_MODE` chooses how the agents authenticate to LiteLLM:
+
+- **`per_agent`:** each agent gets its own LiteLLM key carrying its budget, created with LiteLLM's admin key
+  (`LITELLM_ADMIN_KEY`, which Nemesis sets from `LITELLM_ADMIN_PASSWORD` for the bundled LiteLLM). LiteLLM refuses an
+  agent that spent its budget; the run ends as `budget_exceeded` and the agent is paused. The keys (alias
+  `nemesis-agent-<name>`) are kept in the agents service's Dapr state store, and each agent's spend is read from
+  LiteLLM.
+- **`single`:** every agent uses one key: `LITELLM_API_KEY` if set (for a LiteLLM you don't run, where Nemesis has no
+  admin key), else the key Nemesis provisions as today. LiteLLM can't tell the agents apart, so Nemesis keeps each
+  agent to its budget from the spend it records for each run, and pauses an agent whose spend over its budget period
+  reached its budget.
+- **`auto`** (the default): `per_agent` when the admin key is set (always, with the bundled LiteLLM), else `single`.
+
+In `single` mode without `LITELLM_API_KEY`, a key LiteLLM couldn't provision at startup (LiteLLM not ready yet) is
+provisioned at the first run; until then runs end as `transient` and are retried.
+
+### A LiteLLM you don't run
+
+The agents can use a LiteLLM gateway outside Nemesis (one your organisation already runs, or one on the host):
+
+- `LITELLM_API_URL` (`nemesis.toml`: `[llm] litellm_url`; default `http://litellm:4000`, the bundled one): its
+  address, without `/v1`.
+- `LITELLM_API_KEY` (`nemesis.toml`: `[secrets] litellm_api_key`, or `.env`): a virtual key it issued. With it set
+  and no admin key, the agents run in `single` mode: every agent uses this key, and Nemesis keeps each agent to its
+  budget from the spend it records per run. The key needs no admin rights.
+- The gateway must serve a model named `default` (the agents' and the chatbot's) to that key, and answer
+  `/v1/chat/completions` and `/v1/models`. Phoenix's pricing sync reads `/model/info` and needs the admin key;
+  without it, pricing is not synced.
+- **Reaching it.** The agents container is on Nemesis's internal network, which has no route out. With Docker Compose
+  a gateway outside that network can't be reached yet (the [egress proxy](network.md#the-egress-proxy) has no role
+  for the agents), so run the gateway as a container on that network. With Helm, the NetworkPolicies do not restrict
+  the agents' egress.
+
+### Chaining to another LiteLLM
+
+The bundled LiteLLM can serve its `default` model from another LiteLLM gateway (any OpenAI-compatible endpoint), with the gateway's address and key kept out of git. This differs from [a LiteLLM you don't run](#a-litellm-you-dont-run): the agents still talk to the bundled LiteLLM, which forwards the model calls to the upstream, so they need no route out and their per-agent keys and budgets keep working. It is the recommended way to use a gateway you don't run.
+
+In short: copy `infra/litellm/config.upstream.example.yml` to `infra/litellm/config.local.yml` (git ignores it), set `[llm] litellm_config`, `[llm] upstream_litellm_api_base` (with `/v1`) and `[secrets] upstream_litellm_api_key`, allow the host in `[egress] llm` (and its port in `[egress] ports`), put the model's prices in `model_info`, and start with `--llm`. The full guide, with how to verify it, a troubleshooting table, how to keep the URL and key out of git and what Kubernetes needs, is [Using Another LiteLLM as the Model Provider](llm_upstream.md).
 
 ## Agent Details
 
 ### Finding Validator
 
-The `validate` agent uses the configured LLM to triage findings as true_positive, false_positive, or needs_review. This is based off of the finding details and the file path/name. It also will provide a 1-sentence reason for the decision along with a confidence score. Automated triage values are displayed in the main file-listing interface with a small robot icon for agent-powered triage. Mousing over the robot icon will give the explanation and confidence score:
+The `finding-validator` agent uses the configured LLM to triage findings as true_positive, false_positive, or needs_review, from the finding's summary and the file's path. It gives a 1-sentence reason for the decision along with a confidence score, and for a true positive a 1-sentence risk statement. Automated triage values are displayed in the main file-listing interface with a small robot icon for agent-powered triage. Mousing over the robot icon will give the explanation and confidence score:
 
 ![Nemesis Agents Finding Triage](images/agents_finding_triage.png)
 
-If the finding is true_positive, a 1-sentence risk statement is also generated. Clicking the finding will give more details along with the risk statement if appliable
+Clicking the finding will give more details along with the risk statement if applicable:
 
 ![True Positive Finding Details](images/agents_true_positive_details.png)
 
-This agent will run/triage all findings that come in except for the following categories: "extracted_hash", "yara_match", "extracted_data".
+It runs on every new finding that has never been triaged, except the categories "extracted_hash", "yara_match" and "extracted_data", each finding as its own run (several at once, within the concurrency limits above). Each run acts as the `triage-agent` service account, and only in the projects where the AI assistants are switched on and that account holds `assistants:RunTriage`, `findings:Triage` and `findings:View` ([Triggers](#triggers)): web-api gives it the seeded project role Agent in every project once; an administrator can confine it to some projects, and the other projects' findings are then left untriaged. Its decisions are recorded under `triage-agent`.
+
+Alerting holds a finding's alert until its LLM triage: every outcome either leaves a triage row (alerting then alerts on the decision) or, for a cancel, hands the alert back, so alerting is never left waiting:
+
+| Outcome                                                                     | Triage row                                          |
+| --------------------------------------------------------------------------- | --------------------------------------------------- |
+| the model triaged it                                                        | its decision, explanation, confidence (and context) |
+| the finding has no summary                                                  | `not_triaged`, "No summary available"               |
+| `TRIAGE_CONSENSUS_THRESHOLD` (3) of the file's other findings agree         | that decision, confidence 1.0, no model call        |
+| the run failed for good (bad output, a limit, configuration, a failed retry, budget spent, its worker lost) | `not_triaged`, "Validation error: ..." |
+| a transient failure with an attempt left                                    | none yet: the run is retried                        |
+| refused because `triage-agent` no longer holds what triage needs in the finding's project, or the AI assistants were switched off there | none |
+| cancelled by a person (queued or running, by itself or with its batch)      | none: the finding stays untriaged, and alerting sends its alert now as an untriaged finding, noting "LLM triage was cancelled" (unless another triage run of the finding is still queued or running, or it has been triaged since) |
+
+The consensus counts only the agent's own decisions (not a person's, nor one an outside MCP client made).
 
 ### Credential Analyzer
 
-The `credential_analyzer` agent is an LLM-powered agent that will examine a text file for any credentials that might be present. It does **not** run automatically, but is triggered manually from a file details interface:
+The `credential-analyzer` agent examines a file's text for any credentials that might be present. It does **not** run automatically, but is started manually from a file details interface:
 
 ![Agent Credential Extraction](images/agent_credential_extraction.png)
 
-Once processing is complete, a markdown file will appear with any results in the transforms tab:
+Once processing is complete, a markdown file will appear with any results in the transforms tab (replacing the previous analysis), and when it found credentials, a `credential` finding (severity 8):
 
 ![Agent Credential Extraction Results](images/agent_credential_extraction_results.png)
 
-### .NET Analyzer
-
-The `dotnet_analyzer` agent is an LLM-powered agent directly adapted from [@Dreadnode](https://x.com/dreadnode)'s [example-agents](https://github.com/dreadnode/example-agents) repo. It will analyze a .NET binary using a number of callable tools, searching for security issues.
-
-It does **not** run automatically, but is triggered manually from a file details interface. A confirmation dialog will confirm running the agent, as it may take a bit of time and tokens.
-
-![.NET Analysis](images/agent_dotnet_analysis.png)
-
-Once processing is complete, a markdown file will appear with any results in the transforms tab under ".NET Assembly Analysis":
-
-![.NET Analysis Results](images/agent_dotnet_analysis_results.png)
-
 ### Text Summarizer
 
-The text `summarizer` agent is an LLM-powered agent that will summarize. Like the credential analizer, it does **not** run automatically, but is triggered manually from a file details interface. After processing, it will display the markdown-formatted text summary:
+The `text-summarizer` agent summarizes a file's text. Like the credential analyzer, it does **not** run automatically, but is started manually from a file details interface. After processing, it will display the markdown-formatted text summary (replacing the previous one). A very long text is summarized in pieces whose summaries are then combined:
 
 ![Agent Text Summarizer](images/agent_text_summarizer.png)
 
 ### Text Translator
 
-Almost the same as the text summarizer, the Translator agent can be manually triggered for appropriate documents, but has a target language to translate the entire document to:
+Almost the same as the text summarizer, the `translator` agent can be started manually for appropriate documents, with a target language to translate the entire document to (English when none is given). Each language gets its own tab; translating into the same language again replaces it. A very long text is translated in pieces, in order:
 
 ![Agent Translate](images/agent_translate_prompt.png)
 
 ### Report Generator
 
-The Report Generator agent used in the [Reporting](./reporting.md) interface to synthesize various statistical and finding details for a particular host, or the entire system, into a LLM-driven report.
+The `report-synthesizer` agent is used in the [Reporting](./reporting.md) interface to synthesize various statistical and finding details for a particular source, or the entire system, into an LLM-driven report. It needs `reports:Generate` in the project the report is written in (the active project, or the one project where the caller holds it), where the AI assistants must be switched on; the report's figures are gathered for the person asking, from what they may read, and the page waits for the run (up to about two minutes).
 
 ### Chatbot
 
-The Chatbot agent powers the "Chatbot" icon in the left navigation panel. This allows operators to chat over Nemesis data, powered by [query tools that run as the asking user](https://github.com/SpecterOps/Nemesis/blob/main/projects/agents/agents/mcp/tools.yaml).
+The Chatbot agent powers the "Chatbot" icon in the left navigation panel. This allows operators with `assistants:Chat` to chat over Nemesis data, powered by [query tools that run as the asking user](https://github.com/SpecterOps/Nemesis/blob/main/projects/agents/agents/mcp/tools.yaml), so it answers only from what they may read where the AI assistants are switched on ([Authentication](authentication.md#agents)).
 
 ![Nemesis Chatbot](images/nemesis_chatbot.png)
 

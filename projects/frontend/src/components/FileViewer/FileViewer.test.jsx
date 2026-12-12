@@ -8,7 +8,6 @@ import { beforeEach, describe, it, vi } from 'vitest';
 
 import { apiFetch, apiJson } from '@/utils/api';
 import { cachedFetch } from '@/utils/fileCache';
-import { getHasuraWsClient } from '@/utils/hasura';
 import FileViewer from './FileViewer';
 
 vi.mock('@/utils/api', async (importOriginal) => ({
@@ -32,6 +31,8 @@ vi.mock('@/contexts/UserContext', () => ({
     projectId: 'id-alpha', activeProject: { id: 'id-alpha', name: 'alpha', assistants_missing: me.missing },
   }),
 }));
+// Polls come fast enough to wait for
+vi.mock('./agentRuns.js', async (importOriginal) => ({ ...(await importOriginal()), POLL_MS: 20 }));
 // Panels with their own data, or Monaco and sql.js, which jsdom can't run: the editor shows its text as is
 vi.mock('./MonacoViewer', () => ({
   default: (/** @type {{content: string}} */ { content }) => <pre data-testid="editor">{content}</pre>,
@@ -108,89 +109,145 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 
+/** @param {Record<string, unknown>} [overrides] */
+const agentRun = (overrides = {}) => ({
+  id: 'run-1', agent_name: 'text-summarizer', status: 'queued', error_kind: null, error: null, ...overrides,
+});
+
+const httpError = (/** @type {number} */ status, /** @type {string} */ message) => Object.assign(new Error(message), { status });
+
+/**
+ * Answer the agents API: the file's runs from RUNS.list (read at each call), and each start with START (an Error to
+ * throw, or the answer).
+ * @param {{ list: unknown[], start?: unknown }} runs
+ */
+function serveAgents(runs) {
+  vi.mocked(apiJson).mockImplementation(async (path, options) => {
+    if (String(path).startsWith('/api/agent-runs')) return { runs: runs.list, limit: 50, offset: 0, has_more: false };
+    if (options?.method === 'POST') {
+      if (runs.start instanceof Error) throw runs.start;
+      return runs.start ?? { run_id: 'run-1', status: 'queued', done: false };
+    }
+    throw new Error(`unexpected ${path}`);
+  });
+}
+
+/** The calls the page made to start a run, as [path, body]. */
+const starts = () => vi.mocked(apiJson).mock.calls
+  .filter(([, options]) => options?.method === 'POST')
+  .map(([path, options]) => [path, options?.body]);
+const listCalls = () => vi.mocked(apiJson).mock.calls.filter(([path]) => String(path).startsWith('/api/agent-runs')).length;
+const sleep = (/** @type {number} */ ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 describe('the LLM action buttons', () => {
-  it('offers a retry when the job fails to start, then hides once it starts', async () => {
+  it('shows the reason a start was refused and offers a retry, then hides once it starts', async () => {
     serve(fileRecord(), new TextEncoder().encode('hello world'));
-    vi.mocked(apiJson)
-      .mockRejectedValueOnce(Object.assign(new Error('Agent service unavailable'), { status: 503 }))
-      .mockResolvedValueOnce({ success: true });
+    const runs = { list: /** @type {unknown[]} */ ([]), start: /** @type {unknown} */ (httpError(403, 'Summarizer writes its results as you. Missing permission: files:AddTransform')) };
+    serveAgents(runs);
     const user = userEvent.setup();
     renderFile();
 
     await user.click(await screen.findByRole('button', { name: SUMMARIZE }));
     const alert = await screen.findByRole('alert');
-    assert.match(alert.textContent ?? '', /Agent service unavailable/);
+    assert.match(alert.textContent ?? '', /Missing permission: files:AddTransform/);
 
+    runs.start = { run_id: 'run-1', status: 'queued', done: false };
+    runs.list = [agentRun()];
     await user.click(screen.getByRole('button', { name: `Retry: ${SUMMARIZE}` }));
     await screen.findByText(/Summarization started/);
     assert.equal(screen.queryByRole('button', { name: new RegExp(SUMMARIZE.replace(/[()]/g, '\\$&')) }), null);
     assert.equal(screen.queryByRole('alert'), null);
-    assert.deepEqual(vi.mocked(apiJson).mock.calls.map(([path]) => path), [
-      '/api/agents/text_summarizer',
-      '/api/agents/text_summarizer',
+    // Each run starts with the file's ID, and links to its page
+    assert.deepEqual(starts(), [
+      ['/api/agents/text-summarizer/runs', { input: { object_id: OBJECT_ID } }],
+      ['/api/agents/text-summarizer/runs', { input: { object_id: OBJECT_ID } }],
     ]);
+    assert.equal(screen.getByRole('link', { name: 'View run' }).getAttribute('href'), '/agent-runs/run-1');
   });
 
-  it("treats the agents service's success: false as a failure", async () => {
+  it('starts the translation with its language, as the translator', async () => {
     serve(fileRecord(), new TextEncoder().encode('hello world'));
-    vi.mocked(apiJson).mockResolvedValueOnce({ success: false, error: 'file has no text' });
+    serveAgents({ list: [] });
     const user = userEvent.setup();
     renderFile();
 
-    await user.click(await screen.findByRole('button', { name: SUMMARIZE }));
-    const alert = await screen.findByRole('alert');
-    assert.match(alert.textContent ?? '', /The AI service could not start the summarization\./);
-    // The agents service's reason is the details, folded away, and in the console
-    assert.equal(within(alert).getByText('file has no text').hidden, true);
-    assert.ok(vi.mocked(console.error).mock.calls.some((call) => call.includes('file has no text')));
-    screen.getByRole('button', { name: `Retry: ${SUMMARIZE}` });
+    await user.click(await screen.findByRole('button', { name: 'Translate Document (via LLM)' }));
+    await user.click(await screen.findByRole('button', { name: 'Translate' }));
+    await screen.findByText(/Translation started/);
+    assert.deepEqual(starts(), [['/api/agents/translator/runs', { input: { object_id: OBJECT_ID, target_language: 'English' } }]]);
+  });
+
+  it('offers no action without assistants:RunAnalysis, and reads no runs', async () => {
+    serve(fileRecord(), new TextEncoder().encode('hello world'));
+    serveAgents({ list: [] });
+    me.held = LEAD.filter((p) => p !== 'assistants:RunAnalysis');
+    renderFile();
+
+    await screen.findAllByTestId('editor');
+    assert.equal(screen.queryByRole('button', { name: SUMMARIZE }), null);
+    assert.equal(listCalls(), 0);
   });
 });
 
-describe('a job that fails after it started', () => {
-  it("shows the agents service's record of the failure, live, with a retry", async () => {
-    // The agents service records a failure as an agent_run transform; the page's subscription brings it in
-    /** @type {((payload: { data: unknown }) => void) | undefined} */
-    let push;
-    vi.mocked(getHasuraWsClient).mockReturnValue(/** @type {any} */ ({
-      subscribe: (/** @type {unknown} */ _query, /** @type {{ next: (p: { data: unknown }) => void }} */ sink) => {
-        push = sink.next;
-        return () => {};
-      },
-    }));
-    const file = fileRecord();
-    serve(file, new TextEncoder().encode('hello world'));
-    vi.mocked(apiJson).mockResolvedValueOnce({ success: true, run_id: 'run-1' });
+describe('a job followed through the file\'s runs', () => {
+  it('polls while the run is queued or running, and stops once it ends', async () => {
+    serve(fileRecord(), new TextEncoder().encode('hello world'));
+    const runs = { list: /** @type {unknown[]} */ ([]) };
+    serveAgents(runs);
+    const user = userEvent.setup();
+    renderFile();
+
+    runs.list = [agentRun({ status: 'queued' })];
+    await user.click(await screen.findByRole('button', { name: SUMMARIZE }));
+    await screen.findByText(/Summarization started/);
+    // Still running: asked again
+    runs.list = [agentRun({ status: 'running' })];
+    const before = listCalls();
+    await waitFor(() => assert.ok(listCalls() > before + 1));
+    screen.getByText(/Summarization started/);
+
+    // Ended: the transform (not this test's stub) would hide the button; the page stops asking
+    runs.list = [agentRun({ status: 'succeeded' })];
+    await waitFor(() => screen.getByRole('button', { name: SUMMARIZE }));
+    await sleep(60);
+    const after = listCalls();
+    await sleep(120);
+    assert.equal(listCalls(), after);
+  });
+
+  it('shows a failed run with its error kind and message, linked, and keeps it hidden once dismissed', async () => {
+    serve(fileRecord(), new TextEncoder().encode('hello world'));
+    serveAgents({ list: [agentRun({ status: 'failed', error_kind: 'model', error: 'the output did not match the schema' })] });
     const user = userEvent.setup();
     const view = renderFile();
 
-    await user.click(await screen.findByRole('button', { name: SUMMARIZE }));
-    await screen.findByText(/Summarization started/);
-    const failed = {
-      type: 'agent_run',
-      transform_object_id: '44444444-4444-4444-4444-444444444444',
-      metadata: {
-        agent: 'text_summarizer', run_id: 'run-1', status: 'failed', updated_at: new Date().toISOString(),
-        message: "The summarization failed: the LLM provider refused the request's credentials.",
-        details: 'ModelHTTPError: status_code: 401',
-      },
-    };
-    push?.({ data: { files_enriched: [{ object_id: OBJECT_ID, updated_at: 'later', transforms: [failed] }] } });
-
     const alert = await screen.findByRole('alert');
-    assert.match(alert.textContent ?? '', /refused the request's credentials/);
-    within(alert).getByText('ModelHTTPError: status_code: 401');
+    assert.match(alert.textContent ?? '', /The summarization failed: model error: the output did not match the schema/);
+    assert.equal(within(alert).getByRole('link', { name: 'View run' }).getAttribute('href'), '/agent-runs/run-1');
     screen.getByRole('button', { name: `Retry: ${SUMMARIZE}` });
 
-    // Dismissed, the failure goes and the action is offered as new; it stays hidden on a reload this session
     await user.click(within(alert).getByRole('button', { name: 'Dismiss' }));
     assert.equal(screen.queryByRole('alert'), null);
     screen.getByRole('button', { name: SUMMARIZE });
+    // Still hidden when the page is opened again this session
     view.unmount();
-    serve(fileRecord({ transforms: [failed] }), new TextEncoder().encode('hello world'));
+    serve(fileRecord(), new TextEncoder().encode('hello world'));
     renderFile();
     await screen.findByRole('button', { name: SUMMARIZE });
     assert.equal(screen.queryByRole('alert'), null);
+  });
+
+  it('stops polling when the page is left', async () => {
+    serve(fileRecord(), new TextEncoder().encode('hello world'));
+    serveAgents({ list: [agentRun({ status: 'running' })] });
+    const view = renderFile();
+
+    await screen.findByText(/Summarization started/);
+    view.unmount();
+    await sleep(40);
+    const after = listCalls();
+    await sleep(120);
+    assert.equal(listCalls(), after);
   });
 });
 

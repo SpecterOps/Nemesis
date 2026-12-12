@@ -1,8 +1,9 @@
 import asyncio
+import re
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import asyncpg
@@ -527,12 +528,177 @@ def _report_failure(error: Exception, run: asyncpg.Record, project_id: str, stag
         logger.error("Error expunging project", error_class=type(error).__name__, project_id=project_id, stage=stage)
 
 
+# --- agents and MCP actions -----------------------------------------------------------------------------------------
+# Agent runs, batches and MCP actions are project data: they are deleted with their project like every other row
+# (common.data_registry). These rules trim, meanwhile, what would otherwise only grow until then. They use
+# DEFAULT_EXPIRATION_DAYS: a row is kept that long after it finished or was decided.
+
+# A run's statuses once it is over; queued and running ones are never deleted here
+_FINAL_RUN_STATUSES = ("succeeded", "failed", "cancelled", "budget_exceeded", "skipped")
+# An MCP action's statuses once it was decided; pending and awaiting_upload ones expire on their own (web-api)
+_DECIDED_ACTION_STATUSES = ("executed", "failed", "rejected", "expired", "denied")
+# What a stripped action's summary reads (the column is NOT NULL, and its text was written from the arguments)
+EXPIRED_SUMMARY = "[expired]"
+# Spend is kept at least this long, and longer when an agent's budget_duration is longer
+MIN_SPEND_RETENTION = timedelta(days=30)
+
+
+def _retention_cutoff() -> datetime:
+    """Rows that ended before this are trimmed: DEFAULT_EXPIRATION_DAYS ago."""
+    return datetime.now(UTC) - timedelta(days=get_settings().default_expiration_days)
+
+
+async def delete_expired_agent_runs() -> bool:
+    """
+    Delete agent runs about no file or finding (a source, text) once they have been over for DEFAULT_EXPIRATION_DAYS,
+    then the batches left without runs or (with no unfinished run) older than that. A run about a file or finding goes
+    with it (foreign keys), and every run and batch of a project with the project.
+
+    A run's age counts from finished_at, or created_at for a run that ended without starting (cancelled while
+    queued). Deleting a run clears mcp_actions.agent_run_id and its children's parent_run_id (foreign keys); deleting a
+    batch only detaches its runs (batch_id NULL), which then follow their own rule. Unfinished runs (queued, running)
+    are never deleted here.
+
+    Returns:
+        bool: True if successful, False otherwise.
+    """
+    cutoff = _retention_cutoff()
+    try:
+        pool = await get_db_pool()
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                runs = await conn.fetch(
+                    """
+                    DELETE FROM agent_runs
+                    WHERE object_id IS NULL AND finding_id IS NULL
+                      AND status = ANY($2::text[])
+                      AND COALESCE(finished_at, created_at) < $1
+                    RETURNING id
+                    """,
+                    cutoff,
+                    list(_FINAL_RUN_STATUSES),
+                )
+                batches = await conn.fetch(
+                    """
+                    DELETE FROM agent_batches b
+                    WHERE NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r.batch_id = b.id)
+                       OR (b.created_at < $1
+                           AND NOT EXISTS (SELECT 1 FROM agent_runs r
+                                           WHERE r.batch_id = b.id AND r.status IN ('queued', 'running')))
+                    RETURNING id
+                    """,
+                    cutoff,
+                )
+        logger.info("Deleted expired agent runs and batches", runs=len(runs), batches=len(batches), cutoff=cutoff)
+        return True
+    except Exception:
+        logger.exception(message="Error deleting expired agent runs")
+        return False
+
+
+async def strip_expired_mcp_actions() -> bool:
+    """
+    Clear the content of MCP actions decided more than DEFAULT_EXPIRATION_DAYS ago, keeping the record until the
+    project's data is deleted.
+
+    An action's content (arguments, summary, decision note, result, error, downstream_ref) can hold text derived from
+    the project's files, so it is cleared; who asked (user, principal and credential kind, client, agent), the
+    tool, policy, status, project, who decided and every time are kept. content_expired_at marks it, once. Age counts
+    from the decision (decided_at, else executed_at, else created_at). Pending and awaiting_upload actions are never
+    touched, nor are those of a project whose data is being deleted (its rows can't change any more, and go with it).
+
+    Returns:
+        bool: True if successful, False otherwise.
+    """
+    cutoff = _retention_cutoff()
+    try:
+        pool = await get_db_pool()
+        async with pool.acquire() as conn:
+            stripped = await conn.fetch(
+                """
+                UPDATE mcp_actions
+                SET arguments = '{}'::jsonb, summary = $3, decision_note = NULL, result = NULL, error = NULL,
+                    downstream_ref = NULL, content_expired_at = now()
+                WHERE content_expired_at IS NULL
+                  AND status = ANY($2::text[])
+                  AND COALESCE(decided_at, executed_at, created_at) < $1
+                  AND project_id IN (SELECT p.id FROM projects p WHERE p.state = 'active')
+                RETURNING id
+                """,
+                cutoff,
+                list(_DECIDED_ACTION_STATUSES),
+                EXPIRED_SUMMARY,
+            )
+        logger.info("Cleared the content of expired MCP actions", actions=len(stripped), cutoff=cutoff)
+        return True
+    except Exception:
+        logger.exception(message="Error clearing expired MCP actions")
+        return False
+
+
+_DURATION = re.compile(r"^\s*(\d+)\s*(s|m|h|d|w|mo)\s*$")
+_DURATION_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 7 * 86400, "mo": 30 * 86400}
+
+
+def parse_budget_duration(value: object) -> timedelta | None:
+    """A LiteLLM budget_duration ("30d", "12h", "1mo", ...) as a timedelta, or None for anything else."""
+    if not isinstance(value, str):
+        return None
+    match = _DURATION.match(value)
+    if not match:
+        return None
+    return timedelta(seconds=int(match.group(1)) * _DURATION_UNITS[match.group(2)])
+
+
+def spend_retention(durations: list[object]) -> timedelta:
+    """How long spend rows are kept: the longest budget_duration among the agents, and never under 30 days."""
+    parsed = [d for d in (parse_budget_duration(v) for v in durations) if d is not None]
+    return max([MIN_SPEND_RETENTION, *parsed])
+
+
+async def trim_agent_spend() -> bool:
+    """
+    Delete agent_spend rows older than the longest budget_duration of any agent (at least 30 days).
+
+    Spend holds no content and names no project, and is the record per-agent budgets are enforced from, so it is
+    trimmed by age alone and kept by the deployment reset: deleting data must not reset an agent's spend.
+
+    Returns:
+        bool: True if successful, False otherwise.
+    """
+    try:
+        pool = await get_db_pool()
+        async with pool.acquire() as conn:
+            rows = await conn.fetch("SELECT budget->>'budget_duration' AS duration FROM agent_definitions")
+            durations = [r["duration"] for r in rows if r["duration"] is not None]
+            unreadable = sorted({d for d in durations if parse_budget_duration(d) is None})
+            if unreadable:
+                logger.warning("Ignoring budget durations that can't be read", durations=unreadable)
+            retention = spend_retention(durations)
+            deleted = await conn.fetch(
+                "DELETE FROM agent_spend WHERE created_at < $1 RETURNING id", datetime.now(UTC) - retention
+            )
+        logger.info("Trimmed agent spend", rows=len(deleted), retention_days=retention.days)
+        return True
+    except Exception:
+        logger.exception(message="Error trimming agent spend")
+        return False
+
+
+async def trim_agent_records() -> None:
+    """The retention rules above, each on its own: one that fails is logged and tried again on the next run."""
+    await delete_expired_agent_runs()
+    await strip_expired_mcp_actions()
+    await trim_agent_spend()
+
+
 _WIPE_ROUNDS = 3
 _WIPE_ROUND_DELAY = 20
 
 
 async def wipe_everything() -> None:
-    """Delete the data of every project (the deployment reset). Projects, their keys, users and settings stay."""
+    """Delete the data of every project (the deployment reset), agent runs, batches and MCP actions included, whatever
+    their state. Projects, their keys, users, settings, the agents' definitions and what they spent stay."""
     # Objects written after this point (uploads arriving during the job) are never swept.
     job_started = datetime.now(UTC)
 
@@ -570,6 +736,7 @@ async def run_cleanup_job(wipe_all: bool = False):
                 for state, stage in (("expunging_raw", "raw"), ("expunging_retained", "retained")):
                     for record in await get_projects_in_state(state):
                         await expunge_project(record["id"], stage)
+                await trim_agent_records()
 
             logger.info("Cleanup completed!")
 

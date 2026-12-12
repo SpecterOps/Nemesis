@@ -183,7 +183,7 @@ def test_the_seeded_roles():
 
     project = {role.name for role in roles.SEEDED_ROLES if role.kind == roles.PROJECT}
     # Each a job someone has: narrower ones are made in Settings > Roles
-    assert project == {roles.LEAD, roles.PM, roles.MANAGER, roles.OPERATOR, roles.SUPPORT}
+    assert project == {roles.LEAD, roles.PM, roles.MANAGER, roles.OPERATOR, roles.SUPPORT, roles.AGENT}
     assert seeded(roles.LEAD, roles.PROJECT).permissions == PROJECT_ROLE_PERMISSIONS
     # A Pm and a Manager run the project's people and dates, without its data or its tools
     for name in (roles.PM, roles.MANAGER):
@@ -197,6 +197,40 @@ def test_the_seeded_roles():
     # Only the Lead deletes a project's data
     deleters = {r.name for r in roles.PROJECT_ROLES if Permission.PROJECT_DELETE_DATA in r.permissions}
     assert deleters == {roles.LEAD}
+
+
+def test_the_agent_role_reads_triages_and_annotates_and_nothing_more():
+    """The project role of the automated agents' service account (triage-agent)."""
+    agent = seeded(roles.AGENT, roles.PROJECT)
+    assert {p.value for p in agent.permissions} == {
+        "files:List",
+        "files:View",
+        "files:Tag",
+        "files:AddTransform",
+        "findings:List",
+        "findings:View",
+        "findings:Triage",
+        "findings:Create",
+        "assistants:RunTriage",
+    }
+    assert validate_permissions({p.value for p in agent.permissions}, roles.PROJECT) == agent.permissions
+    assert "service account" in agent.description and not agent.retention_access
+    # Nothing that manages the project, uploads, reads credentials, chats or approves other callers' writes
+    assert not agent.permissions & PROJECT_PERMISSIONS
+    for permission in (
+        Permission.FILES_UPLOAD,
+        Permission.FILES_DOWNLOAD,
+        Permission.CREDENTIALS_VIEW_DPAPI,
+        Permission.CREDENTIALS_VIEW_CHROMIUM,
+        Permission.ASSISTANTS_RUN_ANALYSIS,
+        Permission.ASSISTANTS_CHAT,
+        Permission.MCP_APPROVE_ACTIONS,
+    ):
+        assert permission not in agent.permissions
+    # It is within an Operator's permissions in the project
+    assert agent.permissions <= seeded(roles.OPERATOR, roles.PROJECT).permissions
+    # There is no system role of that name: the account holds nothing Nemesis-wide
+    assert roles.AGENT not in {role.name for role in roles.SYSTEM_ROLES}
 
 
 def test_the_mcp_permissions_are_placed_by_role():

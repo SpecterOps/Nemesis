@@ -102,11 +102,39 @@ files = '^(VERSION|CHANGELOG\.md|.*pyproject\.toml|.*uv\.lock|projects/frontend/
 
 [[repos.hooks]]
 id = "version-tool-tests"
-name = "tools/version.py tests"
+name = "tools tests (version.py, secret checks)"
 entry = "uvx pytest -q -p no:cacheprovider tools/tests"
 language = "system"
 pass_filenames = false
-files = '^tools/(version\.py|tests/.*)$'
+files = '^tools/(version\.py|check-secret-.*\.sh|lib/scan_added_lines\.awk|tests/.*)$'
+
+# Secret guards: they read the staged diff (or, at pre-push, the commits being pushed) themselves, so they run on every
+# commit and push. The denylist is a file inside .git (git rev-parse --git-path info/secret-denylist), one string per
+# line; without it that check passes. `tools/check-secret-denylist.sh --history` scans every commit on demand.
+[[repos.hooks]]
+id = "secret-key-pattern"
+name = "no API keys (sk-...) in added lines"
+entry = "tools/check-secret-patterns.sh"
+language = "system"
+pass_filenames = false
+always_run = true
+
+[[repos.hooks]]
+id = "secret-denylist"
+name = "no local-denylist strings in added lines"
+entry = "tools/check-secret-denylist.sh"
+language = "system"
+pass_filenames = false
+always_run = true
+
+[[repos.hooks]]
+id = "secret-denylist-push"
+name = "no local-denylist strings in pushed commits"
+entry = "tools/check-secret-denylist.sh --pre-push"
+language = "system"
+pass_filenames = false
+always_run = true
+stages = ["pre-push"]
 
 [[repos.hooks]]
 id = "eslint"

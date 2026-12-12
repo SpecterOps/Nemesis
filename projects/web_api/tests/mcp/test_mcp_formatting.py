@@ -369,7 +369,7 @@ def test_many_random_shapes_fit_and_parse():
 
 
 def test_a_first_row_over_the_budget_is_shown_whole_with_its_values_cut_shorter():
-    row = tuple("v" * 3000 for _ in range(8))  # 24,000 characters at 1,000-character cells
+    row = tuple("v" * 3000 for _ in range(8))  # 24,000 characters, with cells cut at 1,000 characters
     out = render_rows([f"c{i}" for i in range(8)], [row, row], budget=4_000, max_cell_chars=1000)
     table = parse_rows(out)
     assert len(out) <= 4_000 and len(table["rows"]) == 1 == _returned(out)

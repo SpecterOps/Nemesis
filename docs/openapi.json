@@ -883,7 +883,7 @@
           "auth"
         ],
         "summary": "Create an API token",
-        "description": "The token is in the response and can't be read again. It acts as you, with your current roles and projects; `project_ids` limits it further.",
+        "description": "The token is in the response and can't be read again. It acts as you, with your current roles and projects; `project_ids` limits it further. 409 for an account an agent acts as (an agent definition's `service_account`, or `triage-agent`).",
         "operationId": "create_token_tokens_post",
         "requestBody": {
           "content": {
@@ -1054,6 +1054,7 @@
           "auth"
         ],
         "summary": "Create an API token for a service account",
+        "description": "The token is in the response and can't be read again. 409 for a person's account, and for a service account an agent acts as (an agent definition's `service_account`, or `triage-agent`): create a separate service account for the tool instead.",
         "operationId": "create_service_token_users__user_id__tokens_post",
         "parameters": [
           {
@@ -5070,14 +5071,14 @@
         }
       }
     },
-    "/agents/dotnet_analysis": {
+    "/agents/translate": {
       "post": {
         "tags": [
           "system"
         ],
-        "summary": "Run .NET assembly analysis",
-        "description": "Trigger .NET assembly analysis in background (non-blocking)",
-        "operationId": "run_dotnet_analysis_agents_dotnet_analysis_post",
+        "summary": "Run text translation",
+        "description": "Trigger text translation in background (non-blocking)",
+        "operationId": "run_translation_agents_translate_post",
         "requestBody": {
           "content": {
             "application/json": {
@@ -5085,7 +5086,7 @@
                 "additionalProperties": true,
                 "type": "object",
                 "title": "Request",
-                "description": "Request containing object_id"
+                "description": "Request containing object_id and optional target_language"
               }
             }
           },
@@ -5113,27 +5114,913 @@
         }
       }
     },
-    "/agents/translate": {
+    "/agents/definitions": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "List agent definitions",
+        "description": "Every agent definition with its effective limits, budget and write policy, its status (enabled, paused and why, the global pause, the dispatcher's last word), its spend over its budget period and its runs (queued, running, and the failure rate of those that ended in the last 24 hours). Needs assistants:RunAnalysis, assistants:RunTriage or settings:Manage.",
+        "operationId": "list_agent_definitions_agents_definitions_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      },
       "post": {
         "tags": [
-          "system"
+          "agents"
         ],
-        "summary": "Run text translation",
-        "description": "Trigger text translation in background (non-blocking)",
-        "operationId": "run_translation_agents_translate_post",
+        "summary": "Create an agent definition",
+        "description": "Save a new, UI-defined agent (generic hooks only); 422 lists every problem in `problems`, 409 when the name is taken or the service_account has active API tokens. Naming a service_account also needs users:Manage. Needs settings:Manage.",
+        "operationId": "create_agent_definition_agents_definitions_post",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
                 "additionalProperties": true,
                 "type": "object",
-                "title": "Request",
-                "description": "Request containing object_id and optional target_language"
+                "title": "Body",
+                "description": "The agent definition"
               }
             }
           },
           "required": true
         },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/agents/definitions/{name}": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Get an agent definition",
+        "description": "One agent definition, as the list shows it. Needs assistants:RunAnalysis, assistants:RunTriage or settings:Manage.",
+        "operationId": "get_agent_definition_agents_definitions__name__get",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The agent's name (its definition's slug)",
+              "title": "Name"
+            },
+            "description": "The agent's name (its definition's slug)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Save an agent definition",
+        "description": "Save the definition (a built-in one keeps the edit over its default); 422 lists every problem in `problems`; 409 when its service_account has active API tokens. Changing its service_account also needs users:Manage. Needs settings:Manage.",
+        "operationId": "update_agent_definition_agents_definitions__name__put",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The agent's name (its definition's slug)",
+              "title": "Name"
+            },
+            "description": "The agent's name (its definition's slug)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "description": "The agent definition",
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Delete an agent definition",
+        "description": "Delete a UI-defined agent; a built-in one can't be deleted (409): disable or reset it. Needs settings:Manage.",
+        "operationId": "delete_agent_definition_agents_definitions__name__delete",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The agent's name (its definition's slug)",
+              "title": "Name"
+            },
+            "description": "The agent's name (its definition's slug)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/agents/definitions/{name}/reset": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Reset a built-in agent to its default",
+        "description": "Restore a built-in agent's definition to its default, which it then follows again (409 for an agent that isn't built in). Needs settings:Manage.",
+        "operationId": "reset_agent_definition_agents_definitions__name__reset_post",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The agent's name (its definition's slug)",
+              "title": "Name"
+            },
+            "description": "The agent's name (its definition's slug)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/agents/definitions/{name}/resume": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Resume a paused agent",
+        "description": "Clear the agent's pause (after failed runs in a row, or a spent budget); `resumed` says whether it was paused. Needs settings:Manage.",
+        "operationId": "resume_agent_agents_definitions__name__resume_post",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The agent's name (its definition's slug)",
+              "title": "Name"
+            },
+            "description": "The agent's name (its definition's slug)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/agents/pause": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Get the global agent pause",
+        "description": "Whether every agent is paused: by the AGENTS_PAUSED setting or by the switch (either one). Needs assistants:RunAnalysis, assistants:RunTriage or settings:Manage.",
+        "operationId": "get_agents_pause_agents_pause_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Switch the global agent pause",
+        "description": "Body `{\"paused\": true, \"reason\": \"...\"}`. While on, no agent run starts; queued runs wait. It doesn't lift AGENTS_PAUSED. Needs settings:Manage.",
+        "operationId": "set_agents_pause_agents_pause_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object",
+                "title": "Body",
+                "description": "{\"paused\": bool, \"reason\": optional text}"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/agents/{name}/runs": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Start an agent run",
+        "description": "Body `{\"input\": {...}, \"wait_seconds\": optional, at most 60}`. The input is what the agent's input_kind takes: object_id (and target_language), finding_id, source (in the active project), text, or report_data. The run acts as the caller. Refused (403, naming it) when the caller lacks the agent's run_permission or a permission its writes need; 409 while the agent is disabled or paused.",
+        "operationId": "start_agent_run_agents__name__runs_post",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The agent's name (its definition's slug)",
+              "title": "Name"
+            },
+            "description": "The agent's name (its definition's slug)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "description": "The run's input, and wait_seconds",
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/agent-runs": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "List agent runs",
+        "description": "The runs the caller may see, newest first: those in their projects (the active project's), and a run with no project only to whoever started it, never through a token limited to projects. Needs assistants:RunAnalysis or assistants:RunTriage.",
+        "operationId": "list_agent_runs_agent_runs_get",
+        "parameters": [
+          {
+            "name": "agent",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only this agent's runs",
+              "title": "Agent"
+            },
+            "description": "Only this agent's runs"
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 16
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only runs in this status: queued, running, succeeded, failed, cancelled, budget_exceeded, skipped",
+              "title": "Status"
+            },
+            "description": "Only runs in this status: queued, running, succeeded, failed, cancelled, budget_exceeded, skipped"
+          },
+          {
+            "name": "object_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only runs about this file",
+              "title": "Object Id"
+            },
+            "description": "Only runs about this file"
+          },
+          {
+            "name": "finding_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only runs about this finding",
+              "title": "Finding Id"
+            },
+            "description": "Only runs about this finding"
+          },
+          {
+            "name": "batch_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only runs of this batch",
+              "title": "Batch Id"
+            },
+            "description": "Only runs of this batch"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "description": "At most this many runs (has_more says if there are more)",
+              "default": 50,
+              "title": "Limit"
+            },
+            "description": "At most this many runs (has_more says if there are more)"
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Skip this many runs",
+              "default": 0,
+              "title": "Offset"
+            },
+            "description": "Skip this many runs"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/agent-runs/{run_id}": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Get an agent run",
+        "description": "One run in full (input, output, attempts, usage, error, tool calls); 404 when the caller may not see it. Needs assistants:RunAnalysis or assistants:RunTriage.",
+        "operationId": "get_agent_run_agent_runs__run_id__get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "description": "The run's ID",
+              "title": "Run Id"
+            },
+            "description": "The run's ID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/agent-runs/{run_id}/cancel": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Cancel an agent run",
+        "description": "Cancel a queued or running run the caller can see, with its agent's run_permission (409 once it has ended).",
+        "operationId": "cancel_agent_run_agent_runs__run_id__cancel_post",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "description": "The run's ID",
+              "title": "Run Id"
+            },
+            "description": "The run's ID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/agent-runs/{run_id}/rerun": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Re-run an agent run",
+        "description": "Start a run the caller can see again, acting as the caller, checked as a start.",
+        "operationId": "rerun_agent_run_agent_runs__run_id__rerun_post",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "description": "The run's ID",
+              "title": "Run Id"
+            },
+            "description": "The run's ID"
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/agents/{name}/batches": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Start or preview an agent batch",
+        "description": "Body `{\"selection\": {...}, \"input\": {...}, \"rerun\": false, \"dry_run\": false}`. Runs the agent on every file (object_id agents: source, path_prefix, extensions, mime_types, tags, has_findings, or object_ids) or finding (finding_id agents: source, categories, min_severity, untriaged_only, triage_values, or finding_ids) of the active project (required) that the caller can see, acting as the caller. Items this agent already succeeded on are skipped unless rerun. With dry_run (200): matched, skipped_done, not_visible, would_create, over_limit against AGENT_MAX_BATCH_SIZE and the worst-case spend (price null with the reason when LiteLLM's prices can't be read); nothing is created. Without (201): batch_id and total. 422 for an agent that takes other input, a bad selection, no active project, too many items or nothing to run; 403 without the project or the agent's permissions; 409 while the agent is disabled or paused.",
+        "operationId": "create_agent_batch_agents__name__batches_post",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The agent's name (its definition's slug)",
+              "title": "Name"
+            },
+            "description": "The agent's name (its definition's slug)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "description": "The selection, the runs' shared input, rerun and dry_run",
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/agent-batches": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "List agent batches",
+        "description": "The batches the caller may see (their projects', the active project's in the web interface, within their token's limit), newest first, with their status (running, completed, cancelled, or stopped while the agent can't run, with the reason) and their runs counted by status. Needs assistants:RunAnalysis or assistants:RunTriage.",
+        "operationId": "list_agent_batches_agent_batches_get",
+        "parameters": [
+          {
+            "name": "agent",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only this agent's batches",
+              "title": "Agent"
+            },
+            "description": "Only this agent's batches"
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 16
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only batches in this status: running, completed, cancelled, stopped",
+              "title": "Status"
+            },
+            "description": "Only batches in this status: running, completed, cancelled, stopped"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "description": "At most this many batches (has_more says if there are more)",
+              "default": 50,
+              "title": "Limit"
+            },
+            "description": "At most this many batches (has_more says if there are more)"
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Skip this many batches",
+              "default": 0,
+              "title": "Offset"
+            },
+            "description": "Skip this many batches"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/agent-batches/{batch_id}": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Get an agent batch",
+        "description": "One batch: its selection, status, runs counted by status and its first failed runs (run id, error kind, error); 404 when the caller may not see it. Needs assistants:RunAnalysis or assistants:RunTriage.",
+        "operationId": "get_agent_batch_agent_batches__batch_id__get",
+        "parameters": [
+          {
+            "name": "batch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "description": "The batch's ID",
+              "title": "Batch Id"
+            },
+            "description": "The batch's ID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/agent-batches/{batch_id}/cancel": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Cancel an agent batch",
+        "description": "Cancel a batch the caller can see, with its agent's run_permission: its queued runs are cancelled and its running ones finish (409 once it was cancelled or has completed).",
+        "operationId": "cancel_agent_batch_agent_batches__batch_id__cancel_post",
+        "parameters": [
+          {
+            "name": "batch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "description": "The batch's ID",
+              "title": "Batch Id"
+            },
+            "description": "The batch's ID"
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -6465,6 +7352,18 @@
               }
             ],
             "title": "Expires At"
+          },
+          "content_expired_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Expired At"
           },
           "can_decide": {
             "type": "boolean",

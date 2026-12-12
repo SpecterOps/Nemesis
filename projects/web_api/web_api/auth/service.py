@@ -14,12 +14,13 @@ permission: what they give is decided per project.
 import re
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, LiteralString
 from uuid import UUID
 
+from common.auth.agent_accounts import AGENT_ACCOUNT_NAMES, AGENT_ACCOUNTS_LOCK, BUILTIN_AGENT_ACCOUNT, token_refusal
 from common.auth.permissions import validate_permissions
 from common.auth.principal import Principal
-from common.auth.roles import ADMIN, LEAD, PROJECT, SEEDED_ROLES, SYSTEM
+from common.auth.roles import ADMIN, AGENT, LEAD, PROJECT, SEEDED_ROLES, SYSTEM
 from common.auth.tokens import TokenKind, new_token, token_hash
 from common.logger import get_logger
 from common.workspaces import ASSISTANT_READS, SWITCHES
@@ -37,6 +38,9 @@ ACCOUNT_LOCKOUT_THRESHOLD = 50  # from all addresses together, before the accoun
 ACCOUNT_LOCKOUT = "15 minutes"
 
 SEED_LOCK = "SELECT pg_advisory_xact_lock(hashtext('nemesis_auth_seed'))"
+
+# The service account the built-in agents' triggered runs act as (seeded by infra/postgres/01-schema.sql)
+AGENT_SERVICE_ACCOUNT = BUILTIN_AGENT_ACCOUNT
 
 
 # --- startup -------------------------------------------------------------------------------------------------
@@ -63,20 +67,40 @@ def pg_array(values: Iterable[UUID]) -> str:
 def sync_builtin_roles(conn: Any) -> None:
     """Write the seeded roles (common.auth.roles) as the code defines them, at every start: they can't be changed
     otherwise. And write the tool switches that are missing: every tool on for the deployment, and in each project
-    at its default. Several workers may start at once: serialized."""
+    at its default. Several workers may start at once: serialized.
+
+    The start that creates the project role Agent also gives it to the agents' service account (triage-agent) in every
+    project: a global access grant. Only that start: afterwards the account's grants are an administrator's to change,
+    and revoking or replacing that one sticks across restarts. The grant reaches a project only while the AI
+    assistants are switched on there (auth.project_access)."""
     with conn.cursor() as cur:
         cur.execute(SEED_LOCK)
         for role in SEEDED_ROLES:
+            # xmax is 0 only on a row this statement inserted (one it updated carries this transaction's id), so
+            # `created` tells a new role from an existing one in the same statement, under the seed lock
             cur.execute(
                 """
                 INSERT INTO auth.roles (name, kind, description, builtin) VALUES (%s, %s, %s, TRUE)
                 ON CONFLICT (name, kind) DO UPDATE SET description = EXCLUDED.description, builtin = TRUE
-                RETURNING id
+                RETURNING id, (xmax = 0) AS created
                 """,
                 (role.name, role.kind, role.description),
             )
-            (role_id,) = cur.fetchone()
+            role_id, created = cur.fetchone()
             _replace_permissions(cur, role_id, [p.value for p in role.permissions])
+            if created and role.name == AGENT and role.kind == PROJECT:
+                cur.execute(
+                    """
+                    INSERT INTO auth.grants (project_id, user_id, role_id, role_kind)
+                    SELECT NULL, u.id, %(role)s, 'project' FROM auth.users u
+                    WHERE lower(u.username) = lower(%(user)s) AND u.kind = 'service'
+                      AND NOT EXISTS (SELECT 1 FROM auth.grants g
+                                      WHERE g.user_id = u.id AND g.project_id IS NULL AND g.role_kind = 'project')
+                    """,
+                    {"role": role_id, "user": AGENT_SERVICE_ACCOUNT},
+                )
+                if cur.rowcount:
+                    logger.info("Gave the agents' service account (triage-agent) the Agent role in every project")
         # Tools and external integrations start on for the deployment; in projects, what sends data out starts off (but the alerts)
         for tool, spec in SWITCHES.items():
             cur.execute(
@@ -778,6 +802,14 @@ _TOKEN_SELECT = """
 """
 
 
+# The user's username when they are an agent's service account (no row otherwise)
+_AGENT_ACCOUNT: LiteralString = (
+    "SELECT username FROM auth.users WHERE id = %(id)s AND lower(username) IN ("  # noqa: S608  (literal parts)
+    + AGENT_ACCOUNT_NAMES
+    + ")"
+)
+
+
 def _token_row(row: tuple) -> dict[str, Any]:
     return {
         "id": row[0],
@@ -797,11 +829,26 @@ def list_tokens(conn: Any, user_id: UUID) -> list[dict[str, Any]]:
         return [_token_row(row) for row in cur.fetchall()]
 
 
+def refuse_agent_account(conn: Any, user_id: UUID) -> None:
+    """409 when USER_ID is an agent's service account (common.auth.agent_accounts), which takes no API token. Holds
+    the agent accounts' lock until the transaction ends."""
+    with conn.cursor() as cur:
+        cur.execute(AGENT_ACCOUNTS_LOCK)
+        cur.execute(_AGENT_ACCOUNT, {"id": user_id, "agent_account": BUILTIN_AGENT_ACCOUNT})
+        agent_account = cur.fetchone()
+    if agent_account is not None:
+        raise HTTPException(status_code=409, detail=token_refusal(agent_account[0]))
+
+
 def create_token(
     conn: Any, user_id: UUID, name: str, project_ids: list[UUID] | None, expires_at: datetime | None
 ) -> dict[str, Any]:
-    """A new API token for the user. The result's `token` is the only time the token itself is available."""
+    """A new API token for the user. The result's `token` is the only time the token itself is available.
+
+    409 for an agent's service account (common.auth.agent_accounts): the lock keeps a definition that names the account
+    from being saved until this transaction ends, and the agents service refuses that save while the token is active."""
     token = new_token(TokenKind.API)
+    refuse_agent_account(conn, user_id)
     with conn.cursor() as cur:
         if project_ids is not None:
             # A check for mistakes: what the token reaches is decided when it is used, from its owner's projects then

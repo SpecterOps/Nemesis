@@ -121,6 +121,9 @@ def make_checkout(root: Path, env_content: str | None) -> Path:
     # The start scripts check .env against the settings compose.yaml requires
     shutil.copy(REPO / "compose.yaml", root)
     shutil.copy(REPO / "env.example", root)
+    # A start with --llm checks that LiteLLM's config file (LITELLM_CONFIG_FILE) is there
+    (root / "infra" / "litellm").mkdir(parents=True)
+    shutil.copy(REPO / "infra" / "litellm" / "config.yml", root / "infra" / "litellm")
     gen = root / "tools" / "generate-version.sh"
     gen.write_text('#!/bin/bash\necho "{}" > "$1"\n')
     (root / "compose.base.yaml").write_text("")

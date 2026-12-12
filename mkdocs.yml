@@ -22,6 +22,7 @@ nav:
     - alerting.md
     - cli.md
     - agents.md
+    - Another LiteLLM as Model Provider: llm_upstream.md
     - chatbot.md
     - troubleshooting.md
     - yara.md

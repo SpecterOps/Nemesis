@@ -31,7 +31,7 @@ describe('pageAllowed', () => {
   it('shows every page to a Lead', () => {
     const lead = [
       'files:List', 'files:View', 'files:Download', 'files:Upload', 'findings:List', 'findings:View', 'credentials:ViewDpapi',
-      'credentials:ViewChromium', 'reports:View', 'assistants:Chat', 'mcp:ApproveActions',
+      'credentials:ViewChromium', 'reports:View', 'assistants:Chat', 'assistants:RunAnalysis', 'mcp:ApproveActions',
     ];
     assert.deepEqual(pages(holding(lead)), Object.keys(PAGE_ACCESS));
   });

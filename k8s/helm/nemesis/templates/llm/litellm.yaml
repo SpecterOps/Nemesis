@@ -79,6 +79,13 @@ spec:
               value: {{ .Values.llm.litellm.env.awsRegionName | quote }}
             - name: AWS_SESSION_TOKEN
               value: {{ .Values.llm.litellm.env.awsSessionToken | quote }}
+            - name: UPSTREAM_LITELLM_API_BASE
+              value: {{ .Values.llm.litellm.env.upstreamLitellmApiBase | quote }}
+            - name: UPSTREAM_LITELLM_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: nemesis-secrets
+                  key: UPSTREAM_LITELLM_API_KEY
             - name: LITELLM_MASTER_KEY
               valueFrom:
                 secretKeyRef:

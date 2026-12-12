@@ -88,7 +88,7 @@ The [MCP server](mcp.md) uses the same permissions: its read tools those of the 
 
 They are written at every start as Nemesis defines them, and can't be changed or deleted. For other permissions, create a role of your own (**Settings > Roles > Add role**).
 
-Five names cover the usual jobs. Most are both a system role (what the person does in Nemesis) and a project role (what they do in a project they are granted), so a person is usually granted the system role and the project role of the same name. Role names are unique per kind.
+Five names cover the usual jobs, and **Agent** is for the automated agents. Most are both a system role (what the person does in Nemesis) and a project role (what they do in a project they are granted), so a person is usually granted the system role and the project role of the same name. Role names are unique per kind.
 
 | Name | Who | System role | Project role |
 |---|---|---|---|
@@ -98,6 +98,7 @@ Five names cover the usual jobs. Most are both a system role (what the person do
 | **Support** | Keep Nemesis running, without sensitive or destructive actions | `system:Read`, `settings:Manage`, `yara:Manage`, `projects:ViewAll`, `tokens:Manage`, `connectors:Manage` | `project:View`, `project:ManageTools`, `project:ManageDates` and the read permissions; its grants keep access through the project's retention by default |
 | **Admin** | Full access, sensitive and destructive actions included | Every system permission | (none: an Admin who works with data is granted **Lead**) |
 | **Lead** | Everything in one project | (none) | Every project and tool permission, deleting the data (`project:DeleteData`) included |
+| **Agent** | The automated agents' service account, `triage-agent` (see [Agents](#agents)) | (none) | `files:List`, `files:View`, `findings:List`, `findings:View`, `findings:Triage`, `findings:Create`, `files:Tag`, `files:AddTransform`, `assistants:RunTriage` |
 
 Only **Lead** deletes a project's data, now or by bringing its dates forward. Support's system role holds nothing that leads to more access (accounts, roles, groups, global access grants), nothing that reads every project's data (`system:Operate`), deletes it (`system:Reset`) or sends it out (`tools:ManageGlobal` switches the AI assistants on). The first administrator (`NEMESIS_USER`) is also given a global access grant of Lead the first time, so that a new deployment has someone who sees its data; other Admins see data only through grants.
 
@@ -283,9 +284,24 @@ To call Nemesis on behalf of a user, the other system exchanges the user's token
 
 The AI agents act with the access of the user who started them.
 
-- When a user starts an agent on a file, web-api gives the agents service a token for that user that lasts 2 minutes and is valid only at the agents service. The agents service checks the user's permission for the route, and that the user can see the file, before doing anything.
+- When a user starts an agent on a file, web-api gives the agents service a token for that user that lasts 2 minutes and is valid only at the agents service, with the project the user is working in. The agents service checks the user's permission for the agent in the file's project, and that the user can see the file, before queuing the run; the run acts as that user (within their token's project limit and that project), and the same check is made again before it reads the file.
 - The AI assistants read as the user and follow the user's tools: an analysis needs `assistants:RunAnalysis` and `files:View` in the file's project. The chatbot (`assistants:Chat`) runs its database tools as the user under row-level security, so it answers only from what the user may read, within the active project (without one, such as through an API token: only the projects where the user holds `assistants:Chat`, so where the AI assistants are on); `GET /api/auth/me` lists per project the read permissions the user lacks (`assistants_missing`), whose data the chatbot can't see either.
-- **Automatic finding triage** has no user. It runs as the service account `triage-agent`, which nobody can sign in as, reads findings of every active project where the AI assistants are switched on, and is named as the author of its triage decisions.
+- **Automatic finding triage** has no user. It runs as the service account `triage-agent`, which nobody can sign in as, reads findings only of the projects where that account holds `assistants:RunTriage` (so where the AI assistants are switched on), and is named as the author of its triage decisions.
+
+### The agents' service account
+
+What the built-in agents do on their own (triggered runs, such as automatic triage) is done as the service account `triage-agent`. It has no password and starts with no API tokens, so nobody can sign in as it; only the agents service acts as it.
+
+**It takes no API tokens.** A token for `triage-agent` would act with the account's grants outside any agent: with the Agent role in every project, it could read, triage and annotate all of them. So Nemesis refuses one, for `triage-agent` and for any other account an agent definition names as its `service_account`:
+
+- Creating an API token for such an account, under **Settings > Accounts** or through the API (`POST /api/users/{id}/tokens`, or `POST /api/tokens` by the account itself), is refused with 409. To give an external tool access, create a separate service account with grants of its own. The Agent role can be granted to that account too: the rule is about the accounts agents act as, not the role.
+- Saving an agent definition that names an account with active (unrevoked, unexpired) tokens is refused with 409: revoke its tokens first, or name another account.
+- Every start of the agents service revokes the active tokens of these accounts (as **Revoke** under **Settings > Accounts** does) and logs each revocation with the token's id, never the token. Tokens created before this rule, or while an account was not yet named, stop working then.
+
+- **Its access.** The first start gives `triage-agent` a global access grant of the project role **Agent** (see [the roles a deployment starts with](#the-roles-a-deployment-starts-with)), so the agents can work in every project. That happens once: from then on Nemesis never changes the account's grants, and whatever an administrator sets stays across restarts. The grant gives nothing in a project while the AI assistants are switched off there (they start off in every new project): triggered runs start only where the account holds `assistants:RunTriage`.
+- **Confining the agents to some projects.** Revoke the global access grant (**Settings > Global access**) and grant `triage-agent` the Agent role in the projects the agents may work in. Triggered runs then start only in those projects. This applies to every built-in agent, since they share the account.
+- **Stopping them.** Disable an agent to stop that agent; switch the AI assistants off in a project to stop them there; or disable `triage-agent` or revoke its grants to stop every triggered run. Runs a person starts act as that person and are not affected by the account.
+- **Narrowing what they may do.** Grant the account a custom project role with fewer permissions instead of Agent. A triggered agent starts runs only in the projects where the account holds everything its runs need (its `run_permission`, the permissions its writes need and `findings:View`); for example, without `findings:Triage` automatic triage starts nothing, and Settings > Agents says why.
 
 External AI clients can use the [MCP server](mcp.md) at `/api/mcp`. It authenticates with the same tokens and applies the same grants, permissions and tool switches: it reads across the projects where the caller holds each permission, and each write acts in one project and needs the tool's permission there. The chatbot does not use it: its own database tools run inside the agents service.
 
@@ -351,7 +367,7 @@ The tools still have their own logins where they have one (Hasura's admin secret
 ## What is not limited by project
 
 - **The [operations tools](#the-operations-tools)**, including the Hasura console in development (`system:Operate`).
-- **Automatic finding triage**, which reads findings of every active project where the AI assistants are on, as `triage-agent`.
+- **Automatic finding triage**, which reads findings of every active project where the AI assistants are on, as `triage-agent` (unless an administrator [confines the account](#the-agents-service-account) to some projects).
 - **Bulk enrichment runs** (`system:Operate`) and **deleting all data** (`system:Reset`).
 - **Password resets**: a holder of `users:Manage` can reset the password of an account whose system roles are within theirs and sign in with the generated one, and so act as someone who has grants in projects they don't reach (after choosing a new password for it). The reset ends the account's sessions, CLI sign-ins and API tokens, so the person notices.
 - **Connector tool results**, which come from another system.

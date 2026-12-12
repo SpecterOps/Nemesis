@@ -105,6 +105,14 @@ async def claim_triaged_findings(limit: int) -> list[dict[str, Any]]:
     return [dict(row) for row in rows]
 
 
+async def untriaged_finding(finding_id: int) -> dict[str, Any] | None:
+    """Finding FINDING_ID with what its alert says, while the alert held for its LLM triage is still owed: never
+    triaged, no triage run of it queued or running, and its project's alerts on. None otherwise. Raises when the
+    database can't answer."""
+    row = await (await _get_pool()).fetchrow("SELECT * FROM alerting.untriaged_finding($1)", finding_id)
+    return dict(row) if row is not None else None
+
+
 async def close_pool() -> None:
     global _pool
     async with _pool_lock:

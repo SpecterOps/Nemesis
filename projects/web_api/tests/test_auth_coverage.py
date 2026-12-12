@@ -61,6 +61,16 @@ ANY_PROJECT = {
     ("GET", "/queues/{queue_name}"),
     ("GET", "/agents"),
     ("GET", "/agents/spend-data"),
+    # the agents' definitions and the global pause hold no project's data (runs do: they are not here)
+    ("GET", "/agents/definitions"),
+    ("POST", "/agents/definitions"),
+    ("GET", "/agents/definitions/{name}"),
+    ("PUT", "/agents/definitions/{name}"),
+    ("DELETE", "/agents/definitions/{name}"),
+    ("POST", "/agents/definitions/{name}/reset"),
+    ("POST", "/agents/definitions/{name}/resume"),
+    ("GET", "/agents/pause"),
+    ("PUT", "/agents/pause"),
     ("POST", "/system/cleanup"),
     ("GET", "/system/health"),
     ("GET", "/system/upload-health"),
@@ -151,8 +161,25 @@ def test_route_refuses_callers_without_its_permission(test_client, route):
                 assert missing.value in response.json()["detail"]
 
 
+# The agents' definitions and the global pause: those who run agents and those who edit them
+_AGENTS_READ = (Permission.ASSISTANTS_RUN_ANALYSIS, Permission.ASSISTANTS_RUN_TRIAGE, Permission.SETTINGS_MANAGE)
+# Runs and batches: one of the assistants' run permissions (the agents service then checks the agent's own)
+_AGENTS_RUN = (Permission.ASSISTANTS_RUN_ANALYSIS, Permission.ASSISTANTS_RUN_TRIAGE)
+
 ANY_OF = {
     ("GET", "/agents"): (Permission.ASSISTANTS_RUN_ANALYSIS, Permission.SETTINGS_MANAGE),
+    ("GET", "/agents/definitions"): _AGENTS_READ,
+    ("GET", "/agents/definitions/{name}"): _AGENTS_READ,
+    ("GET", "/agents/pause"): _AGENTS_READ,
+    ("POST", "/agents/{name}/runs"): _AGENTS_RUN,
+    ("GET", "/agent-runs"): _AGENTS_RUN,
+    ("GET", "/agent-runs/{run_id}"): _AGENTS_RUN,
+    ("POST", "/agent-runs/{run_id}/cancel"): _AGENTS_RUN,
+    ("POST", "/agent-runs/{run_id}/rerun"): _AGENTS_RUN,
+    ("POST", "/agents/{name}/batches"): _AGENTS_RUN,
+    ("GET", "/agent-batches"): _AGENTS_RUN,
+    ("GET", "/agent-batches/{batch_id}"): _AGENTS_RUN,
+    ("POST", "/agent-batches/{batch_id}/cancel"): _AGENTS_RUN,
     ("GET", "/people"): (
         Permission.PROJECT_MANAGE_MEMBERS,
         Permission.PROJECTS_MANAGE_GLOBAL_ACCESS,
@@ -204,6 +231,18 @@ def test_data_wiping_and_account_routes_need_their_own_permissions():
     # in the file's own project by the handler
     assert declared[("GET", "/files/{object_id}")] == {Permission.FILES_VIEW}
     assert declared[("POST", "/chatbot/stream")] == {Permission.ASSISTANTS_CHAT}
+    # the agents' control surface: changing needs settings:Manage; reading the definitions and the pause, and
+    # starting, cancelling and re-running, take any one of several permissions (ANY_OF), and the agent's
+    # run_permission in the run's project in the agents service
+    for write in (
+        ("POST", "/agents/definitions"),
+        ("PUT", "/agents/definitions/{name}"),
+        ("DELETE", "/agents/definitions/{name}"),
+        ("POST", "/agents/definitions/{name}/reset"),
+        ("POST", "/agents/definitions/{name}/resume"),
+        ("PUT", "/agents/pause"),
+    ):
+        assert declared[write] == {Permission.SETTINGS_MANAGE}, write
     assert declared[("POST", "/auth/operations")] == {Permission.SYSTEM_OPERATE}
     assert declared[("POST", "/enrichments/{enrichment_name}/bulk")] == {
         Permission.FILES_RUN_ENRICHMENT,

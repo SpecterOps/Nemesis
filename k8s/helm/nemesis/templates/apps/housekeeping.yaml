@@ -45,7 +45,9 @@ spec:
               value: {{ .Values.nemesis.logLevel | quote }}
             - name: CLEANUP_SCHEDULE
               value: {{ .Values.housekeeping.env.cleanupSchedule | quote }}
-            # Whether the agents service is deployed: an expunge asks it too to drop the project's workflows
+            - name: DEFAULT_EXPIRATION_DAYS
+              value: {{ .Values.nemesis.defaultExpirationDays | quote }}
+            # Whether the agents service is deployed: an expunge asks it too to end the project's agent runs
             - name: NEMESIS_LLM
               value: {{ ternary "enabled" "disabled" .Values.llm.enabled | quote }}
             {{- include "nemesis.postgresEnv" . | nindent 12 }}

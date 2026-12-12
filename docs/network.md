@@ -40,7 +40,7 @@ sidecar refuses every other caller's certificate:
 | document-conversion | housekeeping: only `/internal/projects/expunge` |
 | alerting, housekeeping | web-api |
 | agents | web-api, alerting; housekeeping: only `/internal/projects/expunge` |
-| gotenberg | web-api, file-enrichment, document-conversion, agents |
+| gotenberg | web-api, file-enrichment, document-conversion |
 | titus-scanner, dotnet-service | no app |
 
 (`infra/dapr/configuration/`; Helm builds its configurations and the sidecars' NetworkPolicies from one list,
@@ -134,6 +134,10 @@ Nothing reaches a new destination until its host is on the right list. When you:
 | Add a connector (Settings > Connectors) | `EGRESS_PROXY_CONNECTORS_ALLOW` / `egressProxy.allow.connectors` | `mcp.example.com,auth.example.com` |
 | Use a destination port other than 443 or 80 | `EGRESS_PROXY_ALLOWED_PORTS` / `egressProxy.allowedPorts` | `443,8443` |
 | Use an external object store whose nodes or ports differ from `S3_ENDPOINT` (e.g. it redirects to other nodes) | `EGRESS_PROXY_STORAGE_ALLOW` and `EGRESS_PROXY_STORAGE_PORTS` / `egressProxy.allow.storage` and `egressProxy.storagePorts` | `minio1.corp.example,minio2.corp.example` and `9000` |
+
+An upstream LiteLLM that the bundled one chains to ([docs/agents.md](agents.md#chaining-to-another-litellm)) is an LLM
+destination like any other: put its host in the `llm` list, and if it is not on port 443 or 80 add its port to
+`[egress] ports`. That list applies to every role (storage excepted), not only `llm`.
 
 Then restart Nemesis (`nemesis start`, `tools/nemesis-ctl.sh start ...` or `helm upgrade`) so the proxy picks up the
 new list. To find

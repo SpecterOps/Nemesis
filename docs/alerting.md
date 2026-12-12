@@ -28,7 +28,7 @@ False positives are a fact of life, and types of files on your operation may cre
 
 Here alerting can be enabled/disabled, and specific filters can be used to only allow alerts with specific criteria to be delivered.
 
-If [LLM Agents](./agents.md) are enabled, the **LLM Triage Values to Alert On** will allow you to filter on whether findings were true positives or not.
+If [LLM Agents](./agents.md) are enabled, the **LLM Triage Values to Alert On** will allow you to filter on whether findings were true positives or not. A finding's alert then waits for its LLM triage (except the categories triage skips, which alert at once). If someone cancels that triage run, the finding stays untriaged and its alert is sent at once as an untriaged finding, with the note "LLM triage was cancelled", so a cancel never swallows an alert ([Finding Validator](./agents.md#finding-validator)).
 
 ## Project alert destinations
 
@@ -45,7 +45,7 @@ Matrix, Mattermost, Signal API, and Gotify also need a named server. In TOML, se
 
 Under **Settings > Projects**, choose where a new project's finding alerts go under **Send finding alerts to**: **No alerts** (the default), the deployment's channels, or a provider. **No alerts** leaves the project's **Alert notifications** switch off; any other choice switches it on. Change it later in a project's **Tools** tab under **Alert destination** (`project:ManageTools`; API: `PUT /api/projects/{project_id}/alert-destination`). Slack accepts the exact incoming webhook URL from Slack, its three component tokens, or an OAuth token and a channel. Nemesis stores the destination in PostgreSQL, where no API role can read it, and only shows whether one is set. **Use the deployment's channels** removes it (`DELETE` on the same path).
 
-Immediate and LLM-triaged finding alerts use the project destination, while the project's alert notifications are on. If a configured provider or server is disabled, delivery stops for that project until it is re-enabled, replaced, or removed. Projects without a destination use the deployment's channels. User feedback keeps its own routing. A project's destination is deleted when its data starts being deleted.
+Immediate and LLM-triaged finding alerts, and the alerts a cancelled triage run releases, use the project destination, while the project's alert notifications are on. If a configured provider or server is disabled, delivery stops for that project until it is re-enabled, replaced, or removed. Projects without a destination use the deployment's channels. User feedback keeps its own routing. A project's destination is deleted when its data starts being deleted.
 
 Project deliveries use only the configured HTTPS hostname and port for that destination. Nemesis disables redirects and sends every request through the authenticated alerting proxy, which checks the hostname allowlist and the resolved address at connection time. Matrix uses the approved homeserver directly with discovery disabled.
 

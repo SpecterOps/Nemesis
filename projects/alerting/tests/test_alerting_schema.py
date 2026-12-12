@@ -6,6 +6,7 @@ libs/file_enrichment_modules/tests/test_chromium_upserts_keep_decrypted_postgres
 nemesis_alerting's password and log in as it.
 """
 
+import json
 import os
 import re
 import secrets
@@ -151,3 +152,62 @@ async def test_a_closed_projects_rows_are_left_alone(db):
         )
         == 0
     )
+
+
+@needs_postgres
+@pytest.mark.asyncio
+async def test_an_untriaged_finding_is_handed_over_while_its_alert_is_owed(db):
+    """alerting.untriaged_finding: what a cancelled triage run's finding is read through."""
+    owner, role, on, off = db
+    raw = (
+        '{"match": {"rule_name": "AWS", "rule_id": "np.aws.6", "snippet": "secret",'
+        ' "validation_result": {"status": "valid", "detail": "x"}}}'
+    )
+    ids = {}
+    for project in (on, off):
+        oid = await owner.fetchval("SELECT object_id FROM files_enriched WHERE project_id = $1", project)
+        ids[project] = await owner.fetchval(
+            "INSERT INTO findings (finding_name, category, severity, object_id, project_id, origin_type, origin_name,"
+            " raw_data, data) VALUES ('titus_secret', 'credential', 7, $1, $2, 'enrichment_module', 'titus', $3, '{}')"
+            " RETURNING finding_id",
+            oid,
+            project,
+            raw,
+        )
+
+    row = await role.fetchrow("SELECT * FROM alerting.untriaged_finding($1)", ids[on])
+    assert (row["finding_id"], row["finding_name"], row["category"], row["severity"]) == (
+        ids[on],
+        "titus_secret",
+        "credential",
+        7,
+    )
+    assert (row["project_id"], row["file_path"], row["origin_name"]) == (on, "/p/f", "titus")
+    # Only what the alert says of the match: not the secret
+    assert json.loads(row["raw_data"]) == {
+        "match": {"rule_name": "AWS", "rule_id": "np.aws.6", "validation_result": {"status": "valid"}}
+    }
+    # A project whose alerts are off, and a finding that isn't there
+    assert await role.fetchrow("SELECT * FROM alerting.untriaged_finding($1)", ids[off]) is None
+    assert await role.fetchrow("SELECT * FROM alerting.untriaged_finding($1)", -1) is None
+
+    # Queued for triage again: the run alerts when it ends
+    run = await owner.fetchval(
+        "INSERT INTO agent_runs (agent_name, definition_snapshot, trigger_type, started_by, principal_user_id,"
+        " project_id, finding_id) VALUES ('finding-validator', '{}', 'manual', 'u', gen_random_uuid(), $1, $2)"
+        " RETURNING id",
+        on,
+        ids[on],
+    )
+    assert await role.fetchrow("SELECT * FROM alerting.untriaged_finding($1)", ids[on]) is None
+    await owner.execute("UPDATE agent_runs SET status = 'cancelled' WHERE id = $1", run)
+    assert await role.fetchrow("SELECT * FROM alerting.untriaged_finding($1)", ids[on]) is not None
+
+    # Triaged since: that triage alerts by itself
+    await owner.execute(
+        "INSERT INTO findings_triage_history (finding_id, project_id, username, automated, value)"
+        " VALUES ($1, $2, 'person', false, 'true_positive')",
+        ids[on],
+        on,
+    )
+    assert await role.fetchrow("SELECT * FROM alerting.untriaged_finding($1)", ids[on]) is None

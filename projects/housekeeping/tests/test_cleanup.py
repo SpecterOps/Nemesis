@@ -485,7 +485,9 @@ async def test_job_claims_then_expunges_projects_in_both_stages(conn, storage, m
 @pytest.mark.asyncio
 async def test_job_touches_no_data_when_no_project_is_due(conn, storage):
     await hk.run_cleanup_job()
-    assert not conn.sql("DELETE FROM")
+    # only the agents' own retention runs (old runs about no file, spend)
+    assert all("agent_" in sql for sql in conn.sql("DELETE FROM"))
+    assert not conn.sql("project_id = $1")
     storage.delete_project_objects.assert_not_awaited()
 
 
@@ -596,3 +598,158 @@ def test_trigger_route_is_closed_without_a_configured_token(monkeypatch):
     with pytest.raises(HTTPException) as refused:
         guard(_request({"dapr-api-token": ""}))
     assert refused.value.status_code == 401
+
+
+# --- agent runs, batches and spend; MCP actions ---
+
+RETENTION_DAYS = hk.get_settings().default_expiration_days
+
+
+def test_runs_batches_and_actions_are_deleted_with_their_project_and_by_the_reset():
+    for table in ("agent_runs", "agent_batches", "mcp_actions"):
+        assert table in hk.PROJECT_TABLES
+    # what the agents are and what they spent belongs to the deployment
+    assert not {"agent_definitions", "agent_spend", "agent_global_pause"} & set(hk.ALL_PROJECT_TABLES)
+
+
+@pytest.mark.asyncio
+async def test_a_scheduled_run_trims_the_agent_records_and_the_reset_keeps_spend(conn, storage):
+    await hk.run_cleanup_job()
+    assert conn.sql("DELETE FROM agent_runs WHERE object_id IS NULL")
+    assert conn.sql("UPDATE mcp_actions")
+    assert conn.sql("DELETE FROM agent_spend")
+
+    conn.executed.clear()
+    await hk.run_cleanup_job(wipe_all=True)
+    assert not conn.sql("agent_spend") and not conn.sql("agent_definitions") and not conn.sql("agent_global_pause")
+
+
+@pytest.mark.asyncio
+async def test_a_failing_trim_leaves_the_others_running(conn, storage):
+    conn.fail_on = "DELETE FROM agent_runs"
+    await hk.run_cleanup_job()
+    assert conn.sql("UPDATE mcp_actions") and conn.sql("DELETE FROM agent_spend")
+
+
+def _args_of(conn, needle):
+    return next(args for sql, args in conn.executed if needle in sql)
+
+
+@pytest.mark.asyncio
+async def test_agent_runs_without_a_file_or_finding_go_once_over_for_the_retention(conn):
+    before = datetime.now(UTC)
+    assert await hk.delete_expired_agent_runs() is True
+    runs_sql = conn.sql("DELETE FROM agent_runs")[0]
+    assert "object_id IS NULL AND finding_id IS NULL" in runs_sql
+    assert "COALESCE(finished_at, created_at) < $1" in runs_sql
+    assert "status = ANY($2::text[])" in runs_sql
+    cutoff, statuses = _args_of(conn, "DELETE FROM agent_runs")
+    expected = before - timedelta(days=RETENTION_DAYS)
+    assert expected <= cutoff <= datetime.now(UTC) - timedelta(days=RETENTION_DAYS)
+    assert set(statuses) == {"succeeded", "failed", "cancelled", "budget_exceeded", "skipped"}  # never queued/running
+    # then the batches: empty ones, and old ones with nothing left to run
+    batches_sql = conn.sql("DELETE FROM agent_batches")[0]
+    assert "NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r.batch_id = b.id)" in batches_sql
+    assert "b.created_at < $1" in batches_sql and "r.status IN ('queued', 'running')" in batches_sql
+    assert _args_of(conn, "DELETE FROM agent_batches") == (cutoff,)
+    order = [s for s, _ in conn.executed]
+    assert order.index(conn.sql("DELETE FROM agent_runs")[0]) < order.index(batches_sql)
+
+
+@pytest.mark.asyncio
+async def test_the_retention_follows_the_setting(conn, monkeypatch):
+    monkeypatch.setattr(hk, "get_settings", lambda: SimpleNamespace(default_expiration_days=7))
+    before = datetime.now(UTC)
+    assert await hk.delete_expired_agent_runs() is True
+    assert await hk.strip_expired_mcp_actions() is True
+    for needle in ("DELETE FROM agent_runs", "UPDATE mcp_actions"):
+        cutoff = _args_of(conn, needle)[0]
+        assert before - timedelta(days=7) <= cutoff <= datetime.now(UTC) - timedelta(days=7)
+
+
+@pytest.mark.asyncio
+async def test_agent_runs_failure_returns_false(conn):
+    conn.fail_on = "DELETE FROM agent_runs"
+    assert await hk.delete_expired_agent_runs() is False
+
+
+@pytest.mark.asyncio
+async def test_decided_mcp_actions_lose_their_content_and_keep_their_record(conn):
+    assert await hk.strip_expired_mcp_actions() is True
+    sql = conn.sql("UPDATE mcp_actions")[0]
+    assert (
+        "SET arguments = '{}'::jsonb, summary = $3, decision_note = NULL, result = NULL, error = NULL, "
+        "downstream_ref = NULL, content_expired_at = now()"
+    ) in sql
+    assert "content_expired_at IS NULL" in sql  # once
+    assert "COALESCE(decided_at, executed_at, created_at) < $1" in sql
+    # a project whose data is being deleted takes no more changes: its actions go with it
+    assert "project_id IN (SELECT p.id FROM projects p WHERE p.state = 'active')" in sql
+    # the audit trail is not in the SET list
+    set_list = sql[sql.index("SET") : sql.index("WHERE")]
+    for kept in ("user_id", "username", "principal_kind", "credential_kind", "agent_name", "tool_name", "policy",
+                 "status", "decided_by", "decided_at", "project_id", "created_at", "executed_at"):  # fmt: skip
+        assert f" {kept} =" not in set_list, kept
+    _cutoff, statuses, summary = _args_of(conn, "UPDATE mcp_actions")
+    assert set(statuses) == {"executed", "failed", "rejected", "expired", "denied"}  # never pending/awaiting_upload
+    assert summary == hk.EXPIRED_SUMMARY == "[expired]"
+
+
+@pytest.mark.asyncio
+async def test_mcp_actions_failure_returns_false(conn):
+    conn.fail_on = "UPDATE mcp_actions"
+    assert await hk.strip_expired_mcp_actions() is False
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("30d", timedelta(days=30)),
+        ("12h", timedelta(hours=12)),
+        ("90m", timedelta(minutes=90)),
+        ("45s", timedelta(seconds=45)),
+        ("2w", timedelta(days=14)),
+        ("3mo", timedelta(days=90)),
+        (" 7d ", timedelta(days=7)),
+        ("", None),
+        ("thirty days", None),
+        ("-5d", None),
+        ("5y", None),
+        (30, None),
+        (None, None),
+    ],
+)
+def test_budget_durations_are_read_as_litellm_writes_them(value, expected):
+    assert hk.parse_budget_duration(value) == expected
+
+
+@pytest.mark.parametrize(
+    ("durations", "days"),
+    [([], 30), (["7d"], 30), (["90d", "45d"], 90), (["2mo"], 60), (["nonsense", "40d"], 40), (["nonsense"], 30)],
+)
+def test_spend_is_kept_for_the_longest_budget_and_at_least_30_days(durations, days):
+    assert hk.spend_retention(durations) == timedelta(days=days)
+
+
+@pytest.mark.asyncio
+async def test_spend_older_than_the_longest_budget_is_trimmed(conn):
+    conn.fetch_results = {"FROM agent_definitions": [{"duration": "90d"}, {"duration": None}, {"duration": "bad"}]}
+    before = datetime.now(UTC)
+    assert await hk.trim_agent_spend() is True
+    (cutoff,) = _args_of(conn, "DELETE FROM agent_spend")
+    assert before - timedelta(days=90) <= cutoff <= datetime.now(UTC) - timedelta(days=90)
+
+
+@pytest.mark.asyncio
+async def test_spend_is_kept_30_days_without_any_budget(conn):
+    before = datetime.now(UTC)
+    assert await hk.trim_agent_spend() is True
+    (cutoff,) = _args_of(conn, "DELETE FROM agent_spend")
+    assert before - timedelta(days=30) <= cutoff <= datetime.now(UTC) - timedelta(days=30)
+
+
+@pytest.mark.asyncio
+async def test_spend_failure_returns_false(conn):
+    conn.fail_on = "FROM agent_definitions"
+    assert await hk.trim_agent_spend() is False
+    assert not conn.sql("DELETE FROM agent_spend")  # nothing deleted without knowing the budgets

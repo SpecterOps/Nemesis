@@ -101,7 +101,7 @@ amqp://{{ include "nemesis.urlEncode" .Values.credentials.rabbitmq.user }}:{{ in
 Common Dapr annotations for a service
 Usage: {{ include "nemesis.daprAnnotations" (dict "appId" "web-api" "appPort" "8000" "config" "dapr-config" "maxRequestSize" "1Gi") }}
 Pass "mountSecrets" false to keep the Dapr secrets file out of the sidecar, and "appTokenSecret" the Secret whose
-token the sidecar presents to its app (only web-api checks one).
+token the sidecar presents to its app (web-api and agents check one, each its own).
 */}}
 {{- define "nemesis.daprAnnotations" -}}
 dapr.io/enabled: "true"
@@ -626,7 +626,7 @@ Compose's infra/dapr/configuration/ files list the same.
   "decompiler-service" (list "web-api" "housekeeping")
   "alerting" (list "web-api")
   "housekeeping" (list "web-api")
-  "gotenberg" (list "web-api" "file-enrichment" "document-conversion" "agents")
+  "gotenberg" (list "web-api" "file-enrichment" "document-conversion")
   "agents" (list "web-api" "alerting" "housekeeping") | toJson -}}
 {{- end }}
 

@@ -143,7 +143,7 @@ INVOKE_CALLERS = {
     "decompiler-service": {"web-api", "housekeeping"},
     "alerting": {"web-api"},
     "housekeeping": {"web-api"},
-    "gotenberg": {"web-api", "file-enrichment", "document-conversion", "agents"},
+    "gotenberg": {"web-api", "file-enrichment", "document-conversion"},
     "agents": {"web-api", "alerting", "housekeeping"},
 }  # fmt: skip
 KEY_ROUTE = "/internal/object-keys"
@@ -331,18 +331,22 @@ def test_only_the_apps_that_check_it_get_an_app_token():
     assert holders == {name for app in APP_TOKENS.values() for name in (app, f"{app}-dapr")}
 
 
+STATE_STORE_ONLY = {"agents"}  # the Dapr state store without workflows
+
+
 def test_no_app_may_operate_on_another_apps_workflows():
     policy = yaml.safe_load((REPO / "infra/dapr/components/workflow_access.yaml").read_text())
     assert policy["kind"] == "WorkflowAccessPolicy"
     # Rules allow; none here, so only an app's own calls (always allowed) reach its workflows
     assert not policy["spec"].get("rules")
     mount = "./infra/dapr/components/workflow_access.yaml:/dapr/components/workflow_access.yaml:ro"
-    # Every sidecar that runs workflows (has the workflow state store) loads the policy, and the policy names it
+    # Every sidecar that runs workflows (has the workflow state store) loads the policy, and the policy names it.
+    # agents has the state store for its LiteLLM keys but runs no workflows
     hosts = {
         _flag(svc["command"], "--app-id")
         for svc in _sidecars().values()
         if any("workflowstate.yaml" in v for v in svc.get("volumes", []))
-    }
+    } - STATE_STORE_ONLY
     loaders = {_flag(svc["command"], "--app-id") for svc in _sidecars().values() if mount in svc.get("volumes", [])}
     assert hosts == loaders == set(policy["scopes"])
 

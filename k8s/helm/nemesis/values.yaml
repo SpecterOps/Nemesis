@@ -69,6 +69,12 @@ credentials:
   decompilerAppApiToken: ""
   # Token housekeeping's sidecar presents to housekeeping (stored in the nemesis-housekeeping-app-token Secret; generated when empty)
   housekeepingAppApiToken: ""
+  # The one LiteLLM key of the agents' "single" key mode (llm.agents.env.agentLitellmKeyMode), e.g. for a remote
+  # LiteLLM (llm.agents.env.litellmApiUrl). Not generated: empty unless set
+  litellmApiKey: ""
+  # The key of the upstream LiteLLM the bundled one chains to (llm.litellm.env.upstreamLitellmApiBase; only the bundled
+  # LiteLLM gets it). Not generated: empty unless set
+  upstreamLitellmApiKey: ""
   hasura:
     # Leave empty to generate a random secret on install (kept across upgrades); read it back with
     #   kubectl get secret nemesis-secrets -n <namespace> -o jsonpath='{.data.HASURA_ADMIN_SECRET}' | base64 -d
@@ -140,6 +146,9 @@ nemesis:
   # Data is deleted with its project. Days a new project keeps its data after its end date (at most 365); each
   # project can set its own
   defaultRawRetentionDays: "90"
+  # Within a project's life: days an agent run about no file or finding, and the content of a decided MCP action, are
+  # kept after they ended
+  defaultExpirationDays: "100"
 
 # ============================================
 # Monitoring Stack
@@ -275,14 +284,33 @@ llm:
       appId: agents
       config: agents-config
     env:
-      workflowRuntimeLogLevel: WARNING
-      workflowClientLogLevel: WARNING
+      # LiteLLM's address. Point it at a remote LiteLLM (then also set agentLitellmKeyMode "single" and
+      # credentials.litellmApiKey, that LiteLLM's key)
+      litellmApiUrl: "http://litellm:4000"
       maxBudget: "100"
       budgetDuration: 30d
-      dotnetAnalysisRunRequestLimit: "25"
-      dotnetAnalysisRunTokensLimit: "1000000"
       triageConsensusThreshold: "3"
       mcpMaxResults: "100"
+      # The agent runtime (env.example and docs/agents.md; not active until the agents are ported to it)
+      agentsPaused: "false"
+      agentsMaxConcurrentRuns: "4"
+      agentMaxDepth: "2"
+      agentMaxBatchSize: "1000"
+      agentMaxAttempts: "2"
+      agentSingleShotMaxRequests: "3"
+      agentSingleShotTimeoutSeconds: "60"
+      agentToolLoopMaxRequests: "30"
+      agentToolLoopMaxToolCalls: "50"
+      agentToolLoopTimeoutSeconds: "600"
+      agentMaxTotalTokens: "300000"
+      agentMaxConcurrentRuns: "2"
+      agentMaxRunsPerHour: "500"
+      agentMaxBudget: "10"
+      agentBudgetDuration: 30d
+      agentBreakerThreshold: "5"
+      agentLeaseSeconds: "120"
+      agentShutdownGraceSeconds: "8"
+      agentLitellmKeyMode: "auto"
       # Trace LLM calls to Phoenix (deployed with llm.enabled)
       phoenixEnabled: "false"
     resources:
@@ -304,6 +332,11 @@ llm:
       awsSecretAccessKey: ""
       awsSessionToken: ""
       awsRegionName: us-east-1
+      # The upstream LiteLLM's base URL (e.g. https://litellm.example.com/v1) for a model list that chains to it
+      # through os.environ/UPSTREAM_LITELLM_API_BASE (the key: credentials.upstreamLitellmApiKey). The chart's
+      # litellm-config is inline and serves Bedrock; this sets the environment only. Not used unless that config
+      # (or a model added in the LiteLLM UI) refers to it
+      upstreamLitellmApiBase: ""
     resources:
       requests:
         cpu: 100m
@@ -489,6 +522,10 @@ dapr:
     maxInterval: 60s
   # Pubsub prefetch counts (per component)
   pubsub:
+    # agents (llm.enabled): its own copy of finding_alert and workflow_completed, and mcp_action_decided; they only
+    # wake its dispatcher
+    agents:
+      prefetchCount: "25"
     files:
       # About 2x fileEnrichment.env.maxParallelWorkflows. KEDA's RabbitMQ scaler counts only messages still in the
       # queue, so a pod that prefetches more hides the backlog: a burst it holds never scales out, and new pods can't

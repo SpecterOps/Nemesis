@@ -53,6 +53,10 @@ def _raw(name: str, project_from: ProjectFrom = ProjectFrom.WRITER) -> Table:
 
 # Project data, in the order a project's rows are deleted: a row before the rows it refers to.
 _PROJECT_DATA = (
+    # The agents' runs (model input and output about the project's files and findings), then the batches that
+    # started them: before the files and findings they refer to
+    _raw("agent_runs"),
+    _raw("agent_batches"),
     _raw("findings", ProjectFrom.FILE),  # before its triage history: findings.triage_id points into it
     _raw("findings_triage_history", ProjectFrom.FINDING),
     # The MCP server's writes (queued, uploads awaiting their bytes, done): after the triage entries that point at them
@@ -97,6 +101,10 @@ _GLOBAL = (
     "yara_rules",
     "yara_ruleset",
     "agent_prompts",
+    # The agents themselves, what each spent and the global pause: no project's data
+    "agent_definitions",
+    "agent_spend",
+    "agent_global_pause",
     "alert_settings",
     "symbol_stores",
     # Dapr's own tables. dapr_state holds workflow state, which does contain project data: it is declared as a store

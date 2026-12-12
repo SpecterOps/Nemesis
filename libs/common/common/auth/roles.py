@@ -14,6 +14,7 @@ Grants of either kind add up.
 | Manager  | sees every project                                     | runs the project: people and dates; no data        |
 | Operator | signs in; works through their grants                   | works with the project's data                      |
 | Lead     | (none)                                                 | everything in the project, deleting its data too   |
+| Agent    | (none)                                                 | what the automated agents' service account does    |
 
 Every role is an explicit list of permissions, these included: nothing is given by rule. web-api writes them at
 every start as defined here, and they can't be changed or deleted: other permissions go in custom roles.
@@ -34,6 +35,7 @@ PM = "Pm"
 MANAGER = "Manager"
 OPERATOR = "Operator"
 LEAD = "Lead"
+AGENT = "Agent"
 
 
 @dataclass(frozen=True)
@@ -115,6 +117,27 @@ PROJECT_ROLES: tuple[SeededRole, ...] = (
         read_permissions()
         | {Permission.PROJECT_VIEW, Permission.PROJECT_MANAGE_TOOLS, Permission.PROJECT_MANAGE_DATES},
         retention_access=True,
+    ),
+    # For the automated agents' service account (triage-agent): what the built-in agents' triggered runs do. web-api
+    # gives it to that account in every project at the first start; an administrator confines the agents by revoking
+    # that grant and giving the role per project. Triggered triage runs where the account holds assistants:RunTriage.
+    SeededRole(
+        AGENT,
+        PROJECT,
+        "The automated agents' service account: reads files and findings, triages findings and annotates files",
+        frozenset(
+            {
+                Permission.FILES_LIST,
+                Permission.FILES_VIEW,
+                Permission.FILES_TAG,
+                Permission.FILES_ADD_TRANSFORM,
+                Permission.FINDINGS_LIST,
+                Permission.FINDINGS_VIEW,
+                Permission.FINDINGS_TRIAGE,
+                Permission.FINDINGS_CREATE,
+                Permission.ASSISTANTS_RUN_TRIAGE,
+            }
+        ),
     ),
 )
 
