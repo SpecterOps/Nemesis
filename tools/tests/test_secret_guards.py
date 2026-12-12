@@ -17,6 +17,13 @@ ZEROS = "0" * 40
 CLEAN_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
 
 
+def clean_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    """The environment without git's own variables: run from a git hook (GIT_DIR, GIT_INDEX_FILE), the tests' git
+    commands would otherwise act on the checkout being committed instead of their temporary repository."""
+    inherited = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    return {**inherited, **CLEAN_ENV, **(extra or {})}
+
+
 def git(repo: Path, *args: str) -> str:
     result = subprocess.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", *args],
@@ -24,7 +31,7 @@ def git(repo: Path, *args: str) -> str:
         capture_output=True,
         text=True,
         check=True,
-        env={**os.environ, **CLEAN_ENV},
+        env=clean_env(),
     )
     return result.stdout.strip()
 
@@ -43,7 +50,7 @@ def run(script: Path, repo: Path, *args: str, env: dict[str, str] | None = None)
         capture_output=True,
         text=True,
         check=False,
-        env={**os.environ, **CLEAN_ENV, **(env or {})},
+        env=clean_env(env),
     )
 
 

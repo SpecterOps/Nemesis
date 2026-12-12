@@ -463,13 +463,14 @@ def _entrypoint_identities(tmp_path: Path, script: Path, access: str, secret: st
     import signal
     import subprocess
 
-    if not shutil.which("sh") or not shutil.which("sha256sum"):
+    path = "/usr/bin:/bin"  # what the script runs with (macOS has no sha256sum there)
+    if not shutil.which("sh", path=path) or not shutil.which("sha256sum", path=path):
         pytest.skip("needs sh and sha256sum")
     config = tmp_path / "s3.json"
     text = script.read_text().replace("/etc/seaweedfs/s3.json", str(config)).replace('exec weed "$@"', "exit 0")
     run = tmp_path / "entrypoint.sh"
     run.write_text(text)
-    env = {"PATH": "/usr/bin:/bin", "S3_ACCESS_KEY": access, "S3_SECRET_KEY": secret, "S3_BUCKET": bucket}
+    env = {"PATH": path, "S3_ACCESS_KEY": access, "S3_SECRET_KEY": secret, "S3_BUCKET": bucket}
     # In its own process group, ended afterwards: the script leaves a background loop waiting for SeaweedFS
     process = subprocess.Popen(["sh", str(run)], env=env, start_new_session=True)
     try:

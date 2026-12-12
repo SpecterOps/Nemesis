@@ -448,14 +448,25 @@ def _resolved(tmp_path: Path, *args: str, seaweedfs: bool = True) -> dict:
     derived = {**envfile.s3_service_keys("seaweedfs", "a", "s"), "S3_PROXY_URL": "", "DAPR_TRUST_ANCHORS": "anchors"}
     settings = {**PLACEHOLDERS, **derived}
     env_file.write_text("\n".join(example) + "\n" + "".join(f"{k}={v}\n" for k, v in settings.items()))
-    proc = subprocess.run(
-        [DOCKER, "compose", "--env-file", str(env_file), *args, "config", "--format", "json"],
-        cwd=REPO, capture_output=True, text=True, check=False, env={"PATH": "/usr/bin:/bin:/usr/local/bin"},
-    )  # fmt: skip
+
+    def config(*profiles: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [DOCKER, "compose", "--env-file", str(env_file), *args, *profiles, "config", "--format", "json"],
+            cwd=REPO, capture_output=True, text=True, check=False, env={"PATH": "/usr/bin:/bin:/usr/local/bin"},
+        )  # fmt: skip
+
+    proc = config()
     if proc.returncode != 0 and "is not a docker command" in proc.stderr:
         pytest.skip("docker compose unavailable")
+    base_images = False
+    if proc.returncode != 0 and "as additional contexts" in proc.stderr:
+        # An older Compose resolves the python base images' build contexts (compose.base.yaml) only with their profile
+        proc, base_images = config("--profile", "build-only"), True
     assert proc.returncode == 0, proc.stderr
-    return json.loads(proc.stdout)
+    resolved = json.loads(proc.stdout)
+    if base_images:  # built, never run: not part of what the tests check
+        resolved["services"] = {n: s for n, s in resolved["services"].items() if not n.startswith("python-base-")}
+    return resolved
 
 
 @pytest.mark.skipif(DOCKER is None, reason="docker unavailable")

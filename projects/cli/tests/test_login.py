@@ -390,7 +390,7 @@ def submit_at_terminal(monkeypatch, server, answer, *args):
         patch("nemesis_cli.main.click.prompt", side_effect=prompt),
         patch("nemesis_cli.main.click.confirm", side_effect=confirm),
     ):
-        result = CliRunner().invoke(cli, ["submit", "/etc/hostname", "-h", HOST, "--project", "p", *args])
+        result = CliRunner().invoke(cli, ["submit", __file__, "-h", HOST, "--project", "p", *args])
     return result, offered, submit_main
 
 

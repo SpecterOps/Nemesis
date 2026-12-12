@@ -217,7 +217,8 @@ def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
     release = commands.choices["release"]
     release.add_argument(
         "--date",
-        default=datetime.datetime.now(datetime.UTC).date().isoformat(),
+        # timezone.utc, not datetime.UTC: the versions hook runs under the system python3, which may be 3.10
+        default=datetime.datetime.now(datetime.timezone.utc).date().isoformat(),  # noqa: UP017
         help="the release date (YYYY-MM-DD, default today in UTC)",
     )
     commands.add_parser("set", help="write a version everywhere").add_argument("version")
