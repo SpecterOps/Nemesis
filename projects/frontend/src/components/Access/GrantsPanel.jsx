@@ -14,7 +14,7 @@ import { Badge, Button, cellClass, headClass, linkClass, useAction, useConfirm, 
 /** @typedef {import('./access').Role} Role */
 
 /** @type {Record<import('./access').GrantStatus, 'green' | 'blue' | 'gray'>} */
-const STATUS_TONES = { current: 'green', scheduled: 'blue', ended: 'gray', revoked: 'gray' };
+export const STATUS_TONES = { current: 'green', scheduled: 'blue', ended: 'gray', revoked: 'gray' };
 
 // What the "In retention" column says about a grant
 const RETENTION_HELP =
@@ -156,8 +156,8 @@ const GrantsPanel = ({ project, projectEnd = null, manage, onChanged }) => {
                     <td className={`${cellClass} text-right whitespace-nowrap space-x-2`}>
                       {actionable && (
                         <>
-                          <Button size="sm" disabled={action.busy} onClick={() => setEditing(g)} aria-label={`Change the grant of ${subjectLabel(g.subject)}`}>Change</Button>
-                          <Button size="sm" kind="danger" disabled={action.busy} onClick={() => void revoke(g)} aria-label={`Revoke the grant of ${subjectLabel(g.subject)}`}>Revoke</Button>
+                          <Button size="sm" disabled={action.busy} onClick={() => setEditing(g)} aria-label={`Edit the grant of ${subjectLabel(g.subject)}`}>Edit</Button>
+                          <Button size="sm" kind="subtleDanger" disabled={action.busy} onClick={() => void revoke(g)} aria-label={`Revoke the grant of ${subjectLabel(g.subject)}`}>Revoke</Button>
                         </>
                       )}
                     </td>

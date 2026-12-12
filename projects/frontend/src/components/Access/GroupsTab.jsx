@@ -64,7 +64,7 @@ const Members = ({ group, onChange }) => {
           <li key={m.id} className="flex items-center justify-between text-sm text-gray-900 dark:text-gray-100">
             <span>{personLabel(m)}</span>
             {!synced && (
-              <Button size="sm" kind="danger" disabled={action.busy} onClick={() => void change('DELETE', m.id)} aria-label={`Remove ${m.username}`}>
+              <Button size="sm" kind="subtleDanger" disabled={action.busy} onClick={() => void change('DELETE', m.id)} aria-label={`Remove ${m.username}`}>
                 Remove
               </Button>
             )}
@@ -203,7 +203,7 @@ const GroupsTab = () => {
                     >
                       Edit
                     </Button>
-                    <Button size="sm" kind="danger" disabled={action.busy} onClick={() => void remove(g)} aria-label={`Delete ${g.name}`}>Delete</Button>
+                    <Button size="sm" kind="subtleDanger" disabled={action.busy} onClick={() => void remove(g)} aria-label={`Delete ${g.name}`}>Delete</Button>
                   </div>
                 </div>
               )}

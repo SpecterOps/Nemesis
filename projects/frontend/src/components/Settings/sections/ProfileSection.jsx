@@ -63,7 +63,7 @@ export const ProfileSection = () => {
   const user = useCurrentUser();
   const { logout } = useAuth();
   return (
-    <Panel icon={User} title={user.display_name || user.username} description="Your Nemesis account" actions={<Button icon={LogOut} onClick={() => void logout()}>Sign out</Button>}>
+    <Panel icon={User} title={user.display_name || user.username} description="Your Nemesis account." actions={<Button icon={LogOut} onClick={() => void logout()}>Sign out</Button>}>
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm text-gray-900 dark:text-gray-100">
         <dt className="text-gray-500 dark:text-gray-400">Username</dt><dd>{user.username}</dd>
         <dt className="text-gray-500 dark:text-gray-400">System role</dt><dd>{user.role ?? 'None'}</dd>
@@ -81,5 +81,5 @@ export const ProfileSection = () => {
 };
 
 export const PasswordSection = () => (
-  <Panel title="Password" icon={Lock} description="Changing it signs out your other sessions"><ChangePassword /></Panel>
+  <Panel title="Password" icon={Lock} description="Changing it signs out your other sessions."><ChangePassword /></Panel>
 );

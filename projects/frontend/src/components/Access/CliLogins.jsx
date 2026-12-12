@@ -55,7 +55,7 @@ const CliLogins = () => {
                   <td className={cellClass}>{formatDate(l.last_used_at)}</td>
                   <td className={cellClass}>{formatDate(l.expires_at)}</td>
                   <td className={`${cellClass} text-right`}>
-                    <Button size="sm" kind="danger" disabled={action.busy} onClick={() => void revoke(l)}>Sign out</Button>
+                    <Button size="sm" kind="subtleDanger" disabled={action.busy} onClick={() => void revoke(l)}>Sign out</Button>
                   </td>
                 </tr>
               ))}

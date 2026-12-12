@@ -27,7 +27,6 @@ from common.auth.permissions import Permission
 from common.auth.tokens import TokenKind
 from common.object_keys import ProjectClosedError
 from common.project_gate import is_closed_project_error
-from common.projects import DEFAULT_PROJECT_ID
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp_pg import API_URL, OWNER_URL, needs_postgres
 from narrow_roles import OPERATOR_NO_APPROVALS
@@ -750,6 +749,8 @@ def test_nemesis_api_may_add_a_tag_name(pg):
 
 def test_the_checks_refuse_unknown_values():
     with owner() as conn:
+        # The project a new deployment starts with: its id is random
+        (project_id,) = conn.execute("SELECT id FROM projects WHERE name = 'default'").fetchone()
         base = (
             "t",
             "{}",
@@ -758,7 +759,7 @@ def test_the_checks_refuse_unknown_values():
             "u",
             "user",
             "session",
-            str(DEFAULT_PROJECT_ID),
+            str(project_id),
             "approve",
             "pending",
         )

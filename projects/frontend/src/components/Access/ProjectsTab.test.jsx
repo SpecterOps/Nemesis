@@ -95,11 +95,16 @@ const fill = (label, value, inside) =>
 
 const RAW = 'Keep data for (days after the end)';
 
-/** Open a project's details, on the tab named. @param {string} tab @param {string} [name] */
-const openDetails = async (tab, name = 'alpha') => {
+/** Open a project's page from the list. @param {string} [name] */
+const openDetails = async (name = 'alpha') => {
   await userEvent.click(await screen.findByRole('button', { name: `Details of ${name}` }));
-  if (tab !== 'Access') await userEvent.click(screen.getByRole('tab', { name: tab }));
 };
+
+/** The cards of the project page shown under its header, in order */
+const parts = () => ['Access', 'Tools', 'Alerts', 'History', 'Delete project data'].filter((name) => screen.queryByRole('region', { name }));
+
+/** The always-open form of the project's name and dates */
+const settingsForm = () => screen.queryByRole('form', { name: 'Project settings' });
 
 /** The dialog opened on a project's page, if any */
 const over = () => screen.queryByRole('dialog');
@@ -145,7 +150,7 @@ describe('the list', () => {
   it('opens the project whose id is in its address', async () => {
     serve([project()]);
     render(<ProjectsTab />, '/settings/projects/id-alpha');
-    await screen.findByRole('tab', { name: 'Access' });
+    await screen.findByRole('region', { name: 'Access' });
     screen.getByRole('heading', { name: 'alpha' });
     // The project's page stands in place of the list
     assert.equal(screen.queryByRole('button', { name: 'Details of alpha' }), null);
@@ -154,7 +159,7 @@ describe('the list', () => {
   it('keeps a renamed project open at the same address, under its new name', async () => {
     serve([project({ id: 'id-alpha', name: 'renamed' })]);
     render(<ProjectsTab />, '/settings/projects/id-alpha');
-    await screen.findByRole('tab', { name: 'Access' });
+    await screen.findByRole('region', { name: 'Access' });
     screen.getByRole('heading', { name: 'renamed' });
   });
 
@@ -172,11 +177,21 @@ describe('the list', () => {
     screen.getByRole('button', { name: 'Details of alpha' });
   });
 
+  it("marks the user's active project, and only that one", async () => {
+    serve([project(), project({ name: 'beta' })]);
+    render(<ProjectsTab />);
+    const alpha = /** @type {HTMLElement} */ ((await screen.findByRole('button', { name: 'Details of alpha' })).closest('li'));
+    const beta = /** @type {HTMLElement} */ (screen.getByRole('button', { name: 'Details of beta' }).closest('li'));
+    within(alpha).getByText('Active project');
+    assert.equal(within(beta).queryByText('Active project'), null);
+  });
+
   it('shows each project with its phase, end date and the date its data is deleted', async () => {
     serve([project(), project({ name: 'old', phase: 'retention', ends_at: at(-5), raw_expunge_at: at(85) })]);
     render(<ProjectsTab />);
     const alpha = /** @type {HTMLElement} */ ((await screen.findByText('alpha')).closest('li'));
-    within(alpha).getByText('Active');
+    await userEvent.hover(within(alpha).getByText('Open'));
+    await screen.findByText('The project takes new data until its end date.');
     within(alpha).getByText(`Ends ${formatDay(at(30))} · Data to be deleted ${formatDay(at(120))} · Your access ends ${formatDay(at(30))}`);
     const old = /** @type {HTMLElement} */ (screen.getByText('old').closest('li'));
     within(old).getByText('Ended, in retention');
@@ -197,27 +212,31 @@ describe('the list', () => {
     const row = /** @type {HTMLElement} */ ((await screen.findByText('alpha')).closest('li'));
     within(row).getByText('Deleting data');
     within(row).getByText(`Ended ${formatDay(at(-100))} · Data being deleted now`);
-    await openDetails('Settings');
-    assert.equal(within(row).queryByRole('button', { name: 'Edit name and dates' }), null);
-    assert.equal(within(row).queryByRole('button', { name: 'Delete project data now' }), null);
-    assert.equal(within(row).queryByRole('button', { name: 'Delete project' }), null);
+    await openDetails();
+    assert.equal(settingsForm(), null);
+    assert.equal(screen.queryByRole('button', { name: 'Delete project data now' }), null);
+    assert.equal(screen.queryByRole('button', { name: 'Delete project' }), null);
   });
 });
 
-describe("a project's tabs", () => {
-  it('have addresses: a tab opens from its address, and choosing another changes it', async () => {
+describe("a project's page", () => {
+  it('shows its name and dates, then access, tools, alerts and history, and last deleting its data, with no tabs', async () => {
     serve([project()]);
-    render(<ProjectsTab />, '/settings/projects/id-alpha/history');
-    assert.equal((await screen.findByRole('tab', { name: 'History' })).getAttribute('aria-selected'), 'true');
-    await userEvent.click(screen.getByRole('tab', { name: 'Settings' }));
-    assert.equal(address(), '/settings/projects/id-alpha/settings');
-    assert.equal(screen.getByRole('tab', { name: 'Settings' }).getAttribute('aria-selected'), 'true');
+    render(<ProjectsTab />, '/settings/projects/id-alpha');
+    await screen.findByRole('region', { name: 'Access' });
+    screen.getByRole('region', { name: 'alpha' });
+    assert.ok(settingsForm());
+    assert.deepEqual(parts(), ['Access', 'Tools', 'Alerts', 'History', 'Delete project data']);
+    assert.equal(screen.queryByRole('tab'), null);
   });
 
-  it('open on the first tab for a tab the user may not see, or an unknown one', async () => {
+  it('scrolls to the part named in its address', async () => {
     serve([project()]);
-    render(<ProjectsTab />, '/settings/projects/id-alpha/nope');
-    assert.equal((await screen.findByRole('tab', { name: 'Access' })).getAttribute('aria-selected'), 'true');
+    const spy = vi.spyOn(HTMLElement.prototype, 'scrollIntoView');
+    render(<ProjectsTab />, '/settings/projects/id-alpha/history');
+    await screen.findByRole('region', { name: 'History' });
+    await waitFor(() => assert.deepEqual(spy.mock.contexts.map((el) => /** @type {HTMLElement} */ (el).id), ['project-history']));
+    spy.mockRestore();
   });
 });
 
@@ -225,11 +244,11 @@ describe('the active project', () => {
   it("is made active from a project's page, which says when it already is", async () => {
     serve([project(), project({ name: 'beta' })]);
     render(<ProjectsTab />, '/settings/projects/id-beta');
-    await userEvent.click(await screen.findByRole('button', { name: 'Make active project' }));
+    await userEvent.click(await screen.findByRole('button', { name: '(Make active project)' }));
     assert.deepEqual(setProjectId.mock.calls, [['id-beta']]);
     me.active = 'id-beta';
     render(<ProjectsTab />, '/settings/projects/id-beta');
-    await screen.findByText(/This is your active project/);
+    await screen.findByText('(active)');
   });
 
   it('is not offered for a project the user only sees the details of', async () => {
@@ -237,16 +256,16 @@ describe('the active project', () => {
     serve([project({ name: 'gamma', permissions: [] })]);
     render(<ProjectsTab />, '/settings/projects/id-gamma');
     await screen.findByRole('heading', { name: 'gamma' });
-    assert.equal(screen.queryByRole('button', { name: 'Make active project' }), null);
+    assert.equal(screen.queryByRole('button', { name: '(Make active project)' }), null);
   });
 });
 
 describe('a project\'s details', () => {
-  it('shows access, tools, settings and history to those who may see the project', async () => {
+  it('shows settings, access, tools and history to those who may see the project', async () => {
     serve([project()]);
     render(<ProjectsTab />);
-    await openDetails('Access');
-    assert.deepEqual(screen.getAllByRole('tab').map((t) => t.textContent), ['Access', 'Tools', 'Settings', 'History']);
+    await openDetails();
+    assert.deepEqual(parts(), ['Access', 'Tools', 'Alerts', 'History', 'Delete project data']);
   });
 
   it('shows a project without access to those who see every project: its details, read-only, marked', async () => {
@@ -257,29 +276,30 @@ describe('a project\'s details', () => {
     assert.equal(within(other).getByText('Details only').title, "You see this project's details, not its data");
     const alpha = /** @type {HTMLElement} */ (screen.getByRole('button', { name: 'Details of alpha' }).closest('li'));
     assert.equal(within(alpha).queryByText('Details only'), null);
-    await openDetails('Access', 'other');
-    for (const tab of ['Access', 'Tools', 'Settings', 'History']) screen.getByRole('tab', { name: tab });
-    assert.equal(screen.queryByRole('button', { name: /Give access|Change the grant|Revoke/ }), null);
-    await userEvent.click(screen.getByRole('tab', { name: 'Settings' }));
-    assert.equal(screen.queryByRole('button', { name: /Edit name and dates|Delete project data now/ }), null);
+    await openDetails('other');
+    assert.deepEqual(parts(), ['Access', 'Tools', 'Alerts', 'History']);
+    assert.equal(screen.queryByRole('button', { name: /Give access|Edit the grant|Revoke/ }), null);
+    assert.equal(settingsForm(), null);
+    assert.equal(screen.queryByRole('button', { name: 'Delete project data now' }), null);
   });
 
   it('shows nothing of a project without access to anyone else', async () => {
     me.system = ['projects:ManageGlobalAccess'];
     serve([project({ name: 'other', permissions: [], access_ends_at: null })]);
     render(<ProjectsTab />);
-    await openDetails('Settings', 'other');
-    assert.deepEqual(screen.getAllByRole('tab').map((t) => t.textContent), ['Settings']);
+    await openDetails('other');
+    assert.deepEqual(parts(), []);
+    screen.getByText('Data kept for');
   });
 
   it('lists the projects whose data is gone to those who see every project, read-only', async () => {
     me.system = ['projects:ViewAll'];
     serve([project({ name: 'gone', phase: 'raw_expunged', permissions: [], access_ends_at: null })]);
     render(<ProjectsTab />);
-    await openDetails('Access', 'gone');
+    await openDetails('gone');
     const paths = vi.mocked(apiJson).mock.calls.map(([path]) => path);
     assert.ok(paths.includes('/api/projects?include_closed=true'));
-    for (const tab of ['Access', 'Tools', 'Settings', 'History']) screen.getByRole('tab', { name: tab });
+    assert.deepEqual(parts(), ['Access', 'Tools', 'Alerts', 'History']);
     assert.equal(screen.queryByRole('button', { name: /Give access|Delete project data now|Save/ }), null);
   });
 
@@ -294,7 +314,7 @@ describe('a project\'s details', () => {
   it('opens them on a page of their own, with its address and a way back to the list', async () => {
     serve([project()]);
     render(<ProjectsTab />);
-    await openDetails('Access');
+    await openDetails();
     assert.equal(address(), '/settings/projects/id-alpha');
     assert.equal(screen.queryByRole('dialog'), null);
     screen.getByRole('heading', { name: 'alpha' });
@@ -302,15 +322,15 @@ describe('a project\'s details', () => {
     await userEvent.click(screen.getByRole('button', { name: 'All projects' }));
     assert.equal(address(), '/settings/projects');
     await screen.findByRole('button', { name: 'Details of alpha' });
-    assert.equal(screen.queryByRole('tab', { name: 'Access' }), null);
+    assert.equal(screen.queryByRole('region', { name: 'Access' }), null);
   });
 
   it('lets someone who manages the dates change them but not delete the data', async () => {
     me.system = [];
     serve([project({ permissions: ['project:View', 'project:ManageDates'] })]);
     render(<ProjectsTab />);
-    await openDetails('Settings');
-    screen.getByRole('button', { name: 'Edit name and dates' });
+    await openDetails();
+    assert.ok(settingsForm());
     assert.equal(screen.queryByRole('button', { name: 'Delete project data now' }), null);
     screen.getByText(/not bring the data's deletion forward/);
   });
@@ -319,20 +339,20 @@ describe('a project\'s details', () => {
     me.system = [];
     serve([project({ permissions: ['project:View', 'project:DeleteData'] })]);
     render(<ProjectsTab />);
-    await openDetails('Settings');
+    await openDetails();
     screen.getByRole('button', { name: 'Delete project data now' });
-    assert.equal(screen.queryByRole('button', { name: 'Edit name and dates' }), null);
+    assert.equal(settingsForm(), null);
   });
 
   it('offers no date changes without the permission for them', async () => {
     me.system = [];
     serve([project({ permissions: ['project:View', 'files:List'] })]);
     render(<ProjectsTab />);
-    await openDetails('Settings');
+    await openDetails();
     screen.getByText('Data kept for');
     // How long the anonymized records are kept is the same for every project: not shown here
     assert.equal(screen.queryByText(/Anonymized records/), null);
-    assert.equal(screen.queryByRole('button', { name: 'Edit name and dates' }), null);
+    assert.equal(settingsForm(), null);
     assert.equal(screen.queryByRole('button', { name: 'Delete project data now' }), null);
   });
 
@@ -343,7 +363,7 @@ describe('a project\'s details', () => {
     ];
     serve([project()], () => tools, { '/api/projects/id-alpha/tools': tools, '/api/workspaces': CATALOGUE });
     render(<ProjectsTab />);
-    await openDetails('Tools');
+    await openDetails();
     const assistants = await screen.findByRole('checkbox', { name: /AI assistants/ });
     // A boxed section per workspace, each tool saying what it does
     const section = screen.getByRole('region', { name: 'File Triage' });
@@ -361,7 +381,7 @@ describe('a project\'s details', () => {
     const tools = [{ name: 'files', title: 'Files', workspace: 'file_triage', enabled: true, enabled_globally: true, sends_data_out: false }];
     serve([project({ permissions: ['project:View'] })], undefined, { '/api/projects/id-alpha/tools': tools, '/api/workspaces': CATALOGUE });
     render(<ProjectsTab />);
-    await openDetails('Tools');
+    await openDetails();
     assert.equal(/** @type {HTMLInputElement} */ (await screen.findByRole('checkbox', { name: /Files/ })).disabled, true);
   });
 });
@@ -394,7 +414,7 @@ describe('creating a project', () => {
     await screen.findByRole('heading', { name: 'beta' });
     assert.equal(screen.queryByRole('dialog'), null);
     assert.equal(address(), '/settings/projects/id-beta');
-    screen.getByRole('tab', { name: 'Access' });
+    screen.getByRole('region', { name: 'Access' });
     assert.equal(screen.getByRole('status').textContent, 'Created the project beta.');
   });
 
@@ -431,7 +451,36 @@ describe('creating a project', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Create' }));
     await waitFor(() => assert.equal(sent.length, 1));
     assert.equal(sent[0].body.lead, 'u1');
-    assert.deepEqual(sent[0].body.tools, { files: false, assistants: false });
+    assert.deepEqual(sent[0].body.tools, { alerts: false, files: false, assistants: false });
+  });
+
+  it('starts on "No alerts", first in the list, in step with the Alert notifications box in the tools', async () => {
+    const workspaces = [{
+      name: 'outbound', title: 'External integrations', tools: [
+        { name: 'alerts', title: 'Alert notifications', description: 'Send alerts', default_in_project: false, sends_data_out: true, enabled: true },
+      ],
+    }];
+    serve([], undefined, { '/api/workspaces': workspaces, '/api/projects/alert-destination-options': [{ provider: 'discord', label: 'Discord', servers: [], modes: [] }] });
+    render(<ProjectsTab />);
+    await addProject();
+    const box = /** @type {HTMLInputElement} */ (await screen.findByRole('checkbox', { name: /Alert notifications/ }));
+    const where = /** @type {HTMLSelectElement} */ (screen.getByLabelText('Send finding alerts to'));
+    assert.deepEqual([...where.options].map((o) => o.text), ['No alerts', "The deployment's alert channels", 'Discord']);
+    assert.equal(where.options[where.selectedIndex].text, 'No alerts');
+    assert.equal(box.checked, false);
+    fireEvent.change(where, { target: { value: '' } });
+    assert.equal(box.checked, true);
+    fireEvent.change(where, { target: { value: where.options[0].value } });
+    assert.equal(box.checked, false);
+    await userEvent.click(box);
+    assert.equal(where.options[where.selectedIndex].text, "The deployment's alert channels");
+    await userEvent.click(box);
+    assert.equal(where.options[where.selectedIndex].text, 'No alerts');
+    fill('Name', 'beta');
+    await userEvent.click(screen.getByRole('button', { name: 'Create' }));
+    await waitFor(() => assert.equal(sent.length, 1));
+    assert.deepEqual(sent[0].body.tools, { alerts: false });
+    assert.equal(sent[0].body.alert_destination, undefined);
   });
 
   it('sends an alert destination when one is chosen, and none otherwise', async () => {
@@ -530,10 +579,10 @@ describe('creating a project', () => {
       method: 'POST',
       body: {
         name: 'beta', description: 'Second', starts_at: startOfDay(day(3)), ends_at: endOfDay(day(30)),
-        raw_retention_days: 90, lead: undefined, tools: undefined, alert_destination: undefined,
+        raw_retention_days: 90, lead: undefined, tools: { alerts: false }, alert_destination: undefined,
       },
     });
-    assert.deepEqual(Object.keys(JSON.parse(JSON.stringify(sent[0].body))), ['name', 'description', 'starts_at', 'ends_at', 'raw_retention_days']);
+    assert.deepEqual(Object.keys(JSON.parse(JSON.stringify(sent[0].body))), ['name', 'description', 'starts_at', 'ends_at', 'raw_retention_days', 'tools']);
     await waitFor(() => assert.equal(screen.queryByRole('dialog'), null));
     assert.equal(reloadProjects.mock.calls.length, 1);
   });
@@ -673,20 +722,24 @@ describe('creating a project', () => {
 });
 
 describe('changing the dates', () => {
+  /** The project's page, at its always-open settings form */
   const open = async () => {
     render(<ProjectsTab />);
-    await openDetails('Settings');
-    await userEvent.click(await screen.findByRole('button', { name: 'Edit name and dates' }));
-    return /** @type {HTMLElement} */ (over());
+    await openDetails();
+    const form = /** @type {HTMLElement} */ (settingsForm());
+    await userEvent.click(within(form).getByRole('button', { name: 'Edit' }));
+    return form;
   };
+  /** @param {HTMLElement} form */
+  const save = (form) => userEvent.click(within(form).getByRole('button', { name: 'Save' }));
 
   it('saves only what changed, without asking, while the data stays', async () => {
     serve([project()]);
-    const dialog = await open();
-    assert.equal(/** @type {HTMLInputElement} */ (within(dialog).getByLabelText('End date')).value, day(30));
-    fill('End date', day(60), dialog);
-    fill(RAW, '30', dialog);
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    const form = await open();
+    assert.equal(/** @type {HTMLInputElement} */ (within(form).getByLabelText('End date')).value, day(30));
+    fill('End date', day(60), form);
+    fill(RAW, '30', form);
+    await save(form);
 
     await waitFor(() => assert.equal(sent.length, 1));
     assert.deepEqual(sent[0], {
@@ -694,53 +747,65 @@ describe('changing the dates', () => {
       method: 'PATCH',
       body: { ends_at: endOfDay(day(60)), raw_retention_days: 30 },
     });
-    await waitFor(() => assert.equal(over(), null));
-    assert.equal(reloadProjects.mock.calls.length, 1);
+    assert.equal(over(), null);
+    await waitFor(() => assert.equal(reloadProjects.mock.calls.length, 1));
+  });
+
+  it('is locked until Edit, then saved once something changed or put back with Cancel', async () => {
+    serve([project()]);
+    render(<ProjectsTab />);
+    await openDetails();
+    const form = /** @type {HTMLElement} */ (settingsForm());
+    const end = /** @type {HTMLInputElement} */ (within(form).getByLabelText('End date'));
+    assert.equal(end.disabled, true);
+    assert.equal(within(form).queryByRole('button', { name: 'Save' }), null);
+    await userEvent.click(within(form).getByRole('button', { name: 'Edit' }));
+    assert.equal(end.disabled, false);
+    const saveButton = /** @type {HTMLButtonElement} */ (within(form).getByRole('button', { name: 'Save' }));
+    assert.equal(saveButton.disabled, true);
+    fill('End date', day(60), form);
+    assert.equal(saveButton.disabled, false);
+    await userEvent.click(within(form).getByRole('button', { name: 'Cancel' }));
+    assert.equal(end.value, day(30));
+    assert.equal(end.disabled, true);
+    assert.equal(sent.length, 0);
   });
 
   it('moves the start date, sending the start of the chosen day, and leaves the end where it is', async () => {
     serve([project()]);
-    const dialog = await open();
-    assert.equal(/** @type {HTMLInputElement} */ (within(dialog).getByLabelText('Start date')).value, day(-10));
-    fill('Start date', day(5), dialog);
-    assert.equal(/** @type {HTMLInputElement} */ (within(dialog).getByLabelText('End date')).value, day(30));
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    const form = await open();
+    assert.equal(/** @type {HTMLInputElement} */ (within(form).getByLabelText('Start date')).value, day(-10));
+    fill('Start date', day(5), form);
+    assert.equal(/** @type {HTMLInputElement} */ (within(form).getByLabelText('End date')).value, day(30));
+    await save(form);
 
     await waitFor(() => assert.equal(sent.length, 1));
     assert.deepEqual(sent[0].body, { starts_at: startOfDay(day(5)) });
-    await waitFor(() => assert.equal(over(), null));
   });
 
   it('refuses a missing start date, and an end date before the start', async () => {
     serve([project()]);
-    const dialog = await open();
-    fill('Start date', '', dialog);
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
-    within(dialog).getByText('Choose a start date.');
-    fill('Start date', day(40), dialog);
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
-    within(dialog).getByText("The end date can't be before the start date.");
-    fill('End date', day(40), dialog);
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    const form = await open();
+    fill('Start date', '', form);
+    await save(form);
+    within(form).getByText('Choose a start date.');
+    fill('Start date', day(40), form);
+    await save(form);
+    within(form).getByText("The end date can't be before the start date.");
+    fill('End date', day(40), form);
+    await save(form);
     await waitFor(() => assert.equal(sent.length, 1));
     assert.deepEqual(sent[0].body, { starts_at: startOfDay(day(40)), ends_at: endOfDay(day(40)) });
   });
 
-  it('sends nothing when nothing changed', async () => {
-    serve([project()]);
-    const dialog = await open();
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
-    await waitFor(() => assert.equal(over(), null));
-    assert.equal(sent.length, 0);
-  });
-
   it('asks for the project name before saving dates that delete the data now', async () => {
     serve([project()]);
-    const dialog = await open();
-    fill('End date', day(-2), dialog);
-    fill(RAW, '1', dialog);
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    const form = await open();
+    fill('End date', day(-2), form);
+    fill(RAW, '1', form);
+    await save(form);
 
+    const dialog = /** @type {HTMLElement} */ (over());
     within(dialog).getByText(/Saving deletes it now/);
     assert.equal(sent.length, 0);
     const confirm = /** @type {HTMLButtonElement} */ (within(dialog).getByRole('button', { name: 'Save and delete data' }));
@@ -757,39 +822,41 @@ describe('changing the dates', () => {
 
   it('goes back to the dates, saving nothing, when the confirmation is cancelled', async () => {
     serve([project()]);
-    const dialog = await open();
-    fill('End date', day(-2), dialog);
-    fill(RAW, '0', dialog);
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
-    assert.equal(/** @type {HTMLInputElement} */ (within(dialog).getByLabelText('End date')).value, day(-2));
+    const form = await open();
+    fill('End date', day(-2), form);
+    fill(RAW, '0', form);
+    await save(form);
+    await userEvent.click(within(/** @type {HTMLElement} */ (over())).getByRole('button', { name: 'Cancel' }));
+    assert.equal(over(), null);
+    assert.equal(/** @type {HTMLInputElement} */ (within(form).getByLabelText('End date')).value, day(-2));
     assert.equal(sent.length, 0);
   });
 
   it('refuses a missing end date and bad retention periods', async () => {
     serve([project()]);
-    const dialog = await open();
-    fill('End date', '', dialog);
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
-    within(dialog).getByText('Choose an end date.');
-    fill('End date', day(30), dialog);
-    fill(RAW, '', dialog);
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
-    within(dialog).getByText('Enter how long to keep the data as a whole number of days.');
-    fill(RAW, '500', dialog);
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
-    within(dialog).getByText("The data can't be kept for more than 365 days, the time its anonymized records are kept.");
+    const form = await open();
+    fill('End date', '', form);
+    await save(form);
+    within(form).getByText('Choose an end date.');
+    fill('End date', day(30), form);
+    fill(RAW, '', form);
+    await save(form);
+    within(form).getByText('Enter how long to keep the data as a whole number of days.');
+    fill(RAW, '500', form);
+    await save(form);
+    within(form).getByText("The data can't be kept for more than 365 days, the time its anonymized records are kept.");
     assert.equal(sent.length, 0);
   });
 
-  it("shows the server's 409 and keeps the dialog open", async () => {
+  it("shows the server's 409 and keeps what was typed", async () => {
     serve([project()], () => {
       throw refusal(409, "The project's data is being deleted; its dates can no longer change");
     });
-    const dialog = await open();
-    fill(RAW, '30', dialog);
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
-    await within(dialog).findByText("Couldn't save alpha. The project's data is being deleted; its dates can no longer change.");
+    const form = await open();
+    fill(RAW, '30', form);
+    await save(form);
+    await within(form).findByText("Couldn't save alpha. The project's data is being deleted; its dates can no longer change.");
+    assert.equal(/** @type {HTMLInputElement} */ (within(form).getByLabelText(RAW)).value, '30');
     assert.equal(sent.length, 1);
   });
 });
@@ -797,67 +864,69 @@ describe('changing the dates', () => {
 describe('renaming', () => {
   const open = async () => {
     render(<ProjectsTab />);
-    await openDetails('Settings');
-    await userEvent.click(await screen.findByRole('button', { name: 'Edit name and dates' }));
-    return /** @type {HTMLElement} */ (over());
+    await openDetails();
+    const form = /** @type {HTMLElement} */ (settingsForm());
+    await userEvent.click(within(form).getByRole('button', { name: 'Edit' }));
+    return form;
   };
+  /** @param {HTMLElement} form */
+  const save = (form) => userEvent.click(within(form).getByRole('button', { name: 'Save' }));
 
   it('sends the new name alone, to the project by its id', async () => {
     serve([project()]);
-    const dialog = await open();
-    assert.equal(/** @type {HTMLInputElement} */ (within(dialog).getByLabelText('Name')).value, 'alpha');
-    fill('Name', ' alpha-2 ', dialog);
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    const form = await open();
+    assert.equal(/** @type {HTMLInputElement} */ (within(form).getByLabelText('Name')).value, 'alpha');
+    fill('Name', ' alpha-2 ', form);
+    await save(form);
     await waitFor(() => assert.equal(sent.length, 1));
     assert.deepEqual(sent[0], { path: '/api/projects/id-alpha', method: 'PATCH', body: { name: 'alpha-2' } });
-    await waitFor(() => assert.equal(over(), null));
     // The project picker elsewhere shows the new name too
-    assert.equal(reloadProjects.mock.calls.length, 1);
+    await waitFor(() => assert.equal(reloadProjects.mock.calls.length, 1));
   });
 
   it('renames and moves the dates in one request', async () => {
     serve([project()]);
-    const dialog = await open();
-    fill('Name', 'alpha-2', dialog);
-    fill('End date', day(60), dialog);
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    const form = await open();
+    fill('Name', 'alpha-2', form);
+    fill('End date', day(60), form);
+    await save(form);
     await waitFor(() => assert.equal(sent.length, 1));
     assert.deepEqual(sent[0].body, { name: 'alpha-2', ends_at: endOfDay(day(60)) });
   });
 
   it('confirms with the current name when the new dates delete the data now', async () => {
     serve([project()]);
-    const dialog = await open();
-    fill('Name', 'alpha-2', dialog);
-    fill('End date', day(-2), dialog);
-    fill(RAW, '1', dialog);
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
-    await userEvent.type(within(dialog).getByLabelText(/to confirm/), 'alpha{Enter}');
+    const form = await open();
+    fill('Name', 'alpha-2', form);
+    fill('End date', day(-2), form);
+    fill(RAW, '1', form);
+    await save(form);
+    await userEvent.type(within(/** @type {HTMLElement} */ (over())).getByLabelText(/to confirm/), 'alpha{Enter}');
     await waitFor(() => assert.equal(sent.length, 1));
     assert.deepEqual(sent[0].body, { name: 'alpha-2', ends_at: endOfDay(day(-2)), raw_retention_days: 1, confirm_name: 'alpha' });
   });
 
   it('refuses an empty name and one with a slash', async () => {
     serve([project()]);
-    const dialog = await open();
-    fill('Name', '  ', dialog);
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
-    within(dialog).getByText('Enter a name.');
-    fill('Name', 'a/b', dialog);
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
-    within(dialog).getByText("A project name can't contain a slash (/).");
+    const form = await open();
+    fill('Name', '  ', form);
+    await save(form);
+    within(form).getByText('Enter a name.');
+    fill('Name', 'a/b', form);
+    await save(form);
+    within(form).getByText("A project name can't contain a slash (/).");
     assert.equal(sent.length, 0);
   });
 
-  it("shows the server's 409 when another project has the name, and keeps the dialog open", async () => {
+  it("shows the server's 409 when another project has the name, and keeps the name typed", async () => {
     serve([project()], () => {
       throw refusal(409, 'A project named beta already exists');
     });
-    const dialog = await open();
-    fill('Name', 'beta', dialog);
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
-    await within(dialog).findByText("Couldn't save alpha. A project named beta already exists.");
-    assert.equal(/** @type {HTMLInputElement} */ (within(dialog).getByLabelText('Name')).value, 'beta');
+    const form = await open();
+    fill('Name', 'beta', form);
+    await save(form);
+    await within(form).findByText("Couldn't save alpha. A project named beta already exists.");
+    assert.equal(/** @type {HTMLInputElement} */ (within(form).getByLabelText('Name')).value, 'beta');
   });
 });
 
@@ -865,7 +934,7 @@ describe('deleting the data now', () => {
   it('needs the project name, then asks the server to delete', async () => {
     serve([project()]);
     render(<ProjectsTab />);
-    await openDetails('Settings');
+    await openDetails();
     await userEvent.click(await screen.findByRole('button', { name: 'Delete project data now' }));
     const dialog = /** @type {HTMLElement} */ (over());
     const confirm = /** @type {HTMLButtonElement} */ (within(dialog).getByRole('button', { name: 'Delete data now' }));
@@ -883,7 +952,7 @@ describe('deleting the data now', () => {
   it('sends nothing when cancelled', async () => {
     serve([project()]);
     render(<ProjectsTab />);
-    await openDetails('Settings');
+    await openDetails();
     await userEvent.click(await screen.findByRole('button', { name: 'Delete project data now' }));
     await userEvent.click(within(/** @type {HTMLElement} */ (over())).getByRole('button', { name: 'Cancel' }));
     assert.equal(over(), null);
@@ -895,7 +964,7 @@ describe('deleting the data now', () => {
       throw refusal(409, "The project's data is already being deleted");
     });
     render(<ProjectsTab />);
-    await openDetails('Settings');
+    await openDetails();
     await userEvent.click(await screen.findByRole('button', { name: 'Delete project data now' }));
     const dialog = /** @type {HTMLElement} */ (over());
     await userEvent.type(within(dialog).getByLabelText(/to confirm/), 'alpha{Enter}');

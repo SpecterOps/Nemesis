@@ -796,9 +796,24 @@ const Containers = () => {
 
   return (
     <div className="space-y-6 p-6">
-      <div className="flex justify-between items-center">
-        <h1 className="text-2xl font-bold text-gray-800 dark:text-white">Container Upload</h1>
-        <div className="text-sm text-gray-500 dark:text-gray-400 flex items-center space-x-1">
+      <div className="flex justify-between items-start gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-gray-800 dark:text-white">Container Upload</h1>
+          <p className="mt-1 text-sm text-gray-600 dark:text-gray-400">
+            Progress of containers (archives, disk images) whose files Nemesis extracts and processes without keeping the
+            container itself. Large ones, like disk images, are copied into a folder on the Nemesis server instead of
+            uploaded.{' '}
+            <a
+              href="https://specterops.github.io/Nemesis/containers/#large-containers"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-blue-600 dark:text-blue-400 hover:underline"
+            >
+              How to submit large containers
+            </a>
+          </p>
+        </div>
+        <div className="shrink-0 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400 flex items-center space-x-1">
           <Clock className="w-4 h-4" />
           <span>{lastUpdated ? `Last updated: ${lastUpdated.toLocaleTimeString()}` : 'Updating...'}</span>
         </div>

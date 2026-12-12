@@ -97,7 +97,7 @@ describe("a project's grants", () => {
     const lee = await rowOf('Lee (lee)');
     within(lee).getByText('Current');
     within(lee).getByText('Stops');
-    within(lee).getByRole('button', { name: 'Change the grant of Lee (lee)' });
+    within(lee).getByRole('button', { name: 'Edit the grant of Lee (lee)' });
     within(await rowOf('Red team (group)')).getByText('Scheduled');
     // Access given in every project is counted, and listed on request
     assert.equal(screen.queryByText('admin'), null);
@@ -201,7 +201,7 @@ describe("a project's grants", () => {
   it('changes only what changed; an emptied end date lasts until the project ends', async () => {
     serve({ '/api/projects/id-alpha/grants': [grant({ ends_at: at(20) })], '/api/roles': ROLES, '/api/people': PEOPLE });
     render(<GrantsPanel project={ALPHA} manage />);
-    await userEvent.click(await screen.findByRole('button', { name: 'Change the grant of Lee (lee)' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit the grant of Lee (lee)' }));
     const dialog = screen.getByRole('dialog');
     // The subject stays
     assert.equal(within(dialog).queryByLabelText('Account'), null);
@@ -241,7 +241,7 @@ describe("a project's grants", () => {
   it("shows a grant without an end of its own as lasting until the project's end, and can give it one", async () => {
     serve({ '/api/projects/id-alpha/grants': [grant()], '/api/roles': ROLES, '/api/people': PEOPLE });
     render(<GrantsPanel project={ALPHA} projectEnd={at(40)} manage />);
-    await userEvent.click(await screen.findByRole('button', { name: 'Change the grant of Lee (lee)' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit the grant of Lee (lee)' }));
     const dialog = within(screen.getByRole('dialog'));
     const until = /** @type {HTMLInputElement} */ (dialog.getByLabelText('Until'));
     assert.equal(until.value, toDateInput(at(40)));

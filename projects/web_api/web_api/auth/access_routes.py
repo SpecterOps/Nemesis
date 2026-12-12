@@ -455,6 +455,22 @@ def global_history(limit: HistoryLimit = 200, before: HistoryBefore = None) -> l
         return grants.history(conn, None, limit, before)
 
 
+@router.get(
+    "/roles/{role_id}/grants",
+    tags=["auth"],
+    summary="Who holds a project role, and where",
+    description="The grants that give the project role (revoked ones left out), each with its holder and its project "
+    "(null: a global access grant). Only those the caller may see: in the projects whose grants they may list "
+    "(project:View there, or every project with projects:ViewAll), and the global access grants. 404 for an unknown "
+    "project role.",
+    response_model=list[GrantResponse],
+    dependencies=_ANY_USER,
+)
+def list_role_grants(role_id: UUID, principal: CurrentPrincipal) -> list[dict]:
+    with get_db_pool().connection() as conn:
+        return grants.list_role_grants(conn, principal, role_id)
+
+
 # --- who grants can be given to ------------------------------------------------------------------------------
 
 

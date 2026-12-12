@@ -74,7 +74,7 @@ describe('the dashboard', () => {
     render(<StatsOverview />);
     const summary = screen.getByTestId('project-summary');
     assert.match(summary.textContent ?? '', /red-team/);
-    assert.match(summary.textContent ?? '', /Active/);
+    assert.match(summary.textContent ?? '', /Open/);
     assert.match(summary.textContent ?? '', /Your access ends/);
     screen.getByText(/doesn't include its files, findings or processing figures/);
     for (const name of ['Files Overview', 'Findings Overview', 'Enrichment Overview', 'Running Enrichment Workflows', 'Failed Workflows']) {

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // Where a project's finding alerts go: a write-only destination of its own, set and removed with project:ManageTools.
 import assert from 'node:assert/strict';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, it, vi } from 'vitest';
 
 import { apiJson } from '@/utils/api';
@@ -40,67 +40,116 @@ beforeEach(() => {
   });
 });
 
-/** @param {Record<string, unknown>} [overrides] @param {boolean} [manage] */
-const show = (overrides, manage = true) => {
+/**
+ * The card for a project with OVERRIDES, its alerts ALERTSON.
+ * @param {Record<string, unknown>} [overrides] @param {{ manage?: boolean, alertsOn?: boolean }} [opts]
+ */
+const show = (overrides, { manage = true, alertsOn = true } = {}) => {
   const onChanged = vi.fn(async () => {});
-  render(<AlertDestination project={/** @type {any} */ (project(overrides))} manage={manage} onChanged={onChanged} />);
-  return onChanged;
+  const setAlertsOn = vi.fn(async () => true);
+  render(
+    <AlertDestination
+      project={/** @type {any} */ (project(overrides))} manage={manage} onChanged={onChanged}
+      alertsOn={alertsOn} setAlertsOn={setAlertsOn}
+    />,
+  );
+  return { onChanged, setAlertsOn };
 };
 
-describe('a project\'s alert destination', () => {
-  it('is saved from the provider\'s fields, a secret typed as a password, and not kept in the page', async () => {
-    const onChanged = show();
-    fireEvent.change(await screen.findByLabelText('Send finding alerts to'), { target: { value: 'discord' } });
+const choose = async (/** @type {string} */ value) =>
+  fireEvent.change(await screen.findByLabelText('Send finding alerts to'), { target: { value } });
+const chosen = () => {
+  const select = /** @type {HTMLSelectElement} */ (screen.getByLabelText('Send finding alerts to'));
+  return select.options[select.selectedIndex].text;
+};
+const saveButton = () => /** @type {HTMLButtonElement} */ (screen.getByRole('button', { name: 'Save' }));
+
+describe("a project's alerts", () => {
+  it('start at what is saved, and are saved only once another choice is made', async () => {
+    show();
+    await screen.findByLabelText('Send finding alerts to');
+    assert.equal(chosen(), "The deployment's alert channels");
+    assert.equal(saveButton().disabled, true);
+    const select = /** @type {HTMLSelectElement} */ (screen.getByLabelText('Send finding alerts to'));
+    assert.deepEqual([...select.options].map((o) => o.text), ['No alerts', "The deployment's alert channels", 'Discord', 'Matrix']);
+    await choose('discord');
+    assert.equal(saveButton().disabled, false);
+  });
+
+  it('go to a destination saved from the provider\'s fields, a secret typed as a password', async () => {
+    const { onChanged, setAlertsOn } = show();
+    await choose('discord');
     fireEvent.change(screen.getByLabelText('Webhook ID'), { target: { value: '1234' } });
     const token = /** @type {HTMLInputElement} */ (screen.getByLabelText('Token'));
     assert.equal(token.type, 'password');
     fireEvent.change(token, { target: { value: 'secret' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save alert destination' }));
+    fireEvent.click(saveButton());
     await waitFor(() => assert.equal(onChanged.mock.calls.length, 1));
     assert.deepEqual(sent, [{
       path: '/api/projects/id-alpha/alert-destination', method: 'PUT',
       body: { provider: 'discord', mode: 'webhook', server: null, fields: { webhook_id: '1234', token: 'secret' } },
     }]);
-    await waitFor(() => assert.equal(screen.queryByLabelText('Token'), null));
+    // Already on: not switched again
+    assert.deepEqual(setAlertsOn.mock.calls, []);
   });
 
-  it('asks for a server and a method where the provider has them', async () => {
+  it('ask for a server and a method where the provider has them', async () => {
     show();
-    fireEvent.change(await screen.findByLabelText('Send finding alerts to'), { target: { value: 'matrix' } });
+    await choose('matrix');
     fireEvent.change(screen.getByLabelText('Server'), { target: { value: 'work' } });
     screen.getByLabelText('Configuration method');
     fireEvent.change(screen.getByLabelText('Access token'), { target: { value: 'tok' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save alert destination' }));
+    fireEvent.click(saveButton());
     await waitFor(() => assert.equal(sent.length, 1));
     assert.deepEqual(sent[0].body, { provider: 'matrix', mode: 'token', server: 'work', fields: { token: 'tok' } });
   });
 
-  it('says where alerts go, and goes back to the deployment\'s channels', async () => {
+  it("start at the project's own destination when one is saved, and go back to the deployment's channels", async () => {
     show({ alert_destination_configured: true });
-    screen.getByText(/go to this project's own destination/);
-    fireEvent.click(screen.getByRole('button', { name: "Use the deployment's channels" }));
+    await screen.findByLabelText('Send finding alerts to');
+    assert.equal(chosen(), "This project's own destination (saved)");
+    await choose('');
+    fireEvent.click(saveButton());
     await waitFor(() => assert.deepEqual(sent, [{ path: '/api/projects/id-alpha/alert-destination', method: 'DELETE', body: undefined }]));
   });
 
-  it('asks for a provider before saving', async () => {
-    show();
-    await screen.findByLabelText('Send finding alerts to');
-    fireEvent.click(screen.getByRole('button', { name: 'Save alert destination' }));
-    await screen.findByText('Choose where the alerts go.');
+  it('are switched off with "No alerts", sending no destination', async () => {
+    const { setAlertsOn } = show();
+    await choose('-no-alerts-');
+    fireEvent.click(saveButton());
+    await waitFor(() => assert.deepEqual(setAlertsOn.mock.calls, [[false]]));
     assert.deepEqual(sent, []);
   });
 
-  it('is only shown to someone who may not change it, and once the data is being deleted', async () => {
-    show({ alert_destination_configured: true }, false);
-    screen.getByText(/go to this project's own destination/);
-    assert.equal(screen.queryByRole('button', { name: "Use the deployment's channels" }), null);
+  it("start at \"No alerts\" while off, and are switched on with the deployment's channels or a destination", async () => {
+    const first = show({}, { alertsOn: false });
+    await screen.findByLabelText('Send finding alerts to');
+    assert.equal(chosen(), 'No alerts');
+    await choose('');
+    fireEvent.click(saveButton());
+    await waitFor(() => assert.deepEqual(first.setAlertsOn.mock.calls, [[true]]));
+    assert.deepEqual(sent, []);
+    cleanup();
+
+    const second = show({}, { alertsOn: false });
+    await choose('discord');
+    fireEvent.change(screen.getByLabelText('Webhook ID'), { target: { value: '1234' } });
+    fireEvent.change(screen.getByLabelText('Token'), { target: { value: 'secret' } });
+    fireEvent.click(saveButton());
+    await waitFor(() => assert.deepEqual(second.setAlertsOn.mock.calls, [[true]]));
+    assert.equal(sent.length, 1);
+  });
+
+  it('are only shown to someone who may not change them', () => {
+    show({ alert_destination_configured: true }, { manage: false });
+    screen.getByText("This project's own destination");
     assert.equal(screen.queryByLabelText('Send finding alerts to'), null);
     assert.ok(!vi.mocked(apiJson).mock.calls.some(([path]) => path === ALERT_OPTIONS));
   });
 
   it('cannot change once the data is being deleted', () => {
     show({ phase: 'expunging_raw', alert_destination_configured: true });
-    assert.equal(screen.queryByRole('button', { name: "Use the deployment's channels" }), null);
+    assert.equal(screen.queryByLabelText('Send finding alerts to'), null);
     assert.ok(!vi.mocked(apiJson).mock.calls.some(([path]) => path === ALERT_OPTIONS));
   });
 });

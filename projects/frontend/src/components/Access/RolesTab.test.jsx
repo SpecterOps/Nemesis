@@ -3,8 +3,9 @@
 // actions, system roles as a list), Admin and the seeded roles protected, and nothing editable without roles:Manage.
 // Accounts are given system roles only.
 import assert from 'node:assert/strict';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render as renderBare, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, it, vi } from 'vitest';
 
 import { apiJson } from '@/utils/api';
@@ -20,6 +21,9 @@ vi.mock('@/contexts/UserContext', () => ({
   }),
 }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'me' } }) }));
+
+/** In a router: the grants of a role link to their projects. @param {import('react').ReactElement} ui */
+const render = (ui) => renderBare(ui, { wrapper: MemoryRouter });
 
 /** @param {string} name @param {'system' | 'project' | 'tool'} group @param {string | null} [tool] @param {boolean} [read] */
 const permission = (name, group, tool = null, read = false) => ({
@@ -101,6 +105,34 @@ describe('RolesTab', () => {
     // Nothing is edited in the list itself
     assert.equal(screen.queryByRole('checkbox'), null);
     assert.equal(screen.queryByRole('button', { name: 'Save' }), null);
+  });
+
+  it('shows who holds a project role and where, counting the grants the user cannot see', async () => {
+    me.system = ['roles:Manage', 'projects:ManageGlobalAccess'];
+    /** @param {Record<string, unknown>} overrides */
+    const grant = (overrides) => ({
+      id: 'g', project_id: 'p1', project_name: 'alpha', is_global: false,
+      subject: { kind: 'user', id: 'u', name: 'bob', display_name: 'Bob' }, role: { id: 'lead', name: 'Lead' },
+      starts_at: '2026-01-01T00:00:00Z', ends_at: null, retention_access: false, status: 'current',
+      created_at: '2026-01-01T00:00:00Z', changed_at: '2026-01-01T00:00:00Z', changed_by: 'tester', revoked_at: null,
+      ...overrides,
+    });
+    const LEAD_GRANTS = [
+      grant({ id: 'g1', project_id: null, project_name: null, is_global: true, subject: { kind: 'group', id: 'gr', name: 'red', display_name: 'red' } }),
+    ];
+    serve({ ...ALL, '/api/roles': ROLES.map((r) => (r.id === 'lead' ? { ...r, grants: 3 } : r)), '/api/roles/lead/grants': [...LEAD_GRANTS, grant({ id: 'g2' })] });
+    render(<RolesTab />);
+    // A role nobody holds has nothing to show
+    assert.equal(within(await roleRow('Triage only')).queryByRole('button', { name: /Who holds/ }), null);
+    await userEvent.click(within(await roleRow('Lead')).getByRole('button', { name: 'Who holds Lead: 3 grants' }));
+    const dialog = within(screen.getByRole('dialog'));
+    const bob = /** @type {HTMLElement} */ ((await dialog.findByText('Bob (bob)')).closest('tr'));
+    assert.equal(within(bob).getByRole('link', { name: 'alpha' }).getAttribute('href'), '/settings/projects/p1/access');
+    const red = /** @type {HTMLElement} */ (dialog.getByText('red (group)').closest('tr'));
+    assert.equal(within(red).getByRole('link', { name: 'Every project (global access)' }).getAttribute('href'), '/settings/global-project-access');
+    dialog.getByText("1 more grant is in projects you can't see.");
+    await userEvent.click(dialog.getByRole('button', { name: 'Close' }));
+    assert.equal(screen.queryByRole('dialog'), null);
   });
 
   it('shows an empty state for a tab without roles', async () => {

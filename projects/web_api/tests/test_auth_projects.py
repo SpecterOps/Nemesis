@@ -151,9 +151,9 @@ def test_create_project_switches_on_each_tool_unless_it_sends_data_out():
     switches = projects._tool_switches(None)
     assert set(switches) == set(SWITCHES) > set(TOOLS)
     assert switches["assistants"] is False and switches["files"] is True
-    # What sends data out is off in a new project unless asked for, except the alert notifications
-    assert switches["alerts"] and not switches["secret_validation"] and not switches["mcp_connectors"]
-    assert projects._tool_switches({"alerts": False})["alerts"] is False
+    # What sends data out is off in a new project unless asked for, the alert notifications included
+    assert not switches["alerts"] and not switches["secret_validation"] and not switches["mcp_connectors"]
+    assert projects._tool_switches({"alerts": True})["alerts"] is True
     assert projects._tool_switches({"assistants": True})["assistants"] is True
     with pytest.raises(HTTPException) as e:
         projects._tool_switches({"nope": True})
@@ -372,13 +372,12 @@ def test_the_workspaces_list_every_tool_with_its_switch():
     conn, _ = conn_for([[("files", True), ("assistants", False), ("alerts", True)]])
     workspace, outbound = projects.list_tools(conn)
     assert workspace["name"] == "file_triage"
-    # Then the external integrations: switches without permissions, off in new projects (but the alerts)
+    # Then the external integrations: switches without permissions, off in new projects
     features = {tool["name"]: tool for tool in outbound["tools"]}
     assert outbound["name"] == "outbound" and outbound["title"] == "External integrations"
     assert set(features) == {"alerts", "secret_validation", "mcp_connectors"}
     assert all(
-        f["sends_data_out"] and f["default_in_project"] == (name == "alerts") and f["permissions"] == []
-        for name, f in features.items()
+        f["sends_data_out"] and not f["default_in_project"] and f["permissions"] == [] for f in features.values()
     )
     assert features["alerts"]["enabled"] is True and features["mcp_connectors"]["enabled"] is False
     tools = {tool["name"]: tool for tool in workspace["tools"]}
@@ -655,6 +654,53 @@ def grant(**overrides):
         "revoked_at": None,
         **overrides,
     }
+
+
+def grant_db_row(project_id=ALPHA, project_name="alpha"):
+    """A row of grants._GRANT_SELECT: a current grant of Operator to bob."""
+    return (uuid4(), project_id, project_name, UID, "bob", "Bob", None, None, RID, "Operator",
+            NOW, None, False, NOW, NOW, "tester", None)  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("principal", "sees_global", "every", "viewed"),
+    [
+        (PM, True, False, [ALPHA]),
+        (make_principal(Permission.PROJECTS_VIEW_ALL, projects=()), True, True, []),
+        (make_principal(Permission.PROJECTS_MANAGE_GLOBAL_ACCESS, projects=()), True, False, []),
+        (CREATOR, False, False, []),
+    ],
+)
+def test_a_roles_grants_are_those_the_caller_may_see(principal, sees_global, every, viewed):
+    """Grants in the projects whose grants the caller may list, and global access grants (which those lists show)."""
+    conn, pool = conn_for([[(1,)], [grant_db_row(None, None), grant_db_row()]])
+    rows = grants.list_role_grants(conn, principal, RID)
+    assert [(g["is_global"], g["project_name"], g["subject"]["name"]) for g in rows] == [(True, None, "bob"), (False, "alpha", "bob")]
+    params = pool.executed[1][1]
+    assert params == {"role": RID, "global": sees_global, "every": every, "viewed": viewed}
+    assert "g.revoked_at IS NULL" in pool.executed[1][0]
+
+
+def test_a_roles_grants_count_wherever_the_caller_holds_project_view_not_only_in_the_active_project():
+    principal = make_principal(Permission.PROJECT_VIEW, projects=(ALPHA, BETA), active_project_id=ALPHA)
+    conn, pool = conn_for([[(1,)], []])
+    grants.list_role_grants(conn, principal, RID)
+    assert pool.executed[1][1]["viewed"] == sorted([ALPHA, BETA])
+
+
+def test_the_grants_of_an_unknown_project_role_are_not_found():
+    conn, pool = conn_for([[]])
+    with pytest.raises(HTTPException) as e:
+        grants.list_role_grants(conn, PM, RID)
+    assert e.value.status_code == 404 and len(pool.executed) == 1
+
+
+def test_anyone_signed_in_lists_the_grants_of_a_role_they_may_see(test_client, svc):
+    svc.grants.list_role_grants.return_value = [grant(), grant(project_id=None, project_name=None, is_global=True)]
+    with signed_in_as(PM):
+        response = test_client.get(f"/roles/{RID}/grants")
+    assert response.status_code == 200 and [g["is_global"] for g in response.json()] == [False, True]
+    assert svc.grants.list_role_grants.call_args.args[1:] == (PM, RID)
 
 
 def test_anyone_signed_in_lists_their_projects(test_client, svc):

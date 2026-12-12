@@ -1,17 +1,18 @@
-import { ArrowLeft, CheckCircle2, FolderOpen, FolderPlus } from 'lucide-react';
+import { ArrowLeft, FolderOpen, FolderPlus } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 
 import ErrorNotice from '@/components/shared/ErrorNotice';
+import Tooltip from '@/components/shared/Tooltip';
 import Dialog from '@/components/ui/dialog';
 import { useUser } from '@/contexts/UserContext';
 import { apiJson } from '@/utils/api';
 import {
-  DEFAULT_RAW_RETENTION_DAYS, deletionText, endOfDay, endText, formatDay, monthAfter, phaseLabel, toDateInput,
+  DEFAULT_RAW_RETENTION_DAYS, deletionText, endOfDay, endText, formatDay, monthAfter, phaseHint, phaseLabel, toDateInput,
 } from '@/utils/projectLifecycle';
 
 import { personLabel, PROJECTS_PATH, projectSettingsPath, startOfDay } from './access';
-import { ALERT_OPTIONS, DestinationFields, readDestination } from './AlertDestination';
+import { ALERT_OPTIONS, ALERTS_TOOL, DestinationFields, readDestination } from './AlertDestination';
 import ProjectDetail from './ProjectDetail';
 import { LifetimeFields, parseDays, RETENTION_PROBLEM } from './ProjectSettings';
 import { Badge, Button, inputClass, labelClass, Panel, requiredLabelClass, useAction, useRows } from './shared';
@@ -43,7 +44,8 @@ const NewProject = ({ onCreated, onClose }) => {
     return { ...NEW_PROJECT, startDate, endDate: monthAfter(startDate) };
   });
   // The tools ticked by the user; the defaults for those left alone
-  const [toolChoices, setToolChoices] = useState(/** @type {Record<string, boolean>} */ ({}));
+  // A new project sends no alerts unless a destination is chosen
+  const [toolChoices, setToolChoices] = useState(/** @type {Record<string, boolean>} */ ({ [ALERTS_TOOL]: false }));
   const [problem, setProblem] = useState('');
   const action = useAction();
   const workspaces = useRows('/api/workspaces', "Couldn't load the tools");
@@ -127,7 +129,13 @@ const NewProject = ({ onCreated, onClose }) => {
               </select>
             </div>
             {alertProviders.rows.length > 0 && (
-              <DestinationFields options={/** @type {import('./AlertDestination').AlertProvider[]} */ (alertProviders.rows)} />
+              <DestinationFields
+                options={/** @type {import('./AlertDestination').AlertProvider[]} */ (alertProviders.rows)}
+                // "No alerts" is the Alert notifications tool switched off, ticked or not in the tools beside
+                noAlerts={ALERTS_TOOL in tools
+                  ? { on: !tools[ALERTS_TOOL], onChange: (off) => setToolChoices({ ...toolChoices, [ALERTS_TOOL]: !off }) }
+                  : undefined}
+              />
             )}
           </div>
           {workspaces.rows.length > 0 && (
@@ -164,7 +172,7 @@ const ProjectsTab = () => {
   // deleted or is gone included: their dates, grants and history stay on record
   const seesAll = canSystem('projects:ViewAll');
   const projects = useRows(seesAll ? '/api/projects?include_closed=true' : '/api/projects', "Couldn't load the projects");
-  // The project whose page is shown in place of the list, and its tab: /settings/projects/<project id>/<tab>, an
+  // The project whose page is shown in place of the list, and the part to scroll to: /settings/projects/<id>/<part>, an
   // address that survives a rename; the browser's Back returns to the list (a user who only runs a project is sent
   // straight to theirs)
   const { projectId: open = null, tab } = useParams();
@@ -203,20 +211,23 @@ const ProjectsTab = () => {
   if (open !== null && (shown || projects.loading)) {
     return (
       <div className="space-y-4">
-        <Button size="sm" icon={ArrowLeft} onClick={() => setOpen(null)}>All projects</Button>
         {shown && (
-          <Panel
-            title={shown.name} icon={FolderOpen}
-            description={`${phaseLabel(shown.phase)} · ${endText(shown)} · Data ${deletionText(shown, 'raw')}${shown.description ? ` · ${shown.description}` : ''}`}
-          >
-            {created?.id === shown.id && createdNotice}
-            {shown.id === activeId
-              ? <p className="text-sm text-gray-600 dark:text-gray-400">This is your active project: every page shows its data.</p>
-              : workable.some((p) => p.id === shown.id) && (
-                <Button size="sm" icon={CheckCircle2} onClick={() => setProjectId(shown.id)}>Make active project</Button>
-              )}
-            <ProjectDetail project={shown} onChanged={reload} seesAll={seesAll} tab={tab} onTab={(id) => setOpen(shown.id, id)} />
-          </Panel>
+          <ProjectDetail
+            project={shown} onChanged={reload} seesAll={seesAll} tab={tab}
+            actions={<Button size="sm" icon={ArrowLeft} onClick={() => setOpen(null)}>All projects</Button>}
+            nameExtra={shown.id === activeId ? (
+              <Tooltip content={<span className="block p-2">Your active project: every page shows its data. Choose another here or in the project picker.</span>}>
+                <span className="text-sm text-green-700 dark:text-green-400 cursor-default">(active)</span>
+              </Tooltip>
+            ) : workable.some((p) => p.id === shown.id) && (
+              <Tooltip content={<span className="block p-2">Make this the project every page shows the data of (files, findings, reports).</span>}>
+                <button type="button" onClick={() => setProjectId(shown.id)} className="text-sm text-blue-600 dark:text-blue-400 hover:underline">
+                  (Make active project)
+                </button>
+              </Tooltip>
+            )}
+            intro={created?.id === shown.id && createdNotice}
+          />
         )}
       </div>
     );
@@ -238,15 +249,25 @@ const ProjectsTab = () => {
             {canCreate ? 'No projects yet. Data can only be uploaded to a project.' : 'You have access to no project.'}
           </p>
         )}
-        <ul className="divide-y divide-gray-200 dark:divide-gray-700">
+        {/* A card per project, so each stands apart from the next */}
+        <ul className="space-y-3">
           {/** @type {Project[]} */ (projects.rows).map((p) => {
             return (
-              <li key={p.id} className="py-3 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="font-medium text-gray-900 dark:text-gray-100">
+              <li
+                key={p.id}
+                // The user's active project stands out: the one every page shows the data of
+                className={`rounded-lg border p-4 transition-colors ${p.id === activeId
+                  ? 'border-green-400 dark:border-green-700 bg-green-50/50 dark:bg-green-900/10'
+                  : 'border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/60 hover:border-blue-300 dark:hover:border-blue-700'}`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="text-base font-semibold text-gray-900 dark:text-gray-100">
                       {p.name}
-                      <Badge>{phaseLabel(p.phase)}</Badge>
+                      {p.id === activeId && <Badge tone="green" title="Every page shows this project's data">Active project</Badge>}
+                      <Tooltip content={<span className="block p-2">{phaseHint(p.phase)}</span>}>
+                        <span className="cursor-default"><Badge>{phaseLabel(p.phase)}</Badge></span>
+                      </Tooltip>
                       {seesAll && (p.permissions ?? []).length === 0 && (
                         <Badge title="You see this project's details, not its data">Details only</Badge>
                       )}
@@ -260,7 +281,7 @@ const ProjectsTab = () => {
                       {p.access_ends_at && ` · Your access ends ${formatDay(p.access_ends_at)}`}
                     </p>
                   </div>
-                  <Button size="sm" onClick={() => setOpen(p.id)} aria-label={`Details of ${p.name}`}>Details</Button>
+                  <Button onClick={() => setOpen(p.id)} aria-label={`Details of ${p.name}`}>Details</Button>
                 </div>
               </li>
             );

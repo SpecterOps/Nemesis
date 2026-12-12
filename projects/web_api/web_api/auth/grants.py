@@ -15,11 +15,12 @@ Who may change what:
 Functions take a psycopg connection of the database owner (one transaction per call).
 """
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from common.auth.permissions import TOOL_PERMISSIONS
+from common.auth.permissions import TOOL_PERMISSIONS, Permission
 from common.auth.principal import Principal
 from fastapi import HTTPException
 
@@ -113,6 +114,32 @@ def list_global_grants(conn: Any, include_revoked: bool = False) -> list[dict[st
             + " WHERE g.project_id IS NULL AND (%(revoked)s OR g.revoked_at IS NULL)"
             + " ORDER BY lower(COALESCE(u.username, gr.name)), g.starts_at",
             {"revoked": include_revoked},
+        )
+        return [_grant_row(row) for row in cur.fetchall()]
+
+
+def list_role_grants(conn: Any, principal: Principal, role_id: UUID) -> list[dict[str, Any]]:
+    """The grants that give project role ROLE_ID now (revoked ones left out), where the caller may see them: in the
+    projects whose grants they may list (project:View there, or every project with projects:ViewAll), and the global
+    access grants, which those lists show too (or with projects:ManageGlobalAccess). Global access grants first, then
+    by project and holder. 404 for an unknown project role."""
+    # Wherever the caller holds the permission, not only in the project the request names as active
+    principal = replace(principal, active_project_id=None)
+    every_project = principal.has(Permission.PROJECTS_VIEW_ALL)
+    viewed = list(principal.projects_with(Permission.PROJECT_VIEW))
+    sees_global = every_project or bool(viewed) or principal.has(Permission.PROJECTS_MANAGE_GLOBAL_ACCESS)
+    with conn.cursor() as cur:
+        cur.execute("SELECT 1 FROM auth.roles WHERE id = %s AND kind = 'project'", (role_id,))
+        if cur.fetchone() is None:
+            raise HTTPException(status_code=404, detail="Role not found")
+        cur.execute(
+            _GRANT_SELECT  # noqa: S608  # constant SQL, values bound
+            + """
+            WHERE g.role_id = %(role)s AND g.revoked_at IS NULL
+              AND (CASE WHEN g.project_id IS NULL THEN %(global)s ELSE %(every)s OR g.project_id = ANY(%(viewed)s) END)
+            ORDER BY g.project_id IS NOT NULL, lower(p.name), lower(COALESCE(u.username, gr.name)), g.starts_at
+            """,
+            {"role": role_id, "global": sees_global, "every": every_project, "viewed": viewed},
         )
         return [_grant_row(row) for row in cur.fetchall()]
 

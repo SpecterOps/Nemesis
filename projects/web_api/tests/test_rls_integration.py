@@ -871,11 +871,10 @@ def test_a_project_creator_creates_a_project_with_a_lead_and_no_access_of_their_
         outsider = as_user(world, "outsider").project_permissions[created["id"]]
         assert "files:List" in outsider and "findings:List" not in outsider and "assistants:Chat" not in outsider
         tools = {t["name"]: t["enabled"] for t in manage(world, lambda c: projects.list_project_tools(c, created["id"]))}
-        # What was not asked for takes its default: of the external integrations, only the alerts start on
+        # What was not asked for takes its default: the external integrations start off
         assert tools == {
             **dict.fromkeys(TOOLS, True),
-            **{t.name: t.default_in_project for t in OUTBOUND.tools},
-            "alerts": True,
+            **dict.fromkeys((t.name for t in OUTBOUND.tools), False),
             "findings": False,
             "assistants": False,
         }

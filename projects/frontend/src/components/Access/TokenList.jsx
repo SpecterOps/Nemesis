@@ -125,7 +125,7 @@ const TokenList = ({ path, projects }) => {
                   <td className={cellClass}>{t.expires_at ? formatDate(t.expires_at) : 'Never'}</td>
                   <td className={cellClass}>{formatDate(t.last_used_at)}</td>
                   <td className={`${cellClass} text-right`}>
-                    {!t.revoked_at && <Button size="sm" kind="danger" disabled={action.busy} onClick={() => void revoke(t)}>Revoke</Button>}
+                    {!t.revoked_at && <Button size="sm" kind="subtleDanger" disabled={action.busy} onClick={() => void revoke(t)}>Revoke</Button>}
                   </td>
                 </tr>
               ))}

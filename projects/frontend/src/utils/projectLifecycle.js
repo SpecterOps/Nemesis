@@ -34,7 +34,7 @@ export const DEFAULT_RAW_RETENTION_DAYS = 90;
 
 /** @type {Record<string, string>} */
 const PHASE_LABELS = {
-  active: 'Active',
+  active: 'Open',
   retention: 'Ended, in retention',
   expunging_raw: 'Deleting data',
   raw_expunged: 'Data deleted',
@@ -47,6 +47,22 @@ const PHASE_LABELS = {
  * @param {string} phase
  */
 export const phaseLabel = (phase) => PHASE_LABELS[phase] ?? phase;
+
+/** @type {Record<string, string>} */
+const PHASE_HINTS = {
+  active: 'The project takes new data until its end date.',
+  retention: 'The project has ended: it takes no new data, and its data is kept until its deletion date.',
+  expunging_raw: "The project's data is being permanently deleted.",
+  raw_expunged: "The project's data has been permanently deleted. Anonymized records are kept a while longer.",
+  expunging_retained: "The project's remaining anonymized records are being deleted.",
+  expunged: 'Everything the project held has been permanently deleted.',
+};
+
+/**
+ * What a phase means, in a sentence for a tooltip.
+ * @param {string} phase
+ */
+export const phaseHint = (phase) => PHASE_HINTS[phase] ?? '';
 
 /**
  * Whether new data can go to the project: only until its end date.

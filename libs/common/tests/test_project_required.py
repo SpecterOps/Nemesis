@@ -9,7 +9,7 @@ from uuid import uuid4
 import pytest
 from common.models import File
 from common.models2.api import FileMetadata
-from common.projects import DEFAULT_PROJECT_ID
+from common.projects import EXAMPLE_PROJECT_ID
 from pydantic import ValidationError
 
 REPO = Path(__file__).resolve().parents[3]
@@ -67,7 +67,7 @@ def file_fields(**overrides):
         "object_id": "00000000-0000-0000-0000-000000000001",
         "agent_id": "a",
         "source": "host://ws01",
-        "project_id": str(DEFAULT_PROJECT_ID),
+        "project_id": str(EXAMPLE_PROJECT_ID),
         "timestamp": now,
         "path": "/x",
     } | overrides

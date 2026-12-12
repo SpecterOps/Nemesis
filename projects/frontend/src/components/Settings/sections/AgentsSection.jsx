@@ -1,7 +1,7 @@
-import { Bot, Edit3, Save, X } from 'lucide-react';
+import { Bot, Edit3, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
-import { Panel } from '@/components/Access/shared';
+import { Button, Panel } from '@/components/Access/shared';
 import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useUser } from '@/contexts/UserContext';
 import { apiFetch, apiJson } from '@/utils/api';
@@ -67,14 +67,7 @@ const AgentCard = ({ agent, editable, onEditClick, isEditing, editedPrompt, onPr
         <div className="flex justify-between items-center">
           <StatusBadge enabled={agent.enabled} hasPrompt={agent.has_prompt} />
           {editable && agent.has_prompt && (
-            <button
-              onClick={() => void onEditClick(agent)}
-              disabled={isEditing || saving}
-              className="flex items-center gap-1 px-2 py-1 text-xs bg-blue-600 text-white hover:bg-blue-700 disabled:bg-gray-400 rounded transition-colors"
-            >
-              <Edit3 className="w-3 h-3" />
-              Edit
-            </button>
+            <Button size="sm" icon={Edit3} onClick={() => void onEditClick(agent)} disabled={isEditing || saving}>Edit</Button>
           )}
         </div>
       </div>
@@ -102,26 +95,10 @@ const AgentCard = ({ agent, editable, onEditClick, isEditing, editedPrompt, onPr
             />
           </div>
           <div className="flex gap-2 justify-end">
-            <button
-              onClick={onCancelClick}
-              disabled={saving}
-              className="flex items-center gap-1 px-3 py-1 text-xs border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-600 disabled:opacity-50 rounded transition-colors"
-            >
-              <X className="w-3 h-3" />
-              Cancel
-            </button>
-            <button
-              onClick={() => void onSaveClick()}
-              disabled={saving || !editedPrompt.trim()}
-              className="flex items-center gap-1 px-3 py-1 text-xs bg-green-600 text-white hover:bg-green-700 disabled:bg-gray-400 rounded transition-colors"
-            >
-              {saving ? (
-                <div className="w-3 h-3 border border-white border-t-transparent rounded-full animate-spin" />
-              ) : (
-                <Save className="w-3 h-3" />
-              )}
+            <Button size="sm" onClick={onCancelClick} disabled={saving}>Cancel</Button>
+            <Button size="sm" kind="primary" onClick={() => void onSaveClick()} disabled={saving || !editedPrompt.trim()}>
               {saving ? 'Saving...' : 'Save'}
-            </button>
+            </Button>
           </div>
         </div>
       )}
@@ -314,7 +291,7 @@ const AgentsSection = () => {
   };
 
   return (
-        <Panel icon={Bot} title="Agents" description="The AI agents, and the prompts of the LLM-based ones">
+        <Panel icon={Bot} title="Agents" description="The AI agents, and the prompts of the LLM-based ones.">
           {agentsError && (
             <ErrorNotice className="mb-4" message={agentsError.message} details={agentsError.details} />
           )}

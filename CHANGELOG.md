@@ -36,8 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A project's access history: every grant given, changed, revoked or removed, kept after its data is deleted; holders of `projects:ViewAll` still see such a project, its grants and history, read-only (`GET /api/projects?include_closed=true`)
 - `projects:ViewAll` (Admin, Support, Pm, Manager): every project's description, dates, members, tools and history, read-only, without its data
 - Deleting a project's data, now or by bringing its dates forward, needs `project:DeleteData` (Lead); `project:ManageDates` changes the dates otherwise
-- Projects are identified by their id everywhere (database, APIs, `X-Nemesis-Project`, messages, URLs); the name is a label that can be changed (`PATCH /api/projects/{project_id}`), and the CLI, connectors and container drop folders still accept a name (`GET /api/projects?name=`)
+- Projects are identified by their id everywhere (database, APIs, `X-Nemesis-Project`, messages, URLs); the name is a label that can be changed (`PATCH /api/projects/{project_id}`), and the CLI, connectors and container drop folders still accept a name (`GET /api/projects?name=`); the `default` project's id is random, made when Nemesis is first installed
 - Each project has a page under Settings › Projects (`/settings/projects/<project id>`), with an address for each tab, and a Make active project button
+- Settings › Roles lists who holds a project role and in which project, or in every project (`GET /api/roles/{role_id}/grants`)
 - Groups, optionally following identity provider groups at sign-in
 - Tools switched on or off for the deployment and per project (File Triage: files, findings, credentials, reports, AI assistants); the AI assistants start off in new projects
 - File content needs `files:View`; saving a file (`download=true`) also `files:Download`
@@ -60,7 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Grafana searches traces (Explore, Tempo data source); **Help > Grafana Dashboard > Traces**
 - Docker Compose: the Dapr sidecars and Scheduler use mTLS, each sidecar with a certificate for its own app ID only (Sentry, per-deployment CA and tokens in `infra/dapr/pki`); no app may operate on another app's workflows (Compose and Helm); each app may be invoked only by its callers; web-api's sidecar token is its own secret, `DAPR_APP_API_TOKEN` ([docs](docs/network.md#dapr-sidecar-identities))
 - Each service has its own S3 identity in the bundled SeaweedFS, allowed only what it does on the bucket; SeaweedFS serves only S3 and metrics on the network ([docs](docs/network.md#object-store-identities))
-- External integrations, switched like tools: alert notifications (on in new projects), secret validation and connectors (both off in new projects); each sends a project's data out only while on for the deployment and in the project ([docs](docs/data_lifecycle.md#what-leaves-nemesis))
+- External integrations, switched like tools: alert notifications, secret validation and connectors (all off in new projects); each sends a project's data out only while on for the deployment and in the project ([docs](docs/data_lifecycle.md#what-leaves-nemesis))
 - A project's finding alerts can go to its own destination, write-only, through the providers and servers the deployment allows (`PROJECT_ALERT_PROVIDERS`, `PROJECT_ALERT_SERVERS`) ([docs](docs/alerting.md#project-alert-destinations))
 - Holders of `system:Read` see a banner when a project's data deletion keeps failing or is a day overdue (`GET /system/project-expunges`)
 - [Data Lifecycle](docs/data_lifecycle.md) docs: what is deleted, when and from where, what logs may hold, backups, and what leaves Nemesis

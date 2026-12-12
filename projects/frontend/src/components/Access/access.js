@@ -59,7 +59,8 @@ export const projectPath = (projectId) => `/api/projects/${encodeURIComponent(pr
 export const PROJECTS_PATH = '/settings/projects';
 
 /**
- * The page of a project in Settings › Projects, on TAB (access, tools, settings, history) when one is named.
+ * The page of a project in Settings › Projects, at TAB when one is named: its history, or a part to scroll to
+ * (settings, access, tools).
  * @param {string} projectId
  * @param {string} [tab]
  */

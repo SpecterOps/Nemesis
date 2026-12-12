@@ -1,6 +1,7 @@
 import { Plus, ShieldCheck } from 'lucide-react';
 import { useState } from 'react';
 import { createPortal } from 'react-dom';
+import { Link } from 'react-router-dom';
 
 import ErrorNotice from '@/components/shared/ErrorNotice';
 import Dialog from '@/components/ui/dialog';
@@ -8,13 +9,16 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useUser } from '@/contexts/UserContext';
 import { apiJson } from '@/utils/api';
 
-import { actionOf, samePermissions, setPermission, toolMatrix } from './access';
+import { actionOf, GRANT_STATUS_LABELS, projectSettingsPath, samePermissions, setPermission, subjectLabel, toolMatrix } from './access';
+import { grantDates, STATUS_TONES } from './GrantsPanel';
 import {
-  Badge, Button, cellClass, headClass, inputClass, labelClass, Panel, requiredLabelClass, useAction, useConfirm, useRows,
+  Badge, Button, cellClass, headClass, inputClass, labelClass, linkClass, Panel, requiredLabelClass, useAction, useConfirm,
+  useRows,
 } from './shared';
 
 // What the Seeded badge means
 const SEEDED_HELP = 'Seeded roles come with Nemesis: they can be neither changed nor deleted.';
+/** @typedef {import('./access').Grant} Grant */
 /** @typedef {import('./access').PermissionInfo} PermissionInfo */
 /** @typedef {import('./access').Role} Role */
 /** @typedef {import('./access').WorkspaceInfo} WorkspaceInfo */
@@ -245,6 +249,74 @@ const RoleDialog = ({ role, kind, catalog, workspaces, manage, onSaved, onClose 
 };
 
 /**
+ * Who holds project role ROLE: its grants (revoked ones left out), each with its holder and where it is given, a
+ * project (linked to its Access section) or every project (global project access). Only the grants the user may
+ * see; the rest are counted.
+ * @param {{ role: Role, onClose: () => void }} props
+ */
+const RoleGrantsDialog = ({ role, onClose }) => {
+  const { canSystem } = useUser();
+  const grants = useRows(`/api/roles/${encodeURIComponent(role.id)}/grants`, `Couldn't load the grants of ${role.name}`);
+  const rows = /** @type {Grant[]} */ (grants.rows);
+  const hidden = grants.loading || grants.error ? 0 : Math.max(0, role.grants - rows.length);
+  return (
+    <Dialog open onOpenChange={onClose} size="lg">
+      <div className="space-y-4 max-h-[80vh] overflow-y-auto p-1">
+        <div>
+          <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">Who holds {role.name}</h2>
+          <p className="text-sm text-gray-500 dark:text-gray-400">Its grants, and the project each is given in.</p>
+        </div>
+        {grants.error && <ErrorNotice message={grants.error.message} details={grants.error.details} />}
+        {grants.loading && <p className="text-sm text-gray-500 dark:text-gray-400">Loading grants…</p>}
+        {!grants.loading && !grants.error && rows.length === 0 && hidden === 0 && (
+          <p className="text-sm text-gray-600 dark:text-gray-400">No one holds this role.</p>
+        )}
+        {rows.length > 0 && (
+          <div className="overflow-x-auto">
+            <table className="min-w-full">
+              <thead>
+                <tr>
+                  <th className={headClass}>Who</th>
+                  <th className={headClass}>Where</th>
+                  <th className={headClass}>When</th>
+                  <th className={headClass}>Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
+                {rows.map((g) => (
+                  <tr key={g.id} className={g.status === 'ended' ? 'opacity-60' : ''}>
+                    <td className={cellClass}>{subjectLabel(g.subject)}</td>
+                    <td className={cellClass}>
+                      {g.is_global ? (
+                        canSystem('projects:ManageGlobalAccess')
+                          ? <Link to="/settings/global-project-access" onClick={onClose} className={linkClass}>Every project (global access)</Link>
+                          : 'Every project (global access)'
+                      ) : g.project_id && (
+                        <Link to={projectSettingsPath(g.project_id, 'access')} onClick={onClose} className={linkClass}>{g.project_name}</Link>
+                      )}
+                    </td>
+                    <td className={`${cellClass} whitespace-nowrap`}>{grantDates(g)}</td>
+                    <td className={cellClass}><Badge tone={STATUS_TONES[g.status]}>{GRANT_STATUS_LABELS[g.status] ?? g.status}</Badge></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {hidden > 0 && (
+          <p className="text-xs text-gray-500 dark:text-gray-400">
+            {`${hidden} more ${hidden === 1 ? 'grant is' : 'grants are'} in projects you can't see.`}
+          </p>
+        )}
+        <div className="flex justify-end pt-3 border-t border-gray-200 dark:border-gray-700">
+          <Button onClick={onClose}>Close</Button>
+        </div>
+      </div>
+    </Dialog>
+  );
+};
+
+/**
  * The roles, of two kinds: a system role (one per account) holds Nemesis-wide permissions; a project role, held
  * through grants, holds project and tool permissions. Listed for those who give them; added and edited with
  * roles:Manage.
@@ -258,6 +330,8 @@ const RolesTab = () => {
   const [activeKind, setActiveKind] = useState(/** @type {Role['kind']} */ ('project'));
   // The dialog open: 'new', a role's id, or none
   const [opened, setOpened] = useState(/** @type {string | null} */ (null));
+  // The project role whose grants are shown
+  const [holders, setHolders] = useState(/** @type {Role | null} */ (null));
 
   const failure = roles.error ?? catalog.error ?? workspaces.error;
   const all = /** @type {Role[]} */ (roles.rows);
@@ -283,6 +357,7 @@ const RolesTab = () => {
           onClose={() => setOpened(null)}
         />
       )}
+      {holders && <RoleGrantsDialog key={holders.id} role={holders} onClose={() => setHolders(null)} />}
       <Tabs value={activeKind} onValueChange={(value) => setActiveKind(value === 'system' ? 'system' : 'project')}>
         <TabsList aria-label="Role types" className="dark:bg-gray-900 dark:text-gray-400">
           {ROLE_KINDS.map((kind) => (
@@ -321,7 +396,13 @@ const RolesTab = () => {
                             {role.builtin && <Badge title={SEEDED_HELP}>Seeded</Badge>}
                             {role.description && <div className="text-xs text-gray-500 dark:text-gray-400">{role.description}</div>}
                           </td>
-                          <td className={`${cellClass} whitespace-nowrap`}>{usage(role)}</td>
+                          <td className={`${cellClass} whitespace-nowrap`}>
+                            {role.kind === 'project' && role.grants > 0 ? (
+                              <button type="button" onClick={() => setHolders(role)} className={linkClass} aria-label={`Who holds ${role.name}: ${usage(role)}`}>
+                                {usage(role)}
+                              </button>
+                            ) : usage(role)}
+                          </td>
                           <td className={`${cellClass} text-right`}>
                             <Button size="sm" onClick={() => setOpened(role.id)} aria-label={`${manage && role.editable ? 'Edit' : 'View'} ${role.name}`}>
                               {manage && role.editable ? 'Edit' : 'View'}

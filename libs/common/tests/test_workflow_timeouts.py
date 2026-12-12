@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import asyncpg
 import grpc
 import pytest
-from common.projects import DEFAULT_PROJECT_ID
+from common.projects import EXAMPLE_PROJECT_ID
 from common.workflows import timeouts
 from common.workflows.timeouts import (
     TIMEOUT_JOB_NAME,
@@ -289,7 +289,7 @@ async def test_sweep_sql_selects_only_this_apps_overdue_running_workflows():
                 await conn.execute(
                     "INSERT INTO workflows (wf_id, project_id, status, start_time) VALUES ($1, $2, $3, $4)",
                     wf_id,
-                    DEFAULT_PROJECT_ID,
+                    EXAMPLE_PROJECT_ID,
                     status,
                     now - timedelta(seconds=ago),
                 )

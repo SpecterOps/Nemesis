@@ -10,7 +10,7 @@ Nemesis, then add its permissions to the seeded roles (common.auth.roles). Tests
 External integrations (OUTBOUND) are switches without permissions of their own, for the background work that sends a
 project's data outside Nemesis: alert notifications, secret validation against outside APIs, and the chatbot's
 connectors to outside MCP servers. They are switched like tools (auth.tool_settings for the deployment,
-auth.project_tools per project, both needed) and start off in every new project, except alert notifications. Sending project data to the LLM is
+auth.project_tools per project, both needed) and start off in every new project. Sending project data to the LLM is
 the AI assistants tool itself (ASSISTANTS), not a second switch.
 """
 
@@ -26,15 +26,13 @@ class Tool:
     description: str
     actions: tuple[Permission, ...]
     read_actions: frozenset[Permission]  # the actions that only read
-    # Sends project data outside Nemesis (an LLM provider): it starts switched off in each new project, unless
-    # starts_on says otherwise
+    # Sends project data outside Nemesis (an LLM provider): it starts switched off in each new project
     sends_data_out: bool = False
-    starts_on: bool | None = None
 
     @property
     def default_in_project(self) -> bool:
         """Whether the tool starts switched on in a new project."""
-        return not self.sends_data_out if self.starts_on is None else self.starts_on
+        return not self.sends_data_out
 
 
 @dataclass(frozen=True)
@@ -114,8 +112,6 @@ ALERTS = Tool(
     (),
     frozenset(),
     sends_data_out=True,
-    # The channels are the deployment's own, set by its admins
-    starts_on=True,
 )
 SECRET_VALIDATION = Tool(
     "secret_validation",

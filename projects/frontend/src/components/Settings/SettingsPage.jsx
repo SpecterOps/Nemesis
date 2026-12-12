@@ -34,10 +34,10 @@ const ProfileAndPreferences = () => (
 
 const TokensSection = () => (
   <>
-    <Panel title="API tokens" icon={KeyRound} description="For scripts, the CLI and connectors: a token acts as you">
+    <Panel title="API tokens" icon={KeyRound} description="For scripts, the CLI and connectors: a token acts as you.">
       <TokenList path="/api/tokens" />
     </Panel>
-    <Panel title="CLI sign-ins" icon={Terminal} description="Where nemesis login signed the command-line tool in as you">
+    <Panel title="CLI sign-ins" icon={Terminal} description="Where nemesis login signed the command-line tool in as you.">
       <CliLogins />
     </Panel>
   </>
@@ -54,7 +54,7 @@ const ConnectionsSection = () => (
 );
 
 const SymbolStoresSection = () => (
-  <Panel icon={Binary} title="Symbol stores" description="Where the Decompile button looks up PDB symbols for PE files (SYMSRV-layout HTTP(S) stores)">
+  <Panel icon={Binary} title="Symbol stores" description="Where the Decompile button looks up PDB symbols for PE files (SYMSRV-layout HTTP(S) stores).">
     <SymbolStoresEditor />
   </Panel>
 );

@@ -298,7 +298,7 @@ const UsersTab = () => {
                           <Button size="sm" disabled={action.busy} onClick={() => void update(u, { disabled: !u.disabled })}>
                             {u.disabled ? 'Enable' : 'Disable'}
                           </Button>
-                          <Button size="sm" kind="danger" disabled={action.busy} onClick={() => void remove(u)}>Delete</Button>
+                          <Button size="sm" kind="subtleDanger" disabled={action.busy} onClick={() => void remove(u)}>Delete</Button>
                         </>
                       )}
                     </td>
@@ -311,7 +311,7 @@ const UsersTab = () => {
       </Panel>
 
       {tokenAccount && (
-        <Panel icon={KeyRound} title={`API tokens of ${tokenAccount.username}`}>
+        <Panel icon={KeyRound} title={`API tokens of ${tokenAccount.username}`} description="Tokens the service account uses in place of a sign-in.">
           <ServiceAccountTokens key={tokenAccount.id} account={tokenAccount} />
         </Panel>
       )}

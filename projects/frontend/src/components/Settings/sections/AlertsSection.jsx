@@ -2,7 +2,7 @@ import { useFeatures } from '@/hooks/useFeatures';
 import { Bell } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
-import { Panel } from '@/components/Access/shared';
+import { Badge, Button, Panel } from '@/components/Access/shared';
 import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useAuth } from '@/contexts/AuthContext';
 import { apiFetch, apiJson } from '@/utils/api';
@@ -243,31 +243,17 @@ const AlertsSection = () => {
   return (
     <div className="space-y-6">
       {manage && (
-        <div className="bg-white dark:bg-dark-secondary rounded-lg shadow-sm border border-gray-200 dark:border-gray-700">
-          <div className="p-6">
-            {/* Header Row with Title and Enable Toggle */}
-            <div className="flex items-center justify-between mb-1">
-              <div className="flex items-center gap-2">
-                <Bell className="w-5 h-5 text-gray-500 dark:text-gray-400" />
-                <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100">
-                  Alert Settings
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => void handleAlertingEnabledToggle()}
-                className={`px-4 py-2 rounded-md font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-offset-2 ${alertSettings.alerting_enabled
-                  ? 'bg-green-600 hover:bg-green-700 dark:bg-green-600 dark:hover:bg-green-700 text-white focus:ring-green-500'
-                  : 'bg-red-600 hover:bg-red-700 dark:bg-red-600 dark:hover:bg-red-700 text-white focus:ring-red-500'
-                  }`}
-              >
-                {alertSettings.alerting_enabled ? 'Enabled' : 'Disabled'}
-              </button>
+        <Panel
+          icon={Bell} title="Alert settings" description="Which findings are alerted on, and whether alerts are sent at all."
+          actions={(
+            <div className="flex items-center gap-3">
+              <Badge tone={alertSettings.alerting_enabled ? 'green' : 'gray'}>{alertSettings.alerting_enabled ? 'On' : 'Off'}</Badge>
+              <Button size="sm" onClick={() => void handleAlertingEnabledToggle()}>
+                {alertSettings.alerting_enabled ? 'Turn alerts off' : 'Turn alerts on'}
+              </Button>
             </div>
-            <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
-              Configure alert filtering and notification preferences
-            </p>
-
+          )}
+        >
             <div className="space-y-4">
               {/* Row 1: Minimum Severity and (with the LLM services) LLM Triage Values */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
@@ -446,29 +432,22 @@ const AlertsSection = () => {
                 </div>
               )}
 
-              {/* Save Button */}
-              <button
-                onClick={() => void handleAlertSettingsSave()}
-                disabled={alertSettingsSaving || !alertSettingsLoaded}
-                className="px-4 py-2 bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white rounded-md transition-colors focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {alertSettingsSaving ? 'Saving...' : 'Save Alert Settings'}
-              </button>
+              <div className="flex justify-end">
+                <Button size="sm" kind="primary" onClick={() => void handleAlertSettingsSave()} disabled={alertSettingsSaving || !alertSettingsLoaded}>
+                  {alertSettingsSaving ? 'Saving...' : 'Save'}
+                </Button>
+              </div>
             </div>
-          </div>
-        </div>
+        </Panel>
       )}
         {/* Alert Information section - shown when alert channels are configured, or when they couldn't be read */}
         {alertInfoError && (
-          <Panel icon={Bell} title="Alert Information">
+          <Panel icon={Bell} title="Alert channels" description="Where the deployment's alerts are sent.">
             <ErrorNotice message={alertInfoError.message} details={alertInfoError.details} />
           </Panel>
         )}
         {alertInfo && alertInfo.channels && alertInfo.channels.length > 0 && (
-          <Panel
-            icon={Bell}
-            title="Alert Information"
-          >
+          <Panel icon={Bell} title="Alert channels" description="Where the deployment's alerts are sent.">
             <div className="space-y-2 text-sm">
               {alertInfo.channels.map((channel) => (
                 <div key={`${channel.type}:${channel.tag ?? ''}:${channel.name}`} className="flex justify-between">

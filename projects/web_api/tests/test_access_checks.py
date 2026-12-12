@@ -14,12 +14,12 @@ import pytest
 import web_api.main as main
 from auth_helpers import make_principal, signed_in_as
 from common.auth import roles
-from common.projects import DEFAULT_PROJECT_ID
+from common.projects import EXAMPLE_PROJECT_ID
 from fake_db import FakePool
 from web_api import db
 
 OID = "00000000-0000-0000-0000-0000000000ab"
-DEFAULT = DEFAULT_PROJECT_ID
+DEFAULT = EXAMPLE_PROJECT_ID
 ALPHA = UUID("00000000-0000-0000-0000-0000000000a1")
 BETA = UUID("00000000-0000-0000-0000-0000000000b2")
 GAMMA = UUID("00000000-0000-0000-0000-0000000000c3")

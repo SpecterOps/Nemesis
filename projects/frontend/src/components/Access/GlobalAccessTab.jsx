@@ -18,7 +18,7 @@ const GlobalAccessTab = () => (
       </p>
       <GrantsPanel project={null} manage />
     </Panel>
-    <Panel title="History" icon={History} description="Every grant in every project given, changed or revoked, newest first">
+    <Panel title="History" icon={History} description="Every grant in every project given, changed or revoked, newest first.">
       <GrantHistory projectId={null} />
     </Panel>
   </div>

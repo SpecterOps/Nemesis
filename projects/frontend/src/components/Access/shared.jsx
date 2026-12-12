@@ -12,7 +12,7 @@ import { reportFailure } from '@/utils/failure';
 
 // The same look as the Settings and YARA pages: bordered cards with an icon and a title, solid buttons, boxed alerts
 export const inputClass =
-  'w-full px-3 py-2 border rounded-md dark:bg-gray-800 dark:border-gray-600 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-500';
+  'w-full px-3 py-2 border rounded-md dark:bg-gray-800 dark:border-gray-600 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-60 disabled:cursor-not-allowed';
 export const labelClass = 'block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1';
 // The label of a field that must be filled in: a red asterisk after it, drawn by CSS so the label's text (and its
 // name to assistive technology, which hears the field's `required`) stays the same
@@ -25,11 +25,15 @@ const BUTTON_KINDS = {
   primary: 'bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white',
   plain: 'bg-gray-200 hover:bg-gray-300 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-800 dark:text-gray-200',
   danger: 'bg-red-600 hover:bg-red-700 dark:bg-red-700 dark:hover:bg-red-800 text-white',
+  // Undoing something on one row of a list (revoke, remove): plain, in red, so a list isn't a column of red buttons
+  subtleDanger: 'bg-gray-200 hover:bg-red-100 dark:bg-gray-700 dark:hover:bg-red-900/40 text-red-700 dark:text-red-400',
 };
-// md: a form's or dialog's action. sm: an action on one row of a list.
-const BUTTON_SIZES = { md: 'px-4 py-2 rounded-md', sm: 'px-3 py-1 rounded text-sm' };
+// One size, as tall as the inputs, like the buttons of the Files, File Upload and Findings pages (size is kept so
+// callers can still say which they mean)
+const BUTTON = 'px-4 py-2 rounded-md text-sm font-medium';
+const BUTTON_SIZES = { md: BUTTON, sm: BUTTON };
 
-/** @param {{ kind?: 'primary' | 'plain' | 'danger', size?: 'md' | 'sm', icon?: import('react').ElementType } & import('react').ButtonHTMLAttributes<HTMLButtonElement>} props */
+/** @param {{ kind?: 'primary' | 'plain' | 'danger' | 'subtleDanger', size?: 'md' | 'sm', icon?: import('react').ElementType } & import('react').ButtonHTMLAttributes<HTMLButtonElement>} props */
 export const Button = ({ kind = 'plain', size = 'md', icon: Icon, className = '', type = 'button', children, ...props }) => (
   <button
     type={type}
@@ -64,14 +68,23 @@ export const CopyButton = ({ text, size = 'sm', label = 'Copy' }) => {
   );
 };
 
-/** @param {{ title: string, icon?: import('react').ElementType, description?: import('react').ReactNode, actions?: import('react').ReactNode, children?: import('react').ReactNode }} props */
-export const Panel = ({ title, icon: Icon, description, actions, children }) => (
-  <section className="bg-white dark:bg-dark-secondary rounded-lg shadow-sm border border-gray-200 dark:border-gray-700">
+/**
+ * A card with a title. ID, when given, names the section after its title (a landmark) and is where an address can
+ * scroll to.
+ * TITLEEXTRA follows the title, outside the heading.
+ * @param {{ title: string, titleExtra?: import('react').ReactNode, icon?: import('react').ElementType, description?: import('react').ReactNode, actions?: import('react').ReactNode, id?: string, children?: import('react').ReactNode }} props
+ */
+export const Panel = ({ title, titleExtra, icon: Icon, description, actions, id, children }) => (
+  <section
+    id={id} aria-labelledby={id && `${id}-title`}
+    className="bg-white dark:bg-dark-secondary rounded-lg shadow-sm border border-gray-200 dark:border-gray-700 scroll-mt-4"
+  >
     <div className="p-6">
       <div className="flex items-center justify-between gap-4 mb-1">
         <div className="flex items-center gap-2 min-w-0">
           {Icon && <Icon className="w-5 h-5 shrink-0 text-gray-500 dark:text-gray-400" aria-hidden="true" />}
-          <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100 truncate">{title}</h3>
+          <h3 id={id && `${id}-title`} className="text-lg font-semibold text-gray-900 dark:text-gray-100 truncate">{title}</h3>
+          {titleExtra}
         </div>
         {actions}
       </div>

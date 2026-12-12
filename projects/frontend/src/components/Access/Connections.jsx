@@ -81,7 +81,7 @@ const Connections = () => {
                 </div>
               </div>
               <div className="flex gap-2 shrink-0">
-                {c.connected && <Button size="sm" kind="danger" disabled={action.busy} onClick={() => void disconnect(c)}>Disconnect</Button>}
+                {c.connected && <Button size="sm" kind="subtleDanger" disabled={action.busy} onClick={() => void disconnect(c)}>Disconnect</Button>}
                 {c.kind === 'static_bearer'
                   ? <Button size="sm" disabled={action.busy} onClick={() => { setPasting(pasting === c.id ? null : c.id); setToken(''); }}>{c.connected ? 'Replace token' : 'Connect'}</Button>
                   : <Button size="sm" kind={c.connected ? 'plain' : 'primary'} disabled={action.busy} onClick={() => void connect(c)}>{c.connected ? 'Connect again' : 'Connect'}</Button>}

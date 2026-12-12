@@ -1,6 +1,7 @@
-import { Plus, Save, Trash2 } from 'lucide-react';
+import { Plus, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
+import { Button, inputClass } from '@/components/Access/shared';
 import ErrorNotice from '@/components/shared/ErrorNotice';
 import { reportFailure } from '@/utils/failure';
 
@@ -16,8 +17,8 @@ import {
   validateStore,
 } from './symbolStores.js';
 
-const INPUT =
-  'w-full px-2 py-1 text-sm border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100';
+// The settings pages' inputs, as tall as their buttons
+const INPUT = `${inputClass} text-sm`;
 // Form values are strings (as inputs give them); priority is converted when saved
 const EMPTY = { name: '', url: '', priority: '100', auth_type: 'none', secret: '', enabled: false };
 
@@ -118,12 +119,8 @@ const StoreRow = ({ store, onSaved, onDeleted }) => {
         {confirmDelete ? (
           <span className="flex items-center gap-2 text-sm">
             Delete {store.name}?
-            <button type="button" onClick={() => void handleDelete()} disabled={busy} className="text-red-600 dark:text-red-400 font-medium">
-              Delete
-            </button>
-            <button type="button" onClick={() => setConfirmDelete(false)} className="text-gray-600 dark:text-gray-400">
-              Cancel
-            </button>
+            <Button size="sm" kind="subtleDanger" onClick={() => void handleDelete()} disabled={busy}>Delete</Button>
+            <Button size="sm" onClick={() => setConfirmDelete(false)}>Cancel</Button>
           </span>
         ) : (
           <button
@@ -178,14 +175,7 @@ const StoreRow = ({ store, onSaved, onDeleted }) => {
         </div>
       </div>
       <div className="flex items-center gap-3">
-        <button
-          type="button"
-          onClick={handleSave}
-          disabled={busy || !changed}
-          className="inline-flex items-center gap-1 text-sm px-3 py-1 rounded bg-blue-600 hover:bg-blue-700 disabled:bg-gray-300 dark:disabled:bg-gray-700 text-white"
-        >
-          <Save className="w-3 h-3" /> Save
-        </button>
+        <Button size="sm" kind="primary" onClick={handleSave} disabled={busy || !changed}>Save</Button>
         {failure && <ErrorNotice message={failure.message} details={failure.details} />}
       </div>
     </div>
@@ -300,14 +290,7 @@ const SymbolStoresEditor = () => {
             <input type="checkbox" checked={draft.enabled} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} />
             Enabled
           </label>
-          <button
-            type="button"
-            onClick={() => void handleAdd()}
-            disabled={adding}
-            className="inline-flex items-center gap-1 text-sm px-3 py-1 rounded bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white"
-          >
-            <Plus className="w-3 h-3" /> Add
-          </button>
+          <Button size="sm" kind="primary" icon={Plus} onClick={() => void handleAdd()} disabled={adding}>Add</Button>
           {addError && <ErrorNotice message={addError.message} details={addError.details} />}
         </div>
       </div>

@@ -26,7 +26,7 @@ parameters:
     description: Nemesis API token, nem_... (no default; set it when enabling the artifact)
     default: ""
   - name: ProjectID
-    description: Nemesis project id (a UUID, not the name), e.g. 00000000-0000-0000-0000-000000000001 for the default project. It must exist in Nemesis and the token must reach it
+    description: Nemesis project id (a UUID, not the name), shown in the project's address under Settings > Projects. It must exist in Nemesis and the token must reach it
     default: ""
   - name: AgentID
     description: Agent ID recorded in the Nemesis metadata

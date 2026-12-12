@@ -105,7 +105,7 @@ For narrower access, such as reading files only, an administrator defines a proj
 
 The first administrator (`NEMESIS_USER`) is an Admin with a global access grant of Lead that keeps access through retention, given once at the first start.
 
-**Custom roles.** Holders of `roles:Manage` create further roles under **Settings > Roles**, of either kind. A system role can only hold system permissions, a project role only project and tool permissions. A user can only create, edit or assign a system role whose permissions they hold, and can only change an account whose system role is within their own permissions. A project role gives nothing until a grant gives it, so `roles:Manage` is enough to define one.
+**Custom roles.** Holders of `roles:Manage` create further roles under **Settings > Roles**, of either kind. A system role can only hold system permissions, a project role only project and tool permissions. A user can only create, edit or assign a system role whose permissions they hold, and can only change an account whose system role is within their own permissions. A project role gives nothing until a grant gives it, so `roles:Manage` is enough to define one. Clicking a project role's grant count there lists who holds it and in which project, or in every project: only the grants of projects whose access list the user may see (`project:View` there, or `projects:ViewAll`), and the global access grants; the rest are counted.
 
 A user without a system role can sign in, and works in the projects their grants give them.
 
@@ -113,7 +113,7 @@ A user without a system role can sign in, and works in the projects their grants
 
 All collected data belongs to a project. A new deployment starts with one project, `default`. Further projects are created before data is sent to them, under **Settings > Projects** (`projects:Create`). Creating a project gives its creator no access to its data: the creator names its first **Lead**, and global access grants reach it at once. A Pm still sees it, as every project, through `projects:ViewAll`.
 
-- A project is identified by its id (a UUID; the `default` project's is `00000000-0000-0000-0000-000000000001`). Its name is a label, unique regardless of case, which `project:ManageDates` can change (`PATCH /api/projects/{project_id}` with `name`; a name already taken is refused with 409). Every API names projects by id; `GET /api/projects?name=<name>` finds the id of a project by its name.
+- A project is identified by its id (a random UUID, the `default` project's included: each deployment makes its own when first installed). Its name is a label, unique regardless of case, which `project:ManageDates` can change (`PATCH /api/projects/{project_id}` with `name`; a name already taken is refused with 409). Every API names projects by id; `GET /api/projects?name=<name>` finds the id of a project by its name.
 - An upload names its project by id (`project_id`). It is refused when the project does not exist, or the caller has no `files:Upload` there.
 - A user sees the files, findings, credentials and everything derived from them only in the projects where their grants give the permission for them, and only while the tool is switched on. A request for an object they can't see is answered as if the object did not exist.
 - A project has an end date. After it the project takes no new data; its data stays until the project's retention ends, and is then deleted ([Housekeeping](housekeeping.md)). Only grants with **retention access** reach it during its retention.
@@ -142,7 +142,7 @@ A tool is usable in a project only while it is switched on at both levels, and o
 
 Switching a tool off hides its data through every API at once; the data is kept and processing goes on. Nothing of a project is sent to the language model unless the AI assistants are on, for the deployment and in the project: automatic finding triage runs only there, and AI report synthesis (`reports:Generate`) is refused with `409 assistants_off` when they are off in a project the report reads.
 
-The same two switches govern the **external integrations**, listed after the tools: alert notifications (`alerts`), secret validation against outside services (`secret_validation`) and the chatbot's connectors to outside MCP servers (`mcp_connectors`). They hold no permissions of their own, start off in every new project (except alert notifications, which start on), and send nothing of a project out unless they are on for the deployment and in the project. What each sends, and where it is checked, is in [Data Lifecycle](data_lifecycle.md#what-leaves-nemesis).
+The same two switches govern the **external integrations**, listed after the tools: alert notifications (`alerts`), secret validation against outside services (`secret_validation`) and the chatbot's connectors to outside MCP servers (`mcp_connectors`). They hold no permissions of their own, start off in every new project, and send nothing of a project out unless they are on for the deployment and in the project. What each sends, and where it is checked, is in [Data Lifecycle](data_lifecycle.md#what-leaves-nemesis).
 
 ### Working in several projects
 

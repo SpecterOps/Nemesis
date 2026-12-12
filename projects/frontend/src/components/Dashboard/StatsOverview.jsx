@@ -2,7 +2,8 @@ import { apiFetch, apiJson, httpError } from '@/utils/api';
 import { reportFailure } from '@/utils/failure';
 import { useWaitingActionCount } from '@/components/McpActions/useWaitingActionCount';
 import ErrorNotice from '@/components/shared/ErrorNotice';
-import { endText, formatDay, phaseLabel } from '@/utils/projectLifecycle';
+import Tooltip from '@/components/shared/Tooltip';
+import { endText, formatDay, phaseHint, phaseLabel } from '@/utils/projectLifecycle';
 import {
   Activity,
   AlertCircle,
@@ -667,7 +668,9 @@ const StatsOverview = () => {
           className="flex flex-wrap items-center gap-x-6 gap-y-1 rounded-lg border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-900 px-4 py-3 text-sm text-gray-700 dark:text-gray-300"
         >
           <span className="font-semibold text-gray-800 dark:text-gray-200">{activeProject.name}</span>
-          <span>{phaseLabel(activeProject.phase)}</span>
+          <Tooltip content={<span className="block p-2">{phaseHint(activeProject.phase)}</span>}>
+            <span className="cursor-default">{phaseLabel(activeProject.phase)}</span>
+          </Tooltip>
           <span>{endText(activeProject)}</span>
           {activeProject.access_ends_at && <span>Your access ends {formatDay(activeProject.access_ends_at)}</span>}
         </div>

@@ -95,7 +95,7 @@ const GrantDialog = ({ project, projectEnd = null, grant, roles, people, groups,
     <Dialog open onOpenChange={onClose}>
       <form onSubmit={(e) => void save(e)} noValidate className="space-y-4">
         <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">
-          {grant ? `Change the grant of ${subjectLabel(grant.subject)}` : `Give access to ${where}`}
+          {grant ? `Edit the grant of ${subjectLabel(grant.subject)}` : `Give access to ${where}`}
         </h2>
         {!grant && (
           <>

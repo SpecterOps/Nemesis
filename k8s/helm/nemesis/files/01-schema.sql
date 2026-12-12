@@ -46,9 +46,8 @@ CREATE TRIGGER projects_keep_fixed BEFORE UPDATE ON projects FOR EACH ROW EXECUT
 -- 'Alpha' and 'alpha' would be told apart everywhere but by the people using them
 CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_name_lower ON projects (lower(name));
 -- A new deployment starts with one project to work in (only when the database is created: a deleted one stays gone).
--- Its id is fixed (DEFAULT_PROJECT_ID in libs/common).
-INSERT INTO projects (id, name, description)
-VALUES ('00000000-0000-0000-0000-000000000001', 'default', 'Created with Nemesis') ON CONFLICT DO NOTHING;
+-- Its id is random, like every project's: nothing outside the deployment can know it in advance.
+INSERT INTO projects (name, description) VALUES ('default', 'Created when Nemesis was installed.') ON CONFLICT DO NOTHING;
 
 -- A project with the dates and the phase that follow from its end date. phase is 'active' until ends_at, then
 -- 'retention' until housekeeping claims the project for expunging, then the stored state. security_invoker: the
