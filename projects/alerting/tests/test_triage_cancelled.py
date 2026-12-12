@@ -122,12 +122,10 @@ async def test_the_database_is_asked_through_the_alerting_function(monkeypatch, 
 # --- once per finding ---
 
 
-def test_released_findings_claim_once_forget_and_stay_bounded():
+def test_released_findings_claim_once_and_stay_bounded():
     released = finding_alerts.ReleasedFindings(size=2)
     assert released.claim(1) is True
     assert released.claim(1) is False
-    released.forget(1)
-    assert released.claim(1) is True
     released.claim(2)
     released.claim(3)  # the oldest (1) is dropped
     assert released.claim(1) is True and released.claim(3) is False
@@ -163,7 +161,14 @@ class TestHandleFindingTriageCancelled:
         await alerting_main.handle_finding_triage_cancelled(_event())
         await alerting_main.handle_finding_triage_cancelled(_event())
         assert self.send.await_count == 1
-        assert self.read.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_second_cancellation_releases_a_previously_withheld_alert(self):
+        self.read.side_effect = [None, row()]
+        await alerting_main.handle_finding_triage_cancelled(_event())
+        self.send.assert_not_awaited()
+        await alerting_main.handle_finding_triage_cancelled(_event())
+        self.send.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_duplicates_at_once_send_once(self):

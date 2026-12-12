@@ -194,12 +194,17 @@ async def test_an_untriaged_finding_is_handed_over_while_its_alert_is_owed(db):
     # Queued for triage again: the run alerts when it ends
     run = await owner.fetchval(
         "INSERT INTO agent_runs (agent_name, definition_snapshot, trigger_type, started_by, principal_user_id,"
-        " project_id, finding_id) VALUES ('finding-validator', '{}', 'manual', 'u', gen_random_uuid(), $1, $2)"
+        " project_id, finding_id) VALUES ('finding-validator', $3, 'manual', 'u', gen_random_uuid(), $1, $2)"
         " RETURNING id",
         on,
         ids[on],
+        json.dumps({"output_handler": "triage"}),
     )
     assert await role.fetchrow("SELECT * FROM alerting.untriaged_finding($1)", ids[on]) is None
+    await owner.execute(
+        "UPDATE agent_runs SET definition_snapshot = $2 WHERE id = $1", run, '{"output_handler":"text"}'
+    )
+    assert await role.fetchrow("SELECT * FROM alerting.untriaged_finding($1)", ids[on]) is not None
     await owner.execute("UPDATE agent_runs SET status = 'cancelled' WHERE id = $1", run)
     assert await role.fetchrow("SELECT * FROM alerting.untriaged_finding($1)", ids[on]) is not None
 

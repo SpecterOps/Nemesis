@@ -53,6 +53,8 @@ describe('the Settings sections', () => {
     assert.ok(shown([], [], { managesMembers: true }).includes('roles'));
     assert.ok(!shown([]).includes('roles'));
     assert.ok(shown([], ['assistants:RunAnalysis']).includes('agents'));
+    assert.ok(shown([], ['assistants:RunTriage']).includes('agents'));
+    assert.ok(!shown([], ['assistants:RunTriage'], { llm: false }).includes('agents'));
     assert.ok(!shown([], ['assistants:RunAnalysis'], { llm: false }).includes('agents'));
   });
 });

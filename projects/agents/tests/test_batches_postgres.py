@@ -618,6 +618,7 @@ async def test_status_runs_completes_and_counts_from_its_runs(world):
     failures = {f["run_id"]: f for f in body["failures"]}
     assert set(failures) == {str(ids[1]), str(ids[2])}
     assert failures[str(ids[1])]["error_kind"] == "model" and failures[str(ids[1])]["error"] == "bad output"
+    assert detail(who(world.alice, "alice", RUN), batch_id).json()["failures"] == []
     with as_caller(alice) as client:
         assert client.post(f"/agent-batches/{batch_id}/cancel").status_code == 409
 

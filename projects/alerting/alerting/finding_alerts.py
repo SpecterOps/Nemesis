@@ -196,7 +196,3 @@ class ReleasedFindings:
         if len(self._ids) > self.size:
             self._ids.popitem(last=False)
         return True
-
-    def forget(self, finding_id: int) -> None:
-        """Release a claim whose finding could not be read, so the redelivered message tries again."""
-        self._ids.pop(finding_id, None)

@@ -550,18 +550,16 @@ async def handle_finding_triage_cancelled(event: CloudEvent[FindingTriageCancell
     now, as an untriaged finding, once, unless the finding is gone, has been triaged (or queued for triage) since, or
     its project's alerts are off."""
     finding_id = event.data.finding_id
-    if not released_findings.claim(finding_id):
-        logger.info("Cancelled triage already handled for this finding", finding_id=finding_id)
-        return {}
     try:
         await wait_for_settings()
         finding, why = await load_untriaged_finding(finding_id)
     except Exception:
-        released_findings.forget(finding_id)  # not read: the redelivered message tries again
         logger.exception(message="Could not read a finding whose triage was cancelled", finding_id=finding_id)
         raise
     if finding is None:
         logger.info("No alert for a finding whose triage was cancelled", finding_id=finding_id, reason=why)
+        return {}
+    if not released_findings.claim(finding_id):
         return {}
     result = await send_alert_with_retries(
         build_finding_alert(finding, nemesis_url, note=TRIAGE_CANCELLED_NOTE), project_id=finding.project_id

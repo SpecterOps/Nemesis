@@ -41,7 +41,7 @@ from agents.definitions import AgentDefinition, InputKind, effective_limits
 from agents.dispatcher import FINDING_FILTER
 from agents.hooks import CancelledRun
 from agents.litellm_startup import litellm_auth_headers
-from agents.runs import PRIORITY_BATCH
+from agents.runs import PRIORITY_BATCH, VISIBLE_RUN, held_pairs
 from agents.settings import LlmSettings, RuntimeSettings
 from common.auth.permissions import Permission
 from common.auth.principal import Principal
@@ -484,12 +484,16 @@ _LIST: LiteralString = (
 """
 )
 
-_FAILURES: LiteralString = """
+_FAILURES: LiteralString = (
+    """
     SELECT id AS run_id, status, error_kind, left(error, %(chars)s) AS error, object_id, finding_id, finished_at
-    FROM agent_runs WHERE batch_id = %(id)s AND status IN ('failed', 'budget_exceeded')
+    FROM agent_runs r WHERE batch_id = %(id)s AND status IN ('failed', 'budget_exceeded') AND """  # noqa: S608
+    + VISIBLE_RUN
+    + """
     ORDER BY finished_at, id
     LIMIT %(limit)s
 """
+)
 
 
 def _view(row: dict[str, Any], global_pause: str | None) -> dict[str, Any]:
@@ -547,7 +551,9 @@ async def get_batch(
         return None
     batch = found[0]
     async with conn.cursor(row_factory=dict_row) as cur:
-        await cur.execute(_FAILURES, {"id": batch_id, "chars": MAX_ERROR_CHARS, "limit": MAX_FAILURES_SHOWN})
+        await cur.execute(
+            _FAILURES, {**held_pairs(principal), "id": batch_id, "chars": MAX_ERROR_CHARS, "limit": MAX_FAILURES_SHOWN}
+        )
         batch["failures"] = await cur.fetchall()
     return batch
 

@@ -5,8 +5,8 @@
 - `finish_run` and `requeue_for_retry` write a run's end only while the worker still holds it (status `running`
   and `locked_by` = that worker), and write its spend to the ledger (`agent_spend`) in the same transaction.
 - `cancel_run`, `still_mine`, `rerun`.
-- `list_runs` and `get_run` show a caller only the runs it may see: those it could start, i.e. whose agent's
-  run_permission it holds in the run's project (within its token's limit and its active project).
+- `list_runs` and `get_run` require the recorded run permission and read access to the run's file or finding
+  in its project (within the caller's token limit and active project).
 
 Connections are the database owner's, in autocommit mode: each function runs its own transaction (a savepoint
 inside the caller's). Call create_run outside a transaction, so the worker it wakes can see the row.
@@ -270,12 +270,14 @@ def held_pairs(principal: Principal) -> dict[str, Any]:
     return {"held_projects": projects, "held_permissions": permissions}
 
 
-# A run is visible to those who could start it: they hold its agent's run_permission (as the run recorded it) in the
-# run's project. The caller's permissions come from their Principal, read for this request.
-_VISIBLE: LiteralString = """
+# Resolve both the recorded run permission and access to its inputs from the caller's current project permissions.
+VISIBLE_RUN: LiteralString = """
     EXISTS (SELECT 1 FROM unnest(%(held_projects)s::uuid[], %(held_permissions)s::text[]) AS held(project_id, permission)
             WHERE held.project_id = r.project_id
-              AND held.permission = r.definition_snapshot ->> 'run_permission')
+            GROUP BY held.project_id
+            HAVING bool_or(held.permission = r.definition_snapshot ->> 'run_permission')
+               AND (r.object_id IS NULL OR bool_or(held.permission = 'files:View'))
+               AND (r.finding_id IS NULL OR bool_or(held.permission = 'findings:View')))
 """
 
 _NOBODY: dict[str, Any] = {"held_projects": [], "held_permissions": []}
@@ -294,7 +296,7 @@ _LIST: LiteralString = (
     + """
     FROM agent_runs r
     WHERE """
-    + _VISIBLE
+    + VISIBLE_RUN
     + """
       AND (%(agent)s::text IS NULL OR r.agent_name = %(agent)s)
       AND (%(status)s::text IS NULL OR r.status = %(status)s)
@@ -307,7 +309,7 @@ _LIST: LiteralString = (
 )
 
 _GET: LiteralString = (
-    "SELECT " + _RUN_COLUMNS + " FROM agent_runs r WHERE r.id = %(id)s AND " + _VISIBLE  # noqa: S608
+    "SELECT " + _RUN_COLUMNS + " FROM agent_runs r WHERE r.id = %(id)s AND " + VISIBLE_RUN  # noqa: S608
 )
 
 
@@ -352,7 +354,7 @@ _CANCEL: LiteralString = (
     FROM (SELECT id, status FROM agent_runs WHERE id = %(id)s FOR UPDATE) old
     WHERE r.id = old.id AND r.status IN ('queued', 'running')
       AND (NOT %(scoped)s OR """  # noqa: S608  # LiteralString parts; values are parameters
-    + _VISIBLE
+    + VISIBLE_RUN
     + """)
     RETURNING old.status
 """

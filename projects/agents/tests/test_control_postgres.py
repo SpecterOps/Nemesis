@@ -772,10 +772,10 @@ async def test_who_sees_which_runs(world):
     triager = who(
         world.carol,
         "carol",
-        project_permissions={PROJECT_A: frozenset({RUN.value}), PROJECT_B: frozenset({TRIAGE.value})},
+        project_permissions={PROJECT_A: frozenset({RUN.value}), PROJECT_B: frozenset({TRIAGE.value, "findings:View"})},
     )
     assert seen(analyst) == {in_a, text_a, in_b, text_b}
-    assert seen(triager) == {in_a, text_a, triage_b}
+    assert seen(triager) == {text_a, triage_b}
     # filters
     assert seen(carol, agent="by-text") == {text_a, text_b}
     assert seen(carol, object_id=str(world.file_b)) == {in_b}
@@ -793,8 +793,16 @@ async def test_who_sees_which_runs(world):
     assert "definition_snapshot" not in listed and "output" not in listed and "input" not in listed
     assert hidden.status_code == 404 and bad_status.status_code == 422
     with as_caller(triager) as client:
+        assert client.get(f"/agent-runs/{in_a}").status_code == 404
         assert client.get(f"/agent-runs/{triage_b}").status_code == 200
         assert client.get(f"/agent-runs/{in_b}").status_code == 404
+
+    await world.conn.execute("UPDATE agent_runs SET status = 'succeeded' WHERE id IN (%s, %s)", (in_b, triage_b))
+    revoked = who(world.bob, "bob", RUN, TRIAGE)
+    assert seen(revoked) == {text_a, text_b}
+    with as_caller(revoked) as client:
+        assert client.get(f"/agent-runs/{in_b}").status_code == 404
+        assert client.get(f"/agent-runs/{triage_b}").status_code == 404
 
 
 async def test_the_runs_list_pages(world):

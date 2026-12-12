@@ -2348,7 +2348,7 @@ END
 $$;
 
 -- Finding FID when the alert held for its LLM triage is still owed (its triage run was cancelled): it has never been
--- triaged, no agent run of it is queued or running, and its project's alerts may go out. No row otherwise. raw_data
+-- triaged, no triage run of it is queued or running, and its project's alerts may go out. No row otherwise. raw_data
 -- holds only what the alert says of a secret-scanner finding: the rule that matched and the validation outcome.
 CREATE OR REPLACE FUNCTION alerting.untriaged_finding(fid bigint)
 RETURNS TABLE (finding_id bigint, finding_name text, category text, severity integer, origin_name text,
@@ -2371,7 +2371,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
     WHERE f.finding_id = fid
       AND f.triage_id IS NULL
       AND NOT EXISTS (SELECT 1 FROM findings_triage_history h WHERE h.finding_id = f.finding_id)
-      AND NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r.finding_id = f.finding_id AND r.status IN ('queued', 'running'))
+      AND NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r.finding_id = f.finding_id
+                      AND r.status IN ('queued', 'running') AND r.definition_snapshot->>'output_handler' = 'triage')
       AND alerting.alerts_on(f.project_id)
 $$;
 

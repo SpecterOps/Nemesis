@@ -158,7 +158,8 @@ where the AI assistants are off.
 The old routes that start the file agents (`/agents/text_summarizer`, `/agents/llm_credential_analysis`,
 `/agents/translate`; `assistants:RunAnalysis`) are refused the same way.
 
-**Who sees which runs.** A run is seen by those who could start it: the callers who hold its agent's `run_permission`
+**Who sees which runs.** Viewing a file run requires `files:View` and viewing a finding run requires `findings:View`
+in the run's project. In both cases, as for a text run, the caller also needs the agent's `run_permission`
 (as the run recorded it) in the run's project, within their API token's project limit, and only the active project's
 runs when the request names one (the web interface always does). A run the caller can't see is answered 404, as one
 that doesn't exist. A run's `token_project_ids` is the project limit of the API token it was started with (`null`:
