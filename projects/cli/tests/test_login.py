@@ -364,3 +364,75 @@ def test_login_signs_in_again_when_the_kept_sign_in_was_ended_or_with_force(monk
     shown, asked = login_command(monkeypatch, server, "--force")
     assert asked == 1 and shown[-1].startswith(f"Signed in to {HOST} as alice.")
     assert server.revoked[-1] == replaced["login_id"]  # the sign-in --force replaced is ended
+
+
+def submit_at_terminal(monkeypatch, server, answer, *args):
+    """`nemesis submit` at a terminal against SERVER, answering ANSWER to the sign-in offer (pasting the code)."""
+    real_client = httpx.Client
+    monkeypatch.setattr(
+        "nemesis_cli.main.httpx.Client", lambda **kw: real_client(transport=httpx.MockTransport(server))
+    )
+    monkeypatch.setattr("nemesis_cli.main.interactive", lambda: True)
+    monkeypatch.setattr("nemesis_cli.main.browser_available", lambda: False)
+    shown, offered = [], []
+
+    def prompt(text, **kwargs):
+        query = parse_qs(urlsplit(shown[-1].split()[-1]).query)
+        return server.issue_code(query["code_challenge"][0], None)
+
+    def confirm(text, **kwargs):
+        offered.append(text)
+        return answer
+
+    with (
+        patch("nemesis_cli.main.submit_main") as submit_main,
+        patch("nemesis_cli.main.click.echo", side_effect=lambda m="", **k: shown.append(str(m))),
+        patch("nemesis_cli.main.click.prompt", side_effect=prompt),
+        patch("nemesis_cli.main.click.confirm", side_effect=confirm),
+    ):
+        result = CliRunner().invoke(cli, ["submit", "/etc/hostname", "-h", HOST, "--project", "p", *args])
+    return result, offered, submit_main
+
+
+def test_submit_at_a_terminal_offers_to_sign_in_and_uses_the_new_sign_in(monkeypatch):
+    server = FakeNemesis()
+    result, offered, submit_main = submit_at_terminal(monkeypatch, server, True)
+    assert result.exit_code == 0, result.output
+    assert offered == [f"Not signed in to {HOST}. Sign in now?"]
+    assert isinstance(submit_main.call_args.args[5], StoredCredential)
+    assert HOST in json.loads(credentials_path().read_text())
+
+
+def test_submit_offers_to_sign_in_again_when_nemesis_ended_the_kept_sign_in(monkeypatch):
+    server = FakeNemesis()
+    kept = signed_in(server)
+    server.revoked.append(kept["login_id"])
+    result, offered, _ = submit_at_terminal(monkeypatch, server, True)
+    assert result.exit_code == 0, result.output
+    assert len(offered) == 1
+    assert json.loads(credentials_path().read_text())[HOST]["login_id"] != kept["login_id"]
+
+
+def test_declining_the_sign_in_stops_submit_with_what_to_do(monkeypatch):
+    result, offered, submit_main = submit_at_terminal(monkeypatch, FakeNemesis(), False)
+    assert result.exit_code == 1 and len(offered) == 1 and not submit_main.called
+    assert f"run `nemesis login -h {HOST}`" in result.output
+
+
+def test_no_sign_in_offer_with_a_working_sign_in_or_a_given_token(monkeypatch):
+    server = FakeNemesis()
+    signed_in(server)
+    result, offered, _ = submit_at_terminal(monkeypatch, server, True)
+    assert result.exit_code == 0, result.output
+    assert offered == []
+
+    credentials_path().unlink()
+    result, offered, submit_main = submit_at_terminal(monkeypatch, server, True, "--token", "nem_given")
+    assert result.exit_code == 0 and offered == [] and submit_main.call_args.args[5] == "nem_given"
+
+
+def test_without_a_terminal_submit_says_to_sign_in_rather_than_asking(tmp_path):
+    with patch("nemesis_cli.main.submit_main") as submit_main:
+        result = CliRunner().invoke(cli, ["submit", str(tmp_path), "-h", HOST, "--project", "p"])
+    assert result.exit_code == 1 and not submit_main.called
+    assert f"Not signed in to {HOST}: run `nemesis login -h {HOST}`" in result.output

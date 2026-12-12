@@ -138,6 +138,10 @@ does this for you through `NEMESIS_CA_FILE` and `MYTHIC_CA_FILE`, which override
   `--no-browser`, it prints the address to open in any browser, and the page there shows a code to paste back. It
   first checks the sign-in already kept for the host: while Nemesis still accepts it, `nemesis login` says so and
   keeps it (`--force` signs in again and ends the old one).
+
+  Run at a terminal without a token, `submit` and `monitor` check the kept sign-in before they start; when there is
+  none, or Nemesis ended it, they offer to sign in right there (the same browser sign-in) and then carry on. In a
+  script, a container or a pipe they don't ask: they stop and say to run `nemesis login`.
 - **With an API token** (scripts, containers, or a token limited to some projects): in the web interface open
   **Settings > API tokens** and create a token. Pass it with `-t/--token`, or better, set `NEMESIS_API_TOKEN` so it
   stays off the command line and out of shell history; it is used instead of a sign-in. `./tools/submit.sh` and
