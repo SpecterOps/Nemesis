@@ -464,8 +464,9 @@ def _resolved(tmp_path: Path, *args: str, seaweedfs: bool = True) -> dict:
         proc, base_images = config("--profile", "build-only"), True
     assert proc.returncode == 0, proc.stderr
     resolved = json.loads(proc.stdout)
-    if base_images:  # built, never run: not part of what the tests check
+    if base_images:  # built, never run: they and the default network they bring are not what the tests check
         resolved["services"] = {n: s for n, s in resolved["services"].items() if not n.startswith("python-base-")}
+        resolved["networks"].pop("default", None)
     return resolved
 
 
