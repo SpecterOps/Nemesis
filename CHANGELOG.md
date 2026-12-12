@@ -30,7 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `YARA_MAX_MATCHES_PER_PATTERN` (default 10000)
 - The Yara page marks rules that don't compile, with the error, and filters them
 - Helm: NetworkPolicies, a ServiceAccount per app, `fileEnrichment.extraEnv`
-- User accounts with sign-in; a system role per account and project roles held through grants, seeded under five shared names (Operator, Manager, Pm, Support, Admin; Lead in projects) that can't be changed, plus custom roles of both kinds ([docs](docs/authentication.md))
+- User accounts with sign-in; system roles and project roles, both held through grants to accounts or groups, seeded under five shared names (Operator, Manager, Pm, Support, Admin; Lead in projects) that can't be changed, plus custom roles of both kinds ([docs](docs/authentication.md))
 - Administrators never choose a password: a new local account or a reset gets a generated one, shown once to copy, which its user must replace at their next sign-in (`POST /api/users/{user_id}/password`)
 - Projects with grants: an account or group holds a project role in a project, or in every project (global access grants), from a start to an end date (never past the project's end, or its retention with retention access) and optionally into retention; a user sees only the data their grants give, in the UI, the API and GraphQL
 - A project's access history: every grant given, changed, revoked or removed, kept after its data is deleted; holders of `projects:ViewAll` still see such a project, its grants and history, read-only (`GET /api/projects?include_closed=true`)
@@ -38,7 +38,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Deleting a project's data, now or by bringing its dates forward, needs `project:DeleteData` (Lead); `project:ManageDates` changes the dates otherwise
 - Projects are identified by their id everywhere (database, APIs, `X-Nemesis-Project`, messages, URLs); the name is a label that can be changed (`PATCH /api/projects/{project_id}`), and the CLI, connectors and container drop folders still accept a name (`GET /api/projects?name=`); the `default` project's id is random, made when Nemesis is first installed
 - Each project has a page under Settings › Projects (`/settings/projects/<project id>`), with an address for each tab, and a Make active project button
-- Settings › Roles lists who holds a project role and in which project, or in every project (`GET /api/roles/{role_id}/grants`)
+- Settings › Roles lists who holds a role and in which project, or in every project (`GET /api/roles/{role_id}/grants`)
+- System grants under Settings › Global access grants › System (`/api/system-access`, `users:Manage`): dated, revoked rather than deleted, with their own history; only roles within the giver's permissions, never to their own account ([docs](docs/authentication.md#system-grants))
 - Search boxes on the settings lists: projects, accounts, groups and their members, roles and their holders, access grants, API tokens
 - Each group has a page under Settings › Groups (`/settings/groups/<group id>`) for its details and members; members are listed with their email
 - Groups, optionally following identity provider groups at sign-in
@@ -53,9 +54,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A project's deletion also reaches its queued messages, running workflows and scratch files, resumes where a failed run stopped, and is recorded only when no table or store holds anything of the project
 - A `default` project in a new deployment; the web interface works in one active project at a time (chosen on the Dashboard), and every page, the chatbot included, shows only its data; a link to a file in another project offers to switch
 - The web interface fits phones and tablets: a slide-out menu, tables that scroll sideways and wrapping toolbars
-- Single sign-on with any OpenID Connect provider, with optional group-to-role mapping; a development Keycloak in `infra/keycloak`
+- Single sign-on with any OpenID Connect provider; groups can follow the provider's groups and hold grants; a development Keycloak in `infra/keycloak`
 - Accounts made beforehand for single sign-on users: the first sign-in with the account's email address, verified by the provider, takes it ([docs](docs/authentication.md))
-- A local account can be moved to single sign-on, and `OIDC_DEFAULT_ROLE` gives users created at their first sign-in a system role, holding at most an Operator's permissions and `projects:Create`; web-api logs an error at start when the SSO role settings name a role sign-ins would be refused for
+- A local account can be moved to single sign-on, and `OIDC_DEFAULT_ROLE` grants users created at their first sign-in a system role, holding at most an Operator's permissions and `projects:Create`; web-api logs an error at start when it names a role sign-ins would be refused for
 - API tokens (optionally limited to projects) and service accounts for the CLI, C2 connectors and scripts
 - At a terminal, `submit` and `monitor` offer to sign in through the browser when there is no working sign-in or token
 - `submit` and `monitor` slow their uploads after a 429 (Too Many Requests) and log each one as info

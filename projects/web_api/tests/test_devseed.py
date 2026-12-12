@@ -10,9 +10,9 @@ from web_api.auth.passwords import verify_password
 
 
 def seeded(results_for_projects):
-    """Run seed over: the lock, two queries per account (lookup, upsert) and lead's global grant, then
-    RESULTS_FOR_PROJECTS; the queries that ran."""
-    results = [[]] * (1 + 2 * len(devseed.DEV_ACCOUNTS) + 1) + results_for_projects
+    """Run seed over: the lock, three queries per account (lookup, upsert, system-role grant) and lead's global grant,
+    then RESULTS_FOR_PROJECTS; the queries that ran."""
+    results = [[]] * (1 + 3 * len(devseed.DEV_ACCOUNTS) + 1) + results_for_projects
     pool = FakePool(results)
     with pool.connection() as conn:
         devseed.seed(conn)
@@ -37,7 +37,10 @@ def test_the_development_accounts_are_one_per_system_role_and_lead_each_with_its
     executed = seeded(new_projects())
 
     written = [params for sql, params in executed if "INSERT INTO auth.users" in sql]
-    assert [(username, role) for username, _, _, role in written] == [
+    assert all(verify_password(password_hash, username) for username, _, password_hash in written)
+    # Each holds its system role through a grant, in force at every such start
+    system_grants = [params for sql, params in executed if "INSERT INTO auth.grants" in sql and "'system'" in sql]
+    assert [(grant["user"], grant["role"]) for grant in system_grants] == [
         ("admin", "Admin"),
         ("support", "Support"),
         ("pm", "Pm"),
@@ -45,7 +48,7 @@ def test_the_development_accounts_are_one_per_system_role_and_lead_each_with_its
         ("operator", "Operator"),
         ("lead", "Operator"),
     ]
-    assert all(verify_password(password_hash, username) for username, _, password_hash, _ in written)
+    assert [username for username, _, _ in written] == [grant["user"] for grant in system_grants]
     global_grants = [params for sql, params in executed if "INSERT INTO auth.grants" in sql and "NULL, u.id" in sql]
     assert global_grants == [{"user": "lead", "role": "Lead", "kind": "project"}]
 
@@ -53,7 +56,7 @@ def test_the_development_accounts_are_one_per_system_role_and_lead_each_with_its
 def test_a_development_account_whose_name_is_taken_by_a_single_sign_on_account_is_skipped(monkeypatch):
     monkeypatch.setattr(devseed, "logger", MagicMock())
     results = [[], [(None, "user", True)]]  # admin signs in through the provider
-    results += [[]] * (2 * (len(devseed.DEV_ACCOUNTS) - 1) + 1) + new_projects()
+    results += [[]] * (3 * (len(devseed.DEV_ACCOUNTS) - 1) + 1) + new_projects()
     pool = FakePool(results)
     with pool.connection() as conn:
         devseed.seed(conn)

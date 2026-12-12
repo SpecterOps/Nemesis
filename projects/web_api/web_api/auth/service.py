@@ -4,10 +4,11 @@ Functions take a psycopg connection (one transaction per call: the pool commits 
 back on an exception) and raise HTTPException for what the caller did wrong.
 
 Two rules keep a holder of users:Manage or roles:Manage from raising their own access:
-- a caller can only hand out system permissions they hold themselves (assigning a system role, creating or editing
-  one);
-- a caller can only change an account whose system role is within their own permissions.
-Project roles give no system permission: what they give is decided per project, by grants (web_api.auth.grants).
+- a caller can only hand out system permissions they hold themselves (giving a system role, creating or editing one);
+- a caller can only change an account whose system roles (every system-role grant not revoked or ended, its own and
+  its groups', scheduled ones too) are within their own permissions.
+System roles are held through grants (web_api.auth.grants), like project roles; project roles give no system
+permission: what they give is decided per project.
 """
 
 import re
@@ -25,6 +26,7 @@ from common.workspaces import ASSISTANT_READS, SWITCHES
 from fastapi import HTTPException
 from psycopg.errors import ForeignKeyViolation, RestrictViolation, UniqueViolation
 from web_api.auth import cli
+from web_api.auth.grants import SYSTEM_PERMISSIONS_HELD, SYSTEM_PERMISSIONS_REACHED, SYSTEM_ROLES_HELD
 from web_api.auth.passwords import generate_password, hash_password, needs_rehash, verify_password
 
 logger = get_logger(__name__)
@@ -88,8 +90,8 @@ def sync_builtin_roles(conn: Any) -> None:
 
 
 def ensure_bootstrap_admin(conn: Any, username: str, password: str) -> None:
-    """Make the account named by NEMESIS_USER an enabled Admin with NEMESIS_PASSWORD, with a global access grant of Lead
-    (with retention access) the first time.
+    """Make the account named by NEMESIS_USER an enabled Admin with NEMESIS_PASSWORD (a grant of the system role Admin in
+    force), with a global access grant of Lead (with retention access) the first time.
 
     Run at every start, so the environment always gives a way back in (a forgotten password, a locked account).
 
@@ -106,9 +108,10 @@ def ensure_bootstrap_admin(conn: Any, username: str, password: str) -> None:
 
 
 def ensure_local_account(cur: Any, username: str, password: str, role: str, *, global_role: str | None) -> bool:
-    """Make USERNAME an enabled local account with PASSWORD and the system role ROLE, and the first time, a global
-    access grant of the project role GLOBAL_ROLE (with retention access). False, changing nothing, when the name
-    belongs to an account that signs in through the identity provider or a service account."""
+    """Make USERNAME an enabled local account with PASSWORD and a grant of the system role ROLE in force (a new one,
+    from now on, when it has none of its own: one revoked, ended or scheduled doesn't count), and the first time, a
+    global access grant of the project role GLOBAL_ROLE (with retention access). False, changing nothing, when the
+    name belongs to an account that signs in through the identity provider or a service account."""
     cur.execute(
         "SELECT password_hash, kind, oidc_issuer IS NOT NULL OR sso_pending FROM auth.users "
         "WHERE lower(username) = lower(%s) FOR UPDATE",
@@ -123,14 +126,28 @@ def ensure_local_account(cur: Any, username: str, password: str, role: str, *, g
     # The WHERE keeps the rule if such an account appeared since it was looked up
     cur.execute(
         """
-        INSERT INTO auth.users (username, display_name, password_hash, role_id)
-        VALUES (%s, %s, %s, (SELECT id FROM auth.roles WHERE name = %s AND kind = 'system'))
+        INSERT INTO auth.users (username, display_name, password_hash)
+        VALUES (%s, %s, %s)
         ON CONFLICT (lower(username)) DO UPDATE
-        SET password_hash = EXCLUDED.password_hash, role_id = EXCLUDED.role_id, password_must_change = FALSE,
+        SET password_hash = EXCLUDED.password_hash, password_must_change = FALSE,
             disabled = FALSE, failed_logins = 0, locked_until = NULL
         WHERE auth.users.kind = 'user' AND auth.users.oidc_issuer IS NULL AND NOT auth.users.sso_pending
         """,
-        (username, username, password_hash, role),
+        (username, username, password_hash),
+    )
+    # The way back in: the role holds now, whatever was done to the account's grants since the last start
+    cur.execute(
+        """
+        INSERT INTO auth.grants (user_id, role_id, role_kind, changed_by)
+        SELECT u.id, r.id, 'system', u.id
+        FROM auth.users u, auth.roles r
+        WHERE lower(u.username) = lower(%(user)s) AND u.kind = 'user' AND u.oidc_issuer IS NULL AND NOT u.sso_pending
+          AND r.name = %(role)s AND r.kind = 'system'
+          AND NOT EXISTS (SELECT 1 FROM auth.grants g
+                          WHERE g.user_id = u.id AND g.role_id = r.id AND g.revoked_at IS NULL
+                            AND g.starts_at <= now() AND (g.ends_at IS NULL OR now() < g.ends_at))
+        """,
+        {"user": username, "role": role},
     )
     if global_role is not None:
         # Data access is a grant like anyone's. Given once; revoked, it stays revoked.
@@ -141,7 +158,8 @@ def ensure_local_account(cur: Any, username: str, password: str, role: str, *, g
             FROM auth.users u, auth.roles r
             WHERE lower(u.username) = lower(%(user)s) AND u.kind = 'user' AND u.oidc_issuer IS NULL
               AND r.name = %(role)s AND r.kind = %(kind)s
-              AND NOT EXISTS (SELECT 1 FROM auth.grants g WHERE g.user_id = u.id AND g.project_id IS NULL)
+              AND NOT EXISTS (SELECT 1 FROM auth.grants g
+                              WHERE g.user_id = u.id AND g.project_id IS NULL AND g.role_kind = 'project')
             """,
             {"user": username, "role": global_role, "kind": PROJECT},
         )
@@ -293,7 +311,7 @@ _RETAINED_BY_DEFAULT = {(role.name, role.kind) for role in SEEDED_ROLES if role.
 
 
 def _role_row(row: tuple) -> dict[str, Any]:
-    role_id, name, kind, description, builtin, permissions, users, grants = row
+    role_id, name, kind, description, builtin, permissions, grants = row
     return {
         "id": role_id,
         "name": name,
@@ -302,7 +320,6 @@ def _role_row(row: tuple) -> dict[str, Any]:
         "builtin": builtin,
         "editable": not builtin,
         "permissions": sorted(permissions),
-        "users": users,
         "grants": grants,
         "retention_access_default": builtin and (name, kind) in _RETAINED_BY_DEFAULT,
     }
@@ -311,7 +328,6 @@ def _role_row(row: tuple) -> dict[str, Any]:
 _ROLE_SELECT = """
     SELECT r.id, r.name, r.kind, r.description, r.builtin,
            COALESCE(ARRAY(SELECT permission FROM auth.role_permissions WHERE role_id = r.id), '{}'),
-           (SELECT count(*) FROM auth.users WHERE role_id = r.id),
            (SELECT count(*) FROM auth.grants WHERE role_id = r.id AND revoked_at IS NULL)
     FROM auth.roles r
 """
@@ -370,7 +386,7 @@ def update_role(
 
 
 def delete_role(conn: Any, principal: Principal, role_id: UUID) -> None:
-    """Delete a role nobody holds. Revoked grants of a project role go with it (their history stays)."""
+    """Delete a role nobody holds. Its revoked grants go with it (their history stays)."""
     with conn.cursor() as cur:
         role = _get_role(cur, role_id)
         if role["builtin"]:
@@ -383,19 +399,19 @@ def delete_role(conn: Any, principal: Principal, role_id: UUID) -> None:
             cur.execute("DELETE FROM auth.roles WHERE id = %s", (role_id,))
         except (ForeignKeyViolation, RestrictViolation) as e:
             # PostgreSQL 18 reports ON DELETE RESTRICT as its own error; earlier versions as a foreign key violation
-            raise HTTPException(status_code=409, detail="The role is assigned to users") from e
+            raise HTTPException(status_code=409, detail="The role is held through grants: revoke them first") from e
 
 
 # --- users ---------------------------------------------------------------------------------------------------
 
-_USER_SELECT = """
-    SELECT u.id, u.username, u.kind, u.display_name, u.email, r.name, u.disabled,
+_USER_SELECT = f"""
+    SELECT u.id, u.username, u.kind, u.display_name, u.email, {SYSTEM_ROLES_HELD}, u.disabled,
            u.password_hash IS NOT NULL, u.oidc_subject IS NOT NULL,
            COALESCE(u.locked_until > now(), FALSE), u.last_login_at, u.created_at,
-           COALESCE(ARRAY(SELECT permission FROM auth.role_permissions WHERE role_id = u.role_id), '{}'),
-           u.sso_pending, u.password_must_change
-    FROM auth.users u LEFT JOIN auth.roles r ON r.id = u.role_id
-"""
+           {SYSTEM_PERMISSIONS_HELD},
+           u.sso_pending, u.password_must_change, {SYSTEM_PERMISSIONS_REACHED}
+    FROM auth.users u
+"""  # noqa: S608  # constant SQL
 
 
 def _user_row(row: tuple) -> dict[str, Any]:
@@ -405,7 +421,7 @@ def _user_row(row: tuple) -> dict[str, Any]:
         "kind": row[2],
         "display_name": row[3],
         "email": row[4],
-        "role": row[5],
+        "roles": list(row[5]),
         "disabled": row[6],
         "has_password": row[7],
         "sso": row[8],
@@ -415,6 +431,8 @@ def _user_row(row: tuple) -> dict[str, Any]:
         "permissions": sorted(row[12]),
         "sso_pending": row[13],
         "password_must_change": row[14],
+        # Not shown (the response models leave it out): what _manageable compares with the caller's permissions
+        "permissions_reached": frozenset(row[15]),
     }
 
 
@@ -502,7 +520,7 @@ def set_active_project(conn: Any, principal: Principal, project_id: UUID | None)
 
 
 def _assignable_role(cur: Any, principal: Principal, role_name: str) -> UUID:
-    """The id of a system role the caller may hand out (all of its permissions are ones the caller holds)."""
+    """The id of a system role the caller may give (all of its permissions are ones the caller holds)."""
     cur.execute(
         """
         SELECT r.id, COALESCE(ARRAY(SELECT permission FROM auth.role_permissions WHERE role_id = r.id), '{}')
@@ -520,7 +538,7 @@ def _assignable_role(cur: Any, principal: Principal, role_name: str) -> UUID:
     beyond = sorted(set(permissions) - principal.permissions)
     if beyond:
         raise HTTPException(
-            status_code=403, detail=f"You can't assign a role with permissions you don't hold: {role_name}"
+            status_code=403, detail=f"You can't give or change a role with permissions you don't hold: {role_name}"
         )
     return role_id
 
@@ -553,8 +571,9 @@ def account_projects(conn: Any, user_id: UUID, principal: Principal) -> list[dic
 
 
 def _manageable(principal: Principal, user: dict[str, Any]) -> None:
-    """403 unless the caller holds every permission the account has."""
-    if set(user["permissions"]) - principal.permissions:
+    """403 unless the caller holds every permission the account's system-role grants give or will give, its own and
+    its groups', disabled or not (grants.SYSTEM_PERMISSIONS_REACHED)."""
+    if user["permissions_reached"] - principal.permissions:
         raise HTTPException(status_code=403, detail="You can't change an account with more access than your own")
 
 
@@ -591,7 +610,8 @@ def create_user(
     """A new account. A person's local account gets a generated password, returned once as `password` for the
     administrator to hand over; its user replaces it at their first sign-in. SSO_ISSUER: the account instead waits
     for the person's first single sign-on through that provider with EMAIL (web_api.auth.sso). A service account has
-    neither: it uses API tokens."""
+    neither: it uses API tokens. ROLE: a system role to give it at once, by a grant from now on, under the rule of
+    any system-role grant (the caller holds all of its permissions)."""
     sso = sso_issuer is not None
     email = (email or "").strip() or None
     if kind == "service" and email is not None:
@@ -608,9 +628,9 @@ def create_user(
             cur.execute(
                 """
                 INSERT INTO auth.users
-                    (username, kind, display_name, email, password_hash, password_must_change, role_id, sso_pending,
+                    (username, kind, display_name, email, password_hash, password_must_change, sso_pending,
                      sso_pending_issuer)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id
                 """,
                 (
                     username.strip(),
@@ -619,7 +639,6 @@ def create_user(
                     email,
                     hash_password(password) if password else None,
                     password is not None,
-                    role_id,
                     sso,
                     sso_issuer,
                 ),
@@ -627,6 +646,11 @@ def create_user(
         except UniqueViolation as e:
             raise HTTPException(status_code=409, detail=_duplicate(e)) from e
         (user_id,) = cur.fetchone()
+        if role_id is not None:
+            cur.execute(
+                "INSERT INTO auth.grants (user_id, role_id, role_kind, changed_by) VALUES (%s, %s, 'system', %s)",
+                (user_id, role_id, principal.user_id),
+            )
         return {**_get_user(cur, user_id), "password": password}
 
 
@@ -660,8 +684,8 @@ def reset_password(conn: Any, principal: Principal, user_id: UUID) -> str:
 
 
 def update_user(conn: Any, principal: Principal, user_id: UUID, changes: dict[str, Any]) -> dict[str, Any]:
-    """Apply CHANGES (display_name, email, role, disabled, sso_issuer; only the keys present). A password is set
-    with reset_password.
+    """Apply CHANGES (display_name, email, disabled, sso_issuer; only the keys present). A password is set with
+    reset_password, system roles with system-role grants (web_api.auth.grants).
 
     sso_issuer: the local account becomes one that waits for the person's first single sign-on through that provider
     (web_api.auth.sso). Every way in that it had goes: its password, sessions, CLI sign-ins, API tokens and its
@@ -670,8 +694,8 @@ def update_user(conn: Any, principal: Principal, user_id: UUID, changes: dict[st
         user = _get_user(cur, user_id, lock=True)
         _manageable(principal, user)
         own = user_id == principal.user_id
-        if own and (changes.get("disabled") or "role" in changes):
-            raise HTTPException(status_code=409, detail="You can't disable your own account or change your own role")
+        if own and changes.get("disabled"):
+            raise HTTPException(status_code=409, detail="You can't disable your own account")
         to_sso = changes.get("sso_issuer") is not None
         if to_sso:
             if own:
@@ -698,9 +722,6 @@ def update_user(conn: Any, principal: Principal, user_id: UUID, changes: dict[st
                     cur.execute("UPDATE auth.users SET email = %s WHERE id = %s", (email, user_id))
             except UniqueViolation as e:
                 raise HTTPException(status_code=409, detail=_duplicate(e)) from e
-        if "role" in changes:
-            role_id = _assignable_role(cur, principal, changes["role"]) if changes["role"] else None
-            cur.execute("UPDATE auth.users SET role_id = %s WHERE id = %s", (role_id, user_id))
         if "disabled" in changes:
             cur.execute(
                 "UPDATE auth.users SET disabled = %s, failed_logins = 0, locked_until = NULL WHERE id = %s",

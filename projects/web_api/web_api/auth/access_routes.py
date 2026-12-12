@@ -1,4 +1,4 @@
-"""Routes for projects, grants, groups and tool switches.
+"""Routes for projects, grants (project roles and system roles), groups and tool switches.
 
 Routes under /projects/{project_id} check the caller's permissions in that project (require_in_project), whatever
 project the request names as active: a project the caller has no access to answers "not found", whether or not it
@@ -14,6 +14,7 @@ from uuid import UUID
 from common.auth.deps import require, require_any, require_in_project
 from common.auth.permissions import Permission
 from common.auth.principal import Principal
+from common.auth.roles import PROJECT, SYSTEM
 from common.project_alerts import DestinationInput, build_destination, get_project_alert_policy
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from web_api.auth import grants, groups, projects
@@ -46,6 +47,8 @@ router = APIRouter()
 _ANY_USER = [Depends(require())]
 _GROUPS = [Depends(require(Permission.GROUPS_MANAGE))]
 _GLOBAL = [Depends(require(Permission.PROJECTS_MANAGE_GLOBAL_ACCESS))]
+# Giving system roles is what assigning one to an account was: managing accounts
+_SYSTEM_ACCESS = [Depends(require(Permission.USERS_MANAGE))]
 
 
 def _unreached(*, write: bool) -> Callable[[Principal, UUID], Principal]:
@@ -392,7 +395,7 @@ def _grant_changes(body: UpdateGrantRequest) -> dict:
 )
 def list_global_grants(include_revoked: IncludeRevoked = False) -> list[dict]:
     with get_db_pool().connection() as conn:
-        return grants.list_global_grants(conn, include_revoked)
+        return grants.list_unscoped_grants(conn, PROJECT, include_revoked)
 
 
 @router.post(
@@ -455,14 +458,104 @@ def global_history(limit: HistoryLimit = 200, before: HistoryBefore = None) -> l
         return grants.history(conn, None, limit, before)
 
 
+# --- system-role grants ------------------------------------------------------------------------------------------
+
+_SYSTEM_RULES = (
+    "You must hold every permission of the role: to give it, and to change or revoke a grant of it (its current role "
+    "and the new one), or 403. A grant to your own account can't be given, changed or revoked by you (409); one to a "
+    "group you belong to can."
+)
+
+
+@router.get(
+    "/system-access",
+    tags=["auth"],
+    summary="List system-role grants",
+    description="Who holds which system role: accounts and groups (whose members all hold it), each grant with its "
+    "dates. An account's system permissions are those of all its grants in force, its own and its groups'.",
+    response_model=list[GrantResponse],
+    dependencies=_SYSTEM_ACCESS,
+)
+def list_system_grants(include_revoked: IncludeRevoked = False) -> list[dict]:
+    with get_db_pool().connection() as conn:
+        return grants.list_unscoped_grants(conn, SYSTEM, include_revoked)
+
+
+@router.post(
+    "/system-access",
+    tags=["auth"],
+    summary="Give an account or a group a system role",
+    description="From `starts_at` (omitted: now) until `ends_at` (omitted: no end). 422 for a project role or "
+    "`retention_access`. " + _SYSTEM_RULES,
+    response_model=GrantResponse,
+    status_code=201,
+    dependencies=_SYSTEM_ACCESS,
+)
+def create_system_grant(body: CreateGrantRequest, principal: CurrentPrincipal) -> dict:
+    with get_db_pool().connection() as conn:
+        return grants.create_grant(
+            conn,
+            principal,
+            None,
+            user_id=body.user_id,
+            group_id=body.group_id,
+            role_id=body.role_id,
+            starts_at=body.starts_at,
+            ends_at=body.ends_at,
+            retention_access=body.retention_access,
+            kind=SYSTEM,
+        )
+
+
+@router.patch(
+    "/system-access/{grant_id}",
+    tags=["auth"],
+    summary="Change a system-role grant",
+    description="Its role or dates (`ends_at: null`: no end). A revoked grant doesn't change (409). " + _SYSTEM_RULES,
+    response_model=GrantResponse,
+    dependencies=_SYSTEM_ACCESS,
+)
+def update_system_grant(grant_id: UUID, body: UpdateGrantRequest, principal: CurrentPrincipal) -> dict:
+    with get_db_pool().connection() as conn:
+        return grants.update_grant(conn, principal, None, grant_id, _grant_changes(body), kind=SYSTEM)
+
+
+@router.delete(
+    "/system-access/{grant_id}",
+    tags=["auth"],
+    summary="Revoke a system-role grant",
+    description="Takes effect on the holder's next request. The grant stays in the history. " + _SYSTEM_RULES,
+    status_code=204,
+    dependencies=_SYSTEM_ACCESS,
+)
+def revoke_system_grant(grant_id: UUID, principal: CurrentPrincipal) -> Response:
+    with get_db_pool().connection() as conn:
+        grants.revoke_grant(conn, principal, None, grant_id, kind=SYSTEM)
+    return Response(status_code=204)
+
+
+@router.get(
+    "/system-access/history",
+    tags=["auth"],
+    summary="The system-role grants' history",
+    description="Every system-role grant given, changed, revoked or removed, newest first, with the names as they "
+    "were then.",
+    response_model=list[GrantEventResponse],
+    dependencies=_SYSTEM_ACCESS,
+)
+def system_history(limit: HistoryLimit = 200, before: HistoryBefore = None) -> list[dict]:
+    with get_db_pool().connection() as conn:
+        return grants.history(conn, None, limit, before, kind=SYSTEM)
+
+
 @router.get(
     "/roles/{role_id}/grants",
     tags=["auth"],
-    summary="Who holds a project role, and where",
-    description="The grants that give the project role (revoked ones left out), each with its holder and its project "
-    "(null: a global access grant). Only those the caller may see: in the projects whose grants they may list "
-    "(project:View there, or every project with projects:ViewAll), and the global access grants. 404 for an unknown "
-    "project role.",
+    summary="Who holds a role, and where",
+    description="The grants that give the role (revoked ones left out), each with its holder. A project role's with "
+    "their project (null: a global access grant), only those the caller may see: in the projects whose grants they "
+    "may list (project:View there, or every project with projects:ViewAll), and the global access grants. A system "
+    "role's only to holders of users:Manage (an empty list otherwise). 404 for an unknown role.",
     response_model=list[GrantResponse],
     dependencies=_ANY_USER,
 )
@@ -524,29 +617,36 @@ def create_group(body: CreateGroupRequest) -> dict:
 
 
 @router.patch(
-    "/groups/{group_id}", tags=["groups"], summary="Change a group", response_model=GroupResponse, dependencies=_GROUPS
+    "/groups/{group_id}",
+    tags=["groups"],
+    summary="Change a group",
+    description="Changing `oidc_group` changes who is in it: 403 when its system-role grants give permissions you "
+    "don't hold.",
+    response_model=GroupResponse,
+    dependencies=_GROUPS,
 )
-def update_group(group_id: UUID, body: UpdateGroupRequest) -> dict:
+def update_group(group_id: UUID, body: UpdateGroupRequest, principal: CurrentPrincipal) -> dict:
     changes = {
         field: getattr(body, field)
         for field in body.model_fields_set
         if field == "oidc_group" or getattr(body, field) is not None
     }
     with get_db_pool().connection() as conn:
-        return groups.update_group(conn, group_id, changes)
+        return groups.update_group(conn, principal, group_id, changes)
 
 
 @router.delete(
     "/groups/{group_id}",
     tags=["groups"],
     summary="Delete a group",
-    description="Its grants go with it (their history stays).",
+    description="Its grants go with it (their history stays). 403 when its system-role grants give permissions you "
+    "don't hold.",
     status_code=204,
     dependencies=_GROUPS,
 )
-def delete_group(group_id: UUID) -> Response:
+def delete_group(group_id: UUID, principal: CurrentPrincipal) -> Response:
     with get_db_pool().connection() as conn:
-        groups.delete_group(conn, group_id)
+        groups.delete_group(conn, principal, group_id)
     return Response(status_code=204)
 
 
@@ -566,13 +666,14 @@ def list_group_members(group_id: UUID) -> list[dict]:
     "/groups/{group_id}/members/{user_id}",
     tags=["groups"],
     summary="Add an account to a group",
-    description="409 for a group that follows the identity provider.",
+    description="409 for a group that follows the identity provider; 403 when the group's system-role grants give "
+    "permissions you don't hold.",
     status_code=204,
     dependencies=_GROUPS,
 )
-def add_group_member(group_id: UUID, user_id: UUID) -> Response:
+def add_group_member(group_id: UUID, user_id: UUID, principal: CurrentPrincipal) -> Response:
     with get_db_pool().connection() as conn:
-        groups.add_member(conn, group_id, user_id)
+        groups.add_member(conn, principal, group_id, user_id)
     return Response(status_code=204)
 
 
@@ -580,13 +681,14 @@ def add_group_member(group_id: UUID, user_id: UUID) -> Response:
     "/groups/{group_id}/members/{user_id}",
     tags=["groups"],
     summary="Remove an account from a group",
-    description="Takes effect on their next request. 409 for a group that follows the identity provider.",
+    description="Takes effect on their next request. 409 for a group that follows the identity provider; 403 when the "
+    "group's system-role grants give permissions you don't hold.",
     status_code=204,
     dependencies=_GROUPS,
 )
-def remove_group_member(group_id: UUID, user_id: UUID) -> Response:
+def remove_group_member(group_id: UUID, user_id: UUID, principal: CurrentPrincipal) -> Response:
     with get_db_pool().connection() as conn:
-        groups.remove_member(conn, group_id, user_id)
+        groups.remove_member(conn, principal, group_id, user_id)
     return Response(status_code=204)
 
 

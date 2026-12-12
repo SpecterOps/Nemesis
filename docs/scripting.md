@@ -47,7 +47,7 @@ nemesis = httpx.Client(
 
 # Who am I, and what may I do?
 me = nemesis.get("/auth/me").raise_for_status().json()
-print(me["username"], me["role"], me["permissions"])
+print(me["username"], me["roles"], me["permissions"])
 
 # The project's id, from its name
 (project,) = nemesis.get("/projects", params={"name": "acme-2026"}).raise_for_status().json()

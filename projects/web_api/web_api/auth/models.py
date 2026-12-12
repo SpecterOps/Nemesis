@@ -45,7 +45,9 @@ class UserResponse(BaseModel):
     kind: Literal["user", "service"]
     display_name: str
     email: str | None
-    role: str | None = Field(description="The account's system role")
+    roles: list[str] = Field(
+        description="The system roles the account holds now, through its own grants and its groups' (sorted names)"
+    )
     disabled: bool
     has_password: bool
     sso: bool
@@ -60,7 +62,7 @@ class UserResponse(BaseModel):
     locked: bool
     last_login_at: datetime | None
     created_at: datetime
-    permissions: list[str] = Field(description="The system permissions of the account's system role")
+    permissions: list[str] = Field(description="The system permissions those roles give now")
 
 
 ProjectPhase = Literal["active", "retention", "expunging_raw", "raw_expunged", "expunging_retained", "expunged"]
@@ -116,7 +118,11 @@ class CreateUserRequest(_Strict):
     kind: Literal["user", "service"] = "user"
     display_name: str = Field("", max_length=255)
     email: str | None = Field(None, max_length=320)
-    role: str | None = None
+    role: str | None = Field(
+        None,
+        description="A system role to give the account at once (a grant from now on, with no end; you must hold all "
+        "of its permissions). Others are given under /system-access",
+    )
     sso: bool = Field(
         False,
         description="For someone who will use single sign-on: no password; their first sign-in with this email "
@@ -140,11 +146,10 @@ class GeneratedPasswordResponse(BaseModel):
 
 
 class UpdateUserRequest(_Strict):
-    """Only the fields sent are changed. `role: null` removes the role (the account keeps no permissions)."""
+    """Only the fields sent are changed. System roles are given and revoked under /system-access."""
 
     display_name: str | None = Field(None, max_length=255)
     email: str | None = Field(None, max_length=320)
-    role: str | None = None
     disabled: bool | None = None
     sso: Literal[True] | None = Field(
         None,
@@ -159,13 +164,14 @@ RoleKind = Literal["system", "project"]
 class RoleResponse(BaseModel):
     id: UUID
     name: str
-    kind: RoleKind = Field(description="system: one per account; project: held through grants")
+    kind: RoleKind = Field(
+        description="system: Nemesis-wide permissions; project: permissions in a project. Both are held through grants"
+    )
     description: str
     builtin: bool = Field(description="One of the roles every deployment starts with")
     editable: bool = Field(description="Whether its permissions can be changed (not the system role Admin)")
     permissions: list[str]
-    users: int = Field(description="Accounts holding it (system roles)")
-    grants: int = Field(description="Grants not revoked that give it (project roles)")
+    grants: int = Field(description="Grants not revoked that give it")
     retention_access_default: bool = Field(
         description="Grants of it keep access during the project's retention unless the granter says otherwise "
         "(the grant dialog's initial value; each grant stores its own)"
@@ -305,7 +311,7 @@ class PersonResponse(BaseModel):
     username: str
     display_name: str
     kind: Literal["user", "service"]
-    role: str | None = Field(description="Their system role")
+    roles: list[str] = Field(description="The system roles they hold now (sorted names)")
     disabled: bool
 
 
@@ -338,14 +344,21 @@ GrantStatus = Literal["current", "scheduled", "ended", "revoked"]
 
 class GrantResponse(BaseModel):
     id: UUID
-    project_id: UUID | None = Field(description="null: a global access grant, in every project")
-    project_name: str | None = Field(description="The project's name now (null: a global access grant)")
-    is_global: bool
+    kind: RoleKind = Field(
+        description="project: a project role, in a project or every project; system: a system role, Nemesis-wide"
+    )
+    project_id: UUID | None = Field(description="null: a global access grant, in every project, or a system role")
+    project_name: str | None = Field(
+        description="The project's name now (null: a global access grant or a system role)"
+    )
+    is_global: bool = Field(description="A global access grant: a project role in every project")
     subject: GrantSubject
     role: GrantRole
     starts_at: datetime
-    ends_at: datetime | None = Field(description="null: until the project ends")
-    retention_access: bool = Field(description="Also holds during the project's retention, until its data is deleted")
+    ends_at: datetime | None = Field(description="null: until the project ends (a system role: no end)")
+    retention_access: bool = Field(
+        description="Also holds during the project's retention, until its data is deleted (never for a system role)"
+    )
     status: GrantStatus = Field(
         description="By the grant's own dates: scheduled before starts_at, ended after ends_at. A current grant "
         "still gives nothing in a project that has ended (unless retention_access) or whose data is gone."
@@ -359,14 +372,15 @@ class GrantResponse(BaseModel):
 class CreateGrantRequest(_Strict):
     user_id: UUID | None = Field(None, description="The account to give the grant to (or group_id)")
     group_id: UUID | None = Field(None, description="The group to give the grant to (or user_id)")
-    role_id: UUID = Field(description="A project role")
+    role_id: UUID = Field(description="A project role (a system role under /system-access)")
     starts_at: UTCDatetime | None = Field(None, description="Omitted: now")
-    ends_at: UTCDatetime | None = Field(None, description="Omitted: until the project ends")
-    retention_access: bool = False
+    ends_at: UTCDatetime | None = Field(None, description="Omitted: until the project ends (a system role: no end)")
+    retention_access: bool = Field(False, description="Project roles only: 422 for a system role")
 
 
 class UpdateGrantRequest(_Strict):
-    """Only the fields sent change. `ends_at: null` makes the grant last until the project ends."""
+    """Only the fields sent change. `ends_at: null` makes the grant last until the project ends (a system role's: with
+    no end)."""
 
     role_id: UUID | None = None
     starts_at: UTCDatetime | None = None
@@ -377,11 +391,17 @@ class UpdateGrantRequest(_Strict):
 class GrantEventResponse(BaseModel):
     id: int
     grant_id: UUID
-    project_id: UUID | None = Field(description="null: a global access grant")
-    project_name: str | None = Field(description="The project's name when it happened (null: a global access grant)")
+    kind: RoleKind = Field(description="The kind of the grant's role")
+    project_id: UUID | None = Field(description="null: a global access grant or a system role")
+    project_name: str | None = Field(
+        description="The project's name when it happened (null: a global access grant or a system role)"
+    )
     event: Literal["granted", "changed", "revoked", "removed"]
     at: datetime
-    actor: str | None = Field(description="Username of who did it, as it was then (null: removed with an account)")
+    actor: str | None = Field(
+        description="Username of who did it, as it was then (null: removed with an account, or given by Nemesis "
+        "itself at a first single sign-on)"
+    )
     subject_kind: Literal["user", "group"]
     subject_id: UUID
     subject_name: str

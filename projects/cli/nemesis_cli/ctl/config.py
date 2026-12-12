@@ -572,17 +572,14 @@ issuer_url = ""                  # the issuer URL (it serves /.well-known/openid
 client_id = ""
 display_name = "single sign-on"  # the provider's name on the sign-in button
 scopes = "openid profile email"
-# Roles from the provider's groups: the ID token claim that lists them, and a JSON object of group to role name, e.g.
-# '{"nemesis-admins": "Admin", "nemesis-operators": "Operator"}' (the first entry with a group the user is in gives
-# the role). When it is set, the provider decides the role at every sign-in, and a user in none of its groups has no
-# role. Empty: roles are assigned in Nemesis.
+# The token claim that lists the user's groups. A group in Nemesis that follows one of them has the same members, set
+# at each sign-in: give it a system role and the provider's groups decide who holds it.
 groups_claim = "groups"
-group_role_map = ""
 required_group = ""              # only members of this group may sign in (empty: every user of the provider)
 auto_provision = true            # false: only users an administrator created for the provider beforehand
-default_role = ""                # the system role of a user created at their first sign-in (empty: none)
+default_role = ""                # a system role given to every user created at their first sign-in (empty: none)
 # Accept access tokens the provider issued for this API (their audience is api_audience) as a way to call the API:
-# for other systems that act for a user and hold the provider's tokens. The token says who is calling; their role and
+# for other systems that act for a user and hold the provider's tokens. The token says who is calling; their roles and
 # projects are the Nemesis user's. api_audience must differ from client_id.
 accept_access_tokens = false
 api_audience = "nemesis-api"

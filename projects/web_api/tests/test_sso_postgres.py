@@ -19,7 +19,6 @@ ISSUER = "https://idp.example.test/realms/nemesis"
 CONFIG = sso.SsoConfig(
     scopes="openid profile email",
     groups_claim="groups",
-    group_roles={},
     required_group="",
     auto_provision=True,
     redirect_uri="https://nemesis.example.test/api/auth/oidc/callback",

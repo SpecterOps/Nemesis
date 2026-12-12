@@ -29,22 +29,23 @@ The admin console is at `http://idp.nemesis.test:8180` (user `admin`).
   and tell them from ID tokens. They last five minutes, Keycloak's default.
 - Users, all with the password `nemesis-dev-only`:
 
-| User | Group | System role with `compose.dev-idp.yaml` |
-|---|---|---|
-| `dev-operator` | `nemesis-operators` | Operator |
-| `dev-manager` | `nemesis-managers` | Pm |
-| `dev-admin` | `nemesis-admins` | Admin |
-| `dev-outsider` | none | none (signs in, but may do nothing) |
+| User | Group |
+|---|---|
+| `dev-operator` | `nemesis-operators` |
+| `dev-manager` | `nemesis-managers` |
+| `dev-admin` | `nemesis-admins` |
+| `dev-outsider` | none |
 
-The provider gives system roles only. What someone may do in a project comes from grants of project roles (Lead,
-Operator, ...), which are always given in Nemesis.
+The provider gives no roles. With `compose.dev-idp.yaml` everyone it signs in is granted Operator at their first
+sign-in (`OIDC_DEFAULT_ROLE`); more comes from grants in Nemesis, of system roles (Admin, Pm, ...) and of project
+roles (Lead, Operator, ...), to the account or to a Nemesis group that follows one of the realm's groups.
 
 ## Use it from Nemesis
 
 Nemesis reaches an identity provider through its egress proxy, which refuses private addresses, and this one is a
 container on the same host. `compose.dev-idp.yaml` (at the repository root) attaches web-api to this project's network
-instead, and sets the `OIDC_*` settings for this realm: the issuer and client, the group-to-role map in the table
-above, and `OIDC_ACCEPT_ACCESS_TOKENS=true`. Add it to the development environment's Compose files, with this IdP
+instead, and sets the `OIDC_*` settings for this realm: the issuer and client, `OIDC_DEFAULT_ROLE=Operator`, and
+`OIDC_ACCEPT_ACCESS_TOKENS=true`. Add it to the development environment's Compose files, with this IdP
 already running (its network must exist):
 
 ```bash
@@ -82,15 +83,15 @@ uv run --no-project --with requests python dev_signin.py            # or name us
 ```
 
 It walks the same redirects a browser does (Nemesis' sign-in start, Keycloak's login form, Nemesis' callback), then
-checks each account with `/api/auth/me` and prints one line per user with the role and permission count, or the step
-that failed. It exits non-zero if any user failed. `dev-outsider` is expected to show "no role". Certificate
+checks each account with `/api/auth/me` and prints one line per user with their system roles and permission count,
+or the step that failed. It exits non-zero if any user failed. Certificate
 verification is off for `https://localhost:7443` only.
 
 ### 2. Signing in
 
 1. Open `https://localhost:7443/`. The sign-in page offers "Sign in with Keycloak (dev)" next to the password form.
 2. Choose it and sign in at Keycloak as `dev-manager` (password above). You come back signed in to Nemesis.
-3. Open Settings > Profile: it shows the username, the role Pm, and "Signs in with: single
+3. Open Settings > Profile: it shows the username, the role Operator, and "Signs in with: single
    sign-on". Under **Settings > Accounts**, an administrator sees the new account; it was created by this first sign-in.
 
 Things to try:
@@ -107,22 +108,24 @@ Things to try:
   `POST /api/auth/login` is refused. Set it back before you lose the admin session; the bootstrap admin signs in with
   a password.
 
-### 3. Groups decide the role
+### 3. Groups decide the roles
 
-`compose.dev-idp.yaml` maps `nemesis-admins`, `nemesis-managers` and `nemesis-operators` to the system roles Admin,
-Pm and Operator.
+The realm's groups give roles once Nemesis groups follow them. As the bootstrap admin:
 
-1. Sign in as each of `dev-operator`, `dev-manager` and `dev-admin` (a private window per user keeps the Keycloak
-   sessions apart). Settings > Profile shows the mapped role, and the navigation shows only what that role may use.
-2. Sign in as `dev-outsider`: the sign-in works, Settings > Profile shows no role, and nothing else is available.
-3. `dev-operator` is an Operator but sees no files: a system role reaches no project. As the bootstrap admin, create a
-   project under **Settings > Projects** and give `dev-operator` the project role Operator there. Grants are always
-   given in Nemesis, never by the provider (a Nemesis group that follows a provider group can hold them).
-4. Change a group at the provider: in the Keycloak admin console (`http://idp.nemesis.test:8180`, realm `nemesis-dev`,
-   **Users > dev-operator > Groups**), leave `nemesis-operators` and join `nemesis-managers`. The role in Nemesis
-   changes at the user's next sign-in, not before.
-5. Change the role in Nemesis instead (**Settings > Accounts**): it holds until that user's next sign-in, when the
-   provider's groups decide again.
+1. Under **Settings > Groups**, create `Admins` following the provider group `nemesis-admins`, and `Managers`
+   following `nemesis-managers`.
+2. Under **Settings > Global access grants > System**, grant `Admins` the system role Admin and `Managers` Pm.
+3. Sign in as each of `dev-operator`, `dev-manager` and `dev-admin` (a private window per user keeps the Keycloak
+   sessions apart). Each joins the groups that follow theirs; Settings > Profile shows Operator plus the group's
+   role, and the navigation shows only what those roles may use. `dev-outsider` is an Operator only.
+4. `dev-operator` is an Operator but sees no files: a system role reaches no project. Create a project under
+   **Settings > Projects** and give `dev-operator` the project role Operator there. Grants are always given in
+   Nemesis, never by the provider (a Nemesis group that follows a provider group can hold them).
+5. Change a group at the provider: in the Keycloak admin console (`http://idp.nemesis.test:8180`, realm `nemesis-dev`,
+   **Users > dev-operator > Groups**), leave `nemesis-operators` and join `nemesis-managers`. Nemesis moves the user to
+   `Managers` at their next sign-in (or next request with a provider access token that lists the groups), not before.
+6. Revoke a grant in Nemesis (**Settings > Global access grants > System**): it applies to the holder's next request. Grants to
+   the group, and the group's members, follow at the next sign-in.
 
 Who may sign in at all:
 
@@ -144,10 +147,10 @@ TOKEN=$(uv run --with requests python dev_token.py dev-operator)
 curl -ks -H "Authorization: Bearer $TOKEN" https://localhost:7443/api/auth/me
 ```
 
-The answer names `dev-operator` with the Operator role and its permissions: who the token is comes from the provider.
-With `OIDC_GROUP_ROLE_MAP` set, as here, the role comes from the access token's `groups` claim too, exactly as at
-sign-in, so the realm puts that claim in access tokens; a token without it would leave the user with no role.
-Projects come from Nemesis. The same header works on the other `/api` routes and on
+The answer names `dev-operator` with their system roles and permissions: who the token is comes from the provider.
+The realm puts the `groups` claim in access tokens too, so the user's membership of groups that follow the provider's
+is brought in line with it on every request, exactly as at sign-in (a token without it changes no membership).
+Roles and projects come from Nemesis. The same header works on the other `/api` routes and on
 `/hasura/v1/graphql`.
 
 What must be refused, each with HTTP 401:
@@ -172,7 +175,7 @@ curl -ks -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $TOKEN" http
   ID tokens acceptable.
 
 A changed project assignment applies to the very next request made with a token already issued, since projects
-are not read from the token. The role follows the token's groups while `OIDC_GROUP_ROLE_MAP` is set.
+are not read from the token. Group memberships follow the token's groups.
 
 ## Stop it
 

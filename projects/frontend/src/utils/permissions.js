@@ -1,4 +1,4 @@
-// What the signed-in user may do, as GET /api/auth/me says: system permissions come with their system role, project
+// What the signed-in user may do, as GET /api/auth/me says: system permissions come with their system roles, project
 // and tool permissions with their grants in each project. The web interface shows a page, tab or control only when
 // the user holds the permission behind it; the server refuses the same actions regardless. A tool switched off for
 // the deployment or the project simply isn't among the permissions. No imports, so it runs in any test.

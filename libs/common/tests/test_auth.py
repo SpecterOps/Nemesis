@@ -103,7 +103,7 @@ def user_row(
         USER_ID,
         "alice",
         "user",
-        "Operator",
+        ["Operator"],
         list(permissions),
         must_change,
         project_ids,
@@ -298,7 +298,7 @@ def test_resolve_session_token():
         user_id=USER_ID,
         username="alice",
         kind="user",
-        role="Operator",
+        roles=("Operator",),
         permissions=frozenset({"tokens:Manage"}),
         credential=TokenKind.SESSION,
         credential_id=token_hash(token),
@@ -439,7 +439,7 @@ def identity(**overrides):
 
 
 def test_resolve_identity_finds_the_user_linked_to_the_providers_subject():
-    conn = FakeConn([(USER_ID, "alice", "user", "Operator", ["tokens:Manage"], False)])
+    conn = FakeConn([(USER_ID, "alice", "user", ["Operator"], ["tokens:Manage"], False)])
 
     principal = resolve_identity(conn, identity())
 
@@ -447,7 +447,7 @@ def test_resolve_identity_finds_the_user_linked_to_the_providers_subject():
         user_id=USER_ID,
         username="alice",
         kind="user",
-        role="Operator",
+        roles=("Operator",),
         permissions=frozenset({"tokens:Manage"}),
         credential=TokenKind.EXTERNAL,
         credential_id="f" * 64,
@@ -460,7 +460,7 @@ def test_resolve_identity_finds_the_user_linked_to_the_providers_subject():
 
 def test_resolve_user_rebuilds_the_principal_as_the_user_is_now_within_the_credentials_limit():
     conn = FakeConn(
-        [(USER_ID, "alice", "user", "Operator", ["tokens:Manage"], False)],
+        [(USER_ID, "alice", "user", ["Operator"], ["tokens:Manage"], False)],
         project_rows=[[(ALPHA, ["findings:Triage", "project:View"])]],
     )
     principal = resolve_user(
@@ -470,7 +470,7 @@ def test_resolve_user_rebuilds_the_principal_as_the_user_is_now_within_the_crede
         user_id=USER_ID,
         username="alice",
         kind="user",
-        role="Operator",
+        roles=("Operator",),
         permissions=frozenset({"tokens:Manage"}),
         credential=TokenKind.API,
         credential_id="mcp-action:7",
@@ -491,38 +491,46 @@ def test_resolve_identity_is_none_for_a_subject_nobody_is_linked_to():
     assert resolve_identity(FakeConn([None]), identity()) is None
 
 
-def test_resolve_identity_leaves_the_role_alone_when_nemesis_assigns_roles():
-    conn = FakeConn([(USER_ID, "alice", "user", "Operator", ["tokens:Manage"], False)])
-    resolve_identity(conn, identity(role="Admin"))  # role_from_provider is off: the token's role means nothing
-    assert len(conn.cur.executed) == 1 and "UPDATE" not in conn.cur.executed[0][0]
+def test_resolve_identity_leaves_memberships_alone_when_the_token_has_no_groups_claim():
+    """Many providers leave the groups out of access tokens: the last sign-in's memberships stand."""
+    conn = FakeConn([(USER_ID, "alice", "user", ["Operator"], ["tokens:Manage"], False)])
+    resolve_identity(conn, identity())
+    assert len(conn.cur.executed) == 1 and "group_members" not in conn.cur.executed[0][0]
 
 
-def test_resolve_identity_applies_the_role_the_providers_groups_give_before_reading_the_user():
-    role_id = UUID(int=7)
-    conn = FakeConn([(role_id,), None, (USER_ID, "alice", "user", "Pm", ["projects:Create"], False)])
+def test_resolve_identity_brings_the_provider_group_memberships_in_line_before_reading_the_user():
+    """The roles a group that follows a provider group holds follow the token's groups on every request."""
+    conn = FakeConn([(USER_ID,), None, None, (USER_ID, "alice", "user", ["Admin", "Pm"], ["users:Manage"], False)])
 
-    principal = resolve_identity(conn, identity(role_from_provider=True, role="Pm"))
+    principal = resolve_identity(conn, identity(groups=("nemesis-admins",)))
 
-    assert principal is not None and principal.role == "Pm"
-    (lookup, lookup_params), (update, update_params), (select, _) = conn.cur.executed
-    assert "FROM auth.roles WHERE name = %s AND kind = 'system'" in lookup and lookup_params == ("Pm",)
-    assert update.lstrip().startswith("UPDATE auth.users SET role_id") and "IS DISTINCT FROM" in update
-    assert "NOT disabled" in update
-    assert update_params == {"role": role_id, "issuer": "https://idp.example.test/realms/dev", "subject": "subject-1"}
+    assert principal is not None and principal.roles == ("Admin", "Pm")
+    (lookup, lookup_params), (leave, leave_params), (join, join_params), (select, _) = conn.cur.executed
+    assert "oidc_issuer = %s AND oidc_subject = %s AND NOT disabled" in lookup
+    assert lookup_params == ("https://idp.example.test/realms/dev", "subject-1")
+    assert "DELETE FROM auth.group_members" in leave and "g.oidc_group IS NOT NULL" in leave
+    assert "INSERT INTO auth.group_members" in join and "ON CONFLICT DO NOTHING" in join
+    assert leave_params == join_params == {"user": USER_ID, "groups": ["nemesis-admins"]}
     assert "u.oidc_subject = %s" in select
 
 
-def test_resolve_identity_removes_the_role_when_none_of_the_mapped_groups_is_in_the_token():
-    conn = FakeConn([None, (USER_ID, "alice", "user", None, [], False)])
-    principal = resolve_identity(conn, identity(role_from_provider=True, role=None))
-    assert principal is not None and principal.role is None and principal.permissions == frozenset()
-    assert conn.cur.executed[0][1]["role"] is None
+def test_resolve_identity_with_an_empty_groups_claim_leaves_every_provider_group():
+    conn = FakeConn([(USER_ID,), None, None, (USER_ID, "alice", "user", [], [], False)])
+    principal = resolve_identity(conn, identity(groups=()))
+    assert principal is not None and principal.roles == () and principal.permissions == frozenset()
+    assert conn.cur.executed[1][1] == {"user": USER_ID, "groups": []}
 
 
-def test_resolve_identity_refuses_when_the_map_names_a_role_that_does_not_exist():
+def test_resolve_identity_writes_nothing_for_a_subject_nobody_is_linked_to():
     conn = FakeConn([None])
-    assert resolve_identity(conn, identity(role_from_provider=True, role="Admn")) is None
+    assert resolve_identity(conn, identity(groups=("nemesis-admins",))) is None
     assert len(conn.cur.executed) == 1  # nothing written, nobody resolved
+
+
+def test_principal_roles_are_sorted_names():
+    conn = FakeConn([(USER_ID, "alice", "user", ["Pm", "Admin"], ["users:Manage"], False)])
+    principal = resolve_identity(conn, identity())
+    assert principal is not None and principal.roles == ("Admin", "Pm")
 
 
 def test_no_token_prefix_claims_to_be_an_external_token():
@@ -866,7 +874,7 @@ def principal_with(**overrides):
         "user_id": USER_ID,
         "username": "alice",
         "kind": "user",
-        "role": "Operator",
+        "roles": ("Operator",),
         "permissions": frozenset(),
         "credential": TokenKind.SESSION,
         "credential_id": "c",

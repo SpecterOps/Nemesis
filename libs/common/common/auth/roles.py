@@ -2,8 +2,9 @@
 
 Two kinds, with the same five names where both apply, so that a person's system role and the project role they are
 usually granted read the same:
-- system roles: one per account (auth.users.role_id), Nemesis-wide permissions only;
-- project roles: held through grants, in one project or (a global access grant) in all of them. Several add up.
+- system roles: Nemesis-wide permissions only, held through grants to an account or a group it belongs to;
+- project roles: held through grants, in one project or (a global access grant) in all of them.
+Grants of either kind add up.
 
 | Name     | System role (what they do in Nemesis)                  | Project role (what they do in a project)           |
 |----------|--------------------------------------------------------|----------------------------------------------------|

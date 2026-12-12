@@ -37,7 +37,7 @@ const Probe = () => {
 
 beforeEach(() => {
   auth.user = {
-    id: 'u1', username: 'lee', display_name: '', role: 'Operator', permissions: ['tokens:Manage'], has_password: true, sso: false,
+    id: 'u1', username: 'lee', display_name: '', roles: ['Operator'], permissions: ['tokens:Manage'], has_password: true, sso: false,
     active_project_id: 'id-alpha',
     projects: [myProject('alpha', ['files:List', 'files:View']), myProject('beta', ['files:List', 'files:Upload'])],
   };

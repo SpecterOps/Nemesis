@@ -1239,9 +1239,9 @@ CREATE INDEX IF NOT EXISTS idx_chromium_logins_state_key_id ON chromium.logins(s
 -- roles a deployment starts with (libs/common/common/auth/roles.py) are written at startup.
 CREATE SCHEMA IF NOT EXISTS auth;
 
--- A role is a named set of permissions, of one of two kinds:
---   system   Nemesis-wide permissions; every account holds at most one (auth.users.role_id)
---   project  project and tool permissions, held through grants (auth.grants), in one project or in all of them
+-- A role is a named set of permissions, of one of two kinds, both held through grants (auth.grants):
+--   system   Nemesis-wide permissions, held by an account directly or through its groups; several add up
+--   project  project and tool permissions, in one project or in all of them
 -- builtin: written by web-api at startup when missing (the seeded roles); only the system role Admin is rewritten.
 CREATE TABLE IF NOT EXISTS auth.roles (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -1254,7 +1254,7 @@ CREATE TABLE IF NOT EXISTS auth.roles (
     -- One name per kind: a system role and a project role may share one (Operator, Pm, ...), as a person's system
     -- role and the project role they are usually granted do
     UNIQUE (name, kind),
-    -- What accounts and grants refer to: a role of the kind they need
+    -- What grants refer to: a role of the kind they need
     UNIQUE (id, kind)
 );
 
@@ -1266,8 +1266,8 @@ CREATE TABLE IF NOT EXISTS auth.role_permissions (
 
 -- A person (kind 'user') or a non-human account that only uses API tokens (kind 'service').
 -- A user signs in with a password (password_hash), through the identity provider (oidc_issuer + oidc_subject), or
--- both. A user without a role has no system permissions. role_id is a system role: what a user may do in a project
--- comes from their grants.
+-- both. What a user may do, in Nemesis and in each project, comes from their grants: an account without a system-role
+-- grant in force has no system permissions.
 CREATE TABLE IF NOT EXISTS auth.users (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     username VARCHAR(255) NOT NULL CHECK (btrim(username) <> ''),
@@ -1285,8 +1285,6 @@ CREATE TABLE IF NOT EXISTS auth.users (
     sso_pending BOOLEAN NOT NULL DEFAULT FALSE,
     -- The provider it waits for (its issuer): a sign-in through another one, configured later, can't take it
     sso_pending_issuer TEXT,
-    role_id UUID,
-    role_kind VARCHAR(16) NOT NULL DEFAULT 'system' CHECK (role_kind = 'system'),
     disabled BOOLEAN NOT NULL DEFAULT FALSE,
     failed_logins INTEGER NOT NULL DEFAULT 0,
     locked_until TIMESTAMP WITH TIME ZONE,
@@ -1304,8 +1302,7 @@ CREATE TABLE IF NOT EXISTS auth.users (
                                AND email IS NOT NULL AND btrim(email) <> ''
                                AND octet_length(email) = char_length(email))),
     CHECK (sso_pending = (sso_pending_issuer IS NOT NULL)),
-    UNIQUE (oidc_issuer, oidc_subject),
-    FOREIGN KEY (role_id, role_kind) REFERENCES auth.roles(id, kind) ON DELETE RESTRICT
+    UNIQUE (oidc_issuer, oidc_subject)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_users_username ON auth.users (lower(username));
 -- One waiting account per address: a sign-in never has to choose between two
@@ -1322,10 +1319,9 @@ CREATE TABLE IF NOT EXISTS auth.login_failures (
     last_failure_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (user_id, source)
 );
-CREATE INDEX IF NOT EXISTS idx_auth_users_role ON auth.users (role_id);
 
 -- The account that automated finding triage is recorded under (findings_triage_history.username; the agents
--- service, TRIAGE_AGENT_USERNAME). It has no role and no tokens, so nothing can sign in as it; it exists so that
+-- service, TRIAGE_AGENT_USERNAME). It has no grants and no tokens, so nothing can sign in as it; it exists so that
 -- no person can be given its name.
 INSERT INTO auth.users (username, kind, display_name)
 VALUES ('triage-agent', 'service', 'Automated finding triage')
@@ -1498,8 +1494,9 @@ CREATE OR REPLACE TRIGGER update_projects_updated_at
     EXECUTE FUNCTION update_updated_at_column();
 
 -- Groups of accounts, to give one grant to many. A group with an oidc_group is filled from the identity provider:
--- at each single sign-on, the user's membership of such groups follows the groups their token lists. Grants are
--- given in Nemesis either way.
+-- at each single sign-on (and on each request with a provider access token that lists the groups), the user's
+-- membership of such groups follows the groups their token lists. Grants are given in Nemesis either way: a group
+-- that follows a provider group and holds a system-role grant is how the provider's groups decide system roles.
 CREATE TABLE IF NOT EXISTS auth.groups (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name VARCHAR(255) NOT NULL CHECK (btrim(name) <> ''),
@@ -1521,18 +1518,23 @@ CREATE OR REPLACE TRIGGER update_auth_groups_updated_at
     FOR EACH ROW
     EXECUTE FUNCTION update_updated_at_column();
 
--- A grant: an account or a group holds one project role in a project, or in every project (project_id NULL: a global
--- grant, which reaches projects created later too). It holds from starts_at until ends_at (NULL: until the project
--- ends), and while the project is active. With retention_access it also holds during the project's retention, until
--- the data is deleted. Grants are revoked, not deleted: removing their account or group is the only thing that
--- deletes them, and auth.grant_events keeps their history either way.
+-- A grant: an account or a group holds one role, of one of two kinds (role_kind):
+--   project  a project role in a project, or in every project (project_id NULL: a global access grant, which reaches
+--            projects created later too). It holds from starts_at until ends_at (NULL: until the project ends), and
+--            while the project is active. With retention_access it also holds during the project's retention, until
+--            the data is deleted.
+--   system   a system role, Nemesis-wide (project_id NULL, no retention_access). It holds from starts_at until
+--            ends_at (NULL: no end). An account's system permissions are those of every system-role grant in force,
+--            its own and its groups' (auth.user_permissions).
+-- Grants are revoked, not deleted: removing their account or group is the only thing that deletes them, and
+-- auth.grant_events keeps their history either way.
 CREATE TABLE IF NOT EXISTS auth.grants (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    project_id UUID REFERENCES projects(id) ON DELETE CASCADE,  -- NULL: a global access grant
+    project_id UUID REFERENCES projects(id) ON DELETE CASCADE,  -- NULL: a global access grant or a system grant
     user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE,
     group_id UUID REFERENCES auth.groups(id) ON DELETE CASCADE,
     role_id UUID NOT NULL,
-    role_kind VARCHAR(16) NOT NULL DEFAULT 'project' CHECK (role_kind = 'project'),
+    role_kind VARCHAR(16) NOT NULL DEFAULT 'project' CHECK (role_kind IN ('system', 'project')),
     starts_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     ends_at TIMESTAMP WITH TIME ZONE,
     retention_access BOOLEAN NOT NULL DEFAULT FALSE,
@@ -1543,6 +1545,8 @@ CREATE TABLE IF NOT EXISTS auth.grants (
     revoked_at TIMESTAMP WITH TIME ZONE,
     CHECK ((user_id IS NULL) <> (group_id IS NULL)),
     CHECK (ends_at IS NULL OR ends_at > starts_at),
+    -- A system role is held in no project, and there is no retention outside a project
+    CHECK (role_kind = 'project' OR (project_id IS NULL AND NOT retention_access)),
     FOREIGN KEY (role_id, role_kind) REFERENCES auth.roles(id, kind) ON DELETE RESTRICT
 );
 CREATE INDEX IF NOT EXISTS idx_auth_grants_user ON auth.grants (user_id) WHERE revoked_at IS NULL;
@@ -1552,11 +1556,13 @@ CREATE INDEX IF NOT EXISTS idx_auth_grants_role ON auth.grants (role_id);
 
 -- Every change to a grant, as it was then: names are copied, so the history reads the same after a project, account,
 -- group or role is renamed or removed. Written by the trigger below only, and never changed: it is the access history the
--- project keeps after its data is deleted.
+-- project keeps after its data is deleted. role_kind keeps the system roles' history apart from the global access
+-- grants' (both have no project).
 CREATE TABLE IF NOT EXISTS auth.grant_events (
     id BIGSERIAL PRIMARY KEY,
     grant_id UUID NOT NULL,
-    project_id UUID REFERENCES projects(id) ON DELETE CASCADE,  -- NULL: a global access grant
+    role_kind VARCHAR(16) NOT NULL CHECK (role_kind IN ('system', 'project')),
+    project_id UUID REFERENCES projects(id) ON DELETE CASCADE,  -- NULL: a global access grant or a system grant
     project_name VARCHAR(255),  -- the project's name at the time
     event VARCHAR(16) NOT NULL CHECK (event IN ('granted', 'changed', 'revoked', 'removed')),
     at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -1573,6 +1579,7 @@ CREATE TABLE IF NOT EXISTS auth.grant_events (
     CHECK ((project_id IS NULL) = (project_name IS NULL))
 );
 CREATE INDEX IF NOT EXISTS idx_auth_grant_events_project ON auth.grant_events (project_id, id);
+CREATE INDEX IF NOT EXISTS idx_auth_grant_events_unscoped ON auth.grant_events (role_kind, id) WHERE project_id IS NULL;
 CREATE INDEX IF NOT EXISTS idx_auth_grant_events_grant ON auth.grant_events (grant_id, id);
 
 -- 'removed': the grant went with its account or group (or project). Its names are then taken from its last entry:
@@ -1589,10 +1596,10 @@ BEGIN
             RETURN NULL;  -- the project itself was deleted, and its history with it
         END IF;
         SELECT * INTO last FROM auth.grant_events WHERE grant_id = g.id ORDER BY id DESC LIMIT 1;
-        INSERT INTO auth.grant_events (grant_id, project_id, project_name, event, actor_id, actor_name, subject_kind,
-                                       subject_id, subject_name, role_id, role_name, starts_at, ends_at,
+        INSERT INTO auth.grant_events (grant_id, role_kind, project_id, project_name, event, actor_id, actor_name,
+                                       subject_kind, subject_id, subject_name, role_id, role_name, starts_at, ends_at,
                                        retention_access)
-        VALUES (g.id, g.project_id, (SELECT name FROM public.projects WHERE id = g.project_id), 'removed', NULL, NULL,
+        VALUES (g.id, g.role_kind, g.project_id, (SELECT name FROM public.projects WHERE id = g.project_id), 'removed', NULL, NULL,
                 CASE WHEN g.user_id IS NOT NULL THEN 'user' ELSE 'group' END, COALESCE(g.user_id, g.group_id),
                 COALESCE(last.subject_name, ''), g.role_id,
                 COALESCE((SELECT name FROM auth.roles WHERE id = g.role_id), last.role_name, ''),
@@ -1610,9 +1617,10 @@ BEGIN
     ELSE
         what := 'changed';
     END IF;
-    INSERT INTO auth.grant_events (grant_id, project_id, project_name, event, actor_id, actor_name, subject_kind,
-                                   subject_id, subject_name, role_id, role_name, starts_at, ends_at, retention_access)
-    VALUES (g.id, g.project_id, (SELECT name FROM public.projects WHERE id = g.project_id), what, g.changed_by, (SELECT username FROM auth.users WHERE id = g.changed_by),
+    INSERT INTO auth.grant_events (grant_id, role_kind, project_id, project_name, event, actor_id, actor_name,
+                                   subject_kind, subject_id, subject_name, role_id, role_name, starts_at, ends_at,
+                                   retention_access)
+    VALUES (g.id, g.role_kind, g.project_id, (SELECT name FROM public.projects WHERE id = g.project_id), what, g.changed_by, (SELECT username FROM auth.users WHERE id = g.changed_by),
             CASE WHEN g.user_id IS NOT NULL THEN 'user' ELSE 'group' END, COALESCE(g.user_id, g.group_id),
             COALESCE((SELECT username FROM auth.users WHERE id = g.user_id),
                      (SELECT name FROM auth.groups WHERE id = g.group_id), ''),
@@ -1693,17 +1701,27 @@ CREATE INDEX IF NOT EXISTS idx_files_enriched_project ON files_enriched (project
 -- when queried, so a grant that starts, ends or is revoked, a project that ends, or a disabled account applies to
 -- the next query, open subscriptions included.
 
--- The system permissions a user holds through their (system) role
-CREATE OR REPLACE VIEW auth.user_permissions AS
-    SELECT u.id AS user_id, rp.permission
-    FROM auth.users u
-    JOIN auth.role_permissions rp ON rp.role_id = u.role_id
-    WHERE NOT u.disabled;
+-- The system-role grants in force now, one row per grant and user: a group's grant for each of its members. A grant
+-- counts while it isn't revoked, its user is enabled and now is within its dates.
+CREATE OR REPLACE VIEW auth.effective_system_grants AS
+    SELECT g.id AS grant_id, u.id AS user_id, g.role_id, g.ends_at
+    FROM auth.grants g
+    LEFT JOIN auth.group_members gm ON gm.group_id = g.group_id
+    JOIN auth.users u ON u.id = COALESCE(g.user_id, gm.user_id)
+    WHERE g.role_kind = 'system' AND g.revoked_at IS NULL AND NOT u.disabled
+      AND g.starts_at <= now() AND (g.ends_at IS NULL OR now() < g.ends_at);
 
--- The grants in force now, one row per user and project they reach: a group's grant for each of its members, a
--- global access grant for every project. A grant counts while it isn't revoked, its user is enabled, now is within its
--- own dates, and its project still holds its data (state 'active'): until the project ends, or with retention_access
--- until the project's data is deleted. access_ends_at is when it stops.
+-- The system permissions a user holds now: those of every system-role grant in force, their own and their groups'
+CREATE OR REPLACE VIEW auth.user_permissions AS
+    SELECT DISTINCT esg.user_id, rp.permission
+    FROM auth.effective_system_grants esg
+    JOIN auth.role_permissions rp ON rp.role_id = esg.role_id;
+
+-- The project-role grants in force now, one row per user and project they reach: a group's grant for each of its
+-- members, a global access grant for every project. A grant counts while it isn't revoked, its user is enabled, now
+-- is within its own dates, and its project still holds its data (state 'active'): until the project ends, or with
+-- retention_access until the project's data is deleted. access_ends_at is when it stops. System-role grants are not
+-- here: they give no project.
 CREATE OR REPLACE VIEW auth.effective_grants AS
     SELECT e.grant_id, e.user_id, e.project_id, e.project_name, e.role_id, e.retention_access, e.is_global,
            e.access_ends_at
@@ -1717,7 +1735,7 @@ CREATE OR REPLACE VIEW auth.effective_grants AS
         FROM auth.grants g
         LEFT JOIN auth.group_members gm ON gm.group_id = g.group_id
         JOIN projects p ON p.id = g.project_id OR g.project_id IS NULL
-        WHERE g.revoked_at IS NULL AND p.state = 'active'
+        WHERE g.role_kind = 'project' AND g.revoked_at IS NULL AND p.state = 'active'
     ) e
     JOIN auth.users u ON u.id = e.user_id
     WHERE NOT u.disabled AND e.starts_at <= now() AND now() < e.access_ends_at;

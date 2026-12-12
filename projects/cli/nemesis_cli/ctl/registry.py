@@ -64,7 +64,6 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("OIDC_DISPLAY_NAME", "sso", "display_name", TEXT),
     Setting("OIDC_SCOPES", "sso", "scopes", TEXT),
     Setting("OIDC_GROUPS_CLAIM", "sso", "groups_claim", TEXT),
-    Setting("OIDC_GROUP_ROLE_MAP", "sso", "group_role_map", TEXT, empty_ok=True),
     Setting("OIDC_REQUIRED_GROUP", "sso", "required_group", TEXT, empty_ok=True),
     Setting("OIDC_AUTO_PROVISION", "sso", "auto_provision", BOOL),
     Setting("OIDC_DEFAULT_ROLE", "sso", "default_role", TEXT, empty_ok=True),

@@ -174,7 +174,6 @@ def sso_config() -> sso.SsoConfig:
     return sso.SsoConfig(
         scopes=settings.oidc_scopes,
         groups_claim=settings.oidc_groups_claim,
-        group_roles=settings.group_roles,
         required_group=settings.oidc_required_group,
         auto_provision=settings.oidc_auto_provision,
         redirect_uri=sso.redirect_uri(settings.nemesis_url),
@@ -613,11 +612,11 @@ def create_user(body: CreateUserRequest, principal: CurrentPrincipal) -> dict:
 )
 def update_user(user_id: UUID, body: UpdateUserRequest, principal: CurrentPrincipal) -> dict:
     _interactive(principal)
-    # Only what was sent; null is meaningful for role and email (remove it) and ignored for the rest
+    # Only what was sent; null is meaningful for email (remove it) and ignored for the rest
     changes = {
         field: getattr(body, field)
         for field in body.model_fields_set
-        if field in ("role", "email") or getattr(body, field) is not None
+        if field == "email" or getattr(body, field) is not None
     }
     if changes.pop("sso", None):
         changes["sso_issuer"] = _sso_issuer()
@@ -664,7 +663,7 @@ def list_tokens(principal: CurrentPrincipal) -> list[dict]:
     "/tokens",
     tags=["auth"],
     summary="Create an API token",
-    description="The token is in the response and can't be read again. It acts as you, with your current role and "
+    description="The token is in the response and can't be read again. It acts as you, with your current roles and "
     "projects; `project_ids` limits it further.",
     response_model=CreatedTokenResponse,
     status_code=201,

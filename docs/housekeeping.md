@@ -67,7 +67,7 @@ Each project's files are encrypted in the object store with the project's own 25
 
 - `GET /healthz`: Health check endpoint for Docker healthcheck
 - `GET /`: Service information
-- `POST /trigger-cleanup`: Run the cleanup now. `{"all": true}` deletes the data of every project (the reset under **Settings > Data**, `POST /api/system/cleanup`).
+- `POST /trigger-cleanup`: Run the cleanup now. Internal: only housekeeping's own Dapr sidecar may call it (its app token, `HOUSEKEEPING_APP_API_TOKEN`), and the sidecar admits only web-api, which requires `system:Reset`. `{"all": true}` deletes the data of every project (the reset under **Settings > Data**, `POST /api/system/cleanup`).
 
 Through web-api:
 

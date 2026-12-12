@@ -15,7 +15,9 @@ provider, takes it, once: from then on it is tied by issuer and subject like any
 matched by address, so one that someone can already sign in to can't be taken this way.
 
 Each sign-in also brings the user's membership of the groups that follow the provider's groups (auth.groups
-oidc_group) in line with the groups the token lists.
+oidc_group) in line with the groups the token lists: the grants those groups hold, system roles included, are how the
+provider's groups decide what a user may do. A user created at their first sign-in also gets a grant of
+OIDC_DEFAULT_ROLE, when it is set.
 """
 
 import secrets
@@ -26,10 +28,10 @@ from uuid import UUID
 
 from common.auth.oidc import OidcError, OidcProvider, new_pkce
 from common.auth.permissions import Permission
+from common.auth.store import sync_oidc_groups
 from common.auth.tokens import token_hash
 from common.logger import get_logger
 from psycopg.errors import UniqueViolation
-from web_api.auth import groups as auth_groups
 from web_api.auth import service
 from web_api.db import Connect
 
@@ -53,11 +55,10 @@ class SsoDenied(Exception):
 class SsoConfig:
     scopes: str
     groups_claim: str
-    group_roles: dict[str, str]
     required_group: str
     auto_provision: bool
     redirect_uri: str
-    # The system role of a user created at their first sign-in, while no group map decides it ("": none)
+    # The system role given to a user created at their first sign-in ("": none)
     default_role: str = ""
 
 
@@ -114,33 +115,11 @@ def _text(claims: dict[str, Any], name: str, limit: int) -> str:
     return value.strip()[:limit] if isinstance(value, str) else ""
 
 
-def mapped_role_name(group_roles: dict[str, str], groups: list[str]) -> str | None:
-    """The name of the role GROUPS give a user under OIDC_GROUP_ROLE_MAP: the first entry of the map that matches
-    (None: no match, no role). Sign-in and the provider's access tokens apply the same rule."""
-    for group, role in group_roles.items():
-        if group in groups:
-            return role
-    return None
-
-
-def _mapped_role(cur: Any, config: SsoConfig, groups: list[str]) -> UUID | None:
-    """The role the user's groups give them: the first entry of the map that matches."""
-    role = mapped_role_name(config.group_roles, groups)
-    if role is None:
-        return None
-    cur.execute("SELECT id FROM auth.roles WHERE name = %s AND kind = 'system'", (role,))
-    row = cur.fetchone()
-    if row is None:
-        # A typo in the map must not sign people in with less (or no) access without anyone noticing
-        raise SsoDenied("config", f"OIDC_GROUP_ROLE_MAP names a system role that doesn't exist: {role!r}")
-    return row[0]
-
-
 # The only system permissions a role given to whoever signs in first may hold: an Operator's, and creating projects.
 # An allowlist, so that a permission added later is refused until someone decides otherwise. Anything more (seeing
 # every project, as Pm, Manager and Support do; managing accounts, roles, groups or global access, the operations
-# tools, resetting the data, deployment-wide settings) is given to people by name, or through OIDC_GROUP_ROLE_MAP to a
-# provider group.
+# tools, resetting the data, deployment-wide settings) is given by a grant to people by name, or to a group that
+# follows a provider group.
 BY_DEFAULT = (
     Permission.TOKENS_MANAGE.value,
     Permission.CONNECTORS_MANAGE.value,
@@ -149,8 +128,8 @@ BY_DEFAULT = (
 
 
 def _default_role(cur: Any, config: SsoConfig) -> UUID | None:
-    """The role of a user created at their first sign-in where no group map decides it: OIDC_DEFAULT_ROLE."""
-    if config.group_roles or not config.default_role:
+    """The system role given to a user created at their first sign-in: OIDC_DEFAULT_ROLE (None: not set)."""
+    if not config.default_role:
         return None
     cur.execute(
         """
@@ -173,17 +152,10 @@ def _default_role(cur: Any, config: SsoConfig) -> UUID | None:
 
 
 def config_problems(conn: Any, config: SsoConfig) -> list[str]:
-    """What in OIDC_GROUP_ROLE_MAP and OIDC_DEFAULT_ROLE would refuse sign-ins, read against the roles in the
-    database, for the log at startup (a sign-in that meets one is refused with the reason "config")."""
+    """What in OIDC_DEFAULT_ROLE would refuse sign-ins, read against the roles in the database, for the log at
+    startup (a sign-in that meets one is refused with the reason "config")."""
     problems = []
     with conn.cursor() as cur:
-        for role in dict.fromkeys(config.group_roles.values()):
-            cur.execute("SELECT array_agg(kind) FROM auth.roles WHERE name = %s", (role,))
-            row = cur.fetchone()
-            kinds = (row[0] if row else None) or []
-            if "system" not in kinds:
-                kind = "a project role (given by grants in Nemesis)" if kinds else "not a role"
-                problems.append(f"OIDC_GROUP_ROLE_MAP names {role!r}, which is {kind}: it must name system roles")
         try:
             _default_role(cur, config)
         except SsoDenied as e:
@@ -191,7 +163,9 @@ def config_problems(conn: Any, config: SsoConfig) -> list[str]:
     return problems
 
 
-def _create_user(cur: Any, issuer: str, subject: str, claims: dict[str, Any], role_id: UUID | None) -> UUID:
+def _create_user(cur: Any, issuer: str, subject: str, claims: dict[str, Any]) -> tuple[UUID, bool]:
+    """The new account's id, and whether this sign-in created it (False: another first sign-in of the same person
+    did, at the same time)."""
     wanted = _text(claims, "preferred_username", 200) or _text(claims, "email", 200) or f"sso-{subject[:32]}"
     # A name that is taken belongs to someone else (a local account, another provider's user): this user gets
     # their own account under a name that says so, and nothing of the other's
@@ -200,8 +174,8 @@ def _create_user(cur: Any, issuer: str, subject: str, claims: dict[str, Any], ro
             with cur.connection.transaction():
                 cur.execute(
                     """
-                    INSERT INTO auth.users (username, display_name, email, oidc_issuer, oidc_subject, role_id)
-                    VALUES (%s, %s, %s, %s, %s, %s) RETURNING id
+                    INSERT INTO auth.users (username, display_name, email, oidc_issuer, oidc_subject)
+                    VALUES (%s, %s, %s, %s, %s) RETURNING id
                     """,
                     (
                         username,
@@ -209,16 +183,24 @@ def _create_user(cur: Any, issuer: str, subject: str, claims: dict[str, Any], ro
                         _text(claims, "email", 320) or None,
                         issuer,
                         subject,
-                        role_id,
                     ),
                 )
-                return cur.fetchone()[0]
+                return cur.fetchone()[0], True
         except UniqueViolation as e:
             if e.diag.constraint_name != USERNAME_INDEX:
                 # Two first sign-ins of the same person at once: the other one created them
                 cur.execute("SELECT id FROM auth.users WHERE oidc_issuer = %s AND oidc_subject = %s", (issuer, subject))
-                return cur.fetchone()[0]
+                return cur.fetchone()[0], False
     raise SsoDenied("failed", f"No free username for subject {subject!r}")
+
+
+def _give_default_role(cur: Any, user_id: UUID, role_id: UUID) -> None:
+    """A grant of OIDC_DEFAULT_ROLE to a user created at their first sign-in, from now on, by Nemesis itself (no
+    actor)."""
+    cur.execute(
+        "INSERT INTO auth.grants (user_id, role_id, role_kind) VALUES (%s, %s, 'system')",
+        (user_id, role_id),
+    )
 
 
 # The longest address an account waiting for a single sign-on has (an address is at most 254 characters)
@@ -274,7 +256,6 @@ def resolve_user(conn: Any, issuer: str, claims: dict[str, Any], config: SsoConf
     if config.required_group and config.required_group not in groups:
         raise SsoDenied("not_allowed", f"Subject {subject!r} is not in the required group")
     with conn.cursor() as cur:
-        role_id = _mapped_role(cur, config, groups)
         cur.execute(
             "SELECT id, disabled FROM auth.users WHERE oidc_issuer = %s AND oidc_subject = %s FOR UPDATE",
             (issuer, subject),
@@ -287,20 +268,18 @@ def resolve_user(conn: Any, issuer: str, claims: dict[str, Any], config: SsoConf
         if row is None:
             if not config.auto_provision:
                 raise SsoDenied("not_allowed", f"Subject {subject!r} has no account and none are created")
-            user_id = _create_user(cur, issuer, subject, claims, role_id or _default_role(cur, config))
-            auth_groups.sync_oidc_groups(cur, user_id, groups)
+            # Before the account is made: a setting that would refuse the sign-in leaves nothing behind
+            default_role = _default_role(cur, config)
+            user_id, created = _create_user(cur, issuer, subject, claims)
+            if created and default_role is not None:
+                _give_default_role(cur, user_id, default_role)
+            sync_oidc_groups(cur, user_id, groups)
             logger.info("Created a user at their first single sign-on", user_id=str(user_id))
             return user_id
         user_id, disabled = row
         if disabled:
             raise SsoDenied("not_allowed", f"User {user_id} is disabled")
-        if config.group_roles:
-            # The provider decides the role: applied at every sign-in, including "none of the mapped groups"
-            cur.execute(
-                "UPDATE auth.users SET role_id = %s WHERE id = %s AND role_id IS DISTINCT FROM %s",
-                (role_id, user_id, role_id),
-            )
-        auth_groups.sync_oidc_groups(cur, user_id, groups)
+        sync_oidc_groups(cur, user_id, groups)
         return user_id
 
 

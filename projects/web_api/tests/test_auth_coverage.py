@@ -46,6 +46,7 @@ ANY_PROJECT_PREFIXES = (
     "/tokens",
     "/projects",
     "/global-project-access",
+    "/system-access",
     "/people",
     "/groups",
     "/workspaces",
@@ -222,6 +223,14 @@ def test_access_routes_need_their_own_permissions():
     assert declared[("DELETE", "/projects/{project_id}/grants/{grant_id}")] == {Permission.PROJECT_MANAGE_MEMBERS}
     assert declared[("PUT", "/projects/{project_id}/tools/{tool}")] == {Permission.PROJECT_MANAGE_TOOLS}
     assert declared[("POST", "/global-project-access")] == {Permission.PROJECTS_MANAGE_GLOBAL_ACCESS}
+    for method, path in (
+        ("GET", "/system-access"),
+        ("POST", "/system-access"),
+        ("PATCH", "/system-access/{grant_id}"),
+        ("DELETE", "/system-access/{grant_id}"),
+        ("GET", "/system-access/history"),
+    ):
+        assert declared[(method, path)] == {Permission.USERS_MANAGE}, path
     assert declared[("PUT", "/tools/{tool}")] == {Permission.TOOLS_MANAGE_GLOBAL}
     assert declared[("POST", "/groups")] == {Permission.GROUPS_MANAGE}
     assert ("DELETE", "/projects/{project_id}") not in declared

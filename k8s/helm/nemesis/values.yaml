@@ -114,20 +114,17 @@ auth:
     # The sign-in page says "Sign in with <displayName>"
     displayName: "single sign-on"
     scopes: "openid profile email"
-    # The ID token claim listing the user's groups
+    # The token claim listing the user's groups. A group in Nemesis that follows one has the same members, set at each
+    # sign-in: give it a system role and the provider's groups decide who holds it
     groupsClaim: "groups"
-    # JSON object of group name -> Nemesis role name, e.g. '{"nemesis-admins": "Admin", "nemesis-operators": "Operator"}'.
-    # Set: the provider decides the role at every sign-in (the first entry that matches wins, so list the most
-    # privileged first; no match, no role). Empty: roles are assigned in Nemesis
-    groupRoleMap: ""
     # Only members of this group may sign in (empty: anyone the provider signs in)
     requiredGroup: ""
     # false: only users who already signed in once may sign in
     autoProvision: "true"
-    # The system role of a user created at their first sign-in (empty: none); unused while groupRoleMap is set
+    # A system role given to every user created at their first sign-in (empty: none)
     defaultRole: ""
     # Accept access tokens the provider issued for this API (audience apiAudience) as a way to call it, next to the
-    # tokens Nemesis issues. The token says who is calling; their role and projects are the Nemesis user's.
+    # tokens Nemesis issues. The token says who is calling; their roles and projects are the Nemesis user's.
     # apiAudience must differ from clientId
     acceptAccessTokens: "false"
     apiAudience: "nemesis-api"

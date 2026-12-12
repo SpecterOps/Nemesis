@@ -25,14 +25,14 @@ FILE_ROUTES = [
 
 
 def principal(*permissions: Permission, projects=(ALPHA,), **overrides) -> Principal:
-    """A caller holding PERMISSIONS: the system ones through their role, the others through grants in PROJECTS."""
+    """A caller holding PERMISSIONS: the system ones through their system role, the others through grants in PROJECTS."""
     held = frozenset(p.value for p in permissions)
     system = held & frozenset(p.value for p in SYSTEM_PERMISSIONS)
     values = {
         "user_id": UUID("00000000-0000-0000-0000-0000000000aa"),
         "username": "tester",
         "kind": "user",
-        "role": "Test",
+        "roles": ("Test",),
         "permissions": system,
         "credential": TokenKind.DELEGATED,
         "credential_id": "a" * 64,

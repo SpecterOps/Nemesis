@@ -2,7 +2,6 @@
 the variable); TEMP_CONTAINER_PATH and the disk-space alert settings are read per request. The lifespan logs hints
 for mistyped names."""
 
-import json
 from typing import Annotated, Literal
 
 from common.project_alerts import ProjectAlertSettings
@@ -56,21 +55,21 @@ class AuthSettings(ServiceSettings):
     oidc_client_secret: str = ""  # empty: a public client, which proves itself with PKCE alone
     oidc_display_name: str = "single sign-on"  # the sign-in page says "Sign in with <this>"
     oidc_scopes: str = "openid profile email"
-    oidc_groups_claim: str = "groups"  # the ID token claim listing the user's groups
-    # JSON object, group -> role name. Set: a user's role is taken from their groups at every sign-in (the first
-    # entry that matches, so list the most privileged first; no match, no role). Empty: roles are assigned in Nemesis.
-    oidc_group_role_map: str = ""
+    # The token claim listing the user's groups: groups that follow one (auth.groups.oidc_group) follow it at each
+    # sign-in, and with them the grants those groups hold, system roles included
+    oidc_groups_claim: str = "groups"
     oidc_required_group: str = ""  # set: only members of this group may sign in
     oidc_auto_provision: bool = True  # false: only users who already signed in once may sign in
-    # The system role of a user created at their first sign-in; unused while OIDC_GROUP_ROLE_MAP is set
+    # A system role given (by a grant) to every user created at their first sign-in ("": none)
     oidc_default_role: str = ""
     # The proxy web-api reaches the identity provider through (the egress proxy's sso role). Empty: directly, for a
     # provider on a network web-api is attached to.
     oidc_proxy_url: str = ""
     # Accept access tokens the identity provider issued for this API (audience OIDC_API_AUDIENCE) as a way to call
     # the API: for other systems that act for a user and hold the provider's tokens, not Nemesis's. The token says
-    # who is calling; their role and projects are the Nemesis user's, and OIDC_REQUIRED_GROUP and OIDC_GROUP_ROLE_MAP
-    # apply to its groups as at sign-in. Off: only tokens Nemesis issued are accepted.
+    # who is calling; their roles and projects are the Nemesis user's. OIDC_REQUIRED_GROUP applies to its groups, and
+    # a token that lists them brings the user's provider groups in line, as at sign-in. Off: only tokens Nemesis
+    # issued are accepted.
     oidc_accept_access_tokens: bool = False
     oidc_api_audience: str = "nemesis-api"
 
@@ -78,19 +77,6 @@ class AuthSettings(ServiceSettings):
     @classmethod
     def _one_trailing_slash(cls, value: str) -> str:
         return value.rstrip("/") + "/"
-
-    @field_validator("oidc_group_role_map")
-    @classmethod
-    def _group_role_map(cls, value: str) -> str:
-        if not value.strip():
-            return ""
-        try:
-            parsed = json.loads(value)
-        except ValueError as e:
-            raise ValueError("must be a JSON object of group names to role names") from e
-        if not isinstance(parsed, dict) or not all(isinstance(v, str) and v for v in parsed.values()):
-            raise ValueError("must be a JSON object of group names to role names")
-        return value
 
     @model_validator(mode="after")
     def _sso_is_complete(self) -> "AuthSettings":
@@ -113,11 +99,6 @@ class AuthSettings(ServiceSettings):
     @property
     def sso_enabled(self) -> bool:
         return bool(self.oidc_issuer_url.strip())
-
-    @property
-    def group_roles(self) -> dict[str, str]:
-        """OIDC_GROUP_ROLE_MAP, in the order written."""
-        return json.loads(self.oidc_group_role_map) if self.oidc_group_role_map else {}
 
 
 class ConnectorSettings(ServiceSettings):

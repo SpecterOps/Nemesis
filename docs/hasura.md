@@ -2,7 +2,7 @@
 
 Nemesis uses Hasura to wrap the PostgreSQL backend to easily build a GraphQL and REST API for the structure Nemesis data model.
 
-**The Hasura console is in the development environment only** (`nemesis start dev`). There, **Help > Hasura Interface** opens it at `/hasura/console/` for users whose system role holds `system:Operate`, and it then asks for the value of `HASURA_ADMIN_SECRET` (in `.env`). Production, with Docker Compose or Helm, has no console and no route to Hasura's metadata and schema APIs. The admin secret also works on the public GraphQL endpoint, including inside a websocket's first message where the proxy can't refuse it, and it never expires: anyone who once held it would keep full access to every project after losing theirs. So no Nemesis service holds it: only Hasura itself has it, and the services read and write the database directly.
+**The Hasura console is in the development environment only** (`nemesis start dev`). There, **Help > Hasura Interface** opens it at `/hasura/console/` for users whose system roles hold `system:Operate`, and it then asks for the value of `HASURA_ADMIN_SECRET` (in `.env`). Production, with Docker Compose or Helm, has no console and no route to Hasura's metadata and schema APIs. The admin secret also works on the public GraphQL endpoint, including inside a websocket's first message where the proxy can't refuse it, and it never expires: anyone who once held it would keep full access to every project after losing theirs. So no Nemesis service holds it: only Hasura itself has it, and the services read and write the database directly.
 
 ## Access model
 

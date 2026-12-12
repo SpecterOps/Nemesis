@@ -27,7 +27,7 @@ GAMMA = UUID("00000000-0000-0000-0000-0000000000c3")
 OPERATOR_USER_PERMISSIONS = next(
     r.permissions for r in roles.SEEDED_ROLES if r.name == roles.OPERATOR and r.kind == roles.PROJECT
 )
-OPERATOR_USER = make_principal(*OPERATOR_USER_PERMISSIONS, role=roles.OPERATOR, projects=(DEFAULT, BETA))
+OPERATOR_USER = make_principal(*OPERATOR_USER_PERMISSIONS, roles=(roles.OPERATOR,), projects=(DEFAULT, BETA))
 METADATA = {"agent_id": "a", "project_id": str(BETA), "path": "/tmp/x.txt", "source": "host://h"}
 
 

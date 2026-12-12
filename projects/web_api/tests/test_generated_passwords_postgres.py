@@ -28,15 +28,17 @@ def db():
     tag = uuid.uuid4().hex[:8]
     with psycopg.connect(OWNER_URL, autocommit=True) as conn:
         admin_id = conn.execute(
-            "INSERT INTO auth.users (username, role_id) SELECT %s, id FROM auth.roles WHERE name = 'Admin' "
-            "AND kind = 'system' RETURNING id",
+            "WITH u AS (INSERT INTO auth.users (username) VALUES (%s) RETURNING id), "
+            "g AS (INSERT INTO auth.grants (user_id, role_id, role_kind) "
+            "SELECT u.id, r.id, 'system' FROM u, auth.roles r WHERE r.name = 'Admin' AND r.kind = 'system') "
+            "SELECT id FROM u",
             (f"admin-{tag}",),
         ).fetchone()[0]
         admin = Principal(
             user_id=admin_id,
             username=f"admin-{tag}",
             kind="user",
-            role="Admin",
+            roles=("Admin",),
             permissions=frozenset(Permission),
             credential=TokenKind.SESSION,
             credential_id="admin-session",

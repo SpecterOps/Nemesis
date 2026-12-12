@@ -1,8 +1,8 @@
 """The development environment's accounts and example projects (`start dev --seed`, which sets NEMESIS_DEV_ACCOUNTS).
 
-Accounts: one per seeded system role, named after it in lower case with that name as its password (admin:admin, ...),
-and lead:lead, an Operator with a global access grant of Lead. They are rewritten at every such start, as the bootstrap
-admin is.
+Accounts: one per seeded system role (held through a grant), named after it in lower case with that name as its
+password (admin:admin, ...), and lead:lead, an Operator with a global access grant of Lead. They are rewritten at every
+such start, as the bootstrap admin is.
 
 Example projects show what each role sees: each is written once, with its grants, and left alone afterwards (edit or
 delete it like any project).

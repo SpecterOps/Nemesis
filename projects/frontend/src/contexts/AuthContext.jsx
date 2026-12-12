@@ -11,9 +11,9 @@ import { ssoOutcome } from '@/utils/ssoOutcome';
 
 /** @typedef {import('@/utils/permissions').MyProject} MyProject */
 /**
- * The signed-in user, as GET /api/auth/me returns it: `permissions` are the system permissions of their system role;
- * what they may do in each project is in `projects`
- * @typedef {{ id: string, username: string, kind?: string, display_name: string, role: string | null,
+ * The signed-in user, as GET /api/auth/me returns it: `roles` the system roles they hold now (directly or through a
+ * group, sorted), `permissions` those roles' system permissions; what they may do in each project is in `projects`
+ * @typedef {{ id: string, username: string, kind?: string, display_name: string, roles: string[],
  *   permissions: string[], has_password: boolean, sso: boolean, password_must_change?: boolean,
  *   active_project_id?: string | null, projects: MyProject[] }} CurrentUser
  */
@@ -30,7 +30,7 @@ import { ssoOutcome } from '@/utils/ssoOutcome';
  * @property {() => Promise<void>} reload
  * @property {() => Promise<void>} refresh load the signed-in user again (their projects and permissions), keeping
  *   the current answer when it fails
- * @property {(...names: string[]) => boolean} canSystem whether the signed-in user's system role holds every system
+ * @property {(...names: string[]) => boolean} canSystem whether the signed-in user's system roles hold every system
  *   permission named (project and tool permissions: UserContext's `can`)
  */
 
@@ -146,7 +146,7 @@ export const AuthProvider = ({ children }) => {
       logout,
       reload: loadUser,
       refresh,
-      /** Whether the signed-in user's system role holds every system permission named. */
+      /** Whether the signed-in user's system roles hold every system permission named. */
       canSystem: (...names) => names.every((name) => permissions.has(name)),
     };
   }, [status, user, config, error, login, logout, loadUser, refresh]);

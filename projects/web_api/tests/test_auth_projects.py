@@ -472,10 +472,12 @@ def new_grant(conn, principal, user_id):
 
 # project_lifecycle's phase, ends_at and raw_expunge_at for a project still being worked on
 OPEN = ("active", FUTURE, FUTURE + timedelta(days=90))
+# A project role's name and permissions, as grants._role_of_kind reads them
+ROLE = ("Operator", ["files:List", "project:View"])
 
 
 def test_a_project_manager_cannot_give_themselves_access_to_the_data():
-    conn, pool = conn_for([[OPEN], [(1,)], [(1,)]])  # open project, project role, the account exists
+    conn, pool = conn_for([[OPEN], [ROLE], [(1,)]])  # open project, project role, the account exists
     with pytest.raises(HTTPException) as e:
         new_grant(conn, PM, PM.user_id)
     assert e.value.status_code == 403 and "your own access" in e.value.detail
@@ -483,7 +485,7 @@ def test_a_project_manager_cannot_give_themselves_access_to_the_data():
 
 
 def test_a_project_manager_cannot_give_a_group_they_belong_to_access_either():
-    conn, _ = conn_for([[OPEN], [(1,)], [(1,)], [(1,)]])  # ... and PM is in the group
+    conn, _ = conn_for([[OPEN], [ROLE], [(1,)], [(1,)]])  # ... and PM is in the group
     with pytest.raises(HTTPException) as e:
         grants.create_grant(
             conn,
@@ -503,7 +505,7 @@ def test_a_project_manager_cannot_change_their_own_grant_either():
     grant_id = uuid4()
     own = (
         grant_id, ALPHA, "alpha", PM.user_id, "pm", "", None, None, RID, "Pm", NOW - timedelta(days=1), None,
-        False, NOW, NOW, "admin", None,
+        False, NOW, NOW, "admin", None, "project",
     )  # fmt: skip
     conn, pool = conn_for([[(1,)], [own], [OPEN]])  # the lock, the grant, the open project
     with pytest.raises(HTTPException) as e:
@@ -532,8 +534,9 @@ def test_a_lead_can_change_their_own_access():
         NOW,
         None,
         None,
+        "project",
     )
-    conn, pool = conn_for([[OPEN], [(1,)], [(1,)], [(grant_id,)], [], [row]])
+    conn, pool = conn_for([[OPEN], [ROLE], [(1,)], [(grant_id,)], [], [row]])
     assert new_grant(conn, LEAD, LEAD.user_id)["subject"]["id"] == LEAD.user_id
     assert any("INSERT INTO auth.grants" in sql for sql, _ in pool.executed)
 
@@ -558,8 +561,9 @@ def test_a_project_manager_gives_others_roles_they_dont_hold():
         NOW,
         "pm",
         None,
+        "project",
     )
-    conn, _ = conn_for([[OPEN], [(1,)], [(1,)], [(grant_id,)], [], [row]])
+    conn, _ = conn_for([[OPEN], [ROLE], [(1,)], [(grant_id,)], [], [row]])
     granted = new_grant(conn, PM, UID)
     assert granted["role"]["name"] == "Operator" and granted["status"] == "current" and not granted["is_global"]
 
@@ -589,7 +593,7 @@ def test_a_grant_of_another_project_is_not_found():
 def test_history_pages_back_by_event_id():
     conn, pool = conn_for([[]])
     grants.history(conn, ALPHA, 50, before=900)
-    assert pool.executed[0][1] == {"project": ALPHA, "before": 900, "limit": 50}
+    assert pool.executed[0][1] == {"project": ALPHA, "kind": "project", "before": 900, "limit": 50}
 
 
 # --- groups --------------------------------------------------------------------------------------------------
@@ -598,19 +602,9 @@ def test_history_pages_back_by_event_id():
 def test_members_of_a_group_that_follows_the_identity_provider_are_not_edited_here():
     conn, pool = conn_for([[(GID, "red", "", "red-team", 3, NOW)]])
     with pytest.raises(HTTPException) as e:
-        groups.add_member(conn, GID, UID)
+        groups.add_member(conn, ADMIN, GID, UID)
     assert e.value.status_code == 409
     assert len(pool.executed) == 1
-
-
-def test_sign_in_sets_the_groups_that_follow_the_identity_provider():
-    conn, pool = conn_for([[], []])
-    with conn.cursor() as cur:
-        groups.sync_oidc_groups(cur, UID, ["red-team"])
-    leave, join = pool.executed
-    assert leave[0].lstrip().startswith("DELETE FROM auth.group_members") and "oidc_group IS NOT NULL" in leave[0]
-    assert join[0].lstrip().startswith("INSERT INTO auth.group_members")
-    assert leave[1] == join[1] == {"user": UID, "groups": ["red-team"]}
 
 
 # --- the routes ----------------------------------------------------------------------------------------------
@@ -639,6 +633,7 @@ def project(**overrides):
 def grant(**overrides):
     return {
         "id": uuid4(),
+        "kind": "project",
         "project_id": ALPHA,
         "project_name": "alpha",
         "is_global": False,
@@ -659,7 +654,7 @@ def grant(**overrides):
 def grant_db_row(project_id=ALPHA, project_name="alpha"):
     """A row of grants._GRANT_SELECT: a current grant of Operator to bob."""
     return (uuid4(), project_id, project_name, UID, "bob", "Bob", None, None, RID, "Operator",
-            NOW, None, False, NOW, NOW, "tester", None)  # fmt: skip
+            NOW, None, False, NOW, NOW, "tester", None, "project")  # fmt: skip
 
 
 @pytest.mark.parametrize(
@@ -673,9 +668,12 @@ def grant_db_row(project_id=ALPHA, project_name="alpha"):
 )
 def test_a_roles_grants_are_those_the_caller_may_see(principal, sees_global, every, viewed):
     """Grants in the projects whose grants the caller may list, and global access grants (which those lists show)."""
-    conn, pool = conn_for([[(1,)], [grant_db_row(None, None), grant_db_row()]])
+    conn, pool = conn_for([[("project",)], [grant_db_row(None, None), grant_db_row()]])
     rows = grants.list_role_grants(conn, principal, RID)
-    assert [(g["is_global"], g["project_name"], g["subject"]["name"]) for g in rows] == [(True, None, "bob"), (False, "alpha", "bob")]
+    assert [(g["is_global"], g["project_name"], g["subject"]["name"]) for g in rows] == [
+        (True, None, "bob"),
+        (False, "alpha", "bob"),
+    ]
     params = pool.executed[1][1]
     assert params == {"role": RID, "global": sees_global, "every": every, "viewed": viewed}
     assert "g.revoked_at IS NULL" in pool.executed[1][0]
@@ -683,7 +681,7 @@ def test_a_roles_grants_are_those_the_caller_may_see(principal, sees_global, eve
 
 def test_a_roles_grants_count_wherever_the_caller_holds_project_view_not_only_in_the_active_project():
     principal = make_principal(Permission.PROJECT_VIEW, projects=(ALPHA, BETA), active_project_id=ALPHA)
-    conn, pool = conn_for([[(1,)], []])
+    conn, pool = conn_for([[("project",)], []])
     grants.list_role_grants(conn, principal, RID)
     assert pool.executed[1][1]["viewed"] == sorted([ALPHA, BETA])
 
@@ -919,38 +917,43 @@ def test_group_routes(test_client, svc):
         "created_at": NOW,
     }
     svc.groups.update_group.return_value = svc.groups.create_group.return_value
-    with signed_in_as(make_principal(Permission.GROUPS_MANAGE, projects=())):
+    manager = make_principal(Permission.GROUPS_MANAGE, projects=())
+    with signed_in_as(manager):
         body = {"name": "red", "oidc_group": "red-team"}
         assert test_client.post("/groups", json=body).status_code == 201
         assert svc.groups.create_group.call_args.args[1:] == ("red", "", "red-team")
         assert test_client.patch(f"/groups/{GID}", json={"oidc_group": None}).status_code == 200
-        assert svc.groups.update_group.call_args.args[1:] == (GID, {"oidc_group": None})
+        assert svc.groups.update_group.call_args.args[1:] == (manager, GID, {"oidc_group": None})
         assert test_client.put(f"/groups/{GID}/members/{UID}").status_code == 204
-        assert svc.groups.add_member.call_args.args[1:] == (GID, UID)
+        assert svc.groups.add_member.call_args.args[1:] == (manager, GID, UID)
+        assert test_client.delete(f"/groups/{GID}/members/{UID}").status_code == 204
+        assert svc.groups.remove_member.call_args.args[1:] == (manager, GID, UID)
         assert test_client.delete(f"/groups/{GID}").status_code == 204
+        assert svc.groups.delete_group.call_args.args[1:] == (manager, GID)
 
 
 def test_a_groups_members_come_with_their_email(test_client, svc):
     svc.groups.list_members.return_value = [
-        {"id": UID, "username": "bob", "display_name": "Bob", "kind": "user", "role": None, "disabled": False,
+        {"id": UID, "username": "bob", "display_name": "Bob", "kind": "user", "roles": ["Admin"], "disabled": False,
          "email": "bob@example.com", "added_at": NOW},
-        {"id": uuid4(), "username": "svc", "display_name": "", "kind": "service", "role": None, "disabled": False,
+        {"id": uuid4(), "username": "svc", "display_name": "", "kind": "service", "roles": [], "disabled": False,
          "email": None, "added_at": NOW},
     ]  # fmt: skip
     with signed_in_as(make_principal(Permission.GROUPS_MANAGE, projects=())):
         response = test_client.get(f"/groups/{GID}/members")
     assert response.status_code == 200
     assert [m["email"] for m in response.json()] == ["bob@example.com", None]
+    assert [m["roles"] for m in response.json()] == [["Admin"], []]
 
 
 def test_people_lists_who_grants_can_be_given_to(test_client, svc):
     svc.projects.list_people.return_value = [
-        {"id": UID, "username": "bob", "display_name": "Bob", "kind": "user", "role": "Operator", "disabled": False}
+        {"id": UID, "username": "bob", "display_name": "Bob", "kind": "user", "roles": ["Operator"], "disabled": False}
     ]
     with signed_in_as(PM):
         response = test_client.get("/people")
     assert response.status_code == 200
-    assert set(response.json()[0]) == {"id", "username", "display_name", "kind", "role", "disabled"}
+    assert set(response.json()[0]) == {"id", "username", "display_name", "kind", "roles", "disabled"}
 
 
 @pytest.mark.parametrize("permission", [Permission.PROJECTS_MANAGE_GLOBAL_ACCESS, Permission.PROJECTS_CREATE])
@@ -1142,7 +1145,7 @@ def test_a_closed_project_is_still_not_found_for_others(test_client, svc):
 def granted_ends(pool):
     """The ends_at the INSERT stored."""
     ((_sql, params),) = [(sql, p) for sql, p in pool.executed if "INSERT INTO auth.grants" in sql]
-    return params[5]
+    return params[6]
 
 
 def give(conn, ends_at, retention_access=False, starts_at=None):
@@ -1178,6 +1181,7 @@ def granted_row(grant_id):
         NOW,
         "pm",
         None,
+        "project",
     )
 
 
@@ -1193,7 +1197,7 @@ def granted_row(grant_id):
 )
 def test_a_grant_end_after_the_project_is_stored_as_the_project_end(asked, retention, stored):
     grant_id = uuid4()
-    conn, pool = conn_for([[OPEN], [(1,)], [(1,)], [(grant_id,)], [], [granted_row(grant_id)]])
+    conn, pool = conn_for([[OPEN], [ROLE], [(1,)], [(grant_id,)], [], [granted_row(grant_id)]])
     give(conn, asked, retention)
     assert granted_ends(pool) == stored
 
@@ -1210,7 +1214,7 @@ def test_a_grant_starting_after_the_project_is_refused(retention):
 
 def stored_grant(grant_id, ends_at, retention_access=False):
     return (grant_id, ALPHA, "alpha", UID, "bob", "Bob", None, None, RID, "Operator", NOW, ends_at, retention_access, NOW,
-            NOW, "pm", None)  # fmt: skip
+            NOW, "pm", None, "project")  # fmt: skip
 
 
 def updated_ends(pool):
@@ -1236,7 +1240,7 @@ def test_changing_only_a_grants_role_leaves_its_dates_alone():
     grant_id = uuid4()
     overtaken = OPEN[1] + timedelta(days=5)  # the project's end was moved earlier since
     conn, pool = conn_for(
-        [[], [stored_grant(grant_id, overtaken)], [OPEN], [(1,)], [], [], [stored_grant(grant_id, overtaken)]]
+        [[], [stored_grant(grant_id, overtaken)], [OPEN], [ROLE], [], [], [stored_grant(grant_id, overtaken)]]
     )
     grants.update_grant(conn, PM, ALPHA, grant_id, {"role_id": RID})
     assert updated_ends(pool) == overtaken

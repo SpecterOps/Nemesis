@@ -24,7 +24,13 @@ from common.auth import roles
 from common.auth.access import file_visible
 from common.auth.permissions import Permission
 from common.auth.scoped import ScopedPool
-from common.auth.store import load_project_permissions, mint_delegated_token, resolve_token
+from common.auth.store import (
+    load_project_permissions,
+    mint_delegated_token,
+    resolve_token,
+    resolve_user,
+    sync_oidc_groups,
+)
 from common.auth.tokens import TokenKind, token_hash
 from common.workspaces import OUTBOUND, TOOLS
 from fastapi import HTTPException
@@ -103,10 +109,13 @@ def world():
     ensure_narrow_roles(owner)
 
     def user(name, role=roles.OPERATOR, disabled=False):
+        # An account and, with ROLE, a system grant of it
         return owner.execute(
-            "INSERT INTO auth.users (username, role_id, disabled) "
-            "VALUES (%s, (SELECT id FROM auth.roles WHERE name = %s AND kind = 'system'), %s) RETURNING id",
-            (f"rls-{name}-{tag}", role, disabled),
+            "WITH u AS (INSERT INTO auth.users (username, disabled) VALUES (%s, %s) RETURNING id), "
+            "g AS (INSERT INTO auth.grants (user_id, role_id, role_kind) "
+            "SELECT u.id, r.id, 'system' FROM u, auth.roles r WHERE r.name = %s AND r.kind = 'system') "
+            "SELECT id FROM u",
+            (f"rls-{name}-{tag}", disabled, role),
         ).fetchone()[0]
 
     names = [
@@ -256,14 +265,10 @@ def world():
 
 
 def as_user(world, name, **overrides):
-    """The account as a request sees it: its system role's permissions, and its permissions in each project now
-    (read from auth.project_access as the authenticator does)."""
+    """The account as a request sees it: its system roles' permissions, and its permissions in each project now
+    (read from auth.user_permissions and auth.project_access as the authenticator does)."""
     owner, user_id = world["owner"], world["users"][name]
-    held = owner.execute(
-        "SELECT rp.permission FROM auth.users u JOIN auth.role_permissions rp ON rp.role_id = u.role_id "
-        "WHERE u.id = %s",
-        (user_id,),
-    ).fetchall()
+    held = owner.execute("SELECT permission FROM auth.user_permissions WHERE user_id = %s", (user_id,)).fetchall()
     principal = make_principal(
         user_id=user_id, username=f"rls-{name}", projects=(), permissions=frozenset(p for (p,) in held)
     )
@@ -409,7 +414,9 @@ def switched_off(world, tool, project=None):
     if project is None:
         owner.execute("UPDATE auth.tool_settings SET enabled = FALSE WHERE tool = %s", (tool,))
     else:
-        owner.execute("UPDATE auth.project_tools SET enabled = FALSE WHERE project_id = %s AND tool = %s", (project, tool))
+        owner.execute(
+            "UPDATE auth.project_tools SET enabled = FALSE WHERE project_id = %s AND tool = %s", (project, tool)
+        )
     try:
         yield
     finally:
@@ -573,7 +580,7 @@ def test_only_project_roles_are_granted(world):
         starts_at=None, ends_at=None, retention_access=False,
     )  # fmt: skip
     assert status_of(world, call) == 422
-    # ... and the schema agrees: a grant's role is a project role, an account's a system role
+    # ... and the schema agrees: a grant's role is of its kind, and a system grant is in no project
     with pytest.raises(psycopg.errors.ForeignKeyViolation), world["owner"].transaction():
         world["owner"].execute(
             "INSERT INTO auth.grants (project_id, user_id, role_id) VALUES (%s, %s, %s)",
@@ -581,8 +588,18 @@ def test_only_project_roles_are_granted(world):
         )
     with pytest.raises(psycopg.errors.ForeignKeyViolation), world["owner"].transaction():
         world["owner"].execute(
-            "UPDATE auth.users SET role_id = %s WHERE id = %s",
-            (role_id(world["owner"], roles.LEAD), world["users"]["outsider"]),
+            "INSERT INTO auth.grants (user_id, role_id, role_kind) VALUES (%s, %s, 'system')",
+            (world["users"]["outsider"], role_id(world["owner"], roles.LEAD)),
+        )
+    with pytest.raises(psycopg.errors.CheckViolation), world["owner"].transaction():
+        world["owner"].execute(
+            "INSERT INTO auth.grants (project_id, user_id, role_id, role_kind) VALUES (%s, %s, %s, 'system')",
+            (world["alpha"], world["users"]["outsider"], admin_role),
+        )
+    with pytest.raises(psycopg.errors.CheckViolation), world["owner"].transaction():
+        world["owner"].execute(
+            "INSERT INTO auth.grants (user_id, role_id, role_kind, retention_access) VALUES (%s, %s, 'system', true)",
+            (world["users"]["outsider"], admin_role),
         )
 
 
@@ -604,8 +621,7 @@ def test_every_change_to_a_grant_is_in_the_history_which_outlives_its_account(wo
     owner, alpha, tag = world["owner"], world["alpha"], world["tag"]
     lead = as_user(world, "lead")
     temp = owner.execute(
-        "INSERT INTO auth.users (username, role_id) VALUES (%s, (SELECT id FROM auth.roles WHERE name = 'Operator' AND kind = 'system')) "
-        "RETURNING id",
+        "INSERT INTO auth.users (username) VALUES (%s) RETURNING id",
         (f"rls-temp-{tag}",),
     ).fetchone()[0]
     granted = manage(world, new_grant(world, lead, alpha, roles.OPERATOR, user=temp))
@@ -637,19 +653,166 @@ def test_groups_follow_the_identity_provider_at_sign_in(world):
     user_id = world["users"]["outsider"]
     try:
         with owner.transaction(), owner.cursor() as cur:
-            groups.sync_oidc_groups(cur, user_id, [f"red-{tag}", "unknown"])
+            sync_oidc_groups(cur, user_id, [f"red-{tag}", "unknown"])
         assert [m["id"] for m in manage(world, lambda c: groups.list_members(c, red["id"]))] == [user_id]
         with owner.transaction(), owner.cursor() as cur:
-            groups.sync_oidc_groups(cur, user_id, [f"blue-{tag}"])
+            sync_oidc_groups(cur, user_id, [f"blue-{tag}"])
         assert manage(world, lambda c: groups.list_members(c, red["id"])) == []
         assert manage(world, lambda c: groups.get_group(c, blue["id"]))["members"] == 1
         # The group managed in Nemesis is left alone
         assert manage(world, lambda c: groups.list_members(c, world["group"]))[0]["id"] == world["users"]["grouped"]
-        assert status_of(world, lambda c: groups.add_member(c, red["id"], user_id)) == 409
+        admin = as_user(world, "admin")
+        assert status_of(world, lambda c: groups.add_member(c, admin, red["id"], user_id)) == 409
         assert status_of(world, lambda c: groups.create_group(c, f"RLS-RED-{tag}", "", None)) == 409
         assert status_of(world, lambda c: groups.create_group(c, f"rls-other-{tag}", "", f"red-{tag}")) == 409
     finally:
         owner.execute("DELETE FROM auth.groups WHERE id IN (%s, %s)", (red["id"], blue["id"]))
+
+
+# --- system roles ----------------------------------------------------------------------------------------------
+
+
+def system_grant(owner, role, *, user=None, group=None, **columns):
+    """A system grant written directly (who may give one is web_api.auth.grants', tested below)."""
+    values = {
+        "user_id": user,
+        "group_id": group,
+        "role_id": role_id(owner, role, roles.SYSTEM),
+        "role_kind": "system",
+        **columns,
+    }
+    names = ", ".join(values)
+    placeholders = ", ".join(f"%({k})s" for k in values)
+    sql = f"INSERT INTO auth.grants ({names}) VALUES ({placeholders}) RETURNING id"  # noqa: S608
+    return owner.execute(sql, values).fetchone()[0]
+
+
+def system_roles(world, user_id):
+    return {r for (r,) in world["owner"].execute(
+        "SELECT r.name FROM auth.effective_system_grants e JOIN auth.roles r ON r.id = e.role_id WHERE e.user_id = %s",
+        (user_id,),
+    )}  # fmt: skip
+
+
+def system_permissions(world, user_id):
+    rows = world["owner"].execute("SELECT permission FROM auth.user_permissions WHERE user_id = %s", (user_id,))
+    return {p for (p,) in rows}
+
+
+def test_system_roles_are_held_through_grants_in_force_direct_or_through_a_group(world):
+    owner, tag = world["owner"], world["tag"]
+    account = owner.execute(
+        "INSERT INTO auth.users (username) VALUES (%s) RETURNING id", (f"rls-sys-{tag}",)
+    ).fetchone()[0]
+    group = owner.execute("INSERT INTO auth.groups (name) VALUES (%s) RETURNING id", (f"rls-sys-{tag}",)).fetchone()[0]
+    try:
+        assert system_roles(world, account) == set() and system_permissions(world, account) == set()
+        system_grant(owner, roles.OPERATOR, user=account)
+        # Scheduled, ended and revoked grants hold nothing
+        system_grant(owner, roles.ADMIN, user=account, starts_at=datetime.now(UTC) + timedelta(days=1))
+        system_grant(owner, roles.ADMIN, user=account, starts_at=datetime.now(UTC) - timedelta(days=2),
+                     ends_at=datetime.now(UTC) - timedelta(days=1))  # fmt: skip
+        system_grant(owner, roles.ADMIN, user=account, revoked_at=datetime.now(UTC))
+        assert system_roles(world, account) == {roles.OPERATOR}
+        operator = {p for (p,) in owner.execute(
+            "SELECT permission FROM auth.role_permissions WHERE role_id = %s", (role_id(owner, roles.OPERATOR, roles.SYSTEM),)
+        )}  # fmt: skip
+        assert system_permissions(world, account) == operator
+        # A group's grant reaches its members while they are in it
+        system_grant(owner, roles.PM, group=group)
+        owner.execute("INSERT INTO auth.group_members (group_id, user_id) VALUES (%s, %s)", (group, account))
+        assert system_roles(world, account) == {roles.OPERATOR, roles.PM}
+        principal = resolve_user(owner, account, credential=TokenKind.SESSION, credential_id="test")
+        assert principal.roles == tuple(sorted({roles.OPERATOR, roles.PM}))
+        assert Permission.PROJECTS_CREATE in principal.permissions
+        owner.execute("DELETE FROM auth.group_members WHERE group_id = %s", (group,))
+        assert system_roles(world, account) == {roles.OPERATOR}
+        # A disabled account holds nothing
+        owner.execute("UPDATE auth.users SET disabled = true WHERE id = %s", (account,))
+        assert system_roles(world, account) == set() and system_permissions(world, account) == set()
+    finally:
+        owner.execute("DELETE FROM auth.users WHERE id = %s", (account,))
+        owner.execute("DELETE FROM auth.groups WHERE id = %s", (group,))
+
+
+def test_a_system_grant_reaches_no_project(world, table="files_enriched"):
+    owner, tag = world["owner"], world["tag"]
+    account = owner.execute(
+        "INSERT INTO auth.users (username) VALUES (%s) RETURNING id", (f"rls-sysp-{tag}",)
+    ).fetchone()[0]
+    try:
+        system_grant(owner, roles.ADMIN, user=account)
+        assert (
+            owner.execute("SELECT count(*) FROM auth.effective_grants WHERE user_id = %s", (account,)).fetchone()[0]
+            == 0
+        )
+        assert (
+            owner.execute("SELECT count(*) FROM auth.project_access WHERE user_id = %s", (account,)).fetchone()[0] == 0
+        )
+    finally:
+        owner.execute("DELETE FROM auth.users WHERE id = %s", (account,))
+
+
+def test_system_grants_are_given_changed_and_revoked_by_the_rules_with_a_history_of_their_own(world):
+    owner = world["owner"]
+    admin = as_user(world, "admin")
+    operator = as_user(world, "operator")
+    target = world["users"]["outsider"]
+    manager_role = role_id(owner, roles.MANAGER, roles.SYSTEM)
+    lead_role = role_id(owner, roles.LEAD)
+
+    def create(principal, **kwargs):
+        values = {"user_id": target, "group_id": None, "role_id": manager_role, "starts_at": None, "ends_at": None,
+                  "retention_access": False, **kwargs}  # fmt: skip
+        return lambda c: grants.create_grant(c, principal, None, kind=roles.SYSTEM, **values)
+
+    # A role with permissions the giver doesn't hold (the route also asks for users:Manage)
+    assert status_of(world, create(operator, role_id=role_id(owner, roles.ADMIN, roles.SYSTEM))) == 403
+    assert status_of(world, create(admin, role_id=lead_role)) == 422  # a project role
+    assert status_of(world, create(admin, retention_access=True)) == 422
+    assert status_of(world, create(admin, user_id=world["users"]["admin"])) == 409  # their own account
+    granted = manage(world, create(admin))
+    try:
+        assert granted["kind"] == roles.SYSTEM and granted["project_id"] is None and not granted["is_global"]
+        assert roles.MANAGER in system_roles(world, target)
+        # Listed with the system grants, not the global access ones
+        assert granted["id"] in {g["id"] for g in manage(world, lambda c: grants.list_unscoped_grants(c, roles.SYSTEM))}
+        assert granted["id"] not in {
+            g["id"] for g in manage(world, lambda c: grants.list_unscoped_grants(c, roles.PROJECT))
+        }
+        assert granted["id"] not in {g["id"] for g in manage(world, lambda c: grants.list_grants(c, world["alpha"]))}
+        # Not reachable as a global access grant
+        assert status_of(world, lambda c: grants.revoke_grant(c, admin, None, granted["id"])) == 404
+        manage(world, lambda c: grants.revoke_grant(c, admin, None, granted["id"], kind=roles.SYSTEM))
+        assert roles.MANAGER not in system_roles(world, target)
+        events = [
+            e
+            for e in manage(world, lambda c: grants.history(c, None, 1000, kind=roles.SYSTEM))
+            if e["grant_id"] == granted["id"]
+        ]
+        assert [(e["event"], e["kind"]) for e in events] == [("revoked", roles.SYSTEM), ("granted", roles.SYSTEM)]
+        assert not [e for e in manage(world, lambda c: grants.history(c, None, 1000)) if e["grant_id"] == granted["id"]]
+    finally:
+        owner.execute("DELETE FROM auth.grants WHERE id = %s", (granted["id"],))
+
+
+def test_the_bootstrap_admin_holds_admin_through_a_grant_in_force_at_every_start(world):
+    owner, tag = world["owner"], world["tag"]
+    name = f"rls-boot-{tag}"
+    try:
+        for _ in range(2):
+            with owner.transaction(), owner.cursor() as cur:
+                assert service.ensure_local_account(cur, name, "a long enough password", roles.ADMIN, global_role=None)
+        user_id = owner.execute("SELECT id FROM auth.users WHERE username = %s", (name,)).fetchone()[0]
+        assert system_roles(world, user_id) == {roles.ADMIN}
+        count = "SELECT count(*) FROM auth.grants WHERE user_id = %s AND role_kind = 'system' AND revoked_at IS NULL"
+        assert owner.execute(count, (user_id,)).fetchone()[0] == 1  # no second grant while one is in force
+        owner.execute("UPDATE auth.grants SET revoked_at = now() WHERE user_id = %s", (user_id,))
+        with owner.transaction(), owner.cursor() as cur:
+            service.ensure_local_account(cur, name, "a long enough password", roles.ADMIN, global_role=None)
+        assert system_roles(world, user_id) == {roles.ADMIN}
+    finally:
+        owner.execute("DELETE FROM auth.users WHERE username = %s", (name,))
 
 
 # --- what the API asks the database ---------------------------------------------------------------------------
@@ -870,7 +1033,9 @@ def test_a_project_creator_creates_a_project_with_a_lead_and_no_access_of_their_
         assert created["members"] == 1 and created["permissions"] == []
         outsider = as_user(world, "outsider").project_permissions[created["id"]]
         assert "files:List" in outsider and "findings:List" not in outsider and "assistants:Chat" not in outsider
-        tools = {t["name"]: t["enabled"] for t in manage(world, lambda c: projects.list_project_tools(c, created["id"]))}
+        tools = {
+            t["name"]: t["enabled"] for t in manage(world, lambda c: projects.list_project_tools(c, created["id"]))
+        }
         # What was not asked for takes its default: the external integrations start off
         assert tools == {
             **dict.fromkeys(TOOLS, True),
@@ -908,9 +1073,7 @@ def test_naming_oneself_a_new_projects_lead_is_a_self_grant(world):
             == 1
         )
         admin = as_user(world, "admin")
-        created = manage(
-            world, lambda c: projects.create_project(c, admin, allowed, "", FAR_FUTURE, 90, lead=admin_id)
-        )
+        created = manage(world, lambda c: projects.create_project(c, admin, allowed, "", FAR_FUTURE, 90, lead=admin_id))
         assert created["members"] == 1
         assert "files:List" in as_user(world, "admin").project_permissions[created["id"]]
     finally:
@@ -971,9 +1134,7 @@ def test_project_routes_act_on_the_project_they_name_whatever_the_active_one(wor
     assert call("GET", alpha, limited).status_code == 200
     # Deleting a project's data now, from another project
     doomed = f"rls-doomed-{world['tag']}"
-    created = manage(
-        world, lambda c: projects.create_project(c, as_user(world, "admin"), doomed, "", FAR_FUTURE, 90)
-    )
+    created = manage(world, lambda c: projects.create_project(c, as_user(world, "admin"), doomed, "", FAR_FUTURE, 90))
     try:
         expunged = call("POST", f"{created['id']}/expunge", admin, {"confirm_name": doomed})
         assert expunged.status_code == 200 and expunged.json()["phase"] == "expunging_raw"
@@ -991,11 +1152,11 @@ def test_a_lead_switches_a_tool_off_in_their_project(world):
     assert seen(world, "operator", "dpapi.masterkeys") == {alpha}
 
 
-def test_people_are_listed_with_their_system_role(world):
+def test_people_are_listed_with_their_system_roles(world):
     people = {p["username"]: p for p in manage(world, projects.list_people)}
     tag = world["tag"]
-    assert people[f"rls-admin-{tag}"]["role"] == roles.ADMIN
-    assert people[f"rls-norole-{tag}"]["role"] is None
+    assert people[f"rls-admin-{tag}"]["roles"] == [roles.ADMIN]
+    assert people[f"rls-norole-{tag}"]["roles"] == []
     assert "all_projects" not in people[f"rls-admin-{tag}"]
 
 
@@ -1105,12 +1266,12 @@ def test_automated_triage_has_an_account_nobody_can_sign_in_as(world):
     row = (
         world["owner"]
         .execute(
-            "SELECT kind, role_id, password_hash, oidc_subject, (SELECT count(*) FROM auth.api_tokens t WHERE t.user_id = u.id) "
-            "FROM auth.users u WHERE username = 'triage-agent'"
+            "SELECT kind, (SELECT count(*) FROM auth.grants g WHERE g.user_id = u.id), password_hash, oidc_subject, "
+            "(SELECT count(*) FROM auth.api_tokens t WHERE t.user_id = u.id) FROM auth.users u WHERE username = 'triage-agent'"
         )
         .fetchone()
     )
-    assert row == ("service", None, None, None, 0)
+    assert row == ("service", 0, None, None, 0)
     with pytest.raises(psycopg.errors.UniqueViolation), world["owner"].transaction():
         world["owner"].execute("INSERT INTO auth.users (username) VALUES ('Triage-Agent')")
 
@@ -1253,17 +1414,17 @@ def test_a_projects_start_date_moves_and_is_only_on_record(world):
 def test_dates_already_past_need_the_name_and_a_claimed_project_no_longer_changes(world):
     alpha, support = world["alpha"], as_user(world, "support")
     long_ago = datetime.now(UTC) - timedelta(days=200)
-    assert (
-        status_of(world, lambda c: projects.update_project(c, support, alpha, None, long_ago, None, None)) == 422
-    )
+    assert status_of(world, lambda c: projects.update_project(c, support, alpha, None, long_ago, None, None)) == 422
     assert status_of(world, lambda c: projects.expunge_project(c, support, alpha, "not-" + world["alpha_name"])) == 422
 
     try:
-        assert manage(world, lambda c: projects.expunge_project(c, support, alpha, world["alpha_name"]))["phase"] == "expunging_raw"
+        assert (
+            manage(world, lambda c: projects.expunge_project(c, support, alpha, world["alpha_name"]))["phase"]
+            == "expunging_raw"
+        )
         assert phase_seen_by(world, as_user(world, "support"), alpha) is None  # no grant reaches it any more
         assert (
-            status_of(world, lambda c: projects.update_project(c, support, alpha, None, FAR_FUTURE, None, None))
-            == 409
+            status_of(world, lambda c: projects.update_project(c, support, alpha, None, FAR_FUTURE, None, None)) == 409
         )
         assert status_of(world, lambda c: projects.expunge_project(c, support, alpha, world["alpha_name"])) == 409
         assert (

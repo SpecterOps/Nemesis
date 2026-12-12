@@ -16,8 +16,9 @@ REPO = Path(__file__).resolve().parents[3]
 SCHEMAS = [REPO / "infra/postgres/01-schema.sql", REPO / "k8s/helm/nemesis/files/01-schema.sql"]
 
 
-# Access grants name their project, or none for a global access grant (every project): they hold no project data
-NO_PROJECT = "-- NULL: a global access grant"
+# Access grants name their project, or none for a global access grant (every project) or a system grant (no project):
+# they hold no project data
+NO_PROJECT = "-- NULL: a global access grant or a system grant"
 
 
 def project_columns(schema: str) -> list[str]:

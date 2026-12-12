@@ -883,7 +883,7 @@
           "auth"
         ],
         "summary": "Create an API token",
-        "description": "The token is in the response and can't be read again. It acts as you, with your current role and projects; `project_ids` limits it further.",
+        "description": "The token is in the response and can't be read again. It acts as you, with your current roles and projects; `project_ids` limits it further.",
         "operationId": "create_token_tokens_post",
         "requestBody": {
           "content": {
@@ -1255,6 +1255,33 @@
         }
       }
     },
+    "/projects/alert-destination-options": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "The alert providers a project's finding alerts may go to",
+        "description": "The providers the deployment allows (PROJECT_ALERT_PROVIDERS), each with its configuration methods, their fields and, for a self-hosted provider, its approved servers (PROJECT_ALERT_SERVERS). For those who create projects or switch a project's tools.",
+        "operationId": "alert_destination_options_projects_alert_destination_options_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array",
+                  "title": "Response Alert Destination Options Projects Alert Destination Options Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/system/project-expunges": {
       "get": {
         "tags": [
@@ -1527,6 +1554,101 @@
                     "$ref": "#/components/schemas/ProjectToolResponse"
                   },
                   "title": "Response Set Project Tool Projects  Project Id  Tools  Tool  Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/projects/{project_id}/alert-destination": {
+      "put": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Send a project's finding alerts to its own destination",
+        "description": "Instead of the deployment's alert channels, while alert notifications are on in the project. The destination is write-only: it is never shown again, only whether one is set. Needs project:ManageTools.",
+        "operationId": "set_alert_destination_projects__project_id__alert_destination_put",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DestinationInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Send a project's finding alerts to the deployment's channels again",
+        "operationId": "clear_alert_destination_projects__project_id__alert_destination_delete",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectResponse"
                 }
               }
             }
@@ -2089,6 +2211,303 @@
         }
       }
     },
+    "/system-access": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "List system-role grants",
+        "description": "Who holds which system role: accounts and groups (whose members all hold it), each grant with its dates. An account's system permissions are those of all its grants in force, its own and its groups'.",
+        "operationId": "list_system_grants_system_access_get",
+        "parameters": [
+          {
+            "name": "include_revoked",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Revoked grants too",
+              "default": false,
+              "title": "Include Revoked"
+            },
+            "description": "Revoked grants too"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/GrantResponse"
+                  },
+                  "title": "Response List System Grants System Access Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Give an account or a group a system role",
+        "description": "From `starts_at` (omitted: now) until `ends_at` (omitted: no end). 422 for a project role or `retention_access`. You must hold every permission of the role: to give it, and to change or revoke a grant of it (its current role and the new one), or 403. A grant to your own account can't be given, changed or revoked by you (409); one to a group you belong to can.",
+        "operationId": "create_system_grant_system_access_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateGrantRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GrantResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/system-access/{grant_id}": {
+      "patch": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Change a system-role grant",
+        "description": "Its role or dates (`ends_at: null`: no end). A revoked grant doesn't change (409). You must hold every permission of the role: to give it, and to change or revoke a grant of it (its current role and the new one), or 403. A grant to your own account can't be given, changed or revoked by you (409); one to a group you belong to can.",
+        "operationId": "update_system_grant_system_access__grant_id__patch",
+        "parameters": [
+          {
+            "name": "grant_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Grant Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateGrantRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GrantResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Revoke a system-role grant",
+        "description": "Takes effect on the holder's next request. The grant stays in the history. You must hold every permission of the role: to give it, and to change or revoke a grant of it (its current role and the new one), or 403. A grant to your own account can't be given, changed or revoked by you (409); one to a group you belong to can.",
+        "operationId": "revoke_system_grant_system_access__grant_id__delete",
+        "parameters": [
+          {
+            "name": "grant_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Grant Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/system-access/history": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "The system-role grants' history",
+        "description": "Every system-role grant given, changed, revoked or removed, newest first, with the names as they were then.",
+        "operationId": "system_history_system_access_history_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 1,
+              "description": "At most this many entries, newest first",
+              "default": 200,
+              "title": "Limit"
+            },
+            "description": "At most this many entries, newest first"
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Entries older than this id (the last one of a page)",
+              "title": "Before"
+            },
+            "description": "Entries older than this id (the last one of a page)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/GrantEventResponse"
+                  },
+                  "title": "Response System History System Access History Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/roles/{role_id}/grants": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Who holds a role, and where",
+        "description": "The grants that give the role (revoked ones left out), each with its holder. A project role's with their project (null: a global access grant), only those the caller may see: in the projects whose grants they may list (project:View there, or every project with projects:ViewAll), and the global access grants. A system role's only to holders of users:Manage (an empty list otherwise). 404 for an unknown role.",
+        "operationId": "list_role_grants_roles__role_id__grants_get",
+        "parameters": [
+          {
+            "name": "role_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Role Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/GrantResponse"
+                  },
+                  "title": "Response List Role Grants Roles  Role Id  Grants Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/people": {
       "get": {
         "tags": [
@@ -2211,6 +2630,7 @@
           "groups"
         ],
         "summary": "Change a group",
+        "description": "Changing `oidc_group` changes who is in it: 403 when its system-role grants give permissions you don't hold.",
         "operationId": "update_group_groups__group_id__patch",
         "parameters": [
           {
@@ -2262,7 +2682,7 @@
           "groups"
         ],
         "summary": "Delete a group",
-        "description": "Its grants go with it (their history stays).",
+        "description": "Its grants go with it (their history stays). 403 when its system-role grants give permissions you don't hold.",
         "operationId": "delete_group_groups__group_id__delete",
         "parameters": [
           {
@@ -2346,7 +2766,7 @@
           "groups"
         ],
         "summary": "Add an account to a group",
-        "description": "409 for a group that follows the identity provider.",
+        "description": "409 for a group that follows the identity provider; 403 when the group's system-role grants give permissions you don't hold.",
         "operationId": "add_group_member_groups__group_id__members__user_id__put",
         "parameters": [
           {
@@ -2391,7 +2811,7 @@
           "groups"
         ],
         "summary": "Remove an account from a group",
-        "description": "Takes effect on their next request. 409 for a group that follows the identity provider.",
+        "description": "Takes effect on their next request. 409 for a group that follows the identity provider; 403 when the group's system-role grants give permissions you don't hold.",
         "operationId": "remove_group_member_groups__group_id__members__user_id__delete",
         "parameters": [
           {
@@ -7056,7 +7476,7 @@
             "type": "string",
             "format": "uuid",
             "title": "Role Id",
-            "description": "A project role"
+            "description": "A project role (a system role under /system-access)"
           },
           "starts_at": {
             "anyOf": [
@@ -7082,11 +7502,12 @@
               }
             ],
             "title": "Ends At",
-            "description": "Omitted: until the project ends"
+            "description": "Omitted: until the project ends (a system role: no end)"
           },
           "retention_access": {
             "type": "boolean",
             "title": "Retention Access",
+            "description": "Project roles only: 422 for a system role",
             "default": false
           }
         },
@@ -7209,6 +7630,17 @@
             ],
             "title": "Tools",
             "description": "Tools switched on or off in the project (GET /workspaces lists them). Tools left out take their default: on, unless the tool sends data outside Nemesis."
+          },
+          "alert_destination": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DestinationInput"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where the project's finding alerts go instead of the deployment's channels (GET /projects/alert-destination-options lists the providers). Write-only: never shown again"
           }
         },
         "additionalProperties": false,
@@ -7349,7 +7781,8 @@
                 "type": "null"
               }
             ],
-            "title": "Role"
+            "title": "Role",
+            "description": "A system role to give the account at once (a grant from now on, with no end; you must hold all of its permissions). Others are given under /system-access"
           },
           "sso": {
             "type": "boolean",
@@ -7501,17 +7934,13 @@
             ],
             "title": "Email"
           },
-          "role": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Role",
-            "description": "The account's system role"
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Roles",
+            "description": "The system roles the account holds now, through its own grants and its groups' (sorted names)"
           },
           "disabled": {
             "type": "boolean",
@@ -7564,7 +7993,7 @@
             },
             "type": "array",
             "title": "Permissions",
-            "description": "The system permissions of the account's system role"
+            "description": "The system permissions those roles give now"
           },
           "password": {
             "anyOf": [
@@ -7586,7 +8015,7 @@
           "kind",
           "display_name",
           "email",
-          "role",
+          "roles",
           "disabled",
           "has_password",
           "sso",
@@ -7837,6 +8266,46 @@
           "decompilers"
         ],
         "title": "DecompilersResponse"
+      },
+      "DestinationInput": {
+        "properties": {
+          "provider": {
+            "type": "string",
+            "title": "Provider"
+          },
+          "mode": {
+            "type": "string",
+            "title": "Mode"
+          },
+          "server": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Server"
+          },
+          "fields": {
+            "additionalProperties": {
+              "type": "string",
+              "format": "password",
+              "writeOnly": true
+            },
+            "type": "object",
+            "title": "Fields"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "provider",
+          "mode",
+          "fields"
+        ],
+        "title": "DestinationInput"
       },
       "DomainBackupKeyCredential": {
         "properties": {
@@ -8159,6 +8628,15 @@
             "format": "uuid",
             "title": "Grant Id"
           },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "system",
+              "project"
+            ],
+            "title": "Kind",
+            "description": "The kind of the grant's role"
+          },
           "project_id": {
             "anyOf": [
               {
@@ -8170,7 +8648,7 @@
               }
             ],
             "title": "Project Id",
-            "description": "null: a global access grant"
+            "description": "null: a global access grant or a system role"
           },
           "project_name": {
             "anyOf": [
@@ -8182,7 +8660,7 @@
               }
             ],
             "title": "Project Name",
-            "description": "The project's name when it happened (null: a global access grant)"
+            "description": "The project's name when it happened (null: a global access grant or a system role)"
           },
           "event": {
             "type": "string",
@@ -8209,7 +8687,7 @@
               }
             ],
             "title": "Actor",
-            "description": "Username of who did it, as it was then (null: removed with an account)"
+            "description": "Username of who did it, as it was then (null: removed with an account, or given by Nemesis itself at a first single sign-on)"
           },
           "subject_kind": {
             "type": "string",
@@ -8263,6 +8741,7 @@
         "required": [
           "id",
           "grant_id",
+          "kind",
           "project_id",
           "project_name",
           "event",
@@ -8286,6 +8765,15 @@
             "format": "uuid",
             "title": "Id"
           },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "system",
+              "project"
+            ],
+            "title": "Kind",
+            "description": "project: a project role, in a project or every project; system: a system role, Nemesis-wide"
+          },
           "project_id": {
             "anyOf": [
               {
@@ -8297,7 +8785,7 @@
               }
             ],
             "title": "Project Id",
-            "description": "null: a global access grant, in every project"
+            "description": "null: a global access grant, in every project, or a system role"
           },
           "project_name": {
             "anyOf": [
@@ -8309,11 +8797,12 @@
               }
             ],
             "title": "Project Name",
-            "description": "The project's name now (null: a global access grant)"
+            "description": "The project's name now (null: a global access grant or a system role)"
           },
           "is_global": {
             "type": "boolean",
-            "title": "Is Global"
+            "title": "Is Global",
+            "description": "A global access grant: a project role in every project"
           },
           "subject": {
             "$ref": "#/components/schemas/GrantSubject"
@@ -8337,12 +8826,12 @@
               }
             ],
             "title": "Ends At",
-            "description": "null: until the project ends"
+            "description": "null: until the project ends (a system role: no end)"
           },
           "retention_access": {
             "type": "boolean",
             "title": "Retention Access",
-            "description": "Also holds during the project's retention, until its data is deleted"
+            "description": "Also holds during the project's retention, until its data is deleted (never for a system role)"
           },
           "status": {
             "type": "string",
@@ -8393,6 +8882,7 @@
         "type": "object",
         "required": [
           "id",
+          "kind",
           "project_id",
           "project_name",
           "is_global",
@@ -8485,7 +8975,19 @@
             ],
             "title": "Kind"
           },
-          "role": {
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Roles",
+            "description": "The system roles they hold now (sorted names)"
+          },
+          "disabled": {
+            "type": "boolean",
+            "title": "Disabled"
+          },
+          "email": {
             "anyOf": [
               {
                 "type": "string"
@@ -8494,12 +8996,8 @@
                 "type": "null"
               }
             ],
-            "title": "Role",
-            "description": "Their system role"
-          },
-          "disabled": {
-            "type": "boolean",
-            "title": "Disabled"
+            "title": "Email",
+            "description": "Their email address, when the account has one"
           },
           "added_at": {
             "type": "string",
@@ -8513,8 +9011,9 @@
           "username",
           "display_name",
           "kind",
-          "role",
+          "roles",
           "disabled",
+          "email",
           "added_at"
         ],
         "title": "GroupMemberResponse"
@@ -8800,17 +9299,13 @@
             ],
             "title": "Email"
           },
-          "role": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Role",
-            "description": "The account's system role"
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Roles",
+            "description": "The system roles the account holds now, through its own grants and its groups' (sorted names)"
           },
           "disabled": {
             "type": "boolean",
@@ -8863,7 +9358,7 @@
             },
             "type": "array",
             "title": "Permissions",
-            "description": "The system permissions of the account's system role"
+            "description": "The system permissions those roles give now"
           },
           "active_project_id": {
             "anyOf": [
@@ -8894,7 +9389,7 @@
           "kind",
           "display_name",
           "email",
-          "role",
+          "roles",
           "disabled",
           "has_password",
           "sso",
@@ -9159,17 +9654,13 @@
             ],
             "title": "Kind"
           },
-          "role": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Role",
-            "description": "Their system role"
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Roles",
+            "description": "The system roles they hold now (sorted names)"
           },
           "disabled": {
             "type": "boolean",
@@ -9182,7 +9673,7 @@
           "username",
           "display_name",
           "kind",
-          "role",
+          "roles",
           "disabled"
         ],
         "title": "PersonResponse",
@@ -9281,6 +9772,11 @@
             ],
             "title": "Access Ends At",
             "description": "When the caller's access ends (null: they have none now)"
+          },
+          "alert_destination_configured": {
+            "type": "boolean",
+            "title": "Alert Destination Configured",
+            "description": "Whether the project's finding alerts go to its own destination instead of the deployment's"
           }
         },
         "type": "object",
@@ -9298,7 +9794,8 @@
           "created_at",
           "members",
           "permissions",
-          "access_ends_at"
+          "access_ends_at",
+          "alert_destination_configured"
         ],
         "title": "ProjectResponse"
       },
@@ -9523,7 +10020,7 @@
               "project"
             ],
             "title": "Kind",
-            "description": "system: one per account; project: held through grants"
+            "description": "system: Nemesis-wide permissions; project: permissions in a project. Both are held through grants"
           },
           "description": {
             "type": "string",
@@ -9546,15 +10043,10 @@
             "type": "array",
             "title": "Permissions"
           },
-          "users": {
-            "type": "integer",
-            "title": "Users",
-            "description": "Accounts holding it (system roles)"
-          },
           "grants": {
             "type": "integer",
             "title": "Grants",
-            "description": "Grants not revoked that give it (project roles)"
+            "description": "Grants not revoked that give it"
           },
           "retention_access_default": {
             "type": "boolean",
@@ -9571,7 +10063,6 @@
           "builtin",
           "editable",
           "permissions",
-          "users",
           "grants",
           "retention_access_default"
         ],
@@ -10266,7 +10757,7 @@
         "additionalProperties": false,
         "type": "object",
         "title": "UpdateGrantRequest",
-        "description": "Only the fields sent change. `ends_at: null` makes the grant last until the project ends."
+        "description": "Only the fields sent change. `ends_at: null` makes the grant last until the project ends (a system role's: with\nno end)."
       },
       "UpdateGroupRequest": {
         "properties": {
@@ -10459,17 +10950,6 @@
             ],
             "title": "Email"
           },
-          "role": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Role"
-          },
           "disabled": {
             "anyOf": [
               {
@@ -10498,7 +10978,7 @@
         "additionalProperties": false,
         "type": "object",
         "title": "UpdateUserRequest",
-        "description": "Only the fields sent are changed. `role: null` removes the role (the account keeps no permissions)."
+        "description": "Only the fields sent are changed. System roles are given and revoked under /system-access."
       },
       "UserResponse": {
         "properties": {
@@ -10534,17 +11014,13 @@
             ],
             "title": "Email"
           },
-          "role": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Role",
-            "description": "The account's system role"
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Roles",
+            "description": "The system roles the account holds now, through its own grants and its groups' (sorted names)"
           },
           "disabled": {
             "type": "boolean",
@@ -10597,7 +11073,7 @@
             },
             "type": "array",
             "title": "Permissions",
-            "description": "The system permissions of the account's system role"
+            "description": "The system permissions those roles give now"
           }
         },
         "type": "object",
@@ -10607,7 +11083,7 @@
           "kind",
           "display_name",
           "email",
-          "role",
+          "roles",
           "disabled",
           "has_password",
           "sso",

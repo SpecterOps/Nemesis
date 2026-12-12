@@ -102,7 +102,7 @@ The easiest method to build + run dev images is to just use the `dev` target ins
 ./tools/nemesis-ctl.sh start dev [--monitoring] [--llm] [--seed]
 ```
 
-`--seed` (dev only; `nemesis start dev --seed` too) writes test accounts and example projects for trying the roles. There is one account per role: `admin`, `support`, `pm`, `manager` and `operator` hold the system role of that name, and `lead` is an Operator with Lead in every project. Each account's password is its name (`admin`:`admin`). Their passwords and roles are reset at every start with `--seed`.
+`--seed` (dev only; `nemesis start dev --seed` too) writes test accounts and example projects for trying the roles. There is one account per role: `admin`, `support`, `pm`, `manager` and `operator` are granted the system role of that name, and `lead` is an Operator with Lead in every project. Each account's password is its name (`admin`:`admin`). Their passwords and roles are reset at every start with `--seed`.
 
 The example projects are:
 - `example-active`: running. operator, manager, pm and support each hold the project role of their name.

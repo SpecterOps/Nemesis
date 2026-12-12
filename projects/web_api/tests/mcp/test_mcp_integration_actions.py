@@ -485,8 +485,9 @@ def test_past_the_cap_nothing_is_queued(pg, monkeypatch):
 def test_concurrent_queued_writes_never_pass_the_cap(pg):
     user = uuid.uuid4()
     with owner() as conn:
-        conn.execute("INSERT INTO auth.users (id, username, role_id) VALUES (%s, %s, "
-                     "(SELECT id FROM auth.roles WHERE name = 'Operator' AND kind = 'system'))", (user, f"mcpit-cap-{pg.world.tag}"))  # fmt: skip
+        conn.execute("WITH u AS (INSERT INTO auth.users (id, username) VALUES (%s, %s) RETURNING id) "
+                     "INSERT INTO auth.grants (user_id, role_id, role_kind) SELECT u.id, r.id, 'system' FROM u, auth.roles r "
+                     "WHERE r.name = 'Operator' AND r.kind = 'system'", (user, f"mcpit-cap-{pg.world.tag}"))  # fmt: skip
         conn.execute(
             "INSERT INTO auth.grants (project_id, user_id, role_id) VALUES (%s, %s, "
             "(SELECT id FROM auth.roles WHERE name = 'Lead' AND kind = 'project'))",

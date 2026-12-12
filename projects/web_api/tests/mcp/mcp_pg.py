@@ -462,8 +462,10 @@ def build_world(owner: psycopg.Connection) -> World:
 
     def user(name):
         return owner.execute(
-            "INSERT INTO auth.users (username, role_id) "
-            "VALUES (%s, (SELECT id FROM auth.roles WHERE name = %s AND kind = 'system')) RETURNING id",
+            "WITH u AS (INSERT INTO auth.users (username) VALUES (%s) RETURNING id), "
+            "g AS (INSERT INTO auth.grants (user_id, role_id, role_kind) "
+            "SELECT u.id, r.id, 'system' FROM u, auth.roles r WHERE r.name = %s AND r.kind = 'system') "
+            "SELECT id FROM u",
             (f"mcpit-{name}-{tag}", roles.OPERATOR),
         ).fetchone()[0]
 

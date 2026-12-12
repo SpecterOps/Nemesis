@@ -22,14 +22,14 @@ DEFAULT_PROJECTS = (EXAMPLE_PROJECT_ID, PLACEHOLDER_PROJECT, ALPHA_PROJECT_ID)
 
 def make_principal(*permissions: Permission, projects=DEFAULT_PROJECTS, **overrides) -> Principal:
     """A signed-in user holding PERMISSIONS (through a session, unless overridden): the system ones through their
-    role, the project and tool ones through grants in each of PROJECTS."""
+    roles, the project and tool ones through grants in each of PROJECTS."""
     held = frozenset(p.value for p in permissions)
     system = frozenset(p.value for p in SYSTEM_PERMISSIONS) & held
     values = {
         "user_id": UUID("00000000-0000-0000-0000-0000000000aa"),
         "username": "tester",
         "kind": "user",
-        "role": "Test",
+        "roles": ("Test",),
         "permissions": system,
         "credential": TokenKind.SESSION,
         "credential_id": "a" * 64,
@@ -38,7 +38,7 @@ def make_principal(*permissions: Permission, projects=DEFAULT_PROJECTS, **overri
     return Principal(**{**values, **overrides})
 
 
-ADMIN = make_principal(*Permission, role="Admin")
+ADMIN = make_principal(*Permission, roles=("Admin",))
 
 
 @contextmanager

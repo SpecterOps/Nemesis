@@ -118,10 +118,10 @@ def check_account(username: str, password: str) -> str:
     if me.status_code != 200:
         raise SignInError(f"/api/auth/me: HTTP {me.status_code}")
     body = me.json()
-    role, permissions = body.get("role"), body.get("permissions") or []
-    if role is None:
-        return "signed in, no role (expected for a user outside every group), 0 permissions"
-    return f"role {role}, {len(permissions)} permissions"
+    held, permissions = body.get("roles") or [], body.get("permissions") or []
+    if not held:
+        return "signed in, no system role, 0 permissions"
+    return f"roles {', '.join(held)}, {len(permissions)} permissions"
 
 
 def main() -> int:

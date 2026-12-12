@@ -3,7 +3,7 @@
 
 /**
  * The permission checks of UserContext: `can` and `canAny` against the active project, `canInSomeProject` against
- * each of the user's projects, `canSystem` against the system role.
+ * each of the user's projects, `canSystem` against the system roles.
  * @typedef {{ can: (...names: string[]) => boolean, canAny: (...names: string[]) => boolean,
  *   canInSomeProject: (...names: string[]) => boolean, canSystem: (...names: string[]) => boolean }} Checks
  */

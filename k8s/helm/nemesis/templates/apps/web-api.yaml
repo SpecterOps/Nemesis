@@ -109,8 +109,6 @@ spec:
               value: {{ .Values.auth.oidc.scopes | quote }}
             - name: OIDC_GROUPS_CLAIM
               value: {{ .Values.auth.oidc.groupsClaim | quote }}
-            - name: OIDC_GROUP_ROLE_MAP
-              value: {{ .Values.auth.oidc.groupRoleMap | quote }}
             - name: OIDC_REQUIRED_GROUP
               value: {{ .Values.auth.oidc.requiredGroup | quote }}
             - name: OIDC_AUTO_PROVISION
