@@ -8,6 +8,7 @@ from uuid import UUID
 import asyncpg
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
+from common.auth.deps import require_sidecar
 from common.data_registry import STORES, StoreKind, project_tables
 from common.db import get_postgres_connection_str
 from common.env_hints import warn_unknown_env
@@ -21,7 +22,7 @@ from common.project_expunge import (
 )
 from common.rabbitmq import ManagementError, RabbitMQManagement, get_rabbitmq_auth_header
 from common.storage import StorageS3
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from housekeeping.settings import Settings, get_settings
 from pydantic import BaseModel
 
@@ -683,7 +684,9 @@ async def root():
     }
 
 
-@app.post("/trigger-cleanup")
+# Only housekeeping's own sidecar (its app token, APP_API_TOKEN), which admits web-api alone: a container that reaches
+# this port directly must not be able to delete every project's data
+@app.post("/trigger-cleanup", dependencies=[Depends(require_sidecar)])
 async def trigger_cleanup(request: CleanupRequest):
     """
     Run the cleanup job now instead of waiting for its schedule.

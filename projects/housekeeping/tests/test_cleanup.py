@@ -554,3 +554,45 @@ async def test_trigger_refused_before_startup(monkeypatch):
     monkeypatch.setattr(hk, "is_initialized", False)
     assert (await hk.trigger_cleanup(hk.CleanupRequest()))["status"] == "error"
     job.assert_not_called()
+
+
+def _trigger_guards():
+    """The dependencies of the /trigger-cleanup route, as FastAPI runs them before the handler."""
+    (route,) = [r for r in hk.app.routes if getattr(r, "path", None) == "/trigger-cleanup"]
+    return [d.dependency for d in route.dependencies]
+
+
+def _request(headers: dict[str, str]):
+    from starlette.requests import Request
+
+    raw = [(k.lower().encode(), v.encode()) for k, v in headers.items()]
+    return Request({"type": "http", "method": "POST", "path": "/trigger-cleanup", "headers": raw})
+
+
+def test_trigger_route_admits_the_sidecar(monkeypatch):
+    monkeypatch.setenv("APP_API_TOKEN", "sidecar-token")
+    guards = _trigger_guards()
+    assert guards
+    for guard in guards:
+        guard(_request({"dapr-api-token": "sidecar-token"}))
+
+
+@pytest.mark.parametrize("headers", [{}, {"dapr-api-token": "wrong"}, {"Authorization": "Bearer sidecar-token"}])
+def test_trigger_route_refuses_anything_but_the_sidecar(monkeypatch, headers):
+    from fastapi import HTTPException
+
+    monkeypatch.setenv("APP_API_TOKEN", "sidecar-token")
+    (guard,) = _trigger_guards()
+    with pytest.raises(HTTPException) as refused:
+        guard(_request(headers))
+    assert refused.value.status_code == 401
+
+
+def test_trigger_route_is_closed_without_a_configured_token(monkeypatch):
+    from fastapi import HTTPException
+
+    monkeypatch.delenv("APP_API_TOKEN", raising=False)
+    (guard,) = _trigger_guards()
+    with pytest.raises(HTTPException) as refused:
+        guard(_request({"dapr-api-token": ""}))
+    assert refused.value.status_code == 401

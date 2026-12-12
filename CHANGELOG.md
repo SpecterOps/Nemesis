@@ -182,7 +182,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The alerting service logs in to the database as `nemesis_alerting` (`NEMESIS_ALERTING_DB_PASSWORD`, generated), which may only read what an alert says, of projects whose alerts are on; it no longer holds the Hasura admin secret or the database owner's password
 - No service holds the Hasura admin secret any more: only Hasura has it; LLM triage reads and writes the database directly
 - Stored files are encrypted with a key per project (S3 SSE-C), kept wrapped by `NEMESIS_SECRETS_KEY` and destroyed when the project's data is deleted; an external object store must support SSE-C
-- Internal routes of agents, file-enrichment, document-conversion and decompiler-service require each service's own sidecar token: `AGENTS_APP_API_TOKEN`, `FILE_ENRICHMENT_APP_API_TOKEN`, `DOCUMENT_CONVERSION_APP_API_TOKEN`, `DECOMPILER_APP_API_TOKEN` (generated; Helm `credentials.<service>AppApiToken`)
+- Internal routes of agents, file-enrichment, document-conversion, decompiler-service and housekeeping (`/trigger-cleanup`) require each service's own sidecar token: `AGENTS_APP_API_TOKEN`, `FILE_ENRICHMENT_APP_API_TOKEN`, `DOCUMENT_CONVERSION_APP_API_TOKEN`, `DECOMPILER_APP_API_TOKEN`, `HOUSEKEEPING_APP_API_TOKEN` (generated; Helm `credentials.<service>AppApiToken`)
 - Dead-lettered queue messages are dropped after 7 days
 - Other audit and Dependabot fixes
 

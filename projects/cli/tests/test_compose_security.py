@@ -313,6 +313,7 @@ APP_TOKENS = {
     "FILE_ENRICHMENT_APP_API_TOKEN": "file-enrichment",
     "DOCUMENT_CONVERSION_APP_API_TOKEN": "document-conversion",
     "DECOMPILER_APP_API_TOKEN": "decompiler-service",
+    "HOUSEKEEPING_APP_API_TOKEN": "housekeeping",
 }
 
 

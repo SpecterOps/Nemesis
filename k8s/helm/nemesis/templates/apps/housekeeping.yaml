@@ -16,7 +16,7 @@ spec:
       labels:
         {{- include "nemesis.selectorLabels" (dict "name" "housekeeping" "context" .) | nindent 8 }}
       annotations:
-        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.housekeeping.dapr.appId "appPort" "8000" "config" .Values.housekeeping.dapr.config "sidecarImage" .Values.dapr.sidecarImage) | nindent 8 }}
+        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.housekeeping.dapr.appId "appPort" "8000" "config" .Values.housekeeping.dapr.config "sidecarImage" .Values.dapr.sidecarImage "appTokenSecret" "nemesis-housekeeping-app-token") | nindent 8 }}
     spec:
       {{- include "nemesis.podDns" $ | nindent 6 }}
       serviceAccountName: housekeeping
@@ -33,6 +33,12 @@ spec:
             - name: DAPR_GRPC_PORT
               value: "50001"
             {{- include "nemesis.daprApiTokenEnv" . | nindent 12 }}
+            # What the sidecar presents on the calls it makes to this app (dapr.io/app-token-secret)
+            - name: APP_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: nemesis-housekeeping-app-token
+                  key: token
             - name: DAPR_HTTP_PORT
               value: "3500"
             - name: LOG_LEVEL

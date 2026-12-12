@@ -84,7 +84,8 @@ app_token = find(full, "Secret", "nemesis-dapr-app-token")["stringData"]["token"
 check("web-api's app token is generated and differs from the API token", len(app_token) == 48 and app_token != token)
 app_tokens = [find(full, "Secret", secret)["stringData"]["token"]
               for secret in ("nemesis-dapr-app-token", "nemesis-agents-app-token", "nemesis-file-enrichment-app-token",
-                             "nemesis-document-conversion-app-token", "nemesis-decompiler-app-token")]
+                             "nemesis-document-conversion-app-token", "nemesis-decompiler-app-token",
+                             "nemesis-housekeeping-app-token")]
 check("every app token is generated, and each differs from the others and from the API token",
       all(len(t) == 48 and t.isalnum() for t in app_tokens) and len(set(app_tokens) | {token}) == len(app_tokens) + 1)
 full2 = find(docs("full2.yaml"), "Secret", "nemesis-secrets")["stringData"]
@@ -174,6 +175,7 @@ APP_TOKENS = {
     "file-enrichment": "nemesis-file-enrichment-app-token",
     "document-conversion": "nemesis-document-conversion-app-token",
     "decompiler-service": "nemesis-decompiler-app-token",
+    "housekeeping": "nemesis-housekeeping-app-token",
 }
 
 

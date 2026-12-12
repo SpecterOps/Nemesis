@@ -67,6 +67,8 @@ credentials:
   documentConversionAppApiToken: ""
   # Token decompiler-service's sidecar presents to decompiler-service (stored in the nemesis-decompiler-app-token Secret; generated when empty)
   decompilerAppApiToken: ""
+  # Token housekeeping's sidecar presents to housekeeping (stored in the nemesis-housekeeping-app-token Secret; generated when empty)
+  housekeepingAppApiToken: ""
   hasura:
     # Leave empty to generate a random secret on install (kept across upgrades); read it back with
     #   kubectl get secret nemesis-secrets -n <namespace> -o jsonpath='{.data.HASURA_ADMIN_SECRET}' | base64 -d

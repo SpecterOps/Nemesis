@@ -48,13 +48,14 @@ sidecar refuses every other caller's certificate:
 Helm: `templates/dapr/workflow-access-policy.yaml`) lets no app start, read, signal, terminate, purge or rerun
 another app's workflows or schedule its activities; each app runs and manages only its own.
 
-web-api, agents, file-enrichment, document-conversion and decompiler-service check the token their sidecar presents
+web-api, agents, file-enrichment, document-conversion, decompiler-service and housekeeping check the token their sidecar
+presents
 (`APP_API_TOKEN`) on their internal routes, so a container that reaches their app port directly can't call those
 routes. Each has its own token, held only by the app and its sidecar: `DAPR_APP_API_TOKEN` (web-api),
-`AGENTS_APP_API_TOKEN`, `FILE_ENRICHMENT_APP_API_TOKEN`, `DOCUMENT_CONVERSION_APP_API_TOKEN` and
-`DECOMPILER_APP_API_TOKEN` (on Kubernetes: `credentials.daprAppApiToken`, `credentials.agentsAppApiToken`,
-`credentials.fileEnrichmentAppApiToken`, `credentials.documentConversionAppApiToken` and
-`credentials.decompilerAppApiToken`, generated when empty). An app without its token configured refuses its internal
+`AGENTS_APP_API_TOKEN`, `FILE_ENRICHMENT_APP_API_TOKEN`, `DOCUMENT_CONVERSION_APP_API_TOKEN`,
+`DECOMPILER_APP_API_TOKEN` and `HOUSEKEEPING_APP_API_TOKEN` (on Kubernetes: `credentials.daprAppApiToken`,
+`credentials.agentsAppApiToken`, `credentials.fileEnrichmentAppApiToken`, `credentials.documentConversionAppApiToken`,
+`credentials.decompilerAppApiToken` and `credentials.housekeepingAppApiToken`, generated when empty). An app without its token configured refuses its internal
 routes. The other apps hold the Dapr API token (`DAPR_API_TOKEN`), which their sidecars accept only on loopback.
 
 ## Object store identities

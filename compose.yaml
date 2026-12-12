@@ -820,6 +820,8 @@ services:
     environment:
       # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # What the sidecar presents on the calls it makes to this app: /trigger-cleanup refuses anything else
+      - APP_API_TOKEN=${HOUSEKEEPING_APP_API_TOKEN:?HOUSEKEEPING_APP_API_TOKEN must be set}
       # The object store (env.example); the start scripts set S3_PROXY_URL for an external store
       - STORAGE_BACKEND=${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
       - S3_ENDPOINT=${S3_ENDPOINT:?S3_ENDPOINT must be set}
@@ -893,6 +895,8 @@ services:
       # Sentry's root certificate and this app's token (see web-api-dapr)
       - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
+      # Sent to housekeeping with every call the sidecar makes to it
+      - APP_API_TOKEN=${HOUSEKEEPING_APP_API_TOKEN:?HOUSEKEEPING_APP_API_TOKEN must be set}
       - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       # Dapr state store: a URL with encoded credentials (its separate user/password fields are not escaped)

@@ -573,6 +573,11 @@ every template gets the same value.
 {{- include "nemesis.generatedSecret" (dict "context" . "secret" "nemesis-decompiler-app-token" "name" "token" "value" .Values.credentials.decompilerAppApiToken "path" "credentials.decompilerAppApiToken") -}}
 {{- end }}
 
+{{/* Token housekeeping's sidecar presents to housekeeping (credentials.housekeepingAppApiToken), in the nemesis-housekeeping-app-token Secret */}}
+{{- define "nemesis.housekeepingAppApiToken" -}}
+{{- include "nemesis.generatedSecret" (dict "context" . "secret" "nemesis-housekeeping-app-token" "name" "token" "value" .Values.credentials.housekeepingAppApiToken "path" "credentials.housekeepingAppApiToken") -}}
+{{- end }}
+
 {{/*
 DAPR_API_TOKEN for an app container: the Dapr SDKs send it to the sidecar, which refuses calls without it
 (dapr.io/api-token-secret in nemesis.daprAnnotations). Usage: under a container's env
