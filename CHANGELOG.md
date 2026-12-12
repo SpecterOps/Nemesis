@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Each project has a page under Settings › Projects (`/settings/projects/<project id>`), with an address for each tab, and a Make active project button
 - Settings › Roles lists who holds a role and in which project, or in every project (`GET /api/roles/{role_id}/grants`)
 - System grants under Settings › Global access grants › System (`/api/system-access`, `users:Manage`): dated, revoked rather than deleted, with their own history; only roles within the giver's permissions, never to their own account ([docs](docs/authentication.md#system-grants))
+- Settings › Global access grants, with Project (global access grants) and System tabs; granting access picks accounts and groups, several at once, then the role, from searchable lists with each role's description and its permissions a click away
 - Search boxes on the settings lists: projects, accounts, groups and their members, roles and their holders, access grants, API tokens
 - Each group has a page under Settings › Groups (`/settings/groups/<group id>`) for its details and members; members are listed with their email
 - Groups, optionally following identity provider groups at sign-in

@@ -101,7 +101,7 @@ const openDetails = async (name = 'alpha') => {
 };
 
 /** The cards of the project page shown under its header, in order */
-const parts = () => ['Access', 'Tools', 'Alerts', 'History', 'Delete project data'].filter((name) => screen.queryByRole('region', { name }));
+const parts = () => ['Access grants', 'Tools', 'Alerts', 'History', 'Delete project data'].filter((name) => screen.queryByRole('region', { name }));
 
 /** The always-open form of the project's name and dates */
 const settingsForm = () => screen.queryByRole('form', { name: 'Project settings' });
@@ -150,7 +150,7 @@ describe('the list', () => {
   it('opens the project whose id is in its address', async () => {
     serve([project()]);
     render(<ProjectsTab />, '/settings/projects/id-alpha');
-    await screen.findByRole('region', { name: 'Access' });
+    await screen.findByRole('region', { name: 'Access grants' });
     screen.getByRole('heading', { name: 'alpha' });
     // The project's page stands in place of the list
     assert.equal(screen.queryByRole('button', { name: 'Details of alpha' }), null);
@@ -159,7 +159,7 @@ describe('the list', () => {
   it('keeps a renamed project open at the same address, under its new name', async () => {
     serve([project({ id: 'id-alpha', name: 'renamed' })]);
     render(<ProjectsTab />, '/settings/projects/id-alpha');
-    await screen.findByRole('region', { name: 'Access' });
+    await screen.findByRole('region', { name: 'Access grants' });
     screen.getByRole('heading', { name: 'renamed' });
   });
 
@@ -240,10 +240,10 @@ describe("a project's page", () => {
   it('shows its name and dates, then access, tools, alerts and history, and last deleting its data, with no tabs', async () => {
     serve([project()]);
     render(<ProjectsTab />, '/settings/projects/id-alpha');
-    await screen.findByRole('region', { name: 'Access' });
+    await screen.findByRole('region', { name: 'Access grants' });
     screen.getByRole('region', { name: 'alpha' });
     assert.ok(settingsForm());
-    assert.deepEqual(parts(), ['Access', 'Tools', 'Alerts', 'History', 'Delete project data']);
+    assert.deepEqual(parts(), ['Access grants', 'Tools', 'Alerts', 'History', 'Delete project data']);
     assert.equal(screen.queryByRole('tab'), null);
   });
 
@@ -282,7 +282,7 @@ describe('a project\'s details', () => {
     serve([project()]);
     render(<ProjectsTab />);
     await openDetails();
-    assert.deepEqual(parts(), ['Access', 'Tools', 'Alerts', 'History', 'Delete project data']);
+    assert.deepEqual(parts(), ['Access grants', 'Tools', 'Alerts', 'History', 'Delete project data']);
   });
 
   it('shows a project without access to those who see every project: its details, read-only, marked', async () => {
@@ -294,8 +294,8 @@ describe('a project\'s details', () => {
     const alpha = /** @type {HTMLElement} */ (screen.getByRole('button', { name: 'Details of alpha' }).closest('li'));
     assert.equal(within(alpha).queryByText('Details only'), null);
     await openDetails('other');
-    assert.deepEqual(parts(), ['Access', 'Tools', 'Alerts', 'History']);
-    assert.equal(screen.queryByRole('button', { name: /Give access|Edit the grant|Revoke/ }), null);
+    assert.deepEqual(parts(), ['Access grants', 'Tools', 'Alerts', 'History']);
+    assert.equal(screen.queryByRole('button', { name: /Grant access|Edit the grant|Revoke/ }), null);
     assert.equal(settingsForm(), null);
     assert.equal(screen.queryByRole('button', { name: 'Delete project data now' }), null);
   });
@@ -316,8 +316,8 @@ describe('a project\'s details', () => {
     await openDetails('gone');
     const paths = vi.mocked(apiJson).mock.calls.map(([path]) => path);
     assert.ok(paths.includes('/api/projects?include_closed=true'));
-    assert.deepEqual(parts(), ['Access', 'Tools', 'Alerts', 'History']);
-    assert.equal(screen.queryByRole('button', { name: /Give access|Delete project data now|Save/ }), null);
+    assert.deepEqual(parts(), ['Access grants', 'Tools', 'Alerts', 'History']);
+    assert.equal(screen.queryByRole('button', { name: /Grant access|Delete project data now|Save/ }), null);
   });
 
   it('asks for the projects whose data is gone only for those who see every project', async () => {
@@ -339,7 +339,7 @@ describe('a project\'s details', () => {
     await userEvent.click(screen.getByRole('button', { name: 'All projects' }));
     assert.equal(address(), '/settings/projects');
     await screen.findByRole('button', { name: 'Details of alpha' });
-    assert.equal(screen.queryByRole('region', { name: 'Access' }), null);
+    assert.equal(screen.queryByRole('region', { name: 'Access grants' }), null);
   });
 
   it('lets someone who manages the dates change them but not delete the data', async () => {
@@ -431,7 +431,7 @@ describe('creating a project', () => {
     await screen.findByRole('heading', { name: 'beta' });
     assert.equal(screen.queryByRole('dialog'), null);
     assert.equal(address(), '/settings/projects/id-beta');
-    screen.getByRole('region', { name: 'Access' });
+    screen.getByRole('region', { name: 'Access grants' });
     assert.equal(screen.getByRole('status').textContent, 'Created the project beta.');
   });
 
@@ -451,7 +451,7 @@ describe('creating a project', () => {
         { name: 'assistants', title: 'AI assistants', description: 'The chatbot', default_in_project: false, sends_data_out: true, enabled: true },
       ],
     }];
-    const people = [{ id: 'u1', username: 'lee', display_name: 'Lee', kind: 'user', role: 'Operator', disabled: false }];
+    const people = [{ id: 'u1', username: 'lee', display_name: 'Lee', kind: 'user', roles: ['Operator'], disabled: false }];
     serve([], undefined, { '/api/workspaces': workspaces, '/api/people': people });
     render(<ProjectsTab />);
     await addProject();
@@ -530,7 +530,7 @@ describe('creating a project', () => {
 
   it('offers the first Lead from /people to a creator who manages no project and no accounts', async () => {
     me.managesMembers = false;
-    const people = [{ id: 'u1', username: 'lee', display_name: 'Lee', kind: 'user', role: 'Operator', disabled: false }];
+    const people = [{ id: 'u1', username: 'lee', display_name: 'Lee', kind: 'user', roles: ['Operator'], disabled: false }];
     serve([], undefined, { '/api/people': people });
     render(<ProjectsTab />);
     await addProject();

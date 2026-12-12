@@ -15,7 +15,7 @@ import { SECTIONS } from './SettingsPage';
  */
 const shown = (system, project = [], { llm = true, managesMembers = false } = {}) => {
   const user = /** @type {import('@/contexts/AuthContext').CurrentUser} */ ({
-    id: 'u', username: 'u', display_name: '', role: null, permissions: system, has_password: true, sso: false,
+    id: 'u', username: 'u', display_name: '', roles: [], permissions: system, has_password: true, sso: false,
     projects: [/** @type {any} any: only `permissions` is read */ ({ id: 'id-alpha', name: 'alpha', permissions: managesMembers ? ['project:ManageMembers'] : [] })],
   });
   const checks = { can: holdsAll(project), canAny: holdsAny(project), canInSomeProject: holdsAll(project), canSystem: holdsAll(system) };
@@ -34,9 +34,19 @@ describe('the Settings sections', () => {
       'tokens:Manage', 'connectors:Manage',
     ];
     assert.deepEqual(shown(admin), [
-      'profile', 'password', 'tokens', 'connections', 'projects', 'global-project-access', 'accounts', 'groups', 'roles', 'tools',
+      'profile', 'password', 'tokens', 'connections', 'accounts', 'groups', 'projects', 'global-access', 'roles', 'tools',
       'alerts', 'agents', 'connectors', 'symbol-stores', 'data', 'version',
     ]);
+  });
+
+  it('shows Global access grants to those who give global access grants or system roles', () => {
+    assert.ok(shown(['projects:ManageGlobalAccess']).includes('global-access'));
+    assert.ok(shown(['users:Manage']).includes('global-access'));
+    assert.ok(!shown(['tokens:Manage']).includes('global-access'));
+  });
+
+  it('groups the account sections under Your Account', () => {
+    assert.deepEqual([...new Set(SECTIONS.filter((s) => ['profile', 'password', 'tokens', 'connections'].includes(s.id)).map((s) => s.group))], ['Your Account']);
   });
 
   it('shows the roles to someone who gives them in a project, and the agents to someone who runs them', () => {

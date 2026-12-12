@@ -6,9 +6,10 @@ import Dialog from '@/components/ui/dialog';
 import { useAuth } from '@/contexts/AuthContext';
 import { apiJson } from '@/utils/api';
 
+import { SYSTEM_ACCESS_PATH } from './access';
 import {
-  Button, cellClass, CopyButton, formatDate, headClass, inputClass, labelClass, NoMatches, Panel, SearchBox, useAction, useConfirm, useRows,
-  useSearch,
+  Button, cellClass, CopyButton, formatDate, headClass, inputClass, labelClass, linkClass, NoMatches, Panel, SearchBox, useAction, useConfirm,
+  useRows, useSearch,
 } from './shared';
 import TokenList from './TokenList';
 
@@ -63,11 +64,11 @@ const UsersTab = () => {
   const { user: me, config } = useAuth();
   const users = useRows('/api/users', "Couldn't load the accounts");
   const search = useSearch(/** @type {any[]} */ (users.rows), (u) => [
-    u.username, u.display_name, u.email, u.role ?? 'no role', u.kind === 'service' && 'service account',
+    u.username, u.display_name, u.email, u.kind === 'service' && 'service account',
     u.disabled && 'disabled', u.locked && 'locked',
   ]);
   const roles = useRows('/api/roles', "Couldn't load the roles");
-  // An account holds a system role; project roles are given through grants in projects
+  // A new account can start with a system role; after that, roles are given and taken in Global access grants › System
   const systemRoles = /** @type {import('./access').Role[]} */ (roles.rows).filter((r) => r.kind === 'system');
   const [form, setForm] = useState(EMPTY);
   const [adding, setAdding] = useState(false);
@@ -110,11 +111,10 @@ const UsersTab = () => {
 
   /**
    * @param {{ id: string, username: string }} u
-   * @param {{ role?: string | null, disabled?: boolean, sso?: true }} body
+   * @param {{ disabled: boolean } | { sso: true }} body
    */
   const update = (u, body) => {
-    const what =
-      body.sso ? 'move to single sign-on' : body.disabled !== undefined ? (body.disabled ? 'disable' : 'enable') : 'change the role of';
+    const what = 'sso' in body ? 'move to single sign-on' : body.disabled ? 'disable' : 'enable';
     return action.run(`Couldn't ${what} ${u.username}`, async () => {
       await apiJson(`/api/users/${u.id}`, { method: 'PATCH', body });
       await users.reload();
@@ -217,7 +217,7 @@ const UsersTab = () => {
             <fieldset className="sm:col-span-2">
               <legend className={labelClass}>System role</legend>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {[...systemRoles, { id: '', name: '', description: 'Can do nothing in Nemesis until given a role' }].map((r) => (
+                {[...systemRoles, { id: '', name: '', description: 'Can do nothing in Nemesis until granted a role' }].map((r) => (
                   <label
                     key={r.id}
                     className={`flex items-start gap-2 p-3 rounded-lg border cursor-pointer ${form.role === r.name
@@ -233,7 +233,8 @@ const UsersTab = () => {
                 ))}
               </div>
               <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">
-                A system role gives no access to project data: that comes from grants, given in Projects.
+                A system role gives no access to project data: that comes from grants in Projects. More system roles
+                are granted in Global access grants › System.
               </p>
             </fieldset>
             <div className="sm:col-span-2 flex justify-end gap-2">
@@ -246,9 +247,13 @@ const UsersTab = () => {
         title="Accounts" icon={Users}
         description="A system role gives Nemesis-wide permissions only: access to a project's data comes from grants in Projects."
       >
+        <p className="text-sm text-gray-600 dark:text-gray-400">
+          System roles are granted to accounts and groups.{' '}
+          <a href={SYSTEM_ACCESS_PATH} className={linkClass}>Manage system roles</a>
+        </p>
         {failure && <ErrorNotice message={failure.message} details={failure.details} />}
         <SearchBox
-          label="Search accounts" placeholder="Search by name, email or role…" className="mb-3"
+          label="Search accounts" placeholder="Search by name or email…" className="mb-3"
           query={search.query} onChange={search.setQuery} shown={search.shown.length} total={users.rows.length}
           action={<Button kind="primary" icon={UserPlus} onClick={() => setAdding(true)}>Add account</Button>}
         />
@@ -258,7 +263,6 @@ const UsersTab = () => {
             <thead>
               <tr>
                 <th className={headClass}>Account</th>
-                <th className={headClass}>System role</th>
                 <th className={headClass}>Signs in with</th>
                 <th className={headClass}>Last sign-in</th>
                 <th className={headClass}><span className="sr-only">Actions</span></th>
@@ -275,18 +279,6 @@ const UsersTab = () => {
                         {[u.display_name, u.email, u.kind === 'service' && 'service account', u.disabled && 'disabled', u.locked && 'locked after failed sign-ins', u.password_must_change && 'must choose a password']
                           .filter(Boolean).join(' · ')}
                       </div>
-                    </td>
-                    <td className={cellClass}>
-                      <select
-                        aria-label={`System role of ${u.username}`}
-                        value={u.role ?? ''}
-                        disabled={self || action.busy}
-                        onChange={(e) => void update(u, { role: e.target.value || null })}
-                        className={inputClass}
-                      >
-                        <option value="">No role</option>
-                        {systemRoles.map((r) => <option key={r.id} value={r.name}>{r.name}</option>)}
-                      </select>
                     </td>
                     <td className={cellClass}>
                       {u.kind === 'service' ? 'API tokens' : [u.has_password && 'password', u.sso && 'single sign-on', u.sso_pending && 'single sign-on (not signed in yet)'].filter(Boolean).join(', ') || 'nothing yet'}

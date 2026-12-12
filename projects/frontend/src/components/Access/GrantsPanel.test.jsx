@@ -10,7 +10,7 @@ import { apiJson } from '@/utils/api';
 import { endOfDay, toDateInput } from '@/utils/projectLifecycle';
 import { startOfDay } from './access';
 import GrantHistory, { HISTORY_PAGE } from './GrantHistory';
-import GrantsPanel from './GrantsPanel';
+import GrantsPanel, { GRANTS_PAGE } from './GrantsPanel';
 
 vi.mock('@/utils/api', async (importOriginal) => ({ ...(await importOriginal()), apiJson: vi.fn() }));
 const me = vi.hoisted(() => ({ system: /** @type {string[]} */ ([]), managesMembers: true }));
@@ -30,6 +30,7 @@ const at = (days) => new Date(Date.now() + days * DAY).toISOString();
 /** @param {Record<string, unknown>} overrides */
 const grant = (overrides = {}) => ({
   id: 'g1',
+  kind: 'project',
   project_id: 'id-alpha',
   project_name: 'alpha',
   is_global: false,
@@ -52,9 +53,9 @@ const ROLES = [
   { id: 'r-admin', name: 'Admin', kind: 'system', description: '', retention_access_default: false },
 ];
 const PEOPLE = [
-  { id: 'u1', username: 'lee', display_name: 'Lee', kind: 'user', role: 'Operator', disabled: false },
-  { id: 'u2', username: 'kim', display_name: '', kind: 'user', role: 'Operator', disabled: false },
-  { id: 'u3', username: 'gone', display_name: '', kind: 'user', role: null, disabled: true },
+  { id: 'u1', username: 'lee', display_name: 'Lee', kind: 'user', roles: ['Operator'], disabled: false },
+  { id: 'u2', username: 'kim', display_name: '', kind: 'user', roles: ['Operator'], disabled: false },
+  { id: 'u3', username: 'gone', display_name: '', kind: 'user', roles: [], disabled: true },
 ];
 const GROUPS = [{ id: 'g-red', name: 'Red team', description: '', oidc_group: null }];
 
@@ -81,6 +82,11 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 
+/** Go on from who gets the grant to its role and dates. @param {ReturnType<typeof within>} dialog */
+const next = (dialog) => userEvent.click(dialog.getByRole('button', { name: 'Next' }));
+/** The roles the dialog offers, in order. @param {ReturnType<typeof within>} dialog */
+const offered = (dialog) => dialog.getAllByRole('radio').map((/** @type {HTMLElement} */ r) => r.getAttribute('aria-label'));
+
 /** The table row of SUBJECT's grant. @param {string} subject */
 const rowOf = async (subject) => /** @type {HTMLElement} */ ((await screen.findByText(subject)).closest('tr'));
 
@@ -103,6 +109,30 @@ describe("a project's grants", () => {
     assert.equal(screen.queryByText('Red team (group)'), null);
   });
 
+  it('shows thousands of grants a page at a time in a scrolling table, searching all of them', async () => {
+    const many = Array.from({ length: 3000 }, (_, i) => grant({
+      id: `g${i}`, subject: { kind: 'user', id: `u${i}`, name: `user${i}`, display_name: '' },
+    }));
+    serve({ '/api/projects/id-alpha/grants': many });
+    render(<GrantsPanel project={ALPHA} manage={false} />);
+    await rowOf('user0');
+    const table = screen.getByRole('table');
+    assert.equal(within(table).getAllByRole('row').length, GRANTS_PAGE + 1);
+    // The table scrolls in a box of its own, its header staying in view
+    const box = /** @type {HTMLElement} */ (table.parentElement);
+    assert.match(box.className, /max-h-\S+/);
+    assert.match(box.className, /overflow-auto/);
+    assert.match(/** @type {HTMLElement} */ (within(table).getAllByRole('rowgroup')[0]).className, /sticky/);
+    screen.getByText(`Showing ${GRANTS_PAGE} of ${(3000).toLocaleString()}: search to narrow them down.`);
+    await userEvent.click(screen.getByRole('button', { name: `Show ${GRANTS_PAGE} more` }));
+    assert.equal(within(table).getAllByRole('row').length, 2 * GRANTS_PAGE + 1);
+    // The search covers every grant, not only those shown
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search who has access to alpha' }), { target: { value: 'user2999' } });
+    await rowOf('user2999');
+    assert.equal(within(screen.getByRole('table')).getAllByRole('row').length, 2);
+    assert.equal(screen.queryByRole('button', { name: /Show \d+ more/ }), null);
+  });
+
   it('lists the grants with their status and, when asked, the global access grants that reach it, marked', async () => {
     serve({
       '/api/projects/id-alpha/grants': [
@@ -120,7 +150,7 @@ describe("a project's grants", () => {
     // Access given in every project is counted, and listed on request
     assert.equal(screen.queryByText('admin'), null);
     screen.getByText((_, el) => el?.tagName === 'P' && el.textContent === '1 more grant allows project access through global project access permissions.');
-    assert.equal(screen.getByRole('link', { name: 'global project access' }).getAttribute('href'), '/settings/global-project-access');
+    assert.equal(screen.getByRole('link', { name: 'global project access' }).getAttribute('href'), '/settings/global-access/project');
     await userEvent.click(screen.getByRole('checkbox', { name: 'Show global project access (1)' }));
     const admin = await rowOf('admin');
     within(admin).getByText('Global');
@@ -147,7 +177,7 @@ describe("a project's grants", () => {
     serve({ '/api/projects/id-alpha/grants': [grant()] });
     render(<GrantsPanel project={ALPHA} manage={false} />);
     await rowOf('Lee (lee)');
-    assert.equal(screen.queryByRole('button', { name: 'Give access' }), null);
+    assert.equal(screen.queryByRole('button', { name: 'Grant access' }), null);
     assert.equal(screen.queryByRole('button', { name: /Change|Revoke/ }), null);
     // Nor loads the people and roles it would offer
     assert.deepEqual(vi.mocked(apiJson).mock.calls.map(([path]) => path), ['/api/projects/id-alpha/grants']);
@@ -170,20 +200,34 @@ describe("a project's grants", () => {
   it('gives an account a project role, with the role\'s retention default', async () => {
     serve({ '/api/roles': ROLES, '/api/people': PEOPLE, '/api/people/groups': GROUPS });
     render(<GrantsPanel project={ALPHA} manage />);
-    await screen.findByText('No one has been given access to this project.');
-    await userEvent.click(screen.getByRole('button', { name: 'Give access' }));
-    const dialog = screen.getByRole('dialog');
-    // Project roles only; enabled accounts only
-    assert.deepEqual(within(dialog).getAllByRole('option').map((o) => o.textContent).filter((t) => t !== 'Choose...'), [
-      'Lee (lee)', 'kim (kim)', 'Operator', 'Support',
+    await screen.findByText('No one has been granted access to this project.');
+    await userEvent.click(screen.getByRole('button', { name: 'Grant access' }));
+    const dialog = within(screen.getByRole('dialog'));
+    // First who, picked from a searchable list, its search focused: enabled accounts, then groups
+    assert.equal(document.activeElement, dialog.getByRole('searchbox', { name: 'Search accounts and groups' }));
+    assert.deepEqual(dialog.getAllByRole('listitem').map((li) => within(li).getByRole('checkbox').getAttribute('aria-label')), [
+      'Lee (lee)', 'kim (kim)', 'Red team (group)',
     ]);
-    fireEvent.change(within(dialog).getByLabelText('Account'), { target: { value: 'u2' } });
-    fireEvent.change(within(dialog).getByLabelText('Project role'), { target: { value: 'r-sup' } });
-    const retention = /** @type {HTMLInputElement} */ (within(dialog).getByRole('checkbox', { name: /Keeps access during retention/ }));
+    assert.equal(dialog.queryByRole('searchbox', { name: 'Search roles' }), null);
+    await userEvent.type(dialog.getByRole('searchbox', { name: 'Search accounts and groups' }), 'kim{Enter}');
+    assert.equal(dialog.queryByRole('checkbox', { name: 'Lee (lee)' }), null);
+    // Enter in the search submits nothing
+    assert.equal(dialog.queryByText('Choose an account or a group.'), null);
+    await userEvent.click(dialog.getByRole('checkbox', { name: 'kim (kim)' }));
+    await next(dialog);
+    // Then the role, from a searchable list of the project roles with their descriptions
+    dialog.getByText('For kim (kim)');
+    assert.deepEqual(offered(dialog), ['Operator', 'Support']);
+    dialog.getByText('Works in the project');
+    await userEvent.type(dialog.getByRole('searchbox', { name: 'Search roles' }), 'supports');
+    assert.deepEqual(offered(dialog), ['Support']);
+    await userEvent.click(dialog.getByRole('radio', { name: 'Support' }));
+    assert.equal(/** @type {HTMLInputElement} */ (dialog.getByRole('radio', { name: 'Support' })).checked, true);
+    const retention = /** @type {HTMLInputElement} */ (dialog.getByRole('checkbox', { name: /Keeps access during retention/ }));
     assert.equal(retention.checked, true);
     const until = toDateInput(at(20));
-    fireEvent.change(within(dialog).getByLabelText('Until'), { target: { value: until } });
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Give access' }));
+    fireEvent.change(dialog.getByLabelText('Until'), { target: { value: until } });
+    await userEvent.click(dialog.getByRole('button', { name: 'Grant access' }));
     await waitFor(() => assert.equal(sent.length, 1));
     assert.deepEqual(sent[0], {
       path: '/api/projects/id-alpha/grants',
@@ -196,24 +240,54 @@ describe("a project's grants", () => {
   it('gives a group a grant, and refuses one without a subject or a role, or ending before it starts', async () => {
     serve({ '/api/roles': ROLES, '/api/people': PEOPLE, '/api/people/groups': GROUPS });
     render(<GrantsPanel project={ALPHA} manage />);
-    await userEvent.click(await screen.findByRole('button', { name: 'Give access' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Grant access' }));
     const dialog = screen.getByRole('dialog');
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Give access' }));
-    within(dialog).getByText('Choose an account.');
-    await userEvent.click(within(dialog).getByRole('radio', { name: 'A group' }));
-    fireEvent.change(within(dialog).getByLabelText('Group'), { target: { value: 'g-red' } });
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Give access' }));
+    await next(within(dialog));
+    within(dialog).getByText('Choose an account or a group.');
+    await userEvent.click(within(dialog).getByRole('checkbox', { name: 'Red team (group)' }));
+    await next(within(dialog));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Grant access' }));
     within(dialog).getByText('Choose a role.');
-    fireEvent.change(within(dialog).getByLabelText('Project role'), { target: { value: 'r-op' } });
+    await userEvent.click(within(dialog).getByRole('radio', { name: 'Operator' }));
     fireEvent.change(within(dialog).getByLabelText('From'), { target: { value: toDateInput(at(10)) } });
     fireEvent.change(within(dialog).getByLabelText('Until'), { target: { value: toDateInput(at(5)) } });
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Give access' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Grant access' }));
     within(dialog).getByText('The grant must end after it starts.');
     assert.equal(sent.length, 0);
     fireEvent.change(within(dialog).getByLabelText('Until'), { target: { value: '' } });
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Give access' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Grant access' }));
     await waitFor(() => assert.equal(sent.length, 1));
     assert.deepEqual(sent[0].body, { group_id: 'g-red', role_id: 'r-op', starts_at: startOfDay(toDateInput(at(10))), retention_access: false });
+  });
+
+  it('gives each picked subject a grant of its own, keeping those refused picked with why', async () => {
+    serve({ '/api/roles': ROLES, '/api/people': PEOPLE, '/api/people/groups': GROUPS });
+    const serveGets = vi.mocked(apiJson).getMockImplementation();
+    vi.mocked(apiJson).mockImplementation(async (path, /** @type {{ method?: string, body?: any }} */ options = {}) => {
+      if (options.method === 'POST' && options.body?.user_id === 'u2') {
+        sent.push({ path, method: 'POST', body: options.body });
+        throw Object.assign(new Error('kim already has this role here'), { status: 409 });
+      }
+      return serveGets?.(path, options);
+    });
+    render(<GrantsPanel project={ALPHA} manage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Grant access' }));
+    const dialog = within(screen.getByRole('dialog'));
+    for (const name of ['Lee (lee)', 'kim (kim)', 'Red team (group)']) await userEvent.click(dialog.getByRole('checkbox', { name }));
+    dialog.getByText('3 selected: each gets a grant of its own');
+    await next(dialog);
+    dialog.getByText('For Lee (lee), kim (kim), Red team (group)');
+    await userEvent.click(dialog.getByRole('radio', { name: 'Operator' }));
+    await userEvent.click(dialog.getByRole('button', { name: 'Grant access' }));
+    await dialog.findByText("Couldn't grant access to kim (kim). kim already has this role here.");
+    assert.deepEqual(sent.map((r) => r.body.user_id ?? r.body.group_id), ['u1', 'u2', 'g-red']);
+    // Only the refused one stays picked, to try again
+    dialog.getByText('For kim (kim)');
+    await userEvent.click(dialog.getByRole('button', { name: 'Change who' }));
+    const picked = dialog.getAllByRole('listitem').map((li) => /** @type {HTMLInputElement} */ (within(li).getByRole('checkbox')))
+      .filter((box) => box.checked).map((box) => box.getAttribute('aria-label'));
+    assert.deepEqual(picked, ['kim (kim)']);
+    screen.getByRole('dialog');
   });
 
   it('changes only what changed; an emptied end date lasts until the project ends', async () => {
@@ -221,8 +295,10 @@ describe("a project's grants", () => {
     render(<GrantsPanel project={ALPHA} manage />);
     await userEvent.click(await screen.findByRole('button', { name: 'Edit the grant of Lee (lee)' }));
     const dialog = screen.getByRole('dialog');
-    // The subject stays
-    assert.equal(within(dialog).queryByLabelText('Account'), null);
+    // The subject stays: no picker; the role list is searchable, focused, the current role chosen
+    assert.equal(within(dialog).queryByRole('searchbox', { name: 'Search accounts and groups' }), null);
+    assert.equal(document.activeElement, within(dialog).getByRole('searchbox', { name: 'Search roles' }));
+    assert.equal(/** @type {HTMLInputElement} */ (within(dialog).getByRole('radio', { name: 'Operator' })).checked, true);
     fireEvent.change(within(dialog).getByLabelText('Until'), { target: { value: '' } });
     await userEvent.click(within(dialog).getByRole('checkbox', { name: /Keeps access during retention/ }));
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
@@ -233,9 +309,11 @@ describe("a project's grants", () => {
   it("gives access from today until the project's end by default, following the project's end", async () => {
     serve({ '/api/roles': ROLES, '/api/people': PEOPLE, '/api/people/groups': GROUPS });
     render(<GrantsPanel project={ALPHA} projectEnd={at(40)} manage />);
-    await screen.findByText('No one has been given access to this project.');
-    await userEvent.click(screen.getByRole('button', { name: 'Give access' }));
+    await screen.findByText('No one has been granted access to this project.');
+    await userEvent.click(screen.getByRole('button', { name: 'Grant access' }));
     const dialog = within(screen.getByRole('dialog'));
+    await userEvent.click(dialog.getByRole('checkbox', { name: 'Lee (lee)' }));
+    await next(dialog);
     const from = /** @type {HTMLInputElement} */ (dialog.getByLabelText('From'));
     const until = /** @type {HTMLInputElement} */ (dialog.getByLabelText('Until'));
     assert.equal(from.value, toDateInput(new Date().toISOString()));
@@ -248,9 +326,8 @@ describe("a project's grants", () => {
     assert.equal(projectEnd.disabled, false);
     await userEvent.click(projectEnd);
     assert.equal(until.value, toDateInput(at(40)));
-    fireEvent.change(dialog.getByLabelText('Account'), { target: { value: 'u1' } });
-    fireEvent.change(dialog.getByLabelText('Project role'), { target: { value: 'r-op' } });
-    await userEvent.click(dialog.getByRole('button', { name: 'Give access' }));
+    await userEvent.click(dialog.getByRole('radio', { name: 'Operator' }));
+    await userEvent.click(dialog.getByRole('button', { name: 'Grant access' }));
     await waitFor(() => assert.equal(sent.length, 1));
     // From today is from now, and until the project's end day is no end of its own
     assert.deepEqual(sent[0].body, { user_id: 'u1', role_id: 'r-op', retention_access: false });
@@ -296,12 +373,13 @@ describe('global access grants', () => {
     serve({ '/api/roles': ROLES, '/api/people': PEOPLE, '/api/people/groups': GROUPS });
     render(<GrantsPanel project={null} manage />);
     await screen.findByText('No one has access to every project.');
-    await userEvent.click(screen.getByRole('button', { name: 'Give access' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Grant access' }));
     const dialog = screen.getByRole('dialog');
-    within(dialog).getByText('Give access to every project');
-    fireEvent.change(within(dialog).getByLabelText('Account'), { target: { value: 'u1' } });
-    fireEvent.change(within(dialog).getByLabelText('Project role'), { target: { value: 'r-op' } });
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Give access' }));
+    within(dialog).getByText('Grant access to every project');
+    await userEvent.click(within(dialog).getByRole('checkbox', { name: 'Lee (lee)' }));
+    await next(within(dialog));
+    await userEvent.click(within(dialog).getByRole('radio', { name: 'Operator' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Grant access' }));
     await waitFor(() => assert.equal(sent.length, 1));
     assert.deepEqual(sent[0], { path: '/api/global-project-access', method: 'POST', body: { user_id: 'u1', role_id: 'r-op', retention_access: false } });
     const paths = vi.mocked(apiJson).mock.calls.map(([path]) => path);
@@ -324,7 +402,7 @@ describe('global access grants', () => {
 describe('the access history', () => {
   /** @param {number} id */
   const event = (id) => ({
-    id, grant_id: 'g1', project_id: 'id-alpha', project_name: 'alpha', event: 'granted', at: at(-1), actor: 'admin', subject_kind: 'user',
+    id, grant_id: 'g1', kind: 'project', project_id: 'id-alpha', project_name: 'alpha', event: 'granted', at: at(-1), actor: 'admin', subject_kind: 'user',
     subject_id: 'u1', subject_name: `user${id}`, role_id: 'r-op', role_name: 'Operator', starts_at: at(-1), ends_at: null,
     retention_access: false,
   });
@@ -337,6 +415,9 @@ describe('the access history', () => {
     });
     render(<GrantHistory projectId="id-alpha" />);
     await screen.findByText('user1000');
+    screen.getByText(`${HISTORY_PAGE} shown`);
+    // However many pages are loaded, the table scrolls in a box of its own
+    assert.match(/** @type {HTMLElement} */ (screen.getByRole('table').parentElement).className, /max-h-\S+.*overflow-auto|overflow-auto.*max-h-/);
     await userEvent.click(screen.getByRole('button', { name: 'Load older' }));
     await screen.findByText('user3');
     // A short page is the last

@@ -1,5 +1,5 @@
 import { FolderOpen, History, Users } from 'lucide-react';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 
 import { phaseLabel } from '@/utils/projectLifecycle';
 
@@ -24,6 +24,8 @@ import { Panel } from './shared';
  * }} props
  */
 const ProjectDetail = ({ project, onChanged, seesAll = false, tab, nameExtra, actions, intro }) => {
+  // Each grant given, changed or revoked reloads the history
+  const [historyVersion, setHistoryVersion] = useState(0);
   const held = new Set(project.permissions ?? []);
   // A project the user has no access to at all: its details, read-only, for those who see every project
   const view = held.has('project:View') || (seesAll && held.size === 0);
@@ -44,12 +46,12 @@ const ProjectDetail = ({ project, onChanged, seesAll = false, tab, nameExtra, ac
       </Panel>
       {view && (
         <>
-          <Panel id="project-access" title="Access" icon={Users} description="Who may work in the project, with which role, and until when.">
-            <GrantsPanel project={project} projectEnd={project.ends_at} manage={held.has('project:ManageMembers')} onChanged={() => void onChanged()} />
+          <Panel id="project-access" title="Access grants" icon={Users} description="Who may work in the project, with which role, and until when.">
+            <GrantsPanel project={project} projectEnd={project.ends_at} manage={held.has('project:ManageMembers')} onChanged={() => { setHistoryVersion((v) => v + 1); void onChanged(); }} />
           </Panel>
           <ProjectTools project={project} manage={held.has('project:ManageTools')} onChanged={onChanged} />
           <Panel id="project-history" title="History" icon={History} description="Every grant given, changed, revoked or removed, kept after the data is deleted.">
-            <GrantHistory projectId={project.id} />
+            <GrantHistory projectId={project.id} version={historyVersion} />
           </Panel>
         </>
       )}

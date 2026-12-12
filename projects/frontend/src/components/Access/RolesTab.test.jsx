@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // Roles against a stubbed API: listed in a table, added and edited in a dialog (project roles as a matrix of tools and
 // actions, system roles as a list), Admin and the seeded roles protected, and nothing editable without roles:Manage.
-// Accounts are given system roles only.
+// System roles are held through grants too: their holders are listed to those who manage the accounts.
 import assert from 'node:assert/strict';
 import { act, fireEvent, render as renderBare, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -45,12 +45,12 @@ const WORKSPACES = [{
 }];
 /** @param {Record<string, unknown>} overrides */
 const role = (overrides) => ({
-  id: 'r', name: 'Role', kind: 'project', description: '', builtin: false, editable: true, permissions: [], users: 0, grants: 0,
+  id: 'r', name: 'Role', kind: 'project', description: '', builtin: false, editable: true, permissions: [], grants: 0,
   retention_access_default: false, ...overrides,
 });
 const ROLES = [
-  role({ id: 'admin', name: 'Admin', kind: 'system', builtin: true, editable: false, permissions: ['users:Manage', 'tokens:Manage'], users: 1 }),
-  role({ id: 'operator', name: 'Operator', kind: 'system', builtin: true, permissions: ['tokens:Manage'], users: 3 }),
+  role({ id: 'admin', name: 'Admin', kind: 'system', builtin: true, editable: false, permissions: ['users:Manage', 'tokens:Manage'], grants: 1 }),
+  role({ id: 'operator', name: 'Operator', kind: 'system', builtin: true, permissions: ['tokens:Manage'], grants: 3 }),
   role({ id: 'lead', name: 'Lead', builtin: true, permissions: ['project:View', 'files:List', 'files:Upload'], grants: 2 }),
   role({ id: 'custom', name: 'Triage only', permissions: ['findings:List'] }),
 ];
@@ -101,7 +101,7 @@ describe('RolesTab', () => {
     screen.getByRole('tab', { name: 'System', selected: true });
     within(screen.getByRole('tabpanel', { name: 'System' })).getByText('Operator');
     assert.equal(screen.queryByText('Lead'), null);
-    within(await roleRow('Admin')).getByText('1 account');
+    within(await roleRow('Admin')).getByText('1 grant');
     // Nothing is edited in the list itself
     assert.equal(screen.queryByRole('checkbox'), null);
     assert.equal(screen.queryByRole('button', { name: 'Save' }), null);
@@ -111,7 +111,7 @@ describe('RolesTab', () => {
     me.system = ['roles:Manage', 'projects:ManageGlobalAccess'];
     /** @param {Record<string, unknown>} overrides */
     const grant = (overrides) => ({
-      id: 'g', project_id: 'p1', project_name: 'alpha', is_global: false,
+      id: 'g', kind: 'project', project_id: 'p1', project_name: 'alpha', is_global: false,
       subject: { kind: 'user', id: 'u', name: 'bob', display_name: 'Bob' }, role: { id: 'lead', name: 'Lead' },
       starts_at: '2026-01-01T00:00:00Z', ends_at: null, retention_access: false, status: 'current',
       created_at: '2026-01-01T00:00:00Z', changed_at: '2026-01-01T00:00:00Z', changed_by: 'tester', revoked_at: null,
@@ -129,10 +129,57 @@ describe('RolesTab', () => {
     const bob = /** @type {HTMLElement} */ ((await dialog.findByText('Bob (bob)')).closest('tr'));
     assert.equal(within(bob).getByRole('link', { name: 'alpha' }).getAttribute('href'), '/settings/projects/p1/access');
     const red = /** @type {HTMLElement} */ (dialog.getByText('red (group)').closest('tr'));
-    assert.equal(within(red).getByRole('link', { name: 'Every project (global access)' }).getAttribute('href'), '/settings/global-project-access');
+    assert.equal(within(red).getByRole('link', { name: 'Every project (global access)' }).getAttribute('href'), '/settings/global-access/project');
     dialog.getByText("1 more grant is in projects you can't see.");
     await userEvent.click(dialog.getByRole('button', { name: 'Close' }));
     assert.equal(screen.queryByRole('dialog'), null);
+  });
+
+  it('shows who holds a system role, linking to Global access grants › System, to those who manage the accounts', async () => {
+    me.system = ['roles:Manage', 'users:Manage'];
+    const held = {
+      id: 'sg1', kind: 'system', project_id: null, project_name: null, is_global: false,
+      subject: { kind: 'group', id: 'gr', name: 'ops', display_name: 'ops' }, role: { id: 'operator', name: 'Operator' },
+      starts_at: '2026-01-01T00:00:00Z', ends_at: null, retention_access: false, status: 'current',
+      created_at: '2026-01-01T00:00:00Z', changed_at: '2026-01-01T00:00:00Z', changed_by: 'tester', revoked_at: null,
+    };
+    serve({ ...ALL, '/api/roles/operator/grants': [held, { ...held, id: 'sg2', subject: { kind: 'user', id: 'u', name: 'bob', display_name: 'Bob' }, status: 'scheduled' }] });
+    render(<RolesTab />);
+    await roleRow('Lead');
+    await userEvent.click(screen.getByRole('tab', { name: 'System' }));
+    await userEvent.click(within(await roleRow('Operator')).getByRole('button', { name: 'Who holds Operator: 3 grants' }));
+    const dialog = within(screen.getByRole('dialog'));
+    const ops = /** @type {HTMLElement} */ ((await dialog.findByText('ops (group)')).closest('tr'));
+    // No end of its own is no end at all, and no project column
+    within(ops).getByText(/– no end$/);
+    within(/** @type {HTMLElement} */ (dialog.getByText('Bob (bob)').closest('tr'))).getByText('Scheduled');
+    assert.equal(dialog.queryByRole('columnheader', { name: 'Where' }), null);
+    assert.equal(dialog.getByRole('link', { name: 'Global access grants › System' }).getAttribute('href'), '/settings/global-access/system');
+    // Every grant of a system role is listed: none is said to be hidden in projects
+    assert.equal(dialog.queryByText(/you can't see/), null);
+  });
+
+  it("doesn't open a system role's holders without users:Manage", async () => {
+    serve(ALL);
+    render(<RolesTab />);
+    await roleRow('Lead');
+    await userEvent.click(screen.getByRole('tab', { name: 'System' }));
+    const operator = await roleRow('Operator');
+    within(operator).getByText('3 grants');
+    assert.equal(within(operator).queryByRole('button', { name: /Who holds/ }), null);
+  });
+
+  it("says why a system role's holders couldn't be loaded", async () => {
+    me.system = ['roles:Manage', 'users:Manage'];
+    vi.mocked(apiJson).mockImplementation(async (path) => {
+      if (path === '/api/roles/operator/grants') throw new Error('Not allowed');
+      return /** @type {Record<string, unknown>} */ (ALL)[path] ?? [];
+    });
+    render(<RolesTab />);
+    await roleRow('Lead');
+    await userEvent.click(screen.getByRole('tab', { name: 'System' }));
+    await userEvent.click(within(await roleRow('Operator')).getByRole('button', { name: /Who holds Operator/ }));
+    await within(screen.getByRole('dialog')).findByText(/Not allowed/);
   });
 
   it('searches the roles of each kind, keeping the search when switching kinds', async () => {
@@ -160,7 +207,7 @@ describe('RolesTab', () => {
     serve(ALL);
     render(<RolesTab />);
     const dialog = await openRole('Lead', 'Edit');
-    dialog.getByRole('heading', { name: /Edit role Lead/ });
+    dialog.getByRole('heading', { name: /^Role: Lead/ });
     dialog.getByText('File Triage');
     const files = /** @type {HTMLElement} */ (dialog.getByRole('rowheader', { name: 'Files' }).closest('tr'));
     assert.equal(/** @type {HTMLInputElement} */ (within(files).getByRole('checkbox', { name: 'files:Upload' })).checked, true);
@@ -186,6 +233,9 @@ describe('RolesTab', () => {
     render(<RolesTab />);
     const dialog = await openRole('Lead', 'Edit');
     const upload = dialog.getByRole('checkbox', { name: 'files:Upload' });
+    // An editable role keeps real checkboxes, accented like the read-only marks
+    assert.equal(upload.tagName, 'INPUT');
+    assert.match(upload.className, /accent-blue-600/);
     assert.equal(upload.getAttribute('aria-describedby') && document.getElementById(upload.getAttribute('aria-describedby') ?? '')?.textContent, 'What files:Upload allows.');
     assert.equal(screen.queryByRole('tooltip'), null);
     const label = /** @type {HTMLElement} */ (upload.closest('label'));
@@ -205,12 +255,24 @@ describe('RolesTab', () => {
     render(<RolesTab />);
     await userEvent.click(screen.getByRole('tab', { name: 'System' }));
     const dialog = await openRole('Admin', 'View');
+    dialog.getByRole('heading', { name: /^Role: Admin/ });
     dialog.getByText(/can't be changed/);
     assert.equal(dialog.queryByRole('button', { name: 'Save' }), null);
     assert.equal(dialog.queryByRole('button', { name: 'Delete' }), null);
-    const box = /** @type {HTMLInputElement} */ (dialog.getByRole('checkbox', { name: 'users:Manage' }));
-    assert.equal(box.checked, true);
-    assert.equal(box.disabled, true);
+    // Read only: a mark, not a greyed native checkbox, still a checkbox held and unchangeable to assistive technology
+    const box = dialog.getByRole('checkbox', { name: 'users:Manage' });
+    assert.equal(box.tagName, 'SPAN');
+    assert.equal(box.getAttribute('aria-checked'), 'true');
+    assert.equal(box.getAttribute('aria-disabled'), 'true');
+    assert.ok(box.querySelector('svg'), 'a held permission shows its check');
+    assert.ok(box.getAttribute('aria-describedby'));
+    await userEvent.click(box);
+    assert.equal(box.getAttribute('aria-checked'), 'true');
+    const unheld = dialog.getAllByRole('checkbox').find((b) => b.getAttribute('aria-checked') === 'false');
+    if (unheld) {
+      assert.equal(unheld.querySelector('svg'), null);
+      assert.match(/** @type {HTMLElement} */ (unheld.closest('label')).className, /text-gray-400/);
+    }
     assert.equal(dialog.queryByRole('checkbox', { name: 'files:List' }), null);
     await userEvent.click(dialog.getByRole('button', { name: 'Close' }));
     assert.equal(screen.queryByRole('dialog'), null);
@@ -272,26 +334,27 @@ describe('RolesTab', () => {
     const dialog = await openRole('Triage only', 'View');
     assert.equal(dialog.queryByRole('button', { name: 'Save' }), null);
     assert.equal(dialog.queryByRole('button', { name: 'Delete' }), null);
-    assert.equal(/** @type {HTMLInputElement} */ (dialog.getByRole('checkbox', { name: 'findings:List' })).disabled, true);
+    assert.equal(dialog.getByRole('checkbox', { name: 'findings:List' }).getAttribute('aria-disabled'), 'true');
   });
 });
 
 describe('UsersTab', () => {
-  it('offers system roles only', async () => {
+  it('lists the accounts without their roles or a role to set on the account itself', async () => {
     serve({
       '/api/roles': ROLES,
-      '/api/users': [{ id: 'u1', username: 'lee', display_name: '', email: null, kind: 'user', role: 'Operator', disabled: false, has_password: true, sso: false, locked: false, last_login_at: null }],
+      '/api/users': [{ id: 'u1', username: 'lee', display_name: '', email: null, kind: 'user', roles: ['Admin', 'Operator'], disabled: false, has_password: true, sso: false, locked: false, last_login_at: null }],
     });
     render(<UsersTab />);
-    const select = await screen.findByRole('combobox', { name: 'System role of lee' });
-    await within(select).findByRole('option', { name: 'Admin' });
-    assert.deepEqual(within(select).getAllByRole('option').map((o) => o.textContent), ['No role', 'Admin', 'Operator']);
+    await screen.findByText('lee');
+    assert.equal(screen.queryByText('Admin, Operator'), null);
+    assert.equal(screen.queryByRole('combobox'), null);
+    assert.equal(screen.getByRole('link', { name: 'Manage system roles' }).getAttribute('href'), '/settings/global-access/system');
   });
 
   it("offers a service account's tokens the projects that account reaches", async () => {
     serve({
       '/api/roles': ROLES,
-      '/api/users': [{ id: 's1', username: 'ci', display_name: '', email: null, kind: 'service', role: null, disabled: false, has_password: false, sso: false, locked: false, last_login_at: null }],
+      '/api/users': [{ id: 's1', username: 'ci', display_name: '', email: null, kind: 'service', roles: [], disabled: false, has_password: false, sso: false, locked: false, last_login_at: null }],
       '/api/users/s1/projects': [{ id: 'id-gamma', name: 'gamma', permissions: ['files:Upload'] }],
       '/api/users/s1/tokens': [{
         id: 't1', name: 'old', project_ids: ['id-delta'], project_names: ['delta'], created_at: '2026-01-01T00:00:00Z',

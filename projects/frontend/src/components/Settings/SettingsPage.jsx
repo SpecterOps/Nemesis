@@ -12,7 +12,7 @@ import { inputClass, Panel } from '@/components/Access/shared';
 import TokenList from '@/components/Access/TokenList';
 import UsersTab from '@/components/Access/UsersTab';
 import GroupsTab from '@/components/Access/GroupsTab';
-import GlobalAccessTab from '@/components/Access/GlobalAccessTab';
+import GlobalAccessPage from '@/components/Access/GlobalAccessPage';
 import ToolsTab from '@/components/Access/ToolsTab';
 import { useCurrentUser } from '@/contexts/AuthContext';
 import { useUser } from '@/contexts/UserContext';
@@ -78,14 +78,14 @@ const inSomeProject = (user, permission) => user.projects.some((p) => p.permissi
 // --llm), `keywords` help the search
 /** @type {Section[]} */
 export const SECTIONS = [
-  { group: 'Account', id: 'profile', title: 'Profile', keywords: 'user username role sign out active project theme dark light preferences', show: () => true, Component: ProfileAndPreferences },
-  { group: 'Account', id: 'password', title: 'Password', keywords: 'change password', show: (user) => user.has_password, Component: PasswordSection },
-  { group: 'Account', id: 'tokens', title: 'API tokens', keywords: 'cli scripts token key', show: (_, { canSystem }) => canSystem('tokens:Manage'), Component: TokensSection },
-  { group: 'Account', id: 'connections', title: 'Connections', keywords: 'chatbot mcp connect oauth', show: (_, { canSystem }, features) => features.llm && canSystem('connectors:Manage'), Component: ConnectionsSection },
-  { group: 'Projects & Access', id: 'projects', title: 'Projects', keywords: 'members grants access tools retention project', show: () => true, Component: ProjectsTab },
-  { group: 'Projects & Access', id: 'global-project-access', title: 'Global project access', keywords: 'global access grants every project all projects access permissions', show: (_, { canSystem }) => canSystem('projects:ManageGlobalAccess'), Component: GlobalAccessTab },
+  { group: 'Your Account', id: 'profile', title: 'Profile', keywords: 'user username role sign out active project theme dark light preferences', show: () => true, Component: ProfileAndPreferences },
+  { group: 'Your Account', id: 'password', title: 'Password', keywords: 'change password', show: (user) => user.has_password, Component: PasswordSection },
+  { group: 'Your Account', id: 'tokens', title: 'API tokens', keywords: 'cli scripts token key', show: (_, { canSystem }) => canSystem('tokens:Manage'), Component: TokensSection },
+  { group: 'Your Account', id: 'connections', title: 'Connections', keywords: 'chatbot mcp connect oauth', show: (_, { canSystem }, features) => features.llm && canSystem('connectors:Manage'), Component: ConnectionsSection },
   { group: 'Projects & Access', id: 'accounts', title: 'Accounts', keywords: 'users service accounts disable', show: (_, { canSystem }) => canSystem('users:Manage'), Component: UsersTab },
   { group: 'Projects & Access', id: 'groups', title: 'Groups', keywords: 'groups members sso oidc identity provider', show: (_, { canSystem }) => canSystem('groups:Manage'), Component: GroupsTab },
+  { group: 'Projects & Access', id: 'projects', title: 'Projects', keywords: 'members grants access tools retention project', show: () => true, Component: ProjectsTab },
+  { group: 'Projects & Access', id: 'global-access', title: 'Global access grants', keywords: 'global access grants every project all projects system roles admin administrator permissions accounts groups', show: (_, { canSystem }) => canSystem('projects:ManageGlobalAccess') || canSystem('users:Manage'), Component: GlobalAccessPage },
   // Read by those who manage roles, and by those who give them in a project
   { group: 'Projects & Access', id: 'roles', title: 'Roles', keywords: 'permissions operator lead viewer manager admin', show: (user, { canSystem }) => canSystem('roles:Manage') || inSomeProject(user, 'project:ManageMembers'), Component: RolesTab },
   { group: 'System', id: 'tools', title: 'Tools', keywords: 'tools workspaces switch enable disable assistants', show: (_, { canSystem }) => canSystem('tools:ManageGlobal'), Component: ToolsTab },

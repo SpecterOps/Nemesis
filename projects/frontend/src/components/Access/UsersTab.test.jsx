@@ -25,10 +25,26 @@ beforeEach(() => {
 });
 
 describe('UsersTab', () => {
-  it('searches the accounts by name, email or role', async () => {
+  it('lists the accounts without their roles, linking to where system roles are granted', async () => {
     const accounts = [
-      { id: 'u1', username: 'lee', display_name: 'Lee', email: 'lee@example.com', kind: 'user', role: 'Operator', disabled: false },
-      { id: 'u2', username: 'svc', display_name: '', email: null, kind: 'service', role: 'Admin', disabled: false },
+      { id: 'u1', username: 'lee', display_name: 'Lee', email: null, kind: 'user', roles: ['Admin', 'Operator'], disabled: false },
+      { id: 'u2', username: 'kim', display_name: '', email: null, kind: 'user', roles: [], disabled: false },
+    ];
+    vi.mocked(apiJson).mockImplementation(async (path) => (path === '/api/roles' ? ROLES : path === '/api/users' ? accounts : []));
+    render(<UsersTab />);
+    await screen.findByText('lee');
+    assert.equal(screen.queryByRole('columnheader', { name: 'System roles' }), null);
+    assert.equal(screen.queryByText('Admin, Operator'), null);
+    assert.equal(screen.queryByText('No system role'), null);
+    // Changed in Global access grants › System, not on the account
+    assert.equal(screen.queryByRole('combobox'), null);
+    assert.equal(screen.getByRole('link', { name: 'Manage system roles' }).getAttribute('href'), '/settings/global-access/system');
+  });
+
+  it('searches the accounts by name, email or kind, not by role', async () => {
+    const accounts = [
+      { id: 'u1', username: 'lee', display_name: 'Lee', email: 'lee@example.com', kind: 'user', roles: ['Operator'], disabled: false },
+      { id: 'u2', username: 'svc', display_name: '', email: null, kind: 'service', roles: ['Admin'], disabled: false },
     ];
     vi.mocked(apiJson).mockImplementation(async (path) => (path === '/api/roles' ? ROLES : path === '/api/users' ? accounts : []));
     render(<UsersTab />);
@@ -39,6 +55,9 @@ describe('UsersTab', () => {
     await userEvent.clear(screen.getByRole('searchbox', { name: 'Search accounts' }));
     await userEvent.type(screen.getByRole('searchbox', { name: 'Search accounts' }), 'service account');
     screen.getByText('svc');
+    assert.equal(screen.queryByText('lee'), null);
+    await userEvent.clear(screen.getByRole('searchbox', { name: 'Search accounts' }));
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Search accounts' }), 'operator');
     assert.equal(screen.queryByText('lee'), null);
   });
 
@@ -80,7 +99,7 @@ describe('UsersTab', () => {
   });
 
   it('resets a password after asking, and shows the generated one', async () => {
-    const lee = { id: 'u1', username: 'lee', display_name: 'Lee', email: null, kind: 'user', role: 'Operator', disabled: false, has_password: true, sso: false, sso_pending: false, locked: false, last_login_at: null, password_must_change: false };
+    const lee = { id: 'u1', username: 'lee', display_name: 'Lee', email: null, kind: 'user', roles: ['Operator'], disabled: false, has_password: true, sso: false, sso_pending: false, locked: false, last_login_at: null, password_must_change: false };
     const kim = { ...lee, id: 'u2', username: 'kim', password_must_change: true };
     vi.mocked(apiJson).mockImplementation(async (path, options) =>
       options?.method === 'POST' ? { password: 'vwxyz-abcde-fghjk-mnpqr' } : path === '/api/roles' ? ROLES : path === '/api/users' ? [lee, kim] : [],
@@ -116,7 +135,7 @@ describe('UsersTab', () => {
 
   it('moves a local account to single sign-on after asking', async () => {
     auth.config = { sso: true, sso_name: 'Okta' };
-    const lee = { id: 'u1', username: 'lee', display_name: 'Lee', email: 'lee@example.test', kind: 'user', role: 'Operator', disabled: false, has_password: true, sso: false, sso_pending: false, locked: false, last_login_at: null };
+    const lee = { id: 'u1', username: 'lee', display_name: 'Lee', email: 'lee@example.test', kind: 'user', roles: ['Operator'], disabled: false, has_password: true, sso: false, sso_pending: false, locked: false, last_login_at: null };
     const noMail = { ...lee, id: 'u2', username: 'kim', email: null };
     const linked = { ...lee, id: 'u3', username: 'ann', has_password: false, sso: true };
     vi.mocked(apiJson).mockImplementation(async (path) => (path === '/api/roles' ? ROLES : path === '/api/users' ? [lee, noMail, linked] : []));

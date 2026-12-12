@@ -27,8 +27,8 @@ const GROUPS = [
   { id: 'g1', name: 'Red team', description: 'Operators', oidc_group: null, members: 1, created_at: '2026-01-01T00:00:00Z' },
   { id: 'g2', name: 'Research', description: '', oidc_group: 'nemesis-research', members: 2, created_at: '2026-01-01T00:00:00Z' },
 ];
-const LEE = { id: 'u1', username: 'lee', display_name: 'Lee', kind: 'user', role: 'Operator', disabled: false, email: 'lee@example.com' };
-const KIM = { id: 'u2', username: 'kim', display_name: '', kind: 'user', role: 'Operator', disabled: false };
+const LEE = { id: 'u1', username: 'lee', display_name: 'Lee', kind: 'user', roles: ['Operator'], disabled: false, email: 'lee@example.com' };
+const KIM = { id: 'u2', username: 'kim', display_name: '', kind: 'user', roles: ['Operator'], disabled: false };
 
 /** @type {{ path: string, method: string, body: any }[]} any: each request has its own body */
 let sent;
@@ -95,13 +95,15 @@ describe('GroupsTab', () => {
   });
 
   it("adds members with the picker, and removes them, on the group's page", async () => {
-    const ANN = { id: 'u3', username: 'ann', display_name: 'Ann', kind: 'service', role: null, disabled: false, email: 'ann@example.com' };
+    const ANN = { id: 'u3', username: 'ann', display_name: 'Ann', kind: 'service', roles: [], disabled: false, email: 'ann@example.com' };
     serve({ '/api/groups': GROUPS, '/api/groups/g1/members': [LEE], '/api/users': [LEE, KIM, ANN] });
     renderGroups('/settings/groups/g1');
     const members = within(await screen.findByRole('region', { name: 'Members' }));
     await members.findByRole('button', { name: 'Remove lee' });
     await userEvent.click(await members.findByRole('button', { name: 'Add members' }));
     const picker = within(screen.getByRole('dialog'));
+    // The search takes the focus, to type a name at once
+    assert.equal(document.activeElement, picker.getByRole('searchbox', { name: 'Search people' }));
     // Only those not in the group yet, searchable by email
     assert.equal(picker.queryByRole('checkbox', { name: 'Lee (lee)' }), null);
     await userEvent.type(picker.getByRole('searchbox', { name: 'Search people' }), 'example.com');
@@ -119,18 +121,23 @@ describe('GroupsTab', () => {
     assert.deepEqual(sent[2], { path: '/api/groups/g1/members/u1', method: 'DELETE', body: undefined });
   });
 
-  it('searches the members of a group', async () => {
-    serve({ '/api/groups': GROUPS, '/api/groups/g1/members': [LEE, KIM], '/api/users': [LEE, KIM] });
+  it('searches the members of a group, showing their system roles', async () => {
+    const kim = { ...KIM, roles: [] };
+    serve({ '/api/groups': GROUPS, '/api/groups/g1/members': [{ ...LEE, roles: ['Admin', 'Operator'] }, kim], '/api/users': [LEE, kim] });
     renderGroups('/settings/groups/g1');
     const lee = /** @type {HTMLElement} */ ((await screen.findByText('lee')).closest('tr'));
-    // Username, display name, kind and email
+    // Username, display name, kind, email and system roles
     within(lee).getByText('Lee');
     within(lee).getByText('User');
     within(lee).getByText('lee@example.com');
+    within(lee).getByText('Admin, Operator');
     await screen.findByText('kim');
     await userEvent.type(screen.getByRole('searchbox', { name: 'Search the members of Red team' }), 'example.com');
     assert.equal(screen.queryByText('kim'), null);
     screen.getByText('lee');
+    await userEvent.clear(screen.getByRole('searchbox', { name: 'Search the members of Red team' }));
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Search the members of Red team' }), 'admin');
+    assert.equal(screen.queryByText('kim'), null);
   });
 
   it('offers no member changes for a group that follows the identity provider', async () => {

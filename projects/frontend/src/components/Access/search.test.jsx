@@ -3,9 +3,11 @@
 import assert from 'node:assert/strict';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, it } from 'vitest';
+import { describe, it, vi } from 'vitest';
 
-import { matchesSearch, NoMatches, SearchBox, useSearch } from './shared';
+import { useState } from 'react';
+
+import { matchesSearch, NoMatches, PickList, SearchBox, useSearch } from './shared';
 
 const ROWS = [
   { name: 'Lee', email: 'lee@example.com', role: 'Operator' },
@@ -49,5 +51,67 @@ describe('SearchBox', () => {
     screen.getByText('Nothing matches “nobody”.');
     await userEvent.keyboard('{Escape}');
     assert.equal(/** @type {HTMLInputElement} */ (box).value, '');
+  });
+});
+
+describe('PickList', () => {
+  const MANY = Array.from({ length: 500 }, (_, i) => ({
+    id: `u${i}`, name: `user${i}`, detail: 'User', label: `user${i}`, search: [`user${i}`],
+  }));
+
+  /** @param {{ onPicked: (ids: string[]) => void }} props */
+  const Picker = ({ onPicked }) => {
+    const [picked, setPicked] = useState(/** @type {string[]} */ ([]));
+    return (
+      <PickList
+        label="Search people" placeholder="Search…" empty="No one to pick." items={MANY} picked={picked}
+        onChange={(ids) => { setPicked(ids); onPicked(ids); }}
+      />
+    );
+  };
+
+  it('focuses its search, scrolls a long list on its own, and narrows and ticks', async () => {
+    const onPicked = vi.fn();
+    render(<Picker onPicked={onPicked} />);
+    const search = screen.getByRole('searchbox', { name: 'Search people' });
+    assert.equal(document.activeElement, search);
+    // Every one is there, in a list of bounded height that scrolls, the search staying above it
+    const list = screen.getByRole('list', { name: '500 to pick from' });
+    assert.equal(list.querySelectorAll('li').length, 500);
+    assert.match(list.className, /max-h-\S+/);
+    assert.match(list.className, /overflow-y-auto/);
+    assert.ok(!list.contains(search));
+    await userEvent.type(search, 'user42');
+    assert.deepEqual(screen.getAllByRole('checkbox').map((box) => box.getAttribute('aria-label')), ['user42', 'user420', 'user421', 'user422', 'user423', 'user424', 'user425', 'user426', 'user427', 'user428', 'user429']);
+    await userEvent.click(screen.getByRole('checkbox', { name: 'user42' }));
+    assert.deepEqual(onPicked.mock.lastCall?.[0], ['u42']);
+  });
+
+  it('chooses one with SINGLE, marking it, each with its description clamped and whole on hover, without the focus', async () => {
+    const long = 'A description long enough to need more than two lines in the list, '.repeat(4);
+    const items = [
+      { id: 'r1', name: 'Operator', detail: long, label: 'Operator', search: ['Operator', long] },
+      { id: 'r2', name: 'Lead', detail: 'Everything', label: 'Lead', search: ['Lead', 'Everything'] },
+    ];
+    const onChange = vi.fn();
+    const { rerender } = render(
+      <PickList single focus={false} label="Search roles" placeholder="Search…" empty="None." items={items} picked={[]} onChange={onChange} />,
+    );
+    assert.notEqual(document.activeElement, screen.getByRole('searchbox', { name: 'Search roles' }));
+    const detail = screen.getByText(long.trim());
+    assert.equal(detail.getAttribute('title'), long);
+    assert.match(detail.className, /line-clamp-2/);
+    await userEvent.click(screen.getByRole('radio', { name: 'Lead' }));
+    assert.deepEqual(onChange.mock.lastCall?.[0], ['r2']);
+    rerender(<PickList single focus={false} label="Search roles" placeholder="Search…" empty="None." items={items} picked={['r2']} onChange={onChange} />);
+    const lead = /** @type {HTMLInputElement} */ (screen.getByRole('radio', { name: 'Lead' }));
+    assert.equal(lead.checked, true);
+    assert.match(/** @type {HTMLElement} */ (lead.closest('li')).className, /bg-blue-50/);
+  });
+
+  it('says so when there is nothing to pick', () => {
+    render(<PickList label="Search people" placeholder="Search…" empty="No one to pick." items={[]} picked={[]} onChange={() => {}} />);
+    screen.getByText('No one to pick.');
+    assert.equal(screen.queryByRole('searchbox'), null);
   });
 });

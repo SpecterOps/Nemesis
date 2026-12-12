@@ -17,6 +17,11 @@ export const labelClass = 'block text-sm font-medium text-gray-700 dark:text-gra
 // The label of a field that must be filled in: a red asterisk after it, drawn by CSS so the label's text (and its
 // name to assistive technology, which hears the field's `required`) stays the same
 export const requiredLabelClass = `${labelClass} after:content-['*'] after:ml-0.5 after:text-red-500`;
+// A long table (grants, history: thousands of rows) scrolls in a box of bounded height under its header, which stays
+// in view; the page around it keeps its size
+export const scrollTableClass =
+  'max-h-[70vh] overflow-auto overscroll-contain rounded-md border border-gray-200 dark:border-gray-700';
+export const stickyHeadClass = 'sticky top-0 z-10 bg-gray-50 dark:bg-gray-800 shadow-[0_1px_0_0] shadow-gray-200 dark:shadow-gray-700';
 export const cellClass = 'px-3 py-2 text-sm text-gray-900 dark:text-gray-100 align-top';
 export const headClass = 'px-3 py-2 text-left text-xs font-medium text-gray-500 dark:text-gray-400';
 export const successClass = 'text-sm text-green-600 dark:text-green-400';
@@ -92,6 +97,20 @@ export const Panel = ({ title, titleExtra, icon: Icon, description, actions, id,
       <div className="mt-4 space-y-3">{children}</div>
     </div>
   </section>
+);
+
+/**
+ * A section's heading inside a Panel (its history), with ICON and DESCRIPTION; ID names it for aria-labelledby.
+ * @param {{ id: string, icon: import('react').ElementType, title?: string, description: string }} props
+ */
+export const HistoryHeading = ({ id, icon: Icon, title = 'History', description }) => (
+  <div>
+    <h4 id={id} className="flex items-center gap-2 text-base font-semibold text-gray-900 dark:text-gray-100">
+      <Icon className="w-4 h-4 text-gray-500 dark:text-gray-400" aria-hidden="true" />
+      {title}
+    </h4>
+    <p className="text-sm text-gray-500 dark:text-gray-400">{description}</p>
+  </div>
 );
 
 /**
@@ -292,11 +311,11 @@ export function useSearch(rows, fields) {
 /**
  * The row above a list: its search box, named LABEL (e.g. "Search accounts"), with a button to clear it and, while
  * something is typed, how many of TOTAL rows match; ACTION (the list's Add button) at the right. The search box only
- * shows once there is something to search.
+ * shows once there is something to search. AUTOFOCUS: take the focus when it appears (a picker in a dialog).
  * @param {{ label: string, query: string, onChange: (query: string) => void, shown: number, total: number,
- *   placeholder?: string, action?: import('react').ReactNode, className?: string }} props
+ *   placeholder?: string, action?: import('react').ReactNode, className?: string, autoFocus?: boolean }} props
  */
-export const SearchBox = ({ label, query, onChange, shown, total, placeholder, action, className = '' }) => {
+export const SearchBox = ({ label, query, onChange, shown, total, placeholder, action, className = '', autoFocus = false }) => {
   if (total === 0 && !action) return null;
   return (
     <div className={`flex flex-wrap items-center gap-3 ${className}`}>
@@ -306,9 +325,15 @@ export const SearchBox = ({ label, query, onChange, shown, total, placeholder, a
           <input
             type="search"
             aria-label={label}
+            // eslint-disable-next-line jsx-a11y/no-autofocus -- only in a picker the user just opened to find someone
+            autoFocus={autoFocus}
             value={query}
             onChange={(e) => onChange(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Escape' && query) { e.stopPropagation(); onChange(''); } }}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && query) { e.stopPropagation(); onChange(''); }
+              // It filters as one types: Enter mustn't submit the form it is in (a picker in a dialog's form)
+              if (e.key === 'Enter') e.preventDefault();
+            }}
             placeholder={placeholder ?? `${label}…`}
             className={`${inputClass} pl-9 pr-9 text-sm [&::-webkit-search-cancel-button]:hidden`}
           />
@@ -336,3 +361,66 @@ export const SearchBox = ({ label, query, onChange, shown, total, placeholder, a
 export const NoMatches = ({ query }) => (
   <p className="py-3 text-sm text-gray-500 dark:text-gray-400">Nothing matches &ldquo;{query.trim()}&rdquo;.</p>
 );
+
+/**
+ * Something a PickList offers: NAME in bold, ASIDE after it (a display name), DETAIL below (its kind, an email, a
+ * description: two lines at most, all of it on hover); LABEL names its tick box, SEARCH the texts it is found by.
+ * @typedef {{ id: string, name: string, aside?: string, detail: string, label: string,
+ *   search: (string | false | null | undefined)[] }} PickItem
+ */
+
+/**
+ * Pick ITEMS in a dialog: a search box, named LABEL, over the list of them, which scrolls by itself when long.
+ * PICKED: the ids picked. Any number are ticked, or with SINGLE one is chosen. FOCUS: the search takes the focus
+ * (the dialog's first job). EMPTY: what it says when there is nothing to pick. RENDERACTION: a control beside each item
+ * (outside its tick box's label), such as a button to see more of it.
+ * @param {{ label: string, placeholder: string, items: PickItem[], picked: string[], onChange: (ids: string[]) => void,
+ *   empty: string, single?: boolean, focus?: boolean, renderAction?: (item: PickItem) => import('react').ReactNode }} props
+ */
+export const PickList = ({ label, placeholder, items, picked, onChange, empty, single = false, focus = true, renderAction }) => {
+  const search = useSearch(items, (item) => item.search);
+  if (items.length === 0) return <p className="text-sm text-gray-600 dark:text-gray-400">{empty}</p>;
+  /** @param {string} id @param {boolean} on */
+  const toggle = (id, on) => {
+    if (single) onChange([id]);
+    else onChange(on ? [...picked, id] : picked.filter((x) => x !== id));
+  };
+  return (
+    <>
+      <SearchBox
+        // eslint-disable-next-line jsx-a11y/no-autofocus -- the user opened the picker to find something in it
+        label={label} placeholder={placeholder} autoFocus={focus}
+        query={search.query} onChange={search.setQuery} shown={search.shown.length} total={items.length}
+      />
+      {search.query.trim() && search.shown.length === 0 && <NoMatches query={search.query} />}
+      {/* Scrolls on its own, under the search, however many there are; at most ~10 rows tall so the rest of the
+          dialog stays in view */}
+      <ul
+        aria-label={`${items.length} to pick from`}
+        className="max-h-[min(40vh,26rem)] overflow-y-auto overscroll-contain divide-y divide-gray-200 dark:divide-gray-700 rounded-md border border-gray-200 dark:border-gray-700"
+      >
+        {search.shown.map((item) => {
+          const on = picked.includes(item.id);
+          return (
+            <li key={item.id} className={`flex items-center ${on ? 'bg-blue-50 dark:bg-blue-900/30' : 'hover:bg-gray-50 dark:hover:bg-gray-700/50'}`}>
+              <label className="flex min-w-0 flex-1 items-center gap-3 px-3 py-2 cursor-pointer">
+                <input
+                  type={single ? 'radio' : 'checkbox'} name={single ? label : undefined} checked={on}
+                  onChange={(e) => toggle(item.id, e.target.checked)} aria-label={item.label}
+                />
+                <span className="min-w-0 flex-1 text-sm text-gray-900 dark:text-gray-100">
+                  <span className="font-medium">{item.name}</span>
+                  {item.aside && item.aside !== item.name && <span className="text-gray-600 dark:text-gray-400"> · {item.aside}</span>}
+                  {item.detail && (
+                    <span title={item.detail} className="block text-xs text-gray-500 dark:text-gray-400 line-clamp-2">{item.detail}</span>
+                  )}
+                </span>
+              </label>
+              {renderAction && <div className="shrink-0 pr-3">{renderAction(item)}</div>}
+            </li>
+          );
+        })}
+      </ul>
+    </>
+  );
+};

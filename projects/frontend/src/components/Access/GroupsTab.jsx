@@ -9,9 +9,9 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useUser } from '@/contexts/UserContext';
 import { apiJson } from '@/utils/api';
 
-import { GROUPS_PATH, groupSettingsPath, personLabel } from './access';
+import { GROUPS_PATH, groupSettingsPath, personItem, personLabel } from './access';
 import {
-  Badge, Button, cellClass, headClass, inputClass, labelClass, NoMatches, Panel, requiredLabelClass, SearchBox, useAction,
+  Badge, Button, cellClass, headClass, inputClass, labelClass, NoMatches, Panel, PickList, requiredLabelClass, SearchBox, useAction,
   useConfirm, useRows, useSearch,
 } from './shared';
 
@@ -191,9 +191,6 @@ const GroupDetails = ({ group, onSaved }) => {
 const MemberPicker = ({ group, candidates, onAdd, onClose, error }) => {
   const [picked, setPicked] = useState(/** @type {string[]} */ ([]));
   const [busy, setBusy] = useState(false);
-  const search = useSearch(candidates, (p) => [p.username, p.display_name, p.email, p.kind === 'service' ? 'service account' : 'user']);
-  /** @param {string} id @param {boolean} on */
-  const toggle = (id, on) => setPicked(on ? [...picked, id] : picked.filter((x) => x !== id));
   const add = async () => {
     setBusy(true);
     const ok = await onAdd(picked);
@@ -207,33 +204,10 @@ const MemberPicker = ({ group, candidates, onAdd, onClose, error }) => {
           <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">Add members to {group.name}</h2>
           <p className="text-sm text-gray-500 dark:text-gray-400">Find people by username, name or email, and tick the ones to add.</p>
         </div>
-        {candidates.length === 0 ? (
-          <p className="text-sm text-gray-600 dark:text-gray-400">Everyone is already a member.</p>
-        ) : (
-          <>
-            <SearchBox
-              label="Search people" placeholder="Search by username, name or email…"
-              query={search.query} onChange={search.setQuery} shown={search.shown.length} total={candidates.length}
-            />
-            {search.query.trim() && search.shown.length === 0 && <NoMatches query={search.query} />}
-            <ul className="max-h-[50vh] overflow-y-auto divide-y divide-gray-200 dark:divide-gray-700 rounded-md border border-gray-200 dark:border-gray-700">
-              {search.shown.map((p) => (
-                <li key={p.id}>
-                  <label className="flex items-center gap-3 px-3 py-2 cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-700/50">
-                    <input type="checkbox" checked={picked.includes(p.id)} onChange={(e) => toggle(p.id, e.target.checked)} aria-label={personLabel(p)} />
-                    <span className="min-w-0 flex-1 text-sm text-gray-900 dark:text-gray-100">
-                      <span className="font-medium">{p.username}</span>
-                      {p.display_name && p.display_name !== p.username && <span className="text-gray-600 dark:text-gray-400"> · {p.display_name}</span>}
-                      <span className="block text-xs text-gray-500 dark:text-gray-400">
-                        {[p.kind === 'service' ? 'Service account' : 'User', p.email].filter(Boolean).join(' · ')}
-                      </span>
-                    </span>
-                  </label>
-                </li>
-              ))}
-            </ul>
-          </>
-        )}
+        <PickList
+          label="Search people" placeholder="Search by username, name or email…" empty="Everyone is already a member."
+          items={candidates.map((p) => personItem(p))} picked={picked} onChange={setPicked}
+        />
         {error && <ErrorNotice message={error.message} details={error.details} />}
         <div className="flex items-center justify-end gap-2 pt-3 border-t border-gray-200 dark:border-gray-700">
           {picked.length > 0 && <span className="mr-auto text-sm text-gray-600 dark:text-gray-400">{picked.length} selected</span>}
@@ -261,7 +235,7 @@ const GroupMembers = ({ group, onChange }) => {
   const action = useAction();
   const confirm = useConfirm();
   const rows = /** @type {Member[]} */ (members.rows);
-  const search = useSearch(rows, (m) => [m.username, m.display_name, m.email, m.kind === 'service' ? 'service account' : 'user']);
+  const search = useSearch(rows, (m) => [m.username, m.display_name, m.email, m.kind === 'service' ? 'service account' : 'user', ...(m.roles ?? [])]);
   const memberIds = new Set(rows.map((m) => m.id));
   const candidates = /** @type {Person[]} */ (accounts.rows).filter((p) => !memberIds.has(p.id) && !p.disabled);
 
@@ -317,6 +291,7 @@ const GroupMembers = ({ group, onChange }) => {
                 <th className={headClass}>Display name</th>
                 <th className={headClass}>Kind</th>
                 <th className={headClass}>Email</th>
+                <th className={headClass}>System roles</th>
                 <th className={headClass}><span className="sr-only">Actions</span></th>
               </tr>
             </thead>
@@ -330,6 +305,8 @@ const GroupMembers = ({ group, onChange }) => {
                   <td className={cellClass}>{m.display_name || '—'}</td>
                   <td className={cellClass}>{m.kind === 'service' ? 'Service account' : 'User'}</td>
                   <td className={cellClass}>{m.email || '—'}</td>
+                  {/* Held now, directly or through any group */}
+                  <td className={cellClass}>{m.roles?.length ? m.roles.join(', ') : '—'}</td>
                   <td className={`${cellClass} text-right`}>
                     {!synced && (
                       <Button size="sm" kind="subtleDanger" disabled={action.busy} onClick={() => void remove(m)} aria-label={`Remove ${m.username}`}>
