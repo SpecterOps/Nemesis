@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
+from uuid import UUID
 
 import pytest
 from nemesis_cli.c2_download_state import PermanentDownloadError
@@ -15,6 +16,9 @@ from nemesis_cli.cobaltstrike_connector.download_processor import CobaltStrikeDo
 from nemesis_cli.nemesis_client import PreviewUploadResult
 from nemesis_cli.stage1_connector.download_processor import OutflankDownloadProcessor
 from nemesis_cli.stage1_connector.outflankc2_client import Download as OutflankDownload
+
+PROJECT_ID = UUID("6d4f2c1e-8b3a-4f5d-9e7c-1a2b3c4d5e6f")
+
 
 UNSAFE_IDS = ["..", ".", "../etc/passwd", "/etc/passwd", "a/b", "a\\b", "", "x\x00y", "evil\n", None, 5]
 
@@ -85,7 +89,7 @@ def outflank_dir_processor(tmp_path):
     downloads = tmp_path / "downloads"
     downloads.mkdir()
     client = preview_client()
-    processor = OutflankDownloadProcessor(tmp_path / "db", client, "proj", outflank_downloads_dir_path=downloads)
+    processor = OutflankDownloadProcessor(tmp_path / "db", client, PROJECT_ID, outflank_downloads_dir_path=downloads)
     try:
         yield processor, client, downloads
     finally:
@@ -150,7 +154,7 @@ async def test_outflank_api_mode_rejects_unsafe_uid_before_mkstemp(tmp_path, mon
     outflank.download_file = AsyncMock(return_value=True)
     mkstemp = MagicMock(side_effect=AssertionError("mkstemp must not be called"))
     monkeypatch.setattr(tempfile, "mkstemp", mkstemp)
-    processor = OutflankDownloadProcessor(tmp_path / "db", preview_client(), "proj", outflank=outflank)
+    processor = OutflankDownloadProcessor(tmp_path / "db", preview_client(), PROJECT_ID, outflank=outflank)
     try:
         with pytest.raises(PermanentDownloadError):
             await processor._download_from_c2(outflank_download("../../etc/cron.d/x"))
@@ -171,7 +175,7 @@ async def test_outflank_api_mode_valid_uid_uses_temp_dir(tmp_path):
     outflank = MagicMock()
     outflank.download_file = AsyncMock(side_effect=fake_download)
     client = preview_client()
-    processor = OutflankDownloadProcessor(tmp_path / "db", client, "proj", outflank=outflank)
+    processor = OutflankDownloadProcessor(tmp_path / "db", client, PROJECT_ID, outflank=outflank)
     try:
         await processor.process_outflank_download(
             outflank_download("abc-123"), SimpleNamespace(hostname="ws01", uid="implant-1")
@@ -191,7 +195,7 @@ async def test_outflank_api_mode_valid_uid_uses_temp_dir(tmp_path):
 def cs_processor(tmp_path):
     cobalt_strike = MagicMock()
     client = preview_client()
-    processor = CobaltStrikeDownloadProcessor(tmp_path / "db", client, "proj", cobalt_strike=cobalt_strike)
+    processor = CobaltStrikeDownloadProcessor(tmp_path / "db", client, PROJECT_ID, cobalt_strike=cobalt_strike)
     try:
         yield processor, client, cobalt_strike
     finally:

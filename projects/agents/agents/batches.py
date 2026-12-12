@@ -9,10 +9,10 @@
     an explicit `finding_ids` list.
   A list matches any of its values; the fields given must all match. An explicit list takes no filter beside it.
   Agents with other input kinds can't be batched (SelectionError).
-- **As the starter, in their active project.** The selection is one query with the starter named as the caller
-  (runs.name_caller, as common.auth.access.file_visible does), so it matches only items in the batch's project that
-  `auth.current_projects()` gives the starter within their token's limit. Explicit ids outside it, or that don't
-  exist, are left out and only counted (`not_visible`).
+- **As the starter, in one project.** The route names the batch's project (the project the caller works in: main.working_project) and checks
+  that the starter may run the agent and open its items there (files:View or findings:View); the selection is one
+  query over that project's items only. Explicit ids outside it, or that don't exist, are left out and only counted
+  (`not_visible`).
 - **Preview and create** count with the same statement: items with a `succeeded` run of this agent are skipped
   unless `rerun`. Create refuses above AGENT_MAX_BATCH_SIZE (BatchTooLarge) and with nothing to run (NothingToRun),
   and otherwise writes the batch and its runs in one transaction: `trigger_type` batch, `trigger_key`
@@ -41,8 +41,9 @@ from agents.definitions import AgentDefinition, InputKind, effective_limits
 from agents.dispatcher import FINDING_FILTER
 from agents.hooks import CancelledRun
 from agents.litellm_startup import litellm_auth_headers
-from agents.runs import PRIORITY_BATCH, name_caller
+from agents.runs import PRIORITY_BATCH, VISIBLE_RUN, held_pairs
 from agents.settings import LlmSettings, RuntimeSettings
+from common.auth.permissions import Permission
 from common.auth.principal import Principal
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
@@ -149,11 +150,11 @@ def parse_selection(defn: AgentDefinition, raw: Any) -> Selection:
     return selection
 
 
-# --- the selection as SQL: the items of the batch's project the caller (named first) can see ---
+# --- the selection as SQL: the items of the batch's project (the route checked the caller may open them there) ---
 
 _FILES: LiteralString = """
     FROM files_enriched e
-    WHERE e.project = %(project)s AND e.project = ANY (auth.current_projects())
+    WHERE e.project_id = %(project_id)s
       AND (%(ids)s::uuid[] IS NULL OR e.object_id = ANY (%(ids)s::uuid[]))
       AND (%(source)s::text IS NULL OR e.source = %(source)s)
       AND (%(path_prefix)s::text IS NULL OR starts_with(e.path, %(path_prefix)s))
@@ -161,7 +162,7 @@ _FILES: LiteralString = """
            OR lower(ltrim(e.extension, '.')) = ANY (%(extensions)s::text[]))
       AND (cardinality(%(mime_types)s::text[]) = 0 OR lower(e.mime_type) = ANY (%(mime_types)s::text[]))
       AND (cardinality(%(tags)s::text[]) = 0 OR e.file_tags && %(tags)s::text[])
-      AND (%(has_findings)s::boolean IS NULL OR (e.findings_count > 0) = %(has_findings)s)
+      AND (%(has_findings)s::boolean IS NULL OR (e.findings_total > 0) = %(has_findings)s)
 """
 _FILE_DONE: LiteralString = """EXISTS (
     SELECT 1 FROM agent_runs d WHERE d.agent_name = %(agent)s AND d.object_id = e.object_id AND d.status = 'succeeded')"""
@@ -169,7 +170,7 @@ _FILE_DONE: LiteralString = """EXISTS (
 _FINDINGS: LiteralString = (
     """
     FROM findings f JOIN files_enriched e ON e.object_id = f.object_id
-    WHERE e.project = %(project)s AND e.project = ANY (auth.current_projects())
+    WHERE e.project_id = %(project_id)s
       AND (%(ids)s::bigint[] IS NULL OR f.finding_id = ANY (%(ids)s::bigint[]))
       AND (%(source)s::text IS NULL OR e.source = %(source)s)
       AND (cardinality(%(triage_values)s::text[]) = 0 OR f.triage_value = ANY (%(triage_values)s::text[]))
@@ -197,7 +198,7 @@ _COUNT_FINDINGS: LiteralString = (
 _INSERT_COLUMNS: LiteralString = """
     INSERT INTO agent_runs (
         agent_name, definition_snapshot, trigger_type, trigger_key, batch_id, started_by, principal_user_id,
-        token_projects, project, object_id, finding_id, input, max_attempts, priority
+        token_project_ids, project_id, object_id, finding_id, input, max_attempts, priority
     )
 """
 _ON_CONFLICT: LiteralString = """
@@ -208,7 +209,8 @@ _INSERT_FILES: LiteralString = (
     _INSERT_COLUMNS
     + """
     SELECT %(agent)s::text, %(snapshot)s::jsonb, 'batch', 'batch:' || %(batch_id)s::text || ':' || e.object_id::text,
-           %(batch_id)s::uuid, %(started_by)s::text, %(principal_user_id)s::uuid, %(token_projects)s::text[], e.project,
+           %(batch_id)s::uuid, %(started_by)s::text, %(principal_user_id)s::uuid, %(token_project_ids)s::uuid[],
+           e.project_id,
            e.object_id, NULL::bigint, %(input)s::jsonb, %(max_attempts)s::int, %(priority)s::smallint
     """  # noqa: S608  # LiteralString parts; values are parameters
     + _FILES
@@ -221,7 +223,8 @@ _INSERT_FINDINGS: LiteralString = (
     _INSERT_COLUMNS
     + """
     SELECT %(agent)s::text, %(snapshot)s::jsonb, 'batch', 'batch:' || %(batch_id)s::text || ':' || f.finding_id::text,
-           %(batch_id)s::uuid, %(started_by)s::text, %(principal_user_id)s::uuid, %(token_projects)s::text[], e.project,
+           %(batch_id)s::uuid, %(started_by)s::text, %(principal_user_id)s::uuid, %(token_project_ids)s::uuid[],
+           e.project_id,
            NULL::uuid, f.finding_id, %(input)s::jsonb || jsonb_build_object('finding_id', f.finding_id),
            %(max_attempts)s::int, %(priority)s::smallint
     """  # noqa: S608  # LiteralString parts; values are parameters
@@ -233,8 +236,9 @@ _INSERT_FINDINGS: LiteralString = (
 )
 
 _INSERT_BATCH: LiteralString = """
-    INSERT INTO agent_batches (agent_name, started_by, principal_user_id, token_projects, project, selection)
-    VALUES (%(agent)s, %(started_by)s, %(principal_user_id)s, %(token_projects)s::text[], %(project)s, %(selection)s)
+    INSERT INTO agent_batches (agent_name, started_by, principal_user_id, token_project_ids, project_id, selection)
+    VALUES (%(agent)s, %(started_by)s, %(principal_user_id)s, %(token_project_ids)s::uuid[], %(project_id)s,
+            %(selection)s)
     RETURNING id
 """
 
@@ -243,11 +247,11 @@ def _unique(values: list[Any] | None) -> list[Any] | None:
     return sorted(set(values)) if values is not None else None
 
 
-def _params(defn: AgentDefinition, project: str, selection: Selection) -> dict[str, Any]:
+def _params(defn: AgentDefinition, project_id: UUID, selection: Selection) -> dict[str, Any]:
     if isinstance(selection, FileSelection):
         return {
             "agent": defn.name,
-            "project": project,
+            "project_id": project_id,
             "ids": _unique(selection.object_ids),
             "source": selection.source,
             "path_prefix": selection.path_prefix,
@@ -258,7 +262,7 @@ def _params(defn: AgentDefinition, project: str, selection: Selection) -> dict[s
         }
     return {
         "agent": defn.name,
-        "project": project,
+        "project_id": project_id,
         "ids": _unique(selection.finding_ids),
         "source": selection.source,
         "categories": sorted(set(selection.categories)),
@@ -306,27 +310,18 @@ class NothingToRun(BatchRefused):
     pass
 
 
-async def project_visible(conn: AsyncConnection, principal: Principal, project: str) -> bool:
-    """Whether PROJECT is one of PRINCIPAL's projects, within its token's limit."""
-    async with conn.transaction():
-        await name_caller(conn, principal)
-        cur = await conn.execute("SELECT %s = ANY (auth.current_projects())", (project,))
-        row = await cur.fetchone()
-    return bool(row and row[0])
-
-
 async def _plan(
     conn: AsyncConnection,
     defn: AgentDefinition,
-    project: str,
+    project_id: UUID,
     selection: Selection,
     *,
     rerun: bool,
     max_batch_size: int,
 ) -> Plan:
-    """Count what SELECTION matches, in a transaction that has named the caller."""
+    """Count what SELECTION matches in project PROJECT_ID."""
     query = _COUNT_FILES if isinstance(selection, FileSelection) else _COUNT_FINDINGS
-    cur = await conn.execute(query, _params(defn, project, selection))
+    cur = await conn.execute(query, _params(defn, project_id, selection))
     row = await cur.fetchone()
     matched, done = (row[0], row[1]) if row else (0, 0)
     skipped = 0 if rerun else done
@@ -346,16 +341,13 @@ async def preview(
     conn: AsyncConnection,
     defn: AgentDefinition,
     settings: RuntimeSettings,
-    principal: Principal,
-    project: str,
+    project_id: UUID,
     selection: Selection,
     *,
     rerun: bool = False,
 ) -> Plan:
-    """What creating this batch would do, acting as PRINCIPAL in PROJECT: nothing is written."""
-    async with conn.transaction():
-        await name_caller(conn, principal)
-        return await _plan(conn, defn, project, selection, rerun=rerun, max_batch_size=settings.agent_max_batch_size)
+    """What creating this batch would do in project PROJECT_ID: nothing is written."""
+    return await _plan(conn, defn, project_id, selection, rerun=rerun, max_batch_size=settings.agent_max_batch_size)
 
 
 @dataclass(frozen=True)
@@ -370,19 +362,19 @@ async def create(
     defn: AgentDefinition,
     settings: RuntimeSettings,
     principal: Principal,
-    project: str,
+    project_id: UUID,
     selection: Selection,
     *,
     input: dict[str, Any],  # noqa: A002  (what every run's input holds besides its item)
     rerun: bool = False,
 ) -> Created:
-    """Create the batch and its queued runs in one transaction, acting as PRINCIPAL in PROJECT; wake the worker.
+    """Create the batch and its queued runs in one transaction, acting as PRINCIPAL in project PROJECT_ID; wake the
+    worker.
     BatchTooLarge above AGENT_MAX_BATCH_SIZE and NothingToRun with no run to create, both before anything is written."""
     cap = settings.agent_max_batch_size
-    params = _params(defn, project, selection)
+    params = _params(defn, project_id, selection)
     async with conn.transaction():  # a refusal raised inside rolls it back
-        await name_caller(conn, principal)
-        plan = await _plan(conn, defn, project, selection, rerun=rerun, max_batch_size=cap)
+        plan = await _plan(conn, defn, project_id, selection, rerun=rerun, max_batch_size=cap)
         if plan.over_limit:
             raise BatchTooLarge(
                 f"The selection would start {plan.would_create} runs, more than one batch may "
@@ -391,15 +383,15 @@ async def create(
             )
         if plan.would_create == 0:
             raise NothingToRun("Nothing to run: no item the selection matches needs a run", plan)
-        token_projects = list(principal.token_projects) if principal.token_projects is not None else None
+        token_project_ids = list(principal.token_project_ids) if principal.token_project_ids is not None else None
         cur = await conn.execute(
             _INSERT_BATCH,
             {
                 "agent": defn.name,
                 "started_by": principal.username,
                 "principal_user_id": principal.user_id,
-                "token_projects": token_projects,
-                "project": project,
+                "token_project_ids": token_project_ids,
+                "project_id": project_id,
                 "selection": Jsonb({**selection.stored(), "rerun": rerun}),
             },
         )
@@ -415,7 +407,7 @@ async def create(
                 "batch_id": batch_id,
                 "started_by": principal.username,
                 "principal_user_id": principal.user_id,
-                "token_projects": token_projects,
+                "token_project_ids": token_project_ids,
                 "input": Jsonb(input),
                 "max_attempts": effective_limits(defn, settings).max_attempts,
                 "priority": PRIORITY_BATCH,
@@ -444,10 +436,21 @@ _COUNTS: LiteralString = """
     count(*) FILTER (WHERE r.status = 'skipped') AS skipped
 """
 
-# A batch the caller (named first) may see: its project is one of theirs, within their token's limit
+# The permissions that start an agent's runs: a batch (its status and counts, none of its runs' content) is visible to
+# those who hold one of them in its project
+RUN_PERMISSIONS: tuple[Permission, ...] = (Permission.ASSISTANTS_RUN_ANALYSIS, Permission.ASSISTANTS_RUN_TRIAGE)
+
+
+def run_projects(principal: Principal) -> list[UUID]:
+    """The projects PRINCIPAL's request may reach where they may run agents (any of RUN_PERMISSIONS)."""
+    return sorted({project_id for permission in RUN_PERMISSIONS for project_id in principal.projects_with(permission)})
+
+
+# A batch the caller may see: its project is one where they may run agents (%(projects)s: run_projects)
 _BATCHES: LiteralString = (
     """
-    SELECT b.id, b.agent_name, b.started_by, b.principal_user_id, b.token_projects, b.project, b.selection, b.total,
+    SELECT b.id, b.agent_name, b.started_by, b.principal_user_id, b.token_project_ids, b.project_id, b.selection,
+           b.total,
            b.status AS stored_status, b.created_at, d.name IS NOT NULL AS agent_exists, d.enabled AS agent_enabled,
            d.paused_reason AS agent_paused_reason, c.*
     FROM agent_batches b
@@ -455,7 +458,7 @@ _BATCHES: LiteralString = (
     CROSS JOIN LATERAL (SELECT """  # noqa: S608  # LiteralString parts; values are parameters
     + _COUNTS
     + """ FROM agent_runs r WHERE r.batch_id = b.id) c
-    WHERE b.project = ANY (auth.current_projects())
+    WHERE b.project_id = ANY (%(projects)s::uuid[])
 """
 )
 
@@ -481,12 +484,16 @@ _LIST: LiteralString = (
 """
 )
 
-_FAILURES: LiteralString = """
+_FAILURES: LiteralString = (
+    """
     SELECT id AS run_id, status, error_kind, left(error, %(chars)s) AS error, object_id, finding_id, finished_at
-    FROM agent_runs WHERE batch_id = %(id)s AND status IN ('failed', 'budget_exceeded')
+    FROM agent_runs r WHERE batch_id = %(id)s AND status IN ('failed', 'budget_exceeded') AND """  # noqa: S608
+    + VISIBLE_RUN
+    + """
     ORDER BY finished_at, id
     LIMIT %(limit)s
 """
+)
 
 
 def _view(row: dict[str, Any], global_pause: str | None) -> dict[str, Any]:
@@ -521,6 +528,7 @@ async def list_batches(
     """The batches PRINCIPAL may see, newest first, with their status (GLOBAL_PAUSE: why every agent is paused, or
     None) and their runs counted by status."""
     params = {
+        "projects": run_projects(principal),
         "globally_paused": global_pause is not None,
         "agent": agent,
         "status": status,
@@ -528,11 +536,9 @@ async def list_batches(
         "limit": max(1, min(limit, 500)),
         "offset": max(0, offset),
     }
-    async with conn.transaction():
-        await name_caller(conn, principal)
-        async with conn.cursor(row_factory=dict_row) as cur:
-            await cur.execute(_LIST, params)
-            rows = await cur.fetchall()
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(_LIST, params)
+        rows = await cur.fetchall()
     return [_view(row, global_pause) for row in rows]
 
 
@@ -545,7 +551,9 @@ async def get_batch(
         return None
     batch = found[0]
     async with conn.cursor(row_factory=dict_row) as cur:
-        await cur.execute(_FAILURES, {"id": batch_id, "chars": MAX_ERROR_CHARS, "limit": MAX_FAILURES_SHOWN})
+        await cur.execute(
+            _FAILURES, {**held_pairs(principal), "id": batch_id, "chars": MAX_ERROR_CHARS, "limit": MAX_FAILURES_SHOWN}
+        )
         batch["failures"] = await cur.fetchall()
     return batch
 
@@ -565,14 +573,14 @@ class AlreadyEnded(ValueError):
 
 _LOCK_BATCH: LiteralString = """
     SELECT b.status FROM agent_batches b
-    WHERE b.id = %(id)s AND b.project = ANY (auth.current_projects())
+    WHERE b.id = %(id)s AND b.project_id = ANY (%(projects)s::uuid[])
     FOR UPDATE
 """
 
 _CANCEL_QUEUED: LiteralString = """
     UPDATE agent_runs SET status = 'cancelled', finished_at = CURRENT_TIMESTAMP
     WHERE batch_id = %(id)s AND status = 'queued'
-    RETURNING id, agent_name, definition_snapshot, finding_id, object_id
+    RETURNING id, agent_name, definition_snapshot, project_id, finding_id, object_id
 """
 
 
@@ -589,8 +597,7 @@ async def cancel(conn: AsyncConnection, principal: Principal, batch_id: UUID) ->
     """Cancel BATCH_ID: its queued runs are cancelled, its running ones finish, and it is `cancelled`. None when
     PRINCIPAL may not see it; AlreadyEnded when it was cancelled or has nothing queued or running."""
     async with conn.transaction():
-        await name_caller(conn, principal)
-        cur = await conn.execute(_LOCK_BATCH, {"id": batch_id})
+        cur = await conn.execute(_LOCK_BATCH, {"id": batch_id, "projects": run_projects(principal)})
         row = await cur.fetchone()
         if row is None:
             return None

@@ -5,6 +5,7 @@ and checks they make the same calls and leave the same .env.
 """
 
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -13,6 +14,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+import yaml
 from nemesis_cli.ctl import daprpki, deploy, devwatch, envfile, health, registry, sizing, tlscert
 from nemesis_cli.ctl.config import PROFILES
 from nemesis_cli.version import cli_version
@@ -63,6 +65,11 @@ class Deployment:
     # The OCR languages service (its compose profile): start runs it only when OCR is on and TIKA_OCR_LANGUAGES names a
     # language other than English; stop, clean and the other commands always include it
     ocr_languages: bool = True
+    # start/stop/clean: only these services (the names given, then, once the Controller has checked them, with their
+    # companions: see select_services); empty for every service
+    services: tuple[str, ...] = ()
+    # start dev only: web-api writes an account per role, its name as its password (NEMESIS_DEV_ACCOUNTS)
+    seed: bool = False
 
     @property
     def builds(self) -> bool:
@@ -105,6 +112,8 @@ def compose_base_args(d: Deployment, *, for_build: bool) -> tuple[dict[str, str]
     if "llm" in d.profiles:
         env["NEMESIS_LLM"] = "enabled"
         argv += ["--profile", "llm"]
+    if d.seed:
+        env["NEMESIS_DEV_ACCOUNTS"] = "true"
     if d.seaweedfs:
         argv += ["--profile", "seaweedfs"]
     if d.pii_model:
@@ -121,22 +130,69 @@ def compose_base_args(d: Deployment, *, for_build: bool) -> tuple[dict[str, str]
     return env, argv
 
 
+def action_base_args(action: str, d: Deployment) -> tuple[dict[str, str], list[str]]:
+    """compose_base_args for ACTION: a prod build+start adds the production build file."""
+    return compose_base_args(d, for_build=action == "start" and d.environment == "prod" and d.build)
+
+
 def compose_command(action: str, d: Deployment) -> tuple[dict[str, str], list[str]]:
-    """The main docker compose command for ACTION (start/stop/clean)."""
-    env, argv = compose_base_args(d, for_build=action == "start" and d.environment == "prod" and d.build)
+    """The main docker compose command for ACTION (start/stop/clean), for every service or only d.services."""
+    env, argv = action_base_args(action, d)
+    services = list(d.services)
     # --remove-orphans: containers of services these compose files don't define go too, such as file-enrichment
-    # replicas an earlier start ran (with more replicas, or whose override file is gone)
+    # replicas an earlier start ran (with more replicas, or whose override file is gone). Not when only some services
+    # are named: those commands leave every other container alone.
+    orphans = [] if services else ["--remove-orphans"]
     if action == "start":
         argv += ["up", "--build", "-d"] if d.builds else ["up", "-d"]
-        argv += ["--remove-orphans"]
+        argv += [*orphans, *services]
     elif action == "stop":
-        argv += ["down", "--remove-orphans"]
+        argv += ["down", *orphans, *services]
+    elif action == "clean" and services:
+        # Their containers and anonymous volumes; Controller.clean then removes the named volumes only they use
+        # (`down --volumes SERVICE` would remove every volume of the services it depends on as well)
+        argv += ["rm", "--stop", "--force", "--volumes", *services]
     elif action == "clean":
         # --volumes removes the named volumes defined in the compose file
         argv += ["down", "--volumes", "--remove-orphans"]
     else:
         raise ValueError(f"unknown action {action!r}")
     return env, argv
+
+
+def select_services(named: Sequence[str], defined: Sequence[str]) -> list[str]:
+    """Each of NAMED followed by its companions, in the order compose lists DEFINED: its Dapr sidecar (NAME-dapr),
+    which runs in its network namespace (network_mode: service:NAME) and must be recreated and stopped with it, and
+    its replicas with theirs (NAME-2, NAME-2-dapr, ...: file-enrichment's). Unknown names raise CtlError listing the
+    valid ones (like tools/nemesis-ctl.sh select_services)."""
+    if unknown := [name for name in named if name not in defined]:
+        raise CtlError(
+            f"Unknown service(s): {', '.join(unknown)}. The services of this environment and profiles (a profile's "
+            f"services need its flag, e.g. --monitoring): {', '.join(sorted(defined))}"
+        )
+    selected: list[str] = []
+    for name in named:
+        companion = re.compile(rf"{re.escape(name)}(?:-[0-9]+)?-dapr|{re.escape(name)}-[0-9]+")
+        for service in [name, *(s for s in defined if companion.fullmatch(s))]:
+            if service not in selected:
+                selected.append(service)
+    return selected
+
+
+def owned_volumes(config: Mapping, services: Sequence[str]) -> list[str]:
+    """The named volumes (their full names, sorted) that only SERVICES use, of every service in CONFIG (`docker
+    compose config` with every profile); external volumes and those no service uses are left out."""
+    users: dict[str, set[str]] = {}
+    for service, spec in (config.get("services") or {}).items():
+        for mount in (spec or {}).get("volumes") or []:
+            if isinstance(mount, Mapping) and mount.get("type") == "volume" and mount.get("source"):
+                users.setdefault(str(mount["source"]), set()).add(str(service))
+    owned = []
+    for key, spec in (config.get("volumes") or {}).items():
+        spec = spec or {}
+        if not spec.get("external") and key in users and users[key] <= set(services):
+            owned.append(str(spec.get("name") or key))
+    return sorted(owned)
 
 
 def format_command(env: Mapping[str, str], argv: Sequence[str]) -> str:
@@ -356,6 +412,37 @@ class Controller:
         if version.is_file():
             self.environ["NEMESIS_VERSION_JSON"] = version.read_text()
 
+    def _query(self, env: Mapping[str, str], argv: Sequence[str]) -> str:
+        """The output of a read-only compose command (`config`), run in a dry run too. Required settings without a
+        value (in a dry run, those start derives) get throwaway values: only the services and volumes are read."""
+        query_env = {**self.environ, **env}
+        required = envfile.required_compose_settings(self.compose_file)
+        query_env.update(envfile.placeholders_for_compose_down(self.env_file, required, query_env))
+        rc, out = self.capturer(argv, query_env, self.project_dir)
+        if rc != 0:
+            raise CtlError(f"`docker compose config` failed (exit {rc}): the services could not be listed.")
+        return out
+
+    def select_services(self, action: str, d: Deployment) -> Deployment:
+        """The services named, checked against the compose config of this environment and profiles, with their
+        companions (select_services)."""
+        if not d.services:
+            return d
+        env, base = action_base_args(action, d)
+        selected = select_services(d.services, self._query(env, [*base, "config", "--services"]).split())
+        self.echo("Services: " + ", ".join(selected))
+        return replace(d, services=tuple(selected))
+
+    def owned_volumes(self, d: Deployment) -> list[str]:
+        """The named volumes only d.services use, of every service with every profile enabled."""
+        env, base = action_base_args("clean", d)
+        out = self._query(env, [*base[:2], "--profile", "*", *base[2:], "config"])
+        try:
+            config = yaml.safe_load(out) or {}
+        except yaml.YAMLError as e:
+            raise CtlError(f"Could not parse `docker compose config` output: {e}") from e
+        return owned_volumes(config, d.services)
+
     def _replicas_file(self) -> Path:
         return sizing.override_path(self.project_dir, self.environ)
 
@@ -397,7 +484,8 @@ class Controller:
         return d
 
     def _forget_replicas(self, d: Deployment) -> None:
-        if d.replicas_file is not None and not self.dry_run:
+        # Not after stopping some services: the replicas the override adds may still run
+        if d.replicas_file is not None and not d.services and not self.dry_run:
             d.replicas_file.unlink(missing_ok=True)
 
     # --- actions ---
@@ -412,6 +500,7 @@ class Controller:
         d = self.prepare_storage(d)
         self.echo(f"--- Preparing to Start Services for '{d.environment}' environment ---")
         d = self.size_enrichment(d)
+        d = self.select_services("start", d)
         if not self.from_bundle:  # the prebuilt images carry their own version information
             self.write_version_info()
         if d.builds:
@@ -432,7 +521,7 @@ class Controller:
         d = self.for_deployment_dir(d)
         self.prepare_down_secrets(d)
         self.echo(f"--- Preparing to Stop Services for '{d.environment}' environment ---")
-        d = self.with_existing_replicas(d)
+        d = self.select_services("stop", self.with_existing_replicas(d))
         self._execute("stop", d)
         self._forget_replicas(d)
         self._done("\nServices and containers have been stopped and removed.")
@@ -441,8 +530,14 @@ class Controller:
         d = self.for_deployment_dir(d)
         self.prepare_down_secrets(d)
         self.echo(f"--- Preparing to Clean Services and Volumes for '{d.environment}' environment ---")
-        d = self.with_existing_replicas(d)
+        d = self.select_services("clean", self.with_existing_replicas(d))
+        volumes = self.owned_volumes(d) if d.services else []
         self._execute("clean", d)
+        if volumes:
+            # --force: one never created is no error; one a container still uses is
+            self._check(["docker", "volume", "rm", "--force", *volumes])
+        elif d.services:
+            self.echo("No named volume belongs to these services alone; none removed.")
         self._forget_replicas(d)
         self._done("\nServices, containers, and volumes have been stopped and removed.")
 
@@ -451,8 +546,8 @@ class Controller:
 
     def _execute(self, action: str, d: Deployment) -> None:
         env, argv = compose_command(action, d)
-        # Every start, stop and clean ends the watcher an earlier dev start left
-        if not self.dry_run:
+        # Every start, and every stop and clean of all services, ends the watcher an earlier dev start left
+        if not self.dry_run and (action == "start" or not d.services):
             devwatch.stop(self.project_dir, self.environ)
         self.echo("\nRunning command:")
         self._check(argv, env)
@@ -482,6 +577,8 @@ class Controller:
         if rc != 0:
             raise CtlError(f"`docker compose config` failed (exit {rc}) while waiting for services.")
         services = set(out.split())
+        if d.services:  # only the services this start named
+            services &= set(d.services)
         deadline = self.clock() + d.wait_timeout
         last = None
         while True:

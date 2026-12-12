@@ -227,7 +227,6 @@ def get_file_extension(filepath: str, *, object_id: UUID | None = None) -> str:
             object_id=object_id,
             length=len(extension),
             limit=MAX_EXTENSION_LENGTH,
-            prefix=extension[:20],
         )
         return ""
     return extension

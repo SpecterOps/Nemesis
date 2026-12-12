@@ -4,7 +4,7 @@ keeps write tools unregistered."""
 import asyncio
 
 import pytest
-from auth_helpers import make_principal
+from auth_helpers import ALPHA_PROJECT_ID, make_principal
 from common.auth.permissions import Permission
 from common.auth.tokens import TokenKind
 from fake_actions import FakeActions
@@ -19,7 +19,7 @@ from web_api.mcp.formatting import render_rows
 from web_api.mcp.policy import ToolKind, ToolPolicy
 from web_api.mcp.server import NemesisMcp, log_arguments, write_annotations
 
-READER = make_principal(Permission.FILES_READ, username="reader", credential=TokenKind.API)
+READER = make_principal(Permission.FILES_LIST, Permission.FILES_VIEW, username="reader", credential=TokenKind.API)
 SECRET_TEXT = "FILE-DERIVED-TEXT-the-model-must-not-leak-into-logs"
 
 
@@ -31,7 +31,9 @@ def tokens(monkeypatch):
 @pytest.fixture
 def client(monkeypatch):
     for name in ("logged", "failing", "crashing", "rows"):
-        monkeypatch.setitem(policy.TOOLS, name, ToolPolicy(ToolKind.READ, frozenset({Permission.FILES_READ})))
+        monkeypatch.setitem(
+            policy.TOOLS, name, ToolPolicy(ToolKind.READ, frozenset({Permission.FILES_LIST, Permission.FILES_VIEW}))
+        )
 
     async def logged(query: str = "", api_token: str = "", note: str = "") -> str:
         return f"{SECRET_TEXT} {query}"
@@ -73,22 +75,27 @@ def test_a_call_logs_one_record_with_who_what_and_how_much(client, tokens):
     record = records[0]
     assert record["tool"] == "logged"
     assert record["outcome"] == "ok"
-    assert record["username"] == "reader"
+    assert "username" not in record  # ids only
     assert record["user_id"] == "00000000-0000-0000-0000-0000000000aa"
-    assert record["credential"] == str(TokenKind.API)
+    assert record["credential_kind"] == "api"
     assert record["client"] == "my-agent"
-    assert record["project"] is None
-    assert record["arguments"]["query"] == "hello"
+    assert record["project_id"] is None
+    assert record["arguments"]["query"] == "5 chars"  # names and sizes, never what was asked
     assert record["response_chars"] == len(text)
     assert record["duration_ms"] >= 0
     assert record["rows"] is None  # this tool renders no rows
 
 
-def test_the_active_project_is_recorded(client, tokens):
+def test_the_active_project_is_recorded_by_its_id(client, tokens):
     _response, records = run(
-        client, tokens, "logged", principal=make_principal(Permission.FILES_READ, username="p", active_project="alpha")
+        client,
+        tokens,
+        "logged",
+        principal=make_principal(
+            Permission.FILES_LIST, Permission.FILES_VIEW, username="p", active_project_id=ALPHA_PROJECT_ID
+        ),
     )
-    assert records[0]["project"] == "alpha"
+    assert records[0]["project_id"] == str(ALPHA_PROJECT_ID)
 
 
 def test_the_row_count_comes_from_the_render_helpers_even_in_a_worker_thread(client, tokens):
@@ -116,13 +123,12 @@ def test_a_refused_call_is_logged_as_refused(client, tokens):
     assert records == []
 
 
-def test_secret_looking_arguments_are_masked_and_long_ones_cut(client, tokens):
+def test_argument_values_are_never_logged_only_their_size(client, tokens):
     long_sql = "SELECT " + "x, " * 500
     _response, records = run(client, tokens, "logged", {"api_token": "nms_supersecretvalue", "note": long_sql})
     args = records[0]["arguments"]
-    assert args["api_token"] == "nm**********"
-    assert "supersecret" not in str(records)
-    assert len(args["note"]) < 260 and args["note"].endswith("]")
+    assert args["api_token"] == "20 chars" and args["note"] == f"{len(long_sql)} chars"
+    assert "supersecret" not in str(records) and "SELECT" not in str(records)
 
 
 def test_no_result_text_reaches_the_record(client, tokens):
@@ -137,26 +143,30 @@ def test_the_credentials_id_is_never_logged(client, tokens):
     assert "a" * 64 not in str(records)
 
 
-def test_log_arguments_masks_by_name_and_skips_the_context():
+def test_log_arguments_shows_names_and_sizes_and_skips_the_context():
     from mcp.server.mcpserver import Context
 
-    shown = log_arguments({"password": "hunter2", "Authorization": "Bearer x", "limit": 5, "ids": ["a", "b"]})
-    assert shown["password"] == "hu**********" and shown["Authorization"] == "Be**********"
-    assert shown["limit"] == "5" and shown["ids"] == '["a", "b"]'
-    assert log_arguments({"project": None, "limit": 5}) == {"limit": "5"}
+    shown = log_arguments(
+        {"password": "hunter2", "limit": 5, "flag": True, "ids": ["a", "b"], "opts": {"k": "v"}}, ["bad?name"]
+    )
+    assert shown == {
+        "password": "7 chars", "limit": 5, "flag": True, "ids": "2 items", "opts": "1 items",
+        "unknown_arguments": ["bad?name"],
+    }  # fmt: skip
+    assert log_arguments({"project_id": None, "limit": 5}) == {"limit": 5}
     assert log_arguments({"ctx": Context.__new__(Context)}) == {}
 
 
 # --- MCP_ENABLE_WRITE_TOOLS -------------------------------------------------------------------------------------
 
-WRITE = ToolPolicy(ToolKind.WRITE, frozenset({Permission.FILES_ANNOTATE}))
+WRITE = ToolPolicy(ToolKind.WRITE, frozenset({Permission.FILES_TAG}))
 WRITE_ANNOTATIONS = write_annotations(destructive=False, idempotent=True)
-WRITER = make_principal(Permission.FILES_READ, Permission.FILES_ANNOTATE, username="writer")
+WRITER = make_principal(Permission.FILES_LIST, Permission.FILES_VIEW, Permission.FILES_TAG, username="writer")
 
 
 def _tag_tool(ran: list) -> WriteTool:
     async def prepare(tag: str = "x", api_key: str | None = None) -> Prepared:
-        return Prepared({"tag": tag, "api_key": api_key}, "alpha", f"Tag with {tag}")
+        return Prepared({"tag": tag, "api_key": api_key}, ALPHA_PROJECT_ID, f"Tag with {tag}")
 
     async def perform(execution, arguments) -> Performed:
         ran.append(arguments)
@@ -217,7 +227,7 @@ def test_a_write_tool_is_registered_listed_and_callable_while_the_switch_is_on(m
         )
     record = next(r for r in logs if r.get("event") == "mcp_tool_call")
     assert record["policy"] == "auto" and record["action_id"] == 1 and record["outcome"] == "ok"
-    assert record["arguments"]["api_key"] == "********" and "sk-very" not in str(logs)
+    assert record["arguments"]["api_key"] == "14 chars" and "sk-very" not in str(logs)
 
 
 def test_create_mcp_reads_the_setting_once(monkeypatch):

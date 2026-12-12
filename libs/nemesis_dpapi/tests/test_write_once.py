@@ -1,12 +1,14 @@
 """Tests for write-once semantics in upsert operations."""
 
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from nemesis_dpapi.core import MasterKey, MasterKeyType
 from nemesis_dpapi.exceptions import WriteOnceViolationError
 from nemesis_dpapi.keys import DomainBackupKey
 from nemesis_dpapi.manager import DpapiManager
+
+PROJECT_A = UUID("00000000-0000-0000-0000-00000000000a")
 
 
 class TestMasterKeyWriteOnce:
@@ -24,10 +26,10 @@ class TestMasterKeyWriteOnce:
                 plaintext_key=b"plaintext_key_data",
             )
 
-            await manager.upsert_masterkey(masterkey, project="proj-a")
+            await manager.upsert_masterkey(masterkey, project_id=PROJECT_A)
 
             # Verify it was inserted
-            result = await manager.get_masterkeys(guid=guid, project="proj-a")
+            result = await manager.get_masterkeys(guid=guid, project_id=PROJECT_A)
             assert len(result) == 1
             assert result[0].guid == guid
 
@@ -43,13 +45,13 @@ class TestMasterKeyWriteOnce:
             )
 
             # First insert
-            await manager.upsert_masterkey(masterkey, project="proj-a")
+            await manager.upsert_masterkey(masterkey, project_id=PROJECT_A)
 
             # Second insert with same values should succeed
-            await manager.upsert_masterkey(masterkey, project="proj-a")
+            await manager.upsert_masterkey(masterkey, project_id=PROJECT_A)
 
             # Verify
-            result = await manager.get_masterkeys(guid=guid, project="proj-a")
+            result = await manager.get_masterkeys(guid=guid, project_id=PROJECT_A)
             assert len(result) == 1
 
     @pytest.mark.asyncio
@@ -64,7 +66,7 @@ class TestMasterKeyWriteOnce:
                 masterkey_type=MasterKeyType.USER,
                 encrypted_key_usercred=b"original_data",
             )
-            await manager.upsert_masterkey(masterkey1, project="proj-a")
+            await manager.upsert_masterkey(masterkey1, project_id=PROJECT_A)
 
             # Try to change encrypted_key_usercred
             masterkey2 = MasterKey(
@@ -74,7 +76,7 @@ class TestMasterKeyWriteOnce:
             )
 
             with pytest.raises(WriteOnceViolationError) as exc_info:
-                await manager.upsert_masterkey(masterkey2, project="proj-a")
+                await manager.upsert_masterkey(masterkey2, project_id=PROJECT_A)
 
             # Verify error details
             assert exc_info.value.entity_type == "masterkey"
@@ -93,7 +95,7 @@ class TestMasterKeyWriteOnce:
                 masterkey_type=MasterKeyType.USER,
                 plaintext_key=b"original_plaintext",
             )
-            await manager.upsert_masterkey(masterkey1, project="proj-a")
+            await manager.upsert_masterkey(masterkey1, project_id=PROJECT_A)
 
             # Try to change plaintext_key
             masterkey2 = MasterKey(
@@ -103,7 +105,7 @@ class TestMasterKeyWriteOnce:
             )
 
             with pytest.raises(WriteOnceViolationError) as exc_info:
-                await manager.upsert_masterkey(masterkey2, project="proj-a")
+                await manager.upsert_masterkey(masterkey2, project_id=PROJECT_A)
 
             assert "plaintext_key" in exc_info.value.fields
 
@@ -112,10 +114,14 @@ class TestMasterKeyWriteOnce:
         """An UNKNOWN masterkey_type is not a conflict: the known type replaces it."""
         async with DpapiManager(storage_backend="memory") as manager:
             guid = uuid4()
-            await manager.upsert_masterkey(MasterKey(guid=guid, masterkey_type=MasterKeyType.UNKNOWN), project="proj-a")
-            await manager.upsert_masterkey(MasterKey(guid=guid, masterkey_type=MasterKeyType.USER), project="proj-a")
+            await manager.upsert_masterkey(
+                MasterKey(guid=guid, masterkey_type=MasterKeyType.UNKNOWN), project_id=PROJECT_A
+            )
+            await manager.upsert_masterkey(
+                MasterKey(guid=guid, masterkey_type=MasterKeyType.USER), project_id=PROJECT_A
+            )
 
-            result = await manager.get_masterkeys(guid=guid, project="proj-a")
+            result = await manager.get_masterkeys(guid=guid, project_id=PROJECT_A)
             assert result[0].masterkey_type == MasterKeyType.USER
 
     @pytest.mark.asyncio
@@ -123,15 +129,17 @@ class TestMasterKeyWriteOnce:
         """Two different known masterkey types for one GUID conflict."""
         async with DpapiManager(storage_backend="memory") as manager:
             guid = uuid4()
-            await manager.upsert_masterkey(MasterKey(guid=guid, masterkey_type=MasterKeyType.USER), project="proj-a")
+            await manager.upsert_masterkey(
+                MasterKey(guid=guid, masterkey_type=MasterKeyType.USER), project_id=PROJECT_A
+            )
 
             with pytest.raises(WriteOnceViolationError) as exc_info:
                 await manager.upsert_masterkey(
-                    MasterKey(guid=guid, masterkey_type=MasterKeyType.SYSTEM), project="proj-a"
+                    MasterKey(guid=guid, masterkey_type=MasterKeyType.SYSTEM), project_id=PROJECT_A
                 )
 
             assert exc_info.value.fields == ["masterkey_type"]
-            result = await manager.get_masterkeys(guid=guid, project="proj-a")
+            result = await manager.get_masterkeys(guid=guid, project_id=PROJECT_A)
             assert result[0].masterkey_type == MasterKeyType.USER
 
     @pytest.mark.asyncio
@@ -146,7 +154,7 @@ class TestMasterKeyWriteOnce:
                 masterkey_type=MasterKeyType.USER,
                 encrypted_key_usercred=b"encrypted_data",
             )
-            await manager.upsert_masterkey(masterkey1, project="proj-a")
+            await manager.upsert_masterkey(masterkey1, project_id=PROJECT_A)
 
             # Add plaintext_key (previously NULL)
             masterkey2 = MasterKey(
@@ -155,10 +163,10 @@ class TestMasterKeyWriteOnce:
                 encrypted_key_usercred=b"encrypted_data",  # Same
                 plaintext_key=b"now_decrypted",  # New
             )
-            await manager.upsert_masterkey(masterkey2, project="proj-a")
+            await manager.upsert_masterkey(masterkey2, project_id=PROJECT_A)
 
             # Verify both fields are set
-            result = await manager.get_masterkeys(guid=guid, project="proj-a")
+            result = await manager.get_masterkeys(guid=guid, project_id=PROJECT_A)
             assert result[0].encrypted_key_usercred == b"encrypted_data"
             assert result[0].plaintext_key == b"now_decrypted"
 
@@ -169,14 +177,14 @@ class TestMasterKeyWriteOnce:
             guid = uuid4()
             await manager.upsert_masterkey(
                 MasterKey(guid=guid, masterkey_type=MasterKeyType.USER, plaintext_key=b"plaintext_data"),
-                project="proj-a",
+                project_id=PROJECT_A,
             )
             await manager.upsert_masterkey(
                 MasterKey(guid=guid, masterkey_type=MasterKeyType.USER, plaintext_key=None),
-                project="proj-a",
+                project_id=PROJECT_A,
             )
 
-            result = await manager.get_masterkeys(guid=guid, project="proj-a")
+            result = await manager.get_masterkeys(guid=guid, project_id=PROJECT_A)
             assert result[0].plaintext_key == b"plaintext_data"
 
     @pytest.mark.asyncio
@@ -195,10 +203,10 @@ class TestMasterKeyWriteOnce:
                 plaintext_key=plaintext,
                 # Note: plaintext_key_sha1 not provided
             )
-            await manager.upsert_masterkey(masterkey, project="proj-a")
+            await manager.upsert_masterkey(masterkey, project_id=PROJECT_A)
 
             # Verify SHA1 was calculated
-            result = await manager.get_masterkeys(guid=guid, project="proj-a")
+            result = await manager.get_masterkeys(guid=guid, project_id=PROJECT_A)
             assert result[0].plaintext_key_sha1 == expected_sha1
 
     @pytest.mark.asyncio
@@ -218,10 +226,10 @@ class TestMasterKeyWriteOnce:
                 plaintext_key_sha1=correct_sha1,
             )
 
-            await manager.upsert_masterkey(masterkey, project="proj-a")
+            await manager.upsert_masterkey(masterkey, project_id=PROJECT_A)
 
             # Verify
-            result = await manager.get_masterkeys(guid=guid, project="proj-a")
+            result = await manager.get_masterkeys(guid=guid, project_id=PROJECT_A)
             assert result[0].plaintext_key_sha1 == correct_sha1
 
     @pytest.mark.asyncio
@@ -237,10 +245,10 @@ class TestMasterKeyWriteOnce:
                 plaintext_key_sha1=sha1_value,  # Only SHA1
             )
 
-            await manager.upsert_masterkey(masterkey, project="proj-a")
+            await manager.upsert_masterkey(masterkey, project_id=PROJECT_A)
 
             # Verify
-            result = await manager.get_masterkeys(guid=guid, project="proj-a")
+            result = await manager.get_masterkeys(guid=guid, project_id=PROJECT_A)
             assert result[0].plaintext_key_sha1 == sha1_value
             assert result[0].plaintext_key is None
 
@@ -257,7 +265,7 @@ class TestMasterKeyWriteOnce:
                 encrypted_key_usercred=b"encrypted1",
                 plaintext_key=b"plaintext1",
             )
-            await manager.upsert_masterkey(masterkey1, project="proj-a")
+            await manager.upsert_masterkey(masterkey1, project_id=PROJECT_A)
 
             # Try to change both
             masterkey2 = MasterKey(
@@ -268,7 +276,7 @@ class TestMasterKeyWriteOnce:
             )
 
             with pytest.raises(WriteOnceViolationError) as exc_info:
-                await manager.upsert_masterkey(masterkey2, project="proj-a")
+                await manager.upsert_masterkey(masterkey2, project_id=PROJECT_A)
 
             # Should report both conflicts
             assert "encrypted_key_usercred" in exc_info.value.fields
@@ -319,10 +327,10 @@ class TestDomainBackupKeyWriteOnce:
                 domain_controller="DC01.contoso.com",
             )
 
-            await manager.upsert_domain_backup_key(backup_key, project="proj-a")
+            await manager.upsert_domain_backup_key(backup_key, project_id=PROJECT_A)
 
             # Verify
-            result = await manager.get_backup_keys(guid=guid, project="proj-a")
+            result = await manager.get_backup_keys(guid=guid, project_id=PROJECT_A)
             assert len(result) == 1
             assert result[0].guid == guid
 
@@ -338,10 +346,10 @@ class TestDomainBackupKeyWriteOnce:
                 key_data=key_data,
             )
 
-            await manager.upsert_domain_backup_key(backup_key, project="proj-a")
-            await manager.upsert_domain_backup_key(backup_key, project="proj-a")  # Should succeed
+            await manager.upsert_domain_backup_key(backup_key, project_id=PROJECT_A)
+            await manager.upsert_domain_backup_key(backup_key, project_id=PROJECT_A)  # Should succeed
 
-            result = await manager.get_backup_keys(guid=guid, project="proj-a")
+            result = await manager.get_backup_keys(guid=guid, project_id=PROJECT_A)
             assert len(result) == 1
 
     @pytest.mark.asyncio
@@ -354,13 +362,13 @@ class TestDomainBackupKeyWriteOnce:
 
             # First insert
             backup_key1 = DomainBackupKey(guid=guid, key_data=key_data1)
-            await manager.upsert_domain_backup_key(backup_key1, project="proj-a")
+            await manager.upsert_domain_backup_key(backup_key1, project_id=PROJECT_A)
 
             # Try to change
             backup_key2 = DomainBackupKey(guid=guid, key_data=key_data2)
 
             with pytest.raises(WriteOnceViolationError) as exc_info:
-                await manager.upsert_domain_backup_key(backup_key2, project="proj-a")
+                await manager.upsert_domain_backup_key(backup_key2, project_id=PROJECT_A)
 
             assert exc_info.value.entity_type == "backup_key"
             assert "key_data" in exc_info.value.fields
@@ -378,7 +386,7 @@ class TestDomainBackupKeyWriteOnce:
                 key_data=key_data,
                 domain_controller="DC01.contoso.com",
             )
-            await manager.upsert_domain_backup_key(backup_key1, project="proj-a")
+            await manager.upsert_domain_backup_key(backup_key1, project_id=PROJECT_A)
 
             # Try to change domain_controller
             backup_key2 = DomainBackupKey(
@@ -388,7 +396,7 @@ class TestDomainBackupKeyWriteOnce:
             )
 
             with pytest.raises(WriteOnceViolationError) as exc_info:
-                await manager.upsert_domain_backup_key(backup_key2, project="proj-a")
+                await manager.upsert_domain_backup_key(backup_key2, project_id=PROJECT_A)
 
             assert "domain_controller" in exc_info.value.fields
 
@@ -401,7 +409,7 @@ class TestDomainBackupKeyWriteOnce:
 
             # First insert without domain_controller
             backup_key1 = DomainBackupKey(guid=guid, key_data=key_data)
-            await manager.upsert_domain_backup_key(backup_key1, project="proj-a")
+            await manager.upsert_domain_backup_key(backup_key1, project_id=PROJECT_A)
 
             # Add domain_controller
             backup_key2 = DomainBackupKey(
@@ -409,10 +417,10 @@ class TestDomainBackupKeyWriteOnce:
                 key_data=key_data,
                 domain_controller="DC01.contoso.com",
             )
-            await manager.upsert_domain_backup_key(backup_key2, project="proj-a")
+            await manager.upsert_domain_backup_key(backup_key2, project_id=PROJECT_A)
 
             # Verify
-            result = await manager.get_backup_keys(guid=guid, project="proj-a")
+            result = await manager.get_backup_keys(guid=guid, project_id=PROJECT_A)
             assert result[0].domain_controller == "DC01.contoso.com"
 
     @pytest.mark.asyncio
@@ -422,14 +430,14 @@ class TestDomainBackupKeyWriteOnce:
             guid = uuid4()
             key_data = self._create_valid_backup_key_data()
             first = DomainBackupKey(guid=guid, key_data=key_data, domain_controller="DC01.contoso.com")
-            key_id = await manager.upsert_domain_backup_key(first, project="proj-a")
+            key_id = await manager.upsert_domain_backup_key(first, project_id=PROJECT_A)
 
             again = await manager.upsert_domain_backup_key(
-                DomainBackupKey(guid=guid, key_data=key_data), project="proj-a"
+                DomainBackupKey(guid=guid, key_data=key_data), project_id=PROJECT_A
             )
 
             assert again == key_id
-            result = await manager.get_backup_keys(guid=guid, project="proj-a")
+            result = await manager.get_backup_keys(guid=guid, project_id=PROJECT_A)
             assert result[0].domain_controller == "DC01.contoso.com"
 
     @pytest.mark.asyncio
@@ -446,7 +454,7 @@ class TestDomainBackupKeyWriteOnce:
             )
 
             with pytest.raises(ValueError, match="cannot be empty string"):
-                await manager.upsert_domain_backup_key(backup_key, project="proj-a")
+                await manager.upsert_domain_backup_key(backup_key, project_id=PROJECT_A)
 
     @pytest.mark.asyncio
     async def test_case_sensitive_domain_controller(self):
@@ -461,7 +469,7 @@ class TestDomainBackupKeyWriteOnce:
                 key_data=key_data,
                 domain_controller="DC01.CONTOSO.COM",
             )
-            await manager.upsert_domain_backup_key(backup_key1, project="proj-a")
+            await manager.upsert_domain_backup_key(backup_key1, project_id=PROJECT_A)
 
             # Try with lowercase (different value due to case sensitivity)
             backup_key2 = DomainBackupKey(
@@ -471,7 +479,7 @@ class TestDomainBackupKeyWriteOnce:
             )
 
             with pytest.raises(WriteOnceViolationError):
-                await manager.upsert_domain_backup_key(backup_key2, project="proj-a")
+                await manager.upsert_domain_backup_key(backup_key2, project_id=PROJECT_A)
 
 
 class TestSystemCredentialWriteOnce:
@@ -485,12 +493,12 @@ class TestSystemCredentialWriteOnce:
         async with DpapiManager(storage_backend="memory", auto_decrypt=False) as manager:
             # First insert
             cred1 = DpapiSystemCredential(user_key=b"0" * 20, machine_key=b"1" * 20)
-            await manager.upsert_system_credential(cred1, project="proj-a")
+            await manager.upsert_system_credential(cred1, project_id=PROJECT_A)
 
             # Second insert with same keys (should succeed, idempotent)
             cred2 = DpapiSystemCredential(user_key=b"0" * 20, machine_key=b"1" * 20)
-            await manager.upsert_system_credential(cred2, project="proj-a")
+            await manager.upsert_system_credential(cred2, project_id=PROJECT_A)
 
             # Verify
-            result = await manager.get_system_credentials(project="proj-a")
+            result = await manager.get_system_credentials(project_id=PROJECT_A)
             assert len(result) == 1

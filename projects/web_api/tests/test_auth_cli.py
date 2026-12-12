@@ -185,7 +185,7 @@ def test_authorize_needs_a_signed_in_user_who_may_make_tokens(test_client, svc):
     with signed_in_as(make_principal(Permission.TOKENS_MANAGE)):
         response = test_client.post("/auth/cli/authorize", json=AUTHORIZE)
     assert response.status_code == 200 and response.json() == {"code": "the-code"}
-    with signed_in_as(make_principal(Permission.FILES_READ)):
+    with signed_in_as(make_principal(Permission.FILES_LIST)):
         assert test_client.post("/auth/cli/authorize", json=AUTHORIZE).status_code == 403
     for credential in (TokenKind.API, TokenKind.CLI):
         # A token must not mint itself successors
@@ -203,7 +203,7 @@ def test_the_page_asks_whether_its_challenge_was_allowed_already(test_client, sv
         response = test_client.get("/auth/cli/authorize", params={"code_challenge": CHALLENGE})
     assert response.status_code == 200 and response.json() == {"allowed": True}
     svc.challenge_allowed.assert_called_once_with(svc.challenge_allowed.call_args.args[0], CHALLENGE)
-    with signed_in_as(make_principal(Permission.FILES_READ)):
+    with signed_in_as(make_principal(Permission.FILES_LIST)):
         assert test_client.get("/auth/cli/authorize", params={"code_challenge": CHALLENGE}).status_code == 403
 
 

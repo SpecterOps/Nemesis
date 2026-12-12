@@ -4,22 +4,62 @@ CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
 -----------------------
 -- PROJECTS
 -----------------------
--- An engagement. Every file, and everything derived from it, belongs to one project, and a user only sees the
--- projects they are a member of (or all of them, with the projects:AccessAll permission): see AUTHENTICATION AND
--- AUTHORIZATION at the end of this file. A project is created before data is submitted to it, and its name never
--- changes.
+-- An engagement. Every file, and everything derived from it, belongs to one project, and a user sees a project's
+-- data only through the grants they hold in it (see AUTHENTICATION AND AUTHORIZATION at the end of this file). A
+-- project is created before data is submitted to it. Its id is what every row, object key, token and message refers
+-- to; its name is a label for people, unique whatever the case, and can be changed.
+--
+-- The project owns the lifetime of its data: no row or object carries a date of its own. A project is worked on
+-- until ends_at, then kept for raw_retention_days, after which housekeeping expunges its data. Data of a kind that
+-- is declared as retained (anonymized or metadata only) stays until retained_retention_days after ends_at. Moving
+-- ends_at moves both dates, for everything the project holds.
 CREATE TABLE IF NOT EXISTS projects (
-    name VARCHAR(255) PRIMARY KEY CHECK (btrim(name) <> '' AND name = btrim(name)),
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name VARCHAR(255) NOT NULL CHECK (btrim(name) <> '' AND name = btrim(name)),
     description TEXT NOT NULL DEFAULT '',
-    alert_apprise_url TEXT CHECK (length(alert_apprise_url) BETWEEN 1 AND 8192),
-    archived BOOLEAN NOT NULL DEFAULT FALSE,  -- kept and readable, but takes no new data
+    starts_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    ends_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT (CURRENT_TIMESTAMP + INTERVAL '90 days'),
+    raw_retention_days INTEGER NOT NULL DEFAULT 90 CHECK (raw_retention_days >= 0),
+    retained_retention_days INTEGER NOT NULL DEFAULT 365,
+    -- Only what can't be undone is stored: whether a project has ended is read from ends_at (see project_lifecycle).
+    -- Once it leaves 'active' the project takes no data and its dates for raw data no longer change.
+    state TEXT NOT NULL DEFAULT 'active' CHECK (state IN (
+        'active', 'expunging_raw', 'raw_expunged', 'expunging_retained', 'expunged'
+    )),
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CHECK (ends_at > starts_at),
+    CHECK (retained_retention_days >= raw_retention_days)
 );
+-- Fixed when the project is created: when it was created, and how long its retained data is kept after its end
+CREATE OR REPLACE FUNCTION projects_keep_fixed() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.created_at IS DISTINCT FROM OLD.created_at
+       OR NEW.retained_retention_days IS DISTINCT FROM OLD.retained_retention_days THEN
+        RAISE EXCEPTION 'A project''s creation date and retained-data retention do not change'
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS projects_keep_fixed ON projects;
+CREATE TRIGGER projects_keep_fixed BEFORE UPDATE ON projects FOR EACH ROW EXECUTE FUNCTION projects_keep_fixed();
 -- 'Alpha' and 'alpha' would be told apart everywhere but by the people using them
 CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_name_lower ON projects (lower(name));
--- A new deployment starts with one project to work in (only when the database is created: a deleted one stays gone)
-INSERT INTO projects (name, description) VALUES ('default', 'Created with Nemesis') ON CONFLICT DO NOTHING;
+-- A new deployment starts with one project to work in (only when the database is created: a deleted one stays gone).
+-- Its id is random, like every project's: nothing outside the deployment can know it in advance.
+INSERT INTO projects (name, description) VALUES ('default', 'Created when Nemesis was installed.') ON CONFLICT DO NOTHING;
+
+-- A project with the dates and the phase that follow from its end date. phase is 'active' until ends_at, then
+-- 'retention' until housekeeping claims the project for expunging, then the stored state. security_invoker: the
+-- caller sees the projects they see in the table.
+CREATE OR REPLACE VIEW project_lifecycle WITH (security_invoker = true) AS
+SELECT p.*,
+       p.ends_at + make_interval(days => p.raw_retention_days) AS raw_expunge_at,
+       p.ends_at + make_interval(days => p.retained_retention_days) AS retained_expunge_at,
+       CASE WHEN p.state <> 'active' THEN p.state
+            WHEN now() >= p.ends_at THEN 'retention'
+            ELSE 'active' END AS phase
+FROM projects p;
 
 
 -----------------------
@@ -29,9 +69,8 @@ CREATE TABLE IF NOT EXISTS files (
     object_id UUID PRIMARY KEY,
     agent_id VARCHAR(255) NOT NULL,
     source VARCHAR(1000) NOT NULL CHECK (btrim(source) <> ''),
-    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> '') REFERENCES projects(name),
+    project_id UUID NOT NULL REFERENCES projects(id),
     timestamp TIMESTAMP WITH TIME ZONE NOT NULL,
-    expiration TIMESTAMP WITH TIME ZONE NOT NULL,
     path TEXT NOT NULL,
     originating_object_id UUID,
     originating_container_id UUID, -- for large container processing
@@ -52,9 +91,8 @@ CREATE TABLE IF NOT EXISTS files_enriched (
     object_id UUID PRIMARY KEY,
     agent_id VARCHAR(255) NOT NULL,
     source VARCHAR(1000) NOT NULL CHECK (btrim(source) <> ''),
-    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> '') REFERENCES projects(name),
+    project_id UUID NOT NULL REFERENCES projects(id),
     timestamp TIMESTAMP WITH TIME ZONE NOT NULL,
-    expiration TIMESTAMP WITH TIME ZONE NOT NULL,
     path TEXT NOT NULL,
     file_name TEXT NOT NULL,                       -- archive member names have no length limit (audit #78)
     extension VARCHAR(50),
@@ -72,8 +110,9 @@ CREATE TABLE IF NOT EXISTS files_enriched (
     security_info JSONB,
     hashes JSONB NOT NULL,
     file_tags TEXT[] DEFAULT '{}',
-    -- Number of findings for this file, kept current by the findings_count triggers on findings
-    findings_count INTEGER NOT NULL DEFAULT 0,
+    -- Number of findings for this file, kept current by the findings_count triggers on findings. GraphQL serves
+    -- it as findings_count, only to those who may list the file's findings (files_enriched_findings_count)
+    findings_total INTEGER NOT NULL DEFAULT 0,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
@@ -81,6 +120,8 @@ CREATE TABLE IF NOT EXISTS files_enriched (
 CREATE TABLE IF NOT EXISTS enrichments (
     enrichment_id BIGSERIAL PRIMARY KEY,
     object_id UUID NOT NULL,
+    -- The file's project, copied by the set_project trigger: every row of project data names its project
+    project_id UUID NOT NULL REFERENCES projects(id),
     module_name VARCHAR(255) NOT NULL,
     result_data JSONB NOT NULL,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
@@ -91,6 +132,8 @@ CREATE TABLE IF NOT EXISTS enrichments (
 CREATE TABLE IF NOT EXISTS transforms (
     transform_id BIGSERIAL PRIMARY KEY,
     object_id UUID NOT NULL,
+    -- The file's project, copied by the set_project trigger: every row of project data names its project
+    project_id UUID NOT NULL REFERENCES projects(id),
     type VARCHAR(255) NOT NULL,
     transform_object_id UUID NOT NULL,
     metadata JSONB,
@@ -110,6 +153,8 @@ CREATE TABLE IF NOT EXISTS file_tags (
 CREATE TABLE IF NOT EXISTS files_view_history (
     id BIGSERIAL PRIMARY KEY,
     object_id UUID NOT NULL,
+    -- The file's project, copied by the set_project trigger: every row of project data names its project
+    project_id UUID NOT NULL REFERENCES projects(id),
     username VARCHAR(255) NOT NULL,
     automated BOOLEAN,
     timestamp TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
@@ -117,6 +162,8 @@ CREATE TABLE IF NOT EXISTS files_view_history (
 
 CREATE TABLE IF NOT EXISTS files_feedback (
     object_id UUID PRIMARY KEY,
+    -- The file's project, copied by the set_project trigger: every row of project data names its project
+    project_id UUID NOT NULL REFERENCES projects(id),
     username VARCHAR(255), -- last person who left the feedback
     automated BOOLEAN,
     missing_parser BOOLEAN,
@@ -138,12 +185,13 @@ CREATE TABLE IF NOT EXISTS files_feedback (
 -- Only web-api's MCP server (web_api/mcp/actions.py) reads and writes it, as the owner, with the caller and project
 -- filters in its own queries: no other role is granted anything on it (see the end of this file), and it is not
 -- tracked in Hasura.
--- A record, so no foreign keys: it outlives the user, project, file or finding it names (like the usernames in
--- findings_triage_history). A triage entry an action wrote points back at it (findings_triage_history.action_id).
--- The one exception is agent_run_id, which points at the agent run that asked (agent_runs, below) and is cleared when
--- that run is deleted. Housekeeping strips a decided action's content DEFAULT_EXPIRATION_DAYS after the decision
--- (arguments, summary, note, result, error, downstream_ref) and keeps the rest as the audit trail: content_expired_at
--- says when.
+-- Project data like the rest (the arguments hold what the caller wrote about the project's files): deleted with the
+-- project's raw data, after the triage entries that point at it (findings_triage_history.action_id), and closed with
+-- the project. Its other ids (user, file, finding) are a record, not foreign keys: like the usernames in
+-- findings_triage_history, they outlive what they name. The one exception is agent_run_id, which points at the agent
+-- run that asked (agent_runs, below) and is cleared when that run is deleted. Housekeeping strips a decided action's
+-- content DEFAULT_EXPIRATION_DAYS after the decision (arguments, summary, note, result, error, downstream_ref) and
+-- keeps the rest as the audit trail: content_expired_at says when.
 CREATE TABLE IF NOT EXISTS mcp_actions (
     id BIGSERIAL PRIMARY KEY,
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -154,11 +202,11 @@ CREATE TABLE IF NOT EXISTS mcp_actions (
     username VARCHAR(255) NOT NULL,
     principal_kind VARCHAR(16) NOT NULL CHECK (principal_kind IN ('user', 'service')),
     credential_kind VARCHAR(16) NOT NULL CHECK (credential_kind IN ('session', 'api', 'delegated', 'cli', 'external')),
-    token_projects TEXT[],  -- the credential's project limit (NULL: none), applied again when an approved action runs
+    token_project_ids UUID[],  -- the credential's project limit (NULL: none), applied again when an approved action runs
     client_label VARCHAR(64),  -- X-Nemesis-Client: the client's own label, for the record only
     agent_name VARCHAR(255),  -- set for an agent run (not yet: no agent calls the MCP server)
     agent_run_id UUID,  -- references agent_runs(id) ON DELETE SET NULL (added below, after that table)
-    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> ''),
+    project_id UUID NOT NULL REFERENCES projects(id),
     policy VARCHAR(16) NOT NULL CHECK (policy IN ('auto', 'approve', 'deny')),
     status VARCHAR(16) NOT NULL CHECK (status IN (
         'pending', 'awaiting_upload', 'executed', 'failed', 'rejected', 'expired', 'denied'
@@ -198,6 +246,8 @@ CREATE TABLE IF NOT EXISTS findings (
     )),
     severity INTEGER NOT NULL CHECK (severity BETWEEN 0 AND 10),
     object_id UUID NOT NULL,
+    -- The file's project, copied by the set_project trigger: every row of project data names its project
+    project_id UUID NOT NULL REFERENCES projects(id),
     origin_type VARCHAR(255) NOT NULL CHECK (origin_type IN ('enrichment_module', 'ai_agent', 'manual')),
     origin_name VARCHAR(255) NOT NULL,
     raw_data JSONB NOT NULL,
@@ -221,6 +271,8 @@ CREATE TABLE IF NOT EXISTS findings (
 CREATE TABLE IF NOT EXISTS findings_triage_history (
     id BIGSERIAL PRIMARY KEY,
     finding_id BIGINT NOT NULL,
+    -- The finding's project, copied by the set_project trigger
+    project_id UUID NOT NULL REFERENCES projects(id),
     username VARCHAR(255) NOT NULL,
     automated BOOLEAN,
     value VARCHAR(255) NOT NULL CHECK (value IN ('true_positive', 'false_positive', 'needs_review', 'not_triaged', 'error')),
@@ -230,8 +282,13 @@ CREATE TABLE IF NOT EXISTS findings_triage_history (
     timestamp TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     -- The MCP action that wrote this entry (NULL: written in the web interface, through the API or by a built-in
     -- agent). Kept as long as the entry is: an action an entry points at can't be deleted
-    action_id BIGINT REFERENCES mcp_actions(id)
+    action_id BIGINT REFERENCES mcp_actions(id),
+    -- When alerting claimed this LLM triage (automated) entry to alert on it, so each is alerted once
+    -- (alerting.claim_triaged_findings below)
+    alerted_at TIMESTAMP WITH TIME ZONE
 );
+CREATE INDEX IF NOT EXISTS idx_findings_triage_history_unalerted ON findings_triage_history (id)
+    WHERE automated AND alerted_at IS NULL;
 
 
 -- Add foreign key constraints if they don't exist
@@ -303,7 +360,7 @@ CREATE INDEX IF NOT EXISTS idx_findings_triage_value ON findings(triage_value, f
 -- Findings "file path" sort on the denormalized path (was a join sort: ~7s at 300k findings)
 CREATE INDEX IF NOT EXISTS idx_findings_file_path ON findings(file_path, finding_id);
 -- Files "findings" sort on the trigger-maintained count (was a per-file aggregate sort: ~11s at 1M files)
-CREATE INDEX IF NOT EXISTS idx_files_enriched_findings_count ON files_enriched(findings_count, object_id);
+CREATE INDEX IF NOT EXISTS idx_files_enriched_findings_count ON files_enriched(findings_total, object_id);
 
 -- Keep findings.triage_id/triage_value/triage_automated pointing at the newest triage entry, whoever
 -- writes it (UI, agents service, API)
@@ -344,14 +401,14 @@ CREATE OR REPLACE TRIGGER files_enriched_propagate_path
     FOR EACH ROW WHEN (OLD.path IS DISTINCT FROM NEW.path)
     EXECUTE FUNCTION propagate_file_path_to_findings();
 
--- Keep files_enriched.findings_count in step with the findings rows for each file
+-- Keep files_enriched.findings_total in step with the findings rows for each file
 CREATE OR REPLACE FUNCTION update_file_findings_count() RETURNS TRIGGER AS $$
 BEGIN
     IF TG_OP IN ('INSERT', 'UPDATE') THEN
-        UPDATE files_enriched SET findings_count = findings_count + 1 WHERE object_id = NEW.object_id;
+        UPDATE files_enriched SET findings_total = findings_total + 1 WHERE object_id = NEW.object_id;
     END IF;
     IF TG_OP IN ('DELETE', 'UPDATE') THEN
-        UPDATE files_enriched SET findings_count = findings_count - 1 WHERE object_id = OLD.object_id;
+        UPDATE files_enriched SET findings_total = findings_total - 1 WHERE object_id = OLD.object_id;
     END IF;
     RETURN NULL;
 END;
@@ -366,14 +423,32 @@ CREATE OR REPLACE TRIGGER findings_count_object_id_update
     FOR EACH ROW WHEN (OLD.object_id IS DISTINCT FROM NEW.object_id)
     EXECUTE FUNCTION update_file_findings_count();
 
+-- A file's number of findings as GraphQL serves it (Hasura's computed field files_enriched.findings_count): NULL
+-- unless the caller may list findings in the file's project. Files are read with files:List, findings with
+-- findings:List: without this, the count would tell a user who may list files but not findings which files have
+-- them. x-hasura-findings-projects is set by web-api's authentication hook (the projects of the request where the
+-- caller holds findings:List). A single expression, so the planner inlines it: no call per row when sorting or
+-- filtering on it.
+CREATE OR REPLACE FUNCTION public.files_enriched_findings_count(file files_enriched, hasura_session json)
+RETURNS integer
+STABLE
+LANGUAGE sql
+AS $$
+    SELECT CASE
+        WHEN hasura_session ->> 'x-hasura-role' = 'admin'
+          OR file.project_id = ANY ((hasura_session ->> 'x-hasura-findings-projects')::uuid[])
+        THEN file.findings_total
+    END
+$$;
+
 
 -----------------------
 -- AGENTS
 -----------------------
 -- The agents runtime (projects/agents): agents defined as data, and a record of every run, which is also the queue
 -- the runtime's workers claim from. Only the runtime reads and writes these tables, as the owner; housekeeping deletes
--- old rows. No other role is granted anything on them (see the end of this file) and Hasura does not track them: they
--- hold model input and output of every project.
+-- old rows, and a project's runs and batches with the project. No other role is granted anything on them (see the end
+-- of this file) and Hasura does not track them: they hold model input and output of every project.
 
 -- One agent. Built-in rows are seeded from the runtime's own definitions; on start, a built-in row nobody has edited
 -- (updated_by NULL) takes the current seed, and an edited one is kept.
@@ -382,9 +457,11 @@ CREATE TABLE IF NOT EXISTS agent_definitions (
     display_name VARCHAR(255) NOT NULL CHECK (btrim(display_name) <> ''),
     description TEXT NOT NULL DEFAULT '',
     -- Username of the auth.users service account (kind 'service') that triggered runs act as. A username, not a
-    -- foreign key: the runtime refuses to start runs for an account that is missing, disabled or has no role
+    -- foreign key: the runtime starts no run for an account that is missing or disabled, and its runs start only in
+    -- the projects where it holds run_permission
     service_account VARCHAR(255),
-    run_permission VARCHAR(64) NOT NULL DEFAULT 'agents:Run',  -- what a person needs to start a run
+    -- The tool permission whoever a run acts as needs in the run's project (a person starting it, or service_account)
+    run_permission VARCHAR(64) NOT NULL DEFAULT 'assistants:RunAnalysis',
     builtin BOOLEAN NOT NULL DEFAULT FALSE,
     enabled BOOLEAN NOT NULL DEFAULT TRUE,
     paused_reason TEXT,  -- set by the circuit breaker or a spent budget; the dispatcher skips a paused agent
@@ -423,8 +500,8 @@ CREATE TABLE IF NOT EXISTS agent_batches (
     agent_name VARCHAR(64) NOT NULL CHECK (btrim(agent_name) <> ''),
     started_by VARCHAR(255) NOT NULL CHECK (btrim(started_by) <> ''),
     principal_user_id UUID NOT NULL,
-    token_projects TEXT[],
-    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> ''),
+    token_project_ids UUID[],
+    project_id UUID NOT NULL REFERENCES projects(id),
     selection JSONB NOT NULL,  -- the filter or the explicit ids it was created from
     total INTEGER NOT NULL DEFAULT 0 CHECK (total >= 0),  -- runs created
     status VARCHAR(16) NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'completed', 'cancelled', 'stopped')),
@@ -433,9 +510,10 @@ CREATE TABLE IF NOT EXISTS agent_batches (
 
 -- One run of an agent, and the queue: a worker claims queued rows (FOR UPDATE SKIP LOCKED), owns a running one through
 -- its lease (locked_by, locked_until), and spends an attempt before any model call.
--- Like mcp_actions, it names its agent, principal and project without foreign keys (the run keeps its snapshot when
--- its definition is deleted, and the runtime fails a run whose principal no longer resolves). It goes with the file
--- or finding it is about; a run about neither is deleted by housekeeping DEFAULT_EXPIRATION_DAYS after it finished.
+-- Like mcp_actions, it names its agent and principal without foreign keys (the run keeps its snapshot when its
+-- definition is deleted, and the runtime fails a run whose principal no longer resolves). Every run works in one
+-- project, and is project data: it goes with the file or finding it is about and with its project; a run about
+-- neither is also deleted by housekeeping DEFAULT_EXPIRATION_DAYS after it finished.
 -- Deleting its batch only detaches it (batch_id NULL): each run then follows its own rule.
 CREATE TABLE IF NOT EXISTS agent_runs (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -446,12 +524,12 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     parent_run_id UUID REFERENCES agent_runs(id) ON DELETE SET NULL,  -- the run that launched it (run_agent, follow-up)
     depth INTEGER NOT NULL DEFAULT 0 CHECK (depth >= 0),
     batch_id UUID REFERENCES agent_batches(id) ON DELETE SET NULL,
-    -- 'trigger', or the username of whoever started it. The run acts as principal_user_id, within token_projects
+    -- 'trigger', or the username of whoever started it. The run acts as principal_user_id, within token_project_ids
     -- (the project limit of the credential the starter used; NULL: none)
     started_by VARCHAR(255) NOT NULL CHECK (btrim(started_by) <> ''),
     principal_user_id UUID NOT NULL,
-    token_projects TEXT[],
-    project VARCHAR(255) CHECK (btrim(project) <> ''),  -- the project it works in; NULL only for text and report input
+    token_project_ids UUID[],
+    project_id UUID NOT NULL REFERENCES projects(id),  -- the project it works in (its file's or finding's)
     object_id UUID REFERENCES files_enriched(object_id) ON DELETE CASCADE,
     finding_id BIGINT REFERENCES findings(finding_id) ON DELETE CASCADE,
     input JSONB NOT NULL DEFAULT '{}',
@@ -472,9 +550,7 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     started_at TIMESTAMP WITH TIME ZONE,
     finished_at TIMESTAMP WITH TIME ZONE,
-    CHECK (attempt <= max_attempts),
-    -- a run about a file or finding works in that project
-    CHECK (project IS NOT NULL OR (object_id IS NULL AND finding_id IS NULL))
+    CHECK (attempt <= max_attempts)
 );
 -- Layer 4 of the safeguards: a trigger creates a run for a given finding or file once
 CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_runs_trigger_key ON agent_runs (agent_name, trigger_key)
@@ -532,6 +608,8 @@ END $$;
 -----------------------
 CREATE TABLE IF NOT EXISTS plaintext_content (
     object_id UUID REFERENCES files_enriched(object_id) ON DELETE CASCADE,
+    -- The file's project, copied by the set_project trigger: every row of project data names its project
+    project_id UUID NOT NULL REFERENCES projects(id),
     chunk_number INTEGER,
     content TEXT,
     -- Use simple configuration to preserve all terms without stemming. < and > become spaces first: the parser
@@ -564,7 +642,7 @@ SELECT
     ef.file_name,
     ef.path,
     ef.extension,
-    ef.project,
+    ef.project_id,
     ef.agent_id,
     ef.source,
     ef."timestamp"::timestamp with time zone
@@ -592,9 +670,60 @@ CREATE TABLE IF NOT EXISTS yara_rules (
     source VARCHAR(255),
     enabled BOOLEAN NOT NULL DEFAULT true,
     alert_enabled BOOLEAN NOT NULL DEFAULT true,
+    -- Why the rule did not compile when file enrichment last loaded the rules (yara-x's message, which may quote the
+    -- rule); NULL when it compiled, is disabled or has not been loaded yet. Written by file enrichment only.
+    compile_error TEXT,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
+
+-- The version of the rule set: one row, counted up by the triggers below whenever a change to yara_rules changes what
+-- file enrichment compiles. Each file enrichment worker checks it every YARA_RULESET_CHECK_SECONDS and reloads the
+-- rules when it differs from the version it last loaded.
+CREATE TABLE IF NOT EXISTS yara_ruleset (
+    id BOOLEAN PRIMARY KEY DEFAULT true CHECK (id),
+    version BIGINT NOT NULL DEFAULT 0
+);
+INSERT INTO yara_ruleset (id, version) VALUES (true, 0) ON CONFLICT (id) DO NOTHING;
+
+-- Counts the version up when a statement inserted or deleted rules, or changed a rule's name, content, source or
+-- enabled flag. Not for alert_enabled (read when a rule matches, not compiled), compile_error (written by the workers
+-- after a load: counting it would make them reload forever) or updated_at, nor for statements that changed no rows
+-- (INSERT ... ON CONFLICT DO NOTHING of rules that exist, an UPDATE that sets the same values).
+CREATE OR REPLACE FUNCTION bump_yara_ruleset_version()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NOT EXISTS (SELECT 1 FROM new_rules) THEN
+            RETURN NULL;
+        END IF;
+    ELSIF TG_OP = 'DELETE' THEN
+        IF NOT EXISTS (SELECT 1 FROM old_rules) THEN
+            RETURN NULL;
+        END IF;
+    ELSIF NOT EXISTS (
+        (SELECT name, content, source, enabled FROM new_rules
+         EXCEPT ALL SELECT name, content, source, enabled FROM old_rules)
+        UNION ALL
+        (SELECT name, content, source, enabled FROM old_rules
+         EXCEPT ALL SELECT name, content, source, enabled FROM new_rules)
+    ) THEN
+        RETURN NULL;
+    END IF;
+    UPDATE yara_ruleset SET version = version + 1;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE TRIGGER yara_rules_ruleset_insert
+    AFTER INSERT ON yara_rules REFERENCING NEW TABLE AS new_rules
+    FOR EACH STATEMENT EXECUTE FUNCTION bump_yara_ruleset_version();
+CREATE OR REPLACE TRIGGER yara_rules_ruleset_update
+    AFTER UPDATE ON yara_rules REFERENCING OLD TABLE AS old_rules NEW TABLE AS new_rules
+    FOR EACH STATEMENT EXECUTE FUNCTION bump_yara_ruleset_version();
+CREATE OR REPLACE TRIGGER yara_rules_ruleset_delete
+    AFTER DELETE ON yara_rules REFERENCING OLD TABLE AS old_rules
+    FOR EACH STATEMENT EXECUTE FUNCTION bump_yara_ruleset_version();
 
 
 -----------------------
@@ -626,6 +755,7 @@ CREATE TABLE IF NOT EXISTS alert_settings (
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT single_row_check CHECK (id = 1)
 );
+INSERT INTO alert_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
 
 
 -----------------------
@@ -656,7 +786,7 @@ CREATE TABLE IF NOT EXISTS symbol_stores (
 CREATE TABLE IF NOT EXISTS file_linkings (
     linking_id BIGSERIAL PRIMARY KEY,
     -- Kept per project: the same source (host) in two projects has two separate sets of rows
-    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> '') REFERENCES projects(name),
+    project_id UUID NOT NULL REFERENCES projects(id),
     -- Only known sources: unknown-origin files are never grouped as one host
     source VARCHAR(1000) NOT NULL CHECK (btrim(source) <> '' AND source <> 'unknown://unknown'),
     file_path_1 TEXT NOT NULL,
@@ -664,13 +794,13 @@ CREATE TABLE IF NOT EXISTS file_linkings (
     link_type VARCHAR(255),  -- Optional: to specify the type of relationship
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE(project, source, file_path_1, file_path_2)
+    UNIQUE(project_id, source, file_path_1, file_path_2)
 );
 
 -- Create indexes for efficient lookups in both directions
 CREATE INDEX IF NOT EXISTS idx_file_linkings_file_1 ON file_linkings(file_path_1);
 CREATE INDEX IF NOT EXISTS idx_file_linkings_file_2 ON file_linkings(file_path_2);
-CREATE INDEX IF NOT EXISTS idx_file_linkings_source ON file_linkings(project, source);
+CREATE INDEX IF NOT EXISTS idx_file_linkings_source ON file_linkings(project_id, source);
 
 
 -----------------------
@@ -679,7 +809,7 @@ CREATE INDEX IF NOT EXISTS idx_file_linkings_source ON file_linkings(project, so
 CREATE TABLE IF NOT EXISTS file_listings (
     listing_id BIGSERIAL PRIMARY KEY,
     -- Kept per project: the same source (host) in two projects has two separate sets of rows
-    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> '') REFERENCES projects(name),
+    project_id UUID NOT NULL REFERENCES projects(id),
     -- Only known sources: unknown-origin files are never grouped as one host
     source VARCHAR(1000) NOT NULL CHECK (btrim(source) <> '' AND source <> 'unknown://unknown'),
     path TEXT NOT NULL,
@@ -688,16 +818,16 @@ CREATE TABLE IF NOT EXISTS file_listings (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     path_lower TEXT GENERATED ALWAYS AS (LOWER(path)) STORED,
-    UNIQUE(project, source, path_lower),
+    UNIQUE(project_id, source, path_lower),
     FOREIGN KEY (object_id) REFERENCES files_enriched(object_id) ON DELETE CASCADE
 );
 
 -- Create indexes for efficient queries
-CREATE INDEX IF NOT EXISTS idx_file_listings_source ON file_listings(project, source);
+CREATE INDEX IF NOT EXISTS idx_file_listings_source ON file_listings(project_id, source);
 CREATE INDEX IF NOT EXISTS idx_file_listings_status ON file_listings(status);
 CREATE INDEX IF NOT EXISTS idx_file_listings_object_id ON file_listings(object_id);
 -- Create composite index for efficient path prefix queries
-CREATE INDEX IF NOT EXISTS idx_file_listings_source_path ON file_listings(project, source, path);
+CREATE INDEX IF NOT EXISTS idx_file_listings_source_path ON file_listings(project_id, source, path);
 -- Create trigram index for path pattern matching
 CREATE INDEX IF NOT EXISTS idx_file_listings_path_trgm ON file_listings USING gist (path gist_trgm_ops);
 
@@ -755,7 +885,7 @@ CREATE OR REPLACE VIEW file_listings_hierarchy AS
 WITH RECURSIVE folder_paths AS (
     -- Get all unique folder paths from file paths
     SELECT DISTINCT
-        project,
+        project_id,
         source,
         get_path_parent(path) as folder_path,
         get_path_depth(get_path_parent(path)) as depth
@@ -766,7 +896,7 @@ WITH RECURSIVE folder_paths AS (
 
     -- Add parent folders recursively
     SELECT
-        project,
+        project_id,
         source,
         get_path_parent(folder_path) as folder_path,
         get_path_depth(get_path_parent(folder_path)) as depth
@@ -774,7 +904,7 @@ WITH RECURSIVE folder_paths AS (
     WHERE get_path_parent(folder_path) != '' AND get_path_parent(folder_path) != folder_path
 )
 SELECT
-    project,
+    project_id,
     source,
     folder_path as path,
     'folder' as item_type,
@@ -789,7 +919,7 @@ WHERE folder_path != ''
 UNION ALL
 
 SELECT
-    project,
+    project_id,
     source,
     path,
     'file' as item_type,
@@ -827,9 +957,12 @@ CREATE OR REPLACE TRIGGER update_files_enriched_updated_at
     FOR EACH ROW
     EXECUTE FUNCTION update_updated_at_column();
 
+-- updated_at says when the rule was edited: not when file enrichment records whether it compiles
 CREATE OR REPLACE TRIGGER update_yara_rules_updated_at
     BEFORE UPDATE ON yara_rules
     FOR EACH ROW
+    WHEN ((OLD.name, OLD.content, OLD.source, OLD.enabled, OLD.alert_enabled)
+          IS DISTINCT FROM (NEW.name, NEW.content, NEW.source, NEW.enabled, NEW.alert_enabled))
     EXECUTE FUNCTION update_updated_at_column();
 
 CREATE OR REPLACE TRIGGER update_agent_prompts_updated_at
@@ -884,7 +1017,8 @@ CREATE OR REPLACE TRIGGER update_file_listings_updated_at
 CREATE TABLE IF NOT EXISTS workflows (
     wf_id VARCHAR(255) NOT NULL PRIMARY KEY,
     object_id UUID,
-    filename VARCHAR(255),
+    -- Given by the service that starts the workflow (its file may have no row yet)
+    project_id UUID NOT NULL REFERENCES projects(id),
     enrichments_success TEXT[] DEFAULT '{}',
     enrichments_failure TEXT[] DEFAULT '{}',
     status TEXT NOT NULL CHECK (status IN ('SCHEDULED', 'RUNNING', 'COMPLETED', 'FAILED', 'TIMEOUT')),
@@ -944,14 +1078,13 @@ CREATE TABLE IF NOT EXISTS container_processing (
     original_size BIGINT,
     agent_id VARCHAR(255) NOT NULL,
     source VARCHAR(1000) NOT NULL CHECK (btrim(source) <> ''),
-    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> '') REFERENCES projects(name),
+    project_id UUID NOT NULL REFERENCES projects(id),
     status VARCHAR(50) NOT NULL DEFAULT 'submitted' CHECK (status IN (
         'submitted', 'processing', 'extracting', 'extracted', 'workflows_complete', 'failed'
     )),
     total_files_extracted INTEGER NOT NULL DEFAULT 0,
     total_bytes_extracted BIGINT NOT NULL DEFAULT 0,
     submitted_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-    expiration TIMESTAMP WITH TIME ZONE,
     processing_started_at TIMESTAMP WITH TIME ZONE,
     processing_completed_at TIMESTAMP WITH TIME ZONE,
     error_message TEXT,
@@ -981,7 +1114,7 @@ CREATE TABLE IF NOT EXISTS chromium.history (
     originating_object_id UUID,
     agent_id VARCHAR(255),
     source VARCHAR(1000) NOT NULL CHECK (btrim(source) <> ''),
-    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> '') REFERENCES projects(name),
+    project_id UUID NOT NULL REFERENCES projects(id),
     username TEXT,                              -- username extracted from user data directory, if applicable
     browser TEXT,                               -- browser name extracted from user data directory, if applicable
 
@@ -994,7 +1127,7 @@ CREATE TABLE IF NOT EXISTS chromium.history (
 );
 -- Rows from an unknown source never merge: they may come from different machines.
 -- NULLS NOT DISTINCT: rows with no username (unrecognised path) or NULL values still hit the conflict on re-ingest.
-CREATE UNIQUE INDEX IF NOT EXISTS chromium_history_source_key ON chromium.history (project, source, username, browser, url, title, last_visit_time)
+CREATE UNIQUE INDEX IF NOT EXISTS chromium_history_source_key ON chromium.history (project_id, source, username, browser, url, title, last_visit_time)
     NULLS NOT DISTINCT WHERE source <> 'unknown://unknown';
 
 -- "downloads" table in "History" file
@@ -1003,7 +1136,7 @@ CREATE TABLE IF NOT EXISTS chromium.downloads (
     originating_object_id UUID,
     agent_id VARCHAR(255),
     source VARCHAR(1000) NOT NULL CHECK (btrim(source) <> ''),
-    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> '') REFERENCES projects(name),
+    project_id UUID NOT NULL REFERENCES projects(id),
     username TEXT,                              -- username extracted from user data directory, if applicable
     browser TEXT,                               -- browser name extracted from user data directory, if applicable
 
@@ -1017,7 +1150,7 @@ CREATE TABLE IF NOT EXISTS chromium.downloads (
 );
 -- Rows from an unknown source never merge: they may come from different machines.
 -- NULLS NOT DISTINCT: rows with no username (unrecognised path) or NULL values still hit the conflict on re-ingest.
-CREATE UNIQUE INDEX IF NOT EXISTS chromium_downloads_source_key ON chromium.downloads (project, source, username, browser, url, download_path, start_time)
+CREATE UNIQUE INDEX IF NOT EXISTS chromium_downloads_source_key ON chromium.downloads (project_id, source, username, browser, url, download_path, start_time)
     NULLS NOT DISTINCT WHERE source <> 'unknown://unknown';
 
 -- extracted from a Chromium "Local State" file
@@ -1026,7 +1159,7 @@ CREATE TABLE chromium.state_keys (
     originating_object_id UUID,
     agent_id VARCHAR(255),
     source VARCHAR(1000) NOT NULL CHECK (btrim(source) <> ''),
-    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> '') REFERENCES projects(name),
+    project_id UUID NOT NULL REFERENCES projects(id),
     username TEXT,                                      -- username extracted from user data directory, if applicable
     browser TEXT,                                       -- browser name extracted from user data directory, if applicable
 
@@ -1046,7 +1179,7 @@ CREATE TABLE chromium.state_keys (
     FOREIGN KEY (originating_object_id) REFERENCES files_enriched(object_id) ON DELETE CASCADE
 );
 -- Rows from an unknown source never merge: they may come from different machines.
-CREATE UNIQUE INDEX IF NOT EXISTS chromium_state_keys_source_key ON chromium.state_keys (project, source, username, browser)
+CREATE UNIQUE INDEX IF NOT EXISTS chromium_state_keys_source_key ON chromium.state_keys (project_id, source, username, browser)
     WHERE source <> 'unknown://unknown';
 
 -- AES keys extracted from a CNG "Google Chromekey1" CNG file from C:\ProgramData\Microsoft\Crypto\SystemKeys\
@@ -1056,7 +1189,7 @@ CREATE TABLE chromium.chrome_keys (
     originating_object_id UUID,
     agent_id VARCHAR(255),
     source VARCHAR(1000) NOT NULL CHECK (btrim(source) <> ''),                               -- should only be one key per host/source
-    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> '') REFERENCES projects(name),
+    project_id UUID NOT NULL REFERENCES projects(id),
 
     key_masterkey_guid UUID,                            -- associated _system_ masterkey GUID for key_bytes_enc
     key_bytes_enc BYTEA,                                -- the raw DPAPI blob bytes from the CNG file
@@ -1065,7 +1198,7 @@ CREATE TABLE chromium.chrome_keys (
 
     FOREIGN KEY (originating_object_id) REFERENCES files_enriched(object_id) ON DELETE CASCADE,
     -- Keyed by host too: the same SYSTEM masterkey GUID from another source must not replace this host's key
-    UNIQUE (project, source, key_masterkey_guid)
+    UNIQUE (project_id, source, key_masterkey_guid)
 );
 
 -- Create indexes for masterkey GUID lookups on state_keys
@@ -1079,7 +1212,7 @@ CREATE TABLE IF NOT EXISTS chromium.logins (
     originating_object_id UUID,
     agent_id VARCHAR(255),
     source VARCHAR(1000) NOT NULL CHECK (btrim(source) <> ''),
-    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> '') REFERENCES projects(name),
+    project_id UUID NOT NULL REFERENCES projects(id),
     username TEXT,                                      -- username extracted from user data directory, if applicable
     browser TEXT,                                       -- browser name extracted from user data directory, if applicable
 
@@ -1103,7 +1236,7 @@ CREATE TABLE IF NOT EXISTS chromium.logins (
 );
 -- Rows from an unknown source never merge: they may come from different machines.
 -- NULLS NOT DISTINCT: rows with no username (unrecognised path) or NULL values still hit the conflict on re-ingest.
-CREATE UNIQUE INDEX IF NOT EXISTS chromium_logins_source_key ON chromium.logins (project, source, username, browser, origin_url, username_value)
+CREATE UNIQUE INDEX IF NOT EXISTS chromium_logins_source_key ON chromium.logins (project_id, source, username, browser, origin_url, username_value)
     NULLS NOT DISTINCT WHERE source <> 'unknown://unknown';
 
 -- "cookies" table in "Cookies" file
@@ -1112,7 +1245,7 @@ CREATE TABLE IF NOT EXISTS chromium.cookies (
     originating_object_id UUID,
     agent_id VARCHAR(255),
     source VARCHAR(1000) NOT NULL CHECK (btrim(source) <> ''),
-    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> '') REFERENCES projects(name),
+    project_id UUID NOT NULL REFERENCES projects(id),
     username TEXT,                                      -- username extracted from user data directory, if applicable
     browser TEXT,                                       -- browser name extracted from user data directory, if applicable
 
@@ -1142,7 +1275,7 @@ CREATE TABLE IF NOT EXISTS chromium.cookies (
 );
 -- Rows from an unknown source never merge: they may come from different machines.
 -- NULLS NOT DISTINCT: rows with no username (unrecognised path) or NULL values still hit the conflict on re-ingest.
-CREATE UNIQUE INDEX IF NOT EXISTS chromium_cookies_source_key ON chromium.cookies (project, source, username, browser, host_key, name, path)
+CREATE UNIQUE INDEX IF NOT EXISTS chromium_cookies_source_key ON chromium.cookies (project_id, source, username, browser, host_key, name, path)
     NULLS NOT DISTINCT WHERE source <> 'unknown://unknown';
 
 -- DPAPI tables
@@ -1151,7 +1284,7 @@ CREATE SCHEMA dpapi;
 -- Every DPAPI table is scoped to a project: key material from one engagement never decrypts data in another.
 CREATE TABLE IF NOT EXISTS dpapi.masterkeys (
     id SERIAL PRIMARY KEY,
-    project TEXT NOT NULL CHECK (btrim(project) <> '') REFERENCES projects(name),
+    project_id UUID NOT NULL REFERENCES projects(id),
     guid TEXT NOT NULL,
     encrypted_key_usercred BYTEA,
     encrypted_key_backup BYTEA,
@@ -1165,34 +1298,34 @@ CREATE TABLE IF NOT EXISTS dpapi.masterkeys (
     plaintext_source TEXT CHECK (plaintext_source IN ('credential', 'dpapi_system', 'domain_backup_key', 'lsass', 'submitted')),
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE (project, guid),
+    UNIQUE (project_id, guid),
     CHECK (NOT plaintext_verified OR (plaintext_key IS NOT NULL AND plaintext_source IN ('credential', 'dpapi_system')))
 );
 
 CREATE TABLE IF NOT EXISTS dpapi.domain_backup_keys (
     id SERIAL PRIMARY KEY,
-    project TEXT NOT NULL CHECK (btrim(project) <> '') REFERENCES projects(name),
+    project_id UUID NOT NULL REFERENCES projects(id),
     guid TEXT NOT NULL,
     key_data BYTEA NOT NULL,
     domain_controller TEXT,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE (project, guid)
+    UNIQUE (project_id, guid)
 );
 
 CREATE TABLE IF NOT EXISTS dpapi.system_credentials (
     id SERIAL PRIMARY KEY,
-    project TEXT NOT NULL CHECK (btrim(project) <> '') REFERENCES projects(name),
+    project_id UUID NOT NULL REFERENCES projects(id),
     user_key BYTEA NOT NULL,
     machine_key BYTEA NOT NULL,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE (project, user_key, machine_key)
+    UNIQUE (project_id, user_key, machine_key)
 );
 
--- The (project, ...) unique constraints index project-first lookups; these cover the remaining filters.
-CREATE INDEX IF NOT EXISTS idx_dpapi_masterkeys_project_backup_key ON dpapi.masterkeys(project, backup_key_guid);
-CREATE INDEX IF NOT EXISTS idx_dpapi_masterkeys_project_type ON dpapi.masterkeys(project, masterkey_type);
+-- The (project_id, ...) unique constraints index project-first lookups; these cover the remaining filters.
+CREATE INDEX IF NOT EXISTS idx_dpapi_masterkeys_project_backup_key ON dpapi.masterkeys(project_id, backup_key_guid);
+CREATE INDEX IF NOT EXISTS idx_dpapi_masterkeys_project_type ON dpapi.masterkeys(project_id, masterkey_type);
 
 -- Create triggers for DPAPI tables
 CREATE OR REPLACE TRIGGER update_dpapi_masterkeys_updated_at
@@ -1210,40 +1343,6 @@ CREATE OR REPLACE TRIGGER update_dpapi_system_credentials_updated_at
     FOR EACH ROW
     EXECUTE FUNCTION update_updated_at_column();
 
-
------------------------
--- CHATBOT READ-ONLY USER
------------------------
--- Create read-only user for chatbot queries with restricted table access. It has no password here (so it can't
--- log in): 03-chatbot-password.sh sets one from CHATBOT_DB_PASSWORD.
-DO $$
-BEGIN
-    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'chatbot_readonly') THEN
-        CREATE USER chatbot_readonly;
-    END IF;
-END
-$$;
-
--- Grant connection and schema usage
-GRANT CONNECT ON DATABASE enrichment TO chatbot_readonly;
-GRANT USAGE ON SCHEMA public TO chatbot_readonly;
-GRANT USAGE ON SCHEMA chromium TO chatbot_readonly;
-
--- Grant SELECT on specific tables only (chatbot-accessible tables)
-GRANT SELECT ON files_enriched TO chatbot_readonly;
-GRANT SELECT ON enrichments TO chatbot_readonly;
-GRANT SELECT ON findings TO chatbot_readonly;
-GRANT SELECT ON file_linkings TO chatbot_readonly;
-GRANT SELECT ON findings_triage_history TO chatbot_readonly;
-GRANT SELECT ON plaintext_content TO chatbot_readonly;
-GRANT SELECT ON chromium.cookies TO chatbot_readonly;
-GRANT SELECT ON chromium.logins TO chatbot_readonly;
-
--- Explicitly revoke write permissions to ensure read-only access
-REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA public FROM chatbot_readonly;
-REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA chromium FROM chatbot_readonly;
-REVOKE CREATE ON SCHEMA public FROM chatbot_readonly;
-REVOKE CREATE ON SCHEMA chromium FROM chatbot_readonly;
 
 -----------------------
 -- UI SCALE: dashboard, reporting, file browser, containers
@@ -1266,7 +1365,7 @@ AS $$ SELECT regexp_replace(ltrim(file_path, '/'), '/?[^/]*$', '') $$;
 -- (keyset-paged by path) and sub-folders are found with a loose index scan over the parent column,
 -- which needs byte ("C") ordering.
 CREATE INDEX IF NOT EXISTS idx_file_listings_browse
-    ON file_listings (project, source, (file_listing_parent(path)) COLLATE "C", path);
+    ON file_listings (project_id, source, (file_listing_parent(path)) COLLATE "C", path);
 
 -- Containers page: newest first.
 CREATE INDEX IF NOT EXISTS idx_container_processing_submitted_at ON container_processing (submitted_at DESC);
@@ -1305,18 +1404,28 @@ CREATE INDEX IF NOT EXISTS idx_chromium_logins_state_key_id ON chromium.logins(s
 -----------------------
 -- AUTHENTICATION AND AUTHORIZATION
 -----------------------
--- Users, roles, projects and the tokens that authenticate requests. web-api owns these tables; the permission
--- names and the built-in roles are defined in libs/common/common/auth/permissions.py and written at startup.
+-- Users, roles, groups, grants and the tokens that authenticate requests. web-api owns these tables; the permission
+-- catalogue is libs/common/common/auth/permissions.py (with the tools in libs/common/common/workspaces.py), and the
+-- roles a deployment starts with (libs/common/common/auth/roles.py) are written at startup.
 CREATE SCHEMA IF NOT EXISTS auth;
 
--- A role is a named set of permissions. Built-in roles are rewritten at every web-api start.
+-- A role is a named set of permissions, of one of two kinds, both held through grants (auth.grants):
+--   system   Nemesis-wide permissions, held by an account directly or through its groups; several add up
+--   project  project and tool permissions, in one project or in all of them
+-- builtin: written by web-api at startup when missing (the seeded roles); only the system role Admin is rewritten.
 CREATE TABLE IF NOT EXISTS auth.roles (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    name VARCHAR(64) NOT NULL UNIQUE CHECK (btrim(name) <> ''),
+    name VARCHAR(64) NOT NULL CHECK (btrim(name) <> ''),
+    kind VARCHAR(16) NOT NULL CHECK (kind IN ('system', 'project')),
     description TEXT NOT NULL DEFAULT '',
     builtin BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    -- One name per kind: a system role and a project role may share one (Operator, Pm, ...), as a person's system
+    -- role and the project role they are usually granted do
+    UNIQUE (name, kind),
+    -- What grants refer to: a role of the kind they need
+    UNIQUE (id, kind)
 );
 
 CREATE TABLE IF NOT EXISTS auth.role_permissions (
@@ -1327,7 +1436,8 @@ CREATE TABLE IF NOT EXISTS auth.role_permissions (
 
 -- A person (kind 'user') or a non-human account that only uses API tokens (kind 'service').
 -- A user signs in with a password (password_hash), through the identity provider (oidc_issuer + oidc_subject), or
--- both. A user without a role has no permissions.
+-- both. What a user may do, in Nemesis and in each project, comes from their grants: an account without a system-role
+-- grant in force has no system permissions.
 CREATE TABLE IF NOT EXISTS auth.users (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     username VARCHAR(255) NOT NULL CHECK (btrim(username) <> ''),
@@ -1335,23 +1445,38 @@ CREATE TABLE IF NOT EXISTS auth.users (
     display_name VARCHAR(255) NOT NULL DEFAULT '',
     email VARCHAR(320),
     password_hash TEXT,
+    -- The password was generated by an administrator (a new account, a reset): the user chooses their own before
+    -- they can do anything else (web-api refuses every other request until then)
+    password_must_change BOOLEAN NOT NULL DEFAULT FALSE,
     oidc_issuer TEXT,
     oidc_subject TEXT,
-    role_id UUID REFERENCES auth.roles(id) ON DELETE RESTRICT,
+    -- Made by an administrator for someone who will use single sign-on: their first sign-in with this email
+    -- address, verified by the provider, takes the account (web_api.auth.sso). It has no other way in.
+    sso_pending BOOLEAN NOT NULL DEFAULT FALSE,
+    -- The provider it waits for (its issuer): a sign-in through another one, configured later, can't take it
+    sso_pending_issuer TEXT,
     disabled BOOLEAN NOT NULL DEFAULT FALSE,
     failed_logins INTEGER NOT NULL DEFAULT 0,
     locked_until TIMESTAMP WITH TIME ZONE,
     last_login_at TIMESTAMP WITH TIME ZONE,
     -- The project the web interface last worked in, so every browser and sign-in starts there (deleting the
     -- project clears it; web-api ignores it once the user can no longer reach the project)
-    active_project VARCHAR(255) REFERENCES projects(name) ON DELETE SET NULL,
+    active_project_id UUID REFERENCES projects(id) ON DELETE SET NULL,
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CHECK ((oidc_issuer IS NULL) = (oidc_subject IS NULL)),
-    CHECK (kind = 'user' OR (password_hash IS NULL AND oidc_issuer IS NULL)),
+    -- A service account is nobody's identity: no password, no provider, no address
+    CHECK (kind = 'user' OR (password_hash IS NULL AND oidc_issuer IS NULL AND email IS NULL)),
+    -- Its address is plain ASCII (as many bytes as characters): no letter of another script folds onto it
+    CHECK (NOT sso_pending OR (kind = 'user' AND password_hash IS NULL AND oidc_subject IS NULL
+                               AND email IS NOT NULL AND btrim(email) <> ''
+                               AND octet_length(email) = char_length(email))),
+    CHECK (sso_pending = (sso_pending_issuer IS NOT NULL)),
     UNIQUE (oidc_issuer, oidc_subject)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_users_username ON auth.users (lower(username));
+-- One waiting account per address: a sign-in never has to choose between two
+CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_users_sso_pending_email ON auth.users (lower(btrim(email))) WHERE sso_pending;
 
 -- Wrong passwords per account and client address. Repeated failures lock out that address for that account only, so
 -- nobody can keep someone else from signing in by guessing their name; failed_logins and locked_until on auth.users
@@ -1364,13 +1489,12 @@ CREATE TABLE IF NOT EXISTS auth.login_failures (
     last_failure_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (user_id, source)
 );
-CREATE INDEX IF NOT EXISTS idx_auth_users_role ON auth.users (role_id);
 
 -- The account that automated finding triage is recorded under (findings_triage_history.username; the agents
--- service, TRIAGE_AGENT_USERNAME), and that the built-in agents' triggered runs act as. It has no password and no
--- tokens, so nothing can sign in as it, and it exists so that no person can be given its name. web-api gives it the
--- built-in Agent role once, in the start that creates that role (auth/service.py sync_builtin_roles); after that its
--- role is an administrator's to change.
+-- hooks, common.auth.agent_accounts.BUILTIN_AGENT_ACCOUNT), and that the built-in agents' triggered runs act as. It
+-- has no password and no tokens, so nothing can sign in as it, and it exists so that no person can be given its name.
+-- web-api gives it the seeded project role Agent in every project (a global access grant) once, in the start that
+-- creates that role (auth/service.py); after that its grants are an administrator's to change.
 INSERT INTO auth.users (username, kind, display_name)
 VALUES ('triage-agent', 'service', 'Automated finding triage')
 ON CONFLICT DO NOTHING;
@@ -1409,14 +1533,14 @@ CREATE TABLE IF NOT EXISTS auth.sso_codes (
     expires_at TIMESTAMP WITH TIME ZONE NOT NULL
 );
 
--- projects: NULL means every project its owner can access; otherwise only the ones listed (and only while the
+-- project_ids: NULL means every project its owner can access; otherwise only the ones listed (and only while the
 -- owner can access them).
 CREATE TABLE IF NOT EXISTS auth.api_tokens (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     token_sha256 CHAR(64) NOT NULL UNIQUE,
     user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
     name VARCHAR(255) NOT NULL CHECK (btrim(name) <> ''),
-    projects TEXT[],
+    project_ids UUID[],
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     expires_at TIMESTAMP WITH TIME ZONE,
     revoked_at TIMESTAMP WITH TIME ZONE,
@@ -1425,13 +1549,13 @@ CREATE TABLE IF NOT EXISTS auth.api_tokens (
 CREATE INDEX IF NOT EXISTS idx_auth_api_tokens_user ON auth.api_tokens (user_id);
 
 -- A token one service mints to act for a user at another (web-api, for a user's request that the agents service
--- carries out). Lives for a minute or two, and only the service named in `audience` accepts it. `projects` carries
+-- carries out). Lives for a minute or two, and only the service named in `audience` accepts it. `project_ids` carries
 -- over the limit of the credential the user presented.
 CREATE TABLE IF NOT EXISTS auth.delegated_tokens (
     token_sha256 CHAR(64) PRIMARY KEY,
     user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
     audience VARCHAR(64) NOT NULL CHECK (btrim(audience) <> ''),
-    projects TEXT[],
+    project_ids UUID[],
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     expires_at TIMESTAMP WITH TIME ZONE NOT NULL
 );
@@ -1541,44 +1665,264 @@ CREATE OR REPLACE TRIGGER update_projects_updated_at
     FOR EACH ROW
     EXECUTE FUNCTION update_updated_at_column();
 
-CREATE TABLE IF NOT EXISTS auth.project_members (
-    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> '') REFERENCES projects(name) ON DELETE CASCADE,
+-- Groups of accounts, to give one grant to many. A group with an oidc_group is filled from the identity provider:
+-- at each single sign-on (and on each request with a provider access token that lists the groups), the user's
+-- membership of such groups follows the groups their token lists. Grants are given in Nemesis either way: a group
+-- that follows a provider group and holds a system-role grant is how the provider's groups decide system roles.
+CREATE TABLE IF NOT EXISTS auth.groups (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name VARCHAR(255) NOT NULL CHECK (btrim(name) <> ''),
+    description TEXT NOT NULL DEFAULT '',
+    oidc_group VARCHAR(255) UNIQUE CHECK (oidc_group IS NULL OR btrim(oidc_group) <> ''),
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_groups_name ON auth.groups (lower(name));
+CREATE TABLE IF NOT EXISTS auth.group_members (
+    group_id UUID NOT NULL REFERENCES auth.groups(id) ON DELETE CASCADE,
     user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
     added_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (project, user_id)
+    PRIMARY KEY (group_id, user_id)
 );
-CREATE INDEX IF NOT EXISTS idx_auth_project_members_user ON auth.project_members (user_id);
+CREATE INDEX IF NOT EXISTS idx_auth_group_members_user ON auth.group_members (user_id);
+CREATE OR REPLACE TRIGGER update_auth_groups_updated_at
+    BEFORE UPDATE ON auth.groups
+    FOR EACH ROW
+    EXECUTE FUNCTION update_updated_at_column();
+
+-- A grant: an account or a group holds one role, of one of two kinds (role_kind):
+--   project  a project role in a project, or in every project (project_id NULL: a global access grant, which reaches
+--            projects created later too). It holds from starts_at until ends_at (NULL: until the project ends), and
+--            while the project is active. With retention_access it also holds during the project's retention, until
+--            the data is deleted.
+--   system   a system role, Nemesis-wide (project_id NULL, no retention_access). It holds from starts_at until
+--            ends_at (NULL: no end). An account's system permissions are those of every system-role grant in force,
+--            its own and its groups' (auth.user_permissions).
+-- Grants are revoked, not deleted: removing their account or group is the only thing that deletes them, and
+-- auth.grant_events keeps their history either way.
+CREATE TABLE IF NOT EXISTS auth.grants (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    project_id UUID REFERENCES projects(id) ON DELETE CASCADE,  -- NULL: a global access grant or a system grant
+    user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE,
+    group_id UUID REFERENCES auth.groups(id) ON DELETE CASCADE,
+    role_id UUID NOT NULL,
+    role_kind VARCHAR(16) NOT NULL DEFAULT 'project' CHECK (role_kind IN ('system', 'project')),
+    starts_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    ends_at TIMESTAMP WITH TIME ZONE,
+    retention_access BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    -- Who made the grant or its last change: the history records it
+    changed_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+    changed_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    revoked_at TIMESTAMP WITH TIME ZONE,
+    CHECK ((user_id IS NULL) <> (group_id IS NULL)),
+    CHECK (ends_at IS NULL OR ends_at > starts_at),
+    -- A system role is held in no project, and there is no retention outside a project
+    CHECK (role_kind = 'project' OR (project_id IS NULL AND NOT retention_access)),
+    FOREIGN KEY (role_id, role_kind) REFERENCES auth.roles(id, kind) ON DELETE RESTRICT
+);
+CREATE INDEX IF NOT EXISTS idx_auth_grants_user ON auth.grants (user_id) WHERE revoked_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_auth_grants_group ON auth.grants (group_id) WHERE revoked_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_auth_grants_project ON auth.grants (project_id);
+CREATE INDEX IF NOT EXISTS idx_auth_grants_role ON auth.grants (role_id);
+
+-- Every change to a grant, as it was then: names are copied, so the history reads the same after a project, account,
+-- group or role is renamed or removed. Written by the trigger below only, and never changed: it is the access history the
+-- project keeps after its data is deleted. role_kind keeps the system roles' history apart from the global access
+-- grants' (both have no project).
+CREATE TABLE IF NOT EXISTS auth.grant_events (
+    id BIGSERIAL PRIMARY KEY,
+    grant_id UUID NOT NULL,
+    role_kind VARCHAR(16) NOT NULL CHECK (role_kind IN ('system', 'project')),
+    project_id UUID REFERENCES projects(id) ON DELETE CASCADE,  -- NULL: a global access grant or a system grant
+    project_name VARCHAR(255),  -- the project's name at the time
+    event VARCHAR(16) NOT NULL CHECK (event IN ('granted', 'changed', 'revoked', 'removed')),
+    at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    actor_id UUID,
+    actor_name VARCHAR(255),
+    subject_kind VARCHAR(16) NOT NULL CHECK (subject_kind IN ('user', 'group')),
+    subject_id UUID NOT NULL,
+    subject_name VARCHAR(255) NOT NULL,
+    role_id UUID NOT NULL,
+    role_name VARCHAR(64) NOT NULL,
+    starts_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    ends_at TIMESTAMP WITH TIME ZONE,
+    retention_access BOOLEAN NOT NULL,
+    CHECK ((project_id IS NULL) = (project_name IS NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_auth_grant_events_project ON auth.grant_events (project_id, id);
+CREATE INDEX IF NOT EXISTS idx_auth_grant_events_unscoped ON auth.grant_events (role_kind, id) WHERE project_id IS NULL;
+CREATE INDEX IF NOT EXISTS idx_auth_grant_events_grant ON auth.grant_events (grant_id, id);
+
+-- 'removed': the grant went with its account or group (or project). Its names are then taken from its last entry:
+-- the account or group row is already gone.
+CREATE OR REPLACE FUNCTION auth.record_grant_event() RETURNS trigger AS $$
+DECLARE
+    g auth.grants;
+    what TEXT;
+    last auth.grant_events;
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        g := OLD;
+        IF g.project_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.projects WHERE id = g.project_id) THEN
+            RETURN NULL;  -- the project itself was deleted, and its history with it
+        END IF;
+        SELECT * INTO last FROM auth.grant_events WHERE grant_id = g.id ORDER BY id DESC LIMIT 1;
+        INSERT INTO auth.grant_events (grant_id, role_kind, project_id, project_name, event, actor_id, actor_name,
+                                       subject_kind, subject_id, subject_name, role_id, role_name, starts_at, ends_at,
+                                       retention_access)
+        VALUES (g.id, g.role_kind, g.project_id, (SELECT name FROM public.projects WHERE id = g.project_id), 'removed', NULL, NULL,
+                CASE WHEN g.user_id IS NOT NULL THEN 'user' ELSE 'group' END, COALESCE(g.user_id, g.group_id),
+                COALESCE(last.subject_name, ''), g.role_id,
+                COALESCE((SELECT name FROM auth.roles WHERE id = g.role_id), last.role_name, ''),
+                g.starts_at, g.ends_at, g.retention_access);
+        RETURN NULL;
+    END IF;
+    g := NEW;
+    IF TG_OP = 'INSERT' THEN
+        what := 'granted';
+    ELSIF OLD.revoked_at IS NULL AND NEW.revoked_at IS NOT NULL THEN
+        what := 'revoked';
+    ELSIF (OLD.role_id, OLD.starts_at, OLD.ends_at, OLD.retention_access, OLD.revoked_at)
+          IS NOT DISTINCT FROM (NEW.role_id, NEW.starts_at, NEW.ends_at, NEW.retention_access, NEW.revoked_at) THEN
+        RETURN NULL;
+    ELSE
+        what := 'changed';
+    END IF;
+    INSERT INTO auth.grant_events (grant_id, role_kind, project_id, project_name, event, actor_id, actor_name,
+                                   subject_kind, subject_id, subject_name, role_id, role_name, starts_at, ends_at,
+                                   retention_access)
+    VALUES (g.id, g.role_kind, g.project_id, (SELECT name FROM public.projects WHERE id = g.project_id), what, g.changed_by, (SELECT username FROM auth.users WHERE id = g.changed_by),
+            CASE WHEN g.user_id IS NOT NULL THEN 'user' ELSE 'group' END, COALESCE(g.user_id, g.group_id),
+            COALESCE((SELECT username FROM auth.users WHERE id = g.user_id),
+                     (SELECT name FROM auth.groups WHERE id = g.group_id), ''),
+            g.role_id, (SELECT name FROM auth.roles WHERE id = g.role_id),
+            g.starts_at, g.ends_at, g.retention_access);
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE TRIGGER record_grant_event
+    AFTER INSERT OR DELETE OR UPDATE OF role_id, starts_at, ends_at, retention_access, revoked_at ON auth.grants
+    FOR EACH ROW
+    EXECUTE FUNCTION auth.record_grant_event();
+
+-- The history is only appended to. A project's removal takes its history with it (pg_trigger_depth() > 1: the
+-- foreign key's cascade); nothing else changes or deletes an entry.
+CREATE OR REPLACE FUNCTION auth.reject_grant_event_change() RETURNS trigger AS $$
+BEGIN
+    IF pg_trigger_depth() > 1 THEN
+        RETURN OLD;
+    END IF;
+    RAISE EXCEPTION 'the grant history is append-only';
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE TRIGGER reject_grant_event_change
+    BEFORE UPDATE OR DELETE ON auth.grant_events
+    FOR EACH ROW
+    EXECUTE FUNCTION auth.reject_grant_event_change();
+
+-- Tools (libs/common/common/workspaces.py) switched on or off: for the whole deployment, and per project. A tool's
+-- permissions count only while it is on in both (auth.project_access), so switching it off hides its data from
+-- users at once; the data is kept, and processing goes on. A tool without a row is off: web-api writes the rows at
+-- startup and when a project is created.
+CREATE TABLE IF NOT EXISTS auth.tool_settings (
+    tool VARCHAR(64) PRIMARY KEY CHECK (btrim(tool) <> ''),
+    enabled BOOLEAN NOT NULL,
+    updated_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS auth.project_tools (
+    project_id UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    tool VARCHAR(64) NOT NULL CHECK (btrim(tool) <> ''),
+    enabled BOOLEAN NOT NULL,
+    updated_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (project_id, tool)
+);
+-- Where a project's finding alerts go instead of the deployment's channels: an Apprise URL built by web-api from an
+-- allowed provider (common.project_alerts). Write-only: it holds the provider's credentials, so no API role reads
+-- it; web-api writes it and the alerting service reads it, both as the owner.
+CREATE TABLE IF NOT EXISTS auth.project_alert_destinations (
+    project_id UUID NOT NULL PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    apprise_url TEXT NOT NULL CHECK (length(apprise_url) BETWEEN 1 AND 8192),
+    updated_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+-- No alert goes out once a project's data is being deleted: its destination (the provider's credentials) goes then
+CREATE OR REPLACE FUNCTION auth.drop_alert_destination() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    DELETE FROM auth.project_alert_destinations WHERE project_id = NEW.id;
+    RETURN NULL;
+END $$;
+DROP TRIGGER IF EXISTS drop_alert_destination ON projects;
+CREATE TRIGGER drop_alert_destination AFTER UPDATE OF state ON projects
+    FOR EACH ROW WHEN (NEW.state <> 'active') EXECUTE FUNCTION auth.drop_alert_destination();
 
 -- Row filters compare a table's project with the caller's projects
-CREATE INDEX IF NOT EXISTS idx_files_project ON files (project);
-CREATE INDEX IF NOT EXISTS idx_files_enriched_project ON files_enriched (project);
+CREATE INDEX IF NOT EXISTS idx_files_project ON files (project_id);
+CREATE INDEX IF NOT EXISTS idx_files_enriched_project ON files_enriched (project_id);
 
 -----------------------
 -- WHO CAN ACCESS WHAT: THE ONE DEFINITION
 -----------------------
--- These two views are the only place the access rules are written. Everything that limits what a user sees reads
--- them: the row-level security policies below (web-api's queries) and the Hasura permissions
--- (infra/hasura/metadata/tables.yaml). A disabled user has no rows in either, so they lose access everywhere at
--- once.
+-- These views are the only place the access rules are written. Everything that limits what a user sees reads
+-- them: the row-level security policies below (web-api's queries), the Hasura permissions
+-- (infra/hasura/metadata/tables.yaml) and every service's permission check (common/auth/store.py). They read now()
+-- when queried, so a grant that starts, ends or is revoked, a project that ends, or a disabled account applies to
+-- the next query, open subscriptions included.
 
--- The permissions a user holds through their role
+-- The system-role grants in force now, one row per grant and user: a group's grant for each of its members. A grant
+-- counts while it isn't revoked, its user is enabled and now is within its dates.
+CREATE OR REPLACE VIEW auth.effective_system_grants AS
+    SELECT g.id AS grant_id, u.id AS user_id, g.role_id, g.ends_at
+    FROM auth.grants g
+    LEFT JOIN auth.group_members gm ON gm.group_id = g.group_id
+    JOIN auth.users u ON u.id = COALESCE(g.user_id, gm.user_id)
+    WHERE g.role_kind = 'system' AND g.revoked_at IS NULL AND NOT u.disabled
+      AND g.starts_at <= now() AND (g.ends_at IS NULL OR now() < g.ends_at);
+
+-- The system permissions a user holds now: those of every system-role grant in force, their own and their groups'
 CREATE OR REPLACE VIEW auth.user_permissions AS
-    SELECT u.id AS user_id, rp.permission
-    FROM auth.users u
-    JOIN auth.role_permissions rp ON rp.role_id = u.role_id
-    WHERE NOT u.disabled;
+    SELECT DISTINCT esg.user_id, rp.permission
+    FROM auth.effective_system_grants esg
+    JOIN auth.role_permissions rp ON rp.role_id = esg.role_id;
 
--- The projects a user can access: the ones they are a member of, or every project with projects:AccessAll
+-- The project-role grants in force now, one row per user and project they reach: a group's grant for each of its
+-- members, a global access grant for every project. A grant counts while it isn't revoked, its user is enabled, now
+-- is within its own dates, and its project still holds its data (state 'active'): until the project ends, or with
+-- retention_access until the project's data is deleted. access_ends_at is when it stops. System-role grants are not
+-- here: they give no project.
+CREATE OR REPLACE VIEW auth.effective_grants AS
+    SELECT e.grant_id, e.user_id, e.project_id, e.project_name, e.role_id, e.retention_access, e.is_global,
+           e.access_ends_at
+    FROM (
+        SELECT g.id AS grant_id, COALESCE(g.user_id, gm.user_id) AS user_id, p.id AS project_id,
+               p.name AS project_name, g.role_id, g.retention_access, g.project_id IS NULL AS is_global, g.starts_at,
+               CASE WHEN g.retention_access
+                    THEN LEAST(COALESCE(g.ends_at, 'infinity'), p.ends_at + make_interval(days => p.raw_retention_days))
+                    ELSE LEAST(COALESCE(g.ends_at, 'infinity'), p.ends_at)
+               END AS access_ends_at
+        FROM auth.grants g
+        LEFT JOIN auth.group_members gm ON gm.group_id = g.group_id
+        JOIN projects p ON p.id = g.project_id OR g.project_id IS NULL
+        WHERE g.role_kind = 'project' AND g.revoked_at IS NULL AND p.state = 'active'
+    ) e
+    JOIN auth.users u ON u.id = e.user_id
+    WHERE NOT u.disabled AND e.starts_at <= now() AND now() < e.access_ends_at;
+
+-- What each user may do in each project now: the project and tool permissions of the roles of their grants in
+-- force, a tool's permissions only while the tool is switched on for the deployment and in the project.
 CREATE OR REPLACE VIEW auth.project_access AS
-    SELECT m.user_id, m.project
-    FROM auth.project_members m
-    JOIN auth.users u ON u.id = m.user_id
-    WHERE NOT u.disabled
-    UNION
-    SELECT up.user_id, p.name
-    FROM auth.user_permissions up
-    CROSS JOIN projects p
-    WHERE up.permission = 'projects:AccessAll';
+    SELECT DISTINCT eg.user_id, eg.project_id, rp.permission
+    FROM auth.effective_grants eg
+    JOIN auth.role_permissions rp ON rp.role_id = eg.role_id
+    WHERE split_part(rp.permission, ':', 1) = 'project'
+       OR (EXISTS (SELECT 1 FROM auth.tool_settings ts
+                   WHERE ts.tool = split_part(rp.permission, ':', 1) AND ts.enabled)
+           AND EXISTS (SELECT 1 FROM auth.project_tools pt
+                       WHERE pt.project_id = eg.project_id AND pt.tool = split_part(rp.permission, ':', 1) AND pt.enabled));
 
 -----------------------
 -- DOCUMENT SEARCH
@@ -1590,7 +1934,7 @@ CREATE OR REPLACE FUNCTION public.search_documents(
     search_query text,
     path_pattern text DEFAULT NULL,
     agent_pattern text DEFAULT NULL,
-    project_name text DEFAULT NULL,
+    project_id uuid DEFAULT NULL,
     start_date timestamp with time zone DEFAULT NULL,
     end_date timestamp with time zone DEFAULT NULL,
     max_results integer DEFAULT 100,
@@ -1609,29 +1953,31 @@ AS $$
         GROUP BY pc.object_id
     ),
     top_files AS (
-        SELECT m.object_id, m.chunk_number, ef.file_name, ef.path, ef.extension, ef.project, ef.agent_id, ef.source,
+        SELECT m.object_id, m.chunk_number, ef.file_name, ef.path, ef.extension, ef.project_id, ef.agent_id, ef.source,
                ef."timestamp"::timestamp with time zone AS "timestamp"
         FROM matches m
         JOIN files_enriched ef ON ef.object_id = m.object_id
         WHERE
             (path_pattern IS NULL OR ef.path LIKE path_pattern)
             AND (agent_pattern IS NULL OR ef.agent_id LIKE agent_pattern)
-            AND (project_name IS NULL OR ef.project = project_name)
+            AND (search_documents.project_id IS NULL OR ef.project_id = search_documents.project_id)
             AND (start_date IS NULL OR ef."timestamp" >= start_date)
             AND (end_date IS NULL OR ef."timestamp" <= end_date)
             AND (source_pattern IS NULL OR ef.source LIKE source_pattern)
-            -- A user's search covers their projects only, before the limit: otherwise the newest matches of
-            -- other projects would use up max_results and be dropped afterwards by Hasura's row filter
+            -- A user's search covers the projects where they may read files' content only, before the limit:
+            -- otherwise the newest matches of other projects would use up max_results and be dropped afterwards by
+            -- Hasura's row filter
             AND (
                 hasura_session IS NULL
                 OR hasura_session ->> 'x-hasura-role' = 'admin'
                 OR (
-                    ef.project IN (
-                        SELECT pa.project FROM auth.project_access pa
+                    ef.project_id IN (
+                        SELECT pa.project_id FROM auth.project_access pa
                         WHERE pa.user_id = (hasura_session ->> 'x-hasura-user-id')::uuid
+                          AND pa.permission = 'files:View'
                     )
                     -- and the projects this request may see (the active project, when one is chosen)
-                    AND ef.project = ANY ((hasura_session ->> 'x-hasura-projects')::text[])
+                    AND ef.project_id = ANY ((hasura_session ->> 'x-hasura-projects')::uuid[])
                 )
             )
         ORDER BY ef."timestamp" DESC
@@ -1645,7 +1991,7 @@ AS $$
         t.file_name,
         t.path,
         t.extension,
-        t.project,
+        t.project_id,
         t.agent_id,
         t.source,
         t."timestamp"
@@ -1660,7 +2006,7 @@ $$;
 -- web-api runs the queries of a request as nemesis_api, a role that sees only the rows of the caller's projects.
 -- It says who the caller is with two settings, local to the transaction:
 --   nemesis.user_id         the user's id
---   nemesis.token_projects  a JSON array of project names when the caller's API token is limited to some projects
+--   nemesis.token_projects  a JSON array of project ids when the caller's API token is limited to some projects
 -- Without nemesis.user_id (not set, or the transaction that set it has ended) no row is visible: a query that
 -- forgets to say who is asking gets nothing, not everything.
 --
@@ -1674,50 +2020,176 @@ BEGIN
 END
 $$;
 
--- The caller's projects, as an array. SECURITY DEFINER: nemesis_api can't read the auth schema itself.
-CREATE OR REPLACE FUNCTION auth.current_projects() RETURNS text[]
+-- The projects where the caller holds PERMISSION now (any permission when NULL), as an array: the rule of
+-- auth.project_access, within the caller's token limit. SECURITY DEFINER: nemesis_api can't read the auth schema
+-- itself.
+CREATE OR REPLACE FUNCTION auth.current_projects(wanted text DEFAULT NULL) RETURNS uuid[]
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
     -- An unset setting reads as NULL or '' (after a transaction that set it): both mean "not given"
-    SELECT COALESCE(array_agg(pa.project::text), '{}')
+    SELECT COALESCE(array_agg(DISTINCT pa.project_id), '{}')
     FROM auth.project_access pa,
          (SELECT NULLIF(current_setting('nemesis.user_id', true), '')::uuid AS user_id,
                  NULLIF(current_setting('nemesis.token_projects', true), '')::jsonb AS token_projects) caller
     WHERE pa.user_id = caller.user_id
-      AND (caller.token_projects IS NULL OR caller.token_projects ? pa.project::text)
+      AND (wanted IS NULL OR pa.permission = wanted)
+      AND (caller.token_projects IS NULL
+           OR pa.project_id IN (SELECT jsonb_array_elements_text(caller.token_projects)::uuid))
 $$;
-REVOKE ALL ON FUNCTION auth.current_projects() FROM PUBLIC;
+REVOKE ALL ON FUNCTION auth.current_projects(text) FROM PUBLIC;
 GRANT USAGE ON SCHEMA auth TO nemesis_api;
-GRANT EXECUTE ON FUNCTION auth.current_projects() TO nemesis_api;
+GRANT EXECUTE ON FUNCTION auth.current_projects(text) TO nemesis_api;
 
 GRANT CONNECT ON DATABASE enrichment TO nemesis_api;
 GRANT USAGE ON SCHEMA public, chromium, dpapi TO nemesis_api;
 
--- Tables with a project column: a row is visible, and can be written, when its project is one of the caller's.
--- (SELECT auth.current_projects()) is evaluated once per query, not per row.
+-- Every table of project data, with the tool permission that reads it: a row is visible (and, where web-api writes
+-- the table, writable) when the caller holds that permission in the row's project. What a write needs beyond that
+-- (uploading, tagging, running an enrichment) the route checks in the project it writes to.
+-- projects/web_api/tests/test_hasura_metadata.py holds the same table for the GraphQL permissions and fails when the
+-- two differ. (SELECT auth.current_projects(...)) is evaluated once per query, not per row.
 DO $$
 DECLARE
     t regclass;
+    readable_with text;
+    writable boolean;
 BEGIN
-    FOREACH t IN ARRAY ARRAY[
-        'files', 'files_enriched', 'container_processing',
-        'chromium.history', 'chromium.downloads', 'chromium.state_keys', 'chromium.chrome_keys',
-        'chromium.logins', 'chromium.cookies',
-        'dpapi.masterkeys', 'dpapi.domain_backup_keys', 'dpapi.system_credentials'
-    ]::regclass[]
+    FOR t, readable_with, writable IN SELECT * FROM (VALUES
+        ('files'::regclass, 'files:List', true),
+        ('files_enriched'::regclass, 'files:List', true),
+        ('container_processing'::regclass, 'files:List', true),
+        ('workflows'::regclass, 'files:List', false),
+        ('file_listings'::regclass, 'files:List', false),
+        ('file_linkings'::regclass, 'files:List', false),
+        ('files_view_history'::regclass, 'files:List', true),
+        ('files_feedback'::regclass, 'files:List', true),
+        ('enrichments'::regclass, 'files:View', true),
+        ('transforms'::regclass, 'files:View', true),
+        ('plaintext_content'::regclass, 'files:View', true),
+        ('findings'::regclass, 'findings:List', true),
+        ('findings_triage_history'::regclass, 'findings:List', true),
+        ('chromium.history'::regclass, 'credentials:ViewChromium', true),
+        ('chromium.downloads'::regclass, 'credentials:ViewChromium', true),
+        ('chromium.logins'::regclass, 'credentials:ViewChromium', true),
+        ('chromium.cookies'::regclass, 'credentials:ViewChromium', true),
+        ('chromium.state_keys'::regclass, 'credentials:ViewChromium', true),
+        ('chromium.chrome_keys'::regclass, 'credentials:ViewChromium', true),
+        ('dpapi.masterkeys'::regclass, 'credentials:ViewDpapi', true),
+        ('dpapi.domain_backup_keys'::regclass, 'credentials:ViewDpapi', true),
+        ('dpapi.system_credentials'::regclass, 'credentials:ViewDpapi', true)
+    ) AS rules
     LOOP
         EXECUTE format('ALTER TABLE %s ENABLE ROW LEVEL SECURITY', t);
         EXECUTE format('DROP POLICY IF EXISTS project_access ON %s', t);
-        EXECUTE format(
-            'CREATE POLICY project_access ON %s FOR ALL TO nemesis_api '
-            'USING (project = ANY ((SELECT auth.current_projects())::text[])) '
-            'WITH CHECK (project = ANY ((SELECT auth.current_projects())::text[]))', t);
-        EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON %s TO nemesis_api', t);
+        IF writable THEN
+            EXECUTE format(
+                'CREATE POLICY project_access ON %s FOR ALL TO nemesis_api '
+                'USING (project_id = ANY ((SELECT auth.current_projects(%L))::uuid[])) '
+                'WITH CHECK (project_id = ANY ((SELECT auth.current_projects(%L))::uuid[]))',
+                t, readable_with, readable_with);
+            EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON %s TO nemesis_api', t);
+        ELSE
+            -- Written by the pipeline only: the API reads it
+            EXECUTE format(
+                'CREATE POLICY project_access ON %s FOR SELECT TO nemesis_api '
+                'USING (project_id = ANY ((SELECT auth.current_projects(%L))::uuid[]))', t, readable_with);
+            EXECUTE format('GRANT SELECT ON %s TO nemesis_api', t);
+        END IF;
     END LOOP;
 END
 $$;
 
--- Tables that describe a file: visible when the file is (the lookup in files_enriched is itself filtered by the
--- policy above, so the rule isn't repeated here).
+-- A project's own row (its description, its dates) is visible to those who hold any permission in it
+ALTER TABLE projects ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS project_access ON projects;
+CREATE POLICY project_access ON projects FOR SELECT TO nemesis_api
+    USING (id = ANY ((SELECT auth.current_projects())::uuid[]));
+GRANT SELECT ON projects, project_lifecycle TO nemesis_api;
+
+-- Finding an object by the ID of something derived from it (web-api checks a download against the caller's projects)
+CREATE INDEX IF NOT EXISTS idx_transforms_transform_object_id ON transforms (transform_object_id);
+
+-- Shared configuration, the same for every project: readable, and changed only through its own routes
+GRANT SELECT ON yara_rules, yara_ruleset TO nemesis_api;
+-- The list of tag names, shared by every project (no project column, no row-level security): readable, and a name
+-- can be added (the MCP server's tag_file adds the names it tags a file with, as the web interface does)
+GRANT SELECT, INSERT ON file_tags TO nemesis_api;
+
+-- Sequences of the tables above (INSERT needs them)
+GRANT USAGE ON ALL SEQUENCES IN SCHEMA public, chromium, dpapi TO nemesis_api;
+
+
+-----------------------
+-- PROJECT DATA: every row names its project, and a closed project takes no more
+-----------------------
+-- The tables below hold project data (libs/common/common/data_registry.py lists them, and a test keeps the two
+-- lists the same). Housekeeping deletes a project's rows from each by its project_id column.
+
+-- One row per project and stage ('raw', 'retained'): how the deletion of its data went. Kept with the project after
+-- its data is gone. It holds no counts, names or messages: nothing in it describes the data.
+CREATE TABLE IF NOT EXISTS project_expunge_runs (
+    project_id UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    stage TEXT NOT NULL CHECK (stage IN ('raw', 'retained')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error_class TEXT,
+    -- The step the expunge has reached (housekeeping's EXPUNGE_STEPS), so a restarted run resumes there; 'done' once
+    -- the stage is finished and verified
+    step TEXT NOT NULL DEFAULT 'cancel_workflows',
+    started_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    finished_at TIMESTAMP WITH TIME ZONE,
+    -- Set when every store of project data (common/data_registry.py STORES) reported nothing of the project left
+    verified_at TIMESTAMP WITH TIME ZONE,
+    PRIMARY KEY (project_id, stage)
+);
+
+-- The key each project's stored objects are encrypted with (S3 SSE-C, AES-256), wrapped with a key derived from
+-- NEMESIS_SECRETS_KEY (common/object_keys.py); only web-api unwraps it. Created with the project's first upload.
+-- Deleting the row is what makes the project's objects unreadable, wherever a copy of them is kept (crypto-erasure):
+-- housekeeping does it once the objects themselves are deleted. A closed project gets no new key (the fence below).
+CREATE TABLE IF NOT EXISTS project_keys (
+    project_id UUID NOT NULL PRIMARY KEY REFERENCES projects(id),
+    wrapped_key BYTEA NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Rows that describe a file or a finding take its project. Whatever the writer sent is replaced, so a row can't
+-- name another project than its file's, when it is inserted or when its project_id column is updated.
+CREATE OR REPLACE FUNCTION set_project_from_file() RETURNS trigger AS $$
+BEGIN
+    NEW.project_id := (SELECT fe.project_id FROM files_enriched fe WHERE fe.object_id = NEW.object_id);
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION set_project_from_finding() RETURNS trigger AS $$
+BEGIN
+    NEW.project_id := (SELECT f.project_id FROM findings f WHERE f.finding_id = NEW.finding_id);
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+-- The fence: once housekeeping has claimed a project (projects.state is no longer 'active'), nothing can add or
+-- change its data, so work that was still running can't put back what was deleted. A project that has only ended
+-- (still 'active' in state, in its retention) keeps accepting the results of work in progress.
+-- SQLSTATE NM001 lets a service tell this refusal from a failure (common/project_gate.py). The message names no
+-- project: it ends up in logs.
+-- Changes made by another trigger or by a foreign key's ON DELETE action (pg_trigger_depth() > 1) pass: the statement
+-- that caused them was checked, and housekeeping's own deletes must be able to cascade.
+CREATE OR REPLACE FUNCTION reject_closed_project() RETURNS trigger AS $$
+DECLARE
+    project_state TEXT;
+BEGIN
+    IF pg_trigger_depth() > 1 THEN
+        RETURN NEW;
+    END IF;
+    SELECT state INTO project_state FROM public.projects WHERE id = NEW.project_id;
+    IF project_state IS NOT NULL AND project_state <> 'active' THEN
+        RAISE EXCEPTION 'the project is closed: its data is being deleted or is gone' USING ERRCODE = 'NM001';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp;
+
+-- BEFORE triggers run in name order: a_set_project fills the column, then b_reject_closed_project reads it.
 DO $$
 DECLARE
     t regclass;
@@ -1726,103 +2198,187 @@ BEGIN
         'enrichments', 'transforms', 'findings', 'files_feedback', 'files_view_history', 'plaintext_content'
     ]::regclass[]
     LOOP
-        EXECUTE format('ALTER TABLE %s ENABLE ROW LEVEL SECURITY', t);
-        EXECUTE format('DROP POLICY IF EXISTS project_access ON %s', t);
         EXECUTE format(
-            'CREATE POLICY project_access ON %1$s FOR ALL TO nemesis_api '
-            'USING (EXISTS (SELECT 1 FROM files_enriched fe WHERE fe.object_id = %1$s.object_id)) '
-            'WITH CHECK (EXISTS (SELECT 1 FROM files_enriched fe WHERE fe.object_id = %1$s.object_id))', t);
-        EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON %s TO nemesis_api', t);
+            'CREATE OR REPLACE TRIGGER a_set_project BEFORE INSERT OR UPDATE OF project_id ON %s '
+            'FOR EACH ROW EXECUTE FUNCTION set_project_from_file()', t);
+    END LOOP;
+    EXECUTE 'CREATE OR REPLACE TRIGGER a_set_project BEFORE INSERT OR UPDATE OF project_id ON findings_triage_history '
+            'FOR EACH ROW EXECUTE FUNCTION set_project_from_finding()';
+
+    FOREACH t IN ARRAY ARRAY[
+        'files', 'files_enriched', 'enrichments', 'transforms', 'findings', 'findings_triage_history',
+        'files_feedback', 'files_view_history', 'plaintext_content', 'workflows', 'container_processing',
+        'file_listings', 'file_linkings', 'project_keys', 'mcp_actions',
+        'chromium.history', 'chromium.downloads', 'chromium.state_keys', 'chromium.chrome_keys',
+        'chromium.logins', 'chromium.cookies',
+        'dpapi.masterkeys', 'dpapi.domain_backup_keys', 'dpapi.system_credentials'
+    ]::regclass[]
+    LOOP
+        EXECUTE format(
+            'CREATE OR REPLACE TRIGGER b_reject_closed_project BEFORE INSERT OR UPDATE ON %s '
+            'FOR EACH ROW EXECUTE FUNCTION reject_closed_project()', t);
+    END LOOP;
+    -- Agent runs and batches: a closed project takes no new ones. The rows there may still change (a running run
+    -- ends, a queued one is cancelled) until they are deleted with the project: what a run writes is fenced above.
+    EXECUTE 'CREATE OR REPLACE TRIGGER b_reject_closed_project BEFORE INSERT ON agent_runs '
+            'FOR EACH ROW EXECUTE FUNCTION reject_closed_project()';
+    EXECUTE 'CREATE OR REPLACE TRIGGER b_reject_closed_project BEFORE INSERT ON agent_batches '
+            'FOR EACH ROW EXECUTE FUNCTION reject_closed_project()';
+
+    -- Housekeeping deletes by project_id; the other tables already have an index that starts with it
+    FOREACH t IN ARRAY ARRAY[
+        'enrichments', 'transforms', 'findings', 'findings_triage_history', 'files_feedback',
+        'files_view_history', 'plaintext_content', 'workflows', 'container_processing', 'chromium.chrome_keys',
+        'mcp_actions', 'agent_runs', 'agent_batches'
+    ]::regclass[]
+    LOOP
+        EXECUTE format(
+            'CREATE INDEX IF NOT EXISTS %I ON %s (project_id)', 'idx_' || replace(t::text, '.', '_') || '_project', t);
     END LOOP;
 END
 $$;
 
--- A triage entry is visible when its finding is
-ALTER TABLE findings_triage_history ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS project_access ON findings_triage_history;
-CREATE POLICY project_access ON findings_triage_history FOR ALL TO nemesis_api
-    USING (EXISTS (SELECT 1 FROM findings f WHERE f.finding_id = findings_triage_history.finding_id))
-    WITH CHECK (EXISTS (SELECT 1 FROM findings f WHERE f.finding_id = findings_triage_history.finding_id));
-GRANT SELECT, INSERT, UPDATE, DELETE ON findings_triage_history TO nemesis_api;
-
--- File listings and linkings are written by the pipeline; the API only reads them.
-ALTER TABLE file_listings ENABLE ROW LEVEL SECURITY;
-ALTER TABLE file_linkings ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS project_access ON file_listings;
-DROP POLICY IF EXISTS project_access ON file_linkings;
-CREATE POLICY project_access ON file_listings FOR SELECT TO nemesis_api
-    USING (project = ANY ((SELECT auth.current_projects())::text[]));
-CREATE POLICY project_access ON file_linkings FOR SELECT TO nemesis_api
-    USING (project = ANY ((SELECT auth.current_projects())::text[]));
-GRANT SELECT ON file_listings, file_linkings TO nemesis_api;
-
--- A workflow is visible when its file is (files, not files_enriched: a workflow starts before the file is enriched)
-ALTER TABLE workflows ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS project_access ON workflows;
--- An extracted file has no files row (only files_enriched), and an upload has no files_enriched row until its workflow
--- has started: a workflow is visible through either
-CREATE POLICY project_access ON workflows FOR SELECT TO nemesis_api
-    USING (EXISTS (SELECT 1 FROM files f WHERE f.object_id = workflows.object_id)
-        OR EXISTS (SELECT 1 FROM files_enriched fe WHERE fe.object_id = workflows.object_id));
-GRANT SELECT ON workflows TO nemesis_api;
-
--- A project's own row (its description, whether it is archived) is visible to those who can access the project
-ALTER TABLE projects ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS project_access ON projects;
-CREATE POLICY project_access ON projects FOR SELECT TO nemesis_api
-    USING (name = ANY ((SELECT auth.current_projects())::text[]));
-REVOKE SELECT ON projects FROM nemesis_api;
-GRANT SELECT (name, description, archived, created_at, updated_at) ON projects TO nemesis_api;
-
+-----------------------
+-- THE ALERTING SERVICE
+-----------------------
+-- alerting sends findings and feedback to alert channels outside Nemesis. It logs in as nemesis_alerting, which is
+-- granted no table: it may only call the functions of the alerting schema, which hand it what an alert says, of the
+-- projects whose alerts may go out now (alerting.alerts_on). Feedback and LLM triage entries of a project whose
+-- alerts are off are marked handled and never handed over; those of a closed project are left for its deletion.
+-- 'alerts' is common.workspaces.ALERTS (projects/alerting/tests/test_alerting_schema.py checks it).
+-- The role has no password here (so it can't log in): 04-api-password.sh sets one from NEMESIS_ALERTING_DB_PASSWORD.
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'nemesis_alerting') THEN
-        CREATE ROLE nemesis_alerting LOGIN;
+        CREATE USER nemesis_alerting;
     END IF;
 END
 $$;
+CREATE SCHEMA IF NOT EXISTS alerting;
+REVOKE ALL ON SCHEMA alerting FROM PUBLIC;
+GRANT CONNECT ON DATABASE enrichment TO nemesis_alerting;
+GRANT USAGE ON SCHEMA alerting TO nemesis_alerting;
 
-CREATE OR REPLACE FUNCTION auth.project_alert_destination(file_id UUID)
-RETURNS TABLE (apprise_url TEXT)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog
-AS $$
-    SELECT p.alert_apprise_url FROM public.files_enriched f
-    JOIN public.projects p ON p.name = f.project
-    WHERE f.object_id = file_id
+-- Whether alerts may go out for project P: switched on for the deployment and in the project, and the project still
+-- holds its data (the rule of common.auth.access.switched_on)
+CREATE OR REPLACE FUNCTION alerting.alerts_on(p uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+    SELECT COALESCE((SELECT ts.enabled FROM auth.tool_settings ts WHERE ts.tool = 'alerts'), FALSE)
+       AND COALESCE((SELECT pt.enabled FROM auth.project_tools pt WHERE pt.project_id = p AND pt.tool = 'alerts'), FALSE)
+       AND COALESCE((SELECT pr.state = 'active' FROM projects pr WHERE pr.id = p), FALSE)
 $$;
-REVOKE ALL ON FUNCTION auth.project_alert_destination(UUID) FROM PUBLIC;
-GRANT USAGE ON SCHEMA auth TO nemesis_alerting;
-GRANT EXECUTE ON FUNCTION auth.project_alert_destination(UUID) TO nemesis_alerting;
 
--- The chatbot's read-only role reads every project. Row-level security denies a role that no policy names, so
--- without these chatbot_readonly would see no rows in the tables it was granted. web-api allows the chatbot only
--- to users who may see every project (chatbot:Use requires projects:AccessAll), and the chatbot narrows its
--- queries to the active project itself. Interim: the role goes away when the chatbot moves to the MCP server.
-DO $$
-DECLARE
-    t regclass;
+-- The name of project P, for an alert's text; NULL unless its alerts may go out
+CREATE OR REPLACE FUNCTION alerting.project_name(p uuid) RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+    SELECT pr.name FROM projects pr WHERE pr.id = p AND alerting.alerts_on(p)
+$$;
+
+-- The Apprise URL project P's finding alerts go to instead of the deployment's channels; NULL when it has none
+CREATE OR REPLACE FUNCTION alerting.alert_destination(p uuid) RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+    SELECT d.apprise_url FROM auth.project_alert_destinations d WHERE d.project_id = p
+$$;
+
+-- The alert settings (the Settings page's filters)
+CREATE OR REPLACE FUNCTION alerting.alert_settings()
+RETURNS TABLE (alerting_enabled boolean, minimum_severity integer, category_excluded text[], category_included text[],
+               file_path_excluded_regex text[], file_path_included_regex text[], llm_triage_values_to_alert text[])
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+    SELECT s.alerting_enabled, s.minimum_severity, s.category_excluded, s.category_included,
+           s.file_path_excluded_regex, s.file_path_included_regex, s.llm_triage_values_to_alert
+    FROM alert_settings s WHERE s.id = 1
+$$;
+
+-- File feedback not alerted on yet, oldest first, at most MAX_ROWS
+CREATE OR REPLACE FUNCTION alerting.pending_feedback(max_rows integer)
+RETURNS TABLE (object_id uuid, project_id uuid, username text, missing_parser boolean, missing_file_viewer boolean,
+               sensitive_info_not_detected boolean)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+#variable_conflict use_column
 BEGIN
-    FOREACH t IN ARRAY ARRAY[
-        'files_enriched', 'enrichments', 'findings', 'file_linkings', 'findings_triage_history',
-        'plaintext_content', 'chromium.cookies', 'chromium.logins'
-    ]::regclass[] LOOP
-        EXECUTE format('DROP POLICY IF EXISTS chatbot_read_all ON %s', t);
-        EXECUTE format('CREATE POLICY chatbot_read_all ON %s FOR SELECT TO chatbot_readonly USING (true)', t);
-    END LOOP;
+    UPDATE files_feedback ff SET alert_sent = true
+    FROM projects pr
+    WHERE ff.alert_sent = false AND pr.id = ff.project_id AND pr.state = 'active'
+      AND NOT alerting.alerts_on(ff.project_id);
+    RETURN QUERY
+        SELECT ff.object_id, ff.project_id, ff.username::text, ff.missing_parser, ff.missing_file_viewer,
+               ff.sensitive_info_not_detected
+        FROM files_feedback ff
+        WHERE ff.alert_sent = false AND alerting.alerts_on(ff.project_id)
+        ORDER BY ff."timestamp", ff.object_id
+        LIMIT max_rows;
 END
 $$;
 
--- Finding an object by the ID of something derived from it (web-api checks a download against the caller's projects)
-CREATE INDEX IF NOT EXISTS idx_transforms_transform_object_id ON transforms (transform_object_id);
+-- Marks the feedback on file OBJECT alerted on; false when there was none pending
+CREATE OR REPLACE FUNCTION alerting.mark_feedback_sent(object uuid) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+BEGIN
+    UPDATE files_feedback ff SET alert_sent = true
+    WHERE ff.object_id = object AND ff.alert_sent = false AND alerting.alerts_on(ff.project_id);
+    RETURN FOUND;
+END
+$$;
 
--- Shared configuration, the same for every project: readable, and changed only through its own routes
-GRANT SELECT ON yara_rules TO nemesis_api;
--- The list of tag names, shared by every project (no project column, no row-level security): readable, and a name
--- can be added (the MCP server's tag_file adds the names it tags a file with, as the web interface does)
-GRANT SELECT, INSERT ON file_tags TO nemesis_api;
+-- Claims LLM triage entries not alerted on yet, oldest first, at most MAX_ROWS (each is claimed once, by one
+-- caller), and returns those of projects whose alerts may go out, with what the alert says of the finding
+CREATE OR REPLACE FUNCTION alerting.claim_triaged_findings(max_rows integer)
+RETURNS TABLE (triage_id bigint, finding_id bigint, value text, confidence real, finding_name text,
+               object_id uuid, category text, severity integer, origin_name text, file_path text, project_id uuid)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+#variable_conflict use_column
+BEGIN
+    RETURN QUERY
+        WITH claimed AS (
+            UPDATE findings_triage_history h SET alerted_at = now()
+            WHERE h.id IN (
+                SELECT h2.id FROM findings_triage_history h2 JOIN projects pr ON pr.id = h2.project_id
+                WHERE h2.automated AND h2.alerted_at IS NULL AND pr.state = 'active'
+                ORDER BY h2.id
+                LIMIT max_rows
+                FOR UPDATE OF h2 SKIP LOCKED)
+            RETURNING h.id, h.finding_id, h.value, h.confidence, h.project_id)
+        SELECT c.id, c.finding_id, c.value::text, c.confidence, f.finding_name::text, f.object_id,
+               f.category::text, f.severity, f.origin_name::text, f.file_path, c.project_id
+        FROM claimed c JOIN findings f ON f.finding_id = c.finding_id
+        WHERE alerting.alerts_on(c.project_id)
+        ORDER BY c.id;
+END
+$$;
 
--- Sequences of the tables above (INSERT needs them)
-GRANT USAGE ON ALL SEQUENCES IN SCHEMA public, chromium, dpapi TO nemesis_api;
+-- Finding FID when the alert held for its LLM triage is still owed (its triage run was cancelled): it has never been
+-- triaged, no triage run of it is queued or running, and its project's alerts may go out. No row otherwise. raw_data
+-- holds only what the alert says of a secret-scanner finding: the rule that matched and the validation outcome.
+CREATE OR REPLACE FUNCTION alerting.untriaged_finding(fid bigint)
+RETURNS TABLE (finding_id bigint, finding_name text, category text, severity integer, origin_name text,
+               raw_data jsonb, object_id uuid, file_path text, project_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+    SELECT f.finding_id, f.finding_name::text, f.category::text, f.severity, f.origin_name::text,
+           CASE WHEN jsonb_typeof(f.raw_data -> 'match') = 'object' THEN
+               jsonb_build_object('match', jsonb_strip_nulls(jsonb_build_object(
+                   'rule_name', f.raw_data -> 'match' -> 'rule_name',
+                   'rule_id', f.raw_data -> 'match' -> 'rule_id',
+                   'validation_result',
+                   CASE WHEN jsonb_typeof(f.raw_data -> 'match' -> 'validation_result') = 'object'
+                             AND f.raw_data -> 'match' -> 'validation_result' <> '{}'::jsonb
+                        THEN jsonb_build_object('status', COALESCE(
+                            f.raw_data -> 'match' -> 'validation_result' -> 'status', '"undetermined"'::jsonb))
+                   END)))
+           ELSE '{}'::jsonb END,
+           f.object_id, f.file_path, f.project_id
+    FROM findings f
+    WHERE f.finding_id = fid
+      AND f.triage_id IS NULL
+      AND NOT EXISTS (SELECT 1 FROM findings_triage_history h WHERE h.finding_id = f.finding_id)
+      AND NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r.finding_id = f.finding_id
+                      AND r.status IN ('queued', 'running') AND r.definition_snapshot->>'output_handler' = 'triage')
+      AND alerting.alerts_on(f.project_id)
+$$;
+
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA alerting FROM PUBLIC;
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA alerting TO nemesis_alerting;
+
 
 -----------------------
 -- MCP ACTIONS AND AGENTS: THE OWNER ONLY
@@ -1832,8 +2388,8 @@ GRANT USAGE ON ALL SEQUENCES IN SCHEMA public, chromium, dpapi TO nemesis_api;
 -- that is ever granted the table by mistake still reads no row. Last in this file, after the grants on every
 -- sequence above.
 ALTER TABLE mcp_actions ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON mcp_actions FROM PUBLIC, nemesis_api, chatbot_readonly;
-REVOKE ALL ON SEQUENCE mcp_actions_id_seq FROM PUBLIC, nemesis_api, chatbot_readonly;
+REVOKE ALL ON mcp_actions FROM PUBLIC, nemesis_api, nemesis_alerting;
+REVOKE ALL ON SEQUENCE mcp_actions_id_seq FROM PUBLIC, nemesis_api, nemesis_alerting;
 
 -- The agents' tables (AGENTS, above) the same way: the runtime and housekeeping use them as the owner. They hold model
 -- input and output of every project, so the API's role may not read them.
@@ -1843,5 +2399,5 @@ ALTER TABLE agent_batches ENABLE ROW LEVEL SECURITY;
 ALTER TABLE agent_spend ENABLE ROW LEVEL SECURITY;
 ALTER TABLE agent_global_pause ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON agent_definitions, agent_runs, agent_batches, agent_spend, agent_global_pause
-    FROM PUBLIC, nemesis_api, chatbot_readonly;
-REVOKE ALL ON SEQUENCE agent_spend_id_seq FROM PUBLIC, nemesis_api, chatbot_readonly;
+    FROM PUBLIC, nemesis_api, nemesis_alerting;
+REVOKE ALL ON SEQUENCE agent_spend_id_seq FROM PUBLIC, nemesis_api, nemesis_alerting;

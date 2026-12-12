@@ -1,7 +1,7 @@
 """Original file times and security_info reach the files and files_enriched rows (they used to always be NULL)."""
 
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
@@ -47,9 +47,8 @@ def make_file(**overrides) -> File:
         object_id=uuid4(),
         agent_id="a",
         source="host://ws01",
-        project="p",
+        project_id=uuid4(),
         timestamp=now,
-        expiration=now + timedelta(days=1),
         path="/loot/a.txt",
         **overrides,
     )

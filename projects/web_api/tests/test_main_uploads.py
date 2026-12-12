@@ -9,6 +9,7 @@ from uuid import UUID
 
 import pytest
 import web_api.main as main
+from conftest import TEST_PROJECT
 from fastapi import HTTPException
 from minio.error import S3Error
 
@@ -16,7 +17,7 @@ OBJECT_ID = uuid.uuid4()
 
 
 def _metadata(**overrides) -> str:
-    data = {"agent_id": "agent123", "project": "proj1", "path": "C:\\Users\\bob\\file.txt"}
+    data = {"agent_id": "agent123", "project_id": str(TEST_PROJECT), "path": "C:\\Users\\bob\\file.txt"}
     data.update(overrides)
     return json.dumps(data)
 
@@ -45,11 +46,11 @@ class TestUploadFile:
         assert response.json()["object_id"] == str(OBJECT_ID)
         file_model = submit_mock.await_args.args[0]
         assert file_model.path == "/C:/Users/bob/file.txt"
-        assert file_model.expiration > datetime.now(UTC)
+        assert not hasattr(file_model, "expiration")  # a file lives as long as its project
         upload_storage.delete_object.assert_not_called()
 
     def test_validation_error_returns_400_without_uploading(self, client, upload_storage, submit_mock):
-        response = _post_file(client, json.dumps({"project": "p", "path": "/x"}))  # agent_id missing
+        response = _post_file(client, json.dumps({"project_id": str(TEST_PROJECT), "path": "/x"}))  # agent_id missing
         assert response.status_code == 400
         assert any("agent_id" in err["loc"] for err in response.json()["detail"])
         upload_storage.upload_uploadfile.assert_not_called()
@@ -64,26 +65,13 @@ class TestUploadFile:
         response = _post_file(client, "[1, 2]")
         assert response.status_code == 400
 
-    def test_past_expiration_rejected(self, client, upload_storage, submit_mock):
-        past = (datetime.now(UTC) - timedelta(days=1)).isoformat()
-        response = _post_file(client, _metadata(expiration=past))
-        assert response.status_code == 400
-        assert "expiration" in response.json()["detail"]
-        upload_storage.upload_uploadfile.assert_not_called()
-
-    def test_naive_past_expiration_rejected(self, client, upload_storage, submit_mock):
-        response = _post_file(client, _metadata(expiration="2001-01-01T00:00:00"))
-        assert response.status_code == 400
-
-    def test_future_expiration_accepted(self, client, upload_storage, submit_mock):
-        future = (datetime.now(UTC) + timedelta(days=5)).isoformat()
-        response = _post_file(client, _metadata(expiration=future))
+    def test_an_expiration_from_an_older_client_is_ignored(self, client, upload_storage, submit_mock):
+        response = _post_file(client, _metadata(expiration="2001-01-01T00:00:00Z"))
         assert response.status_code == 200
 
     @pytest.mark.parametrize(
         ("field", "value"),
         [
-            ("project", "p" * 256),
             ("agent_id", "a" * 256),
             ("source", "s" * 1001),
             ("path", "/dir/" + "f" * 256),
@@ -96,8 +84,15 @@ class TestUploadFile:
         assert "too long" in detail or "at most" in detail
         upload_storage.upload_uploadfile.assert_not_called()
 
+    @pytest.mark.parametrize("project", [{"project_id": "proj1"}, {"project_id": None}, {"project": "proj1"}])
+    def test_the_project_is_named_by_its_id(self, client, upload_storage, submit_mock, project):
+        metadata = {"agent_id": "a", "path": "/x", **project}
+        response = _post_file(client, json.dumps(metadata))
+        assert response.status_code == 400
+        upload_storage.upload_uploadfile.assert_not_called()
+
     def test_metadata_at_limit_accepted(self, client, upload_storage, submit_mock):
-        response = _post_file(client, _metadata(project="p" * 255, agent_id="a" * 255, path="/d/" + "f" * 255))
+        response = _post_file(client, _metadata(agent_id="a" * 255, path="/d/" + "f" * 255))
         assert response.status_code == 200
 
     @pytest.mark.parametrize(
@@ -121,13 +116,13 @@ class TestUploadFile:
         submit_mock.side_effect = RuntimeError("pubsub down")
         response = _post_file(client, _metadata())
         assert response.status_code == 500
-        upload_storage.delete_object.assert_called_once_with(OBJECT_ID)
+        upload_storage.delete_object.assert_called_once_with(OBJECT_ID, project_id=TEST_PROJECT)
 
     def test_submit_http_error_deletes_object_and_keeps_status(self, client, upload_storage, submit_mock):
         submit_mock.side_effect = HTTPException(status_code=400, detail="missing")
         response = _post_file(client, _metadata())
         assert response.status_code == 400
-        upload_storage.delete_object.assert_called_once_with(OBJECT_ID)
+        upload_storage.delete_object.assert_called_once_with(OBJECT_ID, project_id=TEST_PROJECT)
 
     def test_orphan_delete_failure_does_not_mask_error(self, client, upload_storage, submit_mock):
         submit_mock.side_effect = RuntimeError("pubsub down")
@@ -148,9 +143,8 @@ class TestSubmitFile:
             object_id=OBJECT_ID,
             agent_id="a",
             source="host://ws01",
-            project="p",
+            project_id=TEST_PROJECT,
             timestamp=datetime.now(UTC),
-            expiration=datetime.now(UTC) + timedelta(days=1),
             path="/x",
         )
         with pytest.raises(HTTPException) as exc:
@@ -233,13 +227,6 @@ class TestSubmitContainer:
         process = AsyncMock()
         monkeypatch.setattr(main.container_processor, "process_container_from_path", process)
         response = _post_container(client, filename="a" * 300 + ".zip")
-        assert response.status_code == 400
-        process.assert_not_called()
-
-    def test_past_expiration_rejected(self, client, temp_container_dir, monkeypatch):
-        process = AsyncMock()
-        monkeypatch.setattr(main.container_processor, "process_container_from_path", process)
-        response = _post_container(client, metadata=_metadata(expiration="2001-01-01T00:00:00Z"))
         assert response.status_code == 400
         process.assert_not_called()
 
@@ -382,8 +369,8 @@ class TestUploadTimesAndRejections:
         monkeypatch.setattr(data_issues, "logger", type("L", (), {"warning": lambda self, e, **kw: calls.append(kw)})())
         return calls
 
-    @pytest.mark.parametrize("field", ["timestamp", "expiration"])
-    def test_naive_time_rejected_and_logged(self, client, upload_storage, submit_mock, issues, field):
+    def test_naive_time_rejected_and_logged(self, client, upload_storage, submit_mock, issues):
+        field = "timestamp"
         response = _post_file(client, _metadata(**{field: "2030-01-01T00:00:00"}))
         assert response.status_code == 400
         assert "timezone" in str(response.json()["detail"])
@@ -391,9 +378,7 @@ class TestUploadTimesAndRejections:
         assert any(c["kind"] == "rejected_input" and c["field"] == f"metadata.{field}" for c in issues)
 
     def test_offset_time_normalized_to_utc(self, client, upload_storage, submit_mock):
-        response = _post_file(
-            client, _metadata(timestamp="2026-01-01T02:00:00+02:00", expiration="2030-01-01T00:00:00Z")
-        )
+        response = _post_file(client, _metadata(timestamp="2026-01-01T02:00:00+02:00"))
         assert response.status_code == 200
         file_model = submit_mock.await_args.args[0]
         assert file_model.timestamp.utcoffset().total_seconds() == 0
@@ -405,11 +390,6 @@ class TestUploadTimesAndRejections:
         assert response.status_code == 400
         upload_storage.upload_uploadfile.assert_not_called()
         assert any(c["field"] == f"metadata.{field}" for c in issues)
-
-    def test_past_expiration_logged(self, client, upload_storage, submit_mock, issues):
-        response = _post_file(client, _metadata(expiration="2001-01-01T00:00:00Z"))
-        assert response.status_code == 400
-        assert issues[-1]["field"] == "metadata.expiration" and issues[-1]["reason"] == "not in the future"
 
 
 class TestUploadOriginalFileDetails:
@@ -481,7 +461,7 @@ def test_an_upload_is_refused_before_its_body_is_read(test_client, monkeypatch, 
     files = {"file": ("big.bin", b"x" * 1024)}
     with signed_in_as(None):
         assert test_client.post(path, files=files).status_code == 401
-    with signed_in_as(make_principal(Permission.FILES_READ)):
+    with signed_in_as(make_principal(Permission.FILES_LIST)):
         response = test_client.post(path, files=files)
     assert response.status_code == 403 and "files:Upload" in response.json()["detail"]
     assert parsed == []

@@ -4,36 +4,44 @@ import { describe, it } from 'vitest';
 import { currentProject, getActiveProject, onActiveProjectChange, projectPrompt, setActiveProject, whenActiveProjectKnown } from './activeProject.js';
 import { clearSession, setSession } from './session.js';
 
-const open = (/** @type {string} */ name) => ({ name, archived: false });
-const archived = (/** @type {string} */ name) => ({ name, archived: true });
+// Projects are known by id; the name is only shown
+const open = (/** @type {string} */ name) => ({ id: `id-${name}`, name, phase: 'active' });
+const ended = (/** @type {string} */ name) => ({ id: `id-${name}`, name, phase: 'retention' });
 
 describe('currentProject', () => {
   it('is none while the projects load, or when there are none', () => {
-    assert.equal(currentProject('alpha', null), '');
-    assert.equal(currentProject('alpha', []), '');
+    assert.equal(currentProject('id-alpha', null), '');
+    assert.equal(currentProject('id-alpha', []), '');
   });
 
-  it('keeps the stored choice while the user can reach it, archived or not', () => {
-    assert.equal(currentProject('beta', [open('alpha'), open('beta')]), 'beta');
-    assert.equal(currentProject('old', [open('alpha'), archived('old')]), 'old');
+  it('keeps the stored choice while the user can reach it, ended or not', () => {
+    assert.equal(currentProject('id-beta', [open('alpha'), open('beta')]), 'id-beta');
+    assert.equal(currentProject('id-old', [open('alpha'), ended('old')]), 'id-old');
+  });
+
+  it('matches the id, never the name', () => {
+    assert.equal(currentProject('beta', [open('alpha'), open('beta')]), '');
+    // A renamed project stays the active one
+    const renamed = { ...open('beta'), name: 'renamed' };
+    assert.equal(currentProject('id-beta', [renamed]), 'id-beta');
   });
 
   it('is none, never a project picked for the user, when there is no choice or it is out of reach', () => {
-    assert.equal(currentProject('gone', [archived('old'), open('alpha'), open('beta')]), '');
+    assert.equal(currentProject('id-gone', [ended('old'), open('alpha'), open('beta')]), '');
     assert.equal(currentProject('', [open('alpha')]), '');
   });
 });
 
 describe('projectPrompt', () => {
-  it('names a chosen project the user lost, and only that', () => {
-    assert.equal(projectPrompt('gone', [open('alpha')]).lost, 'gone');
+  it('gives the id of a chosen project the user lost, and only that', () => {
+    assert.equal(projectPrompt('id-gone', [open('alpha')]).lost, 'id-gone');
     assert.equal(projectPrompt('', [open('alpha')]).lost, '');
-    assert.equal(projectPrompt('alpha', [open('alpha')]).lost, '');
-    assert.equal(projectPrompt('gone', []).lost, 'gone');
+    assert.equal(projectPrompt('id-alpha', [open('alpha')]).lost, '');
+    assert.equal(projectPrompt('id-gone', []).lost, 'id-gone');
   });
 
-  it('offers the open projects first, then the archived ones', () => {
-    const { choices } = projectPrompt('', [archived('old'), open('alpha'), open('beta')]);
+  it('offers the projects taking data first, then the ended ones', () => {
+    const { choices } = projectPrompt('', [ended('old'), open('alpha'), open('beta')]);
     assert.deepEqual(choices.map((p) => p.name), ['alpha', 'beta', 'old']);
     assert.deepEqual(projectPrompt('', []).choices, []);
   });

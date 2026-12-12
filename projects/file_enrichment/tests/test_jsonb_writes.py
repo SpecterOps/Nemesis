@@ -84,7 +84,7 @@ async def test_dirty_finding_and_transform_are_stored_and_logged(monkeypatch, is
         ],
     )
 
-    await enrichment_modules.store_enrichment_results(object_id, "m", result)
+    await enrichment_modules.store_enrichment_results(object_id, "m", result, "p")
 
     queries = [q for q, _ in conn.executed]
     assert any("INSERT INTO findings" in q for q in queries)
@@ -102,7 +102,7 @@ async def test_clean_result_logs_nothing(monkeypatch, issues):
     conn = FakeConn()
     monkeypatch.setattr(global_vars, "asyncpg_pool", FakePool(conn))
     result = EnrichmentResult(module_name="m", results={"text": "ok"})
-    await enrichment_modules.store_enrichment_results(str(uuid4()), "m", result)
+    await enrichment_modules.store_enrichment_results(str(uuid4()), "m", result, "p")
     assert issues == []
 
 
@@ -130,7 +130,7 @@ async def test_findings_data_is_stored_as_array_of_objects(monkeypatch, issues):
         ],
     )
 
-    await enrichment_modules.store_enrichment_results(object_id, "m", result)
+    await enrichment_modules.store_enrichment_results(object_id, "m", result, "p")
 
     findings_params = next(p for q, p in conn.executed if "INSERT INTO findings" in q)
     data = json.loads(findings_params[7])

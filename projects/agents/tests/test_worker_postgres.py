@@ -4,11 +4,23 @@ concurrent workers, attempts across crashes, leases, retries, shutdown, the brea
 import asyncio
 from uuid import uuid4
 
+import psycopg
 import pytest
 import pytest_asyncio
 from agents import limits, runs
 from agents.worker import RunOutcome, Worker
-from pg_support import PROJECT_A, connect, definition, needs_postgres, reset, settings, store_definition
+from pg_support import (
+    PROJECT_A,
+    PROJECT_B,
+    PROJECT_NAMES,
+    close_project,
+    connect,
+    definition,
+    needs_postgres,
+    reset,
+    settings,
+    store_definition,
+)
 from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError, UnexpectedModelBehavior, UsageLimitExceeded
 
 pytestmark = [needs_postgres, pytest.mark.asyncio]
@@ -37,8 +49,8 @@ async def queue(conn, defn, n=1, **fields):
         values = {
             "started_by": "trigger",
             "principal_user_id": uuid4(),
-            "token_projects": None,
-            "project": PROJECT_A,
+            "token_project_ids": None,
+            "project_id": PROJECT_A,
             "input": {},
             **fields,
         }
@@ -81,7 +93,13 @@ async def test_claim_takes_the_run_and_spends_an_attempt(conn):
     w = worker()
     [claimed] = await claim(w)
     assert (claimed.id, claimed.attempt, claimed.max_attempts, claimed.worker_id) == (run_id, 1, 2, w.id)
-    assert claimed.definition.name == "alpha" and claimed.project == PROJECT_A
+    assert claimed.definition.name == "alpha"
+    # its project, by ID and (for the prompt) by name; no token limit
+    assert (claimed.project_id, claimed.project_name, claimed.token_project_ids) == (
+        PROJECT_A,
+        PROJECT_NAMES[PROJECT_A],
+        None,
+    )
     st, attempt, _, _, locked_by = await status(conn, run_id)
     assert (st, attempt, locked_by) == ("running", 1, w.id)
     cur = await conn.execute(
@@ -89,6 +107,29 @@ async def test_claim_takes_the_run_and_spends_an_attempt(conn):
     )
     assert await cur.fetchone() == (True, True)  # the lease: 120 s by default
     assert await claim(w) == []  # nothing else queued
+
+
+async def test_a_claimed_run_carries_its_token_limit_and_a_recovered_one_its_project(conn):
+    defn = await store_definition(conn, definition("alpha"))
+    [run_id] = await queue(conn, defn, project_id=PROJECT_B, token_project_ids=[PROJECT_A, PROJECT_B])
+    w = worker()
+    [claimed] = await claim(w)
+    assert (claimed.id, claimed.project_id, claimed.project_name) == (run_id, PROJECT_B, PROJECT_NAMES[PROJECT_B])
+    assert claimed.token_project_ids == (PROJECT_A, PROJECT_B)
+
+
+async def test_a_closed_project_takes_no_new_run_and_its_queued_ones_can_still_end(conn):
+    defn = await store_definition(conn, definition("alpha"))
+    [run_id] = await queue(conn, defn)
+    await close_project(conn, PROJECT_A)
+    with pytest.raises(psycopg.Error) as refused:
+        await queue(conn, defn)
+    assert refused.value.sqlstate == "NM001"
+    # The row it has is not fenced: it is claimed (the runner's access check then refuses it) and can be cancelled
+    [claimed] = await claim(worker())
+    assert claimed.id == run_id
+    assert await runs.cancel_run(conn, run_id) == "running"
+    assert (await status(conn, run_id))[0] == "cancelled"
 
 
 async def test_priority_then_age(conn):
@@ -420,8 +461,9 @@ async def test_hourly_allowance_caps_trigger_runs_only(conn):
     await queue(conn, defn, trigger_type="batch", trigger_key="batch:1:1")  # batch: not counted
     await conn.execute(
         "INSERT INTO agent_runs (agent_name, definition_snapshot, trigger_type, trigger_key, started_by, "
-        "principal_user_id, created_at) VALUES ('alpha', '{}', 'finding', 'finding:old', 'trigger', gen_random_uuid(), "
-        "CURRENT_TIMESTAMP - interval '2 hours')"
+        "principal_user_id, project_id, created_at) VALUES ('alpha', '{}', 'finding', 'finding:old', 'trigger', "
+        "gen_random_uuid(), %s, CURRENT_TIMESTAMP - interval '2 hours')",
+        (PROJECT_A,),
     )
     assert await limits.hourly_allowance(conn, defn, cfg, "finding") == 1
     await queue(conn, defn, trigger_type="finding", trigger_key="finding:2")
@@ -458,7 +500,8 @@ async def test_the_loop_runs_a_new_run_at_once_and_wakes_on_demand(conn):
         done.clear()
         await conn.execute(
             "INSERT INTO agent_runs (agent_name, definition_snapshot, trigger_type, started_by, principal_user_id, "
-            "project) SELECT agent_name, definition_snapshot, 'manual', 'x', gen_random_uuid(), project FROM agent_runs"
+            "project_id) SELECT agent_name, definition_snapshot, 'manual', 'x', gen_random_uuid(), project_id "
+            "FROM agent_runs"
         )
         w.wake()
         await asyncio.wait_for(done.wait(), 5)

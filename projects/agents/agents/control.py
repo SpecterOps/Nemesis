@@ -1,11 +1,12 @@
 """The control surface's logic (plan §11) behind the routes in main.py: who may start or change an agent, what a start
 request's input must be, and what the definitions and runs routes answer.
 
-- **Up-front refusal** (plan §9, §15 Q13): a run acts as the person who starts it, so its output handler writes as
-  them. `missing_write_permissions` names what the handler's writes need (hooks.HANDLER_PERMISSIONS) that the person
-  lacks; starting or re-running the agent is then refused before any run is created.
+- **Up-front refusal** (plan §9, §15 Q13): a run acts as the person who starts it, in one project, so its output
+  handler writes as them there. `run_refusal` names the agent's run_permission, or what the handler's writes need
+  (hooks.HANDLER_PERMISSIONS), when the person lacks it in that project; starting or re-running the agent is then
+  refused before any run is created.
 - **Editing a definition** needs settings:Manage; naming (or changing) the service account a definition's triggered
-  runs act as also needs users:Manage, since those runs act with that account's permissions and projects.
+  runs act as also needs users:Manage, since those runs act with that account's grants.
 - **Start input** (`parse_run_input`): the input an agent's `input_kind` takes, checked before anything is read.
 - **Views**: a definition with its effective limits, budget and write policy, its status (enabled, paused and why, the
   global pause, the dispatcher's last word), its spend over its budget period and its recent failure rate; a run, in
@@ -57,24 +58,38 @@ _EXTRA_INPUT: dict[InputKind, frozenset[str]] = {
 # --- who may start or change an agent ---
 
 
-def missing_write_permissions(defn: AgentDefinition, principal: Principal) -> list[str]:
-    """The permissions DEFN's output handler writes with that PRINCIPAL lacks, by name (empty: none)."""
+def missing_write_permissions(defn: AgentDefinition, principal: Principal, project_id: UUID) -> list[str]:
+    """The permissions DEFN's output handler writes with that PRINCIPAL lacks in project PROJECT_ID, by name (empty:
+    none)."""
     needed = hooks.handler_permissions(defn.output_handler)
-    return sorted(p.value for p in needed if not principal.has(p))
+    return sorted(p.value for p in needed if not principal.has_in(project_id, p))
 
 
-def run_refusal(defn: AgentDefinition, principal: Principal) -> str | None:
-    """Why PRINCIPAL may not start (or re-run) DEFN, or None: its run_permission, then the permissions its writes need
-    (the run writes as PRINCIPAL)."""
-    if not principal.has(Permission(defn.run_permission)):
-        return f"Running {defn.display_name} needs {defn.run_permission}. Missing permission: {defn.run_permission}"
-    missing = missing_write_permissions(defn, principal)
+def run_refusal(defn: AgentDefinition, principal: Principal, project_id: UUID) -> str | None:
+    """Why PRINCIPAL may not start (or re-run) DEFN in project PROJECT_ID, or None: its run_permission there, then
+    the permissions its writes need there (the run writes as PRINCIPAL). A tool permission counts only while its tool
+    is switched on in the project, so an agent that needs assistants:* starts nowhere the AI assistants are off."""
+    if not principal.has_in(project_id, Permission(defn.run_permission)):
+        return (
+            f"Running {defn.display_name} needs {defn.run_permission} in the project. "
+            f"Missing permission: {defn.run_permission}"
+        )
+    missing = missing_write_permissions(defn, principal, project_id)
     if missing:
         return (
             f"{defn.display_name} writes its results as you ({defn.output_handler} output), which needs "
-            f"{', '.join(missing)}. Missing permission: {', '.join(missing)}"
+            f"{', '.join(missing)} in the project. Missing permission: {', '.join(missing)}"
         )
     return None
+
+
+def may_cancel(principal: Principal, project_id: UUID, run_permission: str | None) -> bool:
+    """Whether PRINCIPAL may cancel a run or batch in PROJECT_ID whose agent needs RUN_PERMISSION (the definition's
+    now, or the one the runs recorded; one that is no longer a permission admits nobody)."""
+    try:
+        return principal.has_in(project_id, Permission(run_permission or ""))
+    except ValueError:
+        return False
 
 
 def not_runnable(defn: AgentDefinition) -> str | None:
@@ -359,7 +374,7 @@ def run_done(status: str) -> bool:
 
 def start_answer(run_id: UUID, row: dict[str, Any] | None) -> dict[str, Any]:
     """A start request's answer: the run's ID and status, and once it has ended, its output (or error) and usage."""
-    if row is None:  # not visible to its starter (a run with no project, through a token limited to projects)
+    if row is None:  # gone, or no longer visible to its starter (they lost the permission meanwhile)
         return {"run_id": str(run_id), "status": None, "done": False}
     answer: dict[str, Any] = {"run_id": str(run_id), "status": row["status"], "done": run_done(row["status"])}
     if answer["done"]:

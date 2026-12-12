@@ -19,7 +19,7 @@ COMPOSE = REPO / "compose.yaml"
 
 pytestmark = pytest.mark.skipif(not COMPOSE.is_file(), reason="not in a Nemesis checkout")
 
-PUBLIC_DEFAULTS = ("Qwerty12345", "chatbot_pass_change_me", "pass456", "admin123")
+PUBLIC_DEFAULTS = ("Qwerty12345", "pass456", "admin123")
 TOKEN_REF = re.compile(r"^\$\{DAPR_API_TOKEN:\?[^}]*\}$")
 
 PG = {"POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_DB", "POSTGRES_PARAMETERS"}
@@ -29,9 +29,9 @@ ALLOWED_SECRETS = {
     "web-api": PG | {"RABBITMQ_USER", "RABBITMQ_PASSWORD"},
     "file-enrichment": PG,
     "document-conversion": PG,
-    "housekeeping": PG,
-    "alerting": {"HASURA_ADMIN_SECRET"},
-    "agents": PG | {"HASURA_ADMIN_SECRET", "LITELLM_ADMIN_KEY"},
+    "housekeeping": PG | {"RABBITMQ_USER", "RABBITMQ_PASSWORD"},
+    "alerting": set(),  # it logs in to the database as nemesis_alerting, with its own password
+    "agents": PG | {"LITELLM_ADMIN_KEY"},
     "titus-scanner": set(),
     "dotnet-service": set(),
     "decompiler-service": PG,
@@ -116,69 +116,136 @@ def test_sidecar_secrets_api_is_scoped(name):
         store = next(s for s in scopes if s["storeName"] == "nemesis-secret-store")
         assert store["defaultAccess"] == "deny", f
         assert set(store.get("allowedSecrets") or []) == ALLOWED_SECRETS[app_id], f
+    # The store reads the sidecar's environment: a secret the app may read but the sidecar lacks comes back empty
+    # (agents is allowed LITELLM_ADMIN_KEY but reads it from its own environment)
+    missing = ALLOWED_SECRETS[app_id] - set(_env(svc)) - {"LITELLM_ADMIN_KEY"}
+    assert not missing, missing
+
+
+@pytest.mark.parametrize("name", sorted(_sidecars()) if COMPOSE.is_file() else [])
+def test_app_knows_its_sidecars_http_port(name):
+    """An app that calls its sidecar (the object key service, secrets) is told the port the sidecar listens on."""
+    svc = _sidecars()[name]
+    app = _services()[svc["network_mode"].removeprefix("service:")]
+    if name == "gotenberg-dapr":  # the renderer never calls its sidecar
+        return
+    assert _env(app).get("DAPR_HTTP_PORT") == _flag(svc["command"], "--dapr-http-port")
 
 
 # Who may invoke each app through Dapr (its sidecar refuses every other caller's certificate)
 INVOKE_CALLERS = {
-    "web-api": set(),
-    "file-enrichment": {"web-api"},
-    "document-conversion": set(),
+    "web-api": {"file-enrichment", "document-conversion", "titus-scanner", "dotnet-service", "decompiler-service",
+                "agents", "housekeeping"},
+    "file-enrichment": {"web-api", "housekeeping"},
+    "document-conversion": {"housekeeping"},
     "titus-scanner": set(),
     "dotnet-service": set(),
-    "decompiler-service": {"web-api"},
+    "decompiler-service": {"web-api", "housekeeping"},
     "alerting": {"web-api"},
     "housekeeping": {"web-api"},
     "gotenberg": {"web-api", "file-enrichment", "document-conversion"},
-    "agents": {"web-api", "alerting"},
-}
+    "agents": {"web-api", "alerting", "housekeeping"},
+}  # fmt: skip
+KEY_ROUTE = "/internal/object-keys"
+EXPUNGE_ROUTE = "/internal/projects/expunge"
+# Callers that may invoke only one route of the callee (POST): callee -> caller -> route
+INVOKE_OPERATIONS = {
+    "web-api": {"file-enrichment": KEY_ROUTE, "document-conversion": KEY_ROUTE, "titus-scanner": KEY_ROUTE,
+                "dotnet-service": KEY_ROUTE, "decompiler-service": KEY_ROUTE, "agents": KEY_ROUTE,
+                "housekeeping": EXPUNGE_ROUTE},
+    "file-enrichment": {"housekeeping": EXPUNGE_ROUTE},
+    "document-conversion": {"housekeeping": EXPUNGE_ROUTE},
+    "decompiler-service": {"housekeeping": EXPUNGE_ROUTE},
+    "agents": {"housekeeping": EXPUNGE_ROUTE},
+}  # fmt: skip
+# The services that read stored files fetch their projects' keys from web-api (common/object_keys.py DaprKeyring,
+# used by common.storage; Go and C# have their own)
+KEY_CLIENTS = {"file-enrichment", "document-conversion", "agents", "decompiler-service", "titus-scanner",
+               "dotnet-service"}  # fmt: skip
 
 
 @pytest.mark.parametrize("name", sorted(_sidecars()) if COMPOSE.is_file() else [])
 def test_sidecar_admits_only_its_callers(name):
-    """Service invocation is denied unless the caller's certificate names one of the app's callers."""
+    """Service invocation is denied unless the caller's certificate names one of the app's callers, and a caller
+    limited to one route may call only that one."""
     svc = _sidecars()[name]
     app_id = _flag(svc["command"], "--app-id")
+    limited = INVOKE_OPERATIONS.get(app_id, {})
     for f in _config_files(svc):
         acl = yaml.safe_load(f.read_text())["spec"]["accessControl"]
         assert (acl["defaultAction"], acl["trustDomain"]) == ("deny", "public"), f
         policies = acl.get("policies") or []
         assert {p["appId"] for p in policies} == INVOKE_CALLERS[app_id], f
         for policy in policies:
-            assert (policy["defaultAction"], policy["trustDomain"], policy["namespace"]) == (
-                "allow",
-                "public",
-                "default",
-            )
+            assert (policy["trustDomain"], policy["namespace"]) == ("public", "default"), f
+            route = limited.get(policy["appId"])
+            if route is None:
+                assert policy["defaultAction"] == "allow" and "operations" not in policy, (f, policy["appId"])
+            else:
+                assert policy["defaultAction"] == "deny", (f, policy["appId"])
+                assert policy["operations"] == [{"name": route, "httpVerb": ["POST"], "action": "allow"}], f
+
+
+def _helm_define(name: str) -> str:
+    helpers = (REPO / "k8s/helm/nemesis/templates/_helpers.tpl").read_text()
+    body = helpers[helpers.index(f'define "{name}"') :]
+    return body[: body.index("{{- end }}")]
 
 
 def test_the_invoke_callers_match_the_code_and_helm():
     """Every /v1.0/invoke/<app>/ call in a service's code is allowed, and Helm lists the same callers (its
-    Configurations and NetworkPolicies use nemesis.daprInvokeCallers)."""
+    Configurations and NetworkPolicies use nemesis.daprInvokeCallers) and the same limited routes."""
     projects = {"web_api": "web-api", "file_enrichment": "file-enrichment", "document_conversion": "document-conversion",
                 "agents": "agents", "alerting": "alerting", "housekeeping": "housekeeping",
-                "decompiler_service": "decompiler-service"}  # fmt: skip
+                "decompiler_service": "decompiler-service", "titus_scanner": "titus-scanner",
+                "dotnet_service": "dotnet-service"}  # fmt: skip
     calls = set()
     for project, caller in projects.items():
-        for path in (REPO / "projects" / project / project).rglob("*.py"):
-            for callee in re.findall(r"/v1\.0/invoke/([a-z-]+)/", path.read_text()):
+        for path in (REPO / "projects" / project).rglob("*"):
+            if path.suffix not in (".py", ".go", ".cs") or {"tests", ".venv", "bin", "obj"} & set(path.parts):
+                continue
+            if path.name.endswith("_test.go"):
+                continue
+            text = path.read_text()
+            for callee in re.findall(r"/v1\.0/invoke/([a-z-]+)/", text):
                 calls.add((caller, callee))
+            if path.suffix == ".py" and re.search(
+                r"^from common\.storage import|^from common import .*storage", text, re.M
+            ):
+                calls.add((caller, "web-api"))  # object keys, through common.object_keys.DaprKeyring
+    calls.discard(("web-api", "web-api"))  # web-api holds the keys itself (DatabaseKeyring)
+    # housekeeping asks every service holding project data to drop an expunged project's (common.project_expunge)
+    housekeeping = (REPO / "projects/housekeeping/housekeeping/main.py").read_text()
+    services = re.search(r"^EXPUNGE_SERVICES = \(([^)]*)\)", housekeeping, re.M)
+    llm_services = re.search(r"^LLM_EXPUNGE_SERVICES = \(([^)]*)\)", housekeeping, re.M)
+    assert services and llm_services
+    calls |= {("housekeeping", app) for app in re.findall(r'"([a-z-]+)"', services[1] + llm_services[1])}
     allowed = {(caller, callee) for callee, callers in INVOKE_CALLERS.items() for caller in callers}
+    assert {(c, "web-api") for c in KEY_CLIENTS} <= calls, "a key client never fetches a key"
     assert calls and calls <= allowed, calls - allowed
     assert calls == allowed, f"allowed but never called: {allowed - calls}"
-    helpers = (REPO / "k8s/helm/nemesis/templates/_helpers.tpl").read_text()
-    body = helpers[helpers.index('define "nemesis.daprInvokeCallers"') :]
-    body = body[: body.index("{{- end }}")]
+    body = _helm_define("nemesis.daprInvokeCallers")
     helm = {m[0]: set(re.findall(r'"([a-z-]+)"', m[1])) for m in re.findall(r'"([a-z-]+)" \(list([^)]*)\)', body)}
     assert helm == INVOKE_CALLERS
-
-
-def test_only_alerting_and_agents_may_read_the_hasura_admin_secret():
-    readers = {app for app, allowed in ALLOWED_SECRETS.items() if "HASURA_ADMIN_SECRET" in allowed}
-    assert readers == {"alerting", "agents"}
-    sidecars_with_it = {
-        _flag(svc["command"], "--app-id") for svc in _sidecars().values() if "HASURA_ADMIN_SECRET" in _env(svc)
+    body = _helm_define("nemesis.daprInvokeOperations")
+    routes = {"$keys": KEY_ROUTE, "$expunge": EXPUNGE_ROUTE}
+    assert re.findall(r'\{\{- \$(\w+) := "([^"]+)" -\}\}', body) == [("keys", KEY_ROUTE), ("expunge", EXPUNGE_ROUTE)]
+    helm_ops = {
+        m[0]: {caller: routes[var] for caller, var in re.findall(r'"([a-z-]+)" (\$\w+)', m[1])}
+        for m in re.findall(r'"([a-z-]+)" \(dict([^)]*)\)', body)
     }
-    assert sidecars_with_it <= readers
+    assert helm_ops == INVOKE_OPERATIONS
+
+
+def test_only_hasura_holds_its_admin_secret():
+    """No service reads it (they use the database); it works on the public GraphQL endpoint and never expires."""
+    assert not any("HASURA_ADMIN_SECRET" in allowed for allowed in ALLOWED_SECRETS.values())
+    holders = {
+        name
+        for name, svc in _services().items()
+        if any("HASURA_ADMIN_SECRET" in f"{key}={value}" for key, value in _env(svc).items())
+    }
+    assert holders == {"hasura"}
 
 
 def test_every_app_sends_the_token_and_gotenberg_gets_none():
@@ -239,25 +306,29 @@ def test_sentry_signs_only_for_a_valid_token_and_the_scheduler_uses_mtls():
     assert holders == set(_sidecars()) | {"scheduler"}
 
 
-# Each app that checks the token its sidecar presents has its own: (app and its sidecar) -> the .env variable
+# The apps that check the token their sidecar presents, each with its own secret
 APP_TOKENS = {
-    ("web-api", "web-api-dapr"): "DAPR_APP_API_TOKEN",
-    ("agents", "agents-dapr"): "DAPR_AGENTS_APP_API_TOKEN",
+    "DAPR_APP_API_TOKEN": "web-api",
+    "AGENTS_APP_API_TOKEN": "agents",
+    "FILE_ENRICHMENT_APP_API_TOKEN": "file-enrichment",
+    "DOCUMENT_CONVERSION_APP_API_TOKEN": "document-conversion",
+    "DECOMPILER_APP_API_TOKEN": "decompiler-service",
+    "HOUSEKEEPING_APP_API_TOKEN": "housekeeping",
 }
 
 
-@pytest.mark.parametrize(("pair", "variable"), APP_TOKENS.items())
-def test_only_an_app_and_its_sidecar_hold_its_app_token(pair, variable):
+@pytest.mark.parametrize(("secret", "app"), APP_TOKENS.items())
+def test_only_the_app_and_its_sidecar_hold_its_app_token(secret, app):
     services = _services()
-    holders = {n for n, svc in services.items() if f"${{{variable}:" in str(svc.get("environment"))}
-    assert holders == set(pair)
+    holders = {n for n, svc in services.items() if f"${{{secret}:" in str(svc.get("environment"))}
+    assert holders == {app, f"{app}-dapr"}
     for name in holders:
-        assert _env(services[name])["APP_API_TOKEN"].startswith(f"${{{variable}:?")
+        assert _env(services[name])["APP_API_TOKEN"].startswith(f"${{{secret}:?")
 
 
-def test_no_other_service_gets_an_app_token():
-    holders = {name for pair in APP_TOKENS for name in pair}
-    assert not [n for n, svc in _services().items() if "APP_API_TOKEN" in _env(svc) and n not in holders]
+def test_only_the_apps_that_check_it_get_an_app_token():
+    holders = {n for n, svc in _services().items() if "APP_API_TOKEN" in _env(svc)}
+    assert holders == {name for app in APP_TOKENS.values() for name in (app, f"{app}-dapr")}
 
 
 STATE_STORE_ONLY = {"agents"}  # the Dapr state store without workflows
@@ -294,8 +365,8 @@ def test_no_public_default_credentials():
 
 
 SECRETS = (
-    "NEMESIS_PASSWORD", "POSTGRES_PASSWORD", "RABBITMQ_PASSWORD", "S3_SECRET_KEY", "CHATBOT_DB_PASSWORD",
-    "DAPR_API_TOKEN", "DAPR_APP_API_TOKEN", "DAPR_AGENTS_APP_API_TOKEN", "HASURA_ADMIN_SECRET", "LITELLM_ADMIN_PASSWORD", "LITELLM_SALT_KEY",
+    "NEMESIS_PASSWORD", "POSTGRES_PASSWORD", "RABBITMQ_PASSWORD", "S3_SECRET_KEY",
+    "DAPR_API_TOKEN", *APP_TOKENS, "HASURA_ADMIN_SECRET", "LITELLM_ADMIN_PASSWORD", "LITELLM_SALT_KEY",
     "EGRESS_PROXY_LLM_PASSWORD", "EGRESS_PROXY_ALERTING_PASSWORD", "EGRESS_PROXY_TITUS_PASSWORD",
     "EGRESS_PROXY_SYMBOLS_PASSWORD", "EGRESS_PROXY_SSO_PASSWORD",
     "EGRESS_PROXY_CONNECTORS_PASSWORD", "NEMESIS_API_DB_PASSWORD", "NEMESIS_SECRETS_KEY", "RABBITMQ_UI_TOKEN_KEY",
@@ -322,18 +393,15 @@ def test_every_required_setting_has_a_value_in_env_example():
     assert required["APPRISE_URLS"] is False  # may be empty
 
 
-def test_chatbot_password_is_set_from_the_environment_not_the_schema():
+def test_the_chatbot_reads_as_its_caller_through_nemesis_api_not_a_role_of_its_own():
+    """Its data tools run as nemesis_api, named for the asking user (row-level security): no database role reads
+    every project for it."""
     for schema in (REPO / "infra/postgres/01-schema.sql", REPO / "k8s/helm/nemesis/files/01-schema.sql"):
-        text = schema.read_text()
-        assert "CREATE USER chatbot_readonly;" in text
-        assert "chatbot_readonly WITH PASSWORD" not in text
-    script = REPO / "infra/postgres/03-chatbot-password.sh"
-    assert script.read_text() == (REPO / "k8s/helm/nemesis/files/03-chatbot-password.sh").read_text()
-    assert "ALTER ROLE chatbot_readonly WITH PASSWORD :'chatbot_password'" in script.read_text()
-    code = [line for line in script.read_text().splitlines() if not line.lstrip().startswith("#")]
-    assert not any(re.search(r"\bexit\b", line) for line in code)  # the postgres entrypoint may source it
-    postgres = _env(_services()["postgres"])
-    assert postgres["CHATBOT_DB_PASSWORD"].startswith("${CHATBOT_DB_PASSWORD:?")
+        assert "chatbot_readonly" not in schema.read_text()
+    assert not (REPO / "infra/postgres/03-chatbot-password.sh").exists()
+    services = _services()
+    assert _env(services["agents"])["NEMESIS_API_DB_PASSWORD"].startswith("${NEMESIS_API_DB_PASSWORD:?")
+    assert "CHATBOT_DB_PASSWORD" not in _env(services["postgres"])
 
 
 def test_rabbitmq_ui_requires_the_operations_sign_in_then_its_own_login():
@@ -388,18 +456,28 @@ def test_each_app_gets_only_its_own_s3_keys():
 
 
 def _entrypoint_identities(tmp_path: Path, script: Path, access: str, secret: str, bucket: str) -> dict:
+    import contextlib
     import json
+    import os
     import shutil
+    import signal
     import subprocess
 
-    if not shutil.which("sh") or not shutil.which("sha256sum"):
+    path = "/usr/bin:/bin"  # what the script runs with (macOS has no sha256sum there)
+    if not shutil.which("sh", path=path) or not shutil.which("sha256sum", path=path):
         pytest.skip("needs sh and sha256sum")
     config = tmp_path / "s3.json"
     text = script.read_text().replace("/etc/seaweedfs/s3.json", str(config)).replace('exec weed "$@"', "exit 0")
     run = tmp_path / "entrypoint.sh"
     run.write_text(text)
-    env = {"PATH": "/usr/bin:/bin", "S3_ACCESS_KEY": access, "S3_SECRET_KEY": secret, "S3_BUCKET": bucket}
-    subprocess.run(["sh", str(run)], env=env, check=True)
+    env = {"PATH": path, "S3_ACCESS_KEY": access, "S3_SECRET_KEY": secret, "S3_BUCKET": bucket}
+    # In its own process group, ended afterwards: the script leaves a background loop waiting for SeaweedFS
+    process = subprocess.Popen(["sh", str(run)], env=env, start_new_session=True)
+    try:
+        assert process.wait(timeout=30) == 0
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
     return {i["name"]: i for i in json.loads(config.read_text())["identities"]}
 
 

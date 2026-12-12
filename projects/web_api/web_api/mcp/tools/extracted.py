@@ -5,7 +5,7 @@ reference topic is generated from), not a new tool. The sorts and group_by names
 reference entry, so the tool and the topic cannot disagree; this module only says which SQL each name means.
 
 Rows are read as the caller, under row-level security: every table here (`chromium.logins`, `.cookies`, `.history`,
-`.downloads` and `file_listings`) carries its own `project` column, and its policy shows a row only when that project
+`.downloads` and `file_listings`) carries its own `project_id` column, and its policy shows a row only when that project
 is one of the caller's.
 """
 
@@ -30,7 +30,7 @@ from web_api.mcp.filters import (
     GroupBy,
     Limit,
     PathLike,
-    Project,
+    ProjectId,
     Sort,
     Source,
     StartTime,
@@ -79,25 +79,25 @@ class KindHandler:
     alias: str
     add_conditions: Callable[[Where, Params], None]
     kind_filters: frozenset[str]  # the text and flag filters (not the shared ones) this kind takes
-    file_select: str  # source, project, the originating object_id and path: the first four columns of a row
+    file_select: str  # source, project_id, the originating object_id and path: the first four columns of a row
     id_column: str = "id"  # the table's unique column, which breaks ties in the sort
 
 
-_FILE_COLUMNS = ("source", "project", "object_id", "file_path")
+_FILE_COLUMNS = ("source", "project_id", "object_id", "file_path")
 _EPOCH = "COALESCE({}, 'epoch'::timestamptz)"
 # The statuses of file_listings (its CHECK constraint)
 LISTING_STATUSES = ("needs_to_be_collected", "not_exists", "collected", "not_wanted")
 # The browser tables have no path or source-of-time columns of the shared names: say which column each filter uses
 HISTORY = FilterColumns(
     "chromium.history",
-    project="h.project",
+    project_id="h.project_id",
     source="h.source",
     agent_id="h.agent_id",
     time="h.last_visit_time",
 )
 DOWNLOADS = FilterColumns(
     "chromium.downloads",
-    project="d.project",
+    project_id="d.project_id",
     source="d.source",
     agent_id="d.agent_id",
     path="d.download_path",
@@ -164,12 +164,12 @@ def _listing_conditions(where: Where, p: Params) -> None:
 
 
 def _groups(a: str) -> dict[str, str]:
-    names = ("source", "project", "browser", "username", "encryption_type", "is_decrypted")
+    names = ("source", "project_id", "browser", "username", "encryption_type", "is_decrypted")
     return {n: f"{a}.{n}" for n in names}
 
 
 def _browser_groups(a: str) -> dict[str, str]:
-    return {n: f"{a}.{n}" for n in ("source", "project", "browser", "username")}
+    return {n: f"{a}.{n}" for n in ("source", "project_id", "browser", "username")}
 
 
 def _host(a: str) -> str:
@@ -182,7 +182,7 @@ def _file_join(a: str) -> str:
 
 
 def _file(a: str) -> str:
-    return f"{a}.source, {a}.project, {a}.originating_object_id, fe.path"
+    return f"{a}.source, {a}.project_id, {a}.originating_object_id, fe.path"
 
 
 KINDS: dict[str, KindHandler] = {
@@ -289,12 +289,12 @@ KINDS: dict[str, KindHandler] = {
             "created_at": SortKey(_EPOCH.format("fl.created_at"), "timestamp"),
             "path": SortKey("fl.path", "text"),
         },
-        groups={n: f"fl.{n}" for n in ("source", "project", "status")},
+        groups={n: f"fl.{n}" for n in ("source", "project_id", "status")},
         alias="fl",
         add_conditions=_listing_conditions,
         kind_filters=frozenset({"status"}),
         # the listed path, and the collected file's object_id (NULL until it is collected)
-        file_select="fl.source, fl.project, fl.object_id, fl.path",
+        file_select="fl.source, fl.project_id, fl.object_id, fl.path",
         id_column="listing_id",
     ),
 }
@@ -320,7 +320,7 @@ def _description() -> str:
     return (
         "Search records extracted from files (browser data), or file_listings: files known about but not yet "
         f"collected. kind: {', '.join(KINDS)}; get_reference('extracted_data_kinds') lists each kind's fields, "
-        "sorts, group_by names and filters. Passwords and cookie values need credentials:Read. "
+        "sorts, group_by names and filters. Browser data needs credentials:ViewChromium. "
         "start_time/end_time: the record's time (per kind)."
     )
 
@@ -332,7 +332,7 @@ def _text(value: str | None) -> str | None:
 
 async def search_extracted_data(
     kind: Annotated[str, Field(description="Kind of record.", max_length=60)],
-    project: Project = None,
+    project_id: ProjectId = None,
     source: Source = None,
     agent_id: AgentId = None,
     start_time: StartTime = None,
@@ -368,7 +368,7 @@ async def search_extracted_data(
     if params.status and params.status not in LISTING_STATUSES:
         raise ToolError(f"Unknown status {params.status[:60]!r}. Valid values: {', '.join(LISTING_STATUSES)}.")
     filters = Filters(
-        project=project,
+        project_id=project_id,
         source=source,
         agent_id=agent_id,
         path=path,

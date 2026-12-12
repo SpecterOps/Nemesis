@@ -1,10 +1,10 @@
 """Finding tools: search_findings and get_finding.
 
-Scoping: the `findings` table has no project, source or agent column. Its row-level-security policy makes a finding
-visible when its file is visible in `files_enriched` (which is filtered by the caller's projects), and
-`findings_triage_history` is visible when its finding is. So every query here runs as the caller (read_connection)
+Scoping: `findings` and `findings_triage_history` carry their file's project_id, and row-level security shows a row
+only in the projects where the caller holds findings:List. So every query here runs as the caller (read_connection)
 and joins `files_enriched fe` only for the filter columns and the file's source: the join is not the access
-control. A finding the caller can't see is simply not found.
+control. A finding the caller can't see is simply not found. get_finding needs findings:View (policy.TOOLS); a
+caller who holds it in only some of their projects sees the finding's detail in those.
 
 Triage state: `findings.triage_value` / `triage_automated` are kept equal to the newest `findings_triage_history`
 entry by a trigger, so searches read them from `findings` and never join the history. NULL and 'not_triaged' both mean
@@ -16,6 +16,8 @@ import json
 from typing import Annotated
 from uuid import UUID
 
+from common.auth.deps import caller
+from common.auth.permissions import Permission
 from pydantic import Field
 from web_api.mcp.db import Order, SortKey, clamp_limit, count_rows, fetch_page, group_counts, read_connection
 from web_api.mcp.filters import (
@@ -29,7 +31,7 @@ from web_api.mcp.filters import (
     GroupBy,
     Limit,
     PathLike,
-    Project,
+    ProjectId,
     Sort,
     Source,
     StartTime,
@@ -104,7 +106,7 @@ ORDER = Order(
 
 GET_FINDING_SQL = (
     "SELECT f.finding_id, f.finding_name, f.category, f.severity, f.origin_type, f.origin_name, f.object_id, "
-    f"f.file_path, fe.source, fe.project, {TRIAGE_EXPR}, COALESCE(f.triage_automated, FALSE), f.created_at, "
+    f"f.file_path, fe.source, fe.project_id, {TRIAGE_EXPR}, COALESCE(f.triage_automated, FALSE), f.created_at, "
     "f.data, f.raw_data "
     f"{FROM} WHERE f.finding_id = %(finding_id)s"
 )
@@ -144,7 +146,7 @@ def _text(value: str | None) -> str | None:
 
 
 async def search_findings(
-    project: Project = None,
+    project_id: ProjectId = None,
     source: Source = None,
     agent_id: AgentId = None,
     path: PathLike = None,
@@ -165,7 +167,7 @@ async def search_findings(
     cursor: Cursor = None,
 ) -> str:
     filters = Filters(
-        project=project,
+        project_id=project_id,
         source=source,
         agent_id=agent_id,
         path=path,
@@ -249,12 +251,15 @@ async def get_finding(
     include: Annotated[list[str] | None, Field(description="Extra sections: raw_data.")] = None,
 ) -> str:
     sections_wanted = choose(include, ("raw_data",), "include")
+    principal = caller()
 
     def work() -> str:
         with read_connection() as conn, conn.cursor() as cur:
             cur.execute(GET_FINDING_SQL, {"finding_id": finding_id})
             row = cur.fetchone()
-            if row is None:  # missing, or in a project the caller can't see: the same answer
+            # Missing, in a project the caller can't see, or one where they may list findings but not view them:
+            # the same answer
+            if row is None or not principal.has_in(row[9], Permission.FINDINGS_VIEW):
                 raise ToolError("Finding not found: check the finding_id (search_findings lists them).")
             cur.execute(HISTORY_SQL, {"finding_id": finding_id, "history_limit": MAX_HISTORY + 1})
             history = cur.fetchall()
@@ -264,9 +269,20 @@ async def get_finding(
 
 
 def _render(row: tuple, history: list[tuple], include: list[str]) -> str:
-    (fid, name, category, severity, origin_type, origin_name, object_id, file_path, source, project, triage, auto) = (
-        row[:12]
-    )
+    (
+        fid,
+        name,
+        category,
+        severity,
+        origin_type,
+        origin_name,
+        object_id,
+        file_path,
+        source,
+        project_id,
+        triage,
+        auto,
+    ) = row[:12]
     created_at, data, raw_data = row[12:]
     record = _record_json(
         {
@@ -282,7 +298,7 @@ def _render(row: tuple, history: list[tuple], include: list[str]) -> str:
             "object_id": object_id,
             "file_path": file_path,
             "source": source,
-            "project": project,
+            "project_id": project_id,
         }
     )
     notes = []

@@ -88,7 +88,7 @@ async def test_builder_output_is_wrapped_and_other_input_is_not(monkeypatch):
         prompt_template="Summarize {file_path} ({object_id}) for {target_language}:\n{content}",
     )
     model = Model()
-    run = claimed(defn, input={"target_language": "French"}, project="p", object_id=None)
+    run = claimed(defn, input={"target_language": "French"}, project_name="p", object_id=None)
     assert (await runner(model).execute(run)).status == runs.SUCCEEDED
     [prompt] = model.prompts()
     tag = DATA_TAG
@@ -167,7 +167,7 @@ async def test_nothing_to_send_skips_the_run_without_a_call(monkeypatch):
     monkeypatch.setitem(hooks.INPUT_BUILDERS, "file_text", empty)
     defn = definition("summ", input_kind="object_id", input_builder="file_text", prompt_template="{content}")
     model = Model()
-    outcome = await runner(model).execute(claimed(defn, project="p", object_id=uuid4()))
+    outcome = await runner(model).execute(claimed(defn, project_name="p", object_id=uuid4()))
     assert (outcome.status, outcome.error_kind, model.calls) == (runs.SKIPPED, None, 0)
     assert outcome.error == "No text content found in the file"
 
@@ -299,7 +299,7 @@ async def test_more_pieces_than_requests_fail_as_a_limit_before_any_call(mode, p
 
 async def test_chunking_without_text_is_refused():
     defn = definition("docs", input_kind="source", prompt_template="{source}", chunking={"mode": "map"})
-    outcome = await runner(Model()).execute(claimed(defn, input={"source": "s"}, project="p"))
+    outcome = await runner(Model()).execute(claimed(defn, input={"source": "s"}, project_name="p"))
     assert (outcome.status, outcome.error_kind) == (runs.FAILED, limits.INTERNAL)
 
 
@@ -323,7 +323,7 @@ async def test_a_lost_run_stops_before_the_next_step_and_writes_nothing(monkeypa
     monkeypatch.setitem(hooks.OUTPUT_HANDLERS, "transform", handler)
     defn = definition("summ", input_kind="object_id", prompt_template="{object_id}", output_handler="transform")
     model = Model()
-    outcome = await runner(model).execute(claimed(defn, project="p", object_id=uuid4()))
+    outcome = await runner(model).execute(claimed(defn, project_name="p", object_id=uuid4()))
     assert (outcome.status, outcome.error_kind) == (runs.FAILED, limits.INTERNAL)
     assert "cancelled or its lease was lost" in outcome.error
     assert written == [] and outcome.output is None
@@ -355,7 +355,7 @@ async def test_a_handler_failure_ends_the_run_as_tool_keeping_the_output(monkeyp
     monkeypatch.setitem(hooks.OUTPUT_HANDLERS, "transform", broken)
     defn = definition("summ", input_kind="object_id", prompt_template="{object_id}", output_handler="transform")
     model = Model(lambda n, info: "the summary")
-    outcome = await runner(model).execute(claimed(defn, project="p", object_id=uuid4()))
+    outcome = await runner(model).execute(claimed(defn, project_name="p", object_id=uuid4()))
     assert (outcome.status, outcome.error_kind) == (runs.FAILED, limits.TOOL)  # not transient: never retried
     assert "storage is down" in outcome.error
     assert outcome.output == "the summary"  # the model's work is kept, and was not repeated
@@ -371,7 +371,9 @@ async def test_a_handler_is_given_the_output_and_its_record_is_kept(monkeypatch)
 
     monkeypatch.setitem(hooks.OUTPUT_HANDLERS, "transform", handler)
     defn = definition("summ", input_kind="object_id", prompt_template="{object_id}", output_handler="transform")
-    outcome = await runner(Model(lambda n, info: "the summary")).execute(claimed(defn, project="p", object_id=uuid4()))
+    outcome = await runner(Model(lambda n, info: "the summary")).execute(
+        claimed(defn, project_name="p", object_id=uuid4())
+    )
     assert outcome.status == runs.SUCCEEDED
     assert seen[0][:2] == ("summ", "the summary")
     assert outcome.tool_calls == [{"handler": "transform", "transform_id": "t1"}]
@@ -380,7 +382,7 @@ async def test_a_handler_is_given_the_output_and_its_record_is_kept(monkeypatch)
 async def test_a_placeholder_handler_fails_before_any_call():
     defn = definition("finder", input_kind="object_id", prompt_template="{object_id}", output_handler="findings")
     model = Model()
-    outcome = await runner(model).execute(claimed(defn, project="p", object_id=uuid4()))
+    outcome = await runner(model).execute(claimed(defn, project_name="p", object_id=uuid4()))
     assert (outcome.status, outcome.error_kind, model.calls) == (runs.FAILED, limits.INTERNAL, 0)
     assert "not implemented" in outcome.error
 

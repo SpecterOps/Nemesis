@@ -1,148 +1,145 @@
 // src/contexts/UserContext.jsx
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { useAuth } from '@/contexts/AuthContext';
 import { currentProject, setActiveProject } from '@/utils/activeProject';
-import { apiJson } from '@/utils/api';
-import { msUntilDatePasses, normalizeExpiration } from '@/utils/dataExpiration';
+import { apiJson, onProjectAccessEnded, onProjectDataRead } from '@/utils/api';
+import { lostReason, rememberedProject, rememberProject } from '@/utils/lostProject';
+import { holdsAll, holdsAny, projectPermissions } from '@/utils/permissions';
 
-/** @typedef {import('@/utils/activeProject').Project} Project */
+/** @typedef {import('@/utils/permissions').MyProject} MyProject */
 /**
  * @typedef {object} UserContextValue
  * @property {string} username
- * @property {string} project the active project ('' for none, and while the projects load)
- * @property {string} storedProject the chosen project, even when out of reach (see projectPrompt)
- * @property {Project[]} projects the user's projects ([] while they load)
+ * @property {string} projectId the active project's id ('' for none)
+ * @property {string} projectName the active project's name, to show ('' for none)
+ * @property {string} storedProjectId the chosen project's id, even when out of reach (see projectPrompt)
+ * @property {string} lostProjectName the name of the chosen project the user can no longer reach, as last known in this
+ *   browser ('' when it is reached, or unknown)
+ * @property {string} lostReason why the user can no longer reach the chosen project, where the dates last known tell
+ *   ('' otherwise)
+ * @property {MyProject[]} projects the projects the user has access to now
+ * @property {MyProject | undefined} activeProject the active project's entry
  * @property {boolean} projectsLoaded
- * @property {(name: string) => void} setProject
- * @property {() => Promise<void>} reloadProjects
- * @property {string} dataExpirationDays a valid day count, or '' when a date is set
- * @property {string} dataExpirationDate a future date, or '' when days are set
- * @property {(days: unknown, date?: unknown) => void} updateDataExpiration pass undefined days to set a date
+ * @property {(projectId: string) => void} setProjectId choose the active project ('' for none)
+ * @property {() => Promise<void>} reloadProjects load the user's projects and permissions again
+ * @property {(...names: string[]) => boolean} can whether the user holds every project or tool permission named in
+ *   the active project (false without one)
+ * @property {(...names: string[]) => boolean} canAny whether the user holds at least one of them there
+ * @property {(...names: string[]) => boolean} canInSomeProject whether the user holds every one named in at least one
+ *   of their projects (for what isn't kept per project, such as the YARA rules)
+ * @property {(...names: string[]) => boolean} canSystem whether the user's system roles hold every permission named
  */
 
 const UserContext = createContext(/** @type {UserContextValue | null} */ (null));
 
-const PROJECTS_RECHECK_MS = 5 * 60 * 1000;
-
-// localStorage can throw (blocked site data, some private modes); the app still works with in-memory values
-/** @param {string} key @returns {string | null} */
-const readStored = (key) => {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-};
+// How often the user's projects are looked at again while the tab is open, and at most how often a GraphQL answer
+// for the active project makes them be looked at again
+const PROJECTS_RECHECK_MS = 60 * 1000;
+const PROJECT_DATA_RECHECK_MS = 30 * 1000;
+// The longest a timer can wait (setTimeout's limit, about 24.8 days)
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 // Rendered only for a signed-in user (see App.jsx)
 /** @param {{ children: import('react').ReactNode }} props */
 export const UserProvider = ({ children }) => {
-  const { user } = useAuth();
+  const { user, refresh, canSystem } = useAuth();
   const username = user?.username ?? '';
-  // The projects the user can reach (null until loaded) and the one new data goes to
-  const [projects, setProjects] = useState(/** @type {Project[] | null} */ (null));
+  // The projects the user has access to now, with what they may do in each: GET /api/auth/me, loaded at sign-in
+  const projects = useMemo(() => user?.projects ?? [], [user]);
   // The project the user chose, kept on their account (GET /auth/me) so every browser and sign-in starts there. The
   // Shell is keyed by user, so this starts afresh for each account.
-  const [storedProject, setStoredProject] = useState(() => user?.active_project ?? '');
-  const project = currentProject(storedProject, projects);
-  // Once the projects have loaded, and before any page's effects run, so their first requests already name it
-  const loaded = projects !== null;
+  // The server forgets a project the user can no longer reach: the one kept in this browser names it, so the picker
+  // can say the access ended (and, where the dates tell, why)
+  const userId = user?.id ?? '';
+  const [storedProjectId, setStoredProjectId] = useState(() => {
+    if (user?.active_project_id) return user.active_project_id;
+    const remembered = userId ? rememberedProject(userId) : null;
+    return remembered && !projects.some((p) => p.id === remembered.id) ? remembered.id : '';
+  });
+  const projectId = currentProject(storedProjectId, projects);
+  const activeProject = projects.find((p) => p.id === projectId);
+  // Before any page's effects run, so their first requests already name it
   useLayoutEffect(() => {
-    if (loaded) setActiveProject(project);
-  }, [loaded, project]);
-
-  const reloadProjects = useCallback(async () => {
-    try {
-      setProjects(await apiJson('/api/projects'));
-    } catch (e) {
-      console.error('Could not load projects:', e);
-      setProjects((current) => current ?? []);
-    }
-  }, []);
-
+    setActiveProject(projectId);
+  }, [projectId]);
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- data fetch for the signed-in user
-    void reloadProjects();
-  }, [reloadProjects, user?.id]);
+    if (userId && activeProject) rememberProject(userId, activeProject);
+  }, [userId, activeProject]);
 
-  // A project can be deleted, or the user removed from it, while they work in it: look again when they come back
-  // to the tab and every few minutes, so the pages stop showing it and ask them to choose another
+  // Access can end or be revoked, a project can end, a role can change while the user works: look again when they
+  // come back to the tab, every minute, after a GraphQL answer for the active project (at most every half minute:
+  // Hasura answers a project the user lost with no rows, not a refusal), and at once when the server says the access
+  // to the active project has ended. Without the active project the pages show the picker, which says so.
+  const lastCheck = useRef(0);
   useEffect(() => {
+    // The user was just loaded: that counts as a check
+    lastCheck.current = Date.now();
+    const check = () => {
+      lastCheck.current = Date.now();
+      void refresh();
+    };
     const onVisible = () => {
-      if (document.visibilityState === 'visible') void reloadProjects();
+      if (document.visibilityState === 'visible') check();
     };
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('focus', onVisible);
     const timer = setInterval(onVisible, PROJECTS_RECHECK_MS);
+    const stopEnded = onProjectAccessEnded(check);
+    const stopRead = onProjectDataRead(() => {
+      if (Date.now() - lastCheck.current >= PROJECT_DATA_RECHECK_MS) check();
+    });
     return () => {
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('focus', onVisible);
       clearInterval(timer);
+      stopEnded();
+      stopRead();
     };
-  }, [reloadProjects]);
+  }, [refresh]);
 
-  // { days, date }: exactly one is set and valid (see utils/dataExpiration), so consumers never see NaN, an empty
-  // setting or a past date, including values left in localStorage by an older build or a date that has passed
-  const [dataExpiration, setDataExpiration] = useState(() =>
-    normalizeExpiration({ days: readStored('dataExpirationDays'), date: readStored('dataExpirationDate') })
-  );
-  const { days: dataExpirationDays, date: dataExpirationDate } = dataExpiration;
-
+  // And the moment the user's access to the active project is due to end
+  const accessEndsAt = activeProject?.access_ends_at;
   useEffect(() => {
-    try {
-      localStorage.setItem('dataExpirationDays', dataExpirationDays);
-      localStorage.setItem('dataExpirationDate', dataExpirationDate);
-    } catch {
-      // Not persisted; the in-memory values still apply
-    }
-  }, [dataExpirationDays, dataExpirationDate]);
-
-  // A fixed date stops being valid once it passes: switch back to the default days then, so uploads made after
-  // that never get an expiration in the past
-  useEffect(() => {
-    const delay = msUntilDatePasses(dataExpirationDate);
-    if (delay === null) return undefined;
-    const timer = setTimeout(() => {
-      setDataExpiration((current) => normalizeExpiration(current));
-    }, delay);
+    const at = accessEndsAt ? new Date(accessEndsAt).getTime() : NaN;
+    if (Number.isNaN(at)) return undefined;
+    const wait = at - Date.now() + 1000;
+    if (wait <= 0 || wait > MAX_TIMER_MS) return undefined;
+    const timer = setTimeout(() => void refresh(), wait);
     return () => clearTimeout(timer);
-  }, [dataExpiration, dataExpirationDate]);
+  }, [accessEndsAt, refresh]);
 
   // Takes effect at once; saved on the account for the next sign-in (if that fails, it still applies here)
-  const setProject = useCallback((/** @type {string} */ name) => {
-    setStoredProject(name);
-    apiJson('/api/auth/me/project', { method: 'PUT', body: { project: name || null } }).catch((e) => {
+  const setProjectId = useCallback((/** @type {string} */ id) => {
+    setStoredProjectId(id);
+    apiJson('/api/auth/me/project', { method: 'PUT', body: { project_id: id || null } }).catch((e) => {
       console.error('Could not save the active project:', e);
     });
   }, []);
 
-  // Sets either a number of days or a fixed date (they are mutually exclusive). An invalid value (cleared picker,
-  // NaN, 0 or negative days, a past date) falls back to the default number of days.
-  const updateDataExpiration = useCallback((/** @type {unknown} */ days, /** @type {unknown} */ date) => {
-    if (days !== undefined) {
-      setDataExpiration(normalizeExpiration({ days, date: '' }));
-    } else if (date !== undefined) {
-      setDataExpiration(normalizeExpiration({ days: '', date }));
-    }
-  }, []);
-
-  const value = useMemo(/** @returns {UserContextValue} */ () => ({
-    username,
-    project,
-    // The chosen project, even when out of reach (see projectPrompt)
-    storedProject,
-    projects: projects ?? [],
-    projectsLoaded: projects !== null,
-    setProject,
-    reloadProjects,
-    dataExpirationDays,
-    dataExpirationDate,
-    updateDataExpiration
-  }), [
-    username, project, storedProject, projects, setProject, reloadProjects, dataExpirationDays, dataExpirationDate,
-    updateDataExpiration,
-  ]);
+  const value = useMemo(/** @returns {UserContextValue} */ () => {
+    const held = projectPermissions(projects, projectId);
+    const remembered = userId && storedProjectId && !projectId ? rememberedProject(userId) : null;
+    const lost = remembered?.id === storedProjectId ? remembered : null;
+    return {
+      username,
+      projectId,
+      projectName: activeProject?.name ?? '',
+      // The chosen project, even when out of reach (see projectPrompt)
+      storedProjectId,
+      lostProjectName: lost?.name ?? '',
+      lostReason: lostReason(lost),
+      projects,
+      activeProject,
+      projectsLoaded: true,
+      setProjectId,
+      reloadProjects: refresh,
+      can: holdsAll(held),
+      canAny: holdsAny(held),
+      canInSomeProject: (/** @type {string[]} */ ...names) => projects.some((p) => holdsAll(p.permissions)(...names)),
+      canSystem,
+    };
+  }, [username, userId, projectId, activeProject, storedProjectId, projects, setProjectId, refresh, canSystem]);
 
   return (
     <UserContext.Provider value={value}>

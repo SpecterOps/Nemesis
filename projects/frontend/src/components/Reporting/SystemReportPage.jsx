@@ -1,6 +1,8 @@
 import { useFeatures } from '@/hooks/useFeatures';
-import { apiFetch, apiJson, readError } from '@/utils/api';
+import { useUser } from '@/contexts/UserContext';
+import { apiFetch, apiJson, isAssistantsOff, readError } from '@/utils/api';
 import { reportFailure } from '@/utils/failure';
+import { useAssistantsOff } from './useAssistantsOff';
 import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -64,6 +66,11 @@ const SystemReportPage = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
   const [features] = useFeatures();
+  // AI assessments and PDFs are generated with reports:Generate
+  const { can } = useUser();
+  const canGenerate = can('reports:Generate');
+  // Known beforehand where the project's tools are readable; the request says so otherwise
+  const assistantsOff = useAssistantsOff(features.llm && canGenerate);
   const [llmReport, setLlmReport] = useState(/** @type {LlmSynthesis | null} */ (null));
   const [llmLoading, setLlmLoading] = useState(false);
   const [llmError, setLlmError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
@@ -98,7 +105,7 @@ const SystemReportPage = () => {
 
       setLlmReport(data);
     } catch (err) {
-      setLlmError(reportFailure(err, 'AI risk assessment failed'));
+      setLlmError(isAssistantsOff(err) ? { message: err instanceof Error ? err.message : '' } : reportFailure(err, 'AI risk assessment failed'));
     } finally {
       setLlmLoading(false);
     }
@@ -188,10 +195,12 @@ const SystemReportPage = () => {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {/* The risk assessment needs the LLM services (--llm) */}
-          {features.llm && (
+          {features.llm && canGenerate && (
             <button
               onClick={() => void handleGenerateAIReport()}
-              disabled={llmLoading}
+              disabled={llmLoading || assistantsOff !== null}
+              title={assistantsOff ?? undefined}
+              aria-describedby={assistantsOff ? 'assistants-off' : undefined}
               className="px-4 py-2 bg-purple-600 hover:bg-purple-700 disabled:bg-gray-400 text-white rounded-lg flex items-center space-x-2 transition-colors"
             >
               {llmLoading ? (
@@ -207,13 +216,13 @@ const SystemReportPage = () => {
               )}
             </button>
           )}
-          <button
+          {canGenerate && <button
             onClick={() => void handleDownloadPDF()}
             className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg flex items-center space-x-2 transition-colors"
           >
             <Download className="w-5 h-5" />
             <span>Download PDF</span>
-          </button>
+          </button>}
         </div>
       </div>
 
@@ -335,6 +344,9 @@ const SystemReportPage = () => {
       )}
 
       {/* AI Risk Assessment Section */}
+      {assistantsOff && (
+        <p id="assistants-off" className="text-sm text-gray-600 dark:text-gray-400">{assistantsOff}</p>
+      )}
       {llmError && (
         <ErrorNotice message={llmError.message} details={llmError.details} />
       )}

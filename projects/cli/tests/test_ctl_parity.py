@@ -47,7 +47,6 @@ RECORDED_VARS = [
     "POSTGRES_PASSWORD",
     "RABBITMQ_PASSWORD",
     "S3_SECRET_KEY",
-    "CHATBOT_DB_PASSWORD",
     "DAPR_API_TOKEN",
     "EGRESS_PROXY_LLM_PASSWORD",
     "EGRESS_PROXY_ALERTING_PASSWORD",
@@ -73,7 +72,7 @@ RECORDED_VARS = [
 
 STUB_DOCKER = (
     """#!/bin/bash
-if [ "$1" = volume ]; then
+if [ "$1" = volume ] && [ "$2" = inspect ]; then
   [ "${STUB_VOLUME_EXISTS:-false}" = true ] && exit 0 || exit 1
 fi
 # The value compose sees: the environment's, else .env's (unquoted), else <unset>
@@ -83,7 +82,8 @@ value() {
   line=$(grep -E "^$1=" .env 2>/dev/null | tail -n 1)
   [ -n "$line" ] || { printf '<unset>'; return; }
   line=${line#*=}
-  case "$line" in \\"*\\") line=${line:1:-1} ;; \\'*\\') line=${line:1:-1} ;; esac
+  # (no ${line:1:-1}: macOS's bash 3.2 has no negative length)
+  case "$line" in \\"*\\" | \\'*\\') line=${line#?}; line=${line%?} ;; esac
   printf '%s' "$line"
 }
 {
@@ -91,6 +91,12 @@ value() {
 """
     + "".join(f'  printf "  {v}=%q\\n" "$(value {v})"\n' for v in RECORDED_VARS)
     + """} >> "$STUB_LOG"
+# `compose ... config --services` and `compose ... config`: the services and config the tests give
+if [ "$1" = compose ] && [ "${*: -1}" = --services ]; then
+  printf '%s\\n' ${STUB_SERVICES:-}
+elif [ "$1" = compose ] && [ "${*: -1}" = config ] && [ -n "${STUB_CONFIG:-}" ]; then
+  cat "$STUB_CONFIG"
+fi
 exit "${STUB_EXIT:-0}"
 """
 )
@@ -116,6 +122,9 @@ def make_checkout(root: Path, env_content: str | None) -> Path:
     # The start scripts check .env against the settings compose.yaml requires
     shutil.copy(REPO / "compose.yaml", root)
     shutil.copy(REPO / "env.example", root)
+    # A start with --llm checks that LiteLLM's config file (LITELLM_CONFIG_FILE) is there
+    (root / "infra" / "litellm").mkdir(parents=True)
+    shutil.copy(REPO / "infra" / "litellm" / "config.yml", root / "infra" / "litellm")
     gen = root / "tools" / "generate-version.sh"
     gen.write_text('#!/bin/bash\necho "{}" > "$1"\n')
     (root / "compose.base.yaml").write_text("")
@@ -167,9 +176,14 @@ def synchronous_spawner(argv, env, cwd, log):
 
 
 def wait_for_watcher(log: Path) -> None:
-    """The script starts the dev watcher in the background: wait until the stub has recorded its call."""
+    """The script starts the dev watcher in the background: wait until the stub has recorded its call, to the last
+    variable (the stub writes a call line by line)."""
+    last_var = re.compile(rf"^  {RECORDED_VARS[-1]}=.*\n", re.M)
     deadline = time.monotonic() + 10
-    while " watch --no-up" not in log.read_text() and time.monotonic() < deadline:
+    while time.monotonic() < deadline:
+        _, found, rest = log.read_text().partition(" watch --no-up")
+        if found and last_var.search(rest):
+            return
         time.sleep(0.05)
 
 
@@ -180,8 +194,9 @@ def cli_watcher_runs_the_stub(monkeypatch):
     monkeypatch.setattr(devwatch, "subprocess_spawner", synchronous_spawner)
 
 
-def run_both(tmp_path, stub_path, args, *, env_content, extra_env=None, toml=None):
-    """Run the script and the CLI; `toml` is the CLI checkout's nemesis.toml (the same settings as env_content)."""
+def run_both(tmp_path, stub_path, args, *, env_content, extra_env=None, toml=None, output=False):
+    """Run the script and the CLI; `toml` is the CLI checkout's nemesis.toml (the same settings as env_content).
+    With `output`, each result also has what the command printed."""
     results = {}
     for impl in ("bash", "python"):
         checkout = make_checkout(tmp_path / impl, env_content)
@@ -208,6 +223,7 @@ def run_both(tmp_path, stub_path, args, *, env_content, extra_env=None, toml=Non
                 check=False,
             )
             rc = proc.returncode
+            printed = proc.stdout + proc.stderr
             if rc == 0 and args[:2] == ["start", "dev"]:
                 wait_for_watcher(log)
         else:
@@ -220,6 +236,7 @@ def run_both(tmp_path, stub_path, args, *, env_content, extra_env=None, toml=Non
                 os.environ.clear()
                 os.environ.update(saved)
             rc = result.exit_code
+            printed = result.output
         env_file = checkout / ".env"
         results[impl] = {
             "rc": rc,
@@ -227,6 +244,8 @@ def run_both(tmp_path, stub_path, args, *, env_content, extra_env=None, toml=Non
             "env": mask_secrets(env_file.read_text()) if env_file.exists() else None,
             "version": (checkout / "version.json").exists(),
         }
+        if output:
+            results[impl]["output"] = printed
     return results["bash"], results["python"]
 
 
@@ -238,6 +257,7 @@ def run_both(tmp_path, stub_path, args, *, env_content, extra_env=None, toml=Non
         ["start", "dev"],
         ["start", "prod", "--monitoring", "--llm"],
         ["start", "dev", "--llm"],
+        ["start", "dev", "--seed"],
         ["stop", "prod"],
         ["stop", "prod", "--monitoring", "--llm"],
         ["clean", "dev", "--monitoring"],
@@ -371,7 +391,6 @@ GENERATED_CREDENTIALS = [
     "POSTGRES_PASSWORD",
     "RABBITMQ_PASSWORD",
     "S3_SECRET_KEY",
-    "CHATBOT_DB_PASSWORD",
     "DAPR_API_TOKEN",
     "EGRESS_PROXY_LLM_PASSWORD",
     "EGRESS_PROXY_ALERTING_PASSWORD",
@@ -648,3 +667,369 @@ def test_both_end_the_watcher_an_earlier_dev_start_left(tmp_path, stub_path, imp
         for proc in (watcher, other):
             proc.kill()
             proc.wait()
+
+
+# --- The script's --env-file / NEMESIS_ENV_FILE: an alternate settings file in place of the checkout's .env ---
+
+
+def run_script(tmp_path, stub_path, args, *, cwd=None, extra_env=None):
+    """Run the script in a checkout whose .env differs from the alternate file the tests point it at."""
+    checkout = tmp_path / "checkout"
+    if not checkout.exists():
+        make_checkout(checkout, env_template("x").replace("pg-pass-1", "checkout-pw"))
+    log = tmp_path / "script.log"
+    log.touch()
+    proc = subprocess.run(
+        [str(checkout / "tools" / "nemesis-ctl.sh"), *args],
+        env={
+            "PATH": f"{stub_path}:/usr/bin:/bin",
+            "HOME": str(tmp_path),
+            "XDG_STATE_HOME": str(tmp_path / "state"),
+            "STUB_LOG": str(log),
+            **(extra_env or {}),
+        },
+        cwd=cwd or tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode == 0 and args[:2] == ["start", "dev"]:
+        wait_for_watcher(log)
+    return proc, log.read_text(), checkout
+
+
+def alternate_env(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(env_template("x").replace("pg-pass-1", "alt-pw"))
+    path.chmod(0o600)
+    return path
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["start", "prod", "--env-file", "conf/dev.env"],
+        ["start", "prod", "--env-file=conf/dev.env", "--build"],
+        ["--env-file", "conf/dev.env", "start", "prod"],
+        ["start", "--env-file", "conf/dev.env", "prod", "--monitoring"],
+    ],
+    ids=" ".join,
+)
+def test_script_start_reads_and_fills_the_env_file_given(tmp_path, stub_path, args):
+    alt = alternate_env(tmp_path / "caller" / "conf" / "dev.env")
+    before = (tmp_path / "checkout").exists()
+    proc, calls, checkout = run_script(tmp_path, stub_path, args, cwd=tmp_path / "caller")
+    assert not before
+    assert proc.returncode == 0, proc.stderr
+    # Relative to the caller's directory, passed to compose in place of .env
+    assert f"docker compose --env-file {alt} " in calls
+    assert "POSTGRES_PASSWORD_URLENC=alt-pw" in calls
+    # The alternate file got the generated secrets; the checkout's .env is untouched
+    assert not re.search(r"(?m)^[^#]*<[0-9]+_CHAR_RANDOM_STRING>", alt.read_text())
+    assert f"Generated a random HASURA_ADMIN_SECRET in {alt}." in proc.stdout
+    assert "<32_CHAR_RANDOM_STRING>" in (checkout / ".env").read_text()
+
+
+def test_script_takes_the_env_file_from_nemesis_env_file(tmp_path, stub_path):
+    alt = alternate_env(tmp_path / "var.env")
+    proc, calls, _ = run_script(tmp_path, stub_path, ["start", "prod"], extra_env={"NEMESIS_ENV_FILE": str(alt)})
+    assert proc.returncode == 0, proc.stderr
+    assert f"docker compose --env-file {alt} " in calls
+    assert "POSTGRES_PASSWORD_URLENC=alt-pw" in calls
+
+
+def test_script_env_file_flag_wins_over_the_variable(tmp_path, stub_path):
+    flag = alternate_env(tmp_path / "flag.env")
+    proc, calls, _ = run_script(
+        tmp_path,
+        stub_path,
+        ["start", "prod", "--env-file", str(flag)],
+        extra_env={"NEMESIS_ENV_FILE": str(tmp_path / "missing.env")},
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert f"--env-file {flag} " in calls and "missing.env" not in calls
+
+
+def test_script_without_env_file_uses_the_checkout_env(tmp_path, stub_path):
+    proc, calls, _ = run_script(tmp_path, stub_path, ["start", "prod"], extra_env={"NEMESIS_ENV_FILE": ""})
+    assert proc.returncode == 0, proc.stderr
+    assert "--env-file" not in calls
+    assert "POSTGRES_PASSWORD_URLENC=checkout-pw" in calls
+
+
+@pytest.mark.parametrize("action", ["stop", "clean"])
+def test_script_stop_and_clean_pass_the_env_file(tmp_path, stub_path, action):
+    alt = alternate_env(tmp_path / "dev.env")
+    before = alt.read_text()
+    proc, calls, _ = run_script(tmp_path, stub_path, [action, "prod", "--env-file", str(alt)])
+    assert proc.returncode == 0, proc.stderr
+    assert f"docker compose --env-file {alt} " in calls and " down " in calls
+    assert alt.read_text() == before  # stop and clean never write secrets
+
+
+def test_script_dev_watcher_uses_the_env_file(tmp_path, stub_path):
+    alt = alternate_env(tmp_path / "dev.env")
+    proc, calls, _ = run_script(tmp_path, stub_path, ["start", "dev", "--env-file", str(alt)])
+    assert proc.returncode == 0, proc.stderr
+    assert re.search(rf"(?m)^docker compose --env-file {re.escape(str(alt))} .* watch --no-up$", calls)
+
+
+@pytest.mark.parametrize("action", ["start", "stop", "clean"])
+@pytest.mark.parametrize("source", ["flag", "variable"])
+def test_script_refuses_a_missing_env_file(tmp_path, stub_path, action, source):
+    missing = tmp_path / "caller" / "nope.env"
+    missing.parent.mkdir()
+    args, extra = [action, "prod"], {}
+    if source == "flag":
+        args += ["--env-file", "nope.env"]
+    else:
+        extra = {"NEMESIS_ENV_FILE": "nope.env"}
+    proc, calls, _ = run_script(tmp_path, stub_path, args, cwd=missing.parent, extra_env=extra)
+    assert proc.returncode == 1
+    assert f"Configuration file '{missing}' not found" in proc.stderr
+    assert calls == ""
+
+
+@pytest.mark.parametrize("args", [["start", "prod", "--env-file"], ["start", "prod", "--env-file="]], ids=" ".join)
+def test_script_refuses_an_env_file_flag_without_a_path(tmp_path, stub_path, args):
+    proc, calls, _ = run_script(tmp_path, stub_path, args)
+    assert proc.returncode == 1
+    assert "--env-file needs a path" in proc.stderr
+    assert calls == ""
+
+
+def test_script_refuses_a_directory_as_env_file(tmp_path, stub_path):
+    proc, calls, _ = run_script(tmp_path, stub_path, ["start", "prod", "--env-file", str(tmp_path)])
+    assert proc.returncode == 1
+    assert f"Configuration file '{tmp_path}' not found" in proc.stderr
+    assert calls == ""
+
+
+# --- Service names: start/stop/clean of some services only ---
+
+# The services `docker compose config --services` lists, and the config `docker compose config` prints (in compose's
+# canonical layout), for the stub
+STUB_SERVICES = "postgres scheduler scheduler-init web-api web-api-dapr frontend file-enrichment file-enrichment-dapr"
+STUB_CONFIG = """\
+name: nemesis
+services:
+  file-enrichment:
+    image: file-enrichment
+  file-enrichment-dapr:
+    network_mode: service:file-enrichment
+  frontend:
+    depends_on:
+      postgres:
+        condition: service_started
+        required: true
+  postgres:
+    volumes:
+      - type: volume
+        source: postgres_data
+        target: /var/lib/postgresql
+        volume: {}
+  scheduler:
+    volumes:
+      - type: volume
+        source: scheduler_data
+        target: /data
+        volume: {}
+  scheduler-init:
+    volumes:
+      - type: volume
+        source: scheduler_data
+        target: /data
+        volume: {}
+  web-api:
+    environment:
+      LOG_LEVEL: INFO
+    volumes:
+      - type: bind
+        source: /srv/containers
+        target: /mounted-containers
+        bind: {}
+      - type: volume
+        source: web_api_cache
+        target: /cache
+        volume: {}
+      - type: volume
+        source: shared_external
+        target: /external
+        volume: {}
+  web-api-dapr:
+    network_mode: service:web-api
+  grafana:
+    profiles:
+      - monitoring
+    volumes:
+      - type: volume
+        source: grafana_data
+        target: /var/lib/grafana
+        volume: {}
+networks:
+  internal:
+    name: nemesis_internal
+volumes:
+  grafana_data:
+    name: nemesis_grafana_data
+  postgres_data:
+    name: nemesis_postgres_data
+  scheduler_data:
+    name: nemesis_scheduler_data
+  shared_external:
+    name: shared_external
+    external: true
+  web_api_cache:
+    name: nemesis_web_api_cache
+"""
+
+
+def run_services(tmp_path, stub_path, args, **kwargs):
+    config = tmp_path / "stub-config.yaml"
+    config.write_text(STUB_CONFIG)
+    extra_env = {"STUB_SERVICES": STUB_SERVICES, "STUB_CONFIG": str(config)}
+    return run_both(tmp_path, stub_path, args, env_content=env_template("x"), extra_env=extra_env, **kwargs)
+
+
+def compose_calls(calls: str, subcommand: str) -> list[str]:
+    """The recorded docker calls (without their variables) that run SUBCOMMAND."""
+    return [line for line in calls.splitlines() if line.startswith("docker ") and f" {subcommand}" in line]
+
+
+@pytest.mark.parametrize("environment", ["dev", "prod"])
+def test_script_clears_volumes_before_starting(tmp_path, stub_path, environment):
+    settings = alternate_env(tmp_path / "reset.env")
+    proc, calls, _ = run_script(
+        tmp_path,
+        stub_path,
+        ["start", environment, "--clear-volumes", "--build", "--monitoring", "--env-file", str(settings)],
+    )
+    assert proc.returncode == 0, proc.stderr
+    commands = [line for line in calls.splitlines() if line.startswith("docker ")]
+    down, up, *watch = commands
+    assert all(f"--env-file {settings} --profile monitoring" in command for command in commands)
+    assert "--profile pii --profile ocr" in down
+    assert down.endswith(" down --volumes --remove-orphans")
+    assert "--profile pii" not in up and "--profile ocr" not in up
+    assert up.endswith(" up --build -d --remove-orphans")
+    if environment == "dev":
+        assert len(watch) == 1 and watch[0].endswith(" watch --no-up")
+    else:
+        assert watch == [] and "-f compose.prod.build.yaml" in up
+
+
+def test_script_clear_volumes_limits_reset_to_selected_services(tmp_path, stub_path):
+    config = tmp_path / "stub-config.yaml"
+    config.write_text(STUB_CONFIG)
+    proc, calls, _ = run_script(
+        tmp_path,
+        stub_path,
+        ["start", "prod", "web-api", "scheduler", "--clear-volumes"],
+        extra_env={"STUB_SERVICES": STUB_SERVICES, "STUB_CONFIG": str(config)},
+    )
+    assert proc.returncode == 0, proc.stderr
+    list_services, config_query, remove, delete, start = [
+        line for line in calls.splitlines() if line.startswith("docker ")
+    ]
+    assert list_services.endswith(" config --services")
+    assert " --profile \\*" in config_query and config_query.endswith(" config")
+    assert remove.endswith(" rm --stop --force --volumes web-api web-api-dapr scheduler")
+    assert delete == "docker volume rm --force nemesis_web_api_cache"
+    assert start.endswith(" up -d web-api web-api-dapr scheduler")
+
+
+@pytest.mark.parametrize("action", ["stop", "clean"])
+def test_script_rejects_clear_volumes_without_start(tmp_path, stub_path, action):
+    proc, calls, _ = run_script(tmp_path, stub_path, [action, "prod", "--clear-volumes"])
+    assert proc.returncode == 1
+    assert "--clear-volumes flag can only be used with the 'start' action" in proc.stderr
+    assert calls == ""
+
+
+@pytest.mark.parametrize("args", [["start", "prod", "--seed"], ["stop", "dev", "--seed"]], ids=" ".join)
+def test_script_seeds_the_development_accounts_on_a_dev_start_only(tmp_path, stub_path, args):
+    proc, calls, _ = run_script(tmp_path, stub_path, args)
+    assert proc.returncode == 1
+    assert "--seed flag can only be used with 'start dev'" in proc.stderr
+    assert calls == ""
+
+
+def test_script_does_not_start_if_clearing_volumes_fails(tmp_path, stub_path):
+    proc, calls, _ = run_script(tmp_path, stub_path, ["start", "prod", "--clear-volumes"], extra_env={"STUB_EXIT": "3"})
+    assert proc.returncode == 3
+    assert len(compose_calls(calls, "down")) == 1
+    assert compose_calls(calls, "up") == []
+
+
+def test_both_start_only_the_services_named_with_their_sidecars(tmp_path, stub_path):
+    bash, py = run_services(tmp_path, stub_path, ["start", "prod", "frontend", "--build", "web-api"])
+    assert bash["rc"] == 0 and py == bash
+    [up] = compose_calls(bash["calls"], "up")
+    # Each one's sidecar comes along; --remove-orphans would remove containers this start doesn't name
+    assert up.endswith(" -f compose.prod.build.yaml up --build -d frontend web-api web-api-dapr")
+    [query] = compose_calls(bash["calls"], "config")
+    assert query.endswith(" -f compose.yaml -f compose.prod.build.yaml config --services")
+
+
+def test_both_take_the_replicas_with_their_service(tmp_path, stub_path):
+    """file-enrichment's replicas (the CLI's override adds them) and their sidecars come along."""
+    config = tmp_path / "stub-config.yaml"
+    config.write_text(STUB_CONFIG)
+    services = STUB_SERVICES + " file-enrichment-2 file-enrichment-2-dapr"
+    bash, py = run_both(
+        tmp_path, stub_path, ["stop", "prod", "file-enrichment"], env_content=env_template("x"),
+        extra_env={"STUB_SERVICES": services, "STUB_CONFIG": str(config)},
+    )  # fmt: skip
+    assert bash["rc"] == 0 and py == bash
+    [down] = compose_calls(bash["calls"], "down")
+    assert down.endswith(" down file-enrichment file-enrichment-dapr file-enrichment-2 file-enrichment-2-dapr")
+
+
+def test_both_stop_only_the_services_named(tmp_path, stub_path):
+    bash, py = run_services(tmp_path, stub_path, ["stop", "prod", "web-api", "web-api-dapr", "frontend"])
+    assert bash["rc"] == 0 and py == bash
+    [down] = compose_calls(bash["calls"], "down")
+    assert down.endswith(" -f compose.yaml down web-api web-api-dapr frontend")
+
+
+def test_both_clean_the_services_named_and_the_volumes_only_they_use(tmp_path, stub_path):
+    bash, py = run_services(tmp_path, stub_path, ["clean", "prod", "web-api", "scheduler"])
+    assert bash["rc"] == 0 and py == bash
+    [rm] = compose_calls(bash["calls"], "rm --stop")
+    assert rm.endswith(" -f compose.yaml rm --stop --force --volumes web-api web-api-dapr scheduler")
+    # Ownership comes from every service with every profile enabled
+    [_, config] = compose_calls(bash["calls"], "config")
+    assert config.startswith("docker compose --profile \\* --profile seaweedfs") and config.endswith(" config")
+    # Not scheduler_data (scheduler-init uses it too), the external volume or another service's
+    assert compose_calls(bash["calls"], "volume") == ["docker volume rm --force nemesis_web_api_cache"]
+    assert "--volumes --remove-orphans" not in bash["calls"]
+
+
+def test_both_clean_a_service_without_volumes_of_its_own(tmp_path, stub_path):
+    bash, py = run_services(tmp_path, stub_path, ["clean", "prod", "frontend"], output=True)
+    assert bash["rc"] == 0 and py["rc"] == 0 and py["calls"] == bash["calls"]
+    assert compose_calls(bash["calls"], "volume") == []
+    for result in (bash, py):
+        assert "No named volume belongs to these services alone; none removed." in result["output"]
+
+
+@pytest.mark.parametrize("action", ["start", "stop", "clean"])
+def test_both_refuse_an_unknown_service_before_acting(tmp_path, stub_path, action):
+    bash, py = run_services(tmp_path, stub_path, [action, "prod", "web-api", "grafana", "nope"], output=True)
+    assert bash["rc"] != 0 and py["rc"] != 0
+    assert bash["calls"] == py["calls"]
+    # Only the services were listed: nothing was started, stopped or removed
+    assert [line.rsplit(" ", 1)[-1] for line in compose_calls(bash["calls"], "")] == ["--services"]
+    for result in (bash, py):
+        assert "Unknown service(s): grafana, nope." in result["output"]
+        assert (
+            "need its flag, e.g. --monitoring): file-enrichment, file-enrichment-dapr, frontend, postgres"
+            in (result["output"])
+        )
+
+
+@pytest.mark.parametrize("action", ["start", "stop", "clean"])
+def test_both_list_no_services_without_names(tmp_path, stub_path, action):
+    bash, py = run_services(tmp_path, stub_path, [action, "prod"])
+    assert bash["rc"] == 0 and py == bash
+    assert compose_calls(bash["calls"], "config") == []

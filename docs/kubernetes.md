@@ -382,8 +382,8 @@ All configuration is in `k8s/helm/nemesis/values.yaml`. Key sections:
 
 | Section | Description |
 |---------|-------------|
-| `credentials.*` | PostgreSQL, RabbitMQ, S3 (SeaweedFS), Hasura, chatbot DB passwords and the Dapr API token; generated on install when empty (no defaults) and kept on upgrades |
-| `nemesis.*` | URL, log level, expiration defaults |
+| `credentials.*` | PostgreSQL, RabbitMQ, S3 (SeaweedFS), Hasura, chatbot DB passwords, the Dapr API token and the apps' sidecar tokens (`credentials.*AppApiToken`); generated on install when empty (no defaults) and kept on upgrades |
+| `nemesis.*` | URL, log level, retention defaults |
 | `autoscaling.*` | KEDA scaling thresholds and limits |
 | `fileEnrichment.*` | File enrichment replicas, resources, env vars |
 | `postgres.*` | Database image, storage, max connections |

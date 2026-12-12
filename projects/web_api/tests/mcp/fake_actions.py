@@ -4,9 +4,12 @@ validation, secrets, results and the call log run as they do for real."""
 
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from web_api.mcp import actions
+
+if TYPE_CHECKING:
+    from uuid import UUID
 
 
 class FakeActions:
@@ -14,6 +17,8 @@ class FakeActions:
         self.rows: dict[int, actions.Action] = {}
         self.published: list[dict[str, Any]] = []
         self.fail_publish = False
+        # A project's lifecycle phase by id (actions.project_phase); "active" unless a test ends one
+        self.phases: dict[UUID, str] = {}
 
     def install(self, monkeypatch) -> "FakeActions":
         monkeypatch.setattr(actions, "_record", self._record)
@@ -22,6 +27,7 @@ class FakeActions:
         monkeypatch.setattr(actions, "own_action", self._own)
         monkeypatch.setattr(actions, "expire_due", list)
         monkeypatch.setattr(actions, "_send", self._send)
+        monkeypatch.setattr(actions, "project_phase", lambda project_id: self.phases.get(project_id, "active"))
         return self
 
     def _record(self, caller, tool, prepared, policy, ttl_hours, cap) -> int:
@@ -45,11 +51,11 @@ class FakeActions:
             username=principal.username,
             principal_kind=principal.kind,
             credential_kind=principal.credential.name.lower(),
-            token_projects=principal.token_projects,
+            token_project_ids=principal.token_project_ids,
             client_label=caller.client_label,
             agent_name=caller.agent_name,
             agent_run_id=caller.agent_run_id,
-            project=prepared.project,
+            project_id=prepared.project_id,
             policy=policy.value,
             status="denied" if policy is actions.Policy.DENY else "pending",
             decided_by_user_id=None,

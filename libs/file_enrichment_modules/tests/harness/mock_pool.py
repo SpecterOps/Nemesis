@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from .ids import label_key, label_uuid
+from .ids import TEST_PROJECT_ID, label_key, label_uuid
 
 
 class MockRecord(dict):
@@ -55,9 +55,8 @@ class MockAsyncpgPool:
             "object_id": label_uuid(object_id),
             "agent_id": "test-agent",
             "source": "test-source",
-            "project": "test-project",
+            "project_id": TEST_PROJECT_ID,
             "timestamp": datetime.now(UTC),
-            "expiration": datetime.now(UTC),
             "path": "/test/path",
             "file_name": "test_file",
             "extension": None,

@@ -7,7 +7,14 @@ import re
 
 import pytest
 from auth_helpers import make_principal, signed_in_as
-from common.auth.deps import _is_any_project, _is_internal, _is_public, route_permissions, unprotected_routes
+from common.auth.deps import (
+    _is_any_project,
+    _is_internal,
+    _is_public,
+    route_any_permissions,
+    route_permissions,
+    unprotected_routes,
+)
 from common.auth.permissions import Permission
 from fastapi.routing import APIRoute
 from web_api.main import app
@@ -31,7 +38,21 @@ PUBLIC = {
 
 # Routes the web interface may call without naming an active project: they hold no project's data. Every other route
 # refuses a browser session that names none. Adding to this list is a decision to make in review.
-ANY_PROJECT_PREFIXES = ("/auth/", "/users", "/roles", "/permissions", "/tokens", "/projects", "/people", "/connectors")
+ANY_PROJECT_PREFIXES = (
+    "/auth/",
+    "/users",
+    "/roles",
+    "/permissions",
+    "/tokens",
+    "/projects",
+    "/global-project-access",
+    "/system-access",
+    "/people",
+    "/groups",
+    "/workspaces",
+    "/tools",
+    "/connectors",
+)
 ANY_PROJECT = {
     ("GET", "/files/{object_id}/project"),  # which of the user's projects a linked file is in, to offer switching
     ("GET", "/enrichments"),
@@ -50,11 +71,11 @@ ANY_PROJECT = {
     ("POST", "/agents/definitions/{name}/resume"),
     ("GET", "/agents/pause"),
     ("PUT", "/agents/pause"),
-    ("POST", "/system/yara/reload"),
     ("POST", "/system/cleanup"),
     ("GET", "/system/health"),
     ("GET", "/system/upload-health"),
     ("GET", "/system/storage-status"),
+    ("GET", "/system/project-expunges"),
     ("GET", "/system/info"),
     ("GET", "/system/apprise-info"),
     ("GET", "/system/features"),
@@ -113,8 +134,10 @@ def test_the_routes_usable_without_an_active_project_are_exactly_the_reviewed_li
 
 def test_internal_routes_are_only_the_dapr_ones():
     internal = {route.path for route in routes() if _is_internal(route)}
-    assert all(path.startswith(("/dapr/", "/events/")) for path in internal), internal
-    assert internal  # the workflow-completion subscription
+    # Pub/sub deliveries, and the two routes other services call through Dapr: object keys and the project expunge
+    allowed = {"/internal/object-keys", "/internal/projects/expunge"}
+    assert all(path.startswith(("/dapr/", "/events/")) or path in allowed for path in internal), internal
+    assert allowed <= internal
 
 
 @pytest.mark.parametrize("route", [r for r in routes() if not _is_public(r)], ids=route_id)
@@ -138,22 +161,79 @@ def test_route_refuses_callers_without_its_permission(test_client, route):
                 assert missing.value in response.json()["detail"]
 
 
+# The agents' definitions and the global pause: those who run agents and those who edit them
+_AGENTS_READ = (Permission.ASSISTANTS_RUN_ANALYSIS, Permission.ASSISTANTS_RUN_TRIAGE, Permission.SETTINGS_MANAGE)
+# Runs and batches: one of the assistants' run permissions (the agents service then checks the agent's own)
+_AGENTS_RUN = (Permission.ASSISTANTS_RUN_ANALYSIS, Permission.ASSISTANTS_RUN_TRIAGE)
+
+ANY_OF = {
+    ("GET", "/agents"): (Permission.ASSISTANTS_RUN_ANALYSIS, Permission.SETTINGS_MANAGE),
+    ("GET", "/agents/definitions"): _AGENTS_READ,
+    ("GET", "/agents/definitions/{name}"): _AGENTS_READ,
+    ("GET", "/agents/pause"): _AGENTS_READ,
+    ("POST", "/agents/{name}/runs"): _AGENTS_RUN,
+    ("GET", "/agent-runs"): _AGENTS_RUN,
+    ("GET", "/agent-runs/{run_id}"): _AGENTS_RUN,
+    ("POST", "/agent-runs/{run_id}/cancel"): _AGENTS_RUN,
+    ("POST", "/agent-runs/{run_id}/rerun"): _AGENTS_RUN,
+    ("POST", "/agents/{name}/batches"): _AGENTS_RUN,
+    ("GET", "/agent-batches"): _AGENTS_RUN,
+    ("GET", "/agent-batches/{batch_id}"): _AGENTS_RUN,
+    ("POST", "/agent-batches/{batch_id}/cancel"): _AGENTS_RUN,
+    ("GET", "/people"): (
+        Permission.PROJECT_MANAGE_MEMBERS,
+        Permission.PROJECTS_MANAGE_GLOBAL_ACCESS,
+        Permission.PROJECTS_CREATE,
+    ),
+    ("GET", "/people/groups"): (
+        Permission.PROJECT_MANAGE_MEMBERS,
+        Permission.PROJECTS_MANAGE_GLOBAL_ACCESS,
+        Permission.PROJECTS_CREATE,
+    ),
+    # The alert providers a project may use (no project data): for project creators and tool managers
+    ("GET", "/projects/alert-destination-options"): (Permission.PROJECTS_CREATE, Permission.PROJECT_MANAGE_TOOLS),
+    # The dashboard's counts: each covers only the rows the caller may read
+    ("GET", "/reports/dashboard-stats"): (Permission.FILES_LIST, Permission.FINDINGS_LIST),
+}
+
+
+def test_the_routes_any_one_of_several_permissions_admits_are_the_reviewed_list():
+    declared = {
+        (method, route.path): route_any_permissions(route)
+        for route in routes()
+        for method in route.methods
+        if route_any_permissions(route)
+    }
+    assert declared == ANY_OF
+
+
+@pytest.mark.parametrize("route", [r for r in routes() if route_any_permissions(r)], ids=route_id)
+def test_route_refuses_callers_with_none_of_its_permissions(test_client, route):
+    admitting = set(route_any_permissions(route) or ())
+    with signed_in_as(make_principal(*(set(Permission) - admitting))):
+        for method, url in calls(route):
+            response = test_client.request(method, url)
+            assert response.status_code == 403, f"{method} {url} answered {response.status_code}"
+            assert all(p.value in response.json()["detail"] for p in admitting)
+
+
 def test_data_wiping_and_account_routes_need_their_own_permissions():
     """A spot check that the declared permissions are the intended ones for the routes where it matters most."""
     declared = {
         (method, route.path): set(route_permissions(route) or ()) for route in routes() for method in route.methods
     }
-    assert declared[("POST", "/system/cleanup")] == {Permission.SYSTEM_CLEANUP}
+    assert declared[("POST", "/system/cleanup")] == {Permission.SYSTEM_RESET}
     assert declared[("POST", "/users")] == {Permission.USERS_MANAGE}
     assert declared[("PATCH", "/users/{user_id}")] == {Permission.USERS_MANAGE}
     assert declared[("POST", "/roles")] == {Permission.ROLES_MANAGE}
     assert declared[("POST", "/files")] == {Permission.FILES_UPLOAD}
-    assert declared[("GET", "/files/{object_id}")] == {Permission.FILES_READ}
-    assert declared[("POST", "/chatbot/stream")] == {Permission.CHATBOT_USE}
-    # the agents' control surface (plan §11): reading needs agents:Run, changing needs settings:Manage; starting,
-    # cancelling and re-running need agents:Run here, and the agent's run_permission in the agents service
-    for read in (("GET", "/agents/definitions"), ("GET", "/agents/definitions/{name}"), ("GET", "/agents/pause")):
-        assert declared[read] == {Permission.AGENTS_RUN}, read
+    # Reading a file's content needs files:View; saving it (download=true or a name) files:Download as well, checked
+    # in the file's own project by the handler
+    assert declared[("GET", "/files/{object_id}")] == {Permission.FILES_VIEW}
+    assert declared[("POST", "/chatbot/stream")] == {Permission.ASSISTANTS_CHAT}
+    # the agents' control surface: changing needs settings:Manage; reading the definitions and the pause, and
+    # starting, cancelling and re-running, take any one of several permissions (ANY_OF), and the agent's
+    # run_permission in the run's project in the agents service
     for write in (
         ("POST", "/agents/definitions"),
         ("PUT", "/agents/definitions/{name}"),
@@ -163,23 +243,36 @@ def test_data_wiping_and_account_routes_need_their_own_permissions():
         ("PUT", "/agents/pause"),
     ):
         assert declared[write] == {Permission.SETTINGS_MANAGE}, write
-    for run in (
-        ("POST", "/agents/{name}/runs"),
-        ("GET", "/agent-runs"),
-        ("GET", "/agent-runs/{run_id}"),
-        ("POST", "/agent-runs/{run_id}/cancel"),
-        ("POST", "/agent-runs/{run_id}/rerun"),
-        ("POST", "/agents/{name}/batches"),
-        ("GET", "/agent-batches"),
-        ("GET", "/agent-batches/{batch_id}"),
-        ("POST", "/agent-batches/{batch_id}/cancel"),
-    ):
-        assert declared[run] == {Permission.AGENTS_RUN}, run
     assert declared[("POST", "/auth/operations")] == {Permission.SYSTEM_OPERATE}
     assert declared[("POST", "/enrichments/{enrichment_name}/bulk")] == {
-        Permission.ENRICHMENTS_RUN,
-        Permission.PROJECTS_ACCESS_ALL,
+        Permission.FILES_RUN_ENRICHMENT,
+        Permission.SYSTEM_OPERATE,
     }
+
+
+def test_access_routes_need_their_own_permissions():
+    declared = {
+        (method, route.path): set(route_permissions(route) or ()) for route in routes() for method in route.methods
+    }
+    assert declared[("POST", "/projects")] == {Permission.PROJECTS_CREATE}
+    assert declared[("POST", "/projects/{project_id}/expunge")] == {Permission.PROJECT_DELETE_DATA}
+    assert declared[("GET", "/projects/{project_id}/grants")] == {Permission.PROJECT_VIEW}
+    assert declared[("POST", "/projects/{project_id}/grants")] == {Permission.PROJECT_MANAGE_MEMBERS}
+    assert declared[("PATCH", "/projects/{project_id}/grants/{grant_id}")] == {Permission.PROJECT_MANAGE_MEMBERS}
+    assert declared[("DELETE", "/projects/{project_id}/grants/{grant_id}")] == {Permission.PROJECT_MANAGE_MEMBERS}
+    assert declared[("PUT", "/projects/{project_id}/tools/{tool}")] == {Permission.PROJECT_MANAGE_TOOLS}
+    assert declared[("POST", "/global-project-access")] == {Permission.PROJECTS_MANAGE_GLOBAL_ACCESS}
+    for method, path in (
+        ("GET", "/system-access"),
+        ("POST", "/system-access"),
+        ("PATCH", "/system-access/{grant_id}"),
+        ("DELETE", "/system-access/{grant_id}"),
+        ("GET", "/system-access/history"),
+    ):
+        assert declared[(method, path)] == {Permission.USERS_MANAGE}, path
+    assert declared[("PUT", "/tools/{tool}")] == {Permission.TOOLS_MANAGE_GLOBAL}
+    assert declared[("POST", "/groups")] == {Permission.GROUPS_MANAGE}
+    assert ("DELETE", "/projects/{project_id}") not in declared
 
 
 def test_routes_outside_fastapi_are_exactly_the_reviewed_list():

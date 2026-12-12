@@ -11,6 +11,10 @@ import { apiJson } from '@/utils/api';
 import AgentRunDetail from './AgentRunDetail';
 import AgentRunsPage from './AgentRunsPage';
 
+const PROJECT_ID = '7d1c1e0e-0000-4000-8000-000000000001';
+vi.mock('@/contexts/UserContext', () => ({
+  useUser: () => ({ projects: [{ id: PROJECT_ID, name: 'red-team' }] }),
+}));
 vi.mock('@/utils/api', async (importOriginal) => ({
   ...(await importOriginal()),
   apiJson: vi.fn(),
@@ -22,7 +26,7 @@ const OBJECT_ID = '99999999-2222-3333-4444-555555555555';
 /** @param {Record<string, unknown>} [overrides] */
 const summary = (overrides = {}) => ({
   id: RUN_ID, agent_name: 'text-summarizer', trigger_type: 'manual', trigger_key: null, parent_run_id: null, depth: 0,
-  batch_id: null, started_by: 'alice', project: 'red-team', object_id: OBJECT_ID, finding_id: null, status: 'succeeded',
+  batch_id: null, started_by: 'alice', project_id: PROJECT_ID, object_id: OBJECT_ID, finding_id: null, status: 'succeeded',
   attempt: 1, max_attempts: 2, error_kind: null, error: null, created_at: '2026-12-08T10:00:00Z',
   started_at: '2026-12-08T10:00:01Z', finished_at: '2026-12-08T10:00:11Z', ...overrides,
 });
@@ -209,14 +213,14 @@ describe('a run', () => {
 
   it("shows the backend's refusal when running it again fails", async () => {
     vi.mocked(apiJson).mockImplementation(async (path, options) => {
-      if (options?.method === 'POST') throw httpError(403, 'Text summarizer writes its results as you. Missing permission: transforms:Create');
+      if (options?.method === 'POST') throw httpError(403, 'Text summarizer writes its results as you. Missing permission: files:AddTransform');
       return detail();
     });
     const user = userEvent.setup();
     renderAt(`/agent-runs/${RUN_ID}`);
 
     await user.click(await screen.findByRole('button', { name: 'Run again' }));
-    assert.match((await screen.findByRole('alert')).textContent ?? '', /Missing permission: transforms:Create/);
+    assert.match((await screen.findByRole('alert')).textContent ?? '', /Missing permission: files:AddTransform/);
     assert.equal(screen.getByTestId('where').textContent, `/agent-runs/${RUN_ID}`);
   });
 

@@ -20,12 +20,16 @@ namespace ILSpyDecompilerService.Services
         // Fixed namespace for the decompilation object IDs (UUIDv5, RFC 9562)
         private static readonly Guid DecompilationNamespace = new("6f1c9f5e-3c0a-4d7e-9a51-2b7d0c1e8f42");
 
-        /// <summary>True when retrying the same message can't succeed: the object to process doesn't exist.</summary>
+        /// <summary>
+        /// True when retrying the same message can't succeed: the object to process doesn't exist, or its project is
+        /// closed or expunged (no key to read with, no new data taken).
+        /// </summary>
         public static bool IsPermanent(Exception ex)
         {
             for (var e = ex; e != null; e = e.InnerException)
             {
-                if (e is ObjectNotFoundException || e is BucketNotFoundException)
+                if (e is ObjectNotFoundException || e is BucketNotFoundException || e is NoObjectKeyException
+                    || e is ProjectClosedException)
                 {
                     return true;
                 }

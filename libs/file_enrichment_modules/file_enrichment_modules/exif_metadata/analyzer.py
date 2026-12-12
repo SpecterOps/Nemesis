@@ -210,7 +210,7 @@ def extract_exif_data(image):
             exif_dict["GPSInfo"] = gps_data
 
     except Exception as e:
-        logger.warning(f"Error extracting EXIF data: {e}")
+        logger.warning(f"Error extracting EXIF data: {type(e).__name__}")
 
     return exif_dict
 
@@ -341,7 +341,7 @@ class ExifMetadataExtractor(EnrichmentModule):
                 exif_data = extract_exif_data(img)
 
             if not exif_data:
-                logger.info(f"No EXIF data found in {file_enriched.file_name}")
+                logger.info("No EXIF data found", object_id=file_enriched.object_id)
                 return None
 
             # Store raw EXIF data
@@ -353,7 +353,7 @@ class ExifMetadataExtractor(EnrichmentModule):
                 tmp_display_file.write(display)
                 tmp_display_file.flush()
 
-                object_id = await self.storage.upload_file(tmp_display_file.name)
+                object_id = await self.storage.upload_file(tmp_display_file.name, project_id=file_enriched.project_id)
 
                 displayable_parsed = Transform(
                     type="displayable_parsed",
@@ -370,7 +370,7 @@ class ExifMetadataExtractor(EnrichmentModule):
             return enrichment_result
 
         except Exception:
-            logger.exception(message=f"Error analyzing EXIF data for {file_enriched.file_name}")
+            logger.exception("Error analyzing EXIF data", object_id=file_enriched.object_id)
             return None
 
     async def process(self, object_id: UUID, file_path: str | None = None) -> EnrichmentResult | None:
@@ -391,7 +391,9 @@ class ExifMetadataExtractor(EnrichmentModule):
             if file_path:
                 return await self._analyze_exif(file_path, file_enriched)
             else:
-                async with self.storage.download(file_enriched.object_id) as temp_file:
+                async with self.storage.download(
+                    file_enriched.object_id, project_id=file_enriched.project_id
+                ) as temp_file:
                     return await self._analyze_exif(temp_file.name, file_enriched)
 
         except Exception:

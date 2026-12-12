@@ -18,9 +18,9 @@
   through the action flow (actions.submit: validation as the caller, the policy, the action record, then run, queue
   or refuse). Each has its own annotations, and its description ends with WRITE_NOTE. They, and get_action, exist
   only while MCP_ENABLE_WRITE_TOOLS is on. A write tool whose policy for the caller is `deny` is not listed.
-- Every tool call is logged once, by the wrapper add_tool puts around the tool (log_call): who, which tool, the
-  arguments (masked), the outcome, row count, response size and duration, never the result text; for a write also
-  the policy it met and its action id.
+- Every tool call is logged once, by the wrapper add_tool puts around the tool (log_call): who (user id, credential
+  kind, project id), which tool, the arguments by name and size (never their values as text), the outcome, row
+  count, response size and duration, never the result text; for a write also the policy it met and its action id.
 - Resources (`nemesis://<topic>`, resources.py) are listed and read under the same per-caller rule as tools: only
   for a caller who may call get_reference, and only the topics that caller may read.
 - Prompts (prompts.py) are listed and served under the same per-caller rule: only those whose tools the caller may call.
@@ -31,7 +31,6 @@
 
 import functools
 import inspect
-import json
 import re
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -42,7 +41,6 @@ from urllib.parse import urlsplit
 
 from common.auth.deps import caller
 from common.auth.principal import Principal
-from common.log_safety import mask
 from common.logger import get_logger
 from pydantic import ValidationError
 from starlette.requests import Request
@@ -221,6 +219,8 @@ def _one_shape(schema: dict[str, Any]) -> str:
             return "an ISO 8601 date and time (e.g. 2026-01-31T12:00:00Z)"
         if schema.get("format") == "date":
             return "an ISO 8601 date"
+        if schema.get("format") == "uuid":
+            return "an id (a UUID, e.g. 00000000-0000-0000-0000-000000000001)"
         if "maxLength" in schema:
             return f"text of at most {schema['maxLength']} characters"
         return "text"
@@ -275,31 +275,25 @@ def _invalid_arguments(tool: str, message: str) -> CallToolResult:
     )
 
 
-# Argument names whose values are never logged as they are (masked to two characters)
-_SECRET_NAME = re.compile(r"token|secret|passw|credential|cookie|authorization|api[_-]?key|private", re.IGNORECASE)
-_LOGGED_ARG_CHARS = 200  # one argument in the call log; a long one (a SQL statement, a pasted blob) is cut
-
-
-def log_arguments(arguments: dict[str, Any], secrets: frozenset[str] = frozenset()) -> dict[str, str]:
-    """ARGUMENTS as they go into the call log: a value named in SECRETS (a write tool's secret arguments) is replaced
-    whole, one under a secret-looking name is masked (common.log_safety.mask), any other is shown cut to
-    _LOGGED_ARG_CHARS characters. Arguments left unset (None) and the MCP Context object are not shown."""
-    shown: dict[str, str] = {}
+def log_arguments(arguments: dict[str, Any], unknown: list[str] | None = None) -> dict[str, Any]:
+    """ARGUMENTS as they go into the call log: names and sizes, never the text a caller sent (a search, a SQL
+    statement, a secret). A number or true/false is shown as it is (limits, ids, switches); text by its length; a
+    list or object by its item count. Arguments left unset (None) and the MCP Context object are not shown. UNKNOWN,
+    when given, is the list of argument names the tool doesn't take (already made safe to show)."""
+    shown: dict[str, Any] = {}
     for key, value in arguments.items():
         if value is None or isinstance(value, Context):  # None is the default: nothing was asked
             continue
-        if key in secrets:
-            shown[key] = actions.SECRET_MASK
-            continue
-        if _SECRET_NAME.search(key):
-            shown[key] = mask(value)
-            continue
-        text = value if isinstance(value, str) else json.dumps(value, default=str, ensure_ascii=False)
-        shown[key] = (
-            text
-            if len(text) <= _LOGGED_ARG_CHARS
-            else text[:_LOGGED_ARG_CHARS] + f"…[+{len(text) - _LOGGED_ARG_CHARS}]"
-        )
+        if isinstance(value, bool | int | float):
+            shown[key] = value
+        elif isinstance(value, str):
+            shown[key] = f"{len(value)} chars"
+        elif isinstance(value, list | tuple | dict):
+            shown[key] = f"{len(value)} items"
+        else:
+            shown[key] = type(value).__name__
+    if unknown:
+        shown["unknown_arguments"] = unknown
     return shown
 
 
@@ -311,36 +305,38 @@ def log_call(
     rows: int | None,
     chars: int | None,
     *,
-    secrets: frozenset[str] = frozenset(),
+    unknown: list[str] | None = None,
     policy: str | None = None,
     action_id: int | None = None,
 ) -> None:
-    """One record for a finished tool call. Who: the caller's username, user id, credential kind (never the
-    credential's id or the token), the client's own label and the active project. For a write, the POLICY it met
-    and its ACTION_ID. Nothing from the result."""
-    fields: dict[str, Any] = {
-        "tool": tool,
-        "outcome": outcome,
-        "arguments": log_arguments(arguments, secrets),
-        "rows": rows,
-        "response_chars": chars,
-        "duration_ms": round((time.perf_counter() - started) * 1000, 1),
-    }
-    if policy is not None:
-        fields |= {"policy": policy, "action_id": action_id}
+    """One record for a finished tool call. Who: the caller's user id, credential kind (never the credential's id or
+    the token), the client's own label and the active project's id. The arguments by name and size only (log_arguments). For a write, the
+    POLICY it met and its ACTION_ID. Nothing from the result."""
+    who: Caller | None
     try:
         who = current_caller()
-        principal = who.principal
-        fields |= {
-            "username": principal.username,
-            "user_id": str(principal.user_id),
-            "credential": str(principal.credential),
-            "client": who.client_label,
-            "project": principal.active_project,
-        }
     except LookupError:
-        pass
-    logger.info("mcp_tool_call", **fields)
+        who = None
+    principal = who.principal if who is not None else None
+    logger.info(
+        "mcp_tool_call",
+        tool=tool,
+        outcome=outcome,
+        arguments=log_arguments(arguments, unknown),
+        rows=rows,
+        response_chars=chars,
+        duration_ms=round((time.perf_counter() - started) * 1000, 1),
+        policy=policy,
+        action_id=action_id,
+        user_id=str(principal.user_id) if principal is not None else None,
+        credential_kind=principal.credential.name.lower() if principal is not None else None,
+        client=who.client_label if who is not None else None,
+        project_id=(
+            str(principal.active_project_id)
+            if principal is not None and principal.active_project_id is not None
+            else None
+        ),
+    )
 
 
 class NemesisMcp:
@@ -424,7 +420,7 @@ class NemesisMcp:
         async def guarded(*args: Any, **kwargs: Any) -> str:
             started = time.perf_counter()
             if not may_call(_principal(), tool_name):
-                log_call(tool_name, kwargs, "refused", started, None, None, secrets=secrets)
+                log_call(tool_name, kwargs, "refused", started, None, None)
                 raise ToolError(f"Unknown tool: {tool_name}")
             outcome, text = "error", None
             with track_call() as stats:
@@ -443,7 +439,6 @@ class NemesisMcp:
                         started,
                         stats.rows,
                         len(text) if text is not None else None,
-                        secrets=secrets,
                         policy=stats.policy,
                         action_id=stats.action_id,
                     )
@@ -516,18 +511,7 @@ class NemesisMcp:
                 if problem is not None:
                     known = {k: v for k, v in arguments.items() if k in expected.names}
                     unknown = [shown_name(k) for k in arguments if k not in expected.names][:_SHOWN_NAMES]
-                    if unknown:
-                        known["unknown_arguments"] = unknown
-                    # A write tool's secret arguments are masked here too (a refused call still carries them)
-                    log_call(
-                        name,
-                        known,
-                        "invalid_arguments",
-                        started,
-                        None,
-                        None,
-                        secrets=self.secret_arguments.get(name, frozenset()),
-                    )
+                    log_call(name, known, "invalid_arguments", started, None, None, unknown=unknown)
                     return _invalid_arguments(name, problem)
             return await call_next(ctx)
         if ctx.method in ("prompts/list", "prompts/get"):

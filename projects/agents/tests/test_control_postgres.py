@@ -7,12 +7,13 @@ from types import SimpleNamespace
 from uuid import UUID
 
 import agents.main as agents_main
+import psycopg
 import pytest
 import pytest_asyncio
 from agents import definitions, limits
 from agents.dispatcher import Dispatcher
 from agents.worker import Worker
-from common.auth.permissions import Permission
+from common.auth.permissions import SYSTEM_PERMISSIONS, Permission
 from common.auth.principal import Principal
 from common.auth.tokens import TokenKind
 from fastapi import Request
@@ -24,6 +25,7 @@ from pg_support import (
     add_file,
     add_finding,
     add_user,
+    close_project,
     connect,
     definition,
     needs_postgres,
@@ -34,39 +36,49 @@ from pg_support import (
 
 pytestmark = [needs_postgres, pytest.mark.asyncio]
 
-# What an Operator holds (agents:Run and the writes the file agents make)
+RUN, TRIAGE = Permission.ASSISTANTS_RUN_ANALYSIS, Permission.ASSISTANTS_RUN_TRIAGE
+# What an Operator holds in a project, of what the agents need: running them, opening their items, and their writes
 OPERATOR = (
-    Permission.AGENTS_RUN,
-    Permission.FILES_READ,
-    Permission.FINDINGS_READ,
+    RUN,
+    TRIAGE,
+    Permission.FILES_VIEW,
+    Permission.FINDINGS_VIEW,
     Permission.FINDINGS_TRIAGE,
     Permission.FINDINGS_CREATE,
-    Permission.TRANSFORMS_CREATE,
+    Permission.FILES_ADD_TRANSFORM,
 )
 EDITOR = (*OPERATOR, Permission.SETTINGS_MANAGE)
+# alice is in A; bob and carol are in A and B (carol through a global access grant)
+PROJECTS_OF = {"alice": (PROJECT_A,), "bob": (PROJECT_A, PROJECT_B), "carol": (PROJECT_A, PROJECT_B)}
 
 
 def who(
     user_id: UUID,
     name: str,
     *permissions: Permission,
-    access_all: bool = False,
-    token_projects: tuple[str, ...] | None = None,
-    active_project: str | None = None,
+    projects: tuple[UUID, ...] | None = None,
+    project_permissions: dict[UUID, frozenset[str]] | None = None,
+    token_project_ids: tuple[UUID, ...] | None = None,
+    active_project_id: UUID | None = None,
 ) -> Principal:
-    granted = {p.value for p in permissions or OPERATOR}
-    if access_all:
-        granted.add(Permission.PROJECTS_ACCESS_ALL.value)
+    """The Principal of a request by NAME: PERMISSIONS (an Operator's unless given), the system ones through a system
+    role and the others in each of PROJECTS (the user's own unless given), or exactly PROJECT_PERMISSIONS."""
+    held = frozenset(permissions or OPERATOR)
+    system = held & SYSTEM_PERMISSIONS
+    if project_permissions is None:
+        in_project = frozenset(p.value for p in held - system)
+        project_permissions = dict.fromkeys(PROJECTS_OF[name] if projects is None else projects, in_project)
     return Principal(
         user_id=user_id,
         username=f"agents-test-{name}",
         kind="user",
-        role="test",
-        permissions=frozenset(granted),
-        credential=TokenKind.API if token_projects is not None else TokenKind.SESSION,
+        roles=("test",),
+        permissions=frozenset(p.value for p in system),
+        credential=TokenKind.API if token_project_ids is not None else TokenKind.SESSION,
         credential_id="test",
-        token_projects=token_projects,
-        active_project=active_project,
+        token_project_ids=token_project_ids,
+        active_project_id=active_project_id,
+        project_permissions=project_permissions,
     )
 
 
@@ -81,7 +93,7 @@ async def world(monkeypatch):
         users = {
             "alice": await add_user(conn, "alice", projects=(PROJECT_A,)),
             "bob": await add_user(conn, "bob", projects=(PROJECT_A, PROJECT_B)),
-            "carol": await add_user(conn, "carol", access_all=True),
+            "carol": await add_user(conn, "carol", everywhere=True),
         }
         file_a, file_b = await add_file(conn, PROJECT_A), await add_file(conn, PROJECT_B)
         finding_a, finding_b = await add_finding(conn, file_a), await add_finding(conn, file_b)
@@ -126,7 +138,7 @@ async def run_count(conn) -> int:
 
 async def run_row(conn, run_id):
     cur = await conn.execute(
-        "SELECT agent_name, started_by, principal_user_id, token_projects, project, object_id, finding_id, input, "
+        "SELECT agent_name, started_by, principal_user_id, token_project_ids, project_id, object_id, finding_id, input, "
         "status, priority, trigger_type FROM agent_runs WHERE id = %s",
         (run_id,),
     )
@@ -154,7 +166,7 @@ async def test_the_list_shows_every_definition_with_what_is_in_effect_its_status
         "UPDATE agent_definitions SET paused_reason = 'Paused after 5 failed runs in a row' "
         "WHERE name = 'credential-analyzer'"
     )
-    with as_caller(who(world.alice, "alice", Permission.AGENTS_RUN)) as client:
+    with as_caller(who(world.alice, "alice", RUN)) as client:
         response = client.get("/agents/definitions")
     assert response.status_code == 200
     body = response.json()
@@ -169,7 +181,7 @@ async def test_the_list_shows_every_definition_with_what_is_in_effect_its_status
         "max_budget": world.cfg.agent_max_budget,
         "budget_duration": world.cfg.agent_budget_duration,
     }
-    assert summarizer["effective"]["write_permissions"] == ["transforms:Create"]
+    assert summarizer["effective"]["write_permissions"] == ["files:AddTransform"]
     assert summarizer["spend"]["source"] == "ledger" and summarizer["spend"]["spent"] == pytest.approx(0.75)
     assert summarizer["status"] == {
         "enabled": True,
@@ -192,13 +204,14 @@ async def test_the_recent_failure_rate_counts_runs_that_ended_in_the_window(worl
     for status, ago in rows + [("cancelled", "1 hour")]:
         await world.conn.execute(
             "INSERT INTO agent_runs (agent_name, definition_snapshot, trigger_type, started_by, principal_user_id, "
-            "status, finished_at) VALUES (%s, '{}', 'manual', 'x', %s, %s, CURRENT_TIMESTAMP - %s::interval)",
-            (defn.name, world.alice, status, ago),
+            "project_id, status, finished_at) "
+            "VALUES (%s, '{}', 'manual', 'x', %s, %s, %s, CURRENT_TIMESTAMP - %s::interval)",
+            (defn.name, world.alice, PROJECT_A, status, ago),
         )
     await world.conn.execute(
-        "INSERT INTO agent_runs (agent_name, definition_snapshot, trigger_type, started_by, principal_user_id) "
-        "VALUES (%s, '{}', 'manual', 'x', %s)",
-        (defn.name, world.alice),
+        "INSERT INTO agent_runs (agent_name, definition_snapshot, trigger_type, started_by, principal_user_id, "
+        "project_id) VALUES (%s, '{}', 'manual', 'x', %s, %s)",
+        (defn.name, world.alice, PROJECT_B),
     )
     with as_caller(who(world.alice, "alice")) as client:
         view = client.get("/agents/definitions/notes-x").json()
@@ -430,7 +443,7 @@ async def test_the_switch_pauses_every_agent_for_claims_and_dispatch_and_either_
 
 
 async def test_a_file_agent_starts_as_the_caller_in_the_files_project(world):
-    with as_caller(who(world.alice, "alice", active_project=PROJECT_A)) as client:
+    with as_caller(who(world.alice, "alice", active_project_id=PROJECT_A)) as client:
         response = client.post(
             "/agents/translator/runs", json={"input": {"object_id": str(world.file_a), "target_language": "German"}}
         )
@@ -450,6 +463,14 @@ async def test_a_file_agent_starts_as_the_caller_in_the_files_project(world):
     assert row[8:] == ("queued", 0, "manual")
 
 
+async def test_a_run_through_a_project_limited_token_records_the_limit(world):
+    with as_caller(who(world.bob, "bob", token_project_ids=(PROJECT_B,))) as client:
+        response = client.post("/agents/text-summarizer/runs", json={"input": {"object_id": str(world.file_b)}})
+    assert response.status_code == 201, response.text
+    row = await run_row(world.conn, UUID(response.json()["run_id"]))
+    assert (row[3], row[4]) == ([PROJECT_B], PROJECT_B)
+
+
 async def test_a_file_or_finding_the_caller_cannot_see_is_not_found_and_nothing_is_created(world):
     with as_caller(who(world.alice, "alice")) as client:
         file_b = client.post("/agents/text-summarizer/runs", json={"input": {"object_id": str(world.file_b)}})
@@ -457,12 +478,24 @@ async def test_a_file_or_finding_the_caller_cannot_see_is_not_found_and_nothing_
         missing = client.post("/agents/finding-validator/runs", json={"input": {"finding_id": 10**9}})
     assert (file_b.status_code, finding_b.status_code, missing.status_code) == (404, 404, 404)
     assert file_b.json()["detail"] == f"File {world.file_b} not found"
-    # bob sees project B, but not through a token limited to A
-    with as_caller(who(world.bob, "bob", token_projects=(PROJECT_A,))) as client:
-        assert (
-            client.post("/agents/text-summarizer/runs", json={"input": {"object_id": str(world.file_b)}}).status_code
-            == 404
-        )
+    # bob sees project B, but not through a token limited to A, nor while working in A
+    for limited in ({"token_project_ids": (PROJECT_A,)}, {"active_project_id": PROJECT_A}):
+        with as_caller(who(world.bob, "bob", **limited)) as client:
+            hidden = client.post("/agents/text-summarizer/runs", json={"input": {"object_id": str(world.file_b)}})
+        assert hidden.status_code == 404
+    # in B without the permission that opens the item there: the same answer
+    blind = who(
+        world.bob,
+        "bob",
+        project_permissions={
+            PROJECT_A: frozenset(p.value for p in OPERATOR),
+            PROJECT_B: frozenset({RUN.value, TRIAGE.value, "files:List", "findings:List"}),
+        },
+    )
+    with as_caller(blind) as client:
+        file_b = client.post("/agents/text-summarizer/runs", json={"input": {"object_id": str(world.file_b)}})
+        finding_b = client.post("/agents/finding-validator/runs", json={"input": {"finding_id": world.finding_b}})
+    assert (file_b.status_code, finding_b.status_code) == (404, 404)
     assert await run_count(world.conn) == 0
 
 
@@ -479,42 +512,95 @@ async def test_a_finding_agent_starts_in_the_findings_project(world):
     )
 
 
-async def test_a_source_needs_the_active_project_and_text_takes_it_when_there_is_one(world):
+async def test_an_agent_the_caller_may_only_run_in_another_project_is_refused(world):
+    """bob runs analysis agents in B and only reads in A: a file of A is his to open, not to analyse."""
+    bob = who(
+        world.bob,
+        "bob",
+        project_permissions={
+            PROJECT_A: frozenset({"files:View", "findings:View"}),
+            PROJECT_B: frozenset(p.value for p in OPERATOR),
+        },
+    )
+    with as_caller(bob) as client:
+        in_a = client.post("/agents/text-summarizer/runs", json={"input": {"object_id": str(world.file_a)}})
+        triage_a = client.post("/agents/finding-validator/runs", json={"input": {"finding_id": world.finding_a}})
+        old_route = client.post("/agents/text_summarizer", json={"object_id": str(world.file_a)})
+        in_b = client.post("/agents/text-summarizer/runs", json={"input": {"object_id": str(world.file_b)}})
+    assert (in_a.status_code, triage_a.status_code, old_route.status_code) == (403, 403, 403)
+    assert "Missing permission: assistants:RunAnalysis" in in_a.json()["detail"]
+    assert "Missing permission: assistants:RunTriage" in triage_a.json()["detail"]
+    assert in_b.status_code == 201
+    assert await run_count(world.conn) == 1
+
+
+async def test_a_run_about_no_file_or_finding_works_in_the_callers_working_project(world):
+    """A source or text names no project: the run works in the active one, or in the only one where the caller may
+    run the agent; with a choice, the request must say (422)."""
     await store_definition(world.conn, definition("by-source", input_kind="source", prompt_template="{source}"))
     await store_definition(world.conn, definition("by-text", input_kind="text", prompt_template="{text}"))
     source = {"input": {"source": "host://dc01"}}
-    with as_caller(who(world.alice, "alice")) as client:
+    text = {"input": {"text": "hello"}}
+    with as_caller(who(world.alice, "alice")) as client:  # alice is in A only
+        alices = client.post("/agents/by-source/runs", json=source)
+    with as_caller(who(world.bob, "bob")) as client:  # bob could mean A or B
         no_project = client.post("/agents/by-source/runs", json=source)
-        text = client.post("/agents/by-text/runs", json={"input": {"text": "hello"}})
-    assert no_project.status_code == 422 and "active project" in no_project.json()["detail"]
-    assert (await run_row(world.conn, UUID(text.json()["run_id"])))[4] is None  # no project
-    with as_caller(who(world.alice, "alice", active_project=PROJECT_A)) as client:
-        in_a = client.post("/agents/by-source/runs", json=source)
-        text_in_a = client.post("/agents/by-text/runs", json={"input": {"text": "hello"}})
-    with as_caller(who(world.alice, "alice", active_project=PROJECT_B)) as client:
+        no_project_text = client.post("/agents/by-text/runs", json=text)
+    with as_caller(who(world.bob, "bob", active_project_id=PROJECT_B)) as client:
+        in_b = client.post("/agents/by-text/runs", json=text)
+    with as_caller(who(world.bob, "bob", token_project_ids=(PROJECT_B,))) as client:
+        tokens = client.post("/agents/by-source/runs", json=source)
+    with as_caller(who(world.alice, "alice", active_project_id=PROJECT_B)) as client:
         not_hers = client.post("/agents/by-source/runs", json=source)
-    assert (await run_row(world.conn, UUID(in_a.json()["run_id"])))[4:8] == (
+    assert (await run_row(world.conn, UUID(alices.json()["run_id"])))[4:8] == (
         PROJECT_A,
         None,
         None,
         {"source": "host://dc01"},
     )
-    assert (await run_row(world.conn, UUID(text_in_a.json()["run_id"])))[4] == PROJECT_A
+    for refused in (no_project, no_project_text):
+        assert refused.status_code == 422 and "X-Nemesis-Project" in refused.json()["detail"]
+    assert (await run_row(world.conn, UUID(in_b.json()["run_id"])))[4] == PROJECT_B
+    assert (await run_row(world.conn, UUID(tokens.json()["run_id"])))[3:5] == ([PROJECT_B], PROJECT_B)
     assert not_hers.status_code == 403
     assert await run_count(world.conn) == 3
 
 
+async def test_the_working_project_is_one_where_the_agents_own_permission_is_held(world):
+    """bob may triage in A and B but run analysis agents only in B: an analysis agent's run needs no project named."""
+    await store_definition(world.conn, definition("by-text", input_kind="text", prompt_template="{text}"))
+    bob = who(
+        world.bob,
+        "bob",
+        project_permissions={PROJECT_A: frozenset({TRIAGE.value}), PROJECT_B: frozenset({TRIAGE.value, RUN.value})},
+    )
+    with as_caller(bob) as client:
+        response = client.post("/agents/by-text/runs", json={"input": {"text": "hello"}})
+    assert response.status_code == 201, response.text
+    assert (await run_row(world.conn, UUID(response.json()["run_id"])))[4] == PROJECT_B
+
+
 async def test_a_report_starts_with_its_data_and_its_run_permission(world):
     report = {"input": {"report_data": {"summary": {"files": 3}}, "report_type": "system", "max_tokens": 100}}
-    with as_caller(who(world.carol, "carol", Permission.AGENTS_RUN, access_all=True)) as client:
+    with as_caller(who(world.carol, "carol", RUN, Permission.REPORTS_VIEW, active_project_id=PROJECT_A)) as client:
         refused = client.post("/agents/report-synthesizer/runs", json=report)
-    assert refused.status_code == 403 and "reports:Read" in refused.json()["detail"]
-    with as_caller(
-        who(world.carol, "carol", Permission.AGENTS_RUN, Permission.REPORTS_READ, access_all=True)
-    ) as client:
+    assert refused.status_code == 403 and "reports:Generate" in refused.json()["detail"]
+    # Held in B only: no use in A
+    elsewhere = who(
+        world.carol,
+        "carol",
+        project_permissions={PROJECT_A: frozenset({RUN.value}), PROJECT_B: frozenset({"reports:Generate"})},
+        active_project_id=PROJECT_A,
+    )
+    with as_caller(elsewhere) as client:
+        assert client.post("/agents/report-synthesizer/runs", json=report).status_code == 403
+    assert await run_count(world.conn) == 0
+    reporter = who(world.carol, "carol", RUN, Permission.REPORTS_GENERATE, active_project_id=PROJECT_B)
+    with as_caller(reporter) as client:
         started = client.post("/agents/report-synthesizer/runs", json=report)
     assert started.status_code == 201
     row = await run_row(world.conn, UUID(started.json()["run_id"]))
+    assert row[4] == PROJECT_B
     assert row[7] == {"report_data": {"summary": {"files": 3}}, "report_type": "system", "max_tokens": 100}
 
 
@@ -538,7 +624,7 @@ async def test_a_report_starts_with_its_data_and_its_run_permission(world):
     ],
 )
 async def test_the_input_must_be_what_the_agents_input_kind_takes(world, agent, run_input, says):
-    with as_caller(who(world.carol, "carol", *OPERATOR, Permission.REPORTS_READ, access_all=True)) as client:
+    with as_caller(who(world.carol, "carol", *OPERATOR, Permission.REPORTS_GENERATE)) as client:
         response = client.post(f"/agents/{agent}/runs", json={"input": run_input})
     assert response.status_code == 422 and says in response.json()["detail"], response.text
     assert await run_count(world.conn) == 0
@@ -548,7 +634,7 @@ async def test_text_and_source_input_is_checked(world, monkeypatch):
     await store_definition(world.conn, definition("by-source", input_kind="source", prompt_template="{source}"))
     await store_definition(world.conn, definition("by-text", input_kind="text", prompt_template="{text}"))
     monkeypatch.setattr(agents_main, "_max_text_bytes", lambda: 10)
-    with as_caller(who(world.alice, "alice", active_project=PROJECT_A)) as client:
+    with as_caller(who(world.alice, "alice", active_project_id=PROJECT_A)) as client:
         assert client.post("/agents/by-text/runs", json={"input": {"text": "x" * 11}}).status_code == 422
         assert client.post("/agents/by-text/runs", json={"input": {"text": "   "}}).status_code == 422
         assert client.post("/agents/by-source/runs", json={"input": {"source": ""}}).status_code == 422
@@ -560,16 +646,16 @@ async def test_text_and_source_input_is_checked(world, monkeypatch):
     assert await run_count(world.conn) == 0
 
 
-@pytest.mark.parametrize(
-    ("agent", "lacking", "named"),
-    [
-        ("credential-analyzer", Permission.FINDINGS_CREATE, "findings:Create"),
-        ("credential-analyzer", Permission.TRANSFORMS_CREATE, "transforms:Create"),
-        ("text-summarizer", Permission.TRANSFORMS_CREATE, "transforms:Create"),
-        ("translator", Permission.TRANSFORMS_CREATE, "transforms:Create"),
-        ("finding-validator", Permission.FINDINGS_TRIAGE, "findings:Triage"),
-    ],
-)
+WRITES = [
+    ("credential-analyzer", Permission.FINDINGS_CREATE, "findings:Create"),
+    ("credential-analyzer", Permission.FILES_ADD_TRANSFORM, "files:AddTransform"),
+    ("text-summarizer", Permission.FILES_ADD_TRANSFORM, "files:AddTransform"),
+    ("translator", Permission.FILES_ADD_TRANSFORM, "files:AddTransform"),
+    ("finding-validator", Permission.FINDINGS_TRIAGE, "findings:Triage"),
+]
+
+
+@pytest.mark.parametrize(("agent", "lacking", "named"), WRITES)
 async def test_an_agent_whose_writes_need_a_permission_the_caller_lacks_is_refused_up_front(
     world, agent, lacking, named
 ):
@@ -582,14 +668,34 @@ async def test_an_agent_whose_writes_need_a_permission_the_caller_lacks_is_refus
     assert await run_count(world.conn) == 0
 
 
+@pytest.mark.parametrize(("agent", "lacking", "named"), WRITES)
+async def test_a_write_permission_held_in_another_project_does_not_count(world, agent, lacking, named):
+    """bob holds everything in B; in A, where the item is, everything but what the agent's writes need."""
+    run_input = {"finding_id": world.finding_a} if agent == "finding-validator" else {"object_id": str(world.file_a)}
+    bob = who(
+        world.bob,
+        "bob",
+        project_permissions={
+            PROJECT_A: frozenset(p.value for p in set(OPERATOR) - {lacking}),
+            PROJECT_B: frozenset(p.value for p in OPERATOR),
+        },
+    )
+    with as_caller(bob) as client:
+        response = client.post(f"/agents/{agent}/runs", json={"input": run_input})
+    assert response.status_code == 403 and f"Missing permission: {named}" in response.json()["detail"]
+    assert await run_count(world.conn) == 0
+
+
 async def test_the_old_file_routes_apply_the_refusal_too(world):
     caller = who(world.alice, "alice", *(set(OPERATOR) - {Permission.FINDINGS_CREATE}))
     with as_caller(caller) as client:
         response = client.post("/agents/llm_credential_analysis", json={"object_id": str(world.file_a)})
         allowed = client.post("/agents/text_summarizer", json={"object_id": str(world.file_a)})
+        hidden = client.post("/agents/text_summarizer", json={"object_id": str(world.file_b)})
     assert response.status_code == 403 and "findings:Create" in response.json()["detail"]
-    assert allowed.status_code == 200
+    assert allowed.status_code == 200 and hidden.status_code == 404
     assert await run_count(world.conn) == 1
+    assert (await run_row(world.conn, UUID(allowed.json()["run_id"])))[4:6] == (PROJECT_A, world.file_a)
 
 
 async def test_a_disabled_or_paused_agent_takes_no_run(world):
@@ -603,6 +709,17 @@ async def test_a_disabled_or_paused_agent_takes_no_run(world):
         paused = client.post("/agents/text-summarizer/runs", json=body)
     assert (disabled.status_code, paused.status_code) == (409, 409)
     assert "Budget spent" in paused.json()["detail"]
+    # Without the permission the answer is the refusal, whatever the agent's state
+    with as_caller(who(world.alice, "alice", TRIAGE, Permission.FILES_VIEW)) as client:
+        assert client.post("/agents/translator/runs", json=body).status_code == 403
+    assert await run_count(world.conn) == 0
+
+
+async def test_a_closed_project_takes_no_run(world):
+    """A project being expunged is fenced by the schema: the route's permission checks pass, the insert does not."""
+    await close_project(world.conn, PROJECT_A)
+    with as_caller(who(world.alice, "alice")) as client, pytest.raises(psycopg.Error):
+        client.post("/agents/text-summarizer/runs", json={"input": {"object_id": str(world.file_a)}})
     assert await run_count(world.conn) == 0
 
 
@@ -626,14 +743,16 @@ async def start(client, agent="text-summarizer", **run_input) -> UUID:
 
 
 async def test_who_sees_which_runs(world):
+    """A run is seen by whoever could start it: they hold its agent's run_permission in the run's project."""
     await store_definition(world.conn, definition("by-text", input_kind="text", prompt_template="{text}"))
     with as_caller(who(world.alice, "alice")) as client:
         in_a = await start(client, object_id=str(world.file_a))
-        alices_report = await start(client, "by-text", text="hello")  # no project
+        text_a = await start(client, "by-text", text="hello")
     with as_caller(who(world.bob, "bob")) as client:
         in_b = await start(client, object_id=str(world.file_b))
-    with as_caller(who(world.bob, "bob", token_projects=(PROJECT_B,))) as client:
-        bobs_limited = await start(client, "by-text", text="hi")  # no project, through a limited token
+        triage_b = await start(client, "finding-validator", finding_id=world.finding_b)
+    with as_caller(who(world.bob, "bob", token_project_ids=(PROJECT_B,))) as client:
+        text_b = await start(client, "by-text", text="hi")  # through a limited token
 
     def seen(principal, **query):
         with as_caller(principal) as client:
@@ -641,17 +760,26 @@ async def test_who_sees_which_runs(world):
         assert response.status_code == 200
         return {UUID(r["id"]) for r in response.json()["runs"]}
 
-    alice, bob, carol = who(world.alice, "alice"), who(world.bob, "bob"), who(world.carol, "carol", access_all=True)
-    assert seen(alice) == {in_a, alices_report}
-    assert seen(bob) == {in_a, in_b, bobs_limited}
-    assert seen(who(world.bob, "bob", active_project=PROJECT_B)) == {in_b, bobs_limited}
-    # a token limited to projects sees no run without one, not even its own
-    assert seen(who(world.bob, "bob", token_projects=(PROJECT_B,))) == {in_b}
-    assert seen(carol) == {in_a, in_b, alices_report, bobs_limited}
-    assert seen(who(world.carol, "carol", access_all=True, token_projects=(PROJECT_A,))) == {in_a}
+    alice, bob, carol = who(world.alice, "alice"), who(world.bob, "bob"), who(world.carol, "carol")
+    assert seen(alice) == {in_a, text_a}
+    assert seen(bob) == {in_a, text_a, in_b, triage_b, text_b}
+    assert seen(who(world.bob, "bob", active_project_id=PROJECT_B)) == {in_b, triage_b, text_b}
+    assert seen(who(world.bob, "bob", token_project_ids=(PROJECT_B,))) == {in_b, triage_b, text_b}
+    assert seen(carol) == {in_a, text_a, in_b, triage_b, text_b}
+    assert seen(who(world.carol, "carol", token_project_ids=(PROJECT_A,))) == {in_a, text_a}
+    # only the runs of the agents the caller may run, where they may run them
+    analyst = who(world.carol, "carol", RUN, Permission.FILES_VIEW)
+    triager = who(
+        world.carol,
+        "carol",
+        project_permissions={PROJECT_A: frozenset({RUN.value}), PROJECT_B: frozenset({TRIAGE.value, "findings:View"})},
+    )
+    assert seen(analyst) == {in_a, text_a, in_b, text_b}
+    assert seen(triager) == {text_a, triage_b}
     # filters
-    assert seen(carol, agent="by-text") == {alices_report, bobs_limited}
+    assert seen(carol, agent="by-text") == {text_a, text_b}
     assert seen(carol, object_id=str(world.file_b)) == {in_b}
+    assert seen(carol, finding_id=world.finding_b) == {triage_b}
     assert seen(carol, status="queued", agent="text-summarizer") == {in_a, in_b}
     assert seen(carol, status="running") == set()
 
@@ -661,8 +789,20 @@ async def test_who_sees_which_runs(world):
         listed = client.get("/agent-runs").json()["runs"][0]
         bad_status = client.get("/agent-runs", params={"status": "nope"})
     assert detail.status_code == 200 and detail.json()["definition_snapshot"]["name"] == "text-summarizer"
+    assert detail.json()["project_id"] == str(PROJECT_A)
     assert "definition_snapshot" not in listed and "output" not in listed and "input" not in listed
     assert hidden.status_code == 404 and bad_status.status_code == 422
+    with as_caller(triager) as client:
+        assert client.get(f"/agent-runs/{in_a}").status_code == 404
+        assert client.get(f"/agent-runs/{triage_b}").status_code == 200
+        assert client.get(f"/agent-runs/{in_b}").status_code == 404
+
+    await world.conn.execute("UPDATE agent_runs SET status = 'succeeded' WHERE id IN (%s, %s)", (in_b, triage_b))
+    revoked = who(world.bob, "bob", RUN, TRIAGE)
+    assert seen(revoked) == {text_a, text_b}
+    with as_caller(revoked) as client:
+        assert client.get(f"/agent-runs/{in_b}").status_code == 404
+        assert client.get(f"/agent-runs/{triage_b}").status_code == 404
 
 
 async def test_the_runs_list_pages(world):
@@ -677,9 +817,12 @@ async def test_the_runs_list_pages(world):
 
 
 async def test_cancel_needs_sight_of_the_run_and_the_agents_run_permission(world):
+    await store_definition(world.conn, definition("by-text", input_kind="text", prompt_template="{text}"))
     with as_caller(who(world.bob, "bob")) as client:
         in_b = await start(client, object_id=str(world.file_b))
         in_a = await start(client, object_id=str(world.file_a))
+    with as_caller(who(world.alice, "alice", active_project_id=PROJECT_A)) as client:
+        text_run = await start(client, "by-text", text="hello")
     with as_caller(who(world.alice, "alice")) as client:
         assert client.post(f"/agent-runs/{in_b}/cancel").status_code == 404
         cancelled = client.post(f"/agent-runs/{in_a}/cancel")
@@ -690,22 +833,27 @@ async def test_cancel_needs_sight_of_the_run_and_the_agents_run_permission(world
         "was": "queued",
     }
     assert again.status_code == 409
-    # a report run: its agent's run_permission is reports:Read
-    report = {"input": {"report_data": {"a": 1}}}
-    reporter = who(world.carol, "carol", Permission.AGENTS_RUN, Permission.REPORTS_READ, access_all=True)
-    with as_caller(reporter) as client:
-        report_run = UUID(client.post("/agents/report-synthesizer/runs", json=report).json()["run_id"])
-    with as_caller(who(world.carol, "carol", Permission.AGENTS_RUN, access_all=True)) as client:
-        refused = client.post(f"/agent-runs/{report_run}/cancel")
-    assert refused.status_code == 403 and "reports:Read" in refused.json()["detail"]
-    status = await world.conn.execute("SELECT status FROM agent_runs WHERE id = %s", (report_run,))
+    # The permission held only in another project: the run is not even seen
+    elsewhere = who(
+        world.bob,
+        "bob",
+        project_permissions={PROJECT_A: frozenset({TRIAGE.value}), PROJECT_B: frozenset({RUN.value})},
+    )
+    with as_caller(elsewhere) as client:
+        assert client.post(f"/agent-runs/{text_run}/cancel").status_code == 404
+    # The agent now needs another permission than the run recorded: seen (by its record), not cancelled
+    await world.conn.execute("UPDATE agent_definitions SET run_permission = %s WHERE name = 'by-text'", (TRIAGE.value,))
+    with as_caller(who(world.alice, "alice", RUN, Permission.FILES_VIEW)) as client:
+        refused = client.post(f"/agent-runs/{text_run}/cancel")
+    assert refused.status_code == 403 and "Missing permission: assistants:RunTriage" in refused.json()["detail"]
+    status = await world.conn.execute("SELECT status FROM agent_runs WHERE id = %s", (text_run,))
     assert (await status.fetchone())[0] == "queued"
 
 
 async def test_rerun_acts_as_the_rerunner_with_the_same_input_and_project(world):
     with as_caller(who(world.alice, "alice")) as client:
         original = await start(client, "translator", object_id=str(world.file_a), target_language="French")
-    with as_caller(who(world.bob, "bob")) as client:
+    with as_caller(who(world.bob, "bob", active_project_id=PROJECT_A)) as client:
         response = client.post(f"/agent-runs/{original}/rerun")
     assert response.status_code == 201
     new_id = UUID(response.json()["run_id"])
@@ -729,10 +877,23 @@ async def test_rerun_needs_sight_and_is_refused_up_front_like_a_start(world):
         in_a = await start(client, "credential-analyzer", object_id=str(world.file_a))
     with as_caller(who(world.alice, "alice")) as client:
         assert client.post(f"/agent-runs/{in_b}/rerun").status_code == 404
+    with as_caller(who(world.bob, "bob", active_project_id=PROJECT_B)) as client:
+        assert client.post(f"/agent-runs/{in_a}/rerun").status_code == 404  # working in B
     lacking = who(world.alice, "alice", *(set(OPERATOR) - {Permission.FINDINGS_CREATE}))
     with as_caller(lacking) as client:
         refused = client.post(f"/agent-runs/{in_a}/rerun")
     assert refused.status_code == 403 and "findings:Create" in refused.json()["detail"]
+    # findings:Create held in B is no use for a run in A
+    elsewhere = who(
+        world.bob,
+        "bob",
+        project_permissions={
+            PROJECT_A: frozenset(p.value for p in set(OPERATOR) - {Permission.FINDINGS_CREATE}),
+            PROJECT_B: frozenset(p.value for p in OPERATOR),
+        },
+    )
+    with as_caller(elsewhere) as client:
+        assert client.post(f"/agent-runs/{in_a}/rerun").status_code == 403
     await world.conn.execute("UPDATE agent_definitions SET enabled = FALSE WHERE name = 'credential-analyzer'")
     with as_caller(who(world.alice, "alice")) as client:
         assert client.post(f"/agent-runs/{in_a}/rerun").status_code == 409

@@ -8,7 +8,7 @@ import { POLL_MS, shouldPoll } from './agentRuns.js';
 /**
  * The agent runs of a file (newest first), read when the page opens and again every few seconds while one is queued
  * or running; it stops when none is, and when the page unmounts. `refresh` reads them now and polls again (call it
- * after starting a run). Disabled (no LLM services, or no agents:Run): nothing is read.
+ * after starting a run). Disabled (no LLM services, or no assistants:RunAnalysis in the active project): nothing is read.
  * @param {string} objectId
  * @param {boolean} enabled
  * @returns {{ runs: import('./agentRuns.js').FileRun[] | null, refresh: () => void }}

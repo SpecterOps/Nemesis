@@ -1,4 +1,5 @@
-"""Routes for signing in and for managing users, roles, projects and API tokens.
+"""Routes for signing in and for managing users, roles and API tokens (projects, grants, groups and tools:
+web_api.auth.access_routes).
 
 The handlers are synchronous (FastAPI runs them in worker threads): each is a few blocking database calls.
 """
@@ -9,18 +10,19 @@ from email.utils import format_datetime
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from common.auth.deps import public, require
+from common.auth.deps import PASSWORD_CHANGE_REQUIRED, open_before_password_change, public, require
 from common.auth.oidc import OidcError, OidcProvider
-from common.auth.permissions import REQUIRES, Permission
+from common.auth.permissions import DESCRIPTIONS, Permission, permission_group, tool_of
 from common.auth.principal import Principal
 from common.auth.tokens import TokenKind
 from common.logger import get_logger
-from common.project_alerts import DestinationInput, build_destination, get_project_alert_policy
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
-from web_api.auth import cli, projects, service, sso
+from web_api.auth import cli, service, sso
+from web_api.auth.access_routes import router as access_router
 from web_api.auth.deps import CurrentPrincipal, authenticator
 from web_api.auth.models import (
+    AccountProjectResponse,
     AuthConfigResponse,
     ChangePasswordRequest,
     CliAuthorizeRequest,
@@ -30,22 +32,18 @@ from web_api.auth.models import (
     CliTokenRequest,
     CliTokenResponse,
     CreatedTokenResponse,
-    CreateProjectRequest,
+    CreatedUserResponse,
     CreateRoleRequest,
     CreateTokenRequest,
     CreateUserRequest,
+    GeneratedPasswordResponse,
     LoginRequest,
-    MemberResponse,
     MeResponse,
     PermissionResponse,
-    PersonResponse,
-    ProjectName,
-    ProjectResponse,
     RoleResponse,
     SessionResponse,
     SetActiveProjectRequest,
     TokenResponse,
-    UpdateProjectRequest,
     UpdateRoleRequest,
     UpdateUserRequest,
     UserResponse,
@@ -61,7 +59,6 @@ _ANY_USER = [Depends(require())]
 _USERS = [Depends(require(Permission.USERS_MANAGE))]
 _ROLES = [Depends(require(Permission.ROLES_MANAGE))]
 _TOKENS = [Depends(require(Permission.TOKENS_MANAGE))]
-_PROJECTS = [Depends(require(Permission.PROJECTS_MANAGE))]
 
 
 def _interactive(principal: Principal) -> None:
@@ -164,15 +161,23 @@ def check_sso_at_startup() -> bool | None:
     return True
 
 
-def _sso_config() -> sso.SsoConfig:
+def _sso_issuer() -> str:
+    """The provider an account made for single sign-on waits for; 409 where single sign-on is off."""
+    provider = configured_provider() if get_settings().sso_enabled else None
+    if provider is None:
+        raise HTTPException(status_code=409, detail="Single sign-on is not set up for this deployment")
+    return provider.issuer
+
+
+def sso_config() -> sso.SsoConfig:
     settings = get_settings()
     return sso.SsoConfig(
         scopes=settings.oidc_scopes,
         groups_claim=settings.oidc_groups_claim,
-        group_roles=settings.group_roles,
         required_group=settings.oidc_required_group,
         auto_provision=settings.oidc_auto_provision,
         redirect_uri=sso.redirect_uri(settings.nemesis_url),
+        default_role=settings.oidc_default_role,
     )
 
 
@@ -200,7 +205,7 @@ def _cookie_scope(redirect_uri: str) -> tuple[str, bool]:
 )
 @public
 def oidc_login() -> RedirectResponse:
-    provider, config = sso_provider(), _sso_config()
+    provider, config = sso_provider(), sso_config()
     try:
         url, state = sso.start(get_db_pool().connection, provider, config)
     except OidcError:
@@ -232,7 +237,7 @@ def oidc_login() -> RedirectResponse:
 )
 @public
 def oidc_callback(request: Request, state: str = "", code: str = "", error: str = "") -> RedirectResponse:
-    provider, config = sso_provider(), _sso_config()
+    provider, config = sso_provider(), sso_config()
     path, secure = _cookie_scope(config.redirect_uri)
 
     def finish(fragment: str) -> RedirectResponse:
@@ -253,7 +258,7 @@ def oidc_callback(request: Request, state: str = "", code: str = "", error: str 
             raise sso.SsoDenied("denied", f"The identity provider answered with an error: {error[:100]!r}")
         one_time = sso.complete(get_db_pool().connection, provider, config, state=state, code=code)
     except sso.SsoDenied as e:
-        logger.warning("Single sign-on was not accepted", reason=e.reason, detail=str(e))
+        logger.warning("Single sign-on was not accepted", reason=e.reason, detail=type(e).__name__)
         return finish(f"sso_error={e.reason}")
     response = finish("sso=done")
     name, secure = _code_cookie()
@@ -295,16 +300,27 @@ def sso_token(request: Request, response: Response) -> SessionResponse:
 
 
 @router.post("/auth/logout", tags=["auth"], summary="End the current session", status_code=204, dependencies=_ANY_USER)
+@open_before_password_change
 def logout(principal: CurrentPrincipal) -> Response:
     with get_db_pool().connection() as conn:
         service.logout(conn, principal)
     return Response(status_code=204)
 
 
-@router.get("/auth/me", tags=["auth"], summary="The signed-in user", response_model=MeResponse, dependencies=_ANY_USER)
+@router.get(
+    "/auth/me",
+    tags=["auth"],
+    summary="The signed-in user",
+    description="With every project the caller has access to now: its phase and dates, when the caller's access "
+    "ends, the project and tool permissions they hold there (the web interface shows only what they allow), and "
+    "the read permissions the AI assistants would lack for them there.",
+    response_model=MeResponse,
+    dependencies=_ANY_USER,
+)
+@open_before_password_change
 def me(principal: CurrentPrincipal) -> dict:
     with get_db_pool().connection() as conn:
-        return service.get_me(conn, principal.user_id)
+        return service.get_me(conn, principal)
 
 
 @router.put(
@@ -320,7 +336,7 @@ def set_active_project(body: SetActiveProjectRequest, principal: CurrentPrincipa
     if principal.credential is not TokenKind.SESSION:
         raise HTTPException(status_code=403, detail="Sign in to do this: it is a setting of the web interface")
     with get_db_pool().connection() as conn:
-        service.set_active_project(conn, principal, body.project)
+        service.set_active_project(conn, principal, body.project_id)
     return Response(status_code=204)
 
 
@@ -333,8 +349,14 @@ def set_active_project(body: SetActiveProjectRequest, principal: CurrentPrincipa
 )
 @public
 def hasura_session(request: Request, response: Response) -> dict[str, str]:
-    principal = authenticator.resolve(request)  # 401 without a valid token: Hasura then refuses the request
-    if principal.token_projects is not None:
+    try:
+        principal = authenticator.resolve(request)  # 401 without a valid token: Hasura then refuses the request
+    except HTTPException as e:
+        if e.detail != PASSWORD_CHANGE_REQUIRED:
+            raise
+        # Hasura takes only 200 or 401 from its hook
+        raise HTTPException(status_code=401, detail=PASSWORD_CHANGE_REQUIRED) from e
+    if principal.token_project_ids is not None:
         # Hasura's filters know the user, not the token: a token limited to some projects would see all of its
         # owner's. Such tokens use the REST API.
         raise HTTPException(status_code=401, detail="An API token limited to some projects can't use GraphQL")
@@ -346,7 +368,7 @@ def hasura_session(request: Request, response: Response) -> dict[str, str]:
     if principal.expires_at is not None:
         expires = min(expires, principal.expires_at.astimezone(UTC))
     response.headers["Expires"] = format_datetime(expires, usegmt=True)
-    if principal.credential is TokenKind.SESSION and principal.active_project is None:
+    if principal.credential is TokenKind.SESSION and principal.active_project_id is None:
         # The web interface without an active project (none chosen yet): no project's rows, as the REST API refuses
         # such requests. The tables of no project (settings) still answer.
         projects = []
@@ -356,15 +378,29 @@ def hasura_session(request: Request, response: Response) -> dict[str, str]:
     # Every caller gets the one role; what they see is decided per query from these values
     # (infra/hasura/metadata/tables.yaml), against the same views the REST API's row filters use.
     # X-Hasura-Projects narrows that to the projects this request may see: the active project when one is chosen.
+    # X-Hasura-Findings-Projects are those of them where the caller may list findings: a file's number of findings
+    # (files_enriched.findings_count) shows there only. Fixed for an open subscription's connection, as the projects
+    # are: never longer than MAX_SUBSCRIPTION_CONNECTION.
+    findings_projects = [p for p in projects if principal.has_in(p, Permission.FINDINGS_LIST)]
     return {
         "X-Hasura-Role": "user",
         "X-Hasura-User-Id": str(principal.user_id),
         "X-Hasura-User-Name": principal.username,
         "X-Hasura-Projects": service.pg_array(projects),
+        "X-Hasura-Findings-Projects": service.pg_array(findings_projects),
     }
 
 
-@router.put("/auth/password", tags=["auth"], summary="Change your password", status_code=204, dependencies=_ANY_USER)
+@router.put(
+    "/auth/password",
+    tags=["auth"],
+    summary="Change your password",
+    description="Signs out your other sessions and CLI sign-ins. A password an administrator generated "
+    "(`password_must_change` in GET /auth/me) must be replaced here before anything else answers.",
+    status_code=204,
+    dependencies=_ANY_USER,
+)
+@open_before_password_change
 def change_password(body: ChangePasswordRequest, principal: CurrentPrincipal) -> Response:
     _interactive(principal)
     with get_db_pool().connection() as conn:
@@ -479,12 +515,30 @@ def revoke_cli_login(login_id: UUID, principal: CurrentPrincipal) -> Response:
 @router.get(
     "/permissions",
     tags=["auth"],
-    summary="The permissions a role can hold",
+    summary="The permission catalogue",
+    description="Every permission, in its group: system permissions (system roles), project permissions and tool "
+    "permissions (project roles), each tool permission with its tool and workspace, and what each allows.",
     response_model=list[PermissionResponse],
     dependencies=_ANY_USER,
 )
 def list_permissions() -> list[PermissionResponse]:
-    return [PermissionResponse(name=p.value, requires=sorted(r.value for r in REQUIRES.get(p, ()))) for p in Permission]
+    from common.workspaces import TOOLS, WORKSPACES
+
+    workspace_of = {tool.name: workspace.name for workspace in WORKSPACES for tool in workspace.tools}
+    result = []
+    for permission in Permission:
+        tool = tool_of(permission.value)
+        result.append(
+            PermissionResponse(
+                name=permission.value,
+                group=permission_group(permission),  # ty: ignore[invalid-argument-type]
+                tool=tool,
+                workspace=workspace_of.get(tool) if tool else None,
+                read=tool is not None and permission in TOOLS[tool].read_actions,
+                description=DESCRIPTIONS[permission],
+            )
+        )
+    return result
 
 
 @router.get("/roles", tags=["auth"], summary="List roles", response_model=list[RoleResponse], dependencies=_ANY_USER)
@@ -499,7 +553,7 @@ def list_roles() -> list[dict]:
 def create_role(body: CreateRoleRequest, principal: CurrentPrincipal) -> dict:
     _interactive(principal)
     with get_db_pool().connection() as conn:
-        return service.create_role(conn, principal, body.name, body.description, body.permissions)
+        return service.create_role(conn, principal, body.name, body.kind, body.description, body.permissions)
 
 
 @router.patch(
@@ -529,7 +583,14 @@ def list_users() -> list[dict]:
 
 
 @router.post(
-    "/users", tags=["auth"], summary="Create a user", response_model=UserResponse, status_code=201, dependencies=_USERS
+    "/users",
+    tags=["auth"],
+    summary="Create a user",
+    description="A person's local account gets a generated password, in the response this once (`password`): hand "
+    "it to them, and they choose their own at their first sign-in. Nobody sets another person's password.",
+    response_model=CreatedUserResponse,
+    status_code=201,
+    dependencies=_USERS,
 )
 def create_user(body: CreateUserRequest, principal: CurrentPrincipal) -> dict:
     _interactive(principal)
@@ -542,7 +603,7 @@ def create_user(body: CreateUserRequest, principal: CurrentPrincipal) -> dict:
             display_name=body.display_name,
             email=body.email,
             role=body.role,
-            password=body.password,
+            sso_issuer=_sso_issuer() if body.sso else None,
         )
 
 
@@ -551,14 +612,32 @@ def create_user(body: CreateUserRequest, principal: CurrentPrincipal) -> dict:
 )
 def update_user(user_id: UUID, body: UpdateUserRequest, principal: CurrentPrincipal) -> dict:
     _interactive(principal)
-    # Only what was sent; null is meaningful for role and email (remove it) and ignored for the rest
+    # Only what was sent; null is meaningful for email (remove it) and ignored for the rest
     changes = {
         field: getattr(body, field)
         for field in body.model_fields_set
-        if field in ("role", "email") or getattr(body, field) is not None
+        if field == "email" or getattr(body, field) is not None
     }
+    if changes.pop("sso", None):
+        changes["sso_issuer"] = _sso_issuer()
     with get_db_pool().connection() as conn:
         return service.update_user(conn, principal, user_id, changes)
+
+
+@router.post(
+    "/users/{user_id}/password",
+    tags=["auth"],
+    summary="Reset a user's password",
+    description="Generates a new password for another person's account, in the response this once: hand it to them, "
+    "and they choose their own at their next sign-in. Their sessions, CLI sign-ins and API tokens end. An account "
+    "waiting for its first single sign-on becomes a local one.",
+    response_model=GeneratedPasswordResponse,
+    dependencies=_USERS,
+)
+def reset_password(user_id: UUID, principal: CurrentPrincipal) -> dict:
+    _interactive(principal)
+    with get_db_pool().connection() as conn:
+        return {"password": service.reset_password(conn, principal, user_id)}
 
 
 @router.delete("/users/{user_id}", tags=["auth"], summary="Delete a user", status_code=204, dependencies=_USERS)
@@ -584,8 +663,8 @@ def list_tokens(principal: CurrentPrincipal) -> list[dict]:
     "/tokens",
     tags=["auth"],
     summary="Create an API token",
-    description="The token is in the response and can't be read again. It acts as you, with your current role and "
-    "projects; `projects` limits it further. 409 for an account an agent acts as (an agent definition's "
+    description="The token is in the response and can't be read again. It acts as you, with your current roles and "
+    "projects; `project_ids` limits it further. 409 for an account an agent acts as (an agent definition's "
     "`service_account`, or `triage-agent`).",
     response_model=CreatedTokenResponse,
     status_code=201,
@@ -594,7 +673,7 @@ def list_tokens(principal: CurrentPrincipal) -> list[dict]:
 def create_token(body: CreateTokenRequest, principal: CurrentPrincipal) -> dict:
     _interactive(principal)
     with get_db_pool().connection() as conn:
-        return service.create_token(conn, principal.user_id, body.name, body.projects, body.expires_at)
+        return service.create_token(conn, principal.user_id, body.name, body.project_ids, body.expires_at)
 
 
 @router.delete(
@@ -604,6 +683,21 @@ def revoke_token(token_id: UUID, principal: CurrentPrincipal) -> Response:
     with get_db_pool().connection() as conn:
         service.revoke_token(conn, principal.user_id, token_id)
     return Response(status_code=204)
+
+
+@router.get(
+    "/users/{user_id}/projects",
+    tags=["auth"],
+    summary="List the projects an account reaches",
+    description="The projects the account reaches now and its permissions there (the choices for its tokens' "
+    "projects), as far as you reach them too.",
+    response_model=list[AccountProjectResponse],
+    dependencies=_USERS,
+)
+def list_user_projects(user_id: UUID, principal: CurrentPrincipal) -> list[dict]:
+    with get_db_pool().connection() as conn:
+        service.get_user(conn, user_id)  # 404 for an unknown account
+        return service.account_projects(conn, user_id, principal)
 
 
 @router.get(
@@ -637,9 +731,13 @@ def create_service_token(user_id: UUID, body: CreateTokenRequest, principal: Cur
         if user["kind"] != "service":
             # A token that acts as a person is theirs to create: nobody else gets to act as them
             raise HTTPException(status_code=409, detail="Only a service account's tokens can be created for it")
-        if set(user["permissions"]) - principal.permissions:
+        # Before the comparison of access: an agent's account takes no token from anyone, whatever the caller reaches
+        service.refuse_agent_account(conn, user_id)
+        if set(user["permissions"]) - principal.permissions or service.has_access_beyond(conn, user_id, principal):
+            # Its system permissions, and in each project its grants: a token for it must not reach data the caller
+            # can't (a project they don't reach, a tool they don't hold)
             raise HTTPException(status_code=403, detail="You can't create a token with more access than your own")
-        return service.create_token(conn, user_id, body.name, body.projects, body.expires_at)
+        return service.create_token(conn, user_id, body.name, body.project_ids, body.expires_at)
 
 
 @router.delete(
@@ -658,135 +756,4 @@ def revoke_user_token(user_id: UUID, token_id: UUID, principal: CurrentPrincipal
     return Response(status_code=204)
 
 
-# --- projects ------------------------------------------------------------------------------------------------
-# A caller manages the projects they can reach. projects:Manage comes with projects:AccessAll (a role can't hold one
-# without the other), so that is every project; a project the caller can't see answers "not found", whether or not
-# it exists.
-
-
-@router.get(
-    "/projects",
-    tags=["projects"],
-    summary="List the projects you can reach",
-    response_model=list[ProjectResponse],
-    dependencies=_ANY_USER,
-)
-def list_projects(principal: CurrentPrincipal) -> list[dict]:
-    with get_db_pool().connection() as conn:
-        return projects.list_projects(conn, principal)
-
-
-@router.get("/projects/alert-destination-options", tags=["projects"], dependencies=_PROJECTS)
-def alert_destination_options() -> list[dict]:
-    return get_project_alert_policy().catalog()
-
-
-def _build_alert_destination(destination: DestinationInput | None) -> str | None:
-    if destination is None:
-        return None
-    try:
-        return build_destination(destination, get_project_alert_policy())
-    except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e)) from None
-
-
-@router.post(
-    "/projects",
-    tags=["projects"],
-    summary="Create a project",
-    description="Data can only be submitted to a project that exists. Needs projects:AccessAll too (which every "
-    "role holding projects:Manage has).",
-    response_model=ProjectResponse,
-    status_code=201,
-    dependencies=_PROJECTS,
-)
-def create_project(body: CreateProjectRequest, principal: CurrentPrincipal) -> dict:
-    url = _build_alert_destination(body.alert_destination)
-    with get_db_pool().connection() as conn:
-        return projects.create_project(conn, principal, body.name, body.description, alert_apprise_url=url)
-
-
-@router.patch(
-    "/projects/{name}",
-    tags=["projects"],
-    summary="Describe, archive or reopen a project",
-    response_model=ProjectResponse,
-    dependencies=_PROJECTS,
-)
-def update_project(name: ProjectName, body: UpdateProjectRequest, principal: CurrentPrincipal) -> dict:
-    url = _build_alert_destination(body.alert_destination)
-    with get_db_pool().connection() as conn:
-        return projects.update_project(
-            conn,
-            principal,
-            name,
-            body.description,
-            body.archived,
-            alert_apprise_url=url,
-            update_alert_destination="alert_destination" in body.model_fields_set,
-        )
-
-
-@router.delete(
-    "/projects/{name}",
-    tags=["projects"],
-    summary="Delete a project that holds no data",
-    status_code=204,
-    dependencies=_PROJECTS,
-)
-def delete_project(name: ProjectName, principal: CurrentPrincipal) -> Response:
-    with get_db_pool().connection() as conn:
-        projects.delete_project(conn, principal, name)
-    return Response(status_code=204)
-
-
-@router.get(
-    "/projects/{name}/members",
-    tags=["projects"],
-    summary="List the people assigned to a project",
-    response_model=list[MemberResponse],
-    dependencies=_PROJECTS,
-)
-def list_project_members(name: ProjectName, principal: CurrentPrincipal) -> list[dict]:
-    with get_db_pool().connection() as conn:
-        return projects.list_members(conn, principal, name)
-
-
-@router.put(
-    "/projects/{name}/members/{user_id}",
-    tags=["projects"],
-    summary="Assign someone to a project",
-    status_code=204,
-    dependencies=_PROJECTS,
-)
-def add_project_member(name: ProjectName, user_id: UUID, principal: CurrentPrincipal) -> Response:
-    with get_db_pool().connection() as conn:
-        projects.add_member(conn, principal, name, user_id)
-    return Response(status_code=204)
-
-
-@router.delete(
-    "/projects/{name}/members/{user_id}",
-    tags=["projects"],
-    summary="Remove someone from a project",
-    description="Takes effect on their next request, including queries and subscriptions that are already open.",
-    status_code=204,
-    dependencies=_PROJECTS,
-)
-def remove_project_member(name: ProjectName, user_id: UUID, principal: CurrentPrincipal) -> Response:
-    with get_db_pool().connection() as conn:
-        projects.remove_member(conn, principal, name, user_id)
-    return Response(status_code=204)
-
-
-@router.get(
-    "/people",
-    tags=["projects"],
-    summary="List who can be assigned to projects",
-    description="Names and roles only, for those who assign people to projects without managing accounts.",
-    response_model=list[PersonResponse],
-    dependencies=_PROJECTS,
-)
-def list_people() -> list[dict]:
-    with get_db_pool().connection() as conn:
-        return projects.list_people(conn)
+router.include_router(access_router)

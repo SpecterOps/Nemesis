@@ -47,13 +47,13 @@ async def get_basic_analysis(ctx: WorkflowActivityContext, file_dict: dict) -> N
         logger.exception(
             "Failed to update workflow status to RUNNING",
             instance_id=instance_id,
-            error=str(e),
+            error=type(e).__name__,
         )
         raise e
 
     logger.info("Executing activity: get_basic_analysis", object_id=object_id)
 
-    async with global_vars.storage.download(object_id) as file:
+    async with global_vars.storage.download(object_id, project_id=as_uuid(file_dict["project_id"])) as file:
         # Hashing and libmagic read the whole file: off the service loop
         file_enriched_dict = await asyncio.to_thread(process_basic_analysis, file.name, file_dict)
     await save_file_enriched_to_db(file_enriched_dict)
@@ -135,21 +135,20 @@ async def save_file_enriched_to_db(file_enriched: dict) -> None:
             # Convert field names to match database schema
             insert_query = """
                 INSERT INTO files_enriched (
-                    object_id, agent_id, source, project, timestamp, expiration, path,
+                    object_id, agent_id, source, project_id, timestamp, path,
                     file_name, extension, size, magic_type, mime_type,
                     is_plaintext, is_container, originating_object_id, originating_container_id,
                     nesting_level, file_creation_time, file_access_time,
                     file_modification_time, security_info, hashes
                 ) VALUES (
                     $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-                    $17, $18, $19, $20, $21, $22
+                    $17, $18, $19, $20, $21
                 )
                 ON CONFLICT (object_id) DO UPDATE SET
                     agent_id = EXCLUDED.agent_id,
                     source = EXCLUDED.source,
-                    project = EXCLUDED.project,
+                    project_id = EXCLUDED.project_id,
                     timestamp = EXCLUDED.timestamp,
-                    expiration = EXCLUDED.expiration,
                     path = EXCLUDED.path,
                     file_name = EXCLUDED.file_name,
                     extension = EXCLUDED.extension,
@@ -174,9 +173,8 @@ async def save_file_enriched_to_db(file_enriched: dict) -> None:
                 file_enriched["object_id"],
                 file_enriched.get("agent_id"),
                 file_enriched.get("source"),
-                file_enriched.get("project"),
+                as_uuid(file_enriched["project_id"]),
                 parse_timestamp(file_enriched.get("timestamp")),
-                parse_timestamp(file_enriched.get("expiration")),
                 file_enriched.get("path"),
                 file_enriched.get("file_name"),
                 file_enriched.get("extension"),
@@ -202,5 +200,5 @@ async def save_file_enriched_to_db(file_enriched: dict) -> None:
             )
             logger.debug("Stored file_enriched in PostgreSQL", object_id=file_enriched["object_id"])
     except Exception:
-        logger.exception(message="Error storing file_enriched in PostgreSQL", file_enriched=file_enriched)
+        logger.exception("Error storing file_enriched in PostgreSQL", object_id=file_enriched.get("object_id"))
         raise

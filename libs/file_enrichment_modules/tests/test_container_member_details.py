@@ -6,7 +6,7 @@ import json
 import os
 import tarfile
 import zipfile
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
@@ -15,6 +15,8 @@ import pytest
 from common import data_issues
 from common.models import FileEnriched
 from file_enrichment_modules.container_contents.containers import ContainerExtractor, archive_member_details
+
+from tests.harness import TEST_PROJECT_ID
 
 
 @pytest.fixture
@@ -87,11 +89,11 @@ class FakeStorage:
         self.count = 0
 
     @contextlib.asynccontextmanager
-    async def download(self, _object_id):
+    async def download(self, _object_id, *, project_id):
         with open(self.archive, "rb") as handle:
             yield handle
 
-    async def upload_file(self, _path):
+    async def upload_file(self, _path, *, project_id):
         self.count += 1
         return UUID(int=self.count)
 
@@ -102,9 +104,8 @@ def file_enriched(path: str) -> FileEnriched:
         object_id=uuid4(),
         agent_id="a",
         source="host://ws01",
-        project="p",
+        project_id=TEST_PROJECT_ID,
         timestamp=now,
-        expiration=now + timedelta(days=1),
         path=path,
         file_name=path.rsplit("/", 1)[-1],
         size=1,

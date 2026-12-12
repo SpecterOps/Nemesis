@@ -1,5 +1,6 @@
 import asyncio
 from time import perf_counter
+from uuid import UUID
 
 from common.logger import get_logger
 
@@ -25,13 +26,13 @@ class MasterKeyDecryptorService:
         credential: Password | NtlmHash | Sha1Hash | Pbkdf2Hash,
         account_sid: Sid,
         *,
-        project: str,
+        project_id: UUID,
     ) -> dict:
         """Handle password, NTLM hash, and cred key credential submissions for one project's masterkeys."""
-        require_project(project)
+        require_project(project_id)
         mk_keys_to_try = self._generate_mk_encryption_keys(credential, account_sid)
 
-        task = asyncio.create_task(self._decrypt_masterkeys_background(mk_keys_to_try, type(credential), project))
+        task = asyncio.create_task(self._decrypt_masterkeys_background(mk_keys_to_try, type(credential), project_id))
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
 
@@ -42,7 +43,7 @@ class MasterKeyDecryptorService:
         }
 
     async def _decrypt_masterkeys_background(
-        self, mk_keys_to_try: list[MasterKeyEncryptionKey], credential_type: type, project: str
+        self, mk_keys_to_try: list[MasterKeyEncryptionKey], credential_type: type, project_id: UUID
     ) -> None:
         """Perform master key decryption attempts in background."""
         start_time = perf_counter()
@@ -50,7 +51,7 @@ class MasterKeyDecryptorService:
             logger.info(f"Starting background decryption for credential type: {credential_type.__name__}")
 
             encrypted_masterkeys = await self.dpapi_manager.get_masterkeys(
-                project=project,
+                project_id=project_id,
                 # Also unverified plaintexts (domain backup key, LSASS, submitted): a credential verifies them, and
                 # replaces a forged one
                 encryption_filter=EncryptionFilter.UNVERIFIED,
@@ -71,10 +72,10 @@ class MasterKeyDecryptorService:
                     continue
 
                 try:
-                    await self.dpapi_manager.upsert_masterkey(plaintext_mk, project=project)
+                    await self.dpapi_manager.upsert_masterkey(plaintext_mk, project_id=project_id)
                 except WriteOnceViolationError as e:
                     # Logged at error by the manager; keep going with the other masterkeys
-                    logger.exception(f"Could not store decrypted master key {masterkey.guid}: {e}")
+                    logger.exception(f"Could not store decrypted master key {masterkey.guid}: {type(e).__name__}")
                     continue
                 decrypted_count += 1
                 logger.info(f"Successfully decrypted master key {masterkey.guid} with {credential_type.__name__}")
@@ -88,7 +89,7 @@ class MasterKeyDecryptorService:
         except Exception as e:
             elapsed_time = perf_counter() - start_time
             logger.exception(
-                f"Error in background masterkey decryption task. Cred type: {credential_type.__name__}. Error: {e}. Elapsed time: {elapsed_time:.2f} seconds"
+                f"Error in background masterkey decryption task. Cred type: {credential_type.__name__}. Error: {type(e).__name__}. Elapsed time: {elapsed_time:.2f} seconds"
             )
 
     def _generate_mk_encryption_keys(

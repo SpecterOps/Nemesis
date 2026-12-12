@@ -6,6 +6,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import AsyncMock, MagicMock
+from uuid import UUID
 
 import pytest
 from impacket.dpapi import MasterKey as ImpacketMasterKey
@@ -24,6 +25,8 @@ from nemesis_dpapi.decryption_pool import MasterKeyDecryptionPool
 from nemesis_dpapi.exceptions import MasterKeyDecryptionError, MasterKeyIterationCountError
 from nemesis_dpapi.keys import MasterKeyEncryptionKey
 from nemesis_dpapi.masterkey_decryptor import MasterKeyDecryptorService
+
+PROJECT_A = UUID("00000000-0000-0000-0000-00000000000a")
 
 # masterkey_system.bin decrypts with the DPAPI_SYSTEM machine key (see test_core.py)
 MACHINE_KEY = MasterKeyEncryptionKey.from_dpapi_system_cred(bytes.fromhex("dcfd03644f501805c189e15e9367b01415dea75a"))
@@ -246,7 +249,7 @@ async def test_password_decryptor_skips_capped_masterkey_and_decrypts_the_rest(s
     manager.upsert_masterkey = AsyncMock()
     service = MasterKeyDecryptorService(manager)
     try:
-        await service._decrypt_masterkeys_background([WRONG_KEY, MACHINE_KEY], object, "project-a")
+        await service._decrypt_masterkeys_background([WRONG_KEY, MACHINE_KEY], object, PROJECT_A)
     finally:
         pool.shutdown()
 

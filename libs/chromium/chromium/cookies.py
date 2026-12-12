@@ -30,13 +30,13 @@ logger = get_logger(__name__)
 # Upsert of one row; a re-ingest never replaces a decrypted value with an undecrypted one (audit #26)
 COOKIES_UPSERT_SQL = """
 INSERT INTO chromium.cookies
-(originating_object_id, agent_id, source, project, username, browser,
+(originating_object_id, agent_id, source, project_id, username, browser,
  host_key, name, path, creation_utc, expires_utc, last_access_utc,
  last_update_utc, is_secure, is_httponly, is_persistent, samesite,
  source_port, encryption_type, masterkey_guid, state_key_id,
  is_decrypted, value_enc, value_dec, db_meta_version)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
-ON CONFLICT (project, source, username, browser, host_key, name, path) WHERE source <> 'unknown://unknown'
+ON CONFLICT (project_id, source, username, browser, host_key, name, path) WHERE source <> 'unknown://unknown'
 DO UPDATE SET
     host_key = EXCLUDED.host_key,
     name = EXCLUDED.name,
@@ -82,17 +82,21 @@ async def process_chromium_cookies(
 
     # Extract username and browser from file path
     username, browser = parse_chromium_file_path(file_enriched.path or "")
-    logger.debug("[process_chromium_cookies]", username=username, browser=browser)
+    logger.debug("[process_chromium_cookies]", object_id=object_id, browser=browser)
 
     # Get database file. A download must stay open until parsing is done: the temp file is deleted on close.
     async with AsyncExitStack() as stack:
         if file_path:
             db_path = file_path
         else:
-            db_path = (await stack.enter_async_context(StorageMinio().download(file_enriched.object_id))).name
+            db_path = (
+                await stack.enter_async_context(
+                    StorageMinio().download(file_enriched.object_id, project_id=file_enriched.project_id)
+                )
+            ).name
 
         if is_sqlite3(db_path) is False:
-            logger.warning("File is not a valid SQLite3 database", object_id=object_id, file_path=file_enriched.path)
+            logger.warning("File is not a valid SQLite3 database", object_id=object_id)
             return
 
         assert asyncpg_pool is not None, "asyncpg_pool is required for cookie processing"
@@ -193,14 +197,14 @@ async def _insert_cookies(
                 encryption_type, masterkey_guid = detect_encryption_type(encrypted_value)
             except Exception as e:
                 # One malformed value is stored undecrypted rather than failing every row of the file (audit #121)
-                logger.warning("Unparseable encrypted cookie value; storing it undecrypted", error=str(e)[:200])
+                logger.warning("Unparseable encrypted cookie value; storing it undecrypted", error=type(e).__name__)
                 encryption_type, masterkey_guid = "unknown", None
             is_decrypted = False
             value_dec = None
             if masterkey_guid and dpapi_manager:
                 try:
                     value_dec_bytes = await dpapi_manager.decrypt_blob(
-                        Blob.from_bytes(encrypted_value), project=file_enriched.project
+                        Blob.from_bytes(encrypted_value), project_id=file_enriched.project_id
                     )
                     if value_dec_bytes is not None:  # an empty value decrypts to b""
                         value_dec = value_dec_bytes.decode("utf-8", errors="replace")
@@ -214,7 +218,7 @@ async def _insert_cookies(
                 # Try primary approach: get state key based on username/browser
                 if username:  # Only try primary approach if username was extracted
                     state_key_id = await get_state_key_id(
-                        file_enriched.source, username, browser, asyncpg_pool, project=file_enriched.project
+                        file_enriched.source, username, browser, asyncpg_pool, project_id=file_enriched.project_id
                     )
                     if state_key_id:
                         # Retrieve the pre-processed state key for decryption
@@ -235,14 +239,14 @@ async def _insert_cookies(
                                     "Failed to decrypt cookie with state key",
                                     state_key_id=state_key_id,
                                     encryption_type=encryption_type,
-                                    error=str(e),
+                                    error=type(e).__name__,
                                 )
 
                 # Backup approach: try all state keys from the same source if primary failed
                 if not is_decrypted:
                     logger.debug(
                         "Primary decryption failed, trying backup approach with all keys from source",
-                        source=file_enriched.source,
+                        object_id=file_enriched.object_id,
                         encryption_type=encryption_type,
                     )
                     backup_decrypted_bytes, backup_state_key_id = await try_decrypt_with_all_keys(
@@ -250,7 +254,7 @@ async def _insert_cookies(
                         file_enriched.source,
                         encryption_type,
                         asyncpg_pool,
-                        project=file_enriched.project,
+                        project_id=file_enriched.project_id,
                     )
                     if backup_decrypted_bytes is not None and backup_state_key_id:
                         backup_decrypted_bytes = cookie_value_from_plaintext(
@@ -267,7 +271,7 @@ async def _insert_cookies(
                 file_enriched.object_id,
                 file_enriched.agent_id,
                 file_enriched.source,
-                file_enriched.project,
+                file_enriched.project_id,
                 username,
                 browser,
                 host_key,
@@ -311,15 +315,14 @@ async def _insert_cookies(
                     browser,
                     dpapi_manager,
                     asyncpg_pool,
-                    project=file_enriched.project,
+                    project_id=file_enriched.project_id,
                 )
             except Exception as e:
-                logger.warning("Failed to retry cookies stored undecrypted", error=str(e))
+                logger.warning("Failed to retry cookies stored undecrypted", error=type(e).__name__)
 
     except Exception:
         logger.exception(
             "Error processing Cookies",
             object_id=file_enriched.object_id,
-            file_path=file_enriched.path,
         )
         raise

@@ -43,6 +43,8 @@ See the [CLI](./cli.md) documentation for more details on configuration.
 
 The main method for operators/analysts to interact with Nemesis data is through the Nemesis Dashboard. The dashboard can be accessed at `https://NEMESIS_IP_OR_HOST:7443/`. The initial display shows details about the number of processed files and enrichment workflow information:
 
+The Dashboard is every user's landing page. It always shows the active project (its phase, end date and when your access ends); each other part appears only with the permission behind its data in that project: files and enrichment workflows with `files:List`, findings with `findings:List`, the enrichment queues with `system:Read`, and the MCP actions waiting for a decision with `mcp:ApproveActions`.
+
 ![Nemesis Dashboard](images/nemesis-dashboard.png)
 
 ### Files
@@ -156,7 +158,7 @@ These tags will persist in the display, and can be used to filter files in the m
 
 ### Manual File Upload
 
-Files can be manually uploaded through the Nemesis dashboard via the `File Upload` tab on the left navigation bar. The "Project Name" will be auto-completed, and the "Expiration Time" will be auto set for 100 days in the future (this can be changed in the "Settings" button on the bottom left). The "Originating File Path" is optional but recommended. Files can be dragged/dropped into the upload modal, and on successful submission Nemesis will display the following message:
+Files can be manually uploaded through the Nemesis dashboard via the `File Upload` tab on the left navigation bar. The file goes to the active project and is kept as long as that project keeps its data ([Housekeeping](housekeeping.md)). The "Originating File Path" is optional but recommended. Files can be dragged/dropped into the upload modal, and on successful submission Nemesis will display the following message:
 
 ![Nemesis Dashboard File Upload](images/nemesis-dashboard-file-upload_success.png)
 
@@ -238,7 +240,7 @@ Navigating to the "Settings" menu reachable in the bottom left of the Nemesis in
 
 ![Nemesis Dashboard Settings](images/nemesis-dashboard-settings.png)
 
-Here, you can change your username/project ID, as well as modify the data expiration (in absolute date or number of days), and can clear the Nemesis database and datalake.
+Here, you can change your username/project ID, and can clear the Nemesis database and datalake.
 
 Clicking the "Light Mode" or "Dark Mode" menu button in the bottom left will toggle display modes for the application
 
@@ -249,6 +251,8 @@ If Slack alerting is enabled (i.e., if the `APPRISE_URLS` ENV variable is set), 
 ![Nemesis Slack Alerting](images/nemesis-finding-slack-alert.png)
 
 See the [Apprise Wiki](https://github.com/caronc/apprise/wiki) for the string format needed for each alerting service.
+
+Alerts are sent only for projects whose **Alert notifications** switch is on (the project's **Tools** tab, off in new projects); see [Data Lifecycle](data_lifecycle.md#what-leaves-nemesis).
 
 Alerts leave through the [egress proxy](network.md#the-egress-proxy): for each service in `APPRISE_URLS`, add its host to `EGRESS_PROXY_ALERTING_ALLOW` (e.g. `hooks.slack.com`), then restart Nemesis. Email (SMTP) alerts can't go through the proxy.
 
@@ -264,7 +268,7 @@ You can submit files using Nemesis's `submit` CLI tool:
 Uploading a file with curl:
 ```bash
 curl -k -H "Authorization: Bearer $NEMESIS_API_TOKEN" -F "file=@example.txt" \
-        -F 'metadata={"agent_id":"agent123","project":"assess-test","timestamp":"2025-01-29T12:00:00Z","expiration":"2026-02-29T12:00:00Z","path":"/data/files"}' \
+        -F 'metadata={"agent_id":"agent123","project_id":"00000000-0000-0000-0000-000000000001","timestamp":"2025-01-29T12:00:00Z","path":"/data/files"}' \
         https://nemesis:7443/api/files
 ```
 

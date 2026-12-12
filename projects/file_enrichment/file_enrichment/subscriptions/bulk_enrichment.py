@@ -30,7 +30,7 @@ async def bulk_enrichment_subscription_handler(event: dict[str, Any] = Body(...)
     try:
         evnt = CloudEvent[BulkEnrichmentEvent].model_validate(event).data
     except ValidationError as e:
-        logger.exception("Dropping malformed bulk enrichment task", event_id=event.get("id"), error=str(e))
+        logger.exception("Dropping malformed bulk enrichment task", event_id=event.get("id"), error=type(e).__name__)
         return DROP
 
     logger.debug("Received bulk enrichment task", enrichment_name=evnt.enrichment_name, object_id=evnt.object_id)

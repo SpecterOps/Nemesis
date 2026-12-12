@@ -16,7 +16,7 @@ spec:
       labels:
         {{- include "nemesis.selectorLabels" (dict "name" "housekeeping" "context" .) | nindent 8 }}
       annotations:
-        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.housekeeping.dapr.appId "appPort" "8000" "config" .Values.housekeeping.dapr.config "sidecarImage" .Values.dapr.sidecarImage) | nindent 8 }}
+        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.housekeeping.dapr.appId "appPort" "8000" "config" .Values.housekeeping.dapr.config "sidecarImage" .Values.dapr.sidecarImage "appTokenSecret" "nemesis-housekeeping-app-token") | nindent 8 }}
     spec:
       {{- include "nemesis.podDns" $ | nindent 6 }}
       serviceAccountName: housekeeping
@@ -30,17 +30,26 @@ spec:
           env:
             - name: APP_ID
               value: {{ .Values.housekeeping.dapr.appId | quote }}
-            - name: DEFAULT_EXPIRATION_DAYS
-              value: {{ .Values.nemesis.defaultExpirationDays | quote }}
             - name: DAPR_GRPC_PORT
               value: "50001"
             {{- include "nemesis.daprApiTokenEnv" . | nindent 12 }}
+            # What the sidecar presents on the calls it makes to this app (dapr.io/app-token-secret)
+            - name: APP_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: nemesis-housekeeping-app-token
+                  key: token
             - name: DAPR_HTTP_PORT
               value: "3500"
             - name: LOG_LEVEL
               value: {{ .Values.nemesis.logLevel | quote }}
             - name: CLEANUP_SCHEDULE
               value: {{ .Values.housekeeping.env.cleanupSchedule | quote }}
+            - name: DEFAULT_EXPIRATION_DAYS
+              value: {{ .Values.nemesis.defaultExpirationDays | quote }}
+            # Whether the agents service is deployed: an expunge asks it too to end the project's agent runs
+            - name: NEMESIS_LLM
+              value: {{ ternary "enabled" "disabled" .Values.llm.enabled | quote }}
             {{- include "nemesis.postgresEnv" . | nindent 12 }}
             {{- include "nemesis.s3Env" (dict "context" . "service" "housekeeping") | nindent 12 }}
           resources:

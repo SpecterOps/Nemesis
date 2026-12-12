@@ -86,10 +86,10 @@ def test_masterkey_type_required_and_checked():
 @pytest.mark.parametrize(
     ("table", "required"),
     [
-        ("files", ["agent_id", "timestamp", "expiration", "path"]),
+        ("files", ["agent_id", "timestamp", "path"]),
         (
             "files_enriched",
-            ["agent_id", "timestamp", "expiration", "path", "file_name", "size", "hashes", "magic_type"]
+            ["agent_id", "timestamp", "path", "file_name", "size", "hashes", "magic_type"]
             + ["mime_type", "is_plaintext", "is_container"],
         ),
     ],
@@ -137,14 +137,17 @@ def test_mcp_actions_statuses_policies_and_caller_kinds_are_checked():
     assert check_values(columns["policy"]) == {"auto", "approve", "deny"}
     assert check_values(columns["principal_kind"]) == {"user", "service"}
     assert check_values(columns["credential_kind"]) == {"session", "api", "delegated", "cli", "external"}
-    for column in ("created_at", "tool_name", "arguments", "summary", "user_id", "username", "project", "policy"):
+    for column in ("created_at", "tool_name", "arguments", "summary", "user_id", "username", "project_id", "policy"):
         assert "NOT NULL" in columns[column], column
     assert set(columns) >= {
-        "id", "agent_name", "agent_run_id", "token_projects", "client_label", "decided_by_user_id", "decided_by",
+        "id", "agent_name", "agent_run_id", "token_project_ids", "client_label", "decided_by_user_id", "decided_by",
         "decided_at", "decision_note", "executed_at", "result", "error", "downstream_ref", "expires_at",
         "upload_token_hash",
     }  # fmt: skip
-    assert "REFERENCES" not in " ".join(columns.values())  # a record: no foreign keys
+    # Project data, deleted with its project; the ids it records (user, file, finding) are no foreign keys
+    assert "REFERENCES projects(id)" in columns["project_id"]
+    others = " ".join(v for k, v in columns.items() if k != "project_id")
+    assert "REFERENCES" not in others
     # the upload route's claim finds its action by the token's hash: a unique partial index
     assert re.search(
         r"CREATE UNIQUE INDEX IF NOT EXISTS \w+ ON mcp_actions \(upload_token_hash\)\s+WHERE upload_token_hash IS NOT NULL;",
@@ -156,19 +159,43 @@ def test_mcp_actions_has_row_level_security_no_policy_and_no_grant_but_the_owner
     assert "ALTER TABLE mcp_actions ENABLE ROW LEVEL SECURITY;" in SCHEMA
     assert not re.search(r"CREATE POLICY \w+ ON mcp_actions\b", SCHEMA)
     assert not re.search(r"GRANT [^;]*\bON (TABLE )?mcp_actions\b", SCHEMA)
-    revoke = "REVOKE ALL ON mcp_actions FROM PUBLIC, nemesis_api, chatbot_readonly;"
-    revoke_sequence = "REVOKE ALL ON SEQUENCE mcp_actions_id_seq FROM PUBLIC, nemesis_api, chatbot_readonly;"
+    revoke = "REVOKE ALL ON mcp_actions FROM PUBLIC, nemesis_api, nemesis_alerting;"
+    revoke_sequence = "REVOKE ALL ON SEQUENCE mcp_actions_id_seq FROM PUBLIC, nemesis_api, nemesis_alerting;"
     # after every blanket grant (ALL TABLES / ALL SEQUENCES) that could have reached it
     last_grant = max(m.start() for m in re.finditer(r"GRANT [^;]* ON ALL (TABLES|SEQUENCES) IN SCHEMA", SCHEMA))
     assert SCHEMA.index(revoke) > last_grant and SCHEMA.index(revoke_sequence) > last_grant
 
 
 def test_a_triage_entry_points_at_the_mcp_action_that_wrote_it():
-    assert table_columns("findings_triage_history")["action_id"] == "action_id BIGINT REFERENCES mcp_actions(id)"
+    assert (
+        table_columns("findings_triage_history")["action_id"].rstrip(",")
+        == "action_id BIGINT REFERENCES mcp_actions(id)"
+    )
+
+
+def test_the_alerting_role_is_granted_only_its_functions():
+    """nemesis_alerting (the alerting service) reads and writes through the alerting schema's functions only."""
+    grants = re.findall(r"GRANT ([^;]*) TO nemesis_alerting;", SCHEMA)
+    assert grants == [
+        "CONNECT ON DATABASE enrichment",
+        "USAGE ON SCHEMA alerting",
+        "EXECUTE ON ALL FUNCTIONS IN SCHEMA alerting",
+    ]
+    assert "REVOKE ALL ON ALL FUNCTIONS IN SCHEMA alerting FROM PUBLIC;" in SCHEMA
+    functions = re.findall(
+        r"CREATE OR REPLACE FUNCTION alerting\.\w+\([^)]*\)[^$]*?SECURITY DEFINER SET search_path", SCHEMA
+    )
+    assert len(functions) == len(re.findall(r"CREATE OR REPLACE FUNCTION alerting\.", SCHEMA)) == 8
 
 
 def test_nemesis_api_may_add_tag_names():
     assert "GRANT SELECT, INSERT ON file_tags TO nemesis_api;" in SCHEMA
+
+
+def test_no_role_reads_every_project():
+    """The chatbot reads as its caller (nemesis_api); no read-all policy or role of its own comes back."""
+    assert "chatbot_readonly" not in SCHEMA and "chatbot_read_all" not in SCHEMA
+    assert not re.search(r"USING \(true\)", SCHEMA)
 
 
 # --- the agents' tables: the owner only ------------------------------------------------------------------------------
@@ -192,8 +219,12 @@ def test_agent_runs_statuses_priorities_and_error_kinds_are_checked():
     assert "REFERENCES agent_runs(id) ON DELETE SET NULL" in columns["parent_run_id"]
     assert "REFERENCES agent_batches(id) ON DELETE SET NULL" in columns["batch_id"]  # a run outlives its batch
     # a record of who it acted as and which agent: no foreign key (the runtime checks the principal)
-    for column in ("agent_name", "principal_user_id", "project"):
+    for column in ("agent_name", "principal_user_id"):
         assert "REFERENCES" not in columns[column], column
+    # every run works in one project, by its ID, and is deleted with it by housekeeping (no cascade)
+    assert columns["project_id"].startswith("project_id UUID NOT NULL REFERENCES projects(id),")
+    assert "UUID[]" in columns["token_project_ids"]
+    assert "project" not in columns and "token_projects" not in columns
     assert re.search(
         r"CREATE UNIQUE INDEX IF NOT EXISTS \w+ ON agent_runs \(agent_name, trigger_key\)\s+WHERE trigger_key IS NOT NULL;",
         SCHEMA,
@@ -203,13 +234,13 @@ def test_agent_runs_statuses_priorities_and_error_kinds_are_checked():
 def test_agent_definitions_and_batches_are_checked():
     definitions = table_columns("agent_definitions")
     assert check_values(definitions["input_kind"]) == {"object_id", "finding_id", "source", "text", "report_data"}
-    assert "DEFAULT 'agents:Run'" in definitions["run_permission"]
+    assert "DEFAULT 'assistants:RunAnalysis'" in definitions["run_permission"]
     assert "DEFAULT 'default'" in definitions["model"]
     assert "DEFAULT FALSE" in definitions["allow_auto_after_untrusted_read"]
     assert "NOT NULL" not in definitions["updated_by"]  # NULL: never edited
     batches = table_columns("agent_batches")
     assert check_values(batches["status"]) == {"running", "completed", "cancelled", "stopped"}
-    assert "NOT NULL" in batches["project"]  # a batch belongs to one project
+    assert batches["project_id"].startswith("project_id UUID NOT NULL REFERENCES projects(id)")  # one project
     spend = table_columns("agent_spend")
     assert "REFERENCES" not in " ".join(spend.values())  # outlives runs and files
 
@@ -234,9 +265,9 @@ def test_the_agent_tables_have_row_level_security_no_policy_and_no_grant_but_the
         assert not re.search(rf"GRANT [^;]*\bON (TABLE )?[^;]*\b{table}\b", SCHEMA), table
     revoke = (
         "REVOKE ALL ON agent_definitions, agent_runs, agent_batches, agent_spend, agent_global_pause\n"
-        "    FROM PUBLIC, nemesis_api, chatbot_readonly;"
+        "    FROM PUBLIC, nemesis_api, nemesis_alerting;"
     )
-    revoke_sequence = "REVOKE ALL ON SEQUENCE agent_spend_id_seq FROM PUBLIC, nemesis_api, chatbot_readonly;"
+    revoke_sequence = "REVOKE ALL ON SEQUENCE agent_spend_id_seq FROM PUBLIC, nemesis_api, nemesis_alerting;"
     assert SCHEMA.index(revoke) > last_grant and SCHEMA.index(revoke_sequence) > last_grant
 
 

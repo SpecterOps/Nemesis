@@ -5,7 +5,7 @@ import json
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 from agents.definitions import AgentDefinition
@@ -16,6 +16,9 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
 from tenacity.wait import wait_none
+
+# The project a run without a database works in
+PROJECT_ID = UUID(int=0xA6E0A)
 
 
 class FakeKeys:
@@ -78,8 +81,8 @@ def claimed(defn: AgentDefinition, **fields: Any) -> ClaimedRun:
         "trigger_key": None,
         "started_by": "agents-test-starter",
         "principal_user_id": uuid4(),
-        "token_projects": None,
-        "project": None,
+        "token_project_ids": None,
+        "project_id": PROJECT_ID,
         "object_id": None,
         "finding_id": None,
         "parent_run_id": None,

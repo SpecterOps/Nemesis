@@ -94,6 +94,22 @@ def _deploy_options(f: Callable) -> Callable:
     return f
 
 
+def _service_deploy_options(f: Callable) -> Callable:
+    """_deploy_options with [ENVIRONMENT] [SERVICE]... in place of ENVIRONMENT (start, stop and clean)."""
+    f = click.option("--dry-run", is_flag=True, help="Print the docker commands without running them.")(f)
+    f = _profile_options(f)
+    f = _location_options(f)
+    f = click.argument("targets", nargs=-1, metavar="[ENVIRONMENT] [SERVICE]...")(f)
+    return f
+
+
+def _split_targets(targets: tuple[str, ...]) -> tuple[str | None, tuple[str, ...]]:
+    """The environment (the first argument, if it is one; else from the settings) and the services named after it."""
+    if targets and targets[0] in ENVIRONMENTS:
+        return targets[0], targets[1:]
+    return None, targets
+
+
 def _resolve(
     config_path: Path | None,
     project_dir: Path | None,
@@ -143,7 +159,14 @@ def _settings_env(cfg: DeploySettings) -> dict[str, str]:
     return settings_environment(cfg, os.environ, symbols_allow_from_stores=_symbols_allow_from_stores(cfg))
 
 
-def _deployment(r: Resolved, build: bool, wait: bool = False, replicas: int | None = None) -> Deployment:
+def _deployment(
+    r: Resolved,
+    build: bool,
+    wait: bool = False,
+    replicas: int | None = None,
+    services: tuple[str, ...] = (),
+    seed: bool = False,
+) -> Deployment:
     timeout = r.cfg.wait_timeout or DEFAULT_WAIT_TIMEOUT
     return Deployment(
         r.environment,
@@ -154,6 +177,8 @@ def _deployment(r: Resolved, build: bool, wait: bool = False, replicas: int | No
         enrichment_replicas=replicas,
         settings_env=_settings_env(r.cfg),
         secrets=dict(r.cfg.secrets),
+        services=services,
+        seed=seed,
     )
 
 
@@ -216,10 +241,16 @@ def _start_flags(build, wait, wait_timeout, enrichment_replicas) -> dict[str, ob
 
 
 @click.command(epilog=_EPILOG)
-@_deploy_options
+@_service_deploy_options
 @_start_options
+@click.option(
+    "--seed",
+    is_flag=True,
+    help="dev only: write an account per role, its name as its password (admin:admin, support:support, ..., "
+    "lead:lead).",
+)
 def start(
-    environment,
+    targets,
     monitoring,
     llm,
     dry_run,
@@ -229,8 +260,17 @@ def start(
     wait,
     wait_timeout,
     enrichment_replicas,
+    seed,
 ):
-    """Build (optional) and start the Nemesis services in the background."""
+    """Build (optional) and start the Nemesis services in the background.
+
+    ENVIRONMENT is dev or prod (default: from the settings).
+
+    With SERVICE names, only those services (and their companions: each one's Dapr sidecar, file-enrichment's
+    replicas) are built and (re)created; compose also starts the services they depend on, if they aren't running.
+    The others are left as they are. Example: `nemesis start prod --build frontend`.
+    """
+    environment, services = _split_targets(targets)
     r = _resolve(
         config_path,
         project_dir,
@@ -238,9 +278,12 @@ def start(
         {"monitoring": monitoring, "llm": llm},
         _start_flags(build, wait, wait_timeout, enrichment_replicas),
     )
+    if seed and r.environment != "dev":
+        raise click.UsageError("The --seed flag can only be used with 'start dev'.")
     _describe(r)
     replicas = _replicas(r)
-    _run(r, dry_run, lambda c: c.start(_deployment(r, bool(r.cfg.build), bool(r.cfg.wait), replicas=replicas)))
+    deployment = _deployment(r, bool(r.cfg.build), bool(r.cfg.wait), replicas=replicas, services=services, seed=seed)
+    _run(r, dry_run, lambda c: c.start(deployment))
 
 
 def _reject_build(ctx: click.Context, _param: click.Parameter, value: bool) -> bool:
@@ -253,23 +296,38 @@ _hidden_build = click.option("--build", is_flag=True, hidden=True, expose_value=
 
 
 @click.command(epilog=_EPILOG)
-@_deploy_options
+@_service_deploy_options
 @_hidden_build
-def stop(environment, monitoring, llm, dry_run, config_path, project_dir):
-    """Stop and remove the services (containers and networks). Use the same profiles as `start`."""
+def stop(targets, monitoring, llm, dry_run, config_path, project_dir):
+    """Stop and remove the services (containers and networks). Use the same profiles as `start`.
+
+    ENVIRONMENT is dev or prod (default: from the settings).
+
+    With SERVICE names, only those services' containers (and their companions': each one's Dapr sidecar,
+    file-enrichment's replicas).
+    """
+    environment, services = _split_targets(targets)
     r = _resolve(config_path, project_dir, environment, {"monitoring": monitoring, "llm": llm})
     _describe(r)
-    _run(r, dry_run, lambda c: c.stop(_deployment(r, False)))
+    _run(r, dry_run, lambda c: c.stop(_deployment(r, False, services=services)))
 
 
 @click.command(epilog=_EPILOG)
-@_deploy_options
+@_service_deploy_options
 @_hidden_build
-def clean(environment, monitoring, llm, dry_run, config_path, project_dir):
-    """Stop and remove the services AND delete their data volumes."""
+def clean(targets, monitoring, llm, dry_run, config_path, project_dir):
+    """Stop and remove the services AND delete their data volumes.
+
+    ENVIRONMENT is dev or prod (default: from the settings).
+
+    With SERVICE names, only those services' containers (and their companions': each one's Dapr sidecar,
+    file-enrichment's replicas) and the named volumes no other service uses, whatever its profile; a volume shared
+    with another service (scheduler_data, pii_model, ...) is kept.
+    """
+    environment, services = _split_targets(targets)
     r = _resolve(config_path, project_dir, environment, {"monitoring": monitoring, "llm": llm})
     _describe(r)
-    _run(r, dry_run, lambda c: c.clean(_deployment(r, False)))
+    _run(r, dry_run, lambda c: c.clean(_deployment(r, False, services=services)))
 
 
 @click.command(epilog=_EPILOG)

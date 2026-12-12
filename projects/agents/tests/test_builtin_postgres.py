@@ -22,8 +22,10 @@ from pg_support import (
     DSN,
     PROJECT_A,
     PROJECT_B,
+    PROJECT_NAMES,
     add_account,
     add_finding,
+    close_project,
     connect,
     needs_postgres,
     settings,
@@ -43,14 +45,18 @@ class FakeStorage:
     def __init__(self):
         self.objects: dict[UUID, bytes] = {}
         self.deleted: list[UUID] = []
+        self.projects: dict[UUID, UUID] = {}  # the project each upload was stored in
+        self.deleted_in: list[UUID] = []  # the project each deletion named
 
-    async def upload(self, data: bytes) -> UUID:
+    async def upload(self, data: bytes, *, project_id: UUID) -> UUID:
         object_id = uuid4()
         self.objects[object_id] = data
+        self.projects[object_id] = project_id
         return object_id
 
-    async def delete_object(self, object_id: UUID) -> None:
+    async def delete_object(self, object_id: UUID, *, project_id: UUID) -> None:
         self.deleted.append(object_id)
+        self.deleted_in.append(project_id)
 
 
 @pytest.fixture(autouse=True)
@@ -88,7 +94,7 @@ def runner_for(model: Model, storage: Any = None, **cfg) -> Runner:
     return Runner(connect, s, FakeKeys(), ctx, model_factory=model.factory)
 
 
-async def triage_account(conn, name: str = "triager", projects: tuple[str, ...] = (PROJECT_A, PROJECT_B)) -> UUID:
+async def triage_account(conn, name: str = "triager", projects: tuple[UUID, ...] = (PROJECT_A, PROJECT_B)) -> UUID:
     return await add_account(conn, name, projects=projects)
 
 
@@ -96,8 +102,8 @@ def validator(account_name: str = "agents-test-triager") -> AgentDefinition:
     return SEEDS["finding-validator"].model_copy(update={"service_account": account_name})
 
 
-def triage_run(defn: AgentDefinition, account: UUID, finding_id: int, project: str = PROJECT_A, **fields):
-    values = {"principal_user_id": account, "project": project, "finding_id": finding_id, "started_by": "trigger"}
+def triage_run(defn: AgentDefinition, account: UUID, finding_id: int, project_id: UUID = PROJECT_A, **fields):
+    values = {"principal_user_id": account, "project_id": project_id, "finding_id": finding_id, "started_by": "trigger"}
     return claimed(defn, **{**values, **fields})
 
 
@@ -223,7 +229,7 @@ async def add_triage(conn, finding_id: int, value: str, *, automated=True, actio
     if action_agent is not False:
         cur = await conn.execute(
             "INSERT INTO mcp_actions (tool_name, arguments, summary, user_id, username, principal_kind, "
-            "credential_kind, project, policy, status, agent_name) VALUES ('triage_finding', '{}', 's', %s, 'u', "
+            "credential_kind, project_id, policy, status, agent_name) VALUES ('triage_finding', '{}', 's', %s, 'u', "
             "'user', 'api', %s, 'auto', 'executed', %s) RETURNING id",
             (uuid4(), PROJECT_A, action_agent),
         )
@@ -288,7 +294,7 @@ async def test_consensus_reads_each_findings_latest_triage(world):
     assert row["value"] == "false_positive"
 
 
-async def queue_triage(conn, defn, account, finding_id, project=PROJECT_A):
+async def queue_triage(conn, defn, account, finding_id, project_id=PROJECT_A):
     return (
         await runs.create_run(
             conn,
@@ -296,8 +302,8 @@ async def queue_triage(conn, defn, account, finding_id, project=PROJECT_A):
             settings(),
             started_by="trigger",
             principal_user_id=account,
-            token_projects=None,
-            project=project,
+            token_project_ids=None,
+            project_id=project_id,
             input={"finding_id": finding_id},
             finding_id=finding_id,
             trigger_type="finding",
@@ -364,6 +370,40 @@ async def test_a_refused_triage_writes_nothing(world):
     assert model.calls == 0 and await triage_rows(world.conn, world.finding_a) == []
 
 
+async def test_a_queued_triage_lands_its_row_in_the_findings_project(world):
+    account = await triage_account(world.conn)
+    defn = validator()
+    await store_builtin(world.conn, defn)
+    run_id = await queue_triage(world.conn, defn, account, world.finding_b, project_id=PROJECT_B)
+    await run_through_worker(runner_for(Model(lambda n, info: TRIAGE)))
+    cur = await world.conn.execute("SELECT status, error FROM agent_runs WHERE id = %s", (run_id,))
+    assert tuple(await cur.fetchone()) == ("succeeded", None)
+    cur = await world.conn.execute(
+        "SELECT finding_id, project_id, value, username FROM findings_triage_history WHERE automated"
+    )
+    assert [tuple(r) for r in await cur.fetchall()] == [
+        (world.finding_b, PROJECT_B, "true_positive", "agents-test-triager")
+    ]
+
+
+async def test_a_triage_queued_before_its_project_closed_is_refused_and_triages_nothing(world):
+    account = await triage_account(world.conn)
+    defn = validator()
+    await store_builtin(world.conn, defn)
+    run_id = await queue_triage(world.conn, defn, account, world.finding_a)
+    await close_project(world.conn, PROJECT_A)
+    model = Model(lambda n, info: TRIAGE)
+    await run_through_worker(runner_for(model))
+    cur = await world.conn.execute("SELECT status, error_kind, error FROM agent_runs WHERE id = %s", (run_id,))
+    status, kind, error = await cur.fetchone()
+    assert (status, kind, model.calls) == ("failed", "internal", 0) and "the project is closed" in error
+    cur = await world.conn.execute(
+        "SELECT count(*) FROM findings_triage_history WHERE finding_id = %s AND value <> 'not_triaged'",
+        (world.finding_a,),
+    )
+    assert await cur.fetchone() == (0,)
+
+
 async def test_a_cancelled_or_skipped_run_gets_no_failure_row(world):
     runner = runner_for(Model())
     run = triage_run(validator(), uuid4(), world.finding_a)
@@ -397,7 +437,7 @@ async def test_the_trigger_triages_only_the_projects_the_account_reaches(world):
     await store_builtin(world.conn, validator())
     created = await Dispatcher(connect, settings()).dispatch_once()
     assert created == {"finding-validator": 1}
-    cur = await world.conn.execute("SELECT finding_id, project, started_by FROM agent_runs")
+    cur = await world.conn.execute("SELECT finding_id, project_id, started_by FROM agent_runs")
     assert [tuple(r) for r in await cur.fetchall()] == [(world.finding_a, PROJECT_A, "trigger")]
 
 
@@ -418,7 +458,7 @@ async def test_the_trigger_skips_a_finding_with_any_triage_history_and_excluded_
 
 async def test_the_summarizer_writes_todays_transform_and_replaces_its_earlier_one(world, text, storage):
     defn = SEEDS["text-summarizer"]
-    run = claimed(defn, principal_user_id=world.alice, project=PROJECT_A, object_id=world.file_a)
+    run = claimed(defn, principal_user_id=world.alice, project_id=PROJECT_A, object_id=world.file_a)
     model = Model(lambda n, info: {"summary": "# Summary one"})
     assert (await runner_for(model, storage).execute(run)).status == runs.SUCCEEDED
     assert model.prompts()[0].startswith("Please summarize this text:\n\n")
@@ -431,10 +471,37 @@ async def test_the_summarizer_writes_todays_transform_and_replaces_its_earlier_o
         "default_display": True,
     }
     assert storage.objects[first] == b"# Summary one"
+    assert storage.projects[first] == PROJECT_A  # stored in the run's project
+    cur = await world.conn.execute("SELECT project_id FROM transforms WHERE object_id = %s", (world.file_a,))
+    assert await cur.fetchone() == (PROJECT_A,)
 
     await runner_for(Model(lambda n, info: {"summary": "# Summary two"}), storage).execute(run)
     [(_, second, _, _)] = await transforms(world.conn, world.file_a)  # one, not two
     assert storage.objects[second] == b"# Summary two" and storage.deleted == [first]
+    assert storage.projects[second] == PROJECT_A and storage.deleted_in == [PROJECT_A]
+
+
+async def test_a_run_in_another_project_stores_its_transform_there_and_is_told_that_projects_name(world, text, storage):
+    defn = SEEDS["text-summarizer"].model_copy(update={"prompt_template": "Summarize for {project}:\n\n{content}"})
+    await store_builtin(world.conn, defn)
+    created = await runs.create_run(
+        world.conn,
+        defn,
+        settings(),
+        started_by="agents-test-bob",
+        principal_user_id=world.bob,
+        token_project_ids=None,
+        project_id=PROJECT_B,
+        input={},
+        object_id=world.file_b,
+    )
+    model = Model(lambda n, info: {"summary": "s"})
+    await run_through_worker(runner_for(model, storage))
+    cur = await world.conn.execute("SELECT status, error FROM agent_runs WHERE id = %s", (created.run_id,))
+    assert tuple(await cur.fetchone()) == ("succeeded", None)
+    assert model.prompts()[0].startswith(f"Summarize for {PROJECT_NAMES[PROJECT_B]}:")  # the name, not the id
+    [(_, oid, _, _)] = await transforms(world.conn, world.file_b)
+    assert storage.projects == {oid: PROJECT_B} and await transforms(world.conn, world.file_a) == []
 
 
 async def test_a_long_text_is_summarized_piece_by_piece_then_combined(world, text, storage):
@@ -442,7 +509,7 @@ async def test_a_long_text_is_summarized_piece_by_piece_then_combined(world, tex
     defn = SEEDS["text-summarizer"].model_copy(update={"chunking": Chunking(mode="map_reduce", chunk_chars=1000)})
     model = Model(lambda n, info: {"summary": f"part {n}"})
     outcome = await runner_for(model, storage).execute(
-        claimed(defn, principal_user_id=world.alice, project=PROJECT_A, object_id=world.file_a)
+        claimed(defn, principal_user_id=world.alice, project_id=PROJECT_A, object_id=world.file_a)
     )
     assert outcome.status == runs.SUCCEEDED and model.calls == 4  # three pieces and the combine call
     [(_, oid, _, _)] = await transforms(world.conn, world.file_a)
@@ -454,7 +521,7 @@ async def test_a_file_without_text_is_skipped_without_a_call(world, text, storag
     text["text"] = ""
     model = Model()
     outcome = await runner_for(model, storage).execute(
-        claimed(SEEDS[agent], principal_user_id=world.alice, project=PROJECT_A, object_id=world.file_a)
+        claimed(SEEDS[agent], principal_user_id=world.alice, project_id=PROJECT_A, object_id=world.file_a)
     )
     assert (outcome.status, model.calls, await transforms(world.conn, world.file_a)) == (runs.SKIPPED, 0, [])
 
@@ -464,7 +531,7 @@ async def test_storage_down_is_transient_not_no_text(world, text, storage, agent
     text["text"] = task_io.TextUnavailable("s3 down")
     model = Model()
     outcome = await runner_for(model, storage).execute(
-        claimed(SEEDS[agent], principal_user_id=world.alice, project=PROJECT_A, object_id=world.file_a)
+        claimed(SEEDS[agent], principal_user_id=world.alice, project_id=PROJECT_A, object_id=world.file_a)
     )
     assert (outcome.status, outcome.error_kind, model.calls) == (runs.FAILED, limits.TRANSIENT, 0)
 
@@ -474,7 +541,7 @@ async def test_a_model_that_is_unavailable_or_answers_malformed_writes_nothing(w
     def unavailable(n, info):
         raise ModelHTTPError(503, "default")
 
-    fields = {"object_id": world.file_a, "project": PROJECT_A}
+    fields = {"object_id": world.file_a, "project_id": PROJECT_A}
     run_input = {}
     if agent == "report-synthesizer":
         fields = {}
@@ -498,7 +565,7 @@ async def test_the_translator_writes_one_transform_per_language(world, text, sto
         return claimed(
             defn,
             principal_user_id=world.alice,
-            project=PROJECT_A,
+            project_id=PROJECT_A,
             object_id=world.file_a,
             input={"target_language": language},
         )
@@ -538,7 +605,7 @@ async def test_a_long_text_is_translated_piece_by_piece_in_order(world, text, st
     defn = SEEDS["translator"].model_copy(update={"chunking": Chunking(mode="map", chunk_chars=1000)})
     model = Model(lambda n, info: {"translated_text": f"[{n}]"})
     await runner_for(model, storage).execute(
-        claimed(defn, principal_user_id=world.alice, project=PROJECT_A, object_id=world.file_a)
+        claimed(defn, principal_user_id=world.alice, project_id=PROJECT_A, object_id=world.file_a)
     )
     [(_, oid, metadata, _)] = await transforms(world.conn, world.file_a)
     assert model.calls == 3 and storage.objects[oid].decode().split() == ["[1]", "[2]", "[3]"]
@@ -561,7 +628,7 @@ async def test_the_credential_analyzer_writes_todays_transform_and_finding(world
     found = {"credentials": [{"credential": "hunter2", "context": "password=hunter2"}]}
     model = Model(lambda n, info: found)
     run = claimed(
-        SEEDS["credential-analyzer"], principal_user_id=world.alice, project=PROJECT_A, object_id=world.file_a
+        SEEDS["credential-analyzer"], principal_user_id=world.alice, project_id=PROJECT_A, object_id=world.file_a
     )
     try:
         assert (await runner_for(model, storage).execute(run)).status == runs.SUCCEEDED
@@ -574,7 +641,13 @@ async def test_the_credential_analyzer_writes_todays_transform_and_finding(world
         assert report == builtin.credentials_to_markdown(
             [builtin.CredentialWithContext(credential="hunter2", context="password=hunter2")]
         )
+        assert storage.projects == {oid: PROJECT_A}
         [finding] = await llm_findings(world.conn, world.file_a)
+        cur = await world.conn.execute(
+            "SELECT project_id FROM findings WHERE object_id = %s AND finding_name = 'llm_extracted_credentials'",
+            (world.file_a,),
+        )
+        assert await cur.fetchone() == (PROJECT_A,)  # the finding is the run's project's
         assert finding[:5] == ("credential", "llm_extracted_credentials", "ai_agent", "credential_analyzer", 8)
         assert finding[5] == found
         assert finding[6] == [{"type": "finding_summary", "object_id": None, "metadata": {"summary": report}}]
@@ -595,7 +668,7 @@ async def test_the_credential_analyzer_writes_todays_transform_and_finding(world
 
 async def test_no_credentials_writes_the_report_and_no_finding(world, text, storage):
     run = claimed(
-        SEEDS["credential-analyzer"], principal_user_id=world.alice, project=PROJECT_A, object_id=world.file_a
+        SEEDS["credential-analyzer"], principal_user_id=world.alice, project_id=PROJECT_A, object_id=world.file_a
     )
     await runner_for(Model(lambda n, info: {"credentials": []}), storage).execute(run)
     [(_, oid, _, _)] = await transforms(world.conn, world.file_a)
@@ -679,8 +752,8 @@ async def test_the_runtime_seeds_starts_runs_and_stops(world, text, storage):
                 rt.settings,
                 started_by="agents-test-alice",
                 principal_user_id=world.alice,
-                token_projects=None,
-                project=PROJECT_A,
+                token_project_ids=None,
+                project_id=PROJECT_A,
                 input={},
                 object_id=world.file_a,
             )

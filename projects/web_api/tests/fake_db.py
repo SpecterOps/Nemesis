@@ -47,6 +47,11 @@ class FakePool:
             def cursor(self):
                 return pool.cursor_obj
 
+            @contextmanager
+            def transaction(self):
+                """A savepoint: nothing to keep or undo here."""
+                yield
+
         yield _Conn()
 
     @property

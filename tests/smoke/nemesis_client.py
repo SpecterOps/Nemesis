@@ -17,6 +17,7 @@ import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -92,19 +93,24 @@ class NemesisClient:
     def health(self) -> dict:
         return self._api("GET", "/system/health").json()
 
-    def create_project(self, name: str) -> None:
-        """Data can only be submitted to a project that exists."""
-        self._api("POST", "/projects", json={"name": name, "description": "End-to-end smoke test run"})
+    def create_project(self, name: str) -> str:
+        """Data can only be submitted to a project that exists. Returns the new project's id."""
+        ends_at = (datetime.now(UTC) + timedelta(days=1)).isoformat()
+        response = self._api(
+            "POST", "/projects", json={"name": name, "description": "End-to-end smoke test run", "ends_at": ends_at}
+        )
+        return response.json()["id"]
 
-    def archive_project(self, name: str) -> None:
-        """A project that holds data can't be deleted; archived, it takes no more."""
-        self._api("PATCH", f"/projects/{name}", json={"archived": True})
+    def expunge_project(self, project_id: str, name: str) -> None:
+        """A project that holds data can't be deleted; its data is deleted by housekeeping's next run. The request
+        names the project by id and confirms it by name."""
+        self._api("POST", f"/projects/{project_id}/expunge", json={"confirm_name": name})
 
-    def upload(self, data: bytes, filename: str, project: str, path: str | None = None) -> str:
+    def upload(self, data: bytes, filename: str, project_id: str, path: str | None = None) -> str:
         metadata = {
             "agent_id": "smoke-test",
             "source": "host://smoke-test",
-            "project": project,
+            "project_id": project_id,
             "path": path or f"C:/smoke/{filename}",
         }
         response = self._api(
@@ -118,9 +124,6 @@ class NemesisClient:
     def run_enrichment(self, module: str, object_id: str) -> dict:
         """Run a module on demand, as the UI does for manual enrichments like container_contents."""
         return self._api("POST", f"/enrichments/{module}", json={"object_id": object_id}, timeout=120.0).json()
-
-    def reload_yara(self) -> None:
-        self._api("POST", "/system/yara/reload")
 
     # Hasura -----------------------------------------------------------------------------------------------------------
 
@@ -198,6 +201,17 @@ class NemesisClient:
                }""",
             {"name": name, "content": content},
         )
+
+    def yara_rule_compile_error(self, name: str) -> str | None:
+        """The error file enrichment recorded for the rule when it last compiled the rules (None: it compiles)."""
+        data = self.graphql(
+            "query($name: String!) { yara_rules_by_pk(name: $name) { compile_error } }",
+            {"name": name},
+        )
+        rule = data["yara_rules_by_pk"]
+        if rule is None:
+            raise SmokeError(f"no yara rule named {name}")
+        return rule["compile_error"]
 
     def disable_yara_rule(self, name: str) -> None:
         # The UI's Hasura role can insert and update rules but not delete them, so the rule is disabled instead.

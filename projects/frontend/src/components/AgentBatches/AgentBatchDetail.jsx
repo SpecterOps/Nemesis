@@ -10,6 +10,7 @@ import { runPagePath } from '@/components/AgentRuns/agentRunModel.js';
 import { findingHref } from '@/components/McpActions/actionModel.js';
 import ErrorNotice, { noticeActionClass } from '@/components/shared/ErrorNotice';
 import { LoadingState } from '@/components/shared/LoadingSpinner';
+import ProjectName from '@/components/shared/ProjectName';
 import { apiJson } from '@/utils/api';
 import { reportFailure } from '@/utils/failure';
 
@@ -132,7 +133,7 @@ const BatchView = ({ batchId }) => {
           <Field label="Progress"><BatchProgress runs={batch.runs} /></Field>
           <Field label="Agent">{batch.agent_name}</Field>
           <Field label="Started by">{batch.started_by}</Field>
-          <Field label="Project">{batch.project}</Field>
+          <Field label="Project"><ProjectName id={batch.project_id} /></Field>
           <Field label="Started">{formatDate(batch.created_at)}</Field>
           <Field label="Selection">{selectionText(batch.selection)}</Field>
           <Field label="Runs">

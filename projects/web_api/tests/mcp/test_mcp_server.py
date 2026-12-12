@@ -6,7 +6,7 @@ import json
 
 import httpx
 import pytest
-from auth_helpers import make_principal
+from auth_helpers import ALPHA_PROJECT_ID, make_principal
 from common.auth.deps import ACTIVE_PROJECT_HEADER, caller
 from common.auth.permissions import Permission
 from fastapi.testclient import TestClient
@@ -42,7 +42,7 @@ PHASE_1_TOOLS = {
     "get_finding",
     "search_extracted_data",
 }
-READER = make_principal(Permission.FILES_READ, username="reader")
+READER = make_principal(Permission.FILES_LIST, Permission.FILES_VIEW, username="reader")
 NOBODY = make_principal(username="nobody")  # signed in, no permissions
 EVERYTHING = make_principal(*Permission, username="admin")
 
@@ -56,8 +56,14 @@ def tokens(monkeypatch):
 def test_tools(monkeypatch):
     """Two tools that exist only in these tests: `probe` (files:Read) reports who it runs as; `secret` needs
     credentials:Read. Returns the bodies' call log."""
-    monkeypatch.setitem(policy.TOOLS, "probe", ToolPolicy(ToolKind.READ, frozenset({Permission.FILES_READ})))
-    monkeypatch.setitem(policy.TOOLS, "secret", ToolPolicy(ToolKind.READ, frozenset({Permission.CREDENTIALS_READ})))
+    monkeypatch.setitem(
+        policy.TOOLS, "probe", ToolPolicy(ToolKind.READ, frozenset({Permission.FILES_LIST, Permission.FILES_VIEW}))
+    )
+    monkeypatch.setitem(
+        policy.TOOLS,
+        "secret",
+        ToolPolicy(ToolKind.READ, frozenset({Permission.CREDENTIALS_VIEW_DPAPI, Permission.CREDENTIALS_VIEW_CHROMIUM})),
+    )
     ran: list[str] = []
 
     async def probe(ctx: Context, delay: float = 0.0) -> str:
@@ -72,7 +78,7 @@ def test_tools(monkeypatch):
                 "state": ctx.request_context.request.state.principal.username,
                 "mcp_caller": current_caller().principal.username,
                 "label": current_caller().client_label,
-                "active_project": caller().active_project,
+                "active_project_id": str(caller().active_project_id),
             }
         )
 
@@ -155,7 +161,12 @@ def tools_for(principal) -> set[str]:
 
 @pytest.mark.parametrize(
     "principal",
-    [NOBODY, READER, make_principal(Permission.CREDENTIALS_READ), EVERYTHING],
+    [
+        NOBODY,
+        READER,
+        make_principal(Permission.CREDENTIALS_VIEW_DPAPI, Permission.CREDENTIALS_VIEW_CHROMIUM),
+        EVERYTHING,
+    ],
     ids=["no-permissions", "files-read", "credentials-read", "everything"],
 )
 def test_the_tool_list_holds_only_what_the_caller_may_call(client, tokens, test_tools, principal):
@@ -165,9 +176,9 @@ def test_the_tool_list_holds_only_what_the_caller_may_call(client, tokens, test_
         assert listed == set()
     elif principal is READER:
         # exactly the tools whose permissions files:Read alone satisfies
-        assert listed == {n for n in PHASE_1_TOOLS if policy.TOOLS[n].permissions <= {Permission.FILES_READ}} | {
-            "probe"
-        }
+        assert listed == {
+            n for n in PHASE_1_TOOLS if policy.TOOLS[n].permissions <= {Permission.FILES_LIST, Permission.FILES_VIEW}
+        } | {"probe"}
         assert "search_findings" not in listed and "get_finding" not in listed and "secret" not in listed
     elif principal is EVERYTHING:
         assert listed == PHASE_1_TOOLS | {"probe", "secret"}
@@ -258,13 +269,15 @@ def test_get_reference_refuses_an_unknown_or_missing_topic(client, tokens, argum
 
 
 def test_the_caller_reaches_the_handler_its_worker_threads_and_the_request_state(client, tokens):
-    token = tokens.issue(READER)
+    token = tokens.issue(
+        make_principal(Permission.FILES_LIST, Permission.FILES_VIEW, username="reader", projects=(ALPHA_PROJECT_ID,))
+    )
     text, error = text_of(
         post(
             client,
             call("probe"),
             token,
-            **{CLIENT_LABEL_HEADER: "claude-code", ACTIVE_PROJECT_HEADER: "alpha%20one"},
+            **{CLIENT_LABEL_HEADER: "claude-code", ACTIVE_PROJECT_HEADER: str(ALPHA_PROJECT_ID)},
         )
     )
     assert not error
@@ -275,7 +288,7 @@ def test_the_caller_reaches_the_handler_its_worker_threads_and_the_request_state
         "state": "reader",
         "mcp_caller": "reader",
         "label": "claude-code",
-        "active_project": "alpha one",
+        "active_project_id": str(ALPHA_PROJECT_ID),
     }
 
 
@@ -285,8 +298,8 @@ def test_a_malformed_client_label_is_not_recorded(client, tokens):
 
 
 def test_concurrent_requests_each_see_their_own_caller(tokens, test_tools):
-    alice = make_principal(Permission.FILES_READ, username="alice")
-    bob = make_principal(Permission.FILES_READ, username="bob")
+    alice = make_principal(Permission.FILES_LIST, Permission.FILES_VIEW, username="alice")
+    bob = make_principal(Permission.FILES_LIST, Permission.FILES_VIEW, username="bob")
     app, server = build_app(test_tools[0])
 
     async def run() -> list[dict]:

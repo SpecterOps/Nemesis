@@ -57,7 +57,8 @@ def mount_sources(compose_text: str) -> list[str]:
 
 
 def tracked_files(repo: Path) -> dict[str, int]:
-    """Every file git tracks in REPO, with its mode (0o755 or 0o644)."""
+    """Every file git tracks in REPO, with its mode (0o755 or 0o644). A tracked file deleted in the checkout (a
+    deletion not committed yet) is left out: the bundle is the checkout as it is."""
     try:
         out = subprocess.run(
             ["git", "-C", str(repo), "ls-files", "-s", "-z"], check=True, capture_output=True
@@ -68,7 +69,7 @@ def tracked_files(repo: Path) -> dict[str, int]:
     for entry in filter(None, out.split("\0")):
         meta, path = entry.split("\t", 1)
         mode = meta.split()[0]
-        if mode in ("100644", "100755"):  # skip symlinks and submodules
+        if mode in ("100644", "100755") and (repo / path).is_file():  # skip symlinks and submodules
             files[path] = 0o755 if mode == "100755" else 0o644
     return files
 

@@ -1,11 +1,11 @@
 // src/components/FileUpload/FileUpload.tsx
 import { apiFetch } from '@/utils/api';
-import Tooltip from '@/components/shared/Tooltip2';
 import { useActiveProjectOpen } from '@/components/shared/ProjectSelect';
 import { useUser } from '@/contexts/UserContext';
-import { AlertTriangle, Clock, FileText, HelpCircle, Loader2, X, MapPin, FolderArchive } from 'lucide-react';
+import { closedReason } from '@/utils/projectLifecycle';
+import { AlertTriangle, FileText, Loader2, X, MapPin, FolderArchive, Upload } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import { folderCompressor, CompressionProgress } from '@/utils/FolderCompressor';
 
 interface UploadResponse {
@@ -24,78 +24,29 @@ interface FileUploadStatus {
   compressionProgress?: CompressionProgress;
 }
 
-// Custom hook for updating expiration time
-const useExpirationTime = (dataExpirationDate: string | null, dataExpirationDays: string | null) => {
-  const [expirationTime, setExpirationTime] = useState<string>('Not set');
-
-  useEffect(() => {
-    const updateExpiration = () => {
-      if (dataExpirationDate) {
-        setExpirationTime(new Date(dataExpirationDate).toLocaleString());
-        return;
-      }
-
-      if (dataExpirationDays) {
-        const date = new Date();
-        date.setDate(date.getDate() + parseInt(dataExpirationDays));
-        setExpirationTime(date.toLocaleString());
-      }
-    };
-
-    updateExpiration();
-
-    let interval: NodeJS.Timeout | null = null;
-    if (dataExpirationDays) {
-      interval = setInterval(updateExpiration, 1000);
-    }
-
-    return () => {
-      if (interval) {
-        clearInterval(interval);
-      }
-    };
-  }, [dataExpirationDate, dataExpirationDays]);
-
-  return expirationTime;
-};
-
 const InputField: React.FC<{
   icon: React.FC<any>;
   label: string;
-  required?: boolean;
   value: string;
-  onChange?: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  onChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
   placeholder?: string;
-  type?: string;
-  tooltip?: string;
-  readOnly?: boolean;
-}> = ({ icon: Icon, label, required, value, onChange, placeholder, type = "text", tooltip, readOnly }) => (
+}> = ({ icon: Icon, label, value, onChange, placeholder }) => (
   <div>
     <div className="flex items-center gap-2 mb-1">
       <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-        {label} {required && <span className="text-red-500">*</span>}
+        {label}
       </label>
-      {tooltip && (
-        // Shared tooltip: rendered outside the form so it's never clipped, wraps long text, and opens on keyboard focus
-        <Tooltip content={tooltip} side="top" align="start" maxWidth="sm">
-          <button type="button" aria-label={`About ${label}`} className="rounded text-gray-400 hover:text-gray-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500 cursor-help">
-            <HelpCircle className="h-4 w-4" />
-          </button>
-        </Tooltip>
-      )}
     </div>
     <div className="relative">
       <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
         <Icon className="h-5 w-5 text-gray-400" />
       </div>
       <input
-        type={type}
+        type="text"
         value={value}
         onChange={onChange}
-        className={`w-full pl-10 pr-3 py-2 border rounded-md dark:bg-gray-800 dark:border-gray-600 dark:text-gray-200 focus:outline-none ${!readOnly && "focus:ring-2 focus:ring-blue-500"} ${readOnly && "bg-gray-100 dark:bg-gray-700"}`}
+        className="w-full pl-10 pr-3 py-2 border rounded-md dark:bg-gray-800 dark:border-gray-600 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
         placeholder={placeholder}
-        required={required}
-        readOnly={readOnly}
       />
     </div>
   </div>
@@ -104,7 +55,9 @@ const InputField: React.FC<{
 const FileListItem: React.FC<{
   fileStatus: FileUploadStatus;
   onRemove: () => void;
-}> = ({ fileStatus, onRemove }) => {
+  // Whether the user can open the uploaded file (files:List)
+  canOpen: boolean;
+}> = ({ fileStatus, onRemove, canOpen }) => {
   const { file, status, progress, error, isFolder, folderName, compressionProgress, objectId } = fileStatus;
 
   const getStatusIcon = () => {
@@ -209,7 +162,7 @@ const FileListItem: React.FC<{
           )}
         </div>
       </div>
-      {status === 'success' && objectId && (
+      {status === 'success' && objectId && canOpen && (
         <Link
           to={`/files/${objectId}`}
           className="ml-2 text-sm text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap"
@@ -232,9 +185,10 @@ const FileListItem: React.FC<{
 };
 
 const FileUpload: React.FC = () => {
-  const { username, project: activeProject, projectsLoaded, dataExpirationDays, dataExpirationDate } = useUser();
-  // New files go to the active project; nothing can be uploaded while it is archived
-  const project = useActiveProjectOpen() ? activeProject : '';
+  const { username, projectId: activeProjectId, activeProject, projectsLoaded, can } = useUser();
+  // New files go to the active project; nothing can be uploaded once it has ended
+  const projectId = useActiveProjectOpen() ? activeProjectId : '';
+  const closed = projectId ? undefined : activeProject;
   const [fileStatuses, setFileStatuses] = useState<FileUploadStatus[]>([]);
   const [filePath, setFilePath] = useState('');
   const [source, setSource] = useState('');
@@ -247,8 +201,6 @@ const FileUpload: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
   const [successCount, setSuccessCount] = useState(0);
-
-  const expirationTime = useExpirationTime(dataExpirationDate, dataExpirationDays);
 
   const getFormattedPath = (basePath: string, fileName: string): string => {
     if (!basePath) return fileName;
@@ -424,15 +376,6 @@ const FileUpload: React.FC = () => {
         i === index ? { ...fs, file: compressedFile, status: 'uploading', progress: 0 } : fs
       ));
 
-      // Prepare expiration
-      let expiration: Date;
-      if (dataExpirationDate) {
-        expiration = new Date(dataExpirationDate);
-      } else {
-        expiration = new Date();
-        expiration.setDate(expiration.getDate() + parseInt(dataExpirationDays));
-      }
-
       // Prepare form data for regular file upload
       const formData = new FormData();
       formData.append('file', compressedFile);
@@ -441,9 +384,8 @@ const FileUpload: React.FC = () => {
       const metadata = {
         agent_id: username,
         source: finalSource,
-        project,
+        project_id: projectId,
         timestamp: new Date().toISOString(),
-        expiration: expiration.toISOString(),
         path: getFormattedPath(filePath, `${folderName}.zip`)
       };
 
@@ -514,14 +456,6 @@ const FileUpload: React.FC = () => {
     ));
 
     try {
-      let expiration: Date;
-      if (dataExpirationDate) {
-        expiration = new Date(dataExpirationDate);
-      } else {
-        expiration = new Date();
-        expiration.setDate(expiration.getDate() + parseInt(dataExpirationDays));
-      }
-
       const formData = new FormData();
       formData.append('file', file);
 
@@ -529,9 +463,8 @@ const FileUpload: React.FC = () => {
       const metadata = {
         agent_id: username,
         source: finalSource,
-        project,
+        project_id: projectId,
         timestamp: new Date().toISOString(),
-        expiration: expiration.toISOString(),
         path: getFormattedPath(filePath, file.name)
       };
 
@@ -590,7 +523,7 @@ const FileUpload: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (fileStatuses.length === 0 || !project) {
+    if (fileStatuses.length === 0 || !projectId) {
       setError('Please select files and fill in all required fields');
       return;
     }
@@ -627,11 +560,8 @@ const FileUpload: React.FC = () => {
           <h2 className="text-2xl font-semibold text-gray-900 dark:text-gray-100">
             Upload Files
           </h2>
-          <p className="text-gray-600 dark:text-gray-400 mt-1">
-            <strong>Note:</strong> <em>ZIPs/containers are not auto-extracted, but this can be triggered when analyzing the file.</em>
-          </p>
-          <p className="text-sm text-gray-600 dark:text-gray-400 mt-2">
-            You can upload data into Nemesis using its CLI, C2 connectors, or its API. See{' '}
+          <p className="text-sm text-gray-600 dark:text-gray-400 mt-1">
+            Upload data into Nemesis here or using its CLI, C2 connectors, or its API (see{' '}
             <a
               href="https://specterops.github.io/Nemesis/usage_guide/#data-ingestion"
               target="_blank"
@@ -639,8 +569,10 @@ const FileUpload: React.FC = () => {
               className="text-blue-600 dark:text-blue-400 hover:underline"
             >
               Data Ingestion
-            </a>{' '}
-            for details.
+            </a>).
+          </p>
+          <p className="text-sm text-gray-600 dark:text-gray-400 mt-2">
+            <strong>Note:</strong> <em>ZIPs/containers are not auto-extracted, but this can be triggered when analyzing the file.</em>
           </p>
         </div>
 
@@ -660,17 +592,26 @@ const FileUpload: React.FC = () => {
               <FolderArchive className="w-12 h-12 text-gray-400 dark:text-gray-500" />
             </div>
             <div className="text-gray-600 dark:text-gray-400">
-              <p className="mb-2">Drag and drop files or folders here, or</p>
-              <label className="cursor-pointer text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300">
-                <span>browse for files</span>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  onChange={handleFileSelect}
-                  className="hidden"
-                />
-              </label>
+              <p className="mb-3">Drag and drop files or folders here, or</p>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={projectsLoaded && !projectId}
+                className="inline-flex items-center gap-2 px-6 py-3 rounded-md text-base font-medium bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <Upload className="w-5 h-5" aria-hidden="true" />
+                Browse for files
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                disabled={projectsLoaded && !projectId}
+                onChange={handleFileSelect}
+                className="hidden"
+                aria-hidden="true"
+                tabIndex={-1}
+              />
               <div className="mt-3 text-xs text-gray-500 dark:text-gray-500">
                 <p>• Files: Max 100MB each</p>
                 <p>• Folders: Max 500MB uncompressed, 100MB compressed</p>
@@ -701,6 +642,7 @@ const FileUpload: React.FC = () => {
                     key={`${fileStatus.file.name}-${index}`}
                     fileStatus={fileStatus}
                     onRemove={() => removeFile(index)}
+                    canOpen={can('files:List')}
                   />
                 ))}
               </div>
@@ -753,20 +695,12 @@ const FileUpload: React.FC = () => {
                 </div>
               </div>
             </div>
-
-            <InputField
-              icon={Clock}
-              label="Expiration Time"
-              value={expirationTime}
-              tooltip="Date when the data expires and Nemesis will delete it (configurable on the Settings page)."
-              readOnly
-            />
           </div>
 
-          {/* Files go to the active project; say why nothing can be uploaded when there is none open */}
-          {projectsLoaded && !project && (
-            <p className="text-sm text-amber-700 dark:text-amber-400">
-              {activeProject ? 'The active project is archived and takes no new data.' : 'You have no project to upload to.'}
+          {/* Files go to the active project; say why nothing can be uploaded when it takes no data or there is none */}
+          {projectsLoaded && !projectId && (
+            <p role="status" className="text-sm text-amber-700 dark:text-amber-400">
+              {closed ? closedReason(closed) : 'You have no project to upload to.'}
             </p>
           )}
 
@@ -788,9 +722,9 @@ const FileUpload: React.FC = () => {
           ) : (
             <button
               type="submit"
-              disabled={isUploading || pendingFiles.length === 0 || !project}
+              disabled={isUploading || pendingFiles.length === 0 || !projectId}
               className={`w-full py-2 px-4 rounded-md text-white font-medium transition-colors ${
-                isUploading || pendingFiles.length === 0 || !project
+                isUploading || pendingFiles.length === 0 || !projectId
                   ? 'bg-gray-400 dark:bg-gray-600 cursor-not-allowed'
                   : 'bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600'
               }`}

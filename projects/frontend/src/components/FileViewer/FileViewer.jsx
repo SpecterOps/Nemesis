@@ -1,5 +1,5 @@
 import { useFeatures } from '@/hooks/useFeatures';
-import { apiFetch, apiJson, downloadFile, httpError, openTextInNewTab } from '@/utils/api';
+import { apiFetch, apiJson, downloadFile, fileSaveUrl, httpError, openTextInNewTab } from '@/utils/api';
 import { getHasuraWsClient } from '@/utils/hasura';
 import MarkdownRenderer from '@/components/shared/MarkdownRenderer';
 import {
@@ -10,7 +10,6 @@ import {
 } from "@/components/ui/card";
 import Dialog from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { useAuth } from '@/contexts/AuthContext';
 import { useUser } from '@/contexts/UserContext';
 import { cachedFetch } from '@/utils/fileCache';
 import { Archive, ArrowLeft, Database, Download, Eye, File, FileText, Image } from 'lucide-react';
@@ -39,6 +38,7 @@ import { createEnrichmentTabs, enrichmentIdFromTab } from './enrichmentTabs';
 import { initialFileTab } from './initialFileTab';
 import { runPagePath } from '@/components/AgentRuns/agentRunModel.js';
 import { NO_RUNS, agentButtonLabel, agentRunStatus, offersAgentRun, startAgentRun } from './agentRuns';
+import AssistantsWarning from '@/components/shared/AssistantsWarning';
 import { useFileAgentRuns } from './useFileAgentRuns';
 import { transformDisplayType } from './transformDisplay';
 import { EncodingSelect } from './StatusBar';
@@ -75,7 +75,7 @@ const DERIVED_TRANSFORMS_SELECTION = `
 /**
  * The files_enriched row the viewer loads (with the derived files' transforms merged into `transforms`). Only the
  * fields read here are listed.
- * @typedef {{object_id: string, source: string, project: string, path: string, file_name: string, size: number,
+ * @typedef {{object_id: string, source: string, project_id: string, project?: {name: string} | null, path: string, file_name: string, size: number,
  *   magic_type: string | null, mime_type: string | null, is_plaintext: boolean, is_container: boolean,
  *   updated_at: string, transforms: Transform[],
  *   enrichments: Array<{enrichment_id: number, module_name: string, created_at?: string}>,
@@ -254,7 +254,14 @@ const FileViewer = () => {
   const [isContentTruncated, setIsContentTruncated] = useState(false);
   const fileContentRef = useRef(/** @type {HTMLDivElement | null} */ (null));
   const [transformData, setTransformData] = useState(/** @type {Record<string, TransformTab>} */ ({}));
-  const { username } = useUser();
+  const { username, can, activeProject } = useUser();
+  // What the user may do with the file in the active project: each control shows only with its permission
+  const canMarkViewed = can('files:MarkViewed');
+  // Viewing the content (inline, with its transforms and previews) takes files:View; saving it to disk files:Download
+  const canView = can('files:View');
+  const canDownload = can('files:Download');
+  const canRunEnrichment = can('files:RunEnrichment');
+  const canListFindings = can('findings:List');
   // Container extraction request: idle → running → started, or error (the button comes back to retry)
   const [containerAnalysis, setContainerAnalysis] = useState(/** @type {{state: 'idle' | 'running' | 'started' | 'error', failure?: import('@/utils/failure').Failure}} */ ({ state: 'idle' }));
   const containerAbortRef = useRef(/** @type {AbortController | null} */ (null));
@@ -263,10 +270,10 @@ const FileViewer = () => {
   // runs, which say how a started one goes (read again while one is queued or running)
   const [agentRuns, setAgentRuns] = useState(NO_RUNS);
   const { isDismissed, dismiss } = useDismissed();
-  // The summarize, translate and analysis actions need the LLM services (--llm), and agents:Run to start and follow
+  // The summarize, translate and analysis actions need the LLM services (--llm), and assistants:RunAnalysis in the
+  // active project to start and follow
   const [{ llm: isLiteLLMAvailable }] = useFeatures();
-  const { can } = useAuth();
-  const canRunAgents = isLiteLLMAvailable && can('agents:Run');
+  const canRunAgents = isLiteLLMAvailable && can('assistants:RunAnalysis');
   const { runs: fileRuns, refresh: refreshFileRuns } = useFileAgentRuns(objectId, canRunAgents);
   /** @param {import('./agentRuns').AgentName} agent */
   const runOf = (agent) => agentRunStatus(agentRuns[agent], fileRuns, agent, isDismissed);
@@ -311,7 +318,7 @@ const FileViewer = () => {
   // (FileInOtherProject offers to switch to it) can't be recorded there, Hasura refuses the insert
   const loadedObjectId = fileData?.object_id;
   useEffect(() => {
-    if (!username || !loadedObjectId || loadedObjectId !== objectId || recordedViews.has(objectId)) return;
+    if (!canMarkViewed || !username || !loadedObjectId || loadedObjectId !== objectId || recordedViews.has(objectId)) return;
     recordedViews.set(objectId, true);
     void (async () => {
       try {
@@ -343,7 +350,7 @@ const FileViewer = () => {
         console.error('Failed to record file view:', err);
       }
     })();
-  }, [loadedObjectId, objectId, username]);
+  }, [loadedObjectId, objectId, username, canMarkViewed]);
 
   useEffect(() => {
     if (!objectId) return undefined;
@@ -572,7 +579,7 @@ const FileViewer = () => {
   };
 
   const shouldShowContainerAnalysisButton = () => {
-    if (!fileData?.is_container || containerAnalysis.state === 'started') return false;
+    if (!canRunEnrichment || !fileData?.is_container || containerAnalysis.state === 'started') return false;
 
     // Check if container_contents enrichment already exists
     return !fileData.enrichments?.some(enrichment =>
@@ -845,9 +852,9 @@ const FileViewer = () => {
                 object_id
                 agent_id
                 source
-                project
+                project_id
+                project { name }
                 timestamp
-                expiration
                 path
                 file_name
                 size
@@ -924,8 +931,8 @@ const FileViewer = () => {
         setFileData(file);
         setCurrentLanguage(getMonacoLanguage(file.file_name, file.mime_type));
 
-        // Fetch file content conditionally based on file type
-        if (file.size <= MAX_RENDERABLE_VIEW_SIZE) {
+        // Fetch file content conditionally based on file type (viewing its bytes takes files:View)
+        if (canView && file.size <= MAX_RENDERABLE_VIEW_SIZE) {
           if (file.mime_type === 'application/pdf') {
             // PDF: fetch full file immediately for preview
             const contentResponse = await cachedFetch(`/api/files/${file.object_id}`);
@@ -985,7 +992,7 @@ const FileViewer = () => {
     };
 
     void fetchFileData();
-  }, [objectId, username, setPreviewContent, setFullFileContent]);
+  }, [objectId, username, setPreviewContent, setFullFileContent, canView]);
 
   // Render transform content based on type
   /** @param {string} tabId */
@@ -1091,7 +1098,7 @@ const FileViewer = () => {
       const content = new TextDecoder().decode(transform.content);
       return (
         <div className="h-full bg-gray-50 dark:bg-gray-900 rounded-lg">
-          <CsvViewer content={content} fileName={transform.fileName} />
+          <CsvViewer content={content} fileName={canDownload ? transform.fileName : undefined} />
         </div>
       );
     }
@@ -1199,7 +1206,7 @@ const FileViewer = () => {
 
   const renderSqliteTab = () => renderFullFileContent('Loading SQLite database...', () => (
     <div className="h-full">
-      <SQLiteViewer fileBuffer={fullFileContent} fileName={fileData?.file_name} />
+      <SQLiteViewer fileBuffer={fullFileContent} fileName={fileData?.file_name} canDownload={canDownload} />
     </div>
   ));
 
@@ -1270,7 +1277,7 @@ const FileViewer = () => {
       case 'preview': return renderPreviewTab();
       case 'zip-explorer': return renderZipTab();
       case 'sqlite-explorer': return renderSqliteTab();
-      case 'sccm-log': return <SCCMLogViewer fileContent={textContent} fileName={fileData?.file_name} />;
+      case 'sccm-log': return <SCCMLogViewer fileContent={textContent} fileName={fileData?.file_name} canDownload={canDownload} />;
       case 'csv-explorer': return <CsvViewer content={getTextContent('No CSV content available')} />;
       case 'text': return renderTextTab();
       case 'hex': return renderHexTab();
@@ -1297,7 +1304,7 @@ const FileViewer = () => {
       contentInView,
       tabIds: getAvailableTabs().map(tab => tab.id),
       activeTab,
-      hasFindings: findingsCount > 0,
+      hasFindings: canListFindings && findingsCount > 0,
     });
     if (!action) return;
     e.preventDefault();
@@ -1354,7 +1361,7 @@ const FileViewer = () => {
     setDownloadError(null);
     try {
       // Saved under the file's own name (the server would suggest its object ID)
-      const response = await apiFetch(`/api/files/${fileData.object_id}`);
+      const response = await apiFetch(fileSaveUrl(fileData.object_id));
       if (!response.ok) throw await httpError(response);
       const url = URL.createObjectURL(await response.blob());
       const a = document.createElement('a');
@@ -1507,14 +1514,14 @@ const FileViewer = () => {
           <CardHeader className="pb-1 pt-1">
             <div className="flex flex-wrap items-center gap-3 py-3">
               <CardTitle className="text-gray-900 dark:text-gray-100">File Content</CardTitle>
-              <button
+              {canDownload && <button
                 onClick={() => void handleDownload()}
                 className="flex items-center space-x-2 px-2 py-1 bg-blue-600 dark:bg-blue-500 text-white rounded-lg hover:bg-blue-700 dark:hover:bg-blue-600 transition-colors"
               >
                 <Download className="w-4 h-4" />
                 <span>Download</span>
-              </button>
-              <button
+              </button>}
+              {canListFindings && <button
                 onClick={() => void navigate(`/findings?object_id=${fileData.object_id}`, { state: { fromFile: fileData.object_id } })}
                 className={`${(fileData.findingsByObjectId_aggregate?.aggregate?.count || 0) > 0
                   ? 'bg-red-600 hover:bg-red-700'
@@ -1522,8 +1529,8 @@ const FileViewer = () => {
                   } text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium`}
               >
                 Findings: {fileData.findingsByObjectId_aggregate?.aggregate?.count || 0}
-              </button>
-              <DecompilePanel fileData={fileData} noticeSlot={noticeSlot} onShowTab={handleTabChange} />
+              </button>}
+              {canRunEnrichment && <DecompilePanel fileData={fileData} noticeSlot={noticeSlot} onShowTab={handleTabChange} canDownload={canDownload} />}
               {shouldShowContainerAnalysisButton() && (
                 <button
                   type="button"
@@ -1590,6 +1597,10 @@ const FileViewer = () => {
                 </span>
               )}
             </div>
+            {/* The AI agents read only what the user may read: say what they will leave out */}
+            {(shouldShowSummarizationButton() || shouldShowCredentialAnalysisButton() || shouldShowTranslationButton()) && (
+              <AssistantsWarning missing={activeProject?.assistants_missing ?? []} what="The AI agents" className="mb-3" />
+            )}
             {/* What failed among the actions above, each in its own box (the decompiler's are placed here too) */}
             <div ref={setNoticeSlot} className="flex flex-col gap-2 pb-3 empty:hidden">
               {downloadError && <ErrorNotice message={downloadError.message} details={downloadError.details} onDismiss={() => setDownloadError(null)} />}
@@ -1614,6 +1625,11 @@ const FileViewer = () => {
             </div>
           </CardHeader>
           <CardContent className="pt-1">
+            {!canView ? (
+              <p role="status" className="text-sm text-gray-600 dark:text-gray-400 py-2">
+                Your access to this project doesn&apos;t include file content (files:View).
+              </p>
+            ) : (
             <Tabs
               value={activeTab}
               onValueChange={handleTabChange}
@@ -1643,6 +1659,8 @@ const FileViewer = () => {
 
                   {getDownloadableTransforms().map(transform => {
                     const isZipTransform = transform.metadata.file_name && transform.metadata.file_name.endsWith('.zip');
+                    // Saving a transform to disk takes files:Download; opening a zip's page doesn't
+                    if (!isZipTransform && !canDownload) return null;
                     const buttonText = isZipTransform ? "View" : "Download";
                     const buttonIcon = isZipTransform ? <Eye className="w-4 h-4 mr-2" /> : <Download className="w-4 h-4 mr-2" />;
 
@@ -1656,10 +1674,7 @@ const FileViewer = () => {
                           } else {
                             // Download other file types
                             const name = transform.metadata.file_name;
-                            downloadFile(
-                              `/api/files/${transform.transform_object_id}${name ? `?name=${encodeURIComponent(name)}` : ''}`,
-                              name,
-                            ).catch((e) => setDownloadError(reportFailure(e, "Couldn't download the file")));
+                            downloadFile(fileSaveUrl(transform.transform_object_id), name).catch((e) => setDownloadError(reportFailure(e, "Couldn't download the file")));
                           }
                         }}
                         className="inline-flex items-center justify-center whitespace-nowrap rounded-sm px-3 h-9 text-sm font-medium text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
@@ -1684,6 +1699,7 @@ const FileViewer = () => {
                 </TabsContent>
               ))}
             </Tabs>
+            )}
           </CardContent>
         </Card>
       </div>
@@ -1691,7 +1707,7 @@ const FileViewer = () => {
       <LinkedFilesSection
         filePath={fileData?.path}
         source={fileData?.source}
-        project={fileData?.project}
+        projectId={fileData?.project_id}
       />
 
       <EnrichmentStatusSection objectId={objectId} />

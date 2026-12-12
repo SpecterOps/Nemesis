@@ -16,7 +16,14 @@ from nemesis_cli.connector_config import (
 from nemesis_cli.ctl import DEPLOY_COMMANDS
 from nemesis_cli.env_hints import env_hints, known_names
 from nemesis_cli.log import setup_logging
-from nemesis_cli.login import LoginError, browser_available, credentials_path, current_login, token_for
+from nemesis_cli.login import (
+    TOKEN_HELP,
+    LoginError,
+    browser_available,
+    credentials_path,
+    current_login,
+    token_for,
+)
 from nemesis_cli.login import login as login_main
 from nemesis_cli.login import logout as logout_main
 from nemesis_cli.monitor import monitor_main
@@ -179,10 +186,10 @@ def connect_outflank(config: str, debug: bool, dry_run: bool, ignore_cert_errors
         cfg = apply_ignore_cert_errors(load_config(config, "outflank"), ignore_cert_errors)
         asyncio.run(run_outflank_connector(cfg, logger, dry_run=dry_run))
     except PreflightError as e:
-        logger.error("%s", e)  # noqa: TRY400  # the message says what to do; no traceback
+        print(e, file=sys.stderr)  # the message says what to do (to the person running it, not a log line)
         sys.exit(1)
     except Exception as e:
-        logger.exception("Outflank connector failed: %s", e)
+        logger.exception("Outflank connector failed: %s", type(e).__name__)
         sys.exit(1)
 
 
@@ -214,10 +221,10 @@ def connect_cobaltstrike(config: str, debug: bool, dry_run: bool, ignore_cert_er
         cfg = apply_ignore_cert_errors(load_config(config, "cobaltstrike"), ignore_cert_errors)
         asyncio.run(run_cobaltstrike_connector(cfg, logger, dry_run=dry_run))
     except PreflightError as e:
-        logger.error("%s", e)  # noqa: TRY400  # the message says what to do; no traceback
+        print(e, file=sys.stderr)  # the message says what to do (to the person running it, not a log line)
         sys.exit(1)
     except Exception as e:
-        logger.exception("Cobalt Strike connector failed: %s", e)
+        logger.exception("Cobalt Strike connector failed: %s", type(e).__name__)
         sys.exit(1)
 
 
@@ -239,7 +246,12 @@ def get_os_user_and_host_string() -> str:
 @click.option("-w", "--workers", default=10, help="Number of worker threads", show_default=True)
 @token_option
 @click.option("-s", "--source", default=None, help="Source name for metadata (e.g., 'host://HOST1')", show_default=True)
-@click.option("-j", "--project", required=True, help="Project to submit to: it must exist and the token must reach it")
+@click.option(
+    "-j",
+    "--project",
+    required=True,
+    help="Project to submit to, by name or id: it must exist and the token must reach it",
+)
 @click.option(
     "-a",
     "--agent-id",
@@ -354,7 +366,12 @@ def submit(
 @click.option("--debug", is_flag=True, help="Enable debug logging")
 @click.option("-h", "--host", default="0.0.0.0:7443", help="Host and port in format HOST:PORT", show_default=True)
 @token_option
-@click.option("-j", "--project", required=True, help="Project to submit to: it must exist and the token must reach it")
+@click.option(
+    "-j",
+    "--project",
+    required=True,
+    help="Project to submit to, by name or id: it must exist and the token must reach it",
+)
 @click.option("-s", "--source", default=None, help="Source name for metadata (e.g., 'host://HOST1')")
 @click.option(
     "--agent-id", default=("monitor" + get_os_user_and_host_string()), help="Agent ID for metadata", show_default=True
@@ -396,12 +413,38 @@ def monitor(
     )
 
 
+def interactive() -> bool:
+    """Someone is at the terminal to answer a prompt (not a pipe, a script or a service)."""
+    return sys.stdin.isatty() and sys.stderr.isatty()
+
+
 def resolve_token(host: str, token: str | None, ignore_cert_errors: bool, ca_file: str | None):
-    """--token / NEMESIS_API_TOKEN, else the sign-in `nemesis login` kept for HOST (renewed as it runs out)."""
+    """--token / NEMESIS_API_TOKEN, else the sign-in `nemesis login` kept for HOST (renewed as it runs out).
+
+    At a terminal, without --token, the kept sign-in is checked first: when there is none, or Nemesis ended it, the
+    user is offered to sign in now rather than being told to run `nemesis login` themselves.
+    """
+    host = normalize_host(host)
+    verify = httpx_verify(not ignore_cert_errors, ca_file)
     try:
-        return token_for(normalize_host(host), token, httpx_verify(not ignore_cert_errors, ca_file))
+        if not token and interactive():
+            with httpx.Client(verify=verify) as client:
+                if current_login(client, host) is None:
+                    if not click.confirm(f"Not signed in to {host}. Sign in now?", default=True, err=True):
+                        raise click.ClickException(
+                            f"Not signed in to {host}: run `nemesis login -h {host}`, {TOKEN_HELP}"
+                        )
+                    entry = sign_in(client, host, no_browser=False)
+                    click.echo(f"Signed in to {host} as {entry['username']}.", err=True)
+        return token_for(host, token, verify)
     except LoginError as e:
         raise click.ClickException(str(e)) from e
+
+
+def sign_in(client: httpx.Client, host: str, no_browser: bool) -> dict[str, str]:
+    """The browser sign-in (or pasting its code where there is no browser); its prompts go to the terminal."""
+    use_browser = not no_browser and browser_available()
+    return login_main(client, host, use_browser=use_browser, say=click.echo, ask=lambda text: click.prompt(text))
 
 
 @cli.command()
@@ -424,7 +467,6 @@ def login(host: str, no_browser: bool, force: bool, ignore_cert_errors: bool = F
     here instead. When the sign-in kept for --host still works, it says so and keeps it (--force signs in again).
     """
     host = normalize_host(host)
-    use_browser = not no_browser and browser_available()
     try:
         with httpx.Client(verify=httpx_verify(not ignore_cert_errors, ca_file)) as client:
             current = None if force else current_login(client, host)
@@ -434,9 +476,7 @@ def login(host: str, no_browser: bool, force: bool, ignore_cert_errors: bool = F
                     "Use --force to sign in again."
                 )
                 return
-            entry = login_main(
-                client, host, use_browser=use_browser, say=click.echo, ask=lambda text: click.prompt(text)
-            )
+            entry = sign_in(client, host, no_browser)
     except LoginError as e:
         raise click.ClickException(str(e)) from e
     click.echo(f"Signed in to {host} as {entry['username']}. Tokens saved to {credentials_path()}")

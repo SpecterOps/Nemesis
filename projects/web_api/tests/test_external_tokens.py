@@ -24,7 +24,6 @@ def settings(**overrides):
         "oidc_api_audience": "nemesis-api",
         "oidc_groups_claim": "groups",
         "oidc_required_group": "",
-        "group_roles": {},
     }
     return SimpleNamespace(**{**values, **overrides})
 
@@ -53,9 +52,9 @@ def test_a_verified_access_token_names_its_subject(idp):
     assert identity.expires_at == datetime.fromtimestamp(1_900_000_000, UTC)
 
 
-def test_without_group_rules_the_users_own_role_applies(idp):
-    identity = provider.external_identity(JWT)
-    assert identity.role_from_provider is False and identity.role is None
+def test_a_token_without_the_groups_claim_leaves_the_users_groups_as_they_are(idp):
+    """Many providers leave the groups out of access tokens: that is not "in no group"."""
+    assert provider.external_identity(JWT).groups is None
 
 
 def use(monkeypatch, **overrides):
@@ -82,28 +81,23 @@ def test_a_token_in_the_required_group_is_accepted_through_the_configured_claim(
     assert provider.external_identity(JWT).subject == "subject-1"
 
 
-ROLE_MAP = {"nemesis-admins": "Admin", "nemesis-operators": "Operator"}
-
-
 @pytest.mark.parametrize(
-    ("groups", "role"),
+    ("listed", "groups"),
     [
-        (["nemesis-operators", "nemesis-admins"], "Admin"),  # the first entry of the map that matches
-        (["nemesis-operators"], "Operator"),
-        (["others"], None),
-        (None, None),  # no groups claim: no groups, so none of the mapped roles
+        (["nemesis-admins", "red-team"], ("nemesis-admins", "red-team")),
+        ([], ()),  # the claim, empty: in none of the provider's groups
+        ("nemesis-admins", ("nemesis-admins",)),
     ],
 )
-def test_the_role_map_decides_the_role_as_at_sign_in(idp, monkeypatch, groups, role):
-    claims = {"sub": "subject-1", "exp": 1_900_000_000}
-    if groups is not None:
-        claims["groups"] = groups
-    idp.verify_access_token.return_value = claims
-    use(monkeypatch, group_roles=ROLE_MAP)
+def test_a_token_with_the_groups_claim_carries_its_groups(idp, groups, listed):
+    idp.verify_access_token.return_value = {"sub": "subject-1", "exp": 1_900_000_000, "groups": listed}
+    assert provider.external_identity(JWT).groups == groups
 
-    identity = provider.external_identity(JWT)
 
-    assert identity.role_from_provider is True and identity.role == role
+def test_the_groups_are_read_from_the_configured_claim(idp, monkeypatch):
+    idp.verify_access_token.return_value = {"sub": "subject-1", "exp": 1_900_000_000, "groups": ["a"], "roles": ["b"]}
+    use(monkeypatch, oidc_groups_claim="roles")
+    assert provider.external_identity(JWT).groups == ("b",)
 
 
 def test_a_token_the_provider_would_not_vouch_for_is_refused_and_the_reason_logged(idp, monkeypatch):
@@ -112,7 +106,8 @@ def test_a_token_the_provider_would_not_vouch_for_is_refused_and_the_reason_logg
     monkeypatch.setattr(provider, "logger", log)
 
     assert provider.external_identity(JWT) is None
-    assert log.warning.call_args.kwargs["reason"].endswith("aud")
+    # The kind of failure only: the provider's messages can quote URLs and claim values
+    assert log.warning.call_args.kwargs["reason"] == "OidcError"
     assert JWT not in str(log.warning.call_args)
 
 

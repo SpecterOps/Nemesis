@@ -6,7 +6,7 @@ from uuid import UUID
 
 from common.data_issues import DataIssueKind, log_data_issue
 from common.logger import get_logger
-from common.models2.api import MAX_SOURCE_LENGTH, SOURCE_SCHEME_RE, ProjectName
+from common.models2.api import MAX_SOURCE_LENGTH, SOURCE_SCHEME_RE
 from nemesis_dpapi.types import Sid
 from pydantic import BaseModel, Discriminator, Field, Tag, field_serializer, field_validator
 
@@ -21,7 +21,7 @@ class PasswordCredentialKey(BaseModel):
     model_config = {"frozen": True, "extra": "forbid"}
 
     type: Literal["password"]
-    project: ProjectName
+    project_id: UUID
     value: str  # Plain text password
     user_sid: Sid  # Required for to derive MK encryption keys
 
@@ -32,7 +32,7 @@ class NtlmHashCredentialKey(BaseModel):
     model_config = {"frozen": True, "extra": "forbid"}
 
     type: Literal["cred_key_ntlm"]
-    project: ProjectName
+    project_id: UUID
     value: str  # Hex string representation of NTLM hash (16 bytes)
     user_sid: Sid  # Required for to derive MK encryption keys
 
@@ -53,7 +53,7 @@ class Sha1CredentialKey(BaseModel):
     model_config = {"frozen": True, "extra": "forbid"}
 
     type: Literal["cred_key_sha1"]
-    project: ProjectName
+    project_id: UUID
     value: str  # Hex string representation of credential key (20 bytes)
     user_sid: Sid  # Required for to derive MK encryption keys
 
@@ -74,7 +74,7 @@ class Pbkdf2StrongCredentialKey(BaseModel):
     model_config = {"frozen": True, "extra": "forbid"}
 
     type: Literal["cred_key_pbkdf2"]
-    project: ProjectName
+    project_id: UUID
     value: str  # Hex string representation of credential key (16 bytes)
     user_sid: Sid  # Required to derive MK encryption keys
 
@@ -97,7 +97,7 @@ class DomainBackupKeyCredential(BaseModel):
     model_config = {"frozen": True, "extra": "forbid"}
 
     type: Literal["domain_backup_key"]
-    project: ProjectName
+    project_id: UUID
     value: str  # Base64 encoded PVK data
     guid: str  # Domain backup key GUID (UUID format)
     domain_controller: str | None = None  # Optional domain controller
@@ -132,7 +132,7 @@ class MasterKeyGuidPairList(BaseModel):
     model_config = {"frozen": True, "extra": "forbid"}
 
     type: Literal["master_key_guid_pair"]
-    project: ProjectName
+    project_id: UUID
     value: list[MasterKeyGuidPair]
 
 
@@ -142,7 +142,7 @@ class DpapiSystemCredentialRequest(BaseModel):
     model_config = {"frozen": True, "extra": "forbid"}
 
     type: Literal["dpapi_system"]
-    project: ProjectName
+    project_id: UUID
     value: str = Field(
         description="Hex-encoded DPAPI_SYSTEM LSA secret (40 bytes)",
         pattern=r"^[0-9a-fA-F]{80}$",
@@ -167,7 +167,7 @@ class ChromiumAppBoundKeyCredential(BaseModel):
     model_config = {"frozen": True, "extra": "forbid"}
 
     type: Literal["chromium_app_bound_key"]
-    project: ProjectName
+    project_id: UUID
     value: str  # Hex string or Python escaped format (\\x5f\\x1a...)
     source: str  # Required source identifier; "host://" is added when it has no scheme
     browser: Literal["chrome", "edge", "brave", "opera"] = "chrome"  # Browser type

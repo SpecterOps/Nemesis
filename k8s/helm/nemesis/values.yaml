@@ -42,11 +42,11 @@ credentials:
   s3:
     accessKey: nemesis
     secretKey: ""
-  # Password of chatbot_readonly, the chatbot's (llm.enabled) read-only Postgres role
-  chatbotDbPassword: ""
-  # Password of nemesis_api, the Postgres role web-api runs each request's queries as (it sees only the rows of the
-  # projects the signed-in user can access)
+  # Password of nemesis_api, the Postgres role web-api runs each request's queries as, and the chatbot (llm.enabled)
+  # its data tools (it sees only the rows the signed-in user can access)
   apiDbPassword: ""
+  # Password of nemesis_alerting, the Postgres role the alerting service logs in as (it reads only what an alert says,
+  # of the projects whose alerts are on). Leave empty to generate one on install (kept across upgrades)
   alertingDbPassword: ""
   # Key web-api encrypts the connectors' stored credentials with (tokens, client secrets). Leave empty to generate
   # one on install (kept across upgrades). Never change it once connectors are set up: their credentials become
@@ -59,9 +59,16 @@ credentials:
   daprApiToken: ""
   # Token web-api's sidecar presents to web-api (stored in the nemesis-dapr-app-token Secret; generated when empty)
   daprAppApiToken: ""
-  # Token agents' sidecar presents to agents (llm.enabled; stored in the nemesis-dapr-agents-app-token Secret; generated
-  # when empty). Its own: not web-api's
-  daprAgentsAppApiToken: ""
+  # Token agents' sidecar presents to agents (stored in the nemesis-agents-app-token Secret; generated when empty)
+  agentsAppApiToken: ""
+  # Token file-enrichment's sidecar presents to file-enrichment (stored in the nemesis-file-enrichment-app-token Secret; generated when empty)
+  fileEnrichmentAppApiToken: ""
+  # Token document-conversion's sidecar presents to document-conversion (stored in the nemesis-document-conversion-app-token Secret; generated when empty)
+  documentConversionAppApiToken: ""
+  # Token decompiler-service's sidecar presents to decompiler-service (stored in the nemesis-decompiler-app-token Secret; generated when empty)
+  decompilerAppApiToken: ""
+  # Token housekeeping's sidecar presents to housekeeping (stored in the nemesis-housekeeping-app-token Secret; generated when empty)
+  housekeepingAppApiToken: ""
   # The one LiteLLM key of the agents' "single" key mode (llm.agents.env.agentLitellmKeyMode), e.g. for a remote
   # LiteLLM (llm.agents.env.litellmApiUrl). Not generated: empty unless set
   litellmApiKey: ""
@@ -113,18 +120,17 @@ auth:
     # The sign-in page says "Sign in with <displayName>"
     displayName: "single sign-on"
     scopes: "openid profile email"
-    # The ID token claim listing the user's groups
+    # The token claim listing the user's groups. A group in Nemesis that follows one has the same members, set at each
+    # sign-in: give it a system role and the provider's groups decide who holds it
     groupsClaim: "groups"
-    # JSON object of group name -> Nemesis role name, e.g. '{"nemesis-admins": "Admin", "nemesis-operators": "Operator"}'.
-    # Set: the provider decides the role at every sign-in (the first entry that matches wins, so list the most
-    # privileged first; no match, no role). Empty: roles are assigned in Nemesis
-    groupRoleMap: ""
     # Only members of this group may sign in (empty: anyone the provider signs in)
     requiredGroup: ""
     # false: only users who already signed in once may sign in
     autoProvision: "true"
+    # A system role given to every user created at their first sign-in (empty: none)
+    defaultRole: ""
     # Accept access tokens the provider issued for this API (audience apiAudience) as a way to call it, next to the
-    # tokens Nemesis issues. The token says who is calling; their role and projects are the Nemesis user's.
+    # tokens Nemesis issues. The token says who is calling; their roles and projects are the Nemesis user's.
     # apiAudience must differ from clientId
     acceptAccessTokens: "false"
     apiAudience: "nemesis-api"
@@ -135,8 +141,13 @@ auth:
 nemesis:
   url: "https://localhost:7443/"
   port: 7443
+  # DEBUG is for development only: debug logs may hold sensitive data
   logLevel: INFO
-  # Days before uploaded files expire (web-api's default for uploads, housekeeping's cleanup)
+  # Data is deleted with its project. Days a new project keeps its data after its end date (at most 365); each
+  # project can set its own
+  defaultRawRetentionDays: "90"
+  # Within a project's life: days an agent run about no file or finding, and the content of a decided MCP action, are
+  # kept after they ended
   defaultExpirationDays: "100"
 
 # ============================================
@@ -623,6 +634,8 @@ fileEnrichment:
     moduleTimeoutSeconds: "180"
     # Enrichment module calls that run at the same time (one worker thread each)
     moduleWorkers: "8"
+    # Seconds between each worker's checks for changed YARA rules (a saved rule is in use within about this long)
+    yaraRulesetCheckSeconds: "5"
     maxParallelWorkflows: "5"
     maxWorkflowExecutionTime: "300"
     workflowRuntimeLogLevel: WARNING

@@ -21,13 +21,25 @@ class AppriseSettings(ServiceSettings):
     apprise_urls: str = ""  # comma-separated Apprise URLs, each optionally with a ?tag=
 
 
-class Settings(
-    LoggingSettings, TracingSettings, LlmSettings, DaprSettings, DbPoolSettings, AppriseSettings, ProjectAlertSettings
-):
+class AlertingDbSettings(ServiceSettings):
+    """The database alerting logs in to as nemesis_alerting (it reads no Dapr secret)."""
+
     postgres_host: str = "postgres"
-    postgres_port: PositiveInt = 5432
+    postgres_port: Annotated[int, Field(gt=0, lt=65536)] = 5432
     postgres_db: str = "enrichment"
-    nemesis_alerting_db_password: str = ""
+    nemesis_alerting_db_password: str = ""  # of nemesis_alerting, the role the alerting schema's functions are for
+
+
+class Settings(
+    LoggingSettings,
+    TracingSettings,
+    LlmSettings,
+    DaprSettings,
+    DbPoolSettings,
+    AppriseSettings,
+    ProjectAlertSettings,
+    AlertingDbSettings,
+):
     alert_settings_wait_seconds: Annotated[float, Field(gt=0)] = 120  # wait for the alert settings at startup
     max_concurrent_alerts: PositiveInt = 10
     max_alert_retries: Annotated[int, Field(ge=0)] = 5

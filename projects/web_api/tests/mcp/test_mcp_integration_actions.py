@@ -25,8 +25,11 @@ import pytest
 from auth_helpers import signed_in_as
 from common.auth.permissions import Permission
 from common.auth.tokens import TokenKind
+from common.object_keys import ProjectClosedError
+from common.project_gate import is_closed_project_error
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp_pg import API_URL, OWNER_URL, needs_postgres
+from narrow_roles import OPERATOR_NO_APPROVALS
 from psycopg.rows import dict_row
 from web_api.db import user_db
 from web_api.mcp import actions, policy
@@ -49,7 +52,7 @@ HOOK = SimpleNamespace(delay=0.0)
 
 async def tag_prepare(object_id: str, tag: str) -> Prepared:
     with read_connection() as conn:
-        row = conn.execute("SELECT project FROM files_enriched WHERE object_id = %s", (object_id,)).fetchone()
+        row = conn.execute("SELECT project_id FROM files_enriched WHERE object_id = %s", (object_id,)).fetchone()
     if row is None:
         raise ToolError(f"Unknown object_id: {object_id}")
     return Prepared({"object_id": object_id, "tag": tag}, row[0], f"Tag a file with {tag}")
@@ -63,11 +66,11 @@ async def tag_perform(execution: actions.Execution, arguments: dict) -> Performe
 
 
 async def triage_prepare(finding_id: int, value: str, api_key: str | None = None) -> Prepared:
-    if value not in ("true_positive", "false_positive", "needs_review", "boom", "crash"):
+    if value not in ("true_positive", "false_positive", "needs_review", "boom", "crash", "closed"):
         raise ToolError("value must be true_positive, false_positive or needs_review")
     with read_connection() as conn:
         row = conn.execute(
-            "SELECT fe.project FROM findings f JOIN files_enriched fe ON fe.object_id = f.object_id "
+            "SELECT fe.project_id FROM findings f JOIN files_enriched fe ON fe.object_id = f.object_id "
             "WHERE f.finding_id = %s",
             (finding_id,),
         ).fetchone()
@@ -84,6 +87,8 @@ async def triage_perform(execution: actions.Execution, arguments: dict) -> Perfo
         raise ToolError("The finding is locked")
     if arguments["value"] == "crash":
         raise RuntimeError("database fell over")
+    if arguments["value"] == "closed":  # object storage refusing a closed project's object, after the checks
+        raise ProjectClosedError("closed")
     with user_db().connection() as conn:
         row = conn.execute(
             "INSERT INTO findings_triage_history (finding_id, username, value, automated, action_id) "
@@ -111,7 +116,7 @@ def register(server: NemesisMcp) -> None:
 @pytest.fixture(scope="module")
 def pg():
     patch = pytest.MonkeyPatch()
-    patch.setitem(policy.TOOLS, "probe_tag", ToolPolicy(ToolKind.WRITE, frozenset({Permission.FILES_ANNOTATE})))
+    patch.setitem(policy.TOOLS, "probe_tag", ToolPolicy(ToolKind.WRITE, frozenset({Permission.FILES_TAG})))
     patch.setitem(policy.TOOLS, "probe_triage", ToolPolicy(ToolKind.WRITE, frozenset({Permission.FINDINGS_TRIAGE})))
     patch.setitem(policy.EXTERNAL_DEFAULTS, "probe_tag", Policy.AUTO)
     patch.setitem(policy.EXTERNAL_DEFAULTS, "probe_triage", Policy.APPROVE)
@@ -189,9 +194,9 @@ def test_an_auto_write_runs_at_once_as_the_caller_and_is_recorded_with_the_whole
     r = row(action_id)
     assert r["status"] == "executed" and r["policy"] == "auto" and r["executed_at"] is not None
     assert r["user_id"] == pg.world.users["a"] and r["username"] == f"mcpit-a-{pg.world.tag}"
-    assert (r["principal_kind"], r["credential_kind"], r["token_projects"]) == ("user", "session", None)
+    assert (r["principal_kind"], r["credential_kind"], r["token_project_ids"]) == ("user", "session", None)
     assert r["agent_name"] is None and r["agent_run_id"] is None
-    assert r["project"] == pg.world.a.name and r["decided_by"] is None
+    assert str(r["project_id"]) == str(pg.world.a.id) and r["decided_by"] is None
     assert r["result"] == {"tagged": pg.world.a.oid("notes"), "tag": tag}
     # The effect, as nemesis_api: file_tags takes the new name
     with owner() as conn:
@@ -199,18 +204,20 @@ def test_an_auto_write_runs_at_once_as_the_caller_and_is_recorded_with_the_whole
         conn.execute("DELETE FROM file_tags WHERE tag_name = %s", (tag,))
     # It ran as the caller, narrowed to the action's project
     assert RUNS[0]["principal"].user_id == pg.world.users["a"]
-    assert RUNS[0]["principal"].active_project == pg.world.a.name
-    assert EVENTS == [{"action_id": action_id, "status": "executed", "agent_run_id": None}]
+    assert RUNS[0]["principal"].active_project_id == pg.world.a.id
+    assert EVENTS == [
+        {"action_id": action_id, "project_id": str(pg.world.a.id), "status": "executed", "agent_run_id": None}
+    ]
 
 
 def test_the_client_label_and_a_tokens_project_limit_are_recorded(pg):
-    principal = who(pg, "mgr", credential=TokenKind.API, token_projects=(pg.world.a.name,))
+    principal = who(pg, "mgr", credential=TokenKind.API, token_project_ids=(pg.world.a.id,))
     caller = Caller(principal=principal, client_label="claude-code")
-    prepared = Prepared({"object_id": "x", "tag": "t"}, pg.world.a.name, "s")
+    prepared = Prepared({"object_id": "x", "tag": "t"}, pg.world.a.id, "s")
     action_id = actions._record(caller, "probe_tag", prepared, Policy.APPROVE, 72, 200)
     r = row(action_id)
     assert r["client_label"] == "claude-code" and r["credential_kind"] == "api"
-    assert r["token_projects"] == [pg.world.a.name] and r["principal_kind"] == "user"
+    assert r["token_project_ids"] == [pg.world.a.id] and r["principal_kind"] == "user"
 
 
 def test_an_object_in_another_project_is_an_unknown_id_and_nothing_is_recorded(pg):
@@ -229,10 +236,10 @@ def test_a_project_the_caller_cannot_reach_is_never_recorded_even_if_a_tool_name
     """The insert's own check: a tool that named the wrong project fails closed."""
     caller = Caller(principal=who(pg, "a"))
     with pytest.raises(ToolError, match="not in a project you can reach"):
-        actions._record(caller, "probe_tag", Prepared({}, pg.world.b.name, "s"), Policy.AUTO, 72, 200)
-    limited = Caller(principal=who(pg, "mgr", credential=TokenKind.API, token_projects=(pg.world.b.name,)))
+        actions._record(caller, "probe_tag", Prepared({}, pg.world.b.id, "s"), Policy.AUTO, 72, 200)
+    limited = Caller(principal=who(pg, "mgr", credential=TokenKind.API, token_project_ids=(pg.world.b.id,)))
     with pytest.raises(ToolError):
-        actions._record(limited, "probe_tag", Prepared({}, pg.world.a.name, "s"), Policy.AUTO, 72, 200)
+        actions._record(limited, "probe_tag", Prepared({}, pg.world.a.id, "s"), Policy.AUTO, 72, 200)
 
 
 def test_a_failed_auto_write_is_recorded_failed_with_its_error_and_is_a_tool_error(pg, monkeypatch):
@@ -279,7 +286,7 @@ def test_approval_runs_it_as_the_original_caller_and_records_the_approver(pg):
     assert done.status == "executed" and done.decided_by == f"mcpit-mgr-{pg.world.tag}"
     assert done.decided_by_user_id == pg.world.users["mgr"] and done.decision_note == "looks right"
     assert RUNS[0]["principal"].user_id == pg.world.users["a"]  # the caller, never the approver
-    assert RUNS[0]["principal"].active_project == pg.world.a.name
+    assert RUNS[0]["principal"].active_project_id == pg.world.a.id
     assert RUNS[0]["principal"].credential_id == f"mcp-action:{action_id}"
     assert RUNS[0]["arguments"]["api_key"] == SECRET
     r = row(action_id)
@@ -292,7 +299,9 @@ def test_approval_runs_it_as_the_original_caller_and_records_the_approver(pg):
         assert entry == (f"mcpit-a-{pg.world.tag}", action_id)
         with pytest.raises(psycopg.errors.ForeignKeyViolation):
             conn.execute("DELETE FROM mcp_actions WHERE id = %s", (action_id,))
-    assert EVENTS == [{"action_id": action_id, "status": "executed", "agent_run_id": None}]
+    assert EVENTS == [
+        {"action_id": action_id, "project_id": str(pg.world.a.id), "status": "executed", "agent_run_id": None}
+    ]
     out = pg.call("a", "get_action", action_id=action_id)
     assert out.meta["status"] == "executed" and json.loads(out.data)["decided_by"] == f"mcpit-mgr-{pg.world.tag}"
     # Decided: no second time
@@ -325,24 +334,17 @@ def test_who_may_decide(pg):
     # Without the tool's permission, actions:Approve or not
     mgr = who(pg, "mgr")
     with pytest.raises(actions.DecisionError) as e:
-        decide(action_id, replace(mgr, permissions=mgr.permissions - {Permission.FINDINGS_TRIAGE.value}))
+        decide(action_id, mcp_pg.without(mgr, Permission.FINDINGS_TRIAGE))
     assert e.value.status_code == 403 and "findings:Triage" in e.value.detail
-    # A member of the project without actions:Approve doesn't see someone else's action
-    with owner() as conn:
-        conn.execute("INSERT INTO auth.project_members (project, user_id) VALUES (%s, %s)",
-                     (pg.world.a.name, pg.world.users["out"]))  # fmt: skip
-    try:
+    # An Operator of the project without mcp:ApproveActions doesn't see someone else's action
+    with mcp_pg.regranted(pg.world, "out", OPERATOR_NO_APPROVALS.name):
         with pytest.raises(actions.DecisionError) as e:
-            decide(action_id, who(pg, "out"))
+            decide(action_id, mcp_pg.principals(pg.world)["out"])
         assert e.value.status_code == 404
-        assert actions.visible_action(who(pg, "out"), action_id) is None
-    finally:
-        with owner() as conn:
-            conn.execute("DELETE FROM auth.project_members WHERE project = %s AND user_id = %s",
-                         (pg.world.a.name, pg.world.users["out"]))  # fmt: skip
+        assert actions.visible_action(mcp_pg.principals(pg.world)["out"], action_id) is None
     # The active project narrows it too
     with pytest.raises(actions.DecisionError) as e:
-        decide(action_id, who(pg, "mgr", active_project=pg.world.b.name))
+        decide(action_id, who(pg, "mgr", active_project_id=pg.world.b.id))
     assert e.value.status_code == 404
     assert RUNS == []
     assert decide(action_id, who(pg, "admin")).status == "executed"
@@ -360,7 +362,9 @@ def test_rejecting_takes_the_same_and_clears_secrets(pg):
     assert done.status == "rejected" and done.decision_note == "no" and done.executed_at is None
     r = row(action_id)
     assert r["status"] == "rejected" and "api_key" not in r["arguments"] and r["arguments"]["value"] == "false_positive"
-    assert RUNS == [] and EVENTS == [{"action_id": action_id, "status": "rejected", "agent_run_id": None}]
+    assert RUNS == [] and EVENTS == [
+        {"action_id": action_id, "project_id": str(pg.world.a.id), "status": "rejected", "agent_run_id": None}
+    ]
     for approve in (True, False):
         with pytest.raises(actions.DecisionError) as e:
             decide(action_id, who(pg, "mgr"), approve=approve)
@@ -421,46 +425,33 @@ def test_a_since_disabled_user_fails_and_nothing_runs(pg):
             conn.execute("UPDATE auth.users SET disabled = false WHERE id = %s", (pg.world.users["a"],))
     assert done.status == "failed" and "disabled" in done.error and done.executed_at is None
     assert RUNS == [] and "api_key" not in row(action_id)["arguments"]
-    assert EVENTS == [{"action_id": action_id, "status": "failed", "agent_run_id": None}]
+    assert EVENTS == [
+        {"action_id": action_id, "project_id": str(pg.world.a.id), "status": "failed", "agent_run_id": None}
+    ]
 
 
 def test_a_user_who_lost_the_permission_fails_and_nothing_runs(pg):
     action_id = queued(pg.call("a", "probe_triage", finding_id=finding(pg), value="needs_review"))
-    with owner() as conn:
-        role = conn.execute("SELECT role_id FROM auth.users WHERE id = %s", (pg.world.users["a"],)).fetchone()[0]
-        conn.execute("UPDATE auth.users SET role_id = NULL WHERE id = %s", (pg.world.users["a"],))
-    try:
+    with mcp_pg.regranted(pg.world, "a", "Files Viewer"):  # a role without the tool's permission
         done = decide(action_id, who(pg, "mgr"))
-    finally:
-        with owner() as conn:
-            conn.execute("UPDATE auth.users SET role_id = %s WHERE id = %s", (role, pg.world.users["a"]))
     assert done.status == "failed" and "findings:Triage" in done.error and RUNS == []
 
 
 def test_a_user_who_lost_the_project_fails_and_nothing_runs(pg):
     action_id = queued(pg.call("a", "probe_triage", finding_id=finding(pg), value="needs_review"))
-    with owner() as conn:
-        conn.execute("DELETE FROM auth.project_members WHERE project = %s AND user_id = %s",
-                     (pg.world.a.name, pg.world.users["a"]))  # fmt: skip
-    try:
+    with mcp_pg.regranted(pg.world, "a", None):  # no grant in the project any more
         done = decide(action_id, who(pg, "mgr"))
-    finally:
-        with owner() as conn:
-            conn.execute("INSERT INTO auth.project_members (project, user_id) VALUES (%s, %s)",
-                         (pg.world.a.name, pg.world.users["a"]))  # fmt: skip
     assert done.status == "failed" and "project" in done.error and RUNS == []
 
 
 def test_the_tokens_project_limit_still_applies_at_approval(pg):
     """Asked through a token limited to project B, by a manager who sees every project: the action in A can't
     have been recorded; one in B runs within B."""
-    mgr_b = who(pg, "mgr", credential=TokenKind.API, token_projects=(pg.world.b.name,))
-    prepared = Prepared(
-        {"finding_id": finding(pg, "b"), "value": "needs_review", "api_key": None}, pg.world.b.name, "s"
-    )
+    mgr_b = who(pg, "mgr", credential=TokenKind.API, token_project_ids=(pg.world.b.id,))
+    prepared = Prepared({"finding_id": finding(pg, "b"), "value": "needs_review", "api_key": None}, pg.world.b.id, "s")
     action_id = actions._record(Caller(principal=mgr_b), "probe_triage", prepared, Policy.APPROVE, 72, 200)
     assert decide(action_id, who(pg, "admin")).status == "executed"
-    assert RUNS[0]["principal"].token_projects == (pg.world.b.name,)
+    assert RUNS[0]["principal"].token_project_ids == (pg.world.b.id,)
     assert RUNS[0]["principal"].credential is TokenKind.API
 
 
@@ -494,10 +485,16 @@ def test_past_the_cap_nothing_is_queued(pg, monkeypatch):
 def test_concurrent_queued_writes_never_pass_the_cap(pg):
     user = uuid.uuid4()
     with owner() as conn:
-        conn.execute("INSERT INTO auth.users (id, username, role_id) VALUES (%s, %s, "
-                     "(SELECT id FROM auth.roles WHERE name = 'Manager'))", (user, f"mcpit-cap-{pg.world.tag}"))  # fmt: skip
+        conn.execute("WITH u AS (INSERT INTO auth.users (id, username) VALUES (%s, %s) RETURNING id) "
+                     "INSERT INTO auth.grants (user_id, role_id, role_kind) SELECT u.id, r.id, 'system' FROM u, auth.roles r "
+                     "WHERE r.name = 'Operator' AND r.kind = 'system'", (user, f"mcpit-cap-{pg.world.tag}"))  # fmt: skip
+        conn.execute(
+            "INSERT INTO auth.grants (project_id, user_id, role_id) VALUES (%s, %s, "
+            "(SELECT id FROM auth.roles WHERE name = 'Lead' AND kind = 'project'))",
+            (str(pg.world.a.id), user),
+        )
     principal = who(pg, "mgr", user_id=user, username=f"mcpit-cap-{pg.world.tag}")
-    prepared = Prepared({"finding_id": 1, "value": "needs_review"}, pg.world.a.name, "s")
+    prepared = Prepared({"finding_id": 1, "value": "needs_review"}, pg.world.a.id, "s")
     results: list = []
     start = threading.Barrier(10)
 
@@ -554,6 +551,68 @@ def test_an_overdue_action_is_not_approved_even_before_expiry_runs(pg, monkeypat
     assert e.value.status_code == 409 and RUNS == []
 
 
+# --- a closed project (its data being deleted) --------------------------------------------------------------------
+
+
+@contextmanager
+def closed(project_id):
+    """The project PROJECT_ID as housekeeping leaves it once it claims it for expunging; active again afterwards."""
+    with owner() as conn:
+        conn.execute("UPDATE projects SET state = 'expunging_raw' WHERE id = %s", (project_id,))
+    try:
+        yield
+    finally:
+        with owner() as conn:
+            conn.execute("UPDATE projects SET state = 'active' WHERE id = %s", (project_id,))
+
+
+def test_a_closed_projects_actions_are_neither_decided_nor_expired_nor_recorded(pg):
+    a = pg.world.a.id
+    waiting = queued(pg.call("a", "probe_triage", finding_id=finding(pg), value="needs_review", api_key=SECRET))
+    overdue = queued(pg.call("a", "probe_triage", finding_id=finding(pg), value="needs_review"))
+    with owner() as conn:
+        conn.execute("UPDATE mcp_actions SET expires_at = now() - interval '1 second' WHERE id = %s", (overdue,))
+    approver = who(pg, "mgr")  # as they were before the project closed
+    before = actions._get(waiting)
+    with closed(a):
+        # No grant counts in a closed project: nobody sees its actions, and none is decided
+        with pytest.raises(actions.DecisionError) as e:
+            decide(waiting, who(pg, "mgr"))
+        assert e.value.status_code == 404
+        # The claim itself refuses one, whoever asks
+        assert actions._claim(before, approver, True, None) is None
+        assert actions._claim(before, approver, False, None) is None
+        # Expiry leaves them for the project's expunge, which deletes them
+        assert [x.id for x in asyncio.run(actions.expire_and_publish()) if x.id in (waiting, overdue)] == []
+        # None is recorded: not even for a principal read before it closed (the insert's own project check)...
+        caller = Caller(principal=approver)
+        prepared = Prepared({"finding_id": finding(pg), "value": "needs_review"}, a, "s")
+        with pytest.raises(ToolError, match="not in a project you can reach"):
+            actions._record(caller, "probe_triage", prepared, Policy.APPROVE, 72, 200)
+        # ...and the fence refuses any other insert, the owner's included
+        columns = (
+            "tool_name, arguments, summary, user_id, username, principal_kind, credential_kind, project_id, policy"
+        )
+        with owner() as conn, pytest.raises(psycopg.Error) as refused:
+            conn.execute(
+                f"INSERT INTO mcp_actions ({columns}, status) SELECT {columns}, 'denied' FROM mcp_actions WHERE id = %s",
+                (waiting,),
+            )
+        assert is_closed_project_error(refused.value)
+        # A tool call naming its data finds none (the harness's tokens keep the principal they were issued with;
+        # row-level security reads the grants now)
+        out = pg.call("a", "probe_triage", finding_id=finding(pg), value="needs_review")
+        assert out.error and "Unknown finding_id" in out.text
+    assert row(waiting)["status"] == "pending" and row(overdue)["status"] == "pending" and RUNS == []
+    assert EVENTS == []
+
+
+def test_a_write_the_fence_refuses_fails_with_the_closed_message(pg):
+    action_id = queued(pg.call("a", "probe_triage", finding_id=finding(pg), value="closed"))
+    done = decide(action_id, who(pg, "mgr"))
+    assert done.status == "failed" and done.error == actions.CLOSED
+
+
 def test_a_publish_that_fails_changes_nothing(pg, monkeypatch):
     async def broken(event):
         raise ConnectionError("no sidecar")
@@ -582,8 +641,8 @@ def test_who_lists_what(pg):
     assert b_id in b_sees and a_id not in b_sees
     mgr_sees, _ = ids(who(pg, "mgr"))
     assert {a_id, b_id} <= mgr_sees
-    assert a_id not in ids(who(pg, "mgr", active_project=pg.world.b.name))[0]
-    assert a_id not in ids(who(pg, "mgr", credential=TokenKind.API, token_projects=(pg.world.b.name,)))[0]
+    assert a_id not in ids(who(pg, "mgr", active_project_id=pg.world.b.id))[0]
+    assert a_id not in ids(who(pg, "mgr", credential=TokenKind.API, token_project_ids=(pg.world.b.id,)))[0]
     assert ids(who(pg, "out"))[0] == set()
     # filters
     assert a_id in ids(who(pg, "mgr"), user=f"MCPIT-A-{pg.world.tag}")[0]
@@ -617,7 +676,7 @@ def test_paging_with_before(pg):
 
 def test_the_routes(pg, test_client):
     action_id = queued(pg.call("a", "probe_triage", finding_id=finding(pg), value="needs_review", api_key=SECRET))
-    with signed_in_as(who(pg, "a", active_project=pg.world.a.name)):
+    with signed_in_as(who(pg, "a", active_project_id=pg.world.a.id)):
         listed = test_client.get("/mcp-actions", params={"status": "pending", "limit": 5})
         assert listed.status_code == 200, listed.text
         body = listed.json()
@@ -691,10 +750,23 @@ def test_nemesis_api_may_add_a_tag_name(pg):
 
 def test_the_checks_refuse_unknown_values():
     with owner() as conn:
-        base = ("t", "{}", "s", str(uuid.uuid4()), "u", "user", "session", "p", "approve", "pending")
+        # The project a new deployment starts with: its id is random
+        (project_id,) = conn.execute("SELECT id FROM projects WHERE name = 'default'").fetchone()
+        base = (
+            "t",
+            "{}",
+            "s",
+            str(uuid.uuid4()),
+            "u",
+            "user",
+            "session",
+            str(project_id),
+            "approve",
+            "pending",
+        )
         sql = ("INSERT INTO mcp_actions (tool_name, arguments, summary, user_id, username, principal_kind, "
-               "credential_kind, project, policy, status) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)")  # fmt: skip
-        for index, bad in ((8, "maybe"), (9, "done"), (5, "robot"), (6, "password"), (0, " "), (7, "")):
+               "credential_kind, project_id, policy, status) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)")  # fmt: skip
+        for index, bad in ((8, "maybe"), (9, "done"), (5, "robot"), (6, "password"), (0, " ")):
             values = list(base)
             values[index] = bad
             with pytest.raises(psycopg.errors.CheckViolation):

@@ -47,6 +47,7 @@ SCHEMAS = [
     Path(__file__).resolve().parents[3] / "infra/postgres/01-schema.sql",
     Path(__file__).resolve().parents[3] / "k8s/helm/nemesis/files/01-schema.sql",
 ]
+PROJECT_ID = uuid4()
 LONG_NAME = "n" * 300 + ".txt"  # archive members can have any name length
 
 
@@ -72,9 +73,13 @@ async def test_long_file_name_inserts_into_postgres():
     try:
         object_id = uuid4()
         await conn.execute(
-            "INSERT INTO files_enriched (object_id, agent_id, source, project, timestamp, expiration, path, file_name,"
+            "INSERT INTO projects (id, name) VALUES ('00000000-0000-0000-0000-0000000000f1', 'long-names')"
+            " ON CONFLICT DO NOTHING"
+        )
+        await conn.execute(
+            "INSERT INTO files_enriched (object_id, agent_id, source, project_id, timestamp, path, file_name,"
             " size, magic_type, mime_type, is_plaintext, is_container, hashes)"
-            " VALUES ($1, 'a', 'host://x', 'long-names', now(), now(), $2, $3, 1, 'text', 'text/plain', true, false,"
+            " VALUES ($1, 'a', 'host://x', '00000000-0000-0000-0000-0000000000f1', now(), $2, $3, 1, 'text', 'text/plain', true, false,"
             " '{}')",
             object_id,
             "/zip/" + LONG_NAME,
@@ -99,7 +104,8 @@ def activity_env(monkeypatch, tmp_path):
     env = SimpleNamespace(downloads=[], closed=[], analysis_threads=[], fail_download=False)
 
     @asynccontextmanager
-    async def download(object_id):
+    async def download(object_id, *, project_id):
+        assert project_id == PROJECT_ID  # the file's project: its object is stored and encrypted under it
         env.downloads.append(object_id)
         if env.fail_download:
             raise ConnectionError("s3 down")
@@ -119,7 +125,9 @@ def activity_env(monkeypatch, tmp_path):
     async def run(object_id):
         monkeypatch.setattr(wf_setup, "workflow_loop", asyncio.get_running_loop())
         ctx = SimpleNamespace(workflow_id="wf-basic")
-        return await basic_analysis.get_basic_analysis()(ctx, {"object_id": str(object_id), "path": "/loot/a.txt"})
+        return await basic_analysis.get_basic_analysis()(
+            ctx, {"object_id": str(object_id), "project_id": str(PROJECT_ID), "path": "/loot/a.txt"}
+        )
 
     env.run = run
     return env

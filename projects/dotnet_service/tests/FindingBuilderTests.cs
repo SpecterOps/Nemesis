@@ -12,6 +12,7 @@ namespace ILSpyDecompilerService.Tests
     public class FindingBuilderTests
     {
         private const string ObjectId = "5b0f6d1e-8c2a-4f3e-9d7b-1a2b3c4d5e6f";
+        private static readonly Guid ProjectId = Guid.Parse("0b9c1c7e-6a59-4c4b-9d4e-3a3f1d2b7c11");
 
         /// <summary>The options PublishEventAsync serializes with (what file-enrichment actually receives).</summary>
         private static JsonSerializerOptions DaprJson() => new DaprClientBuilder().Build().JsonSerializerOptions;
@@ -74,9 +75,10 @@ namespace ILSpyDecompilerService.Tests
         [Fact]
         public void Build_SignificantAnalysisWithDecompilation()
         {
-            var result = FindingBuilder.Build(ObjectId, "GadgetLib.dll", Gadgets(), "dec-1");
+            var result = FindingBuilder.Build(ObjectId, ProjectId, "GadgetLib.dll", Gadgets(), "dec-1");
 
             Assert.Equal("dotnet_service", result.ModuleName);
+            Assert.Equal(ProjectId, result.ProjectId);
             Assert.Same(result.Results!.InspectAssembly.SerializationGadgetCalls, result.Findings[0].RawData.SerializationGadgetCalls);
             var finding = Assert.Single(result.Findings);
             Assert.Equal(("dotnet_vulns", "vulnerability", 8, "enrichment_module", "dotnet_service", ObjectId),
@@ -96,7 +98,7 @@ namespace ILSpyDecompilerService.Tests
         {
             var analysis = Gadgets();
             analysis.Error = "file path x is not an assembly";
-            var result = FindingBuilder.Build(ObjectId, "x.dll", analysis, null);
+            var result = FindingBuilder.Build(ObjectId, ProjectId, "x.dll", analysis, null);
             Assert.Empty(result.Findings);
             Assert.Empty(result.Transforms);
             Assert.Empty(result.DerivedFiles);
@@ -106,8 +108,8 @@ namespace ILSpyDecompilerService.Tests
         [Fact]
         public void Build_NothingSignificantAndNoAnalysis()
         {
-            Assert.Empty(FindingBuilder.Build(ObjectId, "a.dll", new AssemblyAnalysis { AssemblyName = "A" }, "d").Findings);
-            var noAnalysis = FindingBuilder.Build(ObjectId, "a.dll", null, null);
+            Assert.Empty(FindingBuilder.Build(ObjectId, ProjectId, "a.dll", new AssemblyAnalysis { AssemblyName = "A" }, "d").Findings);
+            var noAnalysis = FindingBuilder.Build(ObjectId, ProjectId, "a.dll", null, null);
             Assert.Null(noAnalysis.Results);
             Assert.Empty(noAnalysis.Findings);
         }
@@ -116,7 +118,8 @@ namespace ILSpyDecompilerService.Tests
         public void Serialized_UsesThePythonFieldNames()
         {
             // DaprClient's System.Text.Json options rename properties to camelCase unless they are named explicitly
-            var json = JsonSerializer.Serialize(FindingBuilder.Build(ObjectId, "GadgetLib.dll", Gadgets(), "dec-1"), DaprJson());
+            var json = JsonSerializer.Serialize(FindingBuilder.Build(ObjectId, ProjectId, "GadgetLib.dll", Gadgets(), "dec-1"), DaprJson());
+            Assert.Contains("\"project_id\":\"0b9c1c7e-6a59-4c4b-9d4e-3a3f1d2b7c11\"", json);
             foreach (var key in new[] { "\"object_id\"", "\"module_name\"", "\"inspect_assembly\"", "\"AssemblyName\"", "\"SerializationGadgetCalls\"",
                                         "\"MethodName\"", "\"FilterLevel\"", "\"finding_name\"", "\"raw_data\"", "\"derived_files\"", "\"path_suffix\"", "\"offer_as_download\"" })
             {
@@ -134,7 +137,7 @@ namespace ILSpyDecompilerService.Tests
         {
             var dir = Environment.GetEnvironmentVariable("CONTRACT_FIXTURE_DIR")
                 ?? Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "file_enrichment", "tests", "fixtures", "external_results"));
-            var result = FindingBuilder.Build("8c4ad9b5-3c1a-4c55-9f5e-1f8f2a6e0c11", "GadgetLib.dll", Gadgets(), "4f7a2b9c-0d1e-5f60-8a7b-9c0d1e2f3a4b");
+            var result = FindingBuilder.Build("8c4ad9b5-3c1a-4c55-9f5e-1f8f2a6e0c11", Guid.Parse("3f2a9c4e-1b7d-4e8a-9c6f-2d5b8a1e7c30"), "GadgetLib.dll", Gadgets(), "4f7a2b9c-0d1e-5f60-8a7b-9c0d1e2f3a4b");
             result.Findings[0].Data[0] = new FindingSummary
             {
                 Metadata = new FindingSummaryMetadata { Summary = FindingBuilder.Summary(Gadgets(), "00000000-0000-4000-8000-000000000000") },
@@ -166,7 +169,7 @@ namespace ILSpyDecompilerService.Tests
                 outputs.Add(new Dictionary<string, string?>
                 {
                     ["old_analysis"] = analysis == null ? null : Newtonsoft.Json.JsonConvert.SerializeObject(analysis),
-                    ["new_result"] = JsonSerializer.Serialize(FindingBuilder.Build(ObjectId, "Gadget Lib é.dll", analysis, "dec-1"), DaprJson()),
+                    ["new_result"] = JsonSerializer.Serialize(FindingBuilder.Build(ObjectId, ProjectId, "Gadget Lib é.dll", analysis, "dec-1"), DaprJson()),
                 });
             }
             File.WriteAllText(outPath, JsonSerializer.Serialize(outputs));

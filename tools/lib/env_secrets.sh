@@ -122,7 +122,7 @@ fill_random_placeholders() {
   rm -f "$tmp"
   restrict_env_file_permissions "$env_file"
   for name in "${filled[@]}"; do
-    echo "Generated a random ${name} in .env."
+    echo "Generated a random ${name} in ${env_file}."
   done
 }
 

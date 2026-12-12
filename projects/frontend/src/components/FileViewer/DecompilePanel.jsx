@@ -1,4 +1,4 @@
-import { apiFetch, downloadFile, httpError } from '@/utils/api';
+import { apiFetch, downloadFile, fileSaveUrl, httpError } from '@/utils/api';
 import { reportFailure } from '@/utils/failure';
 import { useDismissed } from '@/hooks/useDismissed';
 import ErrorNotice, { noticeActionClass } from '@/components/shared/ErrorNotice';
@@ -39,10 +39,11 @@ const readRemembered = () => {
 // its View button).
 /**
  * @param {{ fileData: import('./FileViewer.jsx').FileRecord, noticeSlot?: HTMLElement | null,
- *   onShowTab?: (tabId: string) => void }} props
- *   noticeSlot: where the file page shows its actions' failures (else they show here); onShowTab opens a tab
+ *   onShowTab?: (tabId: string) => void, canDownload?: boolean }} props
+ *   noticeSlot: where the file page shows its actions' failures (else they show here); onShowTab opens a tab;
+ *   canDownload: the user may save files (files:Download), so a failed run's log is offered as a download
  */
-const DecompilePanel = ({ fileData, noticeSlot, onShowTab }) => {
+const DecompilePanel = ({ fileData, noticeSlot, onShowTab, canDownload = false }) => {
   const format = binaryFormat(fileData?.magic_type);
   const [decompilers, setDecompilers] = useState(/** @type {Decompiler[] | null} */ (null));
   // Why the decompilers couldn't be listed (the Decompile button can't be offered then)
@@ -107,7 +108,7 @@ const DecompilePanel = ({ fileData, noticeSlot, onShowTab }) => {
     if (!log) return;
     const name = log.metadata?.file_name;
     setLogError(null);
-    downloadFile(`/api/files/${log.transform_object_id}${name ? `?name=${encodeURIComponent(name)}` : ''}`, name)
+    downloadFile(fileSaveUrl(log.transform_object_id), name)
       .catch((error) => setLogError(reportFailure(error, "Couldn't download the decompilation's log")));
   };
   const busy = pending || inProgress;
@@ -196,7 +197,7 @@ const DecompilePanel = ({ fileData, noticeSlot, onShowTab }) => {
               View log
             </button>
           )}
-          {log && (
+          {log && canDownload && (
             <button type="button" className={noticeActionClass} onClick={downloadLog}>
               Download log
             </button>

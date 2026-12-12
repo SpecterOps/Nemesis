@@ -164,7 +164,7 @@ def extract_dpapi_blob_from_cng_property(data: bytes) -> bytes | None:
         return dpapi_blob
 
     except Exception as e:
-        logger.exception(f"Error extracting DPAPI blob from CNG property: {e}")
+        logger.exception(f"Error extracting DPAPI blob from CNG property: {type(e).__name__}")
         return None
 
 
@@ -181,7 +181,7 @@ def parse_cng_file(file_path: str | Path) -> CngKeyFile | None:
         with open(file_path, "rb") as f:
             return parse_cng_stream(f)
     except Exception as e:
-        logger.exception(f"Error parsing CNG file {file_path}: {e}")
+        logger.exception(f"Error parsing CNG file: {type(e).__name__}")
         return None
 
 
@@ -275,7 +275,7 @@ def parse_cng_stream(stream: BinaryIO) -> CngKeyFile | None:
         )
 
     except Exception as e:
-        logger.exception(f"Error parsing CNG stream: {e}")
+        logger.exception(f"Error parsing CNG stream: {type(e).__name__}")
         return None
 
 

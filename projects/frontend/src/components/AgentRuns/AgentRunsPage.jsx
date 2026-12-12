@@ -1,5 +1,5 @@
 // The agent runs: every run the caller may see (the active project's), newest first, with filters and paging. A row
-// opens the run (AgentRunDetail). The page needs the LLM services and agents:Run (App.jsx); the server filters.
+// opens the run (AgentRunDetail). The page needs the LLM services and a permission to run agents in the active project (pageAccess.js); the server filters.
 import { Layers, ListChecks, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -88,7 +88,7 @@ const AgentRunsPage = () => {
       <Panel
         title="Agent runs"
         icon={ListChecks}
-        description="Each run of an agent: who started it, what it was about, how it went and what it cost. A run with no project is shown only to whoever started it and to holders of projects:AccessAll."
+        description="Each run of an agent: who started it, what it was about, how it went and what it cost. A run with no project is shown only to whoever started it."
         actions={
           <span className="flex gap-2">
             <Link to="/agent-batches" className="inline-flex items-center gap-2 px-3 py-1 rounded text-sm bg-gray-200 hover:bg-gray-300 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-800 dark:text-gray-200">

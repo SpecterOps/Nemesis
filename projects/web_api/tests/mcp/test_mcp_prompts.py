@@ -13,10 +13,18 @@ from web_api.mcp import policy, prompts
 from web_api.mcp.policy import ToolKind, ToolPolicy
 
 NOBODY = make_principal(username="nobody")
-FILES_ONLY = make_principal(Permission.FILES_READ, username="files")
-FILES_FINDINGS = make_principal(Permission.FILES_READ, Permission.FINDINGS_READ, username="ff")
+FILES_ONLY = make_principal(Permission.FILES_LIST, Permission.FILES_VIEW, username="files")
+FILES_FINDINGS = make_principal(
+    Permission.FILES_LIST, Permission.FILES_VIEW, Permission.FINDINGS_LIST, Permission.FINDINGS_VIEW, username="ff"
+)
 OPERATOR = make_principal(
-    Permission.FILES_READ, Permission.FINDINGS_READ, Permission.CREDENTIALS_READ, username="operator"
+    Permission.FILES_LIST,
+    Permission.FILES_VIEW,
+    Permission.FINDINGS_LIST,
+    Permission.FINDINGS_VIEW,
+    Permission.CREDENTIALS_VIEW_DPAPI,
+    Permission.CREDENTIALS_VIEW_CHROMIUM,
+    username="operator",
 )
 ALL_PROMPTS = {"triage_untriaged_findings", "investigate_source", "find_credentials"}
 ARGUMENTS = {
@@ -192,7 +200,7 @@ def test_no_write_tool_exists_so_the_triage_prompt_does_not_tell_the_model_to_ca
 
 def test_the_triage_prompt_mentions_recording_only_when_the_caller_can_call_it(app_server, tokens, monkeypatch):
     client, server = app_server
-    write = ToolPolicy(ToolKind.WRITE, frozenset({Permission.FINDINGS_READ}))
+    write = ToolPolicy(ToolKind.WRITE, frozenset({Permission.FINDINGS_LIST, Permission.FINDINGS_VIEW}))
     monkeypatch.setitem(policy.TOOLS, "triage_finding", write)
     monkeypatch.setitem(server.tools, "triage_finding", write)
     text = get(client, tokens, OPERATOR, "triage_untriaged_findings")
@@ -205,11 +213,11 @@ def test_the_triage_prompt_mentions_recording_only_when_the_caller_can_call_it(a
 
 def test_steps_the_caller_cannot_run_are_left_out(app_server, tokens):
     client, _ = app_server
-    # files and findings but no credentials:Read: no browser-login steps, and a plain statement of why
+    # files and findings but no credentials:ViewChromium: no browser-login steps, and a plain statement of why
     text = get(client, tokens, FILES_FINDINGS, "find_credentials", {"query": "x"})
-    assert "kind='browser_logins'" not in text and "credentials:Read" in text and "search_findings" in text
+    assert "kind='browser_logins'" not in text and "credentials:ViewChromium" in text and "search_findings" in text
     text = get(client, tokens, FILES_FINDINGS, "investigate_source", {"source": "x"})
-    assert "search_extracted_data" not in text and "credentials:Read" in text
+    assert "search_extracted_data" not in text and "credentials:ViewChromium" in text
     # files only: no findings steps
     text = get(client, tokens, FILES_ONLY, "find_credentials", {"query": "x"})
     assert "search_findings" not in text and "search_content" in text
@@ -288,5 +296,5 @@ def test_each_prompt_call_is_logged_once_like_a_tool_call(app_server, tokens):
         ("prompt:find_credentials", "tool_error"),
     ]  # the refused call is turned away before the prompt runs, as a hidden tool is
     ok = records[0]
-    assert ok["arguments"] == {"query": "svc_backup"} and ok["username"] == "operator" and ok["response_chars"] > 0
+    assert ok["arguments"] == {"query": "10 chars"} and "username" not in ok and ok["response_chars"] > 0
     assert len(records[1]["arguments"]["query"]) <= 220

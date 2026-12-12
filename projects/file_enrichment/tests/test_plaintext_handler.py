@@ -2,9 +2,11 @@
 
 import asyncio
 import io
+import json
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
 
 import pytest
 from common.workflows import setup as wf_setup
@@ -12,6 +14,8 @@ from common.workflows import setup as wf_setup
 with patch("common.storage.StorageS3", MagicMock()):
     import file_enrichment.activities.plaintext_handler as handler
     import file_enrichment.global_vars as global_vars
+
+PROJECT_ID = uuid4()
 
 
 class FakeConn:
@@ -39,8 +43,16 @@ class FakeConn:
 
 
 class FakePool:
-    def __init__(self, conn):
+    def __init__(self, conn, switched_on=False):
         self.conn = conn
+        self.switched_on = switched_on  # the project's secret validation switch (common.auth.access.switched_on)
+        self.switch_queries = []
+
+    async def fetchval(self, query, *args):
+        self.switch_queries.append(args)
+        if isinstance(self.switched_on, Exception):
+            raise self.switched_on
+        return self.switched_on
 
     def acquire(self):
         conn = self.conn
@@ -119,7 +131,8 @@ def activity_env(monkeypatch, tmp_path):
     storage = MagicMock()
 
     @asynccontextmanager
-    async def download(_object_id):
+    async def download(_object_id, *, project_id):
+        assert project_id == PROJECT_ID
         yield SimpleNamespace(name=str(path))
 
     storage.download = download
@@ -128,7 +141,7 @@ def activity_env(monkeypatch, tmp_path):
     tracking = SimpleNamespace(update_enrichment_results=AsyncMock())
     monkeypatch.setattr(global_vars, "tracking_service", tracking)
 
-    file_enriched = SimpleNamespace(is_plaintext=True, path="/loot/file.txt")
+    file_enriched = SimpleNamespace(is_plaintext=True, path="/loot/file.txt", project_id=PROJECT_ID)
     monkeypatch.setattr(handler, "get_file_enriched_async", AsyncMock(return_value=file_enriched))
 
     client = MagicMock()
@@ -152,6 +165,20 @@ async def test_happy_path_indexes_and_submits(activity_env, conn):
     # Invalid bytes after a BOM are replaced instead of raising
     assert _chunks(conn) == ["hello � world"]
     activity_env.client.publish_event.assert_awaited_once()
+    # Titus fetches the object with its project's key
+    assert json.loads(activity_env.client.publish_event.await_args.kwargs["data"])["project_id"] == str(PROJECT_ID)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("switch", "expected"), [(True, True), (False, False), (OSError("db down"), False)])
+async def test_titus_validates_secrets_only_where_the_project_allows_it(activity_env, monkeypatch, switch, expected):
+    pool = FakePool(FakeConn(), switched_on=switch)
+    monkeypatch.setattr(global_vars, "asyncpg_pool", pool)
+    result = await _run_activity()
+    assert result["titus_submitted"] is True  # an unreadable switch doesn't stop the scan
+    published = json.loads(activity_env.client.publish_event.await_args.kwargs["data"])
+    assert published["validate_secrets"] is expected
+    assert pool.switch_queries == [("secret_validation", PROJECT_ID)]
 
 
 @pytest.mark.asyncio

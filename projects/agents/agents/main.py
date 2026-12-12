@@ -9,6 +9,7 @@ The Dapr pub/sub subscriptions only wake the dispatcher: a lost event delays a r
 import asyncio
 import time
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -16,7 +17,7 @@ from uuid import UUID
 import asyncpg
 import psycopg
 import structlog
-from agents import batches, control, definitions, hooks, limits, runs, wakeup
+from agents import batches, control, definitions, expunge, hooks, limits, runs, wakeup
 from agents.helpers import get_litellm_token
 from agents.keys import AgentKeys, DaprKeyStore, KeyMode, key_mode
 from agents.model_manager import ModelManager
@@ -26,18 +27,17 @@ from agents.runtime import Runtime, build_runtime
 from agents.settings import LlmSettings, PhoenixSettings, RuntimeSettings, Settings, TaskSettings, get_settings
 from agents.task_io import get_storage
 from agents.worker import connect_with
-from common.auth.access import file_visible
-from common.auth.deps import Authenticator, bind_caller, internal, public, require
+from common.auth.access import tool_off_in
+from common.auth.deps import Authenticator, bind_caller, internal, public, require, require_any
 from common.auth.permissions import Permission
 from common.auth.principal import Principal
-from common.auth.scoped import set_caller
 from common.auth.tokens import AGENTS_AUDIENCE
 from common.db import get_postgres_connection_str
 from common.env_hints import warn_unknown_env
 from common.helpers import as_uuid
-from common.log_safety import mask
 from common.queues import ALERTING_FINDING_ALERT_TOPIC, MCP_ACTION_DECIDED_TOPIC, WORKFLOW_MONITOR_COMPLETED_TOPIC
 from common.settings import load_settings
+from common.workspaces import CONNECTORS
 from dapr.ext.fastapi import DaprApp
 from fastapi import Body, Depends, FastAPI, HTTPException, Query
 from fastapi.responses import JSONResponse
@@ -85,13 +85,13 @@ async def _chatbot_model(token: str | None) -> None:
     if not token:
         return
     ModelManager.initialize(token, litellm_model)
-    logger.info("ModelManager initialized", litellm_model=litellm_model, litellm_token=mask(token))
+    logger.info("ModelManager initialized", litellm_model=litellm_model)
     if load_settings(PhoenixSettings).phoenix_sql_database_url:
         try:
             if await sync_pricing_to_phoenix(litellm_model):
                 logger.info("Synced model pricing to Phoenix", model=litellm_model)
         except Exception as e:
-            logger.debug("Could not sync pricing to Phoenix", error=str(e))
+            logger.debug("Could not sync pricing to Phoenix", error=type(e).__name__)
 
 
 @asynccontextmanager
@@ -120,7 +120,7 @@ async def lifespan(app: FastAPI):
             single_key=token,
             provision=_single_key_provisioner() if mode is KeyMode.SINGLE else None,
         )
-        logger.info("Agent LiteLLM keys", mode=mode.value, litellm_url=llm.litellm_api_url)
+        logger.info("Agent LiteLLM keys", mode=mode.value)
         await _chatbot_model(token)
 
         PromptManager.initialize()  # the chatbot's prompt
@@ -137,14 +137,6 @@ async def lifespan(app: FastAPI):
         )
         await runtime.start()
         logger.info("Agent runtime started", builtin=[s.name for s in runtime.seeds])
-
-        try:
-            from agents.tasks.chatbot import get_chatbot_agent
-
-            await get_chatbot_agent().start_mcp_server()
-            logger.info("MCP server started successfully")
-        except Exception as e:
-            logger.warning("Failed to start MCP server (this is optional)", error=str(e))
     except Exception:
         logger.exception(message="Error initializing service")
         raise
@@ -153,11 +145,9 @@ async def lifespan(app: FastAPI):
 
     logger.info("Starting service shutdown cleanup")
     try:
-        from agents.tasks.chatbot import get_chatbot_agent
-
-        await get_chatbot_agent().stop_mcp_server()
+        await expunge.close_pool()
     except Exception as e:
-        logger.warning("Error stopping MCP server", error=str(e))
+        logger.warning("Error during service shutdown", error=type(e).__name__)
     if runtime is not None:
         await runtime.stop(settings.agent_shutdown_grace_seconds)
         logger.info("Agent runtime stopped")
@@ -171,8 +161,14 @@ authenticator = Authenticator(lambda: psycopg.connect(get_postgres_connection_st
 
 app = FastAPI(lifespan=lifespan, dependencies=[Depends(authenticator), Depends(bind_caller)])
 dapr_app = DaprApp(app)
+# POST /internal/projects/expunge (housekeeping, through agents' sidecar): ends an expunged project's runs
+app.include_router(expunge.router())
 
-RunsAgents = Depends(require(Permission.AGENTS_RUN))
+# Whoever may start some agent in the project they work in (or, without an active project, in one of their projects).
+# The agent's own run_permission, and what its writes need, are checked per run, in the run's project.
+RunsAgents = Depends(require_any(*batches.RUN_PERMISSIONS))
+# The definitions and the pause are also read by those who edit them
+SeesAgents = Depends(require_any(*batches.RUN_PERMISSIONS, Permission.SETTINGS_MANAGE))
 ManagesSettings = Depends(require(Permission.SETTINGS_MANAGE))
 
 
@@ -186,26 +182,41 @@ def _connect():
     return connect_with(get_postgres_connection_str())()
 
 
-def _visible_file_project(principal: Principal, object_id: UUID) -> tuple[bool, str | None]:
-    """Whether PRINCIPAL can see the file (within its token and active project), and the file's project."""
-    with psycopg.connect(get_postgres_connection_str()) as conn:
-        if not file_visible(conn, principal, object_id):
-            return False, None
-        row = conn.execute("SELECT project FROM files_enriched WHERE object_id = %s", (object_id,)).fetchone()
-    return (row is not None), (row[0] if row else None)
+async def _project_of(query: str, key: Any) -> UUID | None:
+    async with _connect() as conn:
+        cur = await conn.execute(query, (key,))
+        row = await cur.fetchone()
+    return row[0] if row else None
 
 
-async def requested_file(request: dict, principal: Principal) -> tuple[UUID, str | None]:
-    """The file a request names in `object_id`, and its project: 422 when it names none, 404 unless it is in one of
-    the caller's projects (the same answer as for a file that doesn't exist)."""
+async def _file_project(principal: Principal, object_id: UUID) -> UUID | None:
+    """The project of the enriched file OBJECT_ID when PRINCIPAL may open it there (files:View, within the request's
+    project limit), else None."""
+    project_id = await _project_of("SELECT project_id FROM files_enriched WHERE object_id = %s", object_id)
+    if project_id is None or not principal.has_in(project_id, Permission.FILES_VIEW):
+        return None
+    return project_id
+
+
+async def _finding_project(principal: Principal, finding_id: int) -> UUID | None:
+    """The project of finding FINDING_ID when PRINCIPAL may open it there (findings:View), else None."""
+    project_id = await _project_of("SELECT project_id FROM findings WHERE finding_id = %s", finding_id)
+    if project_id is None or not principal.has_in(project_id, Permission.FINDINGS_VIEW):
+        return None
+    return project_id
+
+
+async def requested_file(request: dict, principal: Principal) -> tuple[UUID, UUID]:
+    """The file a request names in `object_id`, and its project: 422 when it names none, 404 unless the caller may
+    open it (the same answer as for a file that doesn't exist)."""
     try:
         object_id = as_uuid(request.get("object_id"))
     except (TypeError, ValueError, AttributeError) as e:
         raise HTTPException(status_code=422, detail="object_id must be a file's ID") from e
-    visible, project = await asyncio.to_thread(_visible_file_project, principal, object_id)
-    if not visible:
+    project_id = await _file_project(principal, object_id)
+    if project_id is None:
         raise HTTPException(status_code=404, detail=f"File {object_id} not found")
-    return object_id, project
+    return object_id, project_id
 
 
 def _max_text_bytes() -> int:
@@ -213,75 +224,62 @@ def _max_text_bytes() -> int:
     return load_settings(TaskSettings).agent_max_text_bytes
 
 
-def _visible_finding_project(principal: Principal, finding_id: int) -> str | None:
-    """The project of finding FINDING_ID when PRINCIPAL can see it (its file is in one of the caller's projects, within
-    its token and active project), else None."""
-    with psycopg.connect(get_postgres_connection_str()) as conn:
-        set_caller(conn, principal)
-        row = conn.execute(
-            "SELECT e.project FROM findings f JOIN files_enriched e ON e.object_id = f.object_id "
-            "WHERE f.finding_id = %s AND e.project = ANY (auth.current_projects())",
-            (finding_id,),
-        ).fetchone()
-    return row[0] if row else None
-
-
-def _project_visible(principal: Principal, project: str) -> bool:
-    """Whether PROJECT is one of PRINCIPAL's projects (within its token)."""
-    with psycopg.connect(get_postgres_connection_str()) as conn:
-        set_caller(conn, principal)
-        row = conn.execute("SELECT %s = ANY (auth.current_projects())", (project,)).fetchone()
-    return bool(row and row[0])
+def working_project(principal: Principal, permission: Permission) -> UUID:
+    """The project a run about no file or finding works in: the caller's active project, or, when the request names
+    none (an API token), the one project where the caller holds PERMISSION. 422 when that leaves a choice: every run
+    works in one project, whose AI assistants switch and permissions it follows."""
+    if principal.active_project_id is not None:
+        return principal.active_project_id
+    candidates = principal.projects_with(permission)
+    if len(candidates) == 1:
+        return candidates[0]
+    raise HTTPException(
+        status_code=422, detail="An agent runs in one project: name the project to work in (X-Nemesis-Project)"
+    )
 
 
 async def _run_target(
     defn: definitions.AgentDefinition, raw: Any, principal: Principal
-) -> tuple[control.RunInput, str | None]:
+) -> tuple[control.RunInput, UUID]:
     """A start request's input for DEFN, checked (422), and the project the run works in: its file's or finding's
-    (404 unless the caller can see it, the same answer as for one that doesn't exist); for a source, the caller's
-    active project (required: a source's name is unique only within a project); for text and report data, the active
-    project, or none. A project the caller names as active must be one of theirs (403)."""
+    (404 unless the caller may open it, the same answer as for one that doesn't exist); for a source, text or report
+    data, the caller's working project (working_project)."""
     try:
         run_input = control.parse_run_input(defn, raw, _max_text_bytes())
     except control.RunInputError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     if run_input.object_id is not None:
-        visible, project = await asyncio.to_thread(_visible_file_project, principal, run_input.object_id)
-        if not visible:
+        project_id = await _file_project(principal, run_input.object_id)
+        if project_id is None:
             raise HTTPException(status_code=404, detail=f"File {run_input.object_id} not found")
-        return run_input, project
+        return run_input, project_id
     if run_input.finding_id is not None:
-        project = await asyncio.to_thread(_visible_finding_project, principal, run_input.finding_id)
-        if project is None:
+        project_id = await _finding_project(principal, run_input.finding_id)
+        if project_id is None:
             raise HTTPException(status_code=404, detail=f"Finding {run_input.finding_id} not found")
-        return run_input, project
-    project = principal.active_project
-    if project is None:
-        if run_input.source is not None:
-            raise HTTPException(
-                status_code=422, detail="A source belongs to a project: name the active project (X-Nemesis-Project)"
-            )
-        return run_input, None
-    if not await asyncio.to_thread(_project_visible, principal, project):
-        raise HTTPException(status_code=403, detail=f"Project '{project}' does not exist or you are not assigned to it")
-    return run_input, project
+        return run_input, project_id
+    return run_input, working_project(principal, Permission(defn.run_permission))
 
 
-async def _definition(name: str, principal: Principal) -> definitions.AgentDefinition:
-    """NAME's definition, checked for the caller before any run is created: 404 when there is none; 403 without its
-    run_permission or without a permission its output handler's writes need (the run writes as the caller: the
-    up-front refusal, plan §9), naming the missing permission; 409 while it is disabled or paused."""
+async def _definition(name: str) -> definitions.AgentDefinition:
+    """NAME's definition; 404 when there is none."""
     async with _connect() as conn:
         defn = await definitions.load(conn, name)
     if defn is None:
         raise HTTPException(status_code=404, detail=f"No agent named {name}")
-    refusal = control.run_refusal(defn, principal)
+    return defn
+
+
+def _check_start(defn: definitions.AgentDefinition, principal: Principal, project_id: UUID) -> None:
+    """DEFN checked for the caller in project PROJECT_ID before any run is created: 403 without its run_permission
+    there or without a permission its output handler's writes need there (the run writes as the caller: the up-front
+    refusal, plan §9), naming the missing permission; 409 while it is disabled or paused."""
+    refusal = control.run_refusal(defn, principal, project_id)
     if refusal is not None:
         raise HTTPException(status_code=403, detail=refusal)
     reason = control.not_runnable(defn)
     if reason is not None:
         raise HTTPException(status_code=409, detail=reason)
-    return defn
 
 
 async def start_run(
@@ -289,15 +287,17 @@ async def start_run(
     principal: Principal,
     *,
     input: dict[str, Any],  # noqa: A002  (the run's input)
+    project_id: UUID,
     object_id: UUID | None = None,
-    project: str | None = None,
     finding_id: int | None = None,
     defn: definitions.AgentDefinition | None = None,
 ) -> UUID:
-    """Queue a run of agent NAME acting as PRINCIPAL (its user, its token's project limit), at a person's priority,
-    and wake the worker. DEFN: NAME's definition, already checked with _definition. Returns the run's ID."""
+    """Queue a run of agent NAME in project PROJECT_ID acting as PRINCIPAL (its user, its token's project limit), at a
+    person's priority, and wake the worker, once the caller is checked for it there (_check_start). DEFN: NAME's
+    definition, when the caller has loaded it. Returns the run's ID."""
     if defn is None:
-        defn = await _definition(name, principal)
+        defn = await _definition(name)
+    _check_start(defn, principal, project_id)
     settings = _runtime().settings
     async with _connect() as conn:
         created = await runs.create_run(
@@ -306,19 +306,20 @@ async def start_run(
             settings,
             started_by=principal.username,
             principal_user_id=principal.user_id,
-            token_projects=principal.token_projects,
-            project=project,
+            token_project_ids=principal.token_project_ids,
+            project_id=project_id,
             input=input,
             object_id=object_id,
             finding_id=finding_id,
             trigger_type="manual",
             priority=runs.PRIORITY_PERSON,
         )
-    logger.info("Agent run queued", agent=name, run_id=created.run_id, user=principal.username, object_id=object_id)
+    logger.info("Agent run queued", agent=name, run_id=created.run_id, user_id=principal.user_id, object_id=object_id)
     return created.run_id
 
 
-@app.get("/agents/metadata", dependencies=[RunsAgents])
+# For those who run the agents and those who edit them
+@app.get("/agents/metadata", dependencies=[SeesAgents])
 async def get_agents_metadata():
     """The agents (the definitions, and the chatbot), as the Settings page lists them."""
     try:
@@ -447,7 +448,7 @@ async def _view(name: str) -> dict[str, Any]:
     return views[0]
 
 
-@app.get("/agents/definitions", dependencies=[RunsAgents])
+@app.get("/agents/definitions", dependencies=[SeesAgents])
 async def list_agent_definitions():
     """Every agent definition, by name, with what is in effect, its status, spend and recent runs."""
     async with _connect() as conn:
@@ -457,7 +458,7 @@ async def list_agent_definitions():
     return {"definitions": views, "recent_window_hours": control.RECENT_WINDOW_HOURS}
 
 
-@app.get("/agents/definitions/{name}", dependencies=[RunsAgents])
+@app.get("/agents/definitions/{name}", dependencies=[SeesAgents])
 async def get_agent_definition(name: str):
     """One definition, as the list shows it (404 when there is none)."""
     return await _view(name)
@@ -481,7 +482,7 @@ async def create_agent_definition(body: Any = Body(...), principal: Principal = 
             return _problems(e)
         except (definitions.DefinitionExists, definitions.AccountHasTokens) as e:
             raise HTTPException(status_code=409, detail=str(e)) from e
-    logger.info("Agent definition created", agent=defn.name, user=principal.username)
+    logger.info("Agent definition created", agent=defn.name, user_id=principal.user_id)
     return await _view(defn.name)
 
 
@@ -509,7 +510,7 @@ async def update_agent_definition(name: str, body: Any = Body(...), principal: P
             raise HTTPException(status_code=404, detail=f"No agent named {name}") from e
         except definitions.AccountHasTokens as e:
             raise HTTPException(status_code=409, detail=str(e)) from e
-    logger.info("Agent definition saved", agent=name, user=principal.username)
+    logger.info("Agent definition saved", agent=name, user_id=principal.user_id)
     wakeup.notify()  # enabled again, or a new limit: the worker and dispatcher look now
     return await _view(name)
 
@@ -528,7 +529,7 @@ async def delete_agent_definition(name: str, principal: Principal = ManagesSetti
                 detail=f"{stored['display_name']} is built in and can't be deleted: disable it, or reset it to its default",
             )
         await definitions.delete(conn, name)
-    logger.info("Agent definition deleted", agent=name, user=principal.username)
+    logger.info("Agent definition deleted", agent=name, user_id=principal.user_id)
     return {"deleted": name}
 
 
@@ -546,7 +547,7 @@ async def reset_agent_definition(name: str, principal: Principal = ManagesSettin
         if stored is None and not any(seed.name == name for seed in rt.seeds):
             raise HTTPException(status_code=404, detail=f"No agent named {name}")
         await definitions.reset_to_default(conn, name, rt.seeds)
-    logger.info("Agent definition reset to its default", agent=name, user=principal.username)
+    logger.info("Agent definition reset to its default", agent=name, user_id=principal.user_id)
     wakeup.notify()
     return await _view(name)
 
@@ -560,7 +561,7 @@ async def resume_agent(name: str, principal: Principal = ManagesSettings):
             raise HTTPException(status_code=404, detail=f"No agent named {name}")
         resumed = await limits.resume(conn, name)
     if resumed:
-        logger.info("Agent resumed", agent=name, user=principal.username)
+        logger.info("Agent resumed", agent=name, user_id=principal.user_id)
         wakeup.notify()
     return {**(await _view(name)), "resumed": resumed}
 
@@ -586,7 +587,7 @@ def _pause_answer(pause: limits.GlobalPause) -> dict[str, Any]:
     }
 
 
-@app.get("/agents/pause", dependencies=[RunsAgents])
+@app.get("/agents/pause", dependencies=[SeesAgents])
 async def get_global_pause():
     """The global pause: on while the AGENTS_PAUSED setting or the switch is (either one pauses every agent)."""
     async with _connect() as conn:
@@ -601,7 +602,7 @@ async def set_global_pause(request: PauseRequest, principal: Principal = Manages
         pause = await limits.set_global_pause(
             conn, _runtime().settings, paused=request.paused, reason=request.reason, username=principal.username
         )
-    logger.warning("Global agent pause switched", paused=request.paused, user=principal.username)
+    logger.warning("Global agent pause switched", paused=request.paused, user_id=principal.user_id)
     if not pause.paused:
         wakeup.notify()
     return _pause_answer(pause)
@@ -626,21 +627,21 @@ async def _wait_for(run_id: UUID, principal: Principal, seconds: float) -> dict[
         await asyncio.sleep(control.WAIT_POLL_SECONDS)
 
 
-# web-api checks agents:Run, the one permission every start needs; the agent's own run_permission (and the
-# permissions its writes need) are checked here, where the definition is
+# web-api checks that the caller may run some agent; the agent's own run_permission (and the permissions its writes
+# need) are checked here, where the definition is, in the project the run works in
 @app.post("/agents/{name}/runs", status_code=201)
 async def start_agent_run(name: str, request: StartRunRequest, principal: Principal = RunsAgents):
     """Start a run of agent NAME acting as the caller, with the input its input_kind takes. With wait_seconds (at most
     60), wait for it to end and answer with its output; otherwise, or when it is still going, with its run_id."""
-    defn = await _definition(name, principal)
-    run_input, project = await _run_target(defn, request.input, principal)
+    defn = await _definition(name)
+    run_input, project_id = await _run_target(defn, request.input, principal)
     run_id = await start_run(
         name,
         principal,
         input=run_input.input,
+        project_id=project_id,
         object_id=run_input.object_id,
         finding_id=run_input.finding_id,
-        project=project,
         defn=defn,
     )
     if request.wait_seconds:
@@ -659,9 +660,8 @@ async def list_agent_runs(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ):
-    """The runs the caller may see (in their projects; a run with no project only to whoever started it and to holders
-    of projects:AccessAll, and never through a token limited to projects), newest first, without their snapshot,
-    input, output and tool calls."""
+    """The runs the caller may see (those of the agents they may run, in the projects where they may run them, within
+    their token's limit and active project), newest first, without their snapshot, input, output and tool calls."""
     if status is not None and status not in runs.STATUSES:
         raise HTTPException(status_code=422, detail=f"status must be one of {', '.join(sorted(runs.STATUSES))}")
     async with _connect() as conn:
@@ -701,7 +701,7 @@ async def _seen_run(conn, run_id: UUID, principal: Principal) -> dict[str, Any]:
     return row
 
 
-# As for a start, web-api checks agents:Run and the run's agent's run_permission is checked here
+# As for a start, the run's agent's run_permission is checked here, in the run's project
 @app.post("/agent-runs/{run_id}/cancel")
 async def cancel_agent_run(run_id: UUID, principal: Principal = RunsAgents):
     """Cancel a queued or running run the caller can see, with its agent's run_permission. 404 when it can't be seen;
@@ -710,7 +710,7 @@ async def cancel_agent_run(run_id: UUID, principal: Principal = RunsAgents):
         row = await _seen_run(conn, run_id, principal)
         defn = await definitions.load(conn, row["agent_name"])
         permission = defn.run_permission if defn else row["definition_snapshot"].get("run_permission")
-        if not principal.has(Permission(permission or Permission.AGENTS_RUN.value)):
+        if not control.may_cancel(principal, row["project_id"], permission):
             raise HTTPException(
                 status_code=403,
                 detail=f"Cancelling a {row['agent_name']} run needs {permission}. Missing permission: {permission}",
@@ -718,7 +718,7 @@ async def cancel_agent_run(run_id: UUID, principal: Principal = RunsAgents):
         was = await runs.cancel_run(conn, run_id, principal)
     if was is None:
         raise HTTPException(status_code=409, detail=f"Run {run_id} has already ended ({row['status']})")
-    logger.info("Agent run cancelled", run_id=run_id, agent=row["agent_name"], user=principal.username)
+    logger.info("Agent run cancelled", run_id=run_id, agent=row["agent_name"], user_id=principal.user_id)
     await hooks.on_cancelled([hooks.CancelledRun.from_row(row)], _connect)  # e.g. triage hands its alert back
     return {"run_id": str(run_id), "status": runs.CANCELLED, "was": was}
 
@@ -731,7 +731,8 @@ async def rerun_agent_run(run_id: UUID, principal: Principal = RunsAgents):
     gone."""
     async with _connect() as conn:
         row = await _seen_run(conn, run_id, principal)
-    defn = await _definition(row["agent_name"], principal)
+    defn = await _definition(row["agent_name"])
+    _check_start(defn, principal, row["project_id"])
     async with _connect() as conn:
         try:
             created = await runs.rerun(conn, run_id, principal, _runtime().settings)
@@ -739,11 +740,11 @@ async def rerun_agent_run(run_id: UUID, principal: Principal = RunsAgents):
             raise HTTPException(status_code=404, detail=f"No agent named {row['agent_name']}") from e
     if created is None:
         raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
-    logger.info("Agent run re-run", run_id=created.run_id, rerun_of=run_id, agent=defn.name, user=principal.username)
+    logger.info("Agent run re-run", run_id=created.run_id, rerun_of=run_id, agent=defn.name, user_id=principal.user_id)
     return {"run_id": str(created.run_id), "rerun_of": str(run_id), "status": runs.QUEUED, "done": False}
 
 
-# --- batches (plan §7.1): many runs of one agent, as the starter, in their active project ---
+# --- batches (plan §7.1): many runs of one agent, as the starter, in the project they work in ---
 
 
 class BatchRequest(BaseModel):
@@ -760,38 +761,34 @@ async def _model_price(model: str) -> batches.Price:
     return await batches.model_price(model, load_settings(LlmSettings))
 
 
-# web-api checks agents:Run; the agent's run_permission and the permissions its writes need are checked here
+# The agent's run_permission and the permissions its writes need are checked here, in the batch's project
 @app.post("/agents/{name}/batches", status_code=201)
 async def create_agent_batch(name: str, request: BatchRequest, principal: Principal = RunsAgents):
-    """Run agent NAME on every file or finding of the caller's active project that the selection matches, acting as
+    """Run agent NAME on every file or finding of the project the caller works in (working_project) that the selection matches, acting as
     the caller. With dry_run: how many match, are skipped (already succeeded, unless rerun) and would run, whether
     that is over AGENT_MAX_BATCH_SIZE, and the worst-case spend; nothing is created. Without: the batch and its
-    queued runs (201). 422 for an agent that can't be batched, a bad selection, no active project, too many items or
-    nothing to run; 403 for a project that isn't the caller's, or without the agent's permissions; 409 while the
-    agent is disabled or paused."""
-    defn = await _definition(name, principal)
+    queued runs (201). 422 for an agent that can't be batched, a bad selection, no project to work in, too many items
+    or nothing to run; 403 without the agent's permissions in the project, or without the permission that opens its
+    items there (files:View, findings:View); 409 while the agent is disabled or paused."""
+    defn = await _definition(name)
     try:
         selection = batches.parse_selection(defn, request.selection)
         extras = control.extra_input(defn, request.input)
     except (batches.SelectionError, control.RunInputError) as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
-    project = principal.active_project
-    if project is None:
-        raise HTTPException(
-            status_code=422, detail="A batch runs in one project: name the active project (X-Nemesis-Project)"
-        )
+    project_id = working_project(principal, Permission(defn.run_permission))
+    _check_start(defn, principal, project_id)
+    opens = Permission.FILES_VIEW if isinstance(selection, batches.FileSelection) else Permission.FINDINGS_VIEW
+    if not principal.has_in(project_id, opens):
+        raise HTTPException(status_code=403, detail=f"Missing permission: {opens.value}")
     settings = _runtime().settings
     async with _connect() as conn:
-        if not await batches.project_visible(conn, principal, project):
-            raise HTTPException(
-                status_code=403, detail=f"Project '{project}' does not exist or you are not assigned to it"
-            )
         if request.dry_run:
-            plan = await batches.preview(conn, defn, settings, principal, project, selection, rerun=request.rerun)
+            plan = await batches.preview(conn, defn, settings, project_id, selection, rerun=request.rerun)
             price = await _model_price(defn.model) if plan.would_create else batches.Price(0.0)
             answer = {
                 "agent": defn.name,
-                "project": project,
+                "project_id": str(project_id),
                 "dry_run": True,
                 **plan.as_dict(),
                 "worst_case": batches.worst_case(defn, settings, plan, price),
@@ -799,17 +796,17 @@ async def create_agent_batch(name: str, request: BatchRequest, principal: Princi
             return JSONResponse(answer, status_code=200)
         try:
             created = await batches.create(
-                conn, defn, settings, principal, project, selection, input=extras, rerun=request.rerun
+                conn, defn, settings, principal, project_id, selection, input=extras, rerun=request.rerun
             )
         except batches.BatchRefused as e:
             return JSONResponse({"detail": str(e), **e.plan.as_dict()}, status_code=422)
     logger.info(
-        "Agent batch created", agent=name, batch_id=created.batch_id, runs=created.total, user=principal.username
+        "Agent batch created", agent=name, batch_id=created.batch_id, runs=created.total, user_id=principal.user_id
     )
     return {
         "batch_id": str(created.batch_id),
         "agent": defn.name,
-        "project": project,
+        "project_id": str(project_id),
         "total": created.total,
         "status": batches.RUNNING,
         **created.plan.as_dict(),
@@ -824,8 +821,8 @@ async def list_agent_batches(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ):
-    """The batches the caller may see (in their projects, within their token's limit), newest first, with their status
-    and their runs counted by status."""
+    """The batches the caller may see (in the projects where they may run agents, within their token's limit and
+    active project), newest first, with their status and their runs counted by status."""
     if status is not None and status not in batches.STATUSES:
         raise HTTPException(status_code=422, detail=f"status must be one of {', '.join(sorted(batches.STATUSES))}")
     async with _connect() as conn:
@@ -848,7 +845,7 @@ async def get_agent_batch(batch_id: UUID, principal: Principal = RunsAgents):
     return batch
 
 
-# As for a run, web-api checks agents:Run and the batch's agent's run_permission is checked here
+# As for a run, the batch's agent's run_permission is checked here, in the batch's project
 @app.post("/agent-batches/{batch_id}/cancel")
 async def cancel_agent_batch(batch_id: UUID, principal: Principal = RunsAgents):
     """Cancel a batch the caller can see, with its agent's run_permission: its queued runs are cancelled and its
@@ -860,8 +857,7 @@ async def cancel_agent_batch(batch_id: UUID, principal: Principal = RunsAgents):
             raise HTTPException(status_code=404, detail=f"Batch {batch_id} not found")
         defn = await definitions.load(conn, batch["agent_name"])
         permission = defn.run_permission if defn else await batches.run_permission(conn, batch_id)
-        permission = permission or Permission.AGENTS_RUN.value
-        if not principal.has(Permission(permission)):
+        if not control.may_cancel(principal, batch["project_id"], permission):
             raise HTTPException(
                 status_code=403,
                 detail=f"Cancelling a {batch['agent_name']} batch needs {permission}. Missing permission: {permission}",
@@ -874,7 +870,12 @@ async def cancel_agent_batch(batch_id: UUID, principal: Principal = RunsAgents):
         raise HTTPException(status_code=404, detail=f"Batch {batch_id} not found")
     counts = {"cancelled_runs": len(result.cancelled), "still_running": result.still_running}
     logger.info(
-        "Agent batch cancelled", batch_id=batch_id, agent=batch["agent_name"], user=principal.username, **counts
+        "Agent batch cancelled",
+        batch_id=batch_id,
+        agent=batch["agent_name"],
+        user_id=principal.user_id,
+        cancelled_runs=counts["cancelled_runs"],
+        still_running=counts["still_running"],
     )
     await hooks.on_cancelled(result.cancelled, _connect)
     return {"batch_id": str(batch_id), "status": batches.CANCELLED, **counts}
@@ -887,28 +888,32 @@ async def cancel_agent_batch(batch_id: UUID, principal: Principal = RunsAgents):
 @app.post("/agents/text_summarizer")
 async def run_text_summarizer(request: dict, principal: Principal = RunsAgents):
     """Summarize a file's text (queued; answers at once)."""
-    object_id, project = await requested_file(request, principal)
-    run_id = await start_run(TEXT_SUMMARIZER, principal, input={}, object_id=object_id, project=project)
+    object_id, project_id = await requested_file(request, principal)
+    run_id = await start_run(TEXT_SUMMARIZER, principal, input={}, project_id=project_id, object_id=object_id)
     return {"success": True, "run_id": str(run_id), "message": "Text summarization started in background"}
 
 
 @app.post("/agents/llm_credential_analysis")
 async def run_credential_analysis(request: dict, principal: Principal = RunsAgents):
     """Look for credentials in a file's text (queued; answers at once)."""
-    object_id, project = await requested_file(request, principal)
-    run_id = await start_run(CREDENTIAL_ANALYZER, principal, input={}, object_id=object_id, project=project)
+    object_id, project_id = await requested_file(request, principal)
+    run_id = await start_run(CREDENTIAL_ANALYZER, principal, input={}, project_id=project_id, object_id=object_id)
     return {"success": True, "run_id": str(run_id), "message": "Credential analysis started in background"}
 
 
 @app.post("/agents/translate")
 async def run_translation(request: dict, principal: Principal = RunsAgents):
     """Translate a file's text (queued; answers at once)."""
-    object_id, project = await requested_file(request, principal)
+    object_id, project_id = await requested_file(request, principal)
     target_language = request.get("target_language") or "English"
     if not isinstance(target_language, str) or len(target_language) > 100:
         raise HTTPException(status_code=422, detail="target_language must be a language's name")
     run_id = await start_run(
-        TRANSLATOR, principal, input={"target_language": target_language}, object_id=object_id, project=project
+        TRANSLATOR,
+        principal,
+        input={"target_language": target_language},
+        project_id=project_id,
+        object_id=object_id,
     )
     return {
         "success": True,
@@ -937,10 +942,11 @@ def report_answer(run: dict[str, Any]) -> dict[str, Any]:
     return {"success": False, "run_id": str(run["id"]), "error": error}
 
 
-# The report's data comes in the request: web-api gathered it as the caller, from the caller's projects
+# The report's data comes in the request: web-api gathered it as the caller, from the project the caller works in
 @app.post("/agents/report_generator")
-async def run_report_generator(request: dict, principal: Principal = Depends(require(Permission.REPORTS_READ))):
-    """Synthesize a risk report: queue the run and wait for it (up to REPORT_WAIT_SECONDS)."""
+async def run_report_generator(request: dict, principal: Principal = Depends(require(Permission.REPORTS_GENERATE))):
+    """Synthesize a risk report in the caller's working project: queue the run and wait for it (up to
+    REPORT_WAIT_SECONDS)."""
     report_data = request.get("report_data")
     if not report_data or not isinstance(report_data, dict):
         return {"success": False, "error": "report_data is required"}
@@ -950,7 +956,8 @@ async def run_report_generator(request: dict, principal: Principal = Depends(req
         "source_name": request.get("source_name", "Unknown"),
         "max_tokens": request.get("max_tokens", 150000),
     }
-    run_id = await start_run(REPORT_SYNTHESIZER, principal, input=run_input, project=principal.active_project)
+    project_id = working_project(principal, Permission.REPORTS_GENERATE)
+    run_id = await start_run(REPORT_SYNTHESIZER, principal, input=run_input, project_id=project_id)
     deadline = time.monotonic() + REPORT_WAIT_SECONDS
     while True:
         async with _connect() as conn:
@@ -968,18 +975,38 @@ async def run_report_generator(request: dict, principal: Principal = Depends(req
         await asyncio.sleep(REPORT_POLL_SECONDS)
 
 
+def _connectors_off(project_ids: list[UUID]) -> bool:
+    """Whether the chatbot must leave the user's connectors out: no project to read, or one of PROJECT_IDS has its
+    connectors switched off (common.workspaces.CONNECTORS). Unknown counts as off."""
+    if not project_ids:
+        return True
+    try:
+        with psycopg.connect(get_postgres_connection_str()) as conn:
+            return bool(tool_off_in(conn, CONNECTORS.name, project_ids))
+    except Exception as e:
+        logger.warning("Could not read the connectors switch: leaving connectors out", error=type(e).__name__)
+        return True
+
+
 @app.post("/agents/chatbot/stream")
-async def chatbot_stream_endpoint(request: dict, principal: Principal = Depends(require(Permission.CHATBOT_USE))):
-    """Stream chatbot responses for interactive querying."""
-    # The chatbot's tools query every project (they are not filtered by caller), so it is only for callers who may
-    # see every project anyway
-    if not principal.all_projects or principal.token_projects is not None:
-        raise HTTPException(status_code=403, detail="The chatbot is only for users with access to every project")
+async def chatbot_stream_endpoint(request: dict, principal: Principal = Depends(require(Permission.ASSISTANTS_CHAT))):
+    """Stream chatbot responses for interactive querying. Its data tools read as the caller (chatbot_stream), so it
+    answers only from what the caller may read, in the projects where they may chat."""
     try:
         from agents.tasks.chatbot import ChatbotRequest, chatbot_stream
 
+        # Parse and validate request
         chatbot_request = ChatbotRequest(**request)
-        return await chatbot_stream(chatbot_request)
+
+        # Its tools read only the projects where the caller may chat: those where the AI assistants are on (an
+        # assistants permission counts only there). Without an active project the caller's other projects stay out.
+        chatting = replace(principal, token_project_ids=principal.projects_with(Permission.ASSISTANTS_CHAT))
+        # The user's connectors only where every project read has its connectors switched on (web-api checks too)
+        if chatbot_request.connections and await asyncio.to_thread(
+            _connectors_off, list(chatting.token_project_ids or ())
+        ):
+            chatbot_request.connections = []
+        return await chatbot_stream(chatbot_request, chatting)
 
     except Exception as e:
         logger.exception(message="Error in chatbot streaming")

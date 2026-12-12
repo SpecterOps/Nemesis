@@ -17,6 +17,7 @@ import (
 	"github.com/praetorian-inc/titus"
 	"github.com/praetorian-inc/titus/pkg/enum"
 	"github.com/praetorian-inc/titus/pkg/types"
+	"github.com/specterops/nemesis/titus-scanner/internal/logsafe"
 	"github.com/specterops/nemesis/titus-scanner/internal/models"
 )
 
@@ -29,6 +30,14 @@ type Options struct {
 	ExtractMaxFileSizeMB  int
 	ExtractMaxTotalSizeMB int
 	ExtractMaxDepth       int
+	// Validator checks found secrets against their providers' APIs (outside Nemesis). Nil: validation is off for the
+	// deployment. A scan validates only when it is asked to (the message's validate_secrets flag) and this is set.
+	Validator MatchValidator
+}
+
+// MatchValidator checks one match against its provider (titus' validator.Engine).
+type MatchValidator interface {
+	ValidateAsync(ctx context.Context, match *types.Match) <-chan *types.ValidationResult
 }
 
 // Scanner applies secret-detection rules to file content using the Titus library.
@@ -162,10 +171,11 @@ func isZipArchive(data []byte) bool {
 
 // ScanFile scans the file at the given path, detecting whether it is a regular
 // file, an archive, or contains a git repository.
-func (s *Scanner) ScanFile(ctx context.Context, filePath string, originalPath string) (*models.ScanResult, error) {
+// With VALIDATE (and a Validator configured), the secrets found are checked against their providers' APIs.
+func (s *Scanner) ScanFile(ctx context.Context, filePath string, originalPath string, validate bool) (*models.ScanResult, error) {
 	data, err := os.ReadFile(filePath)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read file %s: %w", filePath, err)
+		return nil, fmt.Errorf("failed to read the downloaded file: %w", err)
 	}
 
 	fileSize := int64(len(data))
@@ -180,27 +190,23 @@ func (s *Scanner) ScanFile(ctx context.Context, filePath string, originalPath st
 	if s.opts.ExtractArchives {
 		archiveExt := detectArchiveType(originalPath, data)
 		if archiveExt != "" {
-			slog.Info("Detected archive file, extracting for scanning",
-				"path", filePath,
-				"original_path", originalPath,
-				"archive_type", archiveExt,
-			)
+			slog.Info("Detected archive file, extracting for scanning", "archive_type", archiveExt)
 
 			// For ZIP-based archives, first check for git-repo-in-ZIP
 			if isZipArchive(data) {
-				gitResult, err := s.tryGitRepoInZip(ctx, filePath, data)
+				gitResult, err := s.tryGitRepoInZip(ctx, filePath, data, validate)
 				if err == nil && gitResult != nil {
 					return gitResult, nil
 				}
 				// Not a git repo or error checking — fall through to archive scan
 			}
 
-			return s.scanArchive(ctx, archiveExt, data)
+			return s.scanArchive(ctx, archiveExt, data, validate)
 		}
 	}
 
 	// Regular file scan
-	matches := s.scanBytes(data, nil, nil)
+	matches := s.scanBytes(ctx, data, nil, nil, validate)
 
 	return &models.ScanResult{
 		BytesScanned: fileSize,
@@ -219,7 +225,7 @@ func (s *Scanner) ScanFile(ctx context.Context, filePath string, originalPath st
 // tryGitRepoInZip extracts a ZIP to a temp directory and checks if it contains
 // a git repository. Returns (result, nil) if a git repo was found and scanned,
 // or (nil, nil) if no git repo was found.
-func (s *Scanner) tryGitRepoInZip(ctx context.Context, filePath string, data []byte) (*models.ScanResult, error) {
+func (s *Scanner) tryGitRepoInZip(ctx context.Context, filePath string, data []byte, validate bool) (*models.ScanResult, error) {
 	tmpDir, err := os.MkdirTemp("", "titus-git-check-*")
 	if err != nil {
 		return nil, fmt.Errorf("failed to create temp directory: %w", err)
@@ -235,13 +241,13 @@ func (s *Scanner) tryGitRepoInZip(ctx context.Context, filePath string, data []b
 		return nil, nil // No git repo found
 	}
 
-	slog.Info("Found git repository in ZIP archive", "git_dir", gitDir)
-	return s.scanGitRepo(ctx, filepath.Dir(gitDir))
+	slog.Info("Found git repository in ZIP archive")
+	return s.scanGitRepo(ctx, filepath.Dir(gitDir), validate)
 }
 
 // scanArchive uses the Titus library's enum.ExtractText to extract archive contents
 // and scan each extracted file for secrets.
-func (s *Scanner) scanArchive(ctx context.Context, archiveExt string, data []byte) (*models.ScanResult, error) {
+func (s *Scanner) scanArchive(ctx context.Context, archiveExt string, data []byte, validate bool) (*models.ScanResult, error) {
 	limits := enum.ExtractionLimits{
 		MaxSize:  int64(s.opts.ExtractMaxFileSizeMB) * 1024 * 1024,
 		MaxTotal: int64(s.opts.ExtractMaxTotalSizeMB) * 1024 * 1024,
@@ -268,7 +274,7 @@ func (s *Scanner) scanArchive(ctx context.Context, archiveExt string, data []byt
 		}
 
 		entryName := entry.Name
-		matches := s.scanBytes(entry.Content, &entryName, nil)
+		matches := s.scanBytes(ctx, entry.Content, &entryName, nil, validate)
 		allMatches = append(allMatches, matches...)
 		totalBytesScanned += int64(len(entry.Content))
 		blobsScanned++
@@ -290,7 +296,7 @@ func (s *Scanner) scanArchive(ctx context.Context, archiveExt string, data []byt
 
 // scanGitRepo scans a git repository by walking all files in the work tree,
 // skipping the .git internals directory.
-func (s *Scanner) scanGitRepo(ctx context.Context, repoPath string) (*models.ScanResult, error) {
+func (s *Scanner) scanGitRepo(ctx context.Context, repoPath string, validate bool) (*models.ScanResult, error) {
 	var (
 		totalBytesSeen    int64
 		totalBytesScanned int64
@@ -336,12 +342,12 @@ func (s *Scanner) scanGitRepo(ctx context.Context, repoPath string) (*models.Sca
 
 		data, err := os.ReadFile(path)
 		if err != nil {
-			slog.Warn("Failed to read git file", "path", path, "error", err)
+			slog.Warn("Failed to read a file of the git repository", "error_class", logsafe.ErrorClass(err))
 			return nil
 		}
 
 		relPath, _ := filepath.Rel(repoPath, path)
-		matches := s.scanBytes(data, &relPath, nil)
+		matches := s.scanBytes(ctx, data, &relPath, nil, validate)
 
 		allMatches = append(allMatches, matches...)
 		totalBytesScanned += int64(len(data))
@@ -352,7 +358,7 @@ func (s *Scanner) scanGitRepo(ctx context.Context, repoPath string) (*models.Sca
 	})
 
 	if err != nil && err != filepath.SkipAll {
-		return nil, fmt.Errorf("error walking git repo %s: %w", repoPath, err)
+		return nil, fmt.Errorf("error walking the git repository: %w", err)
 	}
 
 	return &models.ScanResult{
@@ -370,13 +376,14 @@ func (s *Scanner) scanGitRepo(ctx context.Context, repoPath string) (*models.Sca
 }
 
 // scanBytes runs the Titus scanner against the given byte slice and converts
-// matches to our output format. filePath and gitCommit are optional metadata.
-func (s *Scanner) scanBytes(data []byte, filePath *string, gitCommit *models.GitCommitInfo) []models.MatchInfo {
+// matches to our output format. filePath and gitCommit are optional metadata. With VALIDATE (and a Validator), the
+// matches kept (deduplicated and capped) are checked against their providers' APIs.
+func (s *Scanner) scanBytes(ctx context.Context, data []byte, filePath *string, gitCommit *models.GitCommitInfo, validate bool) []models.MatchInfo {
 	scanStart := time.Now()
 	titusMatches, err := s.titusScanner.ScanBytes(data)
 	scanDuration := time.Since(scanStart)
 	if err != nil {
-		slog.Warn("Titus scan error", "error", err)
+		slog.Warn("Titus scan error", "error_class", logsafe.ErrorClass(err))
 		return []models.MatchInfo{}
 	}
 	slog.Info("Titus ScanBytes completed",
@@ -427,6 +434,10 @@ func (s *Scanner) scanBytes(data []byte, filePath *string, gitCommit *models.Git
 		titusMatches = titusMatches[:maxMatches]
 	}
 
+	if validate && s.opts.Validator != nil {
+		s.validateMatches(ctx, titusMatches)
+	}
+
 	// Build line index once, then binary-search for each match (O(N + M*logN)
 	// instead of O(N*M) where N=file size and M=match count).
 	idx := buildLineIndex(data)
@@ -469,6 +480,17 @@ func (s *Scanner) scanBytes(data []byte, filePath *string, gitCommit *models.Git
 	return matches
 }
 
+// validateMatches checks each match against its provider, in parallel, and attaches the results.
+func (s *Scanner) validateMatches(ctx context.Context, matches []*types.Match) {
+	results := make([]<-chan *types.ValidationResult, len(matches))
+	for i := range matches {
+		results[i] = s.opts.Validator.ValidateAsync(ctx, matches[i])
+	}
+	for i, ch := range results {
+		matches[i].ValidationResult = <-ch
+	}
+}
+
 // convertValidationResult converts a Titus library ValidationResult to our
 // internal ValidationInfo model. Returns nil when the input is nil (validation
 // disabled or no result available).
@@ -504,13 +526,13 @@ func (s *Scanner) extractZipToDir(zipPath, destDir string) error {
 		cleanDest := filepath.Clean(destPath)
 		cleanDir := filepath.Clean(destDir) + string(os.PathSeparator)
 		if !strings.HasPrefix(cleanDest, cleanDir) && cleanDest != filepath.Clean(destDir) {
-			slog.Warn("Skipping zip entry with path traversal", "entry", f.Name)
+			slog.Warn("Skipping zip entry with path traversal")
 			continue
 		}
 
 		if f.FileInfo().IsDir() {
 			if err := os.MkdirAll(destPath, 0o755); err != nil {
-				return fmt.Errorf("failed to create directory %s: %w", destPath, err)
+				return fmt.Errorf("failed to create a directory for a zip entry: %w", err)
 			}
 			continue
 		}
@@ -523,11 +545,11 @@ func (s *Scanner) extractZipToDir(zipPath, destDir string) error {
 
 		// Ensure parent directory exists
 		if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
-			return fmt.Errorf("failed to create parent directory for %s: %w", destPath, err)
+			return fmt.Errorf("failed to create the parent directory of a zip entry: %w", err)
 		}
 
 		if err := extractZipEntry(f, destPath); err != nil {
-			slog.Warn("Failed to extract zip entry", "entry", f.Name, "error", err)
+			slog.Warn("Failed to extract zip entry", "error_class", logsafe.ErrorClass(err))
 			continue
 		}
 	}

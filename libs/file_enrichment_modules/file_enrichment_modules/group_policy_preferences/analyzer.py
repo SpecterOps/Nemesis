@@ -81,7 +81,9 @@ rule Detect_GPP_CPassword_XML {
         else:
             # Fallback to downloading the file itself
             num_bytes = file_enriched.size if file_enriched.size < self.size_limit else self.size_limit
-            file_bytes = await self.storage.download_bytes(file_enriched.object_id, length=num_bytes)
+            file_bytes = await self.storage.download_bytes(
+                file_enriched.object_id, length=num_bytes, project_id=file_enriched.project_id
+            )
 
         should_run = len(self.yara_rule.scan(file_bytes).matching_rules) > 0
         return should_run
@@ -120,7 +122,7 @@ rule Detect_GPP_CPassword_XML {
             return password if password else "<empty>"
 
         except Exception as e:
-            logger.exception(f"Error decrypting cpassword: {str(e)}")
+            logger.exception(f"Error decrypting cpassword: {type(e).__name__}")
             return None
 
     def _parse_gpp_xml(self, xml_content: str) -> list[dict]:
@@ -180,13 +182,13 @@ rule Detect_GPP_CPassword_XML {
                             credentials.append(entry)
 
                 except Exception as e:
-                    logger.exception(f"Error parsing GPP entry: {str(e)}")
+                    logger.exception(f"Error parsing GPP entry: {type(e).__name__}")
                     continue
 
             return credentials
 
         except Exception as e:
-            logger.exception(f"Error parsing Group Policy Preferences XML: {str(e)}")
+            logger.exception(f"Error parsing Group Policy Preferences XML: {type(e).__name__}")
             return []
 
     def _create_finding_summary(self, credentials: list[dict], file_name: str) -> str:
@@ -283,7 +285,9 @@ rule Detect_GPP_CPassword_XML {
                     tmp_display_file.write(display)
                     tmp_display_file.flush()
 
-                    object_id = await self.storage.upload_file(tmp_display_file.name)
+                    object_id = await self.storage.upload_file(
+                        tmp_display_file.name, project_id=file_enriched.project_id
+                    )
 
                     displayable_parsed = Transform(
                         type="displayable_parsed",
@@ -299,7 +303,7 @@ rule Detect_GPP_CPassword_XML {
             return enrichment_result
 
         except Exception:
-            logger.exception(message=f"Error analyzing Group Policy Preferences XML for {file_enriched.file_name}")
+            logger.exception("Error analyzing Group Policy Preferences XML", object_id=file_enriched.object_id)
             return None
 
     async def process(self, object_id: UUID, file_path: str | None = None) -> EnrichmentResult | None:
@@ -319,7 +323,9 @@ rule Detect_GPP_CPassword_XML {
             if file_path:
                 return await self._analyze_gpp_xml(file_path, file_enriched)
             else:
-                async with self.storage.download(file_enriched.object_id) as temp_file:
+                async with self.storage.download(
+                    file_enriched.object_id, project_id=file_enriched.project_id
+                ) as temp_file:
                     return await self._analyze_gpp_xml(temp_file.name, file_enriched)
 
         except Exception:

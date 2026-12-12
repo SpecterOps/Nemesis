@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/specterops/nemesis/titus-scanner/internal/config"
 	"github.com/specterops/nemesis/titus-scanner/internal/models"
+	"github.com/specterops/nemesis/titus-scanner/internal/objectkeys"
 	s3client "github.com/specterops/nemesis/titus-scanner/internal/s3client"
 )
 
@@ -23,16 +25,44 @@ type mockDownloader struct {
 	fn func(ctx context.Context, objectID string, maxSizeBytes int64) (string, int64, error)
 }
 
-func (m *mockDownloader) Download(ctx context.Context, objectID string, maxSizeBytes int64) (string, int64, error) {
+func (m *mockDownloader) Download(ctx context.Context, key objectkeys.Key, objectID string, maxSizeBytes int64) (string, int64, error) {
+	if key.ProjectID != testProjectID {
+		return "", 0, fmt.Errorf("download with the wrong key: %v", key)
+	}
 	return m.fn(ctx, objectID, maxSizeBytes)
+}
+
+const testProjectID = "0b9c1c7e-6a59-4c4b-9d4e-3a3f1d2b7c11"
+
+// mockKeys answers every project with a key, or err.
+type mockKeys struct {
+	err   error
+	calls atomic.Int32
+}
+
+func (m *mockKeys) Get(_ context.Context, projectID string, write bool) (objectkeys.Key, error) {
+	m.calls.Add(1)
+	if m.err != nil {
+		return objectkeys.Key{}, m.err
+	}
+	if projectID != testProjectID || write {
+		return objectkeys.Key{}, fmt.Errorf("unexpected key request %q write=%v", projectID, write)
+	}
+	return objectkeys.Key{ProjectID: testProjectID, Key: make([]byte, 32), Active: true}, nil
 }
 
 type mockScanner struct {
 	fn   func(ctx context.Context, filePath, originalPath string) (*models.ScanResult, error)
 	size int
+
+	mu        sync.Mutex
+	validates []bool // the validate argument of each scan
 }
 
-func (m *mockScanner) ScanFile(ctx context.Context, filePath, originalPath string) (*models.ScanResult, error) {
+func (m *mockScanner) ScanFile(ctx context.Context, filePath, originalPath string, validate bool) (*models.ScanResult, error) {
+	m.mu.Lock()
+	m.validates = append(m.validates, validate)
+	m.mu.Unlock()
 	return m.fn(ctx, filePath, originalPath)
 }
 
@@ -77,13 +107,13 @@ func testHandler(t *testing.T, dl *mockDownloader, sc *mockScanner) *Handler {
 		MaxConcurrentFiles: sc.size,
 		BulkMaxMessages:    100,
 	}
-	return newHandler(cfg, sc, dl)
+	return newHandler(cfg, sc, dl, &mockKeys{})
 }
 
 func entry(id, objectID string) models.BulkMessageEntry {
 	return models.BulkMessageEntry{
 		EntryID:     id,
-		Event:       models.DaprEvent{Data: models.TitusInput{ObjectID: objectID, WorkflowID: "wf", OriginalPath: "/" + objectID}},
+		Event:       models.DaprEvent{Data: models.TitusInput{ObjectID: objectID, ProjectID: testProjectID, WorkflowID: "wf", OriginalPath: "/" + objectID}},
 		ContentType: "application/cloudevents+json",
 	}
 }
@@ -208,7 +238,7 @@ func TestBulk_PublishFailure_Retry(t *testing.T) {
 		MaxConcurrentFiles: 2,
 		BulkMaxMessages:    100,
 	}
-	h := newHandler(cfg, okScanner(2), okDownloader())
+	h := newHandler(cfg, okScanner(2), okDownloader(), &mockKeys{})
 	resp := doBulk(t, h, bulkBody(entry("e1", "obj-1")))
 	if resp.Statuses[0].Status != "RETRY" {
 		t.Errorf("status = %s, want RETRY", resp.Statuses[0].Status)
@@ -244,7 +274,7 @@ func publishCapture(t *testing.T, token string) (*Handler, *[]string) {
 		MaxConcurrentFiles: 2,
 		BulkMaxMessages:    100,
 	}
-	return newHandler(cfg, okScanner(2), okDownloader()), &tokens
+	return newHandler(cfg, okScanner(2), okDownloader(), &mockKeys{}), &tokens
 }
 
 func TestBulk_PublishSendsDaprAPIToken(t *testing.T) {
@@ -365,7 +395,7 @@ func testHandlerCounting(t *testing.T, dl *mockDownloader, sc *mockScanner, stat
 		MaxConcurrentFiles: sc.size,
 		BulkMaxMessages:    100,
 	}
-	return newHandler(cfg, sc, dl), &count
+	return newHandler(cfg, sc, dl, &mockKeys{}), &count
 }
 
 func failingDownloader(err error) *mockDownloader {
@@ -416,5 +446,138 @@ func TestBulk_ScanFailure_RetriesWhenTheReportCantBePublished(t *testing.T) {
 	resp := doBulk(t, h, bulkBody(entry("e1", "obj-1")))
 	if resp.Statuses[0].Status != "RETRY" {
 		t.Errorf("status = %s, want RETRY", resp.Statuses[0].Status)
+	}
+}
+
+func TestBulk_MissingOrMalformedProjectID_Drop(t *testing.T) {
+	for _, id := range []string{"", "alpha", "0b9c1c7e-6a59"} {
+		h, published := testHandlerCounting(t, okDownloader(), okScanner(2), http.StatusNoContent)
+		keys := &mockKeys{}
+		h.keys = keys
+		e := entry("e1", "obj-1")
+		e.Event.Data.ProjectID = id
+		resp := doBulk(t, h, bulkBody(e))
+		if resp.Statuses[0].Status != "DROP" || keys.calls.Load() != 0 || published.Load() != 0 {
+			t.Errorf("%q: status = %s key requests = %d published = %d, want DROP and nothing asked or published",
+				id, resp.Statuses[0].Status, keys.calls.Load(), published.Load())
+		}
+	}
+}
+
+// An uppercase project id is read in its canonical form, for the key and the published result.
+func TestBulk_UppercaseProjectID_IsCanonicalised(t *testing.T) {
+	h := testHandler(t, okDownloader(), okScanner(2))
+	e := entry("e1", "obj-1")
+	e.Event.Data.ProjectID = strings.ToUpper(testProjectID)
+	resp := doBulk(t, h, bulkBody(e))
+	if resp.Statuses[0].Status != "SUCCESS" {
+		t.Errorf("status = %s, want SUCCESS", resp.Statuses[0].Status)
+	}
+}
+
+// A project that is closed or expunged has no key to read with: the message is dropped, nothing is published.
+func TestBulk_ClosedProject_DropWithoutPublishing(t *testing.T) {
+	for _, err := range []error{objectkeys.ErrNoKey, objectkeys.ErrProjectClosed} {
+		h, published := testHandlerCounting(t, okDownloader(), okScanner(2), http.StatusNoContent)
+		h.keys = &mockKeys{err: err}
+		resp := doBulk(t, h, bulkBody(entry("e1", "obj-1")))
+		if resp.Statuses[0].Status != "DROP" {
+			t.Errorf("%v: status = %s, want DROP", err, resp.Statuses[0].Status)
+		}
+		if published.Load() != 0 {
+			t.Errorf("%v: published %d results, want 0", err, published.Load())
+		}
+	}
+}
+
+func TestBulk_KeyServiceDown_Retry(t *testing.T) {
+	h, published := testHandlerCounting(t, okDownloader(), okScanner(2), http.StatusNoContent)
+	h.keys = &mockKeys{err: fmt.Errorf("sidecar down")}
+	resp := doBulk(t, h, bulkBody(entry("e1", "obj-1")))
+	if resp.Statuses[0].Status != "RETRY" || published.Load() != 0 {
+		t.Errorf("status = %s published = %d, want RETRY and nothing published", resp.Statuses[0].Status, published.Load())
+	}
+}
+
+// The published result carries the input's project id (every pub/sub message carries its project's id).
+func TestBulk_ResultCarriesTheProject(t *testing.T) {
+	var bodies []string
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b strings.Builder
+		_, _ = io.Copy(&b, r.Body)
+		mu.Lock()
+		bodies = append(bodies, b.String())
+		mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(srv.Close)
+	h := testHandler(t, okDownloader(), okScanner(2))
+	h.cfg.DaprHTTPPort = srv.URL[strings.LastIndex(srv.URL, ":")+1:]
+	resp := doBulk(t, h, bulkBody(entry("e1", "obj-1")))
+	if resp.Statuses[0].Status != "SUCCESS" || len(bodies) != 1 {
+		t.Fatalf("status = %s, %d publishes", resp.Statuses[0].Status, len(bodies))
+	}
+	var out models.TitusEnrichmentResult
+	if err := json.Unmarshal([]byte(bodies[0]), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.ProjectID != testProjectID || out.ObjectID != "obj-1" {
+		t.Errorf("published project_id = %q object = %q", out.ProjectID, out.ObjectID)
+	}
+	if strings.Contains(bodies[0], `"project"`) {
+		t.Errorf("published result has a project name field: %s", bodies[0])
+	}
+}
+
+// --- secret validation: only where the deployment and the project allow it ---
+
+func validateArgs(t *testing.T, enableValidation bool, body string) []bool {
+	t.Helper()
+	sc := okScanner(1)
+	h := testHandler(t, okDownloader(), sc)
+	h.cfg.EnableValidation = enableValidation
+	resp := doBulk(t, h, body)
+	for _, s := range resp.Statuses {
+		if s.Status != "SUCCESS" {
+			t.Fatalf("status = %s, want SUCCESS", s.Status)
+		}
+	}
+	return sc.validates
+}
+
+func validatingEntry(id string, validate bool) models.BulkMessageEntry {
+	e := entry(id, id)
+	e.Event.Data.ValidateSecrets = validate
+	return e
+}
+
+func TestValidate_DeploymentAndProjectAllowIt(t *testing.T) {
+	got := validateArgs(t, true, bulkBody(validatingEntry("e1", true)))
+	if len(got) != 1 || !got[0] {
+		t.Fatalf("validate = %v, want [true]", got)
+	}
+}
+
+func TestValidate_ProjectSwitchOff(t *testing.T) {
+	got := validateArgs(t, true, bulkBody(validatingEntry("e1", false)))
+	if len(got) != 1 || got[0] {
+		t.Fatalf("validate = %v, want [false]", got)
+	}
+}
+
+func TestValidate_FlagAbsentMeansOff(t *testing.T) {
+	body := `{"id":"b","topic":"titus_input","entries":[{"entryId":"e1","contentType":"application/cloudevents+json",` +
+		`"event":{"data":{"object_id":"a","project_id":"` + testProjectID + `","workflow_id":"wf"}}}]}`
+	got := validateArgs(t, true, body)
+	if len(got) != 1 || got[0] {
+		t.Fatalf("validate = %v, want [false]", got)
+	}
+}
+
+func TestValidate_DeploymentOff(t *testing.T) {
+	got := validateArgs(t, false, bulkBody(validatingEntry("e1", true)))
+	if len(got) != 1 || got[0] {
+		t.Fatalf("validate = %v, want [false]", got)
 	}
 }

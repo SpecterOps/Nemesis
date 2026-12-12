@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import asyncpg
 import grpc
 import pytest
+from common.projects import EXAMPLE_PROJECT_ID
 from common.workflows import timeouts
 from common.workflows.timeouts import (
     TIMEOUT_JOB_NAME,
@@ -278,17 +279,35 @@ async def test_sweep_sql_selects_only_this_apps_overdue_running_workflows():
         f"{prefix}.waiting": ("SCHEDULED", 1000),
         f"other_{prefix}.old": ("RUNNING", 1000),
     }
+    # An overdue workflow of a project that has closed: its rows can't be changed, its expunge cancels it
+    closed, closed_wf = f"{prefix}-closed", f"{prefix}.closed"
     pool = await asyncpg.create_pool(URL, min_size=1, max_size=4)
     try:
         async with pool.acquire() as conn:
             now = await conn.fetchval("SELECT now()")
+            await conn.execute(  # web-api creates it at startup; a bare test database has none
+                "INSERT INTO projects (id, name) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+                EXAMPLE_PROJECT_ID,
+                f"{prefix}-example",
+            )
             for wf_id, (status, ago) in rows.items():
                 await conn.execute(
-                    "INSERT INTO workflows (wf_id, status, start_time) VALUES ($1, $2, $3)",
+                    "INSERT INTO workflows (wf_id, project_id, status, start_time) VALUES ($1, $2, $3, $4)",
                     wf_id,
+                    EXAMPLE_PROJECT_ID,
                     status,
                     now - timedelta(seconds=ago),
                 )
+            closed_id = await conn.fetchval(
+                "INSERT INTO projects (name, ends_at) VALUES ($1, now() + interval '1 day') RETURNING id", closed
+            )
+            await conn.execute(
+                "INSERT INTO workflows (wf_id, project_id, status, start_time) VALUES ($1, $2, 'RUNNING', $3)",
+                closed_wf,
+                closed_id,
+                now - timedelta(seconds=1000),
+            )
+            await conn.execute("UPDATE projects SET state = 'expunging_raw' WHERE name = $1", closed)
         client = _Client()
         # Pages of 2 over 3 overdue rows, two sharing a start_time
         sweeper = WorkflowTimeoutSweeper(prefix, pool, client, max_execution_time=300, page_size=2)
@@ -317,7 +336,11 @@ async def test_sweep_sql_selects_only_this_apps_overdue_running_workflows():
 
         # A second sweep (another replica, or a redelivered trigger) finds nothing left
         assert await sweeper.sweep() == 0
+        assert closed_wf not in client.terminated
+        async with pool.acquire() as conn:
+            assert await conn.fetchval("SELECT status FROM workflows WHERE wf_id = $1", closed_wf) == "RUNNING"
     finally:
         async with pool.acquire() as conn:
-            await conn.execute("DELETE FROM workflows WHERE wf_id = ANY($1::text[])", list(rows))
+            await conn.execute("DELETE FROM workflows WHERE wf_id = ANY($1::text[])", [*rows, closed_wf])
+            await conn.execute("DELETE FROM projects WHERE name = $1", closed)
         await pool.close()

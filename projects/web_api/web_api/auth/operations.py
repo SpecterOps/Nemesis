@@ -43,14 +43,14 @@ _OPEN_SQL = """
     RETURNING expires_at
 """
 
-# The pass, its session and its user are still valid, and the user's role (now) holds the permission
+# The pass, its session and its user are still valid, and the user's system roles (now) hold the permission
 _CHECK_SQL = """
     SELECT 1
     FROM auth.operations_passes p
     JOIN auth.sessions s ON s.token_sha256 = p.session_sha256
     JOIN auth.users u ON u.id = s.user_id
     WHERE p.token_sha256 = %s AND p.expires_at > now() AND s.expires_at > now() AND NOT u.disabled
-      AND EXISTS (SELECT 1 FROM auth.role_permissions rp WHERE rp.role_id = u.role_id AND rp.permission = %s)
+      AND EXISTS (SELECT 1 FROM auth.user_permissions up WHERE up.user_id = u.id AND up.permission = %s)
 """
 
 
@@ -86,7 +86,7 @@ def tool_path(uri: str) -> str | None:
 
 def _may_operate(principal: Principal) -> bool:
     # A token limited to some projects must not reach tools that show all of them
-    return principal.has(Permission.SYSTEM_OPERATE) and principal.token_projects is None
+    return principal.has(Permission.SYSTEM_OPERATE) and principal.token_project_ids is None
 
 
 def _allowed(request: Request) -> bool:
@@ -148,5 +148,5 @@ def open_operations(principal: CurrentPrincipal) -> Response:
         response.set_cookie(
             COOKIE, token, expires=expires_at, path=path, secure=secure, httponly=True, samesite="strict"
         )
-    logger.info("Operations tools opened", user=principal.username)
+    logger.info("Operations tools opened", user_id=str(principal.user_id))
     return response

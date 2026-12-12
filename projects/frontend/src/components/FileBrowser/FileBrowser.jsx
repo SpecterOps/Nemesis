@@ -59,8 +59,8 @@ const onActivateKey = (handler) => (e) => {
 };
 
 // Source card component
-/** @param {SourceSummary & {onSourceClick: (project: string, source: string) => void}} props */
-const SourceCard = ({ project, source, totalFiles, statusCounts, onSourceClick }) => {
+/** @param {SourceSummary & {onSourceClick: (projectId: string, source: string) => void}} props */
+const SourceCard = ({ projectId, source, totalFiles, statusCounts, onSourceClick }) => {
   /** @param {number} num */
   const formatNumber = (num) => {
     if (num >= 1000000) return `${(num / 1000000).toFixed(1)}M`;
@@ -72,8 +72,8 @@ const SourceCard = ({ project, source, totalFiles, statusCounts, onSourceClick }
     <div
       role="button"
       tabIndex={0}
-      onClick={() => onSourceClick(project, source)}
-      onKeyDown={onActivateKey(() => onSourceClick(project, source))}
+      onClick={() => onSourceClick(projectId, source)}
+      onKeyDown={onActivateKey(() => onSourceClick(projectId, source))}
       className="bg-white dark:bg-gray-800 rounded-lg shadow-md border border-gray-200 dark:border-gray-700 p-4 cursor-pointer hover:shadow-lg transition-shadow"
     >
       <div className="mb-3">
@@ -271,14 +271,14 @@ const Pager = ({ start, count, total, canPrev, canNext, onPrev, onNext, noun = '
 // All tree navigation is server-side (web_api /file-browser/*): one folder level per request,
 // files paged with a keyset cursor, so very wide folders (100k+ entries) and deep trees only ever
 // transfer and render one page.
-/** @typedef {{project: string, source: string, totalFiles: number, statusCounts: Record<string, number>}} SourceSummary */
+/** @typedef {{projectId: string, source: string, totalFiles: number, statusCounts: Record<string, number>}} SourceSummary */
 /** A folder or file entry as /file-browser/children returns it, plus item_type. @typedef {Record<string, any>} BrowserItem */
 /** @typedef {{requiredBy: string, requiredByObjectId: string | null, reason: string}} CollectionLinking */
 /** A path to collect as /file-browser/collection returns it. @typedef {{path: string, linkings: CollectionLinking[]}} CollectionPath */
 
 const FileBrowser = () => {
   const [sources, setSources] = useState(/** @type {SourceSummary[]} */ ([]));
-  // A source is a host within one project: the same name in two projects is two sources
+  // A source is a host within one project: the same name in two projects is two sources (the project by id)
   const [selectedProject, setSelectedProject] = useState(/** @type {string | null} */ (null));
   const [selectedSource, setSelectedSource] = useState(/** @type {string | null} */ (null));
   const [currentPath, setCurrentPath] = useState('');
@@ -335,7 +335,7 @@ const FileBrowser = () => {
       setLoading(true);
       setError(null);
       const data = await fetchJson('/api/file-browser/sources', controller.signal);
-      setSources(data.map((/** @type {any} raw JSON row */ s) => ({ project: s.project, source: s.source, totalFiles: s.total_files, statusCounts: s.status_counts })));
+      setSources(data.map((/** @type {any} raw JSON row */ s) => ({ projectId: s.project_id, source: s.source, totalFiles: s.total_files, statusCounts: s.status_counts })));
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') return;
       setError(reportFailure(err, "Couldn't load the sources"));
@@ -345,14 +345,14 @@ const FileBrowser = () => {
   }, []);
 
   const fetchPathContents = useCallback(async (
-    /** @type {string} */ project, /** @type {string} */ source, /** @type {string} */ path,
+    /** @type {string} */ projectId, /** @type {string} */ source, /** @type {string} */ path,
     /** @type {string | null} */ cursor, /** @type {string} */ search,
   ) => {
     const controller = startRequest();
     try {
       setLoading(true);
       setError(null);
-      const params = new URLSearchParams({ project, source, path, limit: String(PAGE_SIZE) });
+      const params = new URLSearchParams({ project_id: projectId, source, path, limit: String(PAGE_SIZE) });
       if (cursor) params.set('cursor', cursor);
       if (search) params.set('search', search);
       const data = await fetchJson(`/api/file-browser/children?${params}`, controller.signal);
@@ -372,13 +372,13 @@ const FileBrowser = () => {
   }, []);
 
   const fetchCollectionPaths = useCallback(async (
-    /** @type {string} */ project, /** @type {string} */ source, /** @type {number} */ offset, /** @type {string} */ search,
+    /** @type {string} */ projectId, /** @type {string} */ source, /** @type {number} */ offset, /** @type {string} */ search,
   ) => {
     const controller = startRequest();
     try {
       setLoading(true);
       setError(null);
-      const params = new URLSearchParams({ project, source, offset: String(offset), limit: String(PAGE_SIZE) });
+      const params = new URLSearchParams({ project_id: projectId, source, offset: String(offset), limit: String(PAGE_SIZE) });
       if (search) params.set('search', search);
       const data = await fetchJson(`/api/file-browser/collection?${params}`, controller.signal);
       setCollectionPaths(data.paths);
@@ -419,10 +419,10 @@ const FileBrowser = () => {
     setFoldersTruncated(false);
   };
 
-  /** @param {string} project @param {string} source */
-  const handleSourceClick = (project, source) => {
+  /** @param {string} projectId @param {string} source */
+  const handleSourceClick = (projectId, source) => {
     resetLevel();
-    setSelectedProject(project);
+    setSelectedProject(projectId);
     setSelectedSource(source);
     setCurrentPath('');
   };
@@ -540,8 +540,8 @@ const FileBrowser = () => {
           ) : sources.length > 0 ? (
             sources.map((sourceData) => (
               <SourceCard
-                key={`${sourceData.project}\n${sourceData.source}`}
-                project={sourceData.project}
+                key={`${sourceData.projectId}\n${sourceData.source}`}
+                projectId={sourceData.projectId}
                 source={sourceData.source}
                 totalFiles={sourceData.totalFiles}
                 statusCounts={sourceData.statusCounts}

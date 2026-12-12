@@ -43,6 +43,16 @@ logger = get_logger(__name__)
 READ_STATEMENT_TIMEOUT_MS = 10_000
 
 
+def findings_count(alias: str = "fe.") -> str:
+    """A file's number of findings, for a caller who may list findings in its project, else NULL: files are read with
+    files:List, findings with findings:List, and the stored count (files_enriched.findings_total) would otherwise tell
+    which files have findings to one who may not list them. As the GraphQL field (files_enriched_findings_count)."""
+    return (
+        f"(CASE WHEN {alias}project_id = ANY ((SELECT auth.current_projects('findings:List'))::uuid[]) "
+        f"THEN {alias}findings_total END)"
+    )
+
+
 @contextmanager
 def read_connection(statement_timeout_ms: int = READ_STATEMENT_TIMEOUT_MS) -> Generator[Any]:
     """One read-only transaction as the request's caller, each statement limited to STATEMENT_TIMEOUT_MS.

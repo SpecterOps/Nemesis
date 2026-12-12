@@ -72,7 +72,7 @@ def get_table_data(cursor: sqlite3.Cursor, table: str, sample_size: int = 3) -> 
         # DataError: a value is longer than the untrusted-database size limit ("string or blob too big")
         if str(e) == "interrupted":
             raise  # the time budget ran out; stop reading the rest of the database
-        logger.warning(f"Error getting data for table {table}: {str(e)}")
+        logger.warning(f"Error getting data for table {table}: {type(e).__name__}")
         return {"schema": [], "column_types": [], "data": [], "error": str(e)}
 
 
@@ -162,7 +162,7 @@ class SqliteParser(EnrichmentModule):
                 tmp_display_file.write(display)
                 tmp_display_file.flush()
 
-                object_id = await self.storage.upload_file(tmp_display_file.name)
+                object_id = await self.storage.upload_file(tmp_display_file.name, project_id=file_enriched.project_id)
 
                 displayable_parsed = Transform(
                     type="displayable_parsed",
@@ -178,7 +178,7 @@ class SqliteParser(EnrichmentModule):
             return enrichment_result
 
         except Exception:
-            logger.exception(message=f"Error analyzing SQLite database for {file_enriched.file_name}")
+            logger.exception("Error analyzing SQLite database", object_id=file_enriched.object_id)
             return None
 
     async def process(self, object_id: UUID, file_path: str | None = None) -> EnrichmentResult | None:
@@ -198,7 +198,9 @@ class SqliteParser(EnrichmentModule):
             if file_path:
                 return await self._analyze_sqlite_database(file_path, file_enriched)
             else:
-                async with self.storage.download(file_enriched.object_id) as temp_file:
+                async with self.storage.download(
+                    file_enriched.object_id, project_id=file_enriched.project_id
+                ) as temp_file:
                     return await self._analyze_sqlite_database(temp_file.name, file_enriched)
 
         except Exception:

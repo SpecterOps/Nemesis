@@ -87,7 +87,7 @@ class ContainerAnalyzer(EnrichmentModule):
             elif tarfile.is_tarfile(file_path):
                 files = self._analyze_tar(file_path)
             else:
-                logger.warning(f"Unsupported container format for {file_enriched.file_name}")
+                logger.warning("Unsupported container format", object_id=file_enriched.object_id)
                 return None
 
             # Generate the report
@@ -126,7 +126,9 @@ class ContainerAnalyzer(EnrichmentModule):
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as tmp_report:
                 tmp_report.write("\n".join(report_lines))
                 tmp_report.flush()
-                transform_object_id = await self.storage.upload_file(tmp_report.name)
+                transform_object_id = await self.storage.upload_file(
+                    tmp_report.name, project_id=file_enriched.project_id
+                )
 
                 enrichment_result.transforms = [
                     Transform(
@@ -141,7 +143,7 @@ class ContainerAnalyzer(EnrichmentModule):
                 ]
 
         except Exception:
-            logger.exception(message=f"Error analyzing container contents for {file_enriched.file_name}")
+            logger.exception("Error analyzing container contents", object_id=file_enriched.object_id)
             return None
 
         return enrichment_result
@@ -163,7 +165,9 @@ class ContainerAnalyzer(EnrichmentModule):
             if file_path:
                 return await self._analyze_container(file_path, file_enriched)
             else:
-                async with self.storage.download(file_enriched.object_id) as temp_file:
+                async with self.storage.download(
+                    file_enriched.object_id, project_id=file_enriched.project_id
+                ) as temp_file:
                     return await self._analyze_container(temp_file.name, file_enriched)
 
         except Exception:

@@ -9,6 +9,10 @@ namespace ILSpyDecompilerService.Models
         [JsonProperty("object_id")]
         public string? ObjectId { get; set; }
 
+        /// <summary>The file's project (its UUID): the key its objects are encrypted with, and where results go</summary>
+        [JsonProperty("project_id")]
+        public string? ProjectId { get; set; }
+
         /// <summary>The assembly's file name (names the decompiled sources' zip)</summary>
         [JsonProperty("file_name")]
         public string? FileName { get; set; }

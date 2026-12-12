@@ -13,6 +13,8 @@ from file_enrichment_modules.pii import analyzer as pii_module
 from file_enrichment_modules.pii.analyzer import PIIAnalyzer, iter_chunks
 from presidio_analyzer import RecognizerResult
 
+from tests.harness import TEST_PROJECT_ID
+
 SSN = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
 
 
@@ -31,7 +33,7 @@ class FakeEngine:
 def analyzer(monkeypatch):
     a = PIIAnalyzer.__new__(PIIAnalyzer)
     a.size_limit = 10_000_000
-    a.storage = SimpleNamespace(upload_file=AsyncMock(side_effect=lambda path: uuid4()))
+    a.storage = SimpleNamespace(upload_file=AsyncMock(side_effect=lambda path, project_id: uuid4()))
     engine = FakeEngine()
     monkeypatch.setattr(a, "_get_analyzer", lambda: engine)
     return a, engine
@@ -40,7 +42,9 @@ def analyzer(monkeypatch):
 async def analyze(analyzer, tmp_path, content: str):
     path = tmp_path / "data.txt"
     path.write_text(content)
-    return await analyzer._analyze_pii(str(path), SimpleNamespace(file_name="data.txt", object_id=uuid4()))
+    return await analyzer._analyze_pii(
+        str(path), SimpleNamespace(file_name="data.txt", object_id=uuid4(), project_id=TEST_PROJECT_ID)
+    )
 
 
 def offsets(result) -> list[int]:
@@ -84,7 +88,9 @@ async def test_invalid_utf8_does_not_fail(analyzer, tmp_path):
     a, _ = analyzer
     path = tmp_path / "bin.txt"
     path.write_bytes(b"\xff\xfe ssn 123-45-6789 \x80")
-    result = await a._analyze_pii(str(path), SimpleNamespace(file_name="bin.txt", object_id=uuid4()))
+    result = await a._analyze_pii(
+        str(path), SimpleNamespace(file_name="bin.txt", object_id=uuid4(), project_id=TEST_PROJECT_ID)
+    )
     assert offsets(result) == [5]  # offsets are into the decoded text
 
 

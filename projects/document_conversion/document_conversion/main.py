@@ -6,6 +6,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 import asyncpg
 import document_conversion.global_vars as global_vars
 import jpype
+from common.auth.deps import require_sidecar
 from common.db import get_postgres_connection_str, skip_session_reset
 from common.env_hints import warn_unknown_env
 from common.logger import WORKFLOW_CLIENT_LOG_LEVEL, get_logger
@@ -18,9 +19,10 @@ from dapr.ext.fastapi import DaprApp
 from dapr.ext.workflow.aio import DaprWorkflowClient as AsyncDaprWorkflowClient
 from dapr.ext.workflow.logger.options import LoggerOptions
 from document_conversion.settings import Settings, get_settings
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 
 from .activities.extract_text import init_tika
+from .routes.expunge import router as expunge_router
 from .routes.health import router as health_router
 from .subscriptions.conversion_input import conversion_input_subscription_handler
 from .workflow_manager import max_parallel_workflows, max_workflow_execution_time
@@ -121,7 +123,9 @@ setup_tracing(app, "document_conversion")
 dapr_app = DaprApp(app)
 
 app.include_router(health_router)
-app.include_router(timeout_job_router)
+app.include_router(expunge_router)
+# The Scheduler's trigger comes through this app's sidecar, like the expunge route
+app.include_router(timeout_job_router, dependencies=[Depends(require_sidecar)])
 dapr_app.subscribe(pubsub=DOCUMENT_CONVERSION_PUBSUB, topic=DOCUMENT_CONVERSION_INPUT_TOPIC)(
     conversion_input_subscription_handler
 )

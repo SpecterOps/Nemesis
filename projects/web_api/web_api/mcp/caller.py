@@ -5,6 +5,7 @@ The MCP endpoint is an ASGI app attached as a plain route, not a FastAPI route: 
 same Authenticator, so the MCP route accepts exactly the credentials the REST API does:
 
 - no valid bearer token: 401 with `WWW-Authenticate: Bearer`, before the MCP SDK sees the request;
+- an active project (X-Nemesis-Project) the caller no longer reaches: 403 `project_access_ended`, as the REST API;
 - otherwise the principal is bound for the request (common.auth.deps.caller(), so web_api.db.user_db() works in
   tool handlers and their worker threads), stored on `request.state.principal`, and the request's Caller is
   available through current_caller().
@@ -20,7 +21,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from uuid import UUID
 
-from common.auth.deps import bound_caller
+from common.auth.deps import PROJECT_ACCESS_ENDED, bound_caller
 from common.auth.principal import Principal
 from fastapi import HTTPException
 from starlette.requests import Request
@@ -77,7 +78,11 @@ class McpAuth:
     with the caller bound. RESOLVE is blocking (a database lookup) and runs in a worker thread; it raises an
     HTTPException (401) for a request without a valid credential."""
 
-    def __init__(self, app: ASGIApp, resolve: Callable[[Request], Principal]):
+    def __init__(
+        self,
+        app: ASGIApp,
+        resolve: Callable[[Request], Principal],
+    ):
         self.app = app
         self._resolve = resolve
 
@@ -91,6 +96,12 @@ class McpAuth:
             principal = await asyncio.to_thread(self._resolve, request)
         except HTTPException as e:
             response = JSONResponse({"detail": e.detail}, status_code=e.status_code, headers=e.headers)
+            await response(scope, receive, send)
+            return
+        project_id = principal.active_project_id
+        if project_id is not None and not principal.reaches(project_id):
+            # As the REST API answers it (common.auth.deps.Authenticator): the active project is no longer theirs
+            response = JSONResponse({"detail": PROJECT_ACCESS_ENDED}, status_code=403)
             await response(scope, receive, send)
             return
         found = Caller(principal=principal, client_label=client_label(request.headers.get(CLIENT_LABEL_HEADER)))

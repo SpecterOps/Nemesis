@@ -90,26 +90,15 @@ class TestNemesisConfig:
             credential=TokenCredential(token="nem_test"),
         )
         assert str(cfg.url) == "https://nemesis.local:8080"
-        assert cfg.expiration_days == 100
         assert cfg.max_file_size == 1_000_000_000
 
     def test_create_with_custom_values(self):
         cfg = NemesisConfig(
             url=StrictHttpUrl("https://nemesis.local:8080"),
             credential=TokenCredential(token="nem_test"),
-            expiration_days=30,
             max_file_size=500_000,
         )
-        assert cfg.expiration_days == 30
         assert cfg.max_file_size == 500_000
-
-    def test_expiration_days_must_be_positive(self):
-        with pytest.raises(ValidationError):
-            NemesisConfig(
-                url=StrictHttpUrl("https://nemesis.local"),
-                credential=TokenCredential(token="nem_test"),
-                expiration_days=0,
-            )
 
     def test_max_file_size_must_be_positive(self):
         with pytest.raises(ValidationError):
@@ -348,7 +337,6 @@ class TestSettingsCobaltstrike:
     def test_nemesis_section(self, cfg):
         assert str(cfg.nemesis.url) == "https://nemesis.example.com"
         assert cfg.nemesis.credential.token == "nem_..."
-        assert cfg.nemesis.expiration_days == 100
         assert cfg.nemesis.max_file_size == 1_000_000_000
 
     def test_cobaltstrike_section(self, cfg):

@@ -1,6 +1,8 @@
-// The approval page: the writes MCP clients asked for (docs/mcp.md, "Write tools and approval"). Everyone sees their
-// own; a holder of actions:Approve sees everyone's in their projects (the server filters). The Approve and Reject
-// buttons show only where the server says this user may decide (`can_decide`).
+// The approval page: the writes MCP clients asked for in the active project (docs/mcp.md, "Write tools and approval").
+// Listed in the menu, and reachable, only for a holder of mcp:ApproveActions there (App.jsx, PAGE_ACCESS). The Approve
+// and Reject controls follow the same permission, and show only where the server also says the action can be decided
+// now (`can_decide`: still waiting, and its tool allowed). The requests go through apiJson, which names the active
+// project and reports a project the user no longer reaches.
 import { ClipboardCheck, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -8,6 +10,7 @@ import { useSearchParams } from 'react-router-dom';
 import { Button, inputClass, labelClass } from '@/components/Access/shared';
 import ErrorNotice, { noticeActionClass } from '@/components/shared/ErrorNotice';
 import { LoadingState } from '@/components/shared/LoadingSpinner';
+import { useUser } from '@/contexts/UserContext';
 import { reportFailure } from '@/utils/failure';
 
 import ActionRow from './ActionRow';
@@ -54,6 +57,10 @@ const outcomeText = (outcome, approve) => {
 };
 
 const McpActionsPage = () => {
+  const { can } = useUser();
+  const canApprove = can('mcp:ApproveActions');
+  // Whether the signed-in user can approve or reject an action from here
+  const mayDecide = useCallback((/** @type {McpAction} */ action) => canApprove && action.can_decide, [canApprove]);
   const [searchParams, setSearchParams] = useSearchParams();
   const status = statusFilter(searchParams.get('status'));
   const tool = searchParams.get('tool') ?? '';
@@ -105,7 +112,7 @@ const McpActionsPage = () => {
         setPage(loaded);
         setLoadError(null);
         // Keep only the selected actions still on the page and still decidable
-        setSelected((prev) => new Set(loaded.actions.filter((a) => a.can_decide && prev.has(a.id)).map((a) => a.id)));
+        setSelected((prev) => new Set(loaded.actions.filter((a) => mayDecide(a) && prev.has(a.id)).map((a) => a.id)));
       })
       .catch((error) => {
         if (controller.signal.aborted) return;
@@ -123,7 +130,7 @@ const McpActionsPage = () => {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [status, tool, user, onlyId, before, reloadTick]);
+  }, [status, tool, user, onlyId, before, reloadTick, mayDecide]);
 
   const reload = useCallback(() => setReloadTick((t) => t + 1), []);
 
@@ -140,7 +147,7 @@ const McpActionsPage = () => {
   };
 
   const actions = useMemo(() => page?.actions ?? [], [page]);
-  const decidable = actions.filter((a) => a.can_decide);
+  const decidable = actions.filter(mayDecide);
   const allSelected = decidable.length > 0 && decidable.every((a) => selected.has(a.id));
 
   /** @param {number} id @param {boolean} on */
@@ -309,7 +316,7 @@ const McpActionsPage = () => {
           ) : (
             <ul aria-label="MCP actions" aria-busy={loading}>
               {actions.map((a) => (
-                <ActionRow key={a.id} action={a} selected={selected.has(a.id)} onSelect={select} onDecide={(action, approve) => ask([action], approve)} busy={busy} />
+                <ActionRow key={a.id} action={a} canDecide={mayDecide(a)} selected={selected.has(a.id)} onSelect={select} onDecide={(action, approve) => ask([action], approve)} busy={busy} />
               ))}
             </ul>
           )}

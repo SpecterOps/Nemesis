@@ -78,16 +78,16 @@ def test_overview_counts_what_was_seeded(pg, A):
     assert out.meta["enrichment_modules"] == "2"
     projects = json.loads(out.sections["projects"])["rows"]
     first, last = min(f.ts for f in A.files.values()), max(f.ts for f in A.files.values())
-    assert [p[:3] for p in projects] == [[A.name, False, len(A.files)]]
-    assert projects[0][3:] == [first.isoformat(), last.isoformat()]
+    assert [p[:4] for p in projects] == [[str(A.id), A.name, "active", len(A.files)]]
+    assert projects[0][4:] == [first.isoformat(), last.isoformat()]
     sources = {(r[0], r[1]): r[2] for r in json.loads(out.sections["top_sources"])["rows"]}
-    assert sources == {(A.name, s): n for s, n in Counter(f.source for f in A.files.values()).items()}
+    assert sources == {(str(A.id), s): n for s, n in Counter(f.source for f in A.files.values()).items()}
 
 
 def test_overview_without_findings_read_leaves_findings_out(pg, A):
     out = pg.ok("a_nofindings", "get_overview")
     assert "findings" not in out.meta and "findings_by_category" not in out.sections
-    assert any("findings:Read" in n for n in out.notes)
+    assert any("findings:List" in n for n in out.notes)
     assert out.meta["files"] == str(len(A.files))
 
 
@@ -96,11 +96,11 @@ def test_overview_of_two_projects_and_narrowed_to_one(pg):
     both = pg.ok("mgr_ab", "get_overview")
     assert both.meta["files"] == str(len(w.a.files) + len(w.b.files))
     assert both.meta["findings"] == str(len(w.a.finding_rows) + len(w.b.finding_rows))
-    one = pg.ok("mgr_ab", "get_overview", project=w.b.name)
+    one = pg.ok("mgr_ab", "get_overview", project_id=str(w.b.id))
     assert one.meta["files"] == str(len(w.b.files))
     assert one.meta["findings"] == str(len(w.b.finding_rows))  # the findings query joins files for the filter
-    assert {r[0] for r in json.loads(one.sections["top_sources"])["rows"]} == {w.b.name}
-    assert [r[0] for r in json.loads(one.sections["projects"])["rows"]] == [w.b.name]
+    assert {r[0] for r in json.loads(one.sections["top_sources"])["rows"]} == {str(w.b.id)}
+    assert [r[0] for r in json.loads(one.sections["projects"])["rows"]] == [str(w.b.id)]
 
 
 # --- browse --------------------------------------------------------------------------------------------------------
@@ -118,20 +118,20 @@ def test_browse_lists_every_kind_of_source(pg, A):
     out = pg.ok("a", "browse")
     got = {r["source"]: (r["files"], r["listed"], r["findings"]) for r in out.rows}
     assert got == expected_sources(A, pg.world.shared_source)
-    assert {r["project"] for r in out.rows} == {A.name}
+    assert {r["project_id"] for r in out.rows} == {str(A.id)}
     assert out.total == 5
 
 
 def test_browse_sources_page_through_every_source_once(pg):
     rows, totals = pg.pages("mgr_ab", "browse", 3)
-    keys = [(r["project"], r["source"]) for r in rows]
+    keys = [(r["project_id"], r["source"]) for r in rows]
     assert len(keys) == len(set(keys)) == 10 and set(totals) == {10}
     assert len(totals) == 4
 
 
 def test_browse_sources_without_findings_read(pg):
     out = pg.ok("a_nofindings", "browse")
-    assert "findings" not in out.table["columns"] and any("findings:Read" in n for n in out.notes)
+    assert "findings" not in out.table["columns"] and any("findings:List" in n for n in out.notes)
 
 
 def browse_rows(pg, who, **args):
@@ -215,7 +215,7 @@ def test_browse_a_source_in_two_projects_needs_project(pg):
     for source in (w.shared_source, UNKNOWN):
         error = pg.call("mgr_ab", "browse", source=source)
         assert error.error and "more than one of your projects" in error.text
-    out = pg.ok("mgr_ab", "browse", project=w.b.name, source=w.shared_source, folder=f"C:/{w.b.mark}")
+    out = pg.ok("mgr_ab", "browse", project_id=str(w.b.id), source=w.shared_source, folder=f"C:/{w.b.mark}")
     assert [r["path"] for r in out.rows] == [w.b.files["shared"].path]
 
 
@@ -243,7 +243,7 @@ def test_search_files_filters_each_narrow_to_the_seeded_rows(pg, A):
     counts = file_findings(A)
     cases = {
         "none": ({}, lambda x: True),
-        "project": ({"project": A.name}, lambda x: True),
+        "project_id": ({"project_id": str(A.id)}, lambda x: True),
         "source": ({"source": A.s2.upper()}, lambda x: x.source == A.s2),  # contains, case-insensitive
         "agent_id": ({"agent_id": "agent-alpha-2"}, lambda x: x.agent == "agent-alpha-2"),
         "path": ({"path": "downloads"}, lambda x: "Downloads" in x.path),
@@ -341,7 +341,7 @@ def test_search_files_group_by_agrees_with_the_rows(pg, A):
     files = list(A.files.values())
     total = len(files)
     for name, value in (
-        ("project", lambda f: A.name),
+        ("project_id", lambda f: str(A.id)),
         ("source", lambda f: f.source),
         ("extension", lambda f: f.ext),
         ("mime_type", lambda f: f.mime),
@@ -403,7 +403,7 @@ def test_search_content_finds_words_phrases_or_and_not(pg, A):
     row = out.rows[0]
     assert row["offset"] == A.chunks["notes"][0].index("kerberos") and "«kerberos»" in row["snippet"]
     assert row["original_object_id"] is None
-    assert (row["path"], row["source"], row["project"]) == (A.files["notes"].path, A.s1, A.name)
+    assert (row["path"], row["source"], row["project_id"]) == (A.files["notes"].path, A.s1, str(A.id))
     _, found = hits(pg, '"password spray"')
     assert found == [(notes, 1)]
     assert hits(pg, '"spray password"')[1] == []  # a phrase is in order
@@ -440,7 +440,7 @@ def test_search_content_filters(pg, A):
     assert sorted(hits(pg, "commonword", path="DOWNLOADS")[1]) == bulk
     assert sorted(hits(pg, "commonword", agent_id="agent-alpha-2")[1]) == bulk
     assert hits(pg, "commonword", agent_id="agent-alpha")[1] == []
-    assert sorted(hits(pg, "commonword", source=A.s1, project=A.name)[1]) == bulk
+    assert sorted(hits(pg, "commonword", source=A.s1, project_id=str(A.id))[1]) == bulk
     assert hits(pg, "commonword", source=A.s2)[1] == []
     late = A.files["bulk_5"].ts
     assert sorted(hits(pg, "commonword", start_time=late.isoformat())[1]) == sorted(
@@ -461,7 +461,7 @@ def test_search_content_pages_every_hit_once_newest_first(pg, A):
 def test_search_content_group_by_counts_chunks(pg, A):
     for name, expected in (
         ("source", {(A.s1,): 7}),
-        ("project", {(A.name,): 7}),
+        ("project_id", {(str(A.id),): 7}),
         ("extension", {(".log",): 7}),
     ):
         out = pg.ok("a", "search_content", query="commonword", group_by=[name])
@@ -570,10 +570,10 @@ def test_get_file_summary_record(pg, A):
     f = A.files["notes"]
     out = pg.ok("a", "get_file", object_id=A.oid("notes"))
     r = record(out)
-    assert (r["object_id"], r["path"], r["project"], r["source"], r["size"]) == (
+    assert (r["object_id"], r["path"], r["project_id"], r["source"], r["size"]) == (
         A.oid("notes"),
         f.path,
-        A.name,
+        str(A.id),
         A.s1,
         f.size,
     )
@@ -664,7 +664,7 @@ def test_get_file_without_findings_read(pg, A):
     out = pg.ok("a_nofindings", "get_file", object_id=A.oid("notes"), include=["findings"])
     r = record(out)
     assert "findings" not in r and "findings_count" not in r and "findings" not in out.sections
-    assert any("findings:Read" in n for n in out.notes)
+    assert any("findings:List" in n for n in out.notes)
 
 
 def test_get_file_rejects_bad_input(pg, A):
@@ -746,7 +746,7 @@ def test_search_findings_filters(pg, A):
     t = {k: r["created_at"] for k, r in A.finding_rows.items()}
     cases = {
         "none": ({}, lambda r: True),
-        "project": ({"project": A.name}, lambda r: True),
+        "project_id": ({"project_id": str(A.id)}, lambda r: True),
         "source": ({"source": A.s1}, lambda r: True),
         "agent_id": ({"agent_id": "agent-alpha-2"}, lambda r: r["file"].startswith("bulk")),
         "path": ({"path": "Documents"}, lambda r: "Documents" in f[r["file"]].path),
@@ -852,8 +852,8 @@ def test_get_finding_with_history_newest_first(pg, A):
     out = pg.ok("a", "get_finding", finding_id=A.findings["pii"], include=["raw_data"])
     s = out.sections
     r = json.loads(s["finding"])
-    assert (r["finding_name"], r["category"], r["severity"], r["project"], r["source"], r["file_path"]) == (
-        "pii_ssn", "pii", 3, A.name, A.s1, A.files["notes"].path,
+    assert (r["finding_name"], r["category"], r["severity"], r["project_id"], r["source"], r["file_path"]) == (
+        "pii_ssn", "pii", 3, str(A.id), A.s1, A.files["notes"].path,
     )  # fmt: skip
     assert (r["triage_value"], r["triage_automated"]) == ("true_positive", False)
     assert json.loads(s["data"]) == [{"type": "finding_summary", "metadata": {"summary": seeded["text"]}}]
@@ -912,8 +912,8 @@ def test_logins_filters(pg, A):
         assert (r["password"], r["is_decrypted"], r["username_value"], r["times_used"]) == (
             x["password_value_dec"], x["is_decrypted"], x["username_value"], x["times_used"],
         )  # fmt: skip
-        assert (r["object_id"], r["file_path"], r["source"], r["project"]) == (
-            A.oid("logins_db"), A.files["logins_db"].path, A.s1, A.name,
+        assert (r["object_id"], r["file_path"], r["source"], r["project_id"]) == (
+            A.oid("logins_db"), A.files["logins_db"].path, A.s1, str(A.id),
         )  # fmt: skip
     cases = {
         "decrypted_only": ({"decrypted_only": True}, lambda x: x["is_decrypted"]),
@@ -926,7 +926,7 @@ def test_logins_filters(pg, A):
         "browser": ({"browser": "EDGE"}, lambda x: x["browser"] == "edge"),
         "agent_id": ({"agent_id": f"agent-{A.m}"}, lambda x: True),
         "source": ({"source": A.s1}, lambda x: True),
-        "project": ({"project": A.name}, lambda x: True),
+        "project_id": ({"project_id": str(A.id)}, lambda x: True),
         "start_time": ({"start_time": L[1]["date_created"].isoformat()},
                        lambda x: x["date_created"] is not None and x["date_created"] >= L[1]["date_created"]),
         "end_time": ({"end_time": L[0]["date_created"].isoformat()},
@@ -992,9 +992,9 @@ def test_extracted_group_by_agrees_with_the_rows(pg, A):
         ("browser_logins", A.logins, ("browser", "username", "encryption_type", "is_decrypted")),
         ("browser_cookies", A.cookies, ("browser", "username", "host_key", "encryption_type", "is_decrypted")),
     ):
-        for name in ("source", "project", *names):
+        for name in ("source", "project_id", *names):
             groups, _ = groups_of(pg.ok("a", "search_extracted_data", kind=kind, group_by=[name]))
-            value = {"source": lambda x: A.s1, "project": lambda x: A.name}.get(name, lambda x, n=name: x[n])
+            value = {"source": lambda x: A.s1, "project_id": lambda x: str(A.id)}.get(name, lambda x, n=name: x[n])
             assert groups == {(k,): n for k, n in Counter(value(x) for x in seeded).items()}, (kind, name)
             assert sum(groups.values()) == len(seeded)
 
@@ -1002,7 +1002,7 @@ def test_extracted_group_by_agrees_with_the_rows(pg, A):
 def test_extracted_needs_credentials_read_and_checks_its_filters(pg):
     for kind in ("browser_logins", "browser_cookies"):
         out = pg.call("a_nocreds", "search_extracted_data", kind=kind)
-        assert out.error and "credentials:Read" in out.text
+        assert out.error and "credentials:ViewChromium" in out.text
     for args, text in (
         ({"kind": "browser_cookies_x"}, "Unknown kind"),
         ({"kind": "browser_logins", "name": "x"}, "applies only to browser_cookies"),
@@ -1029,8 +1029,8 @@ def test_history_filters(pg, A):
         assert (r["visit_count"], r["username"], r["browser"], r["title"]) == (
             x["visit_count"], x["username"], x["browser"], x["title"],
         )  # fmt: skip
-        assert (r["object_id"], r["file_path"], r["source"], r["project"]) == (
-            A.oid("logins_db"), A.files["logins_db"].path, A.s1, A.name,
+        assert (r["object_id"], r["file_path"], r["source"], r["project_id"]) == (
+            A.oid("logins_db"), A.files["logins_db"].path, A.s1, str(A.id),
         )  # fmt: skip
     cases = {
         "url": ({"url_or_host": "WIKI."}, lambda x: "wiki." in (x["url"] or "")),
@@ -1041,7 +1041,7 @@ def test_history_filters(pg, A):
         "browser": ({"browser": "EDGE"}, lambda x: x["browser"] == "edge"),
         "agent_id": ({"agent_id": f"agent-{A.m}"}, lambda x: True),
         "source": ({"source": A.s1}, lambda x: True),
-        "project": ({"project": A.name}, lambda x: True),
+        "project_id": ({"project_id": str(A.id)}, lambda x: True),
         "start_time": ({"start_time": H[1]["last_visit_time"].isoformat()},
                        lambda x: x["last_visit_time"] is not None and x["last_visit_time"] >= H[1]["last_visit_time"]),
         "end_time": ({"end_time": H[1]["last_visit_time"].isoformat()},
@@ -1092,7 +1092,7 @@ def test_file_listings_filters(pg, A):
     expected_ids = {(s, path): str(A.files[k].oid) for k, f in A.files.items() for s, path, _ in L if f.path == path
                     and f.source == s}  # fmt: skip
     for r in out.rows:
-        assert r["project"] == A.name
+        assert str(r["project_id"]) == str(A.id)
         if r["status"] == "collected":
             assert r["object_id"] == expected_ids[(r["source"], r["file_path"])]
         else:
@@ -1103,7 +1103,7 @@ def test_file_listings_filters(pg, A):
         "collected": ({"status": "collected"}, lambda x: x[2] == "collected"),
         "path": ({"path": "desktop"}, lambda x: "desktop" in x[1].lower()),
         "source": ({"source": A.s3}, lambda x: x[0] == A.s3),
-        "project": ({"project": A.name}, lambda x: True),
+        "project_id": ({"project_id": str(A.id)}, lambda x: True),
         "path and status": ({"path": "/Users/", "status": "needs_to_be_collected"},
                             lambda x: "/users/" in x[1].lower() and x[2] == "needs_to_be_collected"),
     }  # fmt: skip
@@ -1170,24 +1170,26 @@ def test_new_kinds_group_by_agrees_with_the_rows(pg, A):
         return x["url"].split("://", 1)[1].split("/")[0].split(":")[0] if x["url"] and "://" in x["url"] else None
 
     for kind, seeded in (("browser_history", A.history), ("browser_downloads", A.downloads)):
-        for name in ("source", "project", "browser", "username", "host"):
+        for name in ("source", "project_id", "browser", "username", "host"):
             groups, _ = groups_of(pg.ok("a", "search_extracted_data", kind=kind, group_by=[name]))
-            value = {"source": lambda x: A.s1, "project": lambda x: A.name, "host": host}.get(
+            value = {"source": lambda x: A.s1, "project_id": lambda x: str(A.id), "host": host}.get(
                 name, lambda x, n=name: x[n]
             )
             assert groups == {(k,): n for k, n in Counter(value(x) for x in seeded).items()}, (kind, name)
-    for name, value in (("status", lambda r: r[2]), ("source", lambda r: r[0]), ("project", lambda r: A.name)):
+    for name, value in (("status", lambda r: r[2]), ("source", lambda r: r[0]), ("project_id", lambda r: str(A.id))):
         groups, _ = groups_of(pg.ok("a", "search_extracted_data", kind="file_listings", group_by=[name]))
         assert groups == {(k,): n for k, n in Counter(value(r) for r in A.listings).items()}, name
     groups, _ = groups_of(pg.ok("a", "search_extracted_data", kind="file_listings", group_by=["status", "source"]))
     assert groups == {(s, src): n for (s, src), n in Counter((r[2], r[0]) for r in A.listings).items()}
 
 
-def test_new_kinds_check_their_filters_and_need_no_credentials(pg):
-    for kind in ("browser_history", "browser_downloads", "file_listings"):
-        out = pg.ok("a_nocreds", "search_extracted_data", kind=kind)  # files:Read is enough
-        assert out.total is not None
-        assert pg.ok("a_nocreds", "search_extracted_data", kind=kind, group_by=["source"]).table
+def test_new_kinds_check_their_filters_and_browser_kinds_need_view_chromium(pg):
+    out = pg.ok("a_nocreds", "search_extracted_data", kind="file_listings")  # files:List is enough
+    assert out.total is not None
+    assert pg.ok("a_nocreds", "search_extracted_data", kind="file_listings", group_by=["source"]).table
+    for kind in ("browser_history", "browser_downloads"):
+        out = pg.call("a_nocreds", "search_extracted_data", kind=kind)
+        assert out.error and "credentials:ViewChromium" in out.text
     for args, text in (
         ({"kind": "file_listings", "username": "x"}, "username applies only to browser_logins"),
         ({"kind": "file_listings", "browser": "x"}, "browser applies only to browser_logins"),
@@ -1310,13 +1312,17 @@ def test_a_small_output_budget_pages_every_row_exactly_once(pg, monkeypatch, bud
 
 
 def test_overview_of_a_project_the_caller_cannot_see_reads_like_one_that_does_not_exist(pg):
-    hidden = pg.world.b.name  # exists, but operator a is not in it
-    for kwargs in ({"project": hidden}, {"active_project": hidden}):
-        seen = pg.call("a", "get_overview", **kwargs)
-        missing = pg.call("a", "get_overview", **dict.fromkeys(kwargs, f"no-such-{pg.world.tag}"))
-        assert not seen.error and not missing.error
-        assert seen.notes == missing.notes and seen.meta == missing.meta
-        assert any(n.startswith("No project you can see has the name given") for n in seen.notes)
-        assert hidden not in seen.text and "no-such" not in missing.text
-    visible = pg.ok("a", "get_overview", project=pg.world.a.name)
+    hidden = str(pg.world.b.id)  # exists, but operator a is not in it
+    seen = pg.call("a", "get_overview", project_id=hidden)
+    unknown = str(uuid.uuid4())
+    missing = pg.call("a", "get_overview", project_id=unknown)
+    assert not seen.error and not missing.error
+    assert seen.notes == missing.notes and seen.meta == missing.meta
+    assert any(n.startswith("No project you can see has the id given") for n in seen.notes)
+    assert hidden not in seen.text and unknown not in missing.text
+    # As the active project, both are refused alike
+    assert pg.refused("a", "get_overview", active_project=hidden) == pg.refused(
+        "a", "get_overview", active_project=unknown
+    )
+    visible = pg.ok("a", "get_overview", project_id=str(pg.world.a.id))
     assert not any("No project you can see" in n for n in visible.notes)

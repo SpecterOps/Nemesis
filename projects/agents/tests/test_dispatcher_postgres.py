@@ -1,6 +1,6 @@
 """The dispatcher against a real Postgres with two projects (pg_support.py says how to run them): what a finding trigger
-selects, dedupe, the concurrency and hourly caps, catching up, the service account's projects and the checks on the
-account, and the wake-ups."""
+selects, dedupe, the concurrency and hourly caps, catching up, the projects where the service account holds what the
+run needs (and the AI assistants are on), the checks on the account, and the wake-ups."""
 
 import asyncio
 
@@ -9,15 +9,21 @@ import pytest_asyncio
 from agents import dispatcher as dispatcher_module
 from agents.dispatcher import Dispatcher
 from pg_support import (
+    AGENT_ROLE,
     PROJECT_A,
     PROJECT_B,
     add_account,
     add_file,
     add_finding,
+    add_role,
+    close_project,
     connect,
     definition,
+    grant,
     needs_postgres,
     reset,
+    revoke,
+    set_tool,
     settings,
     store_definition,
 )
@@ -25,6 +31,7 @@ from pg_support import (
 pytestmark = [needs_postgres, pytest.mark.asyncio]
 
 ACCOUNT = "agents-test-agent-svc"
+TRIAGE = "assistants:RunTriage"
 
 
 @pytest_asyncio.fixture
@@ -35,6 +42,7 @@ async def conn():
 
 
 def validator(name="validator", trigger=None, **fields):
+    fields.setdefault("run_permission", TRIAGE)  # as the built-in finding-validator: the Agent role holds it
     return definition(
         name,
         service_account=ACCOUNT,
@@ -51,13 +59,15 @@ def dispatcher(**cfg) -> Dispatcher:
 
 
 async def account(conn, **kw):
-    kw.setdefault("access_all", True)
+    """The agents' service account: the Agent role in every project (a global access grant), unless told otherwise."""
+    if "projects" not in kw:
+        kw.setdefault("everywhere", True)
     return await add_account(conn, "agent-svc", **kw)
 
 
 async def run_rows(conn, agent="validator"):
     cur = await conn.execute(
-        "SELECT finding_id, project, status, trigger_type, trigger_key, priority, started_by, principal_user_id, "
+        "SELECT finding_id, project_id, status, trigger_type, trigger_key, priority, started_by, principal_user_id, "
         "object_id, input FROM agent_runs WHERE agent_name = %s ORDER BY finding_id",
         (agent,),
     )
@@ -133,13 +143,13 @@ async def test_a_failed_run_is_not_created_again(conn):
     assert [r[2] for r in await run_rows(conn)] == ["failed"]  # it stays failed until a person re-runs it
 
 
-async def add_run(conn, agent, finding_id, project=PROJECT_A, *, status, trigger_type, trigger_key=None):
+async def add_run(conn, agent, finding_id, project_id=PROJECT_A, *, status, trigger_type, trigger_key=None):
     """A run of AGENT on the finding, as a person's manual run, a rerun or a batch makes it (no `finding:<id>` key)."""
     await conn.execute(
         "INSERT INTO agent_runs (agent_name, definition_snapshot, trigger_type, trigger_key, started_by, "
-        "principal_user_id, project, finding_id, status) VALUES (%s, '{}', %s, %s, 'someone', gen_random_uuid(), %s, "
-        "%s, %s)",
-        (agent, trigger_type, trigger_key, project, finding_id, status),
+        "principal_user_id, project_id, finding_id, status) VALUES (%s, '{}', %s, %s, 'someone', gen_random_uuid(), "
+        "%s, %s, %s)",
+        (agent, trigger_type, trigger_key, project_id, finding_id, status),
     )
 
 
@@ -262,37 +272,164 @@ async def test_the_oldest_findings_come_first(conn):
 # --- the service account and its projects ---
 
 
-async def test_nothing_starts_in_a_project_the_account_cannot_reach_until_it_is_added(conn):
-    svc = await account(conn, access_all=False, projects=(PROJECT_A,))
+async def one_in_each(conn):
+    """A finding in each project."""
+    return (
+        await add_finding(conn, await add_file(conn, PROJECT_A)),
+        await add_finding(conn, await add_file(conn, PROJECT_B)),
+    )
+
+
+async def test_nothing_starts_in_a_project_where_the_account_holds_nothing_until_it_is_granted(conn):
+    svc = await account(conn, projects=(PROJECT_A,))
     await store_definition(conn, validator())
-    in_a = await add_finding(conn, await add_file(conn, PROJECT_A))
-    in_b = await add_finding(conn, await add_file(conn, PROJECT_B))
+    in_a, in_b = await one_in_each(conn)
     d = dispatcher()
     assert await d.dispatch_once() == {"validator": 1}
     assert [(r[0], r[1]) for r in await run_rows(conn)] == [(in_a, PROJECT_A)]
-    await conn.execute("INSERT INTO auth.project_members (project, user_id) VALUES (%s, %s)", (PROJECT_B, svc))
-    assert await d.dispatch_once() == {"validator": 1}  # picked up once the account can reach project B
+    cur = await conn.execute("SELECT role_id FROM auth.grants WHERE user_id = %s", (svc,))
+    await grant(conn, svc, (await cur.fetchone())[0], PROJECT_B)
+    assert await d.dispatch_once() == {"validator": 1}  # picked up once the account holds the role in project B
     assert [(r[0], r[1]) for r in await run_rows(conn)] == [(in_a, PROJECT_A), (in_b, PROJECT_B)]
 
 
-async def test_an_account_with_every_project_reaches_both(conn):
-    await account(conn, access_all=True)
+async def test_a_global_access_grant_reaches_both_projects(conn):
+    svc = await account(conn, everywhere=True)
     await store_definition(conn, validator())
-    await add_finding(conn, await add_file(conn, PROJECT_A))
-    await add_finding(conn, await add_file(conn, PROJECT_B))
+    await one_in_each(conn)
     assert await dispatcher().dispatch_once() == {"validator": 2}
-    assert sorted(r[1] for r in await run_rows(conn)) == [PROJECT_A, PROJECT_B]
+    rows = await run_rows(conn)
+    assert sorted(r[1] for r in rows) == [PROJECT_A, PROJECT_B]
+    assert {r[7] for r in rows} == {svc}
 
 
-async def test_removing_the_account_from_a_project_stops_new_runs_there(conn):
-    svc = await account(conn, access_all=False, projects=(PROJECT_A, PROJECT_B))
+async def test_revoking_the_accounts_grant_stops_new_runs_there(conn):
+    svc = await add_account(conn, "agent-svc")
+    role = await add_role(conn, "agent-svc-role", AGENT_ROLE)
+    await grant(conn, svc, role, PROJECT_A)
+    in_b = await grant(conn, svc, role, PROJECT_B)
     await store_definition(conn, validator())
     d = dispatcher()
     await add_finding(conn, await add_file(conn, PROJECT_B))
     assert await d.dispatch_once() == {"validator": 1}
-    await conn.execute("DELETE FROM auth.project_members WHERE user_id = %s AND project = %s", (svc, PROJECT_B))
-    await add_finding(conn, await add_file(conn, PROJECT_B))
+    await revoke(conn, in_b)
+    await one_in_each(conn)
+    assert await d.dispatch_once() == {"validator": 1}
+    assert [r[1] for r in await run_rows(conn)] == [PROJECT_B, PROJECT_A]
+
+
+async def test_a_grant_that_has_ended_or_not_started_starts_nothing(conn):
+    svc = await add_account(conn, "agent-svc")
+    role = await add_role(conn, "agent-svc-role", AGENT_ROLE)
+    ended = await grant(conn, svc, role, PROJECT_A)
+    later = await grant(conn, svc, role, PROJECT_B)
+    await conn.execute(
+        "UPDATE auth.grants SET starts_at = now() - interval '2 days', ends_at = now() - interval '1 day' "
+        "WHERE id = %s",
+        (ended,),
+    )
+    await conn.execute("UPDATE auth.grants SET starts_at = now() + interval '1 day' WHERE id = %s", (later,))
+    await store_definition(conn, validator())
+    await one_in_each(conn)
+    d = dispatcher()
     assert await d.dispatch_once() == {}
+    assert "in no project" in d.dispatch_status("validator").reason
+
+
+@pytest.mark.parametrize("where", ["project", "deployment"])
+async def test_nothing_starts_where_the_ai_assistants_are_switched_off(conn, where):
+    await account(conn)
+    await store_definition(conn, validator())
+    _, in_b = await one_in_each(conn)
+    await set_tool(conn, PROJECT_A if where == "project" else None, "assistants", False)
+    d = dispatcher()
+    expected = [(in_b, PROJECT_B)] if where == "project" else []
+    assert await d.dispatch_once() == ({"validator": 1} if expected else {})
+    assert [(r[0], r[1]) for r in await run_rows(conn)] == expected
+    if where == "deployment":
+        status = d.dispatch_status("validator")
+        assert not status.can_dispatch and "AI assistants" in status.reason
+    # Switched back on: the finding gets its run
+    await set_tool(conn, PROJECT_A if where == "project" else None, "assistants", True)
+    assert await d.dispatch_once() == {"validator": 2 - len(expected)}
+
+
+async def test_the_assistants_switch_counts_even_for_a_run_permission_of_another_tool(conn):
+    await account(conn, permissions={"reports:Generate", "findings:View"})
+    await store_definition(conn, validator(run_permission="reports:Generate"))
+    _, in_b = await one_in_each(conn)
+    await set_tool(conn, PROJECT_A, "assistants", False)
+    assert await dispatcher().dispatch_once() == {"validator": 1}
+    assert [(r[0], r[1]) for r in await run_rows(conn)] == [(in_b, PROJECT_B)]
+
+
+async def test_a_tool_switched_off_takes_its_permission_with_it(conn):
+    """findings:View counts only while the findings tool is on in the project."""
+    await account(conn)
+    await store_definition(conn, validator())
+    _, in_b = await one_in_each(conn)
+    await set_tool(conn, PROJECT_A, "findings", False)
+    assert await dispatcher().dispatch_once() == {"validator": 1}
+    assert [r[0] for r in await run_rows(conn)] == [in_b]
+
+
+async def test_nothing_starts_in_a_closed_project(conn):
+    await account(conn)
+    await store_definition(conn, validator())
+    _, in_b = await one_in_each(conn)
+    await close_project(conn, PROJECT_A)
+    assert await dispatcher().dispatch_once() == {"validator": 1}
+    assert [(r[0], r[1]) for r in await run_rows(conn)] == [(in_b, PROJECT_B)]
+
+
+@pytest.mark.parametrize(
+    ("missing", "starts"),
+    [
+        (None, True),
+        (TRIAGE, False),  # the definition's run_permission
+        ("findings:Triage", False),  # what the triage handler writes with
+        ("findings:View", False),  # what opens the finding
+        ("files:Tag", True),  # nothing this run needs
+    ],
+)
+async def test_the_account_needs_everything_the_run_does_in_the_project(conn, missing, starts):
+    await account(conn, permissions=AGENT_ROLE - {missing})
+    await store_definition(conn, validator())
+    # As the built-in finding-validator (only a seeded definition can name the triage handler)
+    await conn.execute("UPDATE agent_definitions SET builtin = TRUE, output_handler = 'triage'")
+    await one_in_each(conn)
+    d = dispatcher()
+    assert await d.dispatch_once() == ({"validator": 2} if starts else {})
+    status = d.dispatch_status("validator")
+    assert status.can_dispatch is starts
+    if not starts:
+        assert ACCOUNT in status.reason and missing in status.reason and "in no project" in status.reason
+        assert await run_rows(conn) == []
+
+
+async def test_permissions_held_in_different_projects_do_not_add_up(conn):
+    svc = await add_account(conn, "agent-svc")
+    await grant(conn, svc, await add_role(conn, "runs", {TRIAGE}), PROJECT_A)
+    await grant(conn, svc, await add_role(conn, "views", {"findings:View"}), PROJECT_B)
+    await store_definition(conn, validator())
+    await one_in_each(conn)
+    d = dispatcher()
+    assert await d.dispatch_once() == {}
+    # Both in one project (two grants add up there): that project only
+    await grant(conn, svc, await add_role(conn, "views-too", {"findings:View"}), PROJECT_A)
+    assert await d.dispatch_once() == {"validator": 1}
+    assert [r[1] for r in await run_rows(conn)] == [PROJECT_A]
+
+
+async def test_an_account_with_no_grant_starts_nothing_and_says_why(conn):
+    await add_account(conn, "agent-svc")
+    await store_definition(conn, validator())
+    await one_in_each(conn)
+    d = dispatcher()
+    assert await d.dispatch_once() == {}
+    status = d.dispatch_status("validator")
+    assert not status.can_dispatch and ACCOUNT in status.reason
+    assert TRIAGE in status.reason and "findings:View" in status.reason and "in no project" in status.reason
 
 
 @pytest.mark.parametrize(
@@ -300,11 +437,10 @@ async def test_removing_the_account_from_a_project_stops_new_runs_there(conn):
     [
         (None, "does not exist"),
         ({"disabled": True}, "is disabled"),
-        ({"role": False}, "has no role"),
-        ({"kind": "user"}, "is not a service account"),
+        ({"kind": "user", "permissions": AGENT_ROLE}, "is not a service account"),
     ],
 )
-async def test_a_missing_disabled_or_roleless_account_starts_nothing_and_says_why(conn, kwargs, reason):
+async def test_a_missing_disabled_or_personal_account_starts_nothing_and_says_why(conn, kwargs, reason):
     if kwargs is not None:
         await account(conn, **kwargs)
     await store_definition(conn, validator())

@@ -877,9 +877,6 @@ class FileFeatureExtractor:
         file_name_lower = file_name.lower()
         dir_path_lower = dir_path.lower()
 
-        logger.debug(f"[FileFeatureExtractor:extract_features()] file_name: {file_name}")
-        logger.debug(f"[FileFeatureExtractor:extract_features()] dir_path: {dir_path}")
-
         # Parse timestamps and ensure they're timezone aware
         try:
             created_dt = datetime.fromisoformat(created_time) if created_time else DEFAULT_TIMESTAMP

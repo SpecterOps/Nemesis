@@ -1,6 +1,7 @@
 """submit and monitor warn when no --source is given (Nemesis then records unknown://unknown)."""
 
 from unittest.mock import MagicMock, patch
+from uuid import UUID
 
 import pytest
 from nemesis_cli import submit as submit_module
@@ -36,7 +37,7 @@ def test_submit_main_warns_once(tmp_path, source, warned):
 
 
 @pytest.mark.parametrize(("source", "warned"), [(None, True), ("host://WS01", False)])
-@patch("nemesis_cli.monitor.preflight_access", return_value=True)
+@patch("nemesis_cli.monitor.preflight_access", return_value=UUID("6d4f2c1e-8b3a-4f5d-9e7c-1a2b3c4d5e6f"))
 @patch("nemesis_cli.monitor.Observer")
 @patch("nemesis_cli.monitor.time.sleep", side_effect=KeyboardInterrupt)
 @patch("nemesis_cli.monitor.submit_files", return_value=True)

@@ -15,7 +15,7 @@ Nemesis currently has the following agents:
 | Report Generator (`report-synthesizer`)     | no                 | the person who asks for it | Writes the AI risk assessment of a source's or the whole system's report   |
 | Chatbot                                     | no                 | the person chatting        | Chat over Nemesis data via the "Chatbot" icon (not on the runtime)         |
 
-The five built-in definitions are seeded from `projects/agents/agents/builtin/*.yaml` at every start of the agents service: a built-in definition nobody has edited takes the file's version, an edited one is kept. A run started from the web interface acts as the person who started it, within their projects (and their API token's project limit, and the project they are working in); it is refused, without a model call, if they can't see the file. Triage acts as the `triage-agent` service account, and only in the projects that account can reach (see [Triggers](#triggers)).
+The five built-in definitions are seeded from `projects/agents/agents/builtin/*.yaml` at every start of the agents service: a built-in definition nobody has edited takes the file's version, an edited one is kept. Every run works in one project, and only while the AI assistants tool is switched on for the deployment and in that project ([Authentication](authentication.md#tool-switches)). A run started from the web interface acts as the person who started it, with the permissions they hold in the run's project (within their API token's project limit); it is refused, without a model call, if they may not open the file there. Triage acts as the `triage-agent` service account, and only in the projects where that account holds what triage needs (see [Triggers](#triggers)).
 
 ## Setup
 
@@ -29,7 +29,7 @@ Without `--llm` (Helm: `llm.enabled: false`) none of this is deployed, and Nemes
 
 ## Agent Settings
 
-The agents have three screens in the web interface. All of them need the LLM services (`--llm`); the first two need `agents:Run`, and what changes anything needs `settings:Manage` (the server checks each, the page only hides what you couldn't use).
+The agents have three screens in the web interface. All of them need the LLM services (`--llm`); the first two need `assistants:RunAnalysis` or `assistants:RunTriage` in a project (Settings, Agents also opens with `settings:Manage`), and what changes anything needs `settings:Manage` (the server checks each, the page only hides what you couldn't use).
 
 **Settings, Agents.** One card per agent (built-in and UI-defined), from `GET /api/agents/definitions`:
 
@@ -47,9 +47,9 @@ The page also has the LLM usage statistics for all LLM usage across Nemesis (wit
 
 ![Nemesis Agents Configuration](./images/nemesis_agents_configuration.png)
 
-**Agent Runs** (in the left navigation, and linked from Settings, Agents). Every run the caller may see, newest first, with filters for the agent and the status and paging. A run opens to its status, agent, who started it and how (manual, a trigger, a batch), its project, file and finding, its timings and attempts, its error kind and message, its tokens and cost, its output (pretty-printed) and its tool calls. **Cancel run** stops a queued or running run and **Run again** starts it again as a new run acting as you; each shows the service's refusal when it has one. Text in a run's input, output and error can come from files or from a model that read them, so the page shows it as plain text, never as formatting or links. Who sees which runs is described under [Controlling the agents](#controlling-the-agents) ("Who sees which runs"); a run with no project is shown only to whoever started it and to holders of `projects:AccessAll`.
+**Agent Runs** (in the left navigation, and linked from Settings, Agents). Every run the caller may see, newest first, with filters for the agent and the status and paging. A run opens to its status, agent, who started it and how (manual, a trigger, a batch), its project, file and finding, its timings and attempts, its error kind and message, its tokens and cost, its output (pretty-printed) and its tool calls. **Cancel run** stops a queued or running run and **Run again** starts it again as a new run acting as you; each shows the service's refusal when it has one. Text in a run's input, output and error can come from files or from a model that read them, so the page shows it as plain text, never as formatting or links. Who sees which runs is described under [Controlling the agents](#controlling-the-agents) ("Who sees which runs").
 
-**The file page.** The summarize, extract credentials and translate buttons (shown with `agents:Run`) start a run of `text-summarizer`, `credential-analyzer` or `translator` for the file. The page reads the file's runs (`GET /api/agent-runs?object_id=`) every few seconds while one is queued or running, shows a started run with a link to it, and shows a failed run with its error kind and message and the button again to retry. A refused start shows the service's reason (for example the permission you lack) and the button comes back. A button is hidden once the file has the result as a transform.
+**The file page.** The summarize, extract credentials and translate buttons (shown with `assistants:RunAnalysis` in the file's project) start a run of `text-summarizer`, `credential-analyzer` or `translator` for the file. The page reads the file's runs (`GET /api/agent-runs?object_id=`) every few seconds while one is queued or running, shows a started run with a link to it, and shows a failed run with its error kind and message and the button again to retry. A refused start shows the service's reason (for example the permission you lack) and the button comes back. A button is hidden once the file has the result as a transform.
 
 ## The Agent Runtime
 
@@ -82,31 +82,36 @@ the inference budget:
 - **Leases and shutdown.** A worker holds a run for `AGENT_LEASE_SECONDS` (120) without renewing it before another
   may take it up. On stop, running runs get `AGENT_SHUTDOWN_GRACE_SECONDS` (8, within Docker Compose's 10 second stop
   timeout) to end; the rest are run again at the next start.
-- **Retention.** A run about a file or finding is deleted with it; any other run, and an empty or old batch, is deleted
-  `DEFAULT_EXPIRATION_DAYS` after it ended ([Housekeeping](housekeeping.md)). The spend record each run leaves is kept
-  for the longest budget period, so purging data never resets a budget.
+- **Retention.** Runs and batches are project data: they are deleted with their project, and a run about a file or
+  finding is deleted with it. Until then, a finished run about no file or finding, and an empty or old batch, is deleted
+  `DEFAULT_EXPIRATION_DAYS` after it ended ([Housekeeping](housekeeping.md)). The spend record each run leaves names no
+  project and is kept for the longest budget period, so deleting data never resets a budget.
 
 ### Controlling the agents
 
 The agents, their runs and the global pause are managed through web-api (`/api/...`, [API docs](api.md#agents)),
 which checks the caller's permission, then forwards the request to the agents service with a two-minute token acting
-as the caller and the caller's active project (`X-Nemesis-Project`); the agents service checks again and its answer
-(status code and error) comes back as it is.
+as the caller and the caller's active project (`X-Nemesis-Project`, the project's ID); the agents service checks again
+and its answer (status code and error) comes back as it is.
+
+Permissions are held per project, and the AI assistants' permissions count in a project only while the AI assistants
+tool is switched on there. In the table, "runs agents" is `assistants:RunAnalysis` or `assistants:RunTriage`: in the active project, or, when the request names none
+(an API token), in any project the caller reaches. What a run itself needs is checked in the run's project.
 
 | Route | Needs | Does |
 | --- | --- | --- |
-| `GET /agents/definitions`, `GET /agents/definitions/{name}` | `agents:Run` | Each definition with what is in effect (limits and budget with the defaults filled in, the write policy after the untrusted-read rule, the permissions its writes need), its status (enabled, why it is paused, the global pause, why its triggers start nothing), its spend over its budget period (from LiteLLM per key, or from the spend recorded per run with one key) and its runs (queued, running, and how many of those that ended in the last 24 hours failed) |
-| `POST /agents/definitions`, `PUT /agents/definitions/{name}` | `settings:Manage` | Save a definition. Every problem is listed (422, `problems`). A new one is UI-defined: it may name only the generic hooks (`none`, `file_text`, `finding_summary`; `none`, `transform`, `findings`). An edited built-in keeps the edit instead of its default. Naming or changing the `service_account` triggered runs act as also needs `users:Manage`, since those runs act with that account's permissions and projects |
+| `GET /agents/definitions`, `GET /agents/definitions/{name}` | runs agents, or `settings:Manage` | Each definition with what is in effect (limits and budget with the defaults filled in, the write policy after the untrusted-read rule, the permissions its writes need), its status (enabled, why it is paused, the global pause, why its triggers start nothing), its spend over its budget period (from LiteLLM per key, or from the spend recorded per run with one key) and its runs (queued, running, and how many of those that ended in the last 24 hours failed) |
+| `POST /agents/definitions`, `PUT /agents/definitions/{name}` | `settings:Manage` | Save a definition. Every problem is listed (422, `problems`). A new one is UI-defined: it may name only the generic hooks (`none`, `file_text`, `finding_summary`; `none`, `transform`, `findings`). An edited built-in keeps the edit instead of its default. Naming or changing the `service_account` triggered runs act as also needs `users:Manage`, since those runs act with that account's grants |
 | `DELETE /agents/definitions/{name}` | `settings:Manage` | Delete a UI-defined agent (its runs stay). A built-in one can't be deleted (409): disable it, or reset it |
 | `POST /agents/definitions/{name}/reset` | `settings:Manage` | A built-in agent back to its default, which it follows again at every start |
 | `POST /agents/definitions/{name}/resume` | `settings:Manage` | Clear the agent's pause (after `AGENT_BREAKER_THRESHOLD` failed runs in a row, or a spent budget); its count of failed runs starts again from here |
-| `GET /agents/pause` / `PUT /agents/pause` (`{"paused": true, "reason": "..."}`) | `agents:Run` / `settings:Manage` | The global pause switch, shared by every replica of the agents service |
-| `POST /agents/{name}/runs` | `agents:Run`, and the agent's `run_permission` | Start a run as the caller (below) |
-| `GET /agent-runs` (filters `agent`, `status`, `object_id`, `finding_id`, `batch_id`; `limit`, `offset`), `GET /agent-runs/{id}` | `agents:Run` | The runs the caller may see (below); the list leaves out each run's snapshot, input, output and tool calls, which its detail has |
-| `POST /agent-runs/{id}/cancel`, `POST /agent-runs/{id}/rerun` | `agents:Run`, the agent's `run_permission`, and sight of the run | Cancel a queued or running run (409 once it ended), or start it again as a new run with the same input, file, finding and project, acting as the person re-running it |
-| `POST /agents/{name}/batches` (`dry_run` for the preview) | `agents:Run`, the agent's `run_permission` and the permissions its writes need | Run the agent on every file or finding of the active project that a selection matches ([Batches](#batches)) |
-| `GET /agent-batches` (filters `agent`, `status`; `limit`, `offset`), `GET /agent-batches/{id}` | `agents:Run` | The batches the caller may see (in their projects, as for runs), with their status, their runs counted by status and, in the detail, the first failed runs |
-| `POST /agent-batches/{id}/cancel` | `agents:Run`, the agent's `run_permission`, and sight of the batch | Cancel the batch's queued runs; running ones finish |
+| `GET /agents/pause` / `PUT /agents/pause` (`{"paused": true, "reason": "..."}`) | runs agents, or `settings:Manage` / `settings:Manage` | The global pause switch, shared by every replica of the agents service |
+| `POST /agents/{name}/runs` | runs agents; in the run's project, the agent's `run_permission` and the permissions its writes need | Start a run as the caller (below) |
+| `GET /agent-runs` (filters `agent`, `status`, `object_id`, `finding_id`, `batch_id`; `limit`, `offset`), `GET /agent-runs/{id}` | runs agents | The runs the caller may see (below); the list leaves out each run's snapshot, input, output and tool calls, which its detail has |
+| `POST /agent-runs/{id}/cancel`, `POST /agent-runs/{id}/rerun` | runs agents, sight of the run, and the agent's `run_permission` in the run's project (a re-run also the permissions its writes need) | Cancel a queued or running run (409 once it ended), or start it again as a new run with the same input, file, finding and project, acting as the person re-running it |
+| `POST /agents/{name}/batches` (`dry_run` for the preview) | runs agents; in the batch's project, the agent's `run_permission`, the permissions its writes need, and `files:View` or `findings:View` | Run the agent on every file or finding of the project that a selection matches ([Batches](#batches)) |
+| `GET /agent-batches` (filters `agent`, `status`; `limit`, `offset`), `GET /agent-batches/{id}` | runs agents | The batches the caller may see (below), with their status, their runs counted by status and, in the detail, the first failed runs |
+| `POST /agent-batches/{id}/cancel` | runs agents, sight of the batch, and the agent's `run_permission` in its project | Cancel the batch's queued runs; running ones finish |
 
 **The global pause.** Either source pauses every agent: the `AGENTS_PAUSED` setting or the switch. Switching the
 switch off doesn't lift the setting. While paused, no run is claimed and no trigger queues one; a run started by hand
@@ -117,39 +122,48 @@ is still queued, and waits.
 
 | `input_kind` | Input | The run works in |
 | --- | --- | --- |
-| `object_id` | `object_id` (and `target_language`) | the file's project; 404 unless the caller can see the file |
-| `finding_id` | `finding_id` | the finding's project; 404 unless the caller can see it |
-| `source` | `source` | the caller's active project, which is required |
-| `text` | `text` (at most `AGENT_MAX_TEXT_BYTES`; and `target_language`) | the active project, or none |
-| `report_data` | `report_data` (and `report_type`, `source_name`, `max_tokens`) | the active project, or none |
+| `object_id` | `object_id` (and `target_language`) | the file's project; 404 unless the caller holds `files:View` there |
+| `finding_id` | `finding_id` | the finding's project; 404 unless the caller holds `findings:View` there |
+| `source` | `source` | the caller's working project |
+| `text` | `text` (at most `AGENT_MAX_TEXT_BYTES`; and `target_language`) | the caller's working project |
+| `report_data` | `report_data` (and `report_type`, `source_name`, `max_tokens`) | the caller's working project |
+
+Every run has a project (`project_id` in the API's answers); there are no runs without one. The **working project** is
+the caller's active project, or, when the request names none (an API token without `X-Nemesis-Project`), the one
+project where the caller holds the agent's `run_permission`. When that leaves a choice, or no project, the start is
+refused (422): name the project to work in.
 
 With `wait_seconds` (at most 60) the answer waits for the run to end and carries its output (or error) and usage;
 otherwise, or if it is still going, it carries the `run_id` to follow. A disabled or paused agent takes no run (409).
 
-**The up-front refusal.** A run acts as the person who starts it, so its results are written as them. Starting or
-re-running an agent whose writes need a permission the caller lacks is refused before any run is created (403, naming
-the missing permission), instead of letting the run spend tokens and fail when it writes. This is a breaking change
-for custom roles: `agents:Run` alone no longer gets summaries, translations or credential analyses written, so a
-custom role that holds `agents:Run` but not `transforms:Create` (or, for the credential analyzer, `findings:Create`)
-can no longer start those agents. Add the permissions the agent writes with to the role (the built-in Operator role
-and above have them):
+**The up-front refusal.** A run acts as the person who starts it, so its results are written as them. A start, a
+re-run or a batch is refused before any run is created (403, naming the missing permission) when the caller lacks, in
+the run's project, the agent's `run_permission` or a permission its writes need, instead of letting the run spend
+tokens and fail when it writes:
 
 | Output handler | Its writes need |
 | --- | --- |
 | `none` | nothing |
-| `transform`, `translation` (summaries, translations) | `transforms:Create` |
-| `credential_analysis` | `transforms:Create` and `findings:Create` |
+| `transform`, `translation` (summaries, translations) | `files:AddTransform` |
+| `credential_analysis` | `files:AddTransform` and `findings:Create` |
 | `triage` (finding triage) | `findings:Triage` |
 | `findings` | `findings:Create` |
 
-The old routes that start the file agents (`/agents/text_summarizer`, `/agents/llm_credential_analysis`,
-`/agents/translate`) are refused the same way.
+An agent's `run_permission` is part of its definition and must be a tool's permission: `assistants:RunAnalysis` unless
+the definition says otherwise. Of the built-in agents, `text-summarizer`, `translator` and `credential-analyzer` need
+`assistants:RunAnalysis`, `finding-validator` `assistants:RunTriage` and `report-synthesizer` `reports:Generate`. Since
+an AI assistants permission counts only where the tool is switched on, an agent that needs one starts in no project
+where the AI assistants are off.
 
-**Who sees which runs.** A caller with `agents:Run` sees the runs in their projects (within their API token's
-project limit, and only the active project's in the web interface). A run with no project (a report, or text started
-without an active project) may carry data from several projects: only the person who started it and holders of
-`projects:AccessAll` see it, and never through an API token limited to projects, **not even its starter's own**. A
-run the caller can't see is answered 404, as one that doesn't exist.
+The old routes that start the file agents (`/agents/text_summarizer`, `/agents/llm_credential_analysis`,
+`/agents/translate`; `assistants:RunAnalysis`) are refused the same way.
+
+**Who sees which runs.** Viewing a file run requires `files:View` and viewing a finding run requires `findings:View`
+in the run's project. In both cases, as for a text run, the caller also needs the agent's `run_permission`
+(as the run recorded it) in the run's project, within their API token's project limit, and only the active project's
+runs when the request names one (the web interface always does). A run the caller can't see is answered 404, as one
+that doesn't exist. A run's `token_project_ids` is the project limit of the API token it was started with (`null`:
+none).
 
 **Resuming a paused agent.** An agent the breaker or a spent budget paused stays paused, with the reason shown, until
 someone with `settings:Manage` resumes it. Resuming a spent agent before its budget period has turned over pauses it
@@ -172,12 +186,13 @@ The words are the `file` and `finding` triggers' (plus `source`, `path_prefix` a
 takes no filter beside it, and an empty selection matches everything in the project. `input` is what every run shares
 besides its item: `target_language` for a file agent (the translator).
 
-- **It runs as you, in your active project.** The active project is required (422 without one; 403 if it isn't one of
-  yours, or is outside your API token's project limit). The selection only matches items in that project that you can
-  see, and every run acts as you within your token's limit, so it can do no more than you could. Explicit ids in
-  another project, that you can't see or that don't exist are left out and only counted (`not_visible`), never named.
-  Starting a batch is refused up front, like a run, when you lack the agent's `run_permission` or a permission its
-  writes need (403), and while the agent is disabled or paused (409).
+- **It runs as you, in one project.** The batch's project is your working project (above: the active project, or the
+  one project where you hold the agent's `run_permission`; 422 otherwise). Starting a batch is refused up front, like a
+  run, when you lack there the agent's `run_permission`, a permission its writes need, or the permission that opens
+  its items (`files:View` or `findings:View`) (403), and while the agent is disabled or paused (409). The selection
+  only matches items in that project, and every run acts as you within your token's limit, so it can do no more than
+  you could. Explicit ids in another project or that don't exist are left out and only counted (`not_visible`), never
+  named.
 - **Preview first.** With `"dry_run": true` nothing is created, and the answer (200) says how many items match
   (`matched`), how many are skipped (`skipped_done`), how many explicit ids were left out (`not_visible`), how many runs
   it would create (`would_create`), whether that is over the cap (`over_limit`, `max_batch_size`), and the worst-case
@@ -204,13 +219,15 @@ besides its item: `target_language` for a file agent (the translator).
   (`GET /api/agent-batches/{id}`) also lists the first 20 failed runs with their error kind and error, and the runs
   themselves are listed by `GET /api/agent-runs?batch_id=`.
 - **Cancel.** `POST /api/agent-batches/{id}/cancel` cancels the batch's queued runs and lets running ones finish; it
-  needs the agent's `run_permission` and sight of the batch, and is refused (409) once the batch was cancelled or has
-  completed. A cancelled triage run writes no triage row and hands the finding's alert back to alerting, as a single
-  cancelled run does ([Finding Validator](#finding-validator)).
-- **Who sees which batch.** As for runs: a caller with `agents:Run` sees the batches in their projects (within their
-  API token's project limit, and only the active project's in the web interface); another is answered 404.
+  needs the agent's `run_permission` in the batch's project and sight of the batch, and is refused (409) once the batch
+  was cancelled or has completed. A cancelled triage run writes no triage row and hands the finding's alert back to
+  alerting, as a single cancelled run does ([Finding Validator](#finding-validator)).
+- **Who sees which batch.** A caller sees the batches of the projects where they hold `assistants:RunAnalysis` or
+  `assistants:RunTriage` (within their API token's project limit, and only the active project's when the request
+  names one); another is answered 404. A batch has its project's `project_id` and its token limit
+  (`token_project_ids`), like a run.
 
-**In the web interface.** With the LLM services, `agents:Run` and an active project, **Run agent on...** is offered in three
+**In the web interface.** With the LLM services, `assistants:RunAnalysis` or `assistants:RunTriage` in the active project, **Run agent on...** is offered in three
 places: in triage mode on the Files list and on the Findings list once rows are picked (the batch is those rows, by id;
 "all results" selected is not offered, because the list's filters are not the batch's), and twice on a source's report
 (**Run agent on files...** and **Run agent on findings...**, the whole source as a `source` filter). The dialog lists the
@@ -235,16 +252,19 @@ one report (run a second agent over the source afterwards).
 
 ### How a run is built
 
-A run acts as a principal: the person who started it, within the projects their API token allows and the project the
-run works in, or, for a triggered run, the agent's service account. Everything below happens in the agents service,
+A run acts as a principal: the person who started it, within the project limit of the API token they used, or, for
+a triggered run, the agent's service account. It works in one project. Everything below happens in the agents service,
 for one attempt:
 
 1. **Access check.** The runtime reads files and findings with its own database login, which row-level security does
-   not filter, so before any input builder reads anything it checks that the run's principal can see what the run is
-   about: the account must exist and be enabled, the file or finding must exist, its project must be the run's
-   project, and the principal must reach that project (as a member or with `projects:AccessAll`, within the token's
-   project limit). A run that fails the check ends as `internal` with the reason, makes no model call and is not
-   retried; so does a run whose user was disabled or lost the project while it waited.
+   not filter, so before any input builder reads anything it checks that the run's principal may do, now, what the
+   run does in the run's project: the account must exist and be enabled; the AI assistants must be switched on for
+   the deployment and in the project, and the project must still hold its data; the principal must hold there (within
+   the token's project limit) the agent's `run_permission`, the permissions its writes need, and `files:View` or
+   `findings:View` for what the run is about; and the file or finding must exist and be in the run's project. A run
+   that fails the check ends as `internal` with the reason, makes no model call and is not retried; so does a run
+   whose user was disabled, lost a permission or the project, or whose project had the AI assistants switched off,
+   while it waited.
 2. **Input.** The definition's input builder (`file_text`: the file's text, read from the file when it is plain text,
    else from its extracted text, at most `AGENT_MAX_TEXT_BYTES`; `finding_summary`: the finding's name, category,
    severity, file path and match, read from Postgres; or `none`; the built-in agents also have their own:
@@ -287,25 +307,39 @@ A request LiteLLM refuses because a budget is spent is **never retried**, whatev
 ### Triggers
 
 **An agent's service account takes no API tokens.** The triggered runs act as the definition's `service_account`,
-so a token for that account would act with its role wherever it reaches, outside any agent. web-api refuses to create
-an API token for an account an agent definition names, or for `triage-agent` (409: create a separate service account
-for the tool instead), a definition can't be saved naming an account that has active tokens (409: revoke them under
-Settings > Accounts first), and every start of the agents service revokes the active tokens such accounts still have,
-logging each by account and token id ([Authentication](authentication.md#the-agents-service-account)).
+so a token for that account would act with its grants wherever they reach, outside any agent. web-api refuses to
+create an API token for an account an agent definition names, or for `triage-agent` (409: create a separate service
+account for the tool instead), a definition can't be saved naming an account that has active tokens (409: revoke them
+under Settings > Accounts first), and every start of the agents service revokes the active tokens such accounts still
+have, logging each by its token id ([Authentication](authentication.md#the-agents-service-account)).
 
 An enabled, unpaused agent with a `finding` trigger gets a run for each finding that matches the trigger's
 `categories`, `min_severity` and `untriaged_only` (never triaged), unless it has had a run for that finding before
 (of any kind, a manual, rerun or batch run too, and whatever became of it: a failed or cancelled run stays so until a
 person re-runs it) or created the finding itself. Each run
-is queued at trigger priority, acts as the definition's service account, and works in the finding's project. Only
-findings in projects the service account can access start runs: its memberships, or every project when its role has
-`projects:AccessAll`. An administrator keeps a project's findings away from the model by taking the project away from
-that account on the users page.
+is queued at trigger priority, acts as the definition's service account, and works in the finding's project.
+
+**Where triggers start runs.** Only findings in projects where a triggered run would pass the access check start
+runs: the projects where the AI assistants are switched on (for the deployment and in the project) and the service
+account holds, together, the agent's `run_permission`, the permissions its writes need and `findings:View`. For the
+finding validator that is `assistants:RunTriage`, `findings:Triage` and `findings:View`, all of which the seeded
+project role **Agent** holds (with `files:List`, `files:View`, `files:Tag`, `files:AddTransform`, `findings:List` and
+`findings:Create`). The first start gives `triage-agent` that role in every project, as a global access grant, once;
+Nemesis never changes the account's grants afterwards. To confine the agents to some projects, an administrator
+revokes that grant (**Settings > Global access**) and grants `triage-agent` the Agent role (or a narrower custom
+project role) in the projects they may work in; switching the AI assistants off in a project stops them there
+([Authentication](authentication.md#the-agents-service-account)). A new project starts with the AI assistants off, so
+nothing in it is triaged until someone switches them on.
 
 A pass creates at most as many runs as the agent has free slots under its `max_concurrent_runs` (queued and running
 runs count) and its `max_runs_per_hour` allowance, oldest findings first; the next ones follow as runs end. An agent
-whose service account does not exist, is disabled, is not a service account, or has no role starts nothing, and the
-agents page says why (as it does for a disabled or paused agent and the global pause).
+whose service account does not exist, is disabled, is not a service account, or holds what its runs need in no
+project where the AI assistants are on starts nothing, and the agents page says why (as it does for a disabled or
+paused agent and the global pause).
+
+**Projects that end.** A project that is closed takes no new run or batch. When a project's data is deleted, its
+queued and running runs and its running batches are cancelled first (no alert is handed back for a cancelled triage),
+and its runs and batches are deleted with the rest of its data ([Housekeeping](housekeeping.md)).
 
 Postgres is the source of truth: new findings, runs that ended, and Dapr events (`finding_alert`,
 `workflow_completed`, `mcp_action_decided`) only make the dispatcher look sooner, and it looks at least every 30
@@ -365,7 +399,7 @@ Clicking the finding will give more details along with the risk statement if app
 
 ![True Positive Finding Details](images/agents_true_positive_details.png)
 
-It runs on every new finding that has never been triaged, except the categories "extracted_hash", "yara_match" and "extracted_data", each finding as its own run (several at once, within the concurrency limits above). Each run acts as the `triage-agent` service account, and only in the projects that account can reach ([Authentication](authentication.md#the-agents-service-account)): web-api gives it the built-in Agent role once; an administrator can take projects away from it on the accounts page, and that project's findings are then left untriaged. Its decisions are recorded under `triage-agent`.
+It runs on every new finding that has never been triaged, except the categories "extracted_hash", "yara_match" and "extracted_data", each finding as its own run (several at once, within the concurrency limits above). Each run acts as the `triage-agent` service account, and only in the projects where the AI assistants are switched on and that account holds `assistants:RunTriage`, `findings:Triage` and `findings:View` ([Triggers](#triggers)): web-api gives it the seeded project role Agent in every project once; an administrator can confine it to some projects, and the other projects' findings are then left untriaged. Its decisions are recorded under `triage-agent`.
 
 Alerting holds a finding's alert until its LLM triage: every outcome either leaves a triage row (alerting then alerts on the decision) or, for a cancel, hands the alert back, so alerting is never left waiting:
 
@@ -376,7 +410,7 @@ Alerting holds a finding's alert until its LLM triage: every outcome either leav
 | `TRIAGE_CONSENSUS_THRESHOLD` (3) of the file's other findings agree         | that decision, confidence 1.0, no model call        |
 | the run failed for good (bad output, a limit, configuration, a failed retry, budget spent, its worker lost) | `not_triaged`, "Validation error: ..." |
 | a transient failure with an attempt left                                    | none yet: the run is retried                        |
-| refused because `triage-agent` can no longer reach the finding's project    | none                                                |
+| refused because `triage-agent` no longer holds what triage needs in the finding's project, or the AI assistants were switched off there | none |
 | cancelled by a person (queued or running, by itself or with its batch)      | none: the finding stays untriaged, and alerting sends its alert now as an untriaged finding, noting "LLM triage was cancelled" (unless another triage run of the finding is still queued or running, or it has been triaged since) |
 
 The consensus counts only the agent's own decisions (not a person's, nor one an outside MCP client made).
@@ -405,11 +439,11 @@ Almost the same as the text summarizer, the `translator` agent can be started ma
 
 ### Report Generator
 
-The `report-synthesizer` agent is used in the [Reporting](./reporting.md) interface to synthesize various statistical and finding details for a particular source, or the entire system, into an LLM-driven report. It needs `reports:Read`; the report's figures are gathered for the person asking, from their projects, and the page waits for the run (up to about two minutes).
+The `report-synthesizer` agent is used in the [Reporting](./reporting.md) interface to synthesize various statistical and finding details for a particular source, or the entire system, into an LLM-driven report. It needs `reports:Generate` in the project the report is written in (the active project, or the one project where the caller holds it), where the AI assistants must be switched on; the report's figures are gathered for the person asking, from what they may read, and the page waits for the run (up to about two minutes).
 
 ### Chatbot
 
-The Chatbot agent powers the "Chatbot" icon in the left navigation panel. This allows operators to chat over Nemesis data, powered by a Postgres MCP server and [custom query functions](https://github.com/SpecterOps/Nemesis/blob/main/projects/agents/agents/mcp/tools.yaml).
+The Chatbot agent powers the "Chatbot" icon in the left navigation panel. This allows operators with `assistants:Chat` to chat over Nemesis data, powered by [query tools that run as the asking user](https://github.com/SpecterOps/Nemesis/blob/main/projects/agents/agents/mcp/tools.yaml), so it answers only from what they may read where the AI assistants are switched on ([Authentication](authentication.md#agents)).
 
 ![Nemesis Chatbot](images/nemesis_chatbot.png)
 

@@ -14,7 +14,7 @@ from file_enrichment_modules.lsass_dump import analyzer as lsass_analyzer
 from file_enrichment_modules.lsass_dump import parsing
 from file_enrichment_modules.lsass_dump.analyzer import LsassDumpParser
 
-from tests.harness import FileEnrichedFactory, ModuleTestHarness
+from tests.harness import TEST_PROJECT_ID, FileEnrichedFactory, ModuleTestHarness
 
 MASTERKEY_GUID = "3c5e7a90-1b2d-4f60-8a1c-2e4f6a8b0c1d"
 MASTERKEY_HEX = "aa" * 64
@@ -146,7 +146,7 @@ class TestLsassDumpParser:
         assert masterkey.guid == UUID(MASTERKEY_GUID)
         assert masterkey.plaintext_key == bytes.fromhex(MASTERKEY_HEX)
         assert masterkey.plaintext_key_sha1 == bytes.fromhex(MASTERKEY_SHA1_HEX)
-        assert upsert.await_args.kwargs == {"project": "test-project"}
+        assert upsert.await_args.kwargs == {"project_id": TEST_PROJECT_ID}
 
     @pytest.mark.asyncio
     async def test_bad_masterkey_entry_is_skipped(self, tmp_path):

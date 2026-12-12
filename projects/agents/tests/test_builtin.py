@@ -33,7 +33,7 @@ def test_the_seeds_are_the_five_built_in_agents_with_todays_prompts_and_no_tempe
     assert {name: d.temperature for name, d in SEEDS.items()} == dict.fromkeys(SEEDS)
     assert SEEDS["finding-validator"].system_prompt.startswith("You are a cybersecurity expert triaging")
     assert SEEDS["text-summarizer"].prompt_template == "Please summarize this text:\n\n{content}"
-    assert SEEDS["report-synthesizer"].run_permission == "reports:Read"
+    assert SEEDS["report-synthesizer"].run_permission == "reports:Generate"
     for defn in SEEDS.values():
         assert definitions.definition_problems(defn.model_copy(update={"builtin": True})) == []
 

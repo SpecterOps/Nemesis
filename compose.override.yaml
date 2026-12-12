@@ -52,6 +52,9 @@ services:
       - /src/libs/nemesis_dpapi/.venv
     environment:
       - LOG_LEVEL=${LOG_LEVEL:?LOG_LEVEL must be set}
+      # `start dev --seed`: an account per role, its name as its password (admin:admin, ..., lead:lead), and
+      # example projects
+      - NEMESIS_DEV_ACCOUNTS=${NEMESIS_DEV_ACCOUNTS:-false}
     develop:
       watch:
         - { path: ./projects/web_api/pyproject.toml, action: rebuild }

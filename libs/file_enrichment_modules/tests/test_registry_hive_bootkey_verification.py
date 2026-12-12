@@ -21,6 +21,8 @@ from file_enrichment_modules.registry_hive import parsing
 from file_enrichment_modules.registry_hive.analyzer import RegistryHiveAnalyzer
 from pypykatz.registry.offline_parser import OffineRegistry
 
+from tests.harness import TEST_PROJECT_ID
+
 FIXTURES_DIR = os.path.join(os.path.dirname(__file__), "fixtures", "registry_hives")
 SAM_HIVE = os.path.join(FIXTURES_DIR, "SAM")
 SYSTEM_HIVE = os.path.join(FIXTURES_DIR, "SYSTEM")
@@ -223,6 +225,6 @@ async def test_analyzer_registers_no_dpapi_system_credential_for_mismatched_hive
         "error": "SECURITY hive does not match the SYSTEM hive (LSA key verification failed)",
     }
     with patch.object(analyzer, "_run_parser", AsyncMock(return_value=mismatched)):
-        results = await analyzer._process_security_hive(SECURITY_HIVE, SYSTEM_HIVE, project="proj")
+        results = await analyzer._process_security_hive(SECURITY_HIVE, SYSTEM_HIVE, project_id=TEST_PROJECT_ID)
     assert results["lsa_key_verified"] is False
     analyzer.dpapi_manager.upsert_system_credential.assert_not_called()

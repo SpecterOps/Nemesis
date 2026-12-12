@@ -30,7 +30,7 @@ class FileLinkingDatabaseService:
 
     async def add_file_listing(
         self,
-        project: str,
+        project_id: UUID,
         source: str,
         path: str,
         status: FileListingStatus,
@@ -41,7 +41,7 @@ class FileLinkingDatabaseService:
         Add or update entry in file_listings table.
 
         Args:
-            project: Project the file belongs to
+            project_id: ID of the project the file belongs to
             source: Source identifier (e.g., agent_id/source)
             path: File path
             status: Current collection status
@@ -57,9 +57,9 @@ class FileLinkingDatabaseService:
                 # Use single upsert query for better performance
                 # UPDATE only executes on actual conflicts, not on every call
                 upsert_query = """
-                    INSERT INTO file_listings (project, source, path, object_id, status)
+                    INSERT INTO file_listings (project_id, source, path, object_id, status)
                     VALUES ($1, $2, $3, $4, $5)
-                    ON CONFLICT (project, source, path_lower)
+                    ON CONFLICT (project_id, source, path_lower)
                     DO UPDATE SET
                         object_id = CASE
                             WHEN file_listings.status = 'collected' THEN file_listings.object_id
@@ -75,24 +75,18 @@ class FileLinkingDatabaseService:
 
                 if conn:
                     # Use provided connection (part of transaction)
-                    await conn.execute(upsert_query, project, source, path, object_id, status.value)
+                    await conn.execute(upsert_query, project_id, source, path, object_id, status.value)
                 else:
                     # Acquire new connection
                     async with self.pool.acquire() as conn:
-                        await conn.execute(upsert_query, project, source, path, object_id, status.value)
+                        await conn.execute(upsert_query, project_id, source, path, object_id, status.value)
 
-                logger.debug(
-                    "Added/updated file listing",
-                    source=source,
-                    path=path,
-                    status=status.value,
-                    object_id=object_id,
-                )
+                logger.debug("Added/updated file listing", status=status.value, object_id=object_id)
                 return True
 
             except Exception as e:
                 logger.exception(
-                    "Error adding file listing", source=source, path=path, status=status.value, error=str(e)
+                    "Error adding file listing", status=status.value, object_id=object_id, error=type(e).__name__
                 )
                 return False
 
@@ -100,7 +94,7 @@ class FileLinkingDatabaseService:
 
     async def add_file_linking(
         self,
-        project: str,
+        project_id: UUID,
         source: str,
         file_path_1: str,
         file_path_2: str,
@@ -111,7 +105,7 @@ class FileLinkingDatabaseService:
         Add relationship between two files in file_linkings table.
 
         Args:
-            project: Project the file belongs to
+            project_id: ID of the project the file belongs to
             source: Source identifier
             file_path_1: First file path
             file_path_2: Second file path (linked to first)
@@ -127,9 +121,9 @@ class FileLinkingDatabaseService:
                 # Use single upsert query for better performance
                 # UPDATE only executes on actual conflicts, not on every call
                 upsert_query = """
-                    INSERT INTO file_linkings (project, source, file_path_1, file_path_2, link_type)
+                    INSERT INTO file_linkings (project_id, source, file_path_1, file_path_2, link_type)
                     VALUES ($1, $2, $3, $4, $5)
-                    ON CONFLICT (project, source, file_path_1, file_path_2)
+                    ON CONFLICT (project_id, source, file_path_1, file_path_2)
                     DO UPDATE SET
                         link_type = EXCLUDED.link_type,
                         updated_at = CURRENT_TIMESTAMP
@@ -137,41 +131,29 @@ class FileLinkingDatabaseService:
 
                 if conn:
                     # Use provided connection (part of transaction)
-                    await conn.execute(upsert_query, project, source, file_path_1, file_path_2, link_type)
+                    await conn.execute(upsert_query, project_id, source, file_path_1, file_path_2, link_type)
                 else:
                     # Acquire new connection
                     async with self.pool.acquire() as conn:
-                        await conn.execute(upsert_query, project, source, file_path_1, file_path_2, link_type)
+                        await conn.execute(upsert_query, project_id, source, file_path_1, file_path_2, link_type)
 
-                logger.debug(
-                    "Added file linking",
-                    source=source,
-                    file_path_1=file_path_1,
-                    file_path_2=file_path_2,
-                    link_type=link_type,
-                )
+                logger.debug("Added file linking", link_type=link_type)
                 return True
 
             except Exception as e:
-                logger.exception(
-                    "Error adding file linking",
-                    source=source,
-                    file_path_1=file_path_1,
-                    file_path_2=file_path_2,
-                    error=str(e),
-                )
+                logger.exception("Error adding file linking", link_type=link_type, error=type(e).__name__)
                 return False
 
         return False
 
-    async def get_placeholder_entries(self, project: str, source: str) -> list[dict]:
+    async def get_placeholder_entries(self, project_id: UUID, source: str) -> list[dict]:
         """
         Query entries containing any known placeholders for a project's source.
 
         Dynamically reads the PLACEHOLDERS registry to build the query.
 
         Args:
-            project: Project the file belongs to
+            project_id: ID of the project the file belongs to
             source: Source identifier
 
         Returns:
@@ -201,30 +183,26 @@ class FileLinkingDatabaseService:
             query = f"""
                 SELECT 'file_listings' as table_name, path
                 FROM file_listings
-                WHERE project = $1 AND source = $2 AND ({placeholder_conditions_listings})
+                WHERE project_id = $1 AND source = $2 AND ({placeholder_conditions_listings})
                 UNION
                 SELECT 'file_linkings' as table_name, file_path_2 as path
                 FROM file_linkings
-                WHERE project = $1 AND source = $2 AND ({placeholder_conditions_linkings})
+                WHERE project_id = $1 AND source = $2 AND ({placeholder_conditions_linkings})
             """  # noqa: S608  # placeholder names are constants
 
             # Use asyncpg for async operations
             async with self.pool.acquire() as conn:
-                rows = await conn.fetch(query, project, source)
+                rows = await conn.fetch(query, project_id, source)
                 results = [{"table_name": row["table_name"], "path": row["path"]} for row in rows]
 
-                logger.debug(
-                    "Queried placeholder entries",
-                    source=source,
-                    count=len(results),
-                )
+                logger.debug("Queried placeholder entries", count=len(results))
                 return results
 
         except Exception as e:
-            logger.exception("Error querying placeholder entries", source=source, error=str(e))
+            logger.exception("Error querying placeholder entries", error=type(e).__name__)
             return []
 
-    async def get_collected_files(self, project: str, source: str) -> list[str]:
+    async def get_collected_files(self, project_id: UUID, source: str) -> list[str]:
         """
         Get all file paths that have been collected for a project's source.
 
@@ -232,7 +210,7 @@ class FileLinkingDatabaseService:
         before inserting a placeholder path.
 
         Args:
-            project: Project the file belongs to
+            project_id: ID of the project the file belongs to
             source: Source identifier
 
         Returns:
@@ -242,28 +220,24 @@ class FileLinkingDatabaseService:
             query = """
                 SELECT DISTINCT path
                 FROM file_listings
-                WHERE project = $1 AND source = $2
+                WHERE project_id = $1 AND source = $2
                 AND status = 'collected'
                 AND object_id IS NOT NULL
             """
 
             async with self.pool.acquire() as conn:
-                rows = await conn.fetch(query, project, source)
+                rows = await conn.fetch(query, project_id, source)
                 paths = [row["path"] for row in rows]
 
-                logger.debug(
-                    "Queried collected files",
-                    source=source,
-                    count=len(paths),
-                )
+                logger.debug("Queried collected files", count=len(paths))
                 return paths
 
         except Exception as e:
-            logger.exception("Error querying collected files", source=source, error=str(e))
+            logger.exception("Error querying collected files", error=type(e).__name__)
             return []
 
     async def update_file_listing_path(
-        self, project: str, source: str, old_path: str, new_path: str, conn=None
+        self, project_id: UUID, source: str, old_path: str, new_path: str, conn=None
     ) -> bool:
         """
         Update path in file_listings table.
@@ -271,7 +245,7 @@ class FileLinkingDatabaseService:
         Used to replace placeholder paths with resolved real paths.
 
         Args:
-            project: Project the file belongs to
+            project_id: ID of the project the file belongs to
             source: Source identifier
             old_path: Current path (with placeholders)
             new_path: New path (resolved)
@@ -284,38 +258,26 @@ class FileLinkingDatabaseService:
             query = """
                 UPDATE file_listings
                 SET path = $4, updated_at = CURRENT_TIMESTAMP
-                WHERE project = $1 AND source = $2 AND LOWER(path) = LOWER($3)
+                WHERE project_id = $1 AND source = $2 AND LOWER(path) = LOWER($3)
             """
 
             if conn:
                 # Use provided connection (part of transaction)
-                result = await conn.execute(query, project, source, old_path, new_path)
+                await conn.execute(query, project_id, source, old_path, new_path)
             else:
                 # Acquire new connection
                 async with self.pool.acquire() as conn:
-                    result = await conn.execute(query, project, source, old_path, new_path)
+                    await conn.execute(query, project_id, source, old_path, new_path)
 
-            logger.info(
-                "Updated file listing path",
-                source=source,
-                old_path=old_path,
-                new_path=new_path,
-                result=result,
-            )
+            logger.info("Updated file listing path")
             return True
 
         except Exception as e:
-            logger.exception(
-                "Error updating file listing path",
-                source=source,
-                old_path=old_path,
-                new_path=new_path,
-                error=str(e),
-            )
+            logger.exception("Error updating file listing path", error=type(e).__name__)
             return False
 
     async def update_file_linking_path(
-        self, project: str, source: str, old_path: str, new_path: str, conn=None
+        self, project_id: UUID, source: str, old_path: str, new_path: str, conn=None
     ) -> bool:
         """
         Update file_path_2 in file_linkings table.
@@ -323,7 +285,7 @@ class FileLinkingDatabaseService:
         Used to replace placeholder paths with resolved real paths.
 
         Args:
-            project: Project the file belongs to
+            project_id: ID of the project the file belongs to
             source: Source identifier
             old_path: Current path (with placeholders)
             new_path: New path (resolved)
@@ -336,32 +298,20 @@ class FileLinkingDatabaseService:
             query = """
                 UPDATE file_linkings
                 SET file_path_2 = $4, updated_at = CURRENT_TIMESTAMP
-                WHERE project = $1 AND source = $2 AND LOWER(file_path_2) = LOWER($3)
+                WHERE project_id = $1 AND source = $2 AND LOWER(file_path_2) = LOWER($3)
             """
 
             if conn:
                 # Use provided connection (part of transaction)
-                result = await conn.execute(query, project, source, old_path, new_path)
+                await conn.execute(query, project_id, source, old_path, new_path)
             else:
                 # Acquire new connection
                 async with self.pool.acquire() as conn:
-                    result = await conn.execute(query, project, source, old_path, new_path)
+                    await conn.execute(query, project_id, source, old_path, new_path)
 
-            logger.info(
-                "Updated file linking path",
-                source=source,
-                old_path=old_path,
-                new_path=new_path,
-                result=result,
-            )
+            logger.info("Updated file linking path")
             return True
 
         except Exception as e:
-            logger.exception(
-                "Error updating file linking path",
-                source=source,
-                old_path=old_path,
-                new_path=new_path,
-                error=str(e),
-            )
+            logger.exception("Error updating file linking path", error=type(e).__name__)
             return False

@@ -43,7 +43,7 @@ Upload files or directories to Nemesis for processing.
 **Key options:**
 - `-r, --recursive`: Process subdirectories recursively
 - `-w, --workers`: Number of concurrent upload threads (default: 10)
-- `-j, --project`: Project to submit to (required): it must exist in Nemesis and the token must reach it
+- `-j, --project`: Project to submit to (required), by name or id: it must exist in Nemesis and the token must reach it. A name is looked up once (`GET /api/projects?name=`, case-insensitive); uploads carry the project's id
 - `-t, --token`: Nemesis API token (read from `NEMESIS_API_TOKEN`; default: the sign-in `nemesis login` kept for `--host`)
 - `-f, --file`: Submit one file instead of PATHS (works with `--container`)
 - `--agent-id`: Agent identifier for tracking uploads
@@ -52,7 +52,7 @@ Upload files or directories to Nemesis for processing.
 Monitor a directory for new files and automatically submit them to Nemesis.
 
 **Key options:**
-- `-j, --project`: Project to submit to (required), checked once before monitoring starts
+- `-j, --project`: Project to submit to (required), by name or id, checked and resolved to its id once before monitoring starts
 - `-s, --source`: Where the files come from (e.g. `host://WS01`)
 - `--only-monitor`: Skip existing files, only watch for new ones
 - `-w, --workers`: Number of threads for initial submission
@@ -77,7 +77,16 @@ uv run nemesis status prod                      # docker compose ps
 uv run nemesis logs -e prod -f web-api          # docker compose logs
 uv run nemesis start prod --dry-run             # print the commands, change nothing
 uv run nemesis start prod --wait                # block until every service is healthy
+uv run nemesis start prod --build frontend      # rebuild and recreate only the frontend
+uv run nemesis stop web-api                     # web-api and its sidecar, in the configured environment
 ```
+
+Service names (compose's: `web-api`, `frontend`, `file-enrichment`, ...) after the environment limit `start`, `stop`
+and `clean` to those services and their companions: each one's Dapr sidecar (`web-api-dapr`) and file-enrichment's
+replicas. The other containers are left alone. `clean` removes their containers and the named volumes no other service
+uses; an unknown name fails before anything runs and lists the valid ones. Without an environment, the first name is a
+service and the environment comes from the settings. See [Acting on some services
+only](../../docs/docker_compose.md#acting-on-some-services-only).
 
 `start` shows docker's own progress (builds, pulls, container start) as it happens, and returns once
 the containers are started. With `--wait` (or `wait = true` in `nemesis.toml`) it then polls
@@ -132,7 +141,7 @@ NEMESIS_CPUS=4 uv run nemesis start prod            # size as if the host had 4 
 The count comes from `--enrichment-replicas` (or `$NEMESIS_ENRICHMENT_REPLICAS`), then `enrichment_replicas` in
 `nemesis.toml`, then `auto`. The extra services (`file-enrichment-2`, `file-enrichment-2-dapr`, ...) are written to a
 compose override under `~/.local/state/nemesis/deployments/` that `stop`, `clean`, `status` and `logs` include too.
-Starting with fewer replicas removes the extra ones. Dev always runs one instance. Stop a deployment with replicas
+Starting every service with fewer replicas removes the extra ones. Dev always runs one instance. Stop a deployment with replicas
 using `nemesis stop`: `tools/nemesis-ctl.sh stop` doesn't know about them.
 
 Every setting of a deployment lives in `nemesis.toml`: how it is run (environment, profiles, `--build`, so `stop` and
@@ -198,7 +207,7 @@ name to use instead.
 
 The connectors read their YAML file (`-c`) the same way: `NEMESIS_MYTHIC__`, `NEMESIS_OUTFLANK__` or
 `NEMESIS_COBALTSTRIKE__` followed by the setting's keys joined by `__` overrides it (e.g.
-`NEMESIS_MYTHIC__DB__PATH=/state`, `NEMESIS_OUTFLANK__NEMESIS__EXPIRATION_DAYS=30`; lists and tables as JSON), and
+`NEMESIS_MYTHIC__DB__PATH=/state`, `NEMESIS_OUTFLANK__NEMESIS__MAX_FILE_SIZE=500000000`; lists and tables as JSON), and
 `--ignore-cert-errors` overrides both. Connector state defaults to `$XDG_STATE_HOME/nemesis/connectors`
 (`~/.local/state/...`).
 
@@ -228,8 +237,8 @@ without retry.
 
 All three C2 connectors support `--dry-run`. They still authenticate to the C2
 platform and download files, then log `WOULD UPLOAD` with each file's original
-path, project, source, byte count, and SHA-256. They skip Nemesis health checks
-and uploads. Dry runs use a temporary cache that is removed on exit.
+path, project, source, byte count, and SHA-256. They skip Nemesis health checks,
+project lookups and uploads (a project named by name is shown by that name). Dry runs use a temporary cache that is removed on exit.
 
 ```bash
 uv run nemesis connect-mythic --config settings_mythic.yaml --dry-run
@@ -297,14 +306,19 @@ Empty or whitespace-only IDs are rejected.
 Collectors keep separate SQLite state files under `cache_db_path` (Cobalt Strike and Outflank)
 or `db.path` (Mythic). Both default to `$XDG_STATE_HOME/nemesis/connectors`
 (`~/.local/state/nemesis/connectors`). `tools/mythic_connect.sh` keeps Mythic state on the
-`nemesis-connector-state` Docker volume. Each database is identified by the framework, server URL, project, and
+`nemesis-connector-state` Docker volume. Each database is identified by the framework, server URL, project id, and
 agent ID, so different instances can run together without sharing download IDs or stream cursors.
 Keep those values stable across restarts. Two processes for the same instance cannot
 open its database concurrently: the second exits with an "in use by another process" error.
 Each connector logs the resolved path of every instance database at startup, and
 `connect-* --help` shows the default state location.
 
-Changing an instance's URL, project, or agent ID starts fresh processing state.
+Changing an instance's URL, project, or agent ID starts fresh processing state (renaming the project does not).
+
+Each connector names its Nemesis project in its config (Mythic: `project`; Cobalt Strike: `project`; Outflank:
+`project`, by default the Nemesis project named like the Outflank project), by name or id. The connector looks a name
+up once at start with its token (`GET /api/projects?name=<name>`, case-insensitive) and stops with an error naming
+the project when it doesn't exist or the token can't reach it.
 
 ### Retries, limits and metadata
 
@@ -337,8 +351,9 @@ replaces the system store for that connection:
 `--ignore-cert-errors` (or `validate_https_certs: false`) turns verification off and ignores CA files.
 
 All connectors verify the C2's TLS certificate unless `--ignore-cert-errors` is set, download
-without a total timeout (a stalled read fails after 300 seconds), send the C2's collection time as
-the upload timestamp, and set expiration to that time plus `nemesis.expiration_days`.
+without a total timeout (a stalled read fails after 300 seconds), and send the C2's collection time as
+the upload timestamp. Uploads carry no deletion date: how long data is kept is set on the project in
+Nemesis.
 
 ### monitor
 

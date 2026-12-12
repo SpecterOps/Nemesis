@@ -234,7 +234,7 @@ class CobaltStrikeClient:
         data = {"username": username, "password": password, "duration_ms": 86400000}
 
         try:
-            self.logger.info(f"Attempting authentication for user: {username}")
+            self.logger.info("Attempting authentication")
             async with self._session.post(auth_url, json=data) as response:
                 if response.status == 200:
                     auth_response = await response.json()
@@ -256,7 +256,7 @@ class CobaltStrikeClient:
                 self.logger.warning(f"Authentication failed with status code: {response.status}")
                 return False
         except Exception as e:
-            self.logger.exception(f"Authentication error: {str(e)}")
+            self.logger.exception(f"Authentication error: {type(e).__name__}")
             raise
 
     @requires_auth
@@ -278,7 +278,7 @@ class CobaltStrikeClient:
                 response.raise_for_status()
                 raise _unexpected_status(response)
         except Exception as e:
-            self.logger.exception(f"Error getting beacons: {str(e)}")
+            self.logger.exception(f"Error getting beacons: {type(e).__name__}")
             raise
 
     @requires_auth
@@ -301,7 +301,7 @@ class CobaltStrikeClient:
                 response.raise_for_status()
                 raise _unexpected_status(response)
         except Exception as e:
-            self.logger.exception(f"Error getting downloads: {str(e)}")
+            self.logger.exception(f"Error getting downloads: {type(e).__name__}")
             raise
 
     @requires_auth
@@ -334,7 +334,7 @@ class CobaltStrikeClient:
                     # Stream the download to avoid loading entire file into memory
                     await stream_response_to_file(response, output_path, max_bytes)
 
-                    self.logger.debug(f"Successfully downloaded file to: {output_path}")
+                    self.logger.debug("Successfully downloaded a file")
                     return True
 
                 self.logger.error(f"Failed to download file, status code: {response.status}")
@@ -342,8 +342,8 @@ class CobaltStrikeClient:
                 return False
 
         except OSError as e:
-            self.logger.exception(f"Error writing file to {output_path}: {str(e)}")
+            self.logger.exception(f"Error writing a downloaded file: {type(e).__name__}")
             raise
         except Exception as e:
-            self.logger.exception(f"Error downloading file: {str(e)}")
+            self.logger.exception(f"Error downloading file: {type(e).__name__}")
             raise

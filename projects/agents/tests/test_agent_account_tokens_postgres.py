@@ -118,10 +118,8 @@ def _editor(user_id: UUID) -> Principal:
         user_id=user_id,
         username="agents-test-editor",
         kind="user",
-        role="test",
-        permissions=frozenset(
-            p.value for p in (Permission.AGENTS_RUN, Permission.SETTINGS_MANAGE, Permission.USERS_MANAGE)
-        ),
+        roles=("test",),
+        permissions=frozenset(p.value for p in (Permission.SETTINGS_MANAGE, Permission.USERS_MANAGE)),
         credential=TokenKind.SESSION,
         credential_id="test",
     )
@@ -204,7 +202,7 @@ async def test_the_runtime_start_revokes_after_seeding_and_logs_each_token(conn,
 
     assert await active_tokens(conn, triage) == 0
     (call,) = logger.warning.call_args_list
-    assert call.kwargs == {"username": "triage-agent", "token_id": str(token)}
+    assert call.kwargs == {"token_id": str(token)}  # the token's ID says whose it is; no username in the log
     worker.start.assert_awaited_once()
     # A second start finds nothing to revoke and logs nothing
     logger.reset_mock()

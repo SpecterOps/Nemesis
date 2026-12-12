@@ -46,9 +46,10 @@ def set_caller(
         # 0 would mean "no limit" to Postgres: a caller asking for a limit never gets none by mistake
         raise ValueError(f"statement_timeout_ms must be a positive integer, not {statement_timeout_ms!r}")
     limit = principal.project_limit
-    projects = json.dumps(list(limit)) if limit is not None else ""
+    # A JSON array of project id strings
+    project_ids = json.dumps([str(p) for p in limit]) if limit is not None else ""
     sql = _SET_CALLER
-    params: tuple[str, ...] = (str(principal.user_id), projects)
+    params: tuple[str, ...] = (str(principal.user_id), project_ids)
     if read_only:
         sql += _SET_READ_ONLY
     if statement_timeout_ms is not None:

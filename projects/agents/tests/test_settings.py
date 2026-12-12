@@ -24,8 +24,7 @@ def test_defaults():
     assert s.llm_email == "nemesis@local" and s.max_budget == 100 and s.budget_duration == "30d"
     assert s.litellm_api_url == "http://litellm:4000" and s.litellm_admin_key is None
     assert s.phoenix_enabled is False and s.phoenix_sql_database_url is None
-    assert (s.mcp_startup_timeout, s.mcp_max_results) == (30, 100)
-    assert (s.postgres_host, s.postgres_port, s.postgres_db) == ("postgres", 5432, "enrichment")
+    assert s.mcp_max_results == 100 and s.nemesis_api_db_password == ""
     assert s.triage_consensus_threshold == 3
 
 
@@ -49,8 +48,6 @@ def test_values_come_from_the_environment(monkeypatch):
         (LlmSettings, "MAX_BUDGET", "-1"),
         (PhoenixSettings, "PHOENIX_ENABLED", "perhaps"),
         (ChatbotSettings, "MCP_MAX_RESULTS", "0"),
-        (ChatbotSettings, "MCP_STARTUP_TIMEOUT", "0"),
-        (ChatbotSettings, "POSTGRES_PORT", "pg"),
         (TaskSettings, "TRIAGE_CONSENSUS_THRESHOLD", "three"),
     ],
 )

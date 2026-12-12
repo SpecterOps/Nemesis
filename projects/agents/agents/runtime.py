@@ -40,12 +40,10 @@ class Runtime:
         the worker and the dispatcher."""
         async with self.connect() as conn:
             seeded = await definitions.seed_builtins(conn, self.seeds)
-            logger.info("Built-in agent definitions seeded", **seeded)
-            for username, token_id in await definitions.revoke_agent_account_tokens(conn):
+            logger.info("Built-in agent definitions seeded", definitions=sum(len(names) for names in seeded.values()))
+            for _username, token_id in await definitions.revoke_agent_account_tokens(conn):
                 logger.warning(
-                    "Revoked an API token of an agent's service account: it can't have any",
-                    username=username,
-                    token_id=str(token_id),
+                    "Revoked an API token of an agent's service account: it can't have any", token_id=str(token_id)
                 )
         await self.worker.start()
         await self.dispatcher.start()

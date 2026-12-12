@@ -5,15 +5,13 @@
 - `finish_run` and `requeue_for_retry` write a run's end only while the worker still holds it (status `running`
   and `locked_by` = that worker), and write its spend to the ledger (`agent_spend`) in the same transaction.
 - `cancel_run`, `still_mine`, `rerun`.
-- `list_runs` and `get_run` show a caller only the runs it may see: those in its projects, as
-  `auth.current_projects()` gives them once the caller is named (as common.auth.access.file_visible does), and a
-  run with no project to whoever started it and to holders of projects:AccessAll.
+- `list_runs` and `get_run` require the recorded run permission and read access to the run's file or finding
+  in its project (within the caller's token limit and active project).
 
 Connections are the database owner's, in autocommit mode: each function runs its own transaction (a savepoint
 inside the caller's). Call create_run outside a transaction, so the worker it wakes can see the row.
 """
 
-import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
@@ -62,10 +60,10 @@ def default_priority(trigger_type: str) -> int:
 _INSERT_RUN: LiteralString = """
     INSERT INTO agent_runs (
         agent_name, definition_snapshot, trigger_type, trigger_key, parent_run_id, depth, batch_id, started_by,
-        principal_user_id, token_projects, project, object_id, finding_id, input, max_attempts, priority
+        principal_user_id, token_project_ids, project_id, object_id, finding_id, input, max_attempts, priority
     ) VALUES (
         %(agent_name)s, %(snapshot)s, %(trigger_type)s, %(trigger_key)s, %(parent_run_id)s, %(depth)s, %(batch_id)s,
-        %(started_by)s, %(principal_user_id)s, %(token_projects)s, %(project)s, %(object_id)s, %(finding_id)s,
+        %(started_by)s, %(principal_user_id)s, %(token_project_ids)s, %(project_id)s, %(object_id)s, %(finding_id)s,
         %(input)s, %(max_attempts)s, %(priority)s
     )
     ON CONFLICT (agent_name, trigger_key) WHERE trigger_key IS NOT NULL DO NOTHING
@@ -80,8 +78,8 @@ async def create_run(
     *,
     started_by: str,
     principal_user_id: UUID,
-    token_projects: Sequence[str] | None,
-    project: str | None,
+    token_project_ids: Sequence[UUID] | None,
+    project_id: UUID,
     input: dict[str, Any],  # noqa: A002  (the column's name)
     object_id: UUID | None = None,
     finding_id: int | None = None,
@@ -92,8 +90,8 @@ async def create_run(
     depth: int = 0,
     batch_id: UUID | None = None,
 ) -> CreatedRun:
-    """Queue a run of DEFN acting as PRINCIPAL_USER_ID within TOKEN_PROJECTS (STARTED_BY: `trigger` or the starter's
-    username), in PROJECT. It keeps DEFN as it is now and the attempt limit DEFN's limits give. A TRIGGER_KEY already
+    """Queue a run of DEFN acting as PRINCIPAL_USER_ID within TOKEN_PROJECT_IDS (STARTED_BY: `trigger` or the
+    starter's username), in project PROJECT_ID. It keeps DEFN as it is now and the attempt limit DEFN's limits give. A TRIGGER_KEY already
     used for this agent creates nothing and returns that run (created False). Wakes this process's worker."""
     if depth > settings.agent_max_depth:
         raise DepthExceeded(
@@ -109,8 +107,8 @@ async def create_run(
         "batch_id": batch_id,
         "started_by": started_by,
         "principal_user_id": principal_user_id,
-        "token_projects": list(token_projects) if token_projects is not None else None,
-        "project": project,
+        "token_project_ids": list(token_project_ids) if token_project_ids is not None else None,
+        "project_id": project_id,
         "object_id": object_id,
         "finding_id": finding_id,
         "input": Jsonb(input),
@@ -259,33 +257,35 @@ async def still_mine(conn: AsyncConnection, run_id: UUID, worker_id: str) -> boo
 # --- what a caller may see ---
 
 
-async def name_caller(conn: AsyncConnection, principal: Principal) -> None:
-    """Name PRINCIPAL for the current transaction, as common.auth.scoped.set_caller does on a sync connection: the
-    settings auth.current_projects() reads."""
-    limit = principal.project_limit
-    await conn.execute(
-        "SELECT set_config('nemesis.user_id', %s, true), set_config('nemesis.token_projects', %s, true)",
-        (str(principal.user_id), json.dumps(list(limit)) if limit is not None else ""),
-    )
+def held_pairs(principal: Principal) -> dict[str, Any]:
+    """What PRINCIPAL holds, as two arrays of the same length (project, permission) for a query: every permission of
+    every project the request may reach (within its token's limit and its active project)."""
+    projects: list[UUID] = []
+    permissions: list[str] = []
+    for project_id, held in principal.project_permissions.items():
+        if principal.may_reach(project_id):
+            for permission in sorted(held):
+                projects.append(project_id)
+                permissions.append(permission)
+    return {"held_projects": projects, "held_permissions": permissions}
 
 
-# A run in one of the caller's projects; a run with no project, to the person it acts for and to holders of
-# projects:AccessAll, but not through a token limited to some projects (a project-less run, e.g. a report, may
-# carry data from several projects)
-_VISIBLE: LiteralString = """
-    (r.project = ANY (auth.current_projects())
-     OR (r.project IS NULL AND %(unlimited)s AND (r.principal_user_id = %(user_id)s OR %(all_projects)s)))
+# Resolve both the recorded run permission and access to its inputs from the caller's current project permissions.
+VISIBLE_RUN: LiteralString = """
+    EXISTS (SELECT 1 FROM unnest(%(held_projects)s::uuid[], %(held_permissions)s::text[]) AS held(project_id, permission)
+            WHERE held.project_id = r.project_id
+            GROUP BY held.project_id
+            HAVING bool_or(held.permission = r.definition_snapshot ->> 'run_permission')
+               AND (r.object_id IS NULL OR bool_or(held.permission = 'files:View'))
+               AND (r.finding_id IS NULL OR bool_or(held.permission = 'findings:View')))
 """
 
-
-def _visibility(principal: Principal) -> dict[str, Any]:
-    unlimited = principal.token_projects is None
-    return {"unlimited": unlimited, "user_id": principal.user_id, "all_projects": unlimited and principal.all_projects}
+_NOBODY: dict[str, Any] = {"held_projects": [], "held_permissions": []}
 
 
 _RUN_COLUMNS: LiteralString = """
     r.id, r.agent_name, r.definition_snapshot, r.trigger_type, r.trigger_key, r.parent_run_id, r.depth, r.batch_id,
-    r.started_by, r.principal_user_id, r.token_projects, r.project, r.object_id, r.finding_id, r.input, r.output,
+    r.started_by, r.principal_user_id, r.token_project_ids, r.project_id, r.object_id, r.finding_id, r.input, r.output,
     r.status, r.attempt, r.max_attempts, r.priority, r.next_attempt_at, r.locked_by, r.locked_until, r.error_kind,
     r.error, r.usage, r.tool_calls, r.created_at, r.started_at, r.finished_at
 """
@@ -296,7 +296,7 @@ _LIST: LiteralString = (
     + """
     FROM agent_runs r
     WHERE """
-    + _VISIBLE
+    + VISIBLE_RUN
     + """
       AND (%(agent)s::text IS NULL OR r.agent_name = %(agent)s)
       AND (%(status)s::text IS NULL OR r.status = %(status)s)
@@ -309,7 +309,7 @@ _LIST: LiteralString = (
 )
 
 _GET: LiteralString = (
-    "SELECT " + _RUN_COLUMNS + " FROM agent_runs r WHERE r.id = %(id)s AND " + _VISIBLE  # noqa: S608
+    "SELECT " + _RUN_COLUMNS + " FROM agent_runs r WHERE r.id = %(id)s AND " + VISIBLE_RUN  # noqa: S608
 )
 
 
@@ -327,7 +327,7 @@ async def list_runs(
 ) -> list[dict[str, Any]]:
     """The runs PRINCIPAL may see, newest first, filtered by the arguments given."""
     params = {
-        **_visibility(principal),
+        **held_pairs(principal),
         "agent": agent,
         "status": status,
         "object_id": object_id,
@@ -336,20 +336,16 @@ async def list_runs(
         "limit": max(1, min(limit, 500)),
         "offset": max(0, offset),
     }
-    async with conn.transaction():
-        await name_caller(conn, principal)
-        async with conn.cursor(row_factory=dict_row) as cur:
-            await cur.execute(_LIST, params)
-            return await cur.fetchall()
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(_LIST, params)
+        return await cur.fetchall()
 
 
 async def get_run(conn: AsyncConnection, principal: Principal, run_id: UUID) -> dict[str, Any] | None:
     """The run RUN_ID, or None when there is none or PRINCIPAL may not see it (the same answer)."""
-    async with conn.transaction():
-        await name_caller(conn, principal)
-        async with conn.cursor(row_factory=dict_row) as cur:
-            await cur.execute(_GET, {**_visibility(principal), "id": run_id})
-            return await cur.fetchone()
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(_GET, {**held_pairs(principal), "id": run_id})
+        return await cur.fetchone()
 
 
 _CANCEL: LiteralString = (
@@ -358,7 +354,7 @@ _CANCEL: LiteralString = (
     FROM (SELECT id, status FROM agent_runs WHERE id = %(id)s FOR UPDATE) old
     WHERE r.id = old.id AND r.status IN ('queued', 'running')
       AND (NOT %(scoped)s OR """  # noqa: S608  # LiteralString parts; values are parameters
-    + _VISIBLE
+    + VISIBLE_RUN
     + """)
     RETURNING old.status
 """
@@ -369,15 +365,9 @@ async def cancel_run(conn: AsyncConnection, run_id: UUID, principal: Principal |
     """Cancel RUN_ID: a queued run is never started; a running one is marked cancelled, and its runner stops at its
     next step (still_mine). Returns the status it had (queued or running), or None when it had already ended, or
     doesn't exist, or PRINCIPAL (when given) may not see it. A cancelled run is never claimed again."""
-    visibility: dict[str, Any] = (
-        _visibility(principal)
-        if principal is not None
-        else {"unlimited": False, "user_id": None, "all_projects": False}
-    )
+    visibility = held_pairs(principal) if principal is not None else _NOBODY
     params: dict[str, Any] = {"id": run_id, "scoped": principal is not None, **visibility}
     async with conn.transaction():
-        if principal is not None:
-            await name_caller(conn, principal)
         cur = await conn.execute(_CANCEL, params)
         row = await cur.fetchone()
     return row[0] if row else None
@@ -401,8 +391,8 @@ async def rerun(
         settings,
         started_by=principal.username,
         principal_user_id=principal.user_id,
-        token_projects=principal.token_projects,
-        project=original["project"],
+        token_project_ids=principal.token_project_ids,
+        project_id=original["project_id"],
         input=original["input"],
         object_id=original["object_id"],
         finding_id=original["finding_id"],

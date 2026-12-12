@@ -1,43 +1,53 @@
-"""Every stored row belongs to a project: the schema and the upload models both refuse a missing or blank one."""
+"""Every stored row belongs to a project: the schema and the upload models both refuse a missing or malformed project
+id."""
 
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from common.models import File
 from common.models2.api import FileMetadata
+from common.projects import EXAMPLE_PROJECT_ID
 from pydantic import ValidationError
 
 REPO = Path(__file__).resolve().parents[3]
 SCHEMAS = [REPO / "infra/postgres/01-schema.sql", REPO / "k8s/helm/nemesis/files/01-schema.sql"]
 
 
+# Access grants name their project, or none for a global access grant (every project) or a system grant (no project):
+# they hold no project data
+NO_PROJECT = "-- NULL: a global access grant or a system grant"
+
+
 def project_columns(schema: str) -> list[str]:
-    return [line.strip() for line in schema.splitlines() if re.match(r"\s+project\s+(VARCHAR|TEXT)", line)]
+    return [
+        line.strip()
+        for line in schema.splitlines()
+        if re.match(r"\s+project_id UUID ", line) and not line.endswith(NO_PROJECT)
+    ]
 
 
-# The one project column that may be NULL: an agent run over text or report input works in no project (a run about a
-# file or finding must have one: a table CHECK in agent_runs)
-NULLABLE_PROJECT = "project VARCHAR(255) CHECK (btrim(project) <> ''),  -- the project it works in; NULL only for text"
+def test_only_grants_and_their_history_may_name_no_project():
+    schema = SCHEMAS[0].read_text()
+    no_project = [line for line in schema.splitlines() if line.endswith(NO_PROJECT)]
+    assert len(no_project) == 2
+    assert all(line.strip().startswith("project_id UUID REFERENCES projects(id)") for line in no_project)
 
 
 @pytest.mark.parametrize("path", SCHEMAS, ids=lambda p: p.parent.name)
-def test_every_project_column_is_required_and_non_blank(path):
+def test_every_project_column_is_a_required_project_id(path):
     columns = project_columns(path.read_text())
-    assert len(columns) >= 12
-    nullable = [column for column in columns if column.startswith(NULLABLE_PROJECT)]
-    assert len(nullable) == 1
+    assert len(columns) >= 14  # the agents' runs and batches included: every run works in a project
     for column in columns:
-        if column not in nullable:
-            assert "NOT NULL" in column, column
-        assert "CHECK (btrim(project) <> '')" in column, column
-    assert "CHECK (project IS NOT NULL OR (object_id IS NULL AND finding_id IS NULL))" in path.read_text()
+        assert column.startswith("project_id UUID NOT NULL "), column
+        assert "REFERENCES projects(id)" in column, column
 
 
 @pytest.mark.parametrize("path", SCHEMAS, ids=lambda p: p.parent.name)
 def test_no_null_tolerant_project_uniqueness(path):
-    # project is NOT NULL everywhere; NULLS NOT DISTINCT is only on the Chromium data-row keys, whose other key
+    # project_id is NOT NULL everywhere; NULLS NOT DISTINCT is only on the Chromium data-row keys, whose other key
     # columns (username, url, ...) can be NULL and must still collide on re-ingest (audit #120)
     lines = [
         line
@@ -58,28 +68,28 @@ def file_fields(**overrides):
         "object_id": "00000000-0000-0000-0000-000000000001",
         "agent_id": "a",
         "source": "host://ws01",
-        "project": "op",
+        "project_id": str(EXAMPLE_PROJECT_ID),
         "timestamp": now,
-        "expiration": now + timedelta(days=1),
         "path": "/x",
     } | overrides
 
 
 @pytest.mark.parametrize("model", [FileMetadata, File])
-def test_valid_project_accepted(model):
-    assert model(**file_fields(project="engagement-1")).project == "engagement-1"
+def test_valid_project_id_accepted(model):
+    project_id = uuid4()
+    assert model(**file_fields(project_id=str(project_id))).project_id == project_id
 
 
 @pytest.mark.parametrize("model", [FileMetadata, File])
-@pytest.mark.parametrize("value", [None, "", "   ", "\t", "x" * 256])
-def test_missing_blank_or_oversized_project_rejected(model, value):
+@pytest.mark.parametrize("value", [None, "", "   ", "engagement-1", "x" * 256])
+def test_missing_blank_or_malformed_project_id_rejected(model, value):
     with pytest.raises(ValidationError):
-        model(**file_fields(project=value))
+        model(**file_fields(project_id=value))
 
 
 @pytest.mark.parametrize("model", [FileMetadata, File])
-def test_project_field_required(model):
+def test_project_id_field_required(model):
     fields = file_fields()
-    del fields["project"]
+    del fields["project_id"]
     with pytest.raises(ValidationError):
         model(**fields)

@@ -89,15 +89,16 @@ services:
       - OIDC_DISPLAY_NAME=${OIDC_DISPLAY_NAME:?OIDC_DISPLAY_NAME must be set}
       - OIDC_SCOPES=${OIDC_SCOPES:?OIDC_SCOPES must be set}
       - OIDC_GROUPS_CLAIM=${OIDC_GROUPS_CLAIM:?OIDC_GROUPS_CLAIM must be set}
-      - OIDC_GROUP_ROLE_MAP=${OIDC_GROUP_ROLE_MAP?OIDC_GROUP_ROLE_MAP must be set}
       - OIDC_REQUIRED_GROUP=${OIDC_REQUIRED_GROUP?OIDC_REQUIRED_GROUP must be set}
       - OIDC_AUTO_PROVISION=${OIDC_AUTO_PROVISION:?OIDC_AUTO_PROVISION must be set}
+      - OIDC_DEFAULT_ROLE=${OIDC_DEFAULT_ROLE?OIDC_DEFAULT_ROLE must be set}
       - OIDC_ACCEPT_ACCESS_TOKENS=${OIDC_ACCEPT_ACCESS_TOKENS:?OIDC_ACCEPT_ACCESS_TOKENS must be set}
       - OIDC_API_AUDIENCE=${OIDC_API_AUDIENCE:?OIDC_API_AUDIENCE must be set}
       - OIDC_PROXY_URL=http://sso:${EGRESS_PROXY_SSO_PASSWORD_URLENC:-${EGRESS_PROXY_SSO_PASSWORD:?EGRESS_PROXY_SSO_PASSWORD must be set}}@egress-proxy:3128
-      # Password of nemesis_api, the database role a request's queries run as (it sees only the caller's projects)
+      # The alert providers a project may send its finding alerts to (common.project_alerts)
       - PROJECT_ALERT_PROVIDERS=${PROJECT_ALERT_PROVIDERS?PROJECT_ALERT_PROVIDERS must be set}
       - PROJECT_ALERT_SERVERS=${PROJECT_ALERT_SERVERS?PROJECT_ALERT_SERVERS must be set}
+      # Password of nemesis_api, the database role a request's queries run as (it sees only the caller's projects)
       - NEMESIS_API_DB_PASSWORD=${NEMESIS_API_DB_PASSWORD:?NEMESIS_API_DB_PASSWORD must be set}
       # Whether the MCP server has write tools, and the most characters one tool result holds
       - MCP_ENABLE_WRITE_TOOLS=${MCP_ENABLE_WRITE_TOOLS:?MCP_ENABLE_WRITE_TOOLS must be set}
@@ -131,7 +132,8 @@ services:
       - NEMESIS_MONITORING=${NEMESIS_MONITORING:-disabled}
       # enabled with --profile llm (nemesis-ctl sets it): the agents, chatbot and report synthesis routes
       - NEMESIS_LLM=${NEMESIS_LLM:-disabled}
-      - DEFAULT_EXPIRATION_DAYS=${DEFAULT_EXPIRATION_DAYS:?DEFAULT_EXPIRATION_DAYS must be set}
+      # Retention a new project starts with (env.example)
+      - DEFAULT_RAW_RETENTION_DAYS=${DEFAULT_RAW_RETENTION_DAYS:?DEFAULT_RAW_RETENTION_DAYS must be set}
       - LOG_LEVEL=${LOG_LEVEL:?LOG_LEVEL must be set}
       # Low storage warning in the UI (env.example)
       - DISK_SPACE_ALERTS_ENABLED=${DISK_SPACE_ALERTS_ENABLED:?DISK_SPACE_ALERTS_ENABLED must be set}
@@ -346,6 +348,8 @@ services:
       - S3_BUCKET=${S3_BUCKET:?S3_BUCKET must be set}
       - S3_PROXY_URL=${S3_PROXY_URL?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_GRPC_PORT=50014
+      # The sidecar's HTTP API, where the service asks web-api for a project's object key
+      - DAPR_HTTP_PORT=3514
       - DAPR_PORT=3514
       - DAPR_HTTP_ENDPOINT=http://127.0.0.1:3514
       - DAPR_GRPC_ENDPOINT=http://127.0.0.1:50014
@@ -428,6 +432,9 @@ services:
       egress-proxy: { condition: service_started }
     environment:
       DAPR_API_TOKEN: ${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # What the sidecar presents on the calls it makes to this app (housekeeping's expunge request); the service
+      # refuses its internal routes without it. Its own secret, held by decompiler-service and its sidecar only
+      APP_API_TOKEN: ${DECOMPILER_APP_API_TOKEN:?DECOMPILER_APP_API_TOKEN must be set}
       # The object store (env.example); the start scripts set S3_PROXY_URL for an external store
       STORAGE_BACKEND: ${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
       S3_ENDPOINT: ${S3_ENDPOINT:?S3_ENDPOINT must be set}
@@ -504,6 +511,8 @@ services:
       # Sentry's root certificate and this app's token (see web-api-dapr)
       - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
+      # Sent to decompiler-service with every call the sidecar makes to it
+      - APP_API_TOKEN=${DECOMPILER_APP_API_TOKEN:?DECOMPILER_APP_API_TOKEN must be set}
       - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       - POSTGRES_HOST=${POSTGRES_HOST:?POSTGRES_HOST must be set}
@@ -536,6 +545,9 @@ services:
     environment: &file-enrichment-environment
       # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
       DAPR_API_TOKEN: ${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # What the sidecar presents on the calls it makes to this app (housekeeping's expunge request); the service
+      # refuses its internal routes without it. Its own secret, held by file-enrichment and its sidecar only
+      APP_API_TOKEN: ${FILE_ENRICHMENT_APP_API_TOKEN:?FILE_ENRICHMENT_APP_API_TOKEN must be set}
       # The object store (env.example); the start scripts set S3_PROXY_URL for an external store
       STORAGE_BACKEND: ${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
       S3_ENDPOINT: ${S3_ENDPOINT:?S3_ENDPOINT must be set}
@@ -550,6 +562,7 @@ services:
       MAX_EXTRACTION_NESTING_LEVEL: ${MAX_EXTRACTION_NESTING_LEVEL:?MAX_EXTRACTION_NESTING_LEVEL must be set}
       ENRICHMENT_MODULE_TIMEOUT_SECONDS: ${ENRICHMENT_MODULE_TIMEOUT_SECONDS:?ENRICHMENT_MODULE_TIMEOUT_SECONDS must be set}
       ENRICHMENT_MODULE_WORKERS: ${ENRICHMENT_MODULE_WORKERS:?ENRICHMENT_MODULE_WORKERS must be set}
+      YARA_RULESET_CHECK_SECONDS: ${YARA_RULESET_CHECK_SECONDS:?YARA_RULESET_CHECK_SECONDS must be set}
       APP_ID: file-enrichment
       DAPR_GRPC_PORT: 50003
       DAPR_HTTP_PORT: 3503
@@ -630,6 +643,8 @@ services:
       # Sentry's root certificate and this app's token (see web-api-dapr)
       DAPR_TRUST_ANCHORS: ${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       DAPR_SENTRY_TOKEN_FILE: /dapr/sentry-token
+      # Sent to file-enrichment with every call the sidecar makes to it
+      APP_API_TOKEN: ${FILE_ENRICHMENT_APP_API_TOKEN:?FILE_ENRICHMENT_APP_API_TOKEN must be set}
       POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER must be set}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       # Dapr state store: a URL with encoded credentials (its separate user/password fields are not escaped)
@@ -711,14 +726,15 @@ services:
       APPRISE_URLS: ${APPRISE_URLS?APPRISE_URLS must be set (empty for no alerts)}
       PROJECT_ALERT_PROVIDERS: ${PROJECT_ALERT_PROVIDERS?PROJECT_ALERT_PROVIDERS must be set}
       PROJECT_ALERT_SERVERS: ${PROJECT_ALERT_SERVERS?PROJECT_ALERT_SERVERS must be set}
-      POSTGRES_HOST: ${POSTGRES_HOST:?POSTGRES_HOST must be set}
-      POSTGRES_PORT: ${POSTGRES_PORT:?POSTGRES_PORT must be set}
-      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB must be set}
-      NEMESIS_ALERTING_DB_PASSWORD: ${NEMESIS_ALERTING_DB_PASSWORD:?NEMESIS_ALERTING_DB_PASSWORD must be set}
       NEMESIS_URL: ${NEMESIS_URL:?NEMESIS_URL must be set}
       LOG_LEVEL: ${LOG_LEVEL:?LOG_LEVEL must be set}
       # enabled with --profile llm (nemesis-ctl sets it): LLM triage decides on findings; disabled, they alert at once
       NEMESIS_LLM: ${NEMESIS_LLM:-disabled}
+      # The database, as nemesis_alerting: only the alerting schema's functions (alerting/database.py)
+      POSTGRES_HOST: ${POSTGRES_HOST:?POSTGRES_HOST must be set}
+      POSTGRES_PORT: ${POSTGRES_PORT:?POSTGRES_PORT must be set}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB must be set}
+      NEMESIS_ALERTING_DB_PASSWORD: ${NEMESIS_ALERTING_DB_PASSWORD:?NEMESIS_ALERTING_DB_PASSWORD must be set}
       # Notifications (Apprise, over HTTP(S) via requests) go out through egress-proxy, role alerting; allow their
       # destinations with EGRESS_PROXY_ALERTING_ALLOW. The sidecar (gRPC/HTTP on loopback) is in NO_PROXY.
       HTTPS_PROXY: *egress-proxy-alerting
@@ -731,7 +747,6 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
       rabbitmq: { condition: service_healthy }
-      hasura: { condition: service_healthy }
       egress-proxy: { condition: service_started }
     healthcheck: &healthcheck-python-svc
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:8000/healthz"]
@@ -791,7 +806,6 @@ services:
       - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
-      - HASURA_ADMIN_SECRET=${HASURA_ADMIN_SECRET:?HASURA_ADMIN_SECRET must be set}
     depends_on:
       sentry: { condition: service_started }
       alerting: { condition: service_started }
@@ -805,6 +819,8 @@ services:
     environment:
       # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # What the sidecar presents on the calls it makes to this app: /trigger-cleanup refuses anything else
+      - APP_API_TOKEN=${HOUSEKEEPING_APP_API_TOKEN:?HOUSEKEEPING_APP_API_TOKEN must be set}
       # The object store (env.example); the start scripts set S3_PROXY_URL for an external store
       - STORAGE_BACKEND=${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
       - S3_ENDPOINT=${S3_ENDPOINT:?S3_ENDPOINT must be set}
@@ -815,9 +831,10 @@ services:
       - S3_BUCKET=${S3_BUCKET:?S3_BUCKET must be set}
       - S3_PROXY_URL=${S3_PROXY_URL?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - APP_ID=housekeeping
-      # Keys of a project with no files yet are kept this long (the same default retention web-api gives files)
-      - DEFAULT_EXPIRATION_DAYS=${DEFAULT_EXPIRATION_DAYS:?DEFAULT_EXPIRATION_DAYS must be set}
       - CLEANUP_SCHEDULE=*/5 * * * * # Every 5 minutes
+      - DEFAULT_EXPIRATION_DAYS=${DEFAULT_EXPIRATION_DAYS:?DEFAULT_EXPIRATION_DAYS must be set}
+      # Whether the agents service is deployed: an expunge asks it too to end the project's agent runs
+      - NEMESIS_LLM=${NEMESIS_LLM:-disabled}
       - DAPR_GRPC_PORT=50011
       - DAPR_HTTP_PORT=3510
       - LOG_LEVEL=${LOG_LEVEL:?LOG_LEVEL must be set}
@@ -878,6 +895,8 @@ services:
       # Sentry's root certificate and this app's token (see web-api-dapr)
       - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
+      # Sent to housekeeping with every call the sidecar makes to it
+      - APP_API_TOKEN=${HOUSEKEEPING_APP_API_TOKEN:?HOUSEKEEPING_APP_API_TOKEN must be set}
       - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       # Dapr state store: a URL with encoded credentials (its separate user/password fields are not escaped)
@@ -886,6 +905,9 @@ services:
       - POSTGRES_PORT=${POSTGRES_PORT:?POSTGRES_PORT must be set}
       - POSTGRES_DB=${POSTGRES_DB:?POSTGRES_DB must be set}
       - POSTGRES_PARAMETERS=${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
+      # The queues' management API: housekeeping removes an expunged project's messages (common/rabbitmq.py)
+      - RABBITMQ_USER=${RABBITMQ_USER:?RABBITMQ_USER must be set}
+      - RABBITMQ_PASSWORD=${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD must be set}
     depends_on:
       sentry: { condition: service_started }
       housekeeping: { condition: service_started }
@@ -903,6 +925,9 @@ services:
     environment:
       # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # What the sidecar presents on the calls it makes to this app (housekeeping's expunge request); the service
+      # refuses its internal routes without it. Its own secret, held by document-conversion and its sidecar only
+      - APP_API_TOKEN=${DOCUMENT_CONVERSION_APP_API_TOKEN:?DOCUMENT_CONVERSION_APP_API_TOKEN must be set}
       # The object store (env.example); the start scripts set S3_PROXY_URL for an external store
       - STORAGE_BACKEND=${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
       - S3_ENDPOINT=${S3_ENDPOINT:?S3_ENDPOINT must be set}
@@ -992,6 +1017,8 @@ services:
       # Sentry's root certificate and this app's token (see web-api-dapr)
       - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
+      # Sent to document-conversion with every call the sidecar makes to it
+      - APP_API_TOKEN=${DOCUMENT_CONVERSION_APP_API_TOKEN:?DOCUMENT_CONVERSION_APP_API_TOKEN must be set}
       - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       # Dapr state store: a URL with encoded credentials (its separate user/password fields are not escaped)
@@ -1196,6 +1223,12 @@ services:
         "tcp_keepalives_interval=2",
         "-c",
         "tcp_keepalives_count=3",
+        # Errors are logged without their DETAIL (a failing row's values, a duplicate key) and without the statement
+        # that failed: the server log holds no project data (docs/data_lifecycle.md)
+        "-c",
+        "log_error_verbosity=terse",
+        "-c",
+        "log_min_error_statement=panic",
       ]
     # Parallel query workers allocate dynamic shared memory in /dev/shm; Docker's 64MB default
     # fails large sorts/aggregates with "could not resize shared memory segment"
@@ -1206,9 +1239,8 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB must be set}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER must be set}
-      # 03-chatbot-password.sh sets the chatbot's read-only role password from it
-      CHATBOT_DB_PASSWORD: ${CHATBOT_DB_PASSWORD:?CHATBOT_DB_PASSWORD must be set}
-      # 04-api-password.sh sets the password of nemesis_api (web-api's project-limited role) from it
+      # 04-api-password.sh sets the passwords of nemesis_api (web-api's project-limited role) and nemesis_alerting
+      # (the alerting service's) from them
       NEMESIS_API_DB_PASSWORD: ${NEMESIS_API_DB_PASSWORD:?NEMESIS_API_DB_PASSWORD must be set}
       NEMESIS_ALERTING_DB_PASSWORD: ${NEMESIS_ALERTING_DB_PASSWORD:?NEMESIS_ALERTING_DB_PASSWORD must be set}
     volumes:
@@ -1250,19 +1282,20 @@ services:
       HASURA_GRAPHQL_BASE_PATH: "/hasura"
       HASURA_GRAPHQL_DATABASE_URL: postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}
       # Off: the console needs the admin secret, which also works on the public GraphQL endpoint (over HTTP and inside
-      # websocket messages, where the proxy can't refuse it) and never expires, so nobody but the services may hold
-      # it. The development environment turns the console on (compose.override.yaml).
+      # websocket messages, where the proxy can't refuse it) and never expires, so only Hasura holds it: no service
+      # uses it. The development environment turns the console on (compose.override.yaml).
       HASURA_GRAPHQL_ENABLE_CONSOLE: "false"
       HASURA_GRAPHQL_ENABLE_METADATA_SYNC: "true"
       HASURA_GRAPHQL_ENABLE_TELEMETRY: "false"
-      HASURA_GRAPHQL_ENABLED_LOG_TYPES: startup, http-log, webhook-log, websocket-log, query-log
+      # No query-log, http-log or websocket-log: they hold GraphQL operations with their variables (file names, search
+      # terms), the latter two for failed requests (docs/data_lifecycle.md)
+      HASURA_GRAPHQL_ENABLED_LOG_TYPES: startup, webhook-log
       HASURA_GRAPHQL_LOG_LEVEL: "warn"
       HASURA_GRAPHQL_METADATA_DATABASE_URL: postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}
       HASURA_GRAPHQL_METADATA_DIR: /hasura-metadata
       # A request without the admin secret is a user's: Hasura asks web-api who it is (forwarding the request's
       # Authorization header) and refuses it without a valid token. Every user gets the role `user`, whose
       # permissions in infra/hasura/metadata/tables.yaml show only their projects; no SQL/metadata API.
-      # Services keep using the admin secret on hasura:8080.
       HASURA_GRAPHQL_AUTH_HOOK: http://web-api:8000/auth/hasura
       HASURA_GRAPHQL_AUTH_HOOK_MODE: GET
       # The UI reaches Hasura from the same origin (/hasura via Traefik), and scripts aren't browsers, so
@@ -1278,12 +1311,13 @@ services:
     command:
       # - "--log.level=DEBUG"
       - "--log.level=WARN"
-      # Access log (JSON, to stdout; Alloy ships it to Loki with --monitoring): who requested what, and refused
-      # requests (401). Request headers are dropped by default, so the Authorization header and cookies are never
-      # logged.
+      # Access log (JSON, to stdout; Alloy ships it to Loki with --monitoring): who called which route and how it
+      # went, refused requests (401) included. Request headers are dropped (the Authorization header, cookies and
+      # X-Nemesis-Project, a project's id), and so is the request path: query strings can name files. The router name says which part of Nemesis was called (docs/data_lifecycle.md).
       - "--accesslog=true"
       - "--accesslog.format=json"
       - "--accesslog.fields.headers.defaultmode=drop"
+      - "--accesslog.fields.names.RequestPath=drop"
       # Routes, middlewares and TLS all come from infra/traefik/config (routes.yml): no Docker provider, so Traefik
       # needs no access to the Docker socket
       - "--providers.file=true"
@@ -1648,9 +1682,10 @@ services:
     environment:
       # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
-      # What the sidecar presents on the calls it makes to this app (pub/sub deliveries); other callers are refused.
-      # Its own secret, held by agents and its sidecar only (not web-api's DAPR_APP_API_TOKEN)
-      - APP_API_TOKEN=${DAPR_AGENTS_APP_API_TOKEN:?DAPR_AGENTS_APP_API_TOKEN must be set}
+      # What the sidecar presents on the calls it makes to this app (pub/sub deliveries, housekeeping's expunge
+      # request); agents refuses its internal routes without it. Its own secret, held by agents and its sidecar only
+      # (not web-api's DAPR_APP_API_TOKEN)
+      - APP_API_TOKEN=${AGENTS_APP_API_TOKEN:?AGENTS_APP_API_TOKEN must be set}
       # The object store (env.example); the start scripts set S3_PROXY_URL for an external store
       - STORAGE_BACKEND=${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
       - S3_ENDPOINT=${S3_ENDPOINT:?S3_ENDPOINT must be set}
@@ -1698,8 +1733,8 @@ services:
       - NEMESIS_MONITORING=${NEMESIS_MONITORING:-disabled}
       - OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://otel-collector:4317
       - OTEL_EXPORTER_OTLP_TRACES_ENDPOINT_INSECURE=true
-      # Chatbot configuration
-      - CHATBOT_DB_PASSWORD=${CHATBOT_DB_PASSWORD:?CHATBOT_DB_PASSWORD must be set}
+      # Chatbot configuration. Its data tools read as the asking user, as nemesis_api (only that user's data)
+      - NEMESIS_API_DB_PASSWORD=${NEMESIS_API_DB_PASSWORD:?NEMESIS_API_DB_PASSWORD must be set}
       - MCP_MAX_RESULTS=${MCP_MAX_RESULTS:?MCP_MAX_RESULTS must be set}
       # The proxy user the chatbot's calls to connectors leave through (role connectors, EGRESS_PROXY_CONNECTORS_ALLOW)
       - CONNECTORS_PROXY_URL=http://connectors:${EGRESS_PROXY_CONNECTORS_PASSWORD_URLENC:-${EGRESS_PROXY_CONNECTORS_PASSWORD:?EGRESS_PROXY_CONNECTORS_PASSWORD must be set}}@egress-proxy:3128
@@ -1707,7 +1742,6 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
       rabbitmq: { condition: service_healthy }
-      hasura: { condition: service_healthy }
       litellm: { condition: service_healthy }
     healthcheck: *healthcheck-python-svc
   agents-dapr:
@@ -1768,8 +1802,8 @@ services:
       # Sentry's root certificate and this app's token (see web-api-dapr)
       - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
-      # Sent to agents with every call the sidecar makes to it; agents refuses its pub/sub routes without it
-      - APP_API_TOKEN=${DAPR_AGENTS_APP_API_TOKEN:?DAPR_AGENTS_APP_API_TOKEN must be set}
+      # Sent to agents with every call the sidecar makes to it; agents refuses its internal routes without it
+      - APP_API_TOKEN=${AGENTS_APP_API_TOKEN:?AGENTS_APP_API_TOKEN must be set}
       - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       # Dapr state store: a URL with encoded credentials (its separate user/password fields are not escaped)
@@ -1778,7 +1812,6 @@ services:
       - POSTGRES_PORT=${POSTGRES_PORT:?POSTGRES_PORT must be set}
       - POSTGRES_DB=${POSTGRES_DB:?POSTGRES_DB must be set}
       - POSTGRES_PARAMETERS=${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
-      - HASURA_ADMIN_SECRET=${HASURA_ADMIN_SECRET:?HASURA_ADMIN_SECRET must be set}
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
     depends_on:
       sentry: { condition: service_started }

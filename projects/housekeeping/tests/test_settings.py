@@ -10,13 +10,14 @@ from housekeeping.settings import Settings
 
 @pytest.fixture(autouse=True)
 def clean(monkeypatch):
-    for name in ("DEFAULT_EXPIRATION_DAYS", "CLEANUP_SCHEDULE"):
-        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("CLEANUP_SCHEDULE", raising=False)
+    monkeypatch.delenv("DEFAULT_EXPIRATION_DAYS", raising=False)
 
 
 def test_defaults():
     s = load_settings(Settings)
-    assert (s.default_expiration_days, s.cleanup_schedule) == (100, "*/5 * * * *")  # as compose and Helm set it
+    assert s.cleanup_schedule == "*/5 * * * *"  # as compose and Helm set it
+    assert s.default_expiration_days == 100  # as env.example sets it
 
 
 @pytest.mark.parametrize("schedule", ["0 0 * * *", "*/3 * * * *", "15 2 * * mon"])
@@ -27,7 +28,12 @@ def test_valid_schedules(monkeypatch, schedule):
 
 @pytest.mark.parametrize(
     ("name", "value"),
-    [("CLEANUP_SCHEDULE", "every night"), ("CLEANUP_SCHEDULE", "61 * * * *"), ("DEFAULT_EXPIRATION_DAYS", "0")],
+    [
+        ("CLEANUP_SCHEDULE", "every night"),
+        ("CLEANUP_SCHEDULE", "61 * * * *"),
+        ("DEFAULT_EXPIRATION_DAYS", "0"),
+        ("DEFAULT_EXPIRATION_DAYS", "soon"),
+    ],
 )
 def test_a_bad_value_stops_the_service_naming_it(monkeypatch, name, value):
     monkeypatch.setenv(name, value)

@@ -5,14 +5,14 @@ import os
 import tempfile
 import time
 from collections.abc import Callable, Coroutine
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlparse
 
 import aiohttp
 from gql.transport.exceptions import TransportClosed
 from mythic import mythic, mythic_classes
-from nemesis_cli.c2_metadata import collection_times
+from nemesis_cli.c2_metadata import as_utc
 from nemesis_cli.mythic_connector import tls
 from nemesis_cli.mythic_connector.config import (
     DEFAULT_MAX_PENDING_SUBSCRIPTIONS,
@@ -125,57 +125,18 @@ class FileHandler:
         self.operation_id = str(getattr(mythic, "current_operation_id", ""))
         self.state_prefix = f"mythic:v2:{_canonical_mythic_url(self.cfg.mythic.url)}:{self.operation_id}:"
 
-    def _convert_timestamp(self, timestamp: str, days_to_add: int = 0) -> str:
+    def _convert_timestamp(self, timestamp: str) -> str:
         """Convert timestamp to a standard format.
 
         Args:
             timestamp: Input timestamp string
-            days_to_add: Optional number of days to add
 
         Returns:
             Formatted timestamp string
         """
         # Mythic timestamps carry no offset but are UTC
         dt = datetime.strptime(timestamp, "%Y-%m-%dT%H:%M:%S.%f").replace(tzinfo=UTC)
-        if days_to_add:
-            dt += timedelta(days=days_to_add)
         return dt.strftime("%Y-%m-%dT%H:%M:%S.000Z")
-
-    def _build_metadata(self, file_meta: dict[str, Any]) -> dict[str, Any]:
-        """Build metadata dictionary for Nemesis.
-
-        Args:
-            file_meta: File metadata from Mythic
-
-        Returns:
-            Formatted metadata dictionary
-        """
-        return {
-            "agent_id": self.cfg.mythic.agent_id,
-            "agent_type": "mythic",
-            "automated": True,
-            "data_type": "file_data",
-            "expiration": self._convert_timestamp(file_meta["timestamp"], self.cfg.nemesis.expiration_days),
-            "project": file_meta["task"]["callback"]["operation"]["name"],
-            "timestamp": self._convert_timestamp(file_meta["timestamp"]),
-        }
-
-    def _build_file_data(self, file_meta: dict[str, Any], file_size: int, nemesis_id: str) -> dict[str, Any]:
-        """Build file data dictionary for Nemesis.
-
-        Args:
-            file_meta: File metadata from Mythic
-            file_size: Size of the file in bytes
-            nemesis_id: Nemesis object ID
-
-        Returns:
-            Formatted file data dictionary
-        """
-        return {
-            "path": base64.b64decode(file_meta["full_remote_path_text"]).decode("utf-8").replace("\\", "/"),
-            "size": file_size,
-            "object_id": nemesis_id,
-        }
 
     def _check_file_size(self, file_size: int | None) -> bool:
         """Check if a known file size is within the configured Nemesis limit.
@@ -598,13 +559,13 @@ class FileHandler:
             file_id = file_meta["id"]
             file_name = _decode_text(file_meta.get("filename_text"))
         except Exception as e:
-            logger.exception(f"Error processing file {file_meta.get('id')}: {str(e)}")
+            logger.exception(f"Error processing file {file_meta.get('id')}: {type(e).__name__}")
             return
 
         try:
             path = _remote_path(file_meta, file_name, _decode_text(file_meta.get("full_remote_path_text")))
 
-            logger.debug(f"Processing file. ID: {file_id}. Name: {file_name}. Agent ID: {agent_file_id}")
+            logger.debug(f"Processing file. ID: {file_id}. Agent file ID: {agent_file_id}")
 
             if self._is_file_processed(agent_file_id):
                 logger.debug(f"File {agent_file_id} already processed, skipping")
@@ -624,15 +585,14 @@ class FileHandler:
                 host = str(file_meta.get("host") or "").strip()
                 source = f"host://{host}" if host else UNKNOWN_SOURCE
 
-                timestamp, expiration = collection_times(
-                    _parse_mythic_timestamp(file_meta.get("timestamp")), self.cfg.nemesis.expiration_days
-                )
+                timestamp = as_utc(_parse_mythic_timestamp(file_meta.get("timestamp")))
+                if self.cfg.project_id is None:
+                    raise RuntimeError("Nemesis project not resolved")
                 metadata = FileMetadata(
                     agent_id=self.cfg.mythic.agent_id,
                     source=source,
-                    project=self.cfg.project,
+                    project_id=self.cfg.project_id,
                     timestamp=timestamp,
-                    expiration=expiration,
                     path=str(path),
                 )
 
@@ -665,7 +625,7 @@ class FileHandler:
         except (DatabaseError, PermanentMythicError):
             raise
         except FileTooLargeError as e:
-            logger.warning(f"Skipping uploading file '{file_name}' (UUID: {agent_file_id}): {e}")
+            logger.warning(f"Skipping uploading file (UUID: {agent_file_id}): {type(e).__name__}")
             self._mark_processed(agent_file_id)
         except FileUnavailableError:
             refreshed = await self._refresh_pending([{"id": file_id, "uuid": agent_file_id}])
@@ -678,7 +638,7 @@ class FileHandler:
             else:
                 logger.warning("Mythic file %s was not available; metadata will be retried", agent_file_id)
         except Exception as e:
-            logger.exception(f"Error processing file {file_meta.get('id')}: {str(e)}")
+            logger.exception(f"Error processing file {file_meta.get('id')}: {type(e).__name__}")
 
 
 # class FileBrowserHandler:
@@ -703,19 +663,16 @@ class FileHandler:
 #         self.db = db
 #         self.config = config
 
-#     def _convert_timestamp(self, timestamp: str, days_to_add: int = 0) -> str:
+#     def _convert_timestamp(self, timestamp: str) -> str:
 #         """Convert timestamp to a standard format.
 
 #         Args:
 #             timestamp: Input timestamp string
-#             days_to_add: Optional number of days to add
 
 #         Returns:
 #             Formatted timestamp string
 #         """
 #         dt = datetime.strptime(timestamp, "%Y-%m-%dT%H:%M:%S.%f")
-#         if days_to_add:
-#             dt += timedelta(days=days_to_add)
 #         return dt.strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 #     def _convert_epoch_timestamp(self, epoch_ms: int) -> str:
@@ -743,7 +700,6 @@ class FileHandler:
 #             "agent_type": "mythic",
 #             "automated": True,
 #             "data_type": "file_information",
-#             "expiration": self._convert_timestamp(file_data["timestamp"], self.config.nemesis.expiration_days),
 #             "source": file_data["host"],
 #             "project": file_data["task"]["callback"]["operation"]["name"],
 #             "timestamp": self._convert_timestamp(file_data["timestamp"]),

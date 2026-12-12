@@ -22,6 +22,8 @@ from nemesis_dpapi.keys import (
 )
 from nemesis_dpapi.manager import DpapiManager
 
+PROJECT_A = UUID("00000000-0000-0000-0000-00000000000a")
+
 password = "Qwerty12345"
 ntlm_hash = "abd9ffb762c86b26ef4ce5c81b0dd37f"
 ntlm_bytes = bytes.fromhex(ntlm_hash)
@@ -614,7 +616,7 @@ class TestDomainBackupKey:
         )
 
         manager = DpapiManager(storage_backend="memory", auto_decrypt=True)
-        await manager.upsert_domain_backup_key(backup_key, project="proj-a")
+        await manager.upsert_domain_backup_key(backup_key, project_id=PROJECT_A)
 
         await manager.upsert_masterkey(
             MasterKey(
@@ -623,12 +625,12 @@ class TestDomainBackupKey:
                 plaintext_key=decrypted_masterkey.plaintext_key,
                 plaintext_key_sha1=decrypted_masterkey.plaintext_key_sha1,
             ),
-            project="proj-a",
+            project_id=PROJECT_A,
         )
 
         assert blob.masterkey_guid == masterkey_file.masterkey_guid
 
-        decrypted = await manager.decrypt_blob(blob, project="proj-a")
+        decrypted = await manager.decrypt_blob(blob, project_id=PROJECT_A)
         assert decrypted == b"This is a test."  # Adjusted expected value
 
     def test_decrypt_masterkey_file_no_domain_key(self):

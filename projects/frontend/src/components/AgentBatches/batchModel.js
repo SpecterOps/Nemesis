@@ -15,7 +15,7 @@
  * @property {string} id
  * @property {string} agent_name
  * @property {string} started_by
- * @property {string} project
+ * @property {string} project_id the id of the project it runs in
  * @property {Record<string, unknown>} selection
  * @property {number} total runs created
  * @property {BatchStatus} status computed on read
@@ -51,7 +51,7 @@
  * What a dry run answers (200).
  * @typedef {object} BatchPreview
  * @property {string} agent
- * @property {string} project
+ * @property {string} project_id the id of the project it runs in
  * @property {number} matched
  * @property {number} skipped_done
  * @property {number} not_visible
@@ -61,7 +61,7 @@
  * @property {WorstCase} worst_case
  */
 
-/** What creating answered (201). @typedef {{ batch_id: string, agent: string, project: string, total: number, status: BatchStatus }} BatchCreated */
+/** What creating answered (201). @typedef {{ batch_id: string, agent: string, project_id: string, total: number, status: BatchStatus }} BatchCreated */
 
 /** The batch statuses a filter offers. @type {readonly BatchStatus[]} */
 export const BATCH_STATUSES = ['running', 'stopped', 'completed', 'cancelled'];

@@ -75,7 +75,7 @@ class TestBasicAnalysisBenchmarks:
             "path": "/test/path/sample.txt",
             "agent_id": "test-agent",
             "source": "test",
-            "project": "test-project",
+            "project_id": "00000000-0000-0000-0000-000000000001",
         }
 
         # Verify setup works
@@ -106,7 +106,7 @@ class TestBasicAnalysisBenchmarks:
             "path": "/test/path/sample.json",
             "agent_id": "test-agent",
             "source": "test",
-            "project": "test-project",
+            "project_id": "00000000-0000-0000-0000-000000000001",
         }
 
         # Verify setup works
@@ -131,7 +131,7 @@ class TestBasicAnalysisBenchmarks:
             "path": "/test/path/sample.zip",
             "agent_id": "test-agent",
             "source": "test",
-            "project": "test-project",
+            "project_id": "00000000-0000-0000-0000-000000000001",
         }
 
         # Verify setup works
@@ -171,7 +171,7 @@ class TestBasicAnalysisBenchmarks:
             "path": f"/test/path/test_{file_size_kb}kb.bin",
             "agent_id": "test-agent",
             "source": "test",
-            "project": "test-project",
+            "project_id": "00000000-0000-0000-0000-000000000001",
         }
 
         # Add context info
@@ -203,7 +203,7 @@ class TestBasicAnalysisBenchmarks:
                     "path": f"/test/path/sample_{i}.txt",
                     "agent_id": "test-agent",
                     "source": "test",
-                    "project": "test-project",
+                    "project_id": "00000000-0000-0000-0000-000000000001",
                 }
                 result = process_basic_analysis(str(fixture_path), file_dict)
                 results.append(result)
@@ -301,7 +301,7 @@ class TestBasicAnalysisBenchmarks:
             "path": f"/test/path/{fixture_name}",
             "agent_id": "test-agent",
             "source": "test",
-            "project": "test-project",
+            "project_id": "00000000-0000-0000-0000-000000000001",
         }
 
         # Add context info
@@ -332,9 +332,8 @@ class TestBasicAnalysisBenchmarks:
             "path": "/test/path/sample.txt",
             "agent_id": "test-agent",
             "source": "test-source",
-            "project": "test-project",
+            "project_id": "00000000-0000-0000-0000-000000000001",
             "timestamp": datetime.now(UTC).isoformat(),
-            "expiration": datetime.now(UTC).isoformat(),
             "originating_object_id": str(uuid4()),
             "originating_container_id": str(uuid4()),
             "nesting_level": 0,

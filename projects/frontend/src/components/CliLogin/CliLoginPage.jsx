@@ -19,7 +19,7 @@ const panel = 'max-w-xl mx-auto m-2 rounded-lg border border-gray-200 dark:borde
  */
 const CliLoginPage = () => {
   const { search } = useLocation();
-  const { can } = useAuth();
+  const { canSystem } = useAuth();
   const user = useCurrentUser();
   const request = parseCliRequest(search);
   const [state, setState] = useState(
@@ -28,7 +28,7 @@ const CliLoginPage = () => {
   const [code, setCode] = useState('');
   const [error, setError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
   const challenge = 'challenge' in request ? request.challenge : null;
-  const mayAllow = can('tokens:Manage');
+  const mayAllow = canSystem('tokens:Manage');
 
   // Was this request allowed already (a reload, or the address opened again)? Unsure, offer it: web-api refuses a
   // second code for the same challenge anyway.

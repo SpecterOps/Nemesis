@@ -409,7 +409,6 @@ def test_dev_and_debug_files_add_only_the_dev_host_network():
 DOCKER = shutil.which("docker")
 PLACEHOLDERS = {
     "DAPR_API_TOKEN": "t",
-    "CHATBOT_DB_PASSWORD": "c",
     "POSTGRES_USER": "u",
     "POSTGRES_PASSWORD": "p",
     "RABBITMQ_USER": "u",
@@ -449,14 +448,26 @@ def _resolved(tmp_path: Path, *args: str, seaweedfs: bool = True) -> dict:
     derived = {**envfile.s3_service_keys("seaweedfs", "a", "s"), "S3_PROXY_URL": "", "DAPR_TRUST_ANCHORS": "anchors"}
     settings = {**PLACEHOLDERS, **derived}
     env_file.write_text("\n".join(example) + "\n" + "".join(f"{k}={v}\n" for k, v in settings.items()))
-    proc = subprocess.run(
-        [DOCKER, "compose", "--env-file", str(env_file), *args, "config", "--format", "json"],
-        cwd=REPO, capture_output=True, text=True, check=False, env={"PATH": "/usr/bin:/bin:/usr/local/bin"},
-    )  # fmt: skip
+
+    def config(*profiles: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [DOCKER, "compose", "--env-file", str(env_file), *args, *profiles, "config", "--format", "json"],
+            cwd=REPO, capture_output=True, text=True, check=False, env={"PATH": "/usr/bin:/bin:/usr/local/bin"},
+        )  # fmt: skip
+
+    proc = config()
     if proc.returncode != 0 and "is not a docker command" in proc.stderr:
         pytest.skip("docker compose unavailable")
+    base_images = False
+    if proc.returncode != 0 and "as additional contexts" in proc.stderr:
+        # An older Compose resolves the python base images' build contexts (compose.base.yaml) only with their profile
+        proc, base_images = config("--profile", "build-only"), True
     assert proc.returncode == 0, proc.stderr
-    return json.loads(proc.stdout)
+    resolved = json.loads(proc.stdout)
+    if base_images:  # built, never run: they and the default network they bring are not what the tests check
+        resolved["services"] = {n: s for n, s in resolved["services"].items() if not n.startswith("python-base-")}
+        resolved["networks"].pop("default", None)
+    return resolved
 
 
 @pytest.mark.skipif(DOCKER is None, reason="docker unavailable")
@@ -500,7 +511,7 @@ def test_the_dev_idp_file_only_changes_web_api(tmp_path):
     env = web_api["environment"]
     assert env["OIDC_ISSUER_URL"] == "http://idp.nemesis.test:8180/realms/nemesis-dev"
     assert (env["OIDC_CLIENT_ID"], env["OIDC_PROXY_URL"]) == ("nemesis", "")
-    assert set(json.loads(env["OIDC_GROUP_ROLE_MAP"]).values()) == {"Admin", "Manager", "Operator"}
+    assert env["OIDC_DEFAULT_ROLE"] == "Operator" and "OIDC_GROUP_ROLE_MAP" not in env
     for name, svc in config["services"].items():
         if name != "web-api":
             assert svc == plain["services"][name], name

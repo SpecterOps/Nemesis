@@ -5,6 +5,7 @@ import ssl as ssl_module
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import UUID
 
 import aiohttp
 import pytest
@@ -40,11 +41,11 @@ def _make_settings(
 
     return Settings(
         project="TEST-PROJECT",
+        project_id=UUID("6d4f2c1e-8b3a-4f5d-9e7c-1a2b3c4d5e6f"),
         mythic=MythicConfig(url=mythic_url, credential=mythic_cred, agent_id=mythic_agent_id),
         nemesis=NemesisConfig(
             url=nemesis_url,
             credential=nemesis_cred,
-            expiration_days=100,
             max_file_size=1_000_000_000,
         ),
         db=DatabaseConfig(path="/tmp/test_mythic_sync.db"),
@@ -312,10 +313,19 @@ class TestSyncServiceRun:
         svc.initialize_handlers = MagicMock(
             side_effect=lambda: setattr(svc, "file_handler", SimpleNamespace(subscribe=subscribe))
         )
-        with pytest.raises(asyncio.CancelledError):
+
+        async def resolve(_client, project, **_kwargs):
+            events.append(f"project {project}")
+            return UUID("6d4f2c1e-8b3a-4f5d-9e7c-1a2b3c4d5e6f")
+
+        with (
+            patch("nemesis_cli.mythic_connector.sync.resolve_project", side_effect=resolve),
+            pytest.raises(asyncio.CancelledError),
+        ):
             await svc.run()
         assert client.__aexit__.await_count == 1
-        assert events == ["preflight", "database", "mythic", "subscribe"]
+        assert events == ["preflight", "project TEST-PROJECT", "database", "mythic", "subscribe"]
+        assert svc.cfg.project_id == UUID("6d4f2c1e-8b3a-4f5d-9e7c-1a2b3c4d5e6f")
         client.get_health.assert_awaited_once_with(timeout=30)
 
     @pytest.mark.asyncio
@@ -386,7 +396,10 @@ class TestSyncServiceRun:
             side_effect=lambda: setattr(svc, "file_handler", SimpleNamespace(subscribe=subscribe))
         )
 
-        with pytest.raises(ValueError, match="bad persisted state"):
+        with (
+            patch("nemesis_cli.mythic_connector.sync.resolve_project", new_callable=AsyncMock),
+            pytest.raises(ValueError, match="bad persisted state"),
+        ):
             await svc.run()
 
         assert events == ["database", "mythic", "subscribe"]
@@ -472,7 +485,6 @@ nemesis:
   url: "https://nemesis.local:7443/"
   credential:
     token: "nem_token"
-  expiration_days: 100
   max_file_size: 1000000000
 
 db:
@@ -507,7 +519,6 @@ nemesis:
   url: "https://nemesis.local:7443/"
   credential:
     token: "nem_token"
-  expiration_days: 100
   max_file_size: 1000000000
 
 db:
@@ -530,7 +541,6 @@ networking:
         assert cfg.nemesis.url.hostname == "nemesis.local"
         assert cfg.nemesis.url.port == 7443
         assert cfg.nemesis.credential.token == "nem_..."  # a placeholder: tokens are created in the web interface
-        assert cfg.nemesis.expiration_days == 100
         assert cfg.nemesis.max_file_size == 1_000_000_000
 
     def test_db_section(self):

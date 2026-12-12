@@ -4,12 +4,14 @@ import sqlite3
 from contextlib import closing
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from chromium import history
 
-FILE = SimpleNamespace(object_id=str(uuid4()), agent_id="a", source="host://ws01", project="p")
+PROJECT_A = UUID("00000000-0000-0000-0000-00000000000a")
+
+FILE = SimpleNamespace(object_id=str(uuid4()), agent_id="a", source="host://ws01", project_id=PROJECT_A)
 
 
 def make_history(path, with_chains: bool = True, chains_as_view: bool = False) -> str:

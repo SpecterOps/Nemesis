@@ -9,7 +9,6 @@ import { useNavigate } from 'react-router-dom';
 import { Button, inputClass, labelClass } from '@/components/Access/shared';
 import ErrorNotice from '@/components/shared/ErrorNotice';
 import Dialog from '@/components/ui/dialog';
-import { useAuth } from '@/contexts/AuthContext';
 import { useUser } from '@/contexts/UserContext';
 import { useFeatures } from '@/hooks/useFeatures';
 import { apiJson } from '@/utils/api';
@@ -54,12 +53,12 @@ const TextField = ({ id, label, value, onChange, placeholder }) => (
   </div>
 );
 
-/** @param {{ preview: BatchPreview }} props */
-const PreviewView = ({ preview }) => (
+/** @param {{ preview: BatchPreview, projectName: string }} props */
+const PreviewView = ({ preview, projectName }) => (
   <section aria-label="Preview" className="rounded-md border border-gray-200 dark:border-gray-700 p-3 text-sm space-y-1 text-gray-800 dark:text-gray-200">
     <p>
       <strong>{preview.would_create.toLocaleString()}</strong> {preview.would_create === 1 ? 'run' : 'runs'} would be created in
-      project {preview.project}.
+      project {projectName || preview.project_id}.
     </p>
     <ul className="list-disc pl-5 text-gray-600 dark:text-gray-400">
       <li>{preview.matched.toLocaleString()} matched</li>
@@ -87,7 +86,7 @@ const PreviewView = ({ preview }) => (
  */
 const DialogBody = ({ inputKind, initial, onClose }) => {
   const navigate = useNavigate();
-  const { can } = useAuth();
+  const { can, projectName } = useUser();
   const [views, setViews] = useState(/** @type {DefinitionView[] | null} */ (null));
   const [loadError, setLoadError] = useState(/** @type {Failure | null} */ (null));
   const [agent, setAgent] = useState('');
@@ -253,7 +252,7 @@ const DialogBody = ({ inputKind, initial, onClose }) => {
       )}
 
       {actionError && <ErrorNotice message={actionError.message} details={actionError.details} onDismiss={() => setActionError(null)} />}
-      {previewed && <PreviewView preview={previewed} />}
+      {previewed && <PreviewView preview={previewed} projectName={projectName} />}
 
       <div className="flex justify-end gap-2">
         <Button onClick={onClose}>Cancel</Button>
@@ -271,22 +270,21 @@ const DialogBody = ({ inputKind, initial, onClose }) => {
  * @param {{ open: boolean, onClose: () => void, inputKind: BatchInputKind, initial: InitialSelection }} props
  */
 const RunAgentDialog = ({ open, onClose, inputKind, initial }) => (
-  <Dialog open={open} onOpenChange={(next) => !next && onClose()} className="w-[40rem] max-h-[90vh] overflow-y-auto">
+  <Dialog open={open} onOpenChange={(next) => !next && onClose()} size="lg">
     <DialogBody inputKind={inputKind} initial={initial} onClose={onClose} />
   </Dialog>
 );
 
 /**
  * A button that opens the dialog, shown only when a batch could be started: the LLM services are deployed, the user
- * holds agents:Run and a project is active. The selection is taken when the dialog opens.
+ * may run agents in the active project (assistants:RunAnalysis or assistants:RunTriage). The selection is taken when the dialog opens.
  * @param {{ inputKind: BatchInputKind, initial: InitialSelection, label?: string, className?: string }} props
  */
 export const RunAgentButton = ({ inputKind, initial, label = 'Run agent on...', className = '' }) => {
   const [features] = useFeatures();
-  const { can } = useAuth();
-  const { project } = useUser();
+  const { canAny, projectId } = useUser();
   const [snapshot, setSnapshot] = useState(/** @type {InitialSelection | null} */ (null));
-  if (!features.llm || !can('agents:Run') || !project) return null;
+  if (!features.llm || !canAny('assistants:RunAnalysis', 'assistants:RunTriage') || !projectId) return null;
   return (
     <>
       <Button size="sm" icon={Play} className={className} onClick={() => setSnapshot(initial)}>{label}</Button>

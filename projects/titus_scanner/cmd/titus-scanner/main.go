@@ -15,7 +15,9 @@ import (
 	"github.com/praetorian-inc/titus"
 	"github.com/specterops/nemesis/titus-scanner/internal/config"
 	"github.com/specterops/nemesis/titus-scanner/internal/handler"
+	"github.com/specterops/nemesis/titus-scanner/internal/logsafe"
 	"github.com/specterops/nemesis/titus-scanner/internal/models"
+	"github.com/specterops/nemesis/titus-scanner/internal/objectkeys"
 	"github.com/specterops/nemesis/titus-scanner/internal/rules"
 	s3client "github.com/specterops/nemesis/titus-scanner/internal/s3client"
 	"github.com/specterops/nemesis/titus-scanner/internal/scanner"
@@ -31,7 +33,7 @@ func main() {
 	// Secret validation reaches the internet only through the egress proxy; set it up before any HTTP client runs
 	proxied, err := config.ApplyValidationProxy(cfg, os.Setenv)
 	if err != nil {
-		slog.Error("Invalid validation proxy configuration", "error", err)
+		slog.Error("Invalid validation proxy configuration", "error_class", logsafe.ErrorClass(err))
 		os.Exit(1)
 	}
 	if proxied {
@@ -58,7 +60,7 @@ func main() {
 	// Load all rules (builtin + custom, minus disabled)
 	allRules, err := rules.LoadRules(cfg.CustomRulesDir, cfg.DisabledRules)
 	if err != nil {
-		slog.Error("Failed to load rules", "error", err)
+		slog.Error("Failed to load rules", "error_class", logsafe.ErrorClass(err))
 		os.Exit(1)
 	}
 	ruleCount := len(allRules)
@@ -67,11 +69,17 @@ func main() {
 	// Create a pool of scanner instances — one per concurrent slot.
 	// The Titus PortableRegexpMatcher is NOT safe for concurrent use,
 	// so each goroutine must get its own scanner instance.
-	valCfg := rules.ValidationConfig{
+	// One validation engine for every scanner; nil when validation is off for the deployment. It runs only for the
+	// messages of projects whose secret validation switch is on (their validate_secrets flag).
+	var validationEngine scanner.MatchValidator
+	if engine := rules.NewValidationEngine(rules.ValidationConfig{
 		EnableValidation:  cfg.EnableValidation,
 		ValidationWorkers: cfg.ValidationWorkers,
+	}); engine != nil {
+		validationEngine = engine
 	}
 	scannerOpts := scanner.Options{
+		Validator:             validationEngine,
 		SnippetLength:         cfg.SnippetLength,
 		MaxFileSizeMB:         cfg.MaxFileSizeMB,
 		MaxMatchesPerFile:     cfg.MaxMatchesPerFile,
@@ -81,10 +89,10 @@ func main() {
 		ExtractMaxDepth:       cfg.ExtractMaxDepth,
 	}
 	scannerPool, err := scanner.NewPool(cfg.MaxConcurrentFiles, scannerOpts, func() (*titus.Scanner, error) {
-		return rules.CreateScanner(allRules, valCfg)
+		return rules.CreateScanner(allRules)
 	})
 	if err != nil {
-		slog.Error("Failed to create scanner pool", "error", err)
+		slog.Error("Failed to create scanner pool", "error_class", logsafe.ErrorClass(err))
 		os.Exit(1)
 	}
 	defer scannerPool.Close()
@@ -100,14 +108,22 @@ func main() {
 		ProxyURL:  cfg.S3ProxyURL,
 	})
 	if err != nil {
-		slog.Error("Failed to initialize S3 client", "error", err)
+		slog.Error("Failed to initialize S3 client", "error_class", logsafe.ErrorClass(err))
 		os.Exit(1)
 	}
 	slog.Info("S3 client initialized", "endpoint", cfg.S3Endpoint, "bucket", cfg.S3Bucket,
 		"via_proxy", cfg.S3ProxyURL != "")
 
+	// Downloads left by a crash: every project's scratch directory goes
+	if err := s3client.RemoveScratch(s3client.ScratchRoot); err != nil {
+		slog.Warn("Could not clear the scratch directory", "error_class", logsafe.ErrorClass(err))
+	}
+
+	// Each project's objects are encrypted with its own key, which web-api hands out through Dapr
+	keys := objectkeys.New(cfg.DaprHTTPPort, cfg.DaprAPIToken)
+
 	// Create the HTTP handler
-	h := handler.New(cfg, scannerPool, mc)
+	h := handler.New(cfg, scannerPool, mc, keys)
 
 	// Set up HTTP routes
 	mux := http.NewServeMux()
@@ -129,7 +145,7 @@ func main() {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if err := json.NewEncoder(w).Encode(subscriptions); err != nil {
-			slog.Error("Failed to encode subscription response", "error", err)
+			slog.Error("Failed to encode subscription response", "error_class", logsafe.ErrorClass(err))
 			http.Error(w, "internal error", http.StatusInternalServerError)
 		}
 	})
@@ -157,7 +173,7 @@ func main() {
 	go func() {
 		slog.Info("HTTP server listening", "addr", server.Addr)
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			slog.Error("HTTP server error", "error", err)
+			slog.Error("HTTP server error", "error_class", logsafe.ErrorClass(err))
 			os.Exit(1)
 		}
 	}()
@@ -173,7 +189,7 @@ func main() {
 	defer cancel()
 
 	if err := server.Shutdown(ctx); err != nil {
-		slog.Error("Server forced to shutdown", "error", err)
+		slog.Error("Server forced to shutdown", "error_class", logsafe.ErrorClass(err))
 		os.Exit(1)
 	}
 

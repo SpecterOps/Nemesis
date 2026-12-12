@@ -23,7 +23,6 @@ def test_settings_match_compose_and_helm():
         code_only={
             "LLM_EMAIL": "the LiteLLM user the agents act as",
             "DAPR_STATE_STORE": "the Dapr component's name",
-            "MCP_STARTUP_TIMEOUT": "tuning knob: set through a compose override",
             "AGENT_MAX_TEXT_BYTES": "tuning knob: set through a compose override",
             "AGENT_WORKER_ID": "each replica's own name (hostname and pid), never one value for all",
         },

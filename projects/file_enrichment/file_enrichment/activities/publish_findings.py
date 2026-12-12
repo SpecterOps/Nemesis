@@ -68,7 +68,7 @@ async def publish_alerts_for_findings(
     client = global_vars.get_dapr_client()
     file_path = file_enriched.path or "UNKNOWN"
     for row in findings:
-        alert = finding_alert(row, file_enriched.object_id, file_path)
+        alert = finding_alert(row, file_enriched.object_id, file_enriched.project_id, file_path)
         try:
             await client.publish_event(
                 pubsub_name=ALERTING_PUBSUB,
@@ -81,7 +81,7 @@ async def publish_alerts_for_findings(
             async with global_vars.asyncpg_pool.acquire() as conn:
                 await conn.execute("UPDATE findings SET alerted_at = NULL WHERE finding_id = $1", row["finding_id"])
             raise
-        logger.debug("Published finding alert", finding_id=alert.finding_id, finding_name=alert.finding_name)
+        logger.debug("Published finding alert", finding_id=alert.finding_id)
 
 
 @workflow_activity

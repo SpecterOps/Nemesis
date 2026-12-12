@@ -59,11 +59,11 @@ def _clean(value: Any) -> Any:
     return sanitize_for_jsonb_report(value)[0]
 
 
-def _file_project(object_id: UUID) -> str | None:
+def _file_project(object_id: UUID) -> UUID | None:
     """The project of the file OBJECT_ID, looked up as the caller (blocking): None when it doesn't exist or is in a
     project the caller can't see."""
     with read_connection() as conn:
-        row = conn.execute("SELECT project FROM files_enriched WHERE object_id = %s", (object_id,)).fetchone()
+        row = conn.execute("SELECT project_id FROM files_enriched WHERE object_id = %s", (object_id,)).fetchone()
     return row[0] if row is not None else None
 
 
@@ -105,8 +105,8 @@ async def prepare(
     if details_size > cap:
         raise ToolError(f"details is {details_size} characters of JSON, over this server's limit of {cap}.")
 
-    project = await asyncio.to_thread(_file_project, oid)
-    if project is None:
+    project_id = await asyncio.to_thread(_file_project, oid)
+    if project_id is None:
         raise ToolError(f"Unknown object_id: {oid}")
     return Prepared(
         {
@@ -117,7 +117,7 @@ async def prepare(
             "summary": _clean(summary),
             "details": _clean(details),
         },
-        project,
+        project_id,
         f"Raise a {category} finding (severity {severity}) on file {oid}",
     )
 

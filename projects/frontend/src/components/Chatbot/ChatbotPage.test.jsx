@@ -9,12 +9,18 @@ import { apiFetch } from '@/utils/api';
 import ChatbotPage from './ChatbotPage';
 
 vi.mock('@/utils/api', async (importOriginal) => ({ ...(await importOriginal()), apiFetch: vi.fn() }));
+const me = vi.hoisted(() => ({
+  activeProject: /** @type {{ assistants_missing: string[] } | undefined} */ ({ assistants_missing: [] }),
+  canSystem: (/** @type {string[]} */ ...names) => names.every((n) => ['settings:Manage', 'system:Read'].includes(n)),
+}));
+vi.mock('@/contexts/UserContext', () => ({ useUser: () => me }));
 
 /** The signal of the last reply request, once one is made */
 let replySignal = /** @type {AbortSignal | null} */ (null);
 
 beforeEach(() => {
   localStorage.clear();
+  me.activeProject = { assistants_missing: [] };
   // The stub serves no spend data or prompt; the page logs that and carries on
   vi.spyOn(console, 'error').mockImplementation(() => {});
   replySignal = null;
@@ -75,5 +81,21 @@ describe('a reply that fails', () => {
     const alert = await screen.findByRole('alert');
     assert.match(alert.textContent ?? '', /Couldn't get an answer from the chatbot\. The LLM service is not running\./);
     assert.match(alert.textContent ?? '', /ConnectError: litellm:4000/);
+  });
+});
+
+describe('what the chatbot can read', () => {
+  it('warns before a conversation that the answers leave out what the user can\'t read', () => {
+    me.activeProject = { assistants_missing: ['credentials:ViewDpapi', 'findings:List'] };
+    render(<ChatbotPage />);
+    const note = screen.getByRole('note', { name: 'Limited results' });
+    assert.match(note.textContent ?? '', /The chatbot can read only what you can, so results will be limited/);
+    assert.match(note.textContent ?? '', /view DPAPI data \(credentials:ViewDpapi\)/);
+    assert.match(note.textContent ?? '', /list findings \(findings:List\)/);
+  });
+
+  it('says nothing when the user can read everything it reads', () => {
+    render(<ChatbotPage />);
+    assert.equal(screen.queryByRole('note', { name: 'Limited results' }), null);
   });
 });

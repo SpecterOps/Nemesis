@@ -1,5 +1,5 @@
 // The agent batches: every batch the caller may see (the active project's), newest first, with filters and paging. A
-// row opens the batch (AgentBatchDetail). Reached from the Agent Runs page; needs the LLM services and agents:Run
+// row opens the batch (AgentBatchDetail). Reached from the Agent Runs page; needs the LLM services and a permission to run agents in the active project
 // (App.jsx); the server filters.
 import { Layers, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';

@@ -6,6 +6,7 @@ import asyncio
 from uuid import UUID
 
 import httpx
+import psycopg
 import pytest
 from agents import hooks, runs, task_io
 from agents.definitions import AgentDefinition
@@ -14,11 +15,17 @@ from agents.runner import Runner
 from agents.worker import Worker
 from pg_support import (
     DSN,
+    EVERYTHING,
     PROJECT_A,
     PROJECT_B,
+    add_account,
+    add_role,
+    close_project,
     connect,
     definition,
+    grant,
     needs_postgres,
+    revoke,
     settings,
     store_definition,
 )
@@ -32,7 +39,7 @@ pytestmark = [needs_postgres, pytest.mark.asyncio]
 # --- the worker running runs through the runner ---
 
 
-async def queue_run(conn, defn: AgentDefinition, principal_user_id: UUID, *, project=None, **fields):
+async def queue_run(conn, defn: AgentDefinition, principal_user_id: UUID, *, project_id=PROJECT_A, **fields):
     return (
         await runs.create_run(
             conn,
@@ -40,8 +47,8 @@ async def queue_run(conn, defn: AgentDefinition, principal_user_id: UUID, *, pro
             settings(),
             started_by="agents-test-x",
             principal_user_id=principal_user_id,
-            token_projects=None,
-            project=project,
+            token_project_ids=fields.pop("token_project_ids", None),
+            project_id=project_id,
             input=fields.pop("input", {}),
             **fields,
         )
@@ -68,20 +75,61 @@ async def row(conn, run_id):
 async def test_a_refused_run_ends_internal_with_no_retry_and_no_model_call(world, reads):
     defn = await store_definition(world.conn, definition("summ", **FILE_AGENT))
     run_id = await queue_run(
-        world.conn, defn, world.alice, project=PROJECT_B, object_id=world.file_b, trigger_type="manual"
+        world.conn, defn, world.alice, project_id=PROJECT_B, object_id=world.file_b, trigger_type="manual"
     )
     model = Model()
     w = worker_for(runner_for(model))
     await run_to_end(w)
     status, attempt, kind, error, *_ = await row(world.conn, run_id)
     assert (status, attempt, kind) == ("failed", 1, "internal")  # not queued again: one attempt of two
-    assert "cannot see its file" in error
+    assert "lacks assistants:RunAnalysis, files:View in the run's project" in error
     assert (model.calls, reads) == (0, [])
+
+
+async def test_a_run_queued_before_its_project_closed_is_claimed_and_refused(world, reads):
+    """The schema fences only new rows of a closed project: a queued run there is still claimed, refused by the access
+    check and ended (an UPDATE), and no new run can be created there."""
+    defn = await store_definition(world.conn, definition("summ", **FILE_AGENT))
+    run_id = await queue_run(world.conn, defn, world.alice, object_id=world.file_a)
+    await close_project(world.conn, PROJECT_A)
+    model = Model()
+    await run_to_end(worker_for(runner_for(model)))
+    status, attempt, kind, error, *_ = await row(world.conn, run_id)
+    assert (status, attempt, kind) == ("failed", 1, "internal")
+    assert "the project is closed" in error
+    assert (model.calls, reads) == (0, [])
+    with pytest.raises(psycopg.Error) as refused:
+        await queue_run(world.conn, defn, world.alice, object_id=world.file_a)
+    assert refused.value.sqlstate == "NM001"
+
+
+async def test_a_grant_revoked_while_the_run_was_queued_refuses_it(world, reads):
+    defn = await store_definition(world.conn, definition("summ", **FILE_AGENT))
+    erin = await add_account(world.conn, "erin", kind="user")
+    grant_id = await grant(world.conn, erin, await add_role(world.conn, "erin-role", EVERYTHING), PROJECT_A)
+    run_id = await queue_run(world.conn, defn, erin, object_id=world.file_a)
+    await revoke(world.conn, grant_id)
+    model = Model()
+    await run_to_end(worker_for(runner_for(model)))
+    status, _, kind, error, *_ = await row(world.conn, run_id)
+    assert (status, kind, model.calls, reads) == ("failed", "internal", 0, [])
+    assert "lacks assistants:RunAnalysis" in error
+
+
+async def test_a_run_through_a_token_that_does_not_reach_its_project_is_refused(world, reads):
+    defn = await store_definition(world.conn, definition("summ", **FILE_AGENT))
+    run_id = await queue_run(
+        world.conn, defn, world.bob, project_id=PROJECT_B, object_id=world.file_b, token_project_ids=(PROJECT_A,)
+    )
+    model = Model()
+    await run_to_end(worker_for(runner_for(model)))
+    status, _, kind, _, *_ = await row(world.conn, run_id)
+    assert (status, kind, model.calls) == ("failed", "internal", 0)
 
 
 async def test_a_disabled_principal_ends_internal_with_no_retry(world, reads):
     defn = await store_definition(world.conn, definition("summ", **FILE_AGENT))
-    run_id = await queue_run(world.conn, defn, world.dave, project=PROJECT_A, object_id=world.file_a)
+    run_id = await queue_run(world.conn, defn, world.dave, project_id=PROJECT_A, object_id=world.file_a)
     model = Model()
     await run_to_end(worker_for(runner_for(model)))
     status, attempt, kind, error, *_ = await row(world.conn, run_id)
@@ -91,7 +139,7 @@ async def test_a_disabled_principal_ends_internal_with_no_retry(world, reads):
 
 async def test_a_run_succeeds_through_the_worker_and_records_output_and_usage(world, reads, stored):
     defn = await store_definition(world.conn, definition("text-summarizer", output_handler="transform", **FILE_AGENT))
-    run_id = await queue_run(world.conn, defn, world.alice, project=PROJECT_A, object_id=world.file_a)
+    run_id = await queue_run(world.conn, defn, world.alice, project_id=PROJECT_A, object_id=world.file_a)
     await run_to_end(worker_for(runner_for(Model(lambda n, info: "done"))))
     status, attempt, _, _, output, locked_by, usage = await row(world.conn, run_id)
     assert (status, attempt, output, locked_by) == ("succeeded", 1, "done", None)
@@ -106,7 +154,7 @@ async def test_a_handler_failure_through_the_worker_is_tool_and_not_retried(worl
 
     monkeypatch.setattr(task_io, "store_markdown_transform", broken)
     defn = await store_definition(world.conn, definition("text-summarizer", output_handler="transform", **FILE_AGENT))
-    run_id = await queue_run(world.conn, defn, world.alice, project=PROJECT_A, object_id=world.file_a)
+    run_id = await queue_run(world.conn, defn, world.alice, project_id=PROJECT_A, object_id=world.file_a)
     model = Model(lambda n, info: "done")
     await run_to_end(worker_for(runner_for(model)))
     status, attempt, kind, error, output, *_ = await row(world.conn, run_id)
@@ -116,7 +164,7 @@ async def test_a_handler_failure_through_the_worker_is_tool_and_not_retried(worl
 
 async def test_a_model_that_is_unavailable_is_retried_after_a_backoff(world, reads):
     defn = await store_definition(world.conn, definition("summ", **FILE_AGENT))
-    run_id = await queue_run(world.conn, defn, world.alice, project=PROJECT_A, object_id=world.file_a)
+    run_id = await queue_run(world.conn, defn, world.alice, project_id=PROJECT_A, object_id=world.file_a)
 
     def down(n, info):
         raise ModelHTTPError(503, "default", {"error": "overloaded"})
@@ -136,7 +184,7 @@ async def test_a_model_that_is_unavailable_is_retried_after_a_backoff(world, rea
 
 async def test_a_budget_refusal_ends_the_run_budget_exceeded_and_pauses_the_agent(world, reads):
     defn = await store_definition(world.conn, definition("summ", **FILE_AGENT))
-    run_id = await queue_run(world.conn, defn, world.alice, project=PROJECT_A, object_id=world.file_a)
+    run_id = await queue_run(world.conn, defn, world.alice, project_id=PROJECT_A, object_id=world.file_a)
     llm, seen = litellm_model(lambda n: httpx.Response(429, json=BUDGET_BODY))
     cfg_settings = settings()
     ctx = HookContext(connect=connect, conninfo=DSN or "", storage=object(), settings=cfg_settings)
@@ -150,7 +198,7 @@ async def test_a_budget_refusal_ends_the_run_budget_exceeded_and_pauses_the_agen
 
 async def test_cost_reported_by_litellm_reaches_the_spend_ledger(world, reads):
     defn = await store_definition(world.conn, definition("summ", **FILE_AGENT))
-    run_id = await queue_run(world.conn, defn, world.alice, project=PROJECT_A, object_id=world.file_a)
+    run_id = await queue_run(world.conn, defn, world.alice, project_id=PROJECT_A, object_id=world.file_a)
     cfg_settings = settings()
     ctx = HookContext(connect=connect, conninfo=DSN or "", storage=object(), settings=cfg_settings)
 

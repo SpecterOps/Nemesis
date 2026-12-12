@@ -43,7 +43,7 @@ There are no default passwords either: the passwords and secrets in `env.example
 
 Some Nemesis enrichments allow for (or require) configuration. See the [enrichment configuration](./enrichment_configuration.md) guide for details, for example to enable PII detection (which can be a performance hit).
 
-**NOTE:** Nemesis keeps files in its bundled SeaweedFS by default. To use an external S3-compatible store instead (AWS S3, MinIO, Ceph, R2, ...), set `STORAGE_BACKEND="s3"`, its `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET` (which must already exist) and its keys (`S3_ACCESS_KEY`, `S3_SECRET_KEY`) in `.env`, on a fresh deployment. See the "Object storage" section of `env.example`.
+**NOTE:** Nemesis keeps files in its bundled SeaweedFS by default. To use an external S3-compatible store instead (AWS S3, MinIO, Ceph, R2, ...), set `STORAGE_BACKEND="s3"`, its `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET` (which must already exist) and its keys (`S3_ACCESS_KEY`, `S3_SECRET_KEY`) in `.env`, on a fresh deployment. See the "Object storage" section of `env.example`. The store must support SSE-C (keys supplied by the client: Nemesis encrypts each project's files with its own key); AWS S3 accepts them only over HTTPS.
 
 **NOTE:** `NEMESIS_URL` is used to construct the appropriate absolute hyperlinks for findings and Apprise alerts. It does not affect the hosting of Nemesis itself. If using a hostname, a FQDN is preferred.
 
@@ -65,6 +65,9 @@ If you'd like to install the monitoring services and/or LLM agents use the assoc
 ```bash
 ./tools/nemesis-ctl.sh start prod --monitoring [--llm]
 ```
+
+To keep the settings in another file than `.env`, pass `--env-file PATH` (anywhere on the command line) to `start`, `stop` and `clean`, or set `NEMESIS_ENV_FILE=PATH`; the flag wins. A relative path is taken from the current directory, and the script uses that file in place of `.env` throughout (generated secrets are saved there, and `docker compose` gets it as `--env-file`).
+
 `nemesis-ctl.sh` effectively is a wrapper for `docker compose` commands and is in charge of pulling and starting the appropriate published Nemesis docker images. In general, we recommend people use `nemesis-ctl.sh` instead of manually invoking `docker compose`. For more complex deployment scenarios, see Nemesis's [Docker Compose documentation](docker_compose.md) to understand what `nemesis-ctl.sh` does underneath.
 
 ### Step 4: Access the Web Dashboard
@@ -122,3 +125,5 @@ To shutdown Nemesis, use the `nemesis-ctl.sh` script's `stop` or `clean` command
 ```bash
 ./tools/nemesis-ctl.sh clean prod --monitoring --llm
 ```
+
+`start`, `stop` and `clean` also take service names after the options to act on only those services (and their Dapr sidecars), e.g. `./tools/nemesis-ctl.sh stop prod web-api`; see [Acting on some services only](docker_compose.md#acting-on-some-services-only).

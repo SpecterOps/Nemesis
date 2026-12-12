@@ -11,14 +11,13 @@ spec:
     component: "nameformat"
     configuration:
       format: "{appid}:50050"
-  # The secrets API (what the app reads through its sidecar) is limited to these; components still
-  # resolve their own secretKeyRefs. Every other secret is refused.
+  # The secrets API (what the app reads through its sidecar) refuses every secret: alerting reads none (it logs in
+  # to the database as nemesis_alerting, with a password of its own). Components still resolve their own
+  # secretKeyRefs.
   secrets:
     scopes:
       - storeName: nemesis-secret-store
         defaultAccess: deny
-        allowedSecrets:
-          - HASURA_ADMIN_SECRET
   # Service invocation of alerting is refused unless the caller's certificate (Sentry, mTLS) names one of these
   # app IDs (k8s/helm/nemesis/templates/_helpers.tpl nemesis.daprInvokeCallers lists the same). Workflow and
   # actor calls are not affected.

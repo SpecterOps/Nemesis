@@ -64,7 +64,9 @@ type TitusResults struct {
 
 // TitusEnrichmentResult is what the scanner publishes for each scanned file.
 type TitusEnrichmentResult struct {
-	ObjectID   string         `json:"object_id"`
+	ObjectID string `json:"object_id"`
+	// ProjectID echoes the input's project id: every pub/sub message carries its project's id
+	ProjectID  string         `json:"project_id"`
 	ModuleName string         `json:"module_name"`
 	WorkflowID string         `json:"workflow_id"`
 	Results    TitusResults   `json:"results"`

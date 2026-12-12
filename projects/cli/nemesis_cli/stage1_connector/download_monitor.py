@@ -60,7 +60,7 @@ class OutflankDownloadMonitor:
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                logger.exception(f"Error processing download from queue: {e}")
+                logger.exception(f"Error processing download from queue: {type(e).__name__}")
             finally:
                 self.in_flight.discard(download.uid)
                 self.queue.task_done()
@@ -91,7 +91,7 @@ class OutflankDownloadMonitor:
 
             self.in_flight.add(download.uid)
             await self.queue.put((download, implant))
-            logger.info(f"Queued download for processing. ID: {download.uid}. Path: {download.path}")
+            logger.info(f"Queued download for processing. ID: {download.uid}")
 
     async def get_downloads(self):
         """Check for new downloads and add them to queue"""
@@ -101,7 +101,7 @@ class OutflankDownloadMonitor:
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                logger.exception(f"Error checking downloads: {e}")
+                logger.exception(f"Error checking downloads: {type(e).__name__}")
 
             await asyncio.sleep(self.polling_interval)
 

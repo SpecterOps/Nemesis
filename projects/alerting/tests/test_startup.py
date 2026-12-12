@@ -12,7 +12,7 @@ from common.models import Alert, CloudEvent
 
 @pytest.fixture
 def fresh(monkeypatch):
-    """New settings event and background task set; Hasura and agents calls replaced by controllable fakes."""
+    """New settings event and background task set; database and agents calls replaced by controllable fakes."""
     monkeypatch.setattr(alerting_main, "settings_loaded", asyncio.Event())
     monkeypatch.setattr(alerting_main, "background_tasks", set())
     gate = asyncio.Event()
@@ -23,10 +23,9 @@ def fresh(monkeypatch):
     async def never():
         await asyncio.sleep(3600)
 
-    monkeypatch.setattr(alerting_main, "load_hasura_admin_secret", AsyncMock())
     monkeypatch.setattr(alerting_main, "load_alert_settings", slow_settings)
-    monkeypatch.setattr(alerting_main, "handle_alert_settings_subscription", never)
-    monkeypatch.setattr(alerting_main, "handle_feedback_subscription", never)
+    monkeypatch.setattr(alerting_main, "poll_alert_settings", never)
+    monkeypatch.setattr(alerting_main, "poll_feedback", never)
     monkeypatch.setattr(alerting_main, "watch_llm_availability", AsyncMock())
     yield gate
     for task in list(alerting_main.background_tasks):
@@ -35,7 +34,7 @@ def fresh(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_lifespan_does_not_wait_for_settings_or_agents(fresh):
-    """Hasura (settings) never answers here: startup must still complete at once."""
+    """The database (settings) never answers here: startup must still complete at once."""
     async with asyncio.timeout(1):
         async with alerting_main.lifespan(alerting_main.app):
             assert not alerting_main.settings_loaded.is_set()
@@ -81,8 +80,7 @@ async def test_settings_wait_is_bounded(monkeypatch):
 async def test_failed_settings_load_still_releases_alerts(monkeypatch):
     monkeypatch.setattr(alerting_main, "settings_loaded", asyncio.Event())
     monkeypatch.setattr(alerting_main, "background_tasks", set())
-    monkeypatch.setattr(alerting_main, "load_hasura_admin_secret", AsyncMock())
-    monkeypatch.setattr(alerting_main, "load_alert_settings", AsyncMock(side_effect=RuntimeError("hasura down")))
+    monkeypatch.setattr(alerting_main, "load_alert_settings", AsyncMock(side_effect=RuntimeError("database down")))
     with pytest.raises(RuntimeError):
         await alerting_main.start_background_services()
     assert alerting_main.settings_loaded.is_set()
@@ -96,7 +94,7 @@ async def test_llm_watch_starts_triage_once_agents_appears(monkeypatch):
     monkeypatch.setattr(alerting_main, "LLM_STATUS_TTL_SECONDS", 0)
     monkeypatch.setattr(alerting_main, "background_tasks", set())
     triage = AsyncMock()
-    monkeypatch.setattr(alerting_main, "handle_findings_triage_subscription", triage)
+    monkeypatch.setattr(alerting_main, "poll_triaged_findings", triage)
     monkeypatch.setattr(alerting_main, "llm_enabled", False)
 
     watch = asyncio.create_task(alerting_main.watch_llm_availability())
@@ -113,7 +111,7 @@ async def test_llm_watch_starts_triage_once_agents_appears(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("value", "watched"), [("enabled", True), ("disabled", False), ("", False)])
 async def test_llm_watch_only_with_the_llm_services(fresh, monkeypatch, value, watched):
-    """Without the LLM services (no --llm) alerting neither probes the agents nor subscribes to their triage."""
+    """Without the LLM services (no --llm) alerting neither probes the agents nor looks for their triage results."""
     monkeypatch.setenv("NEMESIS_LLM", value)
     fresh.set()  # the settings load at once
     await alerting_main.start_background_services()

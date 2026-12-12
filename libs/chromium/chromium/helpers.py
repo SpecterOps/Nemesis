@@ -5,6 +5,7 @@ import re
 import sqlite3
 import struct
 from datetime import UTC, datetime, timedelta
+from uuid import UUID
 
 import asyncpg
 from common.logger import get_logger
@@ -245,7 +246,7 @@ def detect_encryption_type(encrypted_value: bytes) -> tuple[str, str | None]:
 
 
 async def get_state_key_id(
-    source: str, username: str | None, browser: str, asyncpg_pool: asyncpg.Pool, *, project: str
+    source: str, username: str | None, browser: str, asyncpg_pool: asyncpg.Pool, *, project_id: UUID
 ) -> int | None:
     """Get a project's state key ID for key/abe encryption types using asyncpg.
 
@@ -263,15 +264,15 @@ async def get_state_key_id(
         async with asyncpg_pool.acquire() as conn:
             result = await conn.fetchrow(
                 """SELECT id FROM chromium.state_keys
-                   WHERE project = $1 AND source = $2 AND source <> 'unknown://unknown' AND username = $3 AND browser = $4""",
-                project,
+                   WHERE project_id = $1 AND source = $2 AND source <> 'unknown://unknown' AND username = $3 AND browser = $4""",
+                project_id,
                 source,
                 username,
                 browser,
             )
             return result["id"] if result else None
     except Exception as e:
-        logger.warning("Failed to lookup state key ID", error=str(e))
+        logger.warning("Failed to lookup state key ID", error=type(e).__name__)
         return None
 
 
@@ -302,11 +303,11 @@ async def get_state_key_bytes(state_key_id: int, encryption_type: str, asyncpg_p
                 return result[column_name]
             return None
     except Exception as e:
-        logger.warning("Failed to lookup state key bytes", error=str(e))
+        logger.warning("Failed to lookup state key bytes", error=type(e).__name__)
         return None
 
 
-async def get_all_state_keys_from_source(source: str, asyncpg_pool: asyncpg.Pool, *, project: str) -> list[dict]:
+async def get_all_state_keys_from_source(source: str, asyncpg_pool: asyncpg.Pool, *, project_id: UUID) -> list[dict]:
     """Get all decrypted state keys from the same project and source using asyncpg.
 
     Args:
@@ -324,8 +325,8 @@ async def get_all_state_keys_from_source(source: str, asyncpg_pool: asyncpg.Pool
             results = await conn.fetch(
                 """SELECT id, username, browser, key_bytes_dec, key_is_decrypted,
                           app_bound_key_dec, app_bound_key_is_decrypted
-                   FROM chromium.state_keys WHERE project = $1 AND source = $2 AND source <> 'unknown://unknown'""",
-                project,
+                   FROM chromium.state_keys WHERE project_id = $1 AND source = $2 AND source <> 'unknown://unknown'""",
+                project_id,
                 source,
             )
             for result in results:
@@ -339,12 +340,12 @@ async def get_all_state_keys_from_source(source: str, asyncpg_pool: asyncpg.Pool
                 state_keys.append(state_key_info)
             return state_keys
     except Exception as e:
-        logger.warning("Failed to lookup all state keys from source", error=str(e))
+        logger.warning("Failed to lookup all state keys from source", error=type(e).__name__)
         return []
 
 
 async def try_decrypt_with_all_keys(
-    encrypted_value: bytes, source: str, encryption_type: str, asyncpg_pool: asyncpg.Pool, *, project: str
+    encrypted_value: bytes, source: str, encryption_type: str, asyncpg_pool: asyncpg.Pool, *, project_id: UUID
 ) -> tuple[bytes | None, int | None]:
     """Try to decrypt with all available state keys from the same project and source using asyncpg.
 
@@ -361,7 +362,7 @@ async def try_decrypt_with_all_keys(
     if encryption_type not in ["key", "abe"]:
         return None, None
 
-    state_keys = await get_all_state_keys_from_source(source, asyncpg_pool, project=project)
+    state_keys = await get_all_state_keys_from_source(source, asyncpg_pool, project_id=project_id)
 
     for state_key in state_keys:
         key_bytes = state_key.get("key_bytes_dec") if encryption_type == "key" else state_key.get("app_bound_key_dec")
@@ -376,7 +377,6 @@ async def try_decrypt_with_all_keys(
             logger.debug(
                 "Successfully decrypted with backup key",
                 state_key_id=state_key["id"],
-                username=state_key["username"],
                 browser=state_key["browser"],
             )
             return decrypted_bytes, state_key["id"]
@@ -438,7 +438,7 @@ def parse_abe_blob(abe_data: bytes, chromekey: bytes | None = None) -> dict | No
                 abe_parsed["xored_aes_key"] = byte_xor(result, xor_key)
         return abe_parsed
     except Exception as e:
-        logger.warning("Failed to parse ABE blob", error=str(e))
+        logger.warning("Failed to parse ABE blob", error=type(e).__name__)
         return None
 
 
@@ -483,7 +483,7 @@ def derive_abe_key(abe_data: dict) -> bytes | None:
             return None
         return abe_key
     except Exception as e:
-        logger.warning("Failed to derive ABE key", error=str(e))
+        logger.warning("Failed to derive ABE key", error=type(e).__name__)
         return None
 
 
@@ -543,5 +543,5 @@ def decrypt_chrome_string(encrypted_data: bytes, key_bytes: bytes, encryption_ty
 
     except Exception as e:
         # Expected while trying candidate keys: a wrong key fails the GCM tag check
-        logger.debug("Failed to decrypt Chrome string", error=str(e))
+        logger.debug("Failed to decrypt Chrome string", error=type(e).__name__)
         return None

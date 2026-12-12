@@ -1,6 +1,8 @@
 import { apiFetch, apiJson, httpError } from '@/utils/api';
 import { reportFailure } from '@/utils/failure';
 import ErrorNotice from '@/components/shared/ErrorNotice';
+import Tooltip from '@/components/shared/Tooltip';
+import { endText, formatDay, phaseHint, phaseLabel } from '@/utils/projectLifecycle';
 import {
   Activity,
   AlertCircle,
@@ -30,6 +32,7 @@ import {
 } from 'recharts';
 import { ActiveProjectSelect } from '@/components/shared/ProjectSelect';
 import { useAuth } from '@/contexts/AuthContext';
+import { useUser } from '@/contexts/UserContext';
 
 import { buildQueueRows } from './queueRows';
 
@@ -223,7 +226,7 @@ const usePolling = (fn, intervalMs, enabled = true) => {
  * @property {number} needsReviewFindings
  */
 
-/** @typedef {{ id: string, filename?: string | null, object_id?: string | null, runtime_seconds?: number | null, timestamp?: string | null, error?: string | null }} WorkflowDetail */
+/** @typedef {{ id: string, object_id?: string | null, runtime_seconds?: number | null, timestamp?: string | null, error?: string | null }} WorkflowDetail */
 
 /**
  * GET /api/workflows/status (only the fields read here)
@@ -237,9 +240,19 @@ const usePolling = (fn, intervalMs, enabled = true) => {
 /** GET /api/queues @typedef {{ queue_details?: Record<string, any> | null }} QueueStats */
 /** @typedef {{ date: string, count: number }} FilesOverTimePoint */
 
+// The landing page of every signed-in user. Each part is shown only to who holds the permission behind its data in
+// the active project, and only those parts are asked of the server; the project's own line is shown to all.
 const StatsOverview = () => {
-  const { can } = useAuth();
-  const canReadQueues = can('system:Read');
+  const { canSystem } = useAuth();
+  const canReadQueues = canSystem('system:Read');
+  // Each tool is its own: someone may see a project's files but not its findings, or the reverse
+  const { can, canInSomeProject, activeProject } = useUser();
+  const canListFiles = can('files:List');
+  const canListFindings = can('findings:List');
+  // The rules are the deployment's (as on their page)
+  const canSeeYaraRules = canSystem('yara:Manage') || canInSomeProject('files:View');
+  const showsStats = canListFiles || canListFindings;
+  const showsAnything = showsStats || canReadQueues;
   const [stats, setStats] = useState(/** @type {DashboardStats | null} */ (null));
   const [enrichmentStats, setEnrichmentStats] = useState(/** @type {EnrichmentStatus | null} */ (null));
   const [failedWorkflows, setFailedWorkflows] = useState(/** @type {FailedWorkflows | null} */ (null));
@@ -597,10 +610,11 @@ const StatsOverview = () => {
     }
   }, []);
 
-  usePolling(fetchStats, STATS_POLL_INTERVAL);
-  usePolling(fetchEnrichmentStatus, POLL_INTERVAL);
-  usePolling(fetchFailedWorkflows, POLL_INTERVAL);
-  usePolling(fetchTimeSeriesData, TIME_SERIES_POLL_INTERVAL);
+  // The counts' route answers with either permission, and counts only what the caller may read
+  usePolling(fetchStats, STATS_POLL_INTERVAL, showsStats);
+  usePolling(fetchEnrichmentStatus, POLL_INTERVAL, canListFiles);
+  usePolling(fetchFailedWorkflows, POLL_INTERVAL, canListFiles);
+  usePolling(fetchTimeSeriesData, TIME_SERIES_POLL_INTERVAL, canListFiles);
   usePolling(fetchQueueStats, POLL_INTERVAL, canReadQueues);
   const queueRows = useMemo(() => buildQueueRows(queueStats?.queue_details), [queueStats]);
   const activeDetails = enrichmentStats?.active_details ?? [];
@@ -637,16 +651,36 @@ const StatsOverview = () => {
               className="min-w-[12rem] px-3 py-1.5 text-sm border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
           </div>
+          {activeProject && (
+            <div
+              data-testid="project-summary"
+              className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-gray-600 dark:text-gray-400"
+            >
+              <Tooltip content={<span className="block p-2">{phaseHint(activeProject.phase)}</span>}>
+                <span className="cursor-default">{phaseLabel(activeProject.phase)}</span>
+              </Tooltip>
+              <span>{endText(activeProject)}</span>
+              {activeProject.access_ends_at && <span>Your access ends {formatDay(activeProject.access_ends_at)}</span>}
+            </div>
+          )}
         </div>
-        <div className="text-sm text-gray-500 dark:text-gray-400 flex items-center space-x-1">
+        {showsStats && <div className="text-sm text-gray-500 dark:text-gray-400 flex items-center space-x-1">
           <Clock className="w-4 h-4" />
           <span>{lastUpdated ? `Last updated: ${lastUpdated.toLocaleTimeString()}` : 'Updating...'}</span>
-        </div>
+        </div>}
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      {!showsAnything && (
+        <div className="rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-dark-secondary p-4 text-sm text-gray-600 dark:text-gray-400">
+          {activeProject
+            ? "Your access to this project doesn't include its files, findings or processing figures. The pages you can use are in the navigation."
+            : 'You have no access to a project yet. Ask a project manager for access.'}
+        </div>
+      )}
+
+      {showsStats && <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Files Overview Section */}
-        <DashboardSection
+        {canListFiles && <DashboardSection
           title="Files Overview"
           action={
             <button
@@ -711,10 +745,10 @@ const StatsOverview = () => {
           )}
 
 
-        </DashboardSection>
+        </DashboardSection>}
 
         {/* Findings Overview Section */}
-        <DashboardSection
+        {canListFindings && <DashboardSection
           title="Findings Overview"
           action={
             <button
@@ -750,14 +784,14 @@ const StatsOverview = () => {
               onClick={() => handleNavigation('/findings?category=yara_match')}
               tooltip="Files matching enabled Yara rules"
             />
-            <StatCard
+            {canSeeYaraRules && <StatCard
               title="Enabled Yara Rules"
               value={stats?.enabledYaraRules ?? 0}
               icon={Server}
               isLoading={isLoading}
               onClick={() => handleNavigation('/yara-rules')}
               tooltip="Currently enabled Yara rules"
-            />
+            />}
           </div>
 
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mt-4">
@@ -796,13 +830,13 @@ const StatsOverview = () => {
           </div>
 
 
-        </DashboardSection>
-      </div>
+        </DashboardSection>}
+      </div>}
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      {(canListFiles || canReadQueues) && <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Enrichment Overview Section */}
         <DashboardSection title="Enrichment Overview">
-          <div className="grid grid-cols-2 md:grid-cols-3 gap-4 mb-4">
+          {canListFiles && <div className="grid grid-cols-2 md:grid-cols-3 gap-4 mb-4">
             <StatCard
               title="Active Workflows"
               value={enrichmentStats?.active_workflows ?? 0}
@@ -824,7 +858,7 @@ const StatsOverview = () => {
               isLoading={isFailedWorkflowsLoading}
               tooltip="Workflows that failed, errored, or timed out"
             />
-          </div>
+          </div>}
 
           {/* Queued Files Breakdown */}
           {canReadQueues && <div className="mt-4">
@@ -879,7 +913,7 @@ const StatsOverview = () => {
         </DashboardSection>
 
         {/* Running Enrichment Workflows */}
-        <DashboardSection title="Running Enrichment Workflows">
+        {canListFiles && <DashboardSection title="Running Enrichment Workflows">
           {/* Remove the nested container div and put content directly in section */}
           <div className="space-y-1">
             {activeDetails.slice(0, 10).map((detail) => (
@@ -887,7 +921,7 @@ const StatsOverview = () => {
                 <div>
                   <div className="text-sm font-medium text-gray-800 dark:text-gray-200">
                     {detail.id.substring(0, 18)}
-                    {detail.filename && <span className="ml-2 font-normal text-gray-600 dark:text-gray-400">({detail.filename} / {detail.object_id})</span>}
+                    {detail.object_id && <span className="ml-2 font-normal text-gray-600 dark:text-gray-400">({detail.object_id})</span>}
                   </div>
                 </div>
                 <div className="text-sm font-medium text-blue-500">
@@ -910,11 +944,11 @@ const StatsOverview = () => {
               </div>
             )}
           </div>
-        </DashboardSection>
-      </div>
+        </DashboardSection>}
+      </div>}
 
       {/* Failed Workflows Section */}
-      <DashboardSection title="Failed Workflows">
+      {canListFiles && <DashboardSection title="Failed Workflows">
         <div className="space-y-3">
           {failedWorkflowList.slice(0, 5).map((workflow) => (
             <div key={workflow.id} className="p-3 bg-white dark:bg-gray-700 rounded shadow-sm flex justify-between items-center">
@@ -922,7 +956,7 @@ const StatsOverview = () => {
                 <div className="text-sm font-medium text-gray-800 dark:text-gray-200 flex items-center">
                   <AlertCircle className="h-4 w-4 text-red-500 mr-2" />
                   Workflow {workflow.id.substring(0, 8)}
-                  {workflow.filename && <span className="ml-2 font-normal text-gray-600 dark:text-gray-400">({workflow.filename} / {workflow.object_id})</span>}
+                  {workflow.object_id && <span className="ml-2 font-normal text-gray-600 dark:text-gray-400">({workflow.object_id})</span>}
                 </div>
                 {workflow.error && (
                   <div className="text-xs text-red-500 dark:text-red-400 mt-1 line-clamp-2">
@@ -955,7 +989,7 @@ const StatsOverview = () => {
             </div>
           )}
         </div>
-      </DashboardSection>
+      </DashboardSection>}
 
       {enrichmentError && <ErrorNotice variant="warning" message={enrichmentError.message} details={enrichmentError.details} />}
 

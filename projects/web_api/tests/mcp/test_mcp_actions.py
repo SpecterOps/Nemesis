@@ -7,9 +7,10 @@ import json
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from uuid import UUID
 
 import pytest
-from auth_helpers import make_principal
+from auth_helpers import ALPHA_PROJECT_ID, make_principal
 from common.auth.permissions import Permission
 from common.auth.tokens import TokenKind
 from fake_actions import FakeActions
@@ -22,17 +23,21 @@ from web_api.mcp.caller import Caller
 from web_api.mcp.policy import EXTERNAL_DEFAULTS, Policy, ToolKind, ToolPolicy, resolve, visible_tools
 from web_api.mcp.server import NemesisMcp, write_annotations
 
-WRITER = make_principal(Permission.FILES_READ, Permission.FILES_ANNOTATE, Permission.FINDINGS_TRIAGE, username="w")
-READER = make_principal(Permission.FILES_READ, username="r")
+BETA_PROJECT_ID = UUID("00000000-0000-0000-0000-00000000be7a")
+
+WRITER = make_principal(
+    Permission.FILES_LIST, Permission.FILES_VIEW, Permission.FILES_TAG, Permission.FINDINGS_TRIAGE, username="w"
+)
+READER = make_principal(Permission.FILES_LIST, Permission.FILES_VIEW, username="r")
 
 
 @pytest.fixture
 def write_entries(monkeypatch):
-    monkeypatch.setitem(policy.TOOLS, "tag_file", ToolPolicy(ToolKind.WRITE, frozenset({Permission.FILES_ANNOTATE})))
+    monkeypatch.setitem(policy.TOOLS, "tag_file", ToolPolicy(ToolKind.WRITE, frozenset({Permission.FILES_TAG})))
     monkeypatch.setitem(
         policy.TOOLS, "triage_finding", ToolPolicy(ToolKind.WRITE, frozenset({Permission.FINDINGS_TRIAGE}))
     )
-    monkeypatch.setitem(policy.TOOLS, "unlisted", ToolPolicy(ToolKind.WRITE, frozenset({Permission.FILES_ANNOTATE})))
+    monkeypatch.setitem(policy.TOOLS, "unlisted", ToolPolicy(ToolKind.WRITE, frozenset({Permission.FILES_TAG})))
 
 
 def setting(monkeypatch, value: str) -> None:
@@ -181,7 +186,9 @@ def flow(monkeypatch, write_entries):
         if object_id == "unknown":
             raise ToolError("Unknown object_id")
         floor = {"floor-approve": Policy.APPROVE, "floor-deny": Policy.DENY, "floor-auto": Policy.AUTO}.get(tag)
-        return Prepared({"object_id": object_id, "tag": tag}, "alpha", f"Tag\nwith {tag}  " + "x" * 400, floor=floor)
+        return Prepared(
+            {"object_id": object_id, "tag": tag}, ALPHA_PROJECT_ID, f"Tag\nwith {tag}  " + "x" * 400, floor=floor
+        )
 
     async def tag_perform(execution, arguments) -> Performed:
         ran.append((execution, arguments))
@@ -192,7 +199,7 @@ def flow(monkeypatch, write_entries):
         return Performed({"ok": True})
 
     async def triage_prepare(finding_id: int, api_key: str | None = None) -> Prepared:
-        return Prepared({"finding_id": finding_id, "api_key": api_key}, "alpha", "Triage")
+        return Prepared({"finding_id": finding_id, "api_key": api_key}, ALPHA_PROJECT_ID, "Triage")
 
     async def triage_perform(execution, arguments) -> Performed:
         ran.append((execution, arguments))
@@ -233,8 +240,10 @@ def test_auto_runs_and_returns_the_result_with_the_action_id(flow):
     action = store.rows[1]
     assert action.status == "executed" and action.policy == "auto" and action.username == "w"
     assert action.summary.startswith("Tag with t ") and len(action.summary) == actions.SUMMARY_MAX_CHARS  # one line
-    assert ran[0][0].principal.active_project == "alpha" and ran[0][0].action_id == 1
-    assert store.published == [{"action_id": 1, "status": "executed", "agent_run_id": None}]
+    assert ran[0][0].principal.active_project_id == ALPHA_PROJECT_ID and ran[0][0].action_id == 1
+    assert store.published == [
+        {"action_id": 1, "project_id": str(ALPHA_PROJECT_ID), "status": "executed", "agent_run_id": None}
+    ]
 
 
 def test_approve_returns_a_normal_pending_result(flow):
@@ -380,26 +389,37 @@ def test_may_decide():
     caller = Caller(principal=owner)
     with pytest.MonkeyPatch.context() as mp:
         mp.setitem(policy.TOOLS, "triage_finding", ToolPolicy(ToolKind.WRITE, frozenset({Permission.FINDINGS_TRIAGE})))
-        store._record(caller, "triage_finding", Prepared({}, "p", "s"), Policy.APPROVE, 1, 10)
+        store._record(caller, "triage_finding", Prepared({}, ALPHA_PROJECT_ID, "s"), Policy.APPROVE, 1, 10)
         action = store.rows[1]
         approver = make_principal(
-            Permission.FINDINGS_TRIAGE, Permission.ACTIONS_APPROVE, username="m", user_id=uuid.uuid4()
+            Permission.FINDINGS_TRIAGE, Permission.MCP_APPROVE_ACTIONS, username="m", user_id=uuid.uuid4()
         )
         assert actions.may_decide(owner, action)  # self-approval
         assert actions.may_decide(approver, action)
         assert not actions.may_decide(replace(owner, credential=TokenKind.API), action)
-        assert not actions.may_decide(make_principal(Permission.ACTIONS_APPROVE, user_id=approver.user_id), action)
+        assert not actions.may_decide(make_principal(Permission.MCP_APPROVE_ACTIONS, user_id=approver.user_id), action)
         assert not actions.may_decide(make_principal(Permission.FINDINGS_TRIAGE, user_id=approver.user_id), action)
         assert not actions.may_decide(owner, replace(action, status="executed"))
         assert not actions.may_decide(owner, replace(action, decided_at=datetime.now(UTC)))  # running
         assert not actions.may_decide(owner, replace(action, policy="auto"))
         assert not actions.may_decide(owner, replace(action, expires_at=datetime.now(UTC) - timedelta(seconds=1)))
+        # Both permissions count in the action's project only
+        elsewhere = make_principal(
+            Permission.FINDINGS_TRIAGE,
+            Permission.MCP_APPROVE_ACTIONS,
+            user_id=approver.user_id,
+            projects=(BETA_PROJECT_ID,),
+        )
+        assert not actions.may_decide(elsewhere, action)
+        assert not actions.may_decide(
+            replace(owner, project_permissions={BETA_PROJECT_ID: frozenset({"findings:Triage"})}), action
+        )
 
 
 def test_approval_is_refused_while_the_tool_is_not_running_here(monkeypatch, write_entries):
     """Write tools off (or the tool gone): a queued action can be rejected, never approved."""
     store = FakeActions().install(monkeypatch)
-    store._record(Caller(principal=WRITER), "tag_file", Prepared({}, "p", "s"), Policy.APPROVE, 1, 10)
+    store._record(Caller(principal=WRITER), "tag_file", Prepared({}, ALPHA_PROJECT_ID, "s"), Policy.APPROVE, 1, 10)
     monkeypatch.setattr(actions, "visible_action", lambda principal, action_id: store.rows.get(action_id))
     actions.register(WriteTool("tag_file", _noop_prepare, _noop_perform), enabled=False)
     try:

@@ -37,7 +37,10 @@ const parseCsv = (content) => {
     }
 };
 
-/** @param {{content: string, fileName?: string, toolbarExtra?: import('react').ReactNode}} props */
+/**
+ * @param {{content: string, fileName?: string, toolbarExtra?: import('react').ReactNode}} props
+ *   fileName: given, the table offers a download under it (pass it only to who may save files: files:Download)
+ */
 const CsvViewer = ({ content, fileName = '', toolbarExtra = null }) => {
     const { data, error } = useMemo(() => parseCsv(content), [content]);
     // Every row as wide as the widest one (ragged CSVs): extra columns get a generated name

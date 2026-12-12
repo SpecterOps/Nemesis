@@ -203,19 +203,19 @@ class Runner:
             records = [e.record] if e.record else []
             return RunOutcome(runs.SKIPPED, error=str(e), usage=attempt.usage_dict(), tool_calls=records)
         except RunRefused as e:
-            logger.warning("Agent run refused", run_id=run.id, agent=run.agent_name, reason=str(e))
+            logger.warning("Agent run refused by its access check", run_id=run.id, agent=run.agent_name)
             outcome = self._failed(attempt, limits.INTERNAL, str(e))
             outcome.refused = True
             return outcome
         except InputError as e:
-            logger.warning("Agent run can't be built", run_id=run.id, agent=run.agent_name, reason=str(e))
+            logger.warning("Agent run can't be built", run_id=run.id, agent=run.agent_name, error=type(e).__name__)
             return self._failed(attempt, limits.INTERNAL, str(e))
         except LostRun:
             logger.info("Agent run stopped: cancelled or no longer held", run_id=run.id, agent=run.agent_name)
             return self._failed(attempt, limits.INTERNAL, "The run was cancelled or its lease was lost")
         except Exception as e:  # CancelledError (shutdown) is not an Exception: it propagates
             if not isinstance(e, limits.ToolFailed | limits.RunTimedOut):
-                logger.warning("Agent run failed", run_id=run.id, agent=run.agent_name, error=str(e))
+                logger.warning("Agent run failed", run_id=run.id, agent=run.agent_name, error=type(e).__name__)
             return RunOutcome.from_failure(
                 limits.classify(e), output=attempt.output, usage=attempt.usage_dict(), tool_calls=attempt.tool_calls
             )
@@ -310,7 +310,7 @@ class Runner:
         identity = {
             "object_id": run.object_id,
             "finding_id": run.finding_id,
-            "project": run.project,
+            "project": run.project_name,
         }
         values.update({k: str(v) for k, v in identity.items() if v is not None and k in allowed})
         wrapped = {key for key in built if key not in hooks.TRUSTED_VALUES}

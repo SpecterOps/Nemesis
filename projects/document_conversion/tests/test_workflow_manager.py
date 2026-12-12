@@ -18,6 +18,8 @@ sys.modules.setdefault("document_conversion.workflow", _fake_workflow)
 import document_conversion.global_vars as global_vars  # noqa: E402
 import document_conversion.workflow_manager as wm  # noqa: E402
 
+PROJECT_ID = uuid4()
+
 
 def _state(name):
     return SimpleNamespace(runtime_status=SimpleNamespace(name=name))
@@ -46,7 +48,9 @@ async def _drain():
 
 @pytest.mark.asyncio
 async def test_schedules_and_waits_without_polling(client):
-    await wm.start_workflow_with_concurrency_control(SimpleNamespace(object_id="obj-1", file_name="a.docx"))
+    await wm.start_workflow_with_concurrency_control(
+        SimpleNamespace(object_id="obj-1", file_name="a.docx", project_id=PROJECT_ID)
+    )
     await _drain()
 
     client.schedule_new_workflow.assert_awaited_once()
@@ -62,7 +66,9 @@ async def test_schedules_and_waits_without_polling(client):
 @pytest.mark.asyncio
 async def test_uuid_object_id_input_encodes_for_dapr(client):
     object_id = uuid4()
-    await wm.start_workflow_with_concurrency_control(SimpleNamespace(object_id=object_id, file_name="a.docx"))
+    await wm.start_workflow_with_concurrency_control(
+        SimpleNamespace(object_id=object_id, file_name="a.docx", project_id=PROJECT_ID)
+    )
     await _drain()
 
     workflow_input = client.schedule_new_workflow.await_args.kwargs["input"]
@@ -78,7 +84,9 @@ async def test_slot_is_held_until_the_workflow_finishes(client):
         return _state("FAILED")
 
     client.wait_for_workflow_completion.side_effect = wait
-    await wm.start_workflow_with_concurrency_control(SimpleNamespace(object_id="obj-1", file_name="a.docx"))
+    await wm.start_workflow_with_concurrency_control(
+        SimpleNamespace(object_id="obj-1", file_name="a.docx", project_id=PROJECT_ID)
+    )
     await asyncio.sleep(0)
     assert wm.workflow_semaphore._value == 1
     finished.set()
@@ -121,7 +129,9 @@ async def test_terminate_failure_still_releases_the_slot(client, monkeypatch):
 async def test_schedule_failure_releases_the_slot(client):
     client.schedule_new_workflow.side_effect = RuntimeError("sidecar down")
     with pytest.raises(RuntimeError, match="sidecar down"):
-        await wm.start_workflow_with_concurrency_control(SimpleNamespace(object_id="obj-1", file_name="a.docx"))
+        await wm.start_workflow_with_concurrency_control(
+            SimpleNamespace(object_id="obj-1", file_name="a.docx", project_id=PROJECT_ID)
+        )
     assert wm.workflow_semaphore._value == 2
     assert wm._monitor_tasks == set()
     assert wm.active_workflows == {}

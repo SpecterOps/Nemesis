@@ -209,7 +209,7 @@ class OutflankC2Client:
         data = {"username": username, "join_key": join_key}
 
         try:
-            self.logger.info(f"Attempting authentication for user: {username}")
+            self.logger.info("Attempting authentication")
             async with self._session.post(auth_url, data=data, allow_redirects=False) as response:
                 if response.status == 302:
                     # Get the Set-Cookie header directly
@@ -231,7 +231,7 @@ class OutflankC2Client:
                 self.logger.warning(f"Authentication failed with status code: {response.status}")
                 return False
         except Exception as e:
-            self.logger.exception(f"Authentication error: {str(e)}")
+            self.logger.exception(f"Authentication error: {type(e).__name__}")
             raise
 
     @requires_auth
@@ -248,12 +248,12 @@ class OutflankC2Client:
             async with self._session.get(urljoin(self.base_url, "/api/auth")) as response:
                 if response.status == 200:
                     data = await response.json()
-                    self.logger.info(f"Successfully retrieved user: {data['username']}")
+                    self.logger.info("Successfully retrieved the current user")
                     return data["username"]
                 self.logger.warning(f"Failed to get user info, status code: {response.status}")
                 return None
         except Exception as e:
-            self.logger.exception(f"Error getting current user: {str(e)}")
+            self.logger.exception(f"Error getting current user: {type(e).__name__}")
             raise
 
     @requires_auth
@@ -268,13 +268,13 @@ class OutflankC2Client:
             async with self._session.get(urljoin(self.base_url, "/api/project")) as response:
                 if response.status == 200:
                     data = await response.json()
-                    self.logger.info(f"Successfully retrieved project info: {data['name']}")
+                    self.logger.info("Successfully retrieved project info")
                     return data
                 self.logger.error(f"Failed to get project info, status code: {response.status}")
                 response.raise_for_status()
                 raise _unexpected_status(response)
         except Exception as e:
-            self.logger.exception(f"Error getting project info: {str(e)}")
+            self.logger.exception(f"Error getting project info: {type(e).__name__}")
             raise
 
     @requires_auth
@@ -296,7 +296,7 @@ class OutflankC2Client:
                 response.raise_for_status()
                 raise _unexpected_status(response)
         except Exception as e:
-            self.logger.exception(f"Error getting implants: {str(e)}")
+            self.logger.exception(f"Error getting implants: {type(e).__name__}")
             raise
 
     @requires_auth
@@ -319,7 +319,7 @@ class OutflankC2Client:
                 response.raise_for_status()
                 raise _unexpected_status(response)
         except Exception as e:
-            self.logger.exception(f"Error getting downloads: {str(e)}")
+            self.logger.exception(f"Error getting downloads: {type(e).__name__}")
             raise
 
     @requires_auth
@@ -352,7 +352,7 @@ class OutflankC2Client:
                     # Stream the download to avoid loading entire file into memory
                     await stream_response_to_file(response, output_path, max_bytes)
 
-                    self.logger.debug(f"Successfully downloaded file to: {output_path}")
+                    self.logger.debug("Successfully downloaded a file")
                     return True
 
                 self.logger.error(f"Failed to download file, status code: {response.status}")
@@ -360,8 +360,8 @@ class OutflankC2Client:
                 return False
 
         except OSError as e:
-            self.logger.exception(f"Error writing file to {output_path}: {str(e)}")
+            self.logger.exception(f"Error writing a downloaded file: {type(e).__name__}")
             raise
         except Exception as e:
-            self.logger.exception(f"Error downloading file: {str(e)}")
+            self.logger.exception(f"Error downloading file: {type(e).__name__}")
             raise

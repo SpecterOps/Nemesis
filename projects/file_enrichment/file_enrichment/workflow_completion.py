@@ -1,8 +1,7 @@
-import json
 from datetime import UTC, datetime
 
-from common.helpers import jsonable
 from common.logger import get_logger
+from common.models import WorkflowCompletion
 from common.queues import WORKFLOW_MONITOR_COMPLETED_TOPIC, WORKFLOW_MONITOR_PUBSUB
 
 logger = get_logger(__name__)
@@ -30,6 +29,7 @@ async def publish_workflow_completion(instance_id, completed=True):
                 """
                 SELECT
                     w.object_id,
+                    w.project_id,
                     COALESCE(fe.originating_container_id, f.originating_container_id) as originating_container_id,
                     COALESCE(fe.size, 0) as file_size
                 FROM workflows w
@@ -41,9 +41,10 @@ async def publish_workflow_completion(instance_id, completed=True):
             )
 
             if not row or not row["object_id"]:
-                object_id, originating_container_id, file_size = None, None, 0
+                object_id, originating_container_id, file_size, project_id = None, None, 0, None
             else:
                 object_id = row["object_id"]
+                project_id = row["project_id"]
                 originating_container_id = row["originating_container_id"]
                 file_size = row["file_size"] or 0
         logger.debug(
@@ -51,21 +52,22 @@ async def publish_workflow_completion(instance_id, completed=True):
         )
 
         # Only publish if we have a container ID to track
-        if object_id and originating_container_id:
+        if object_id and originating_container_id and project_id:
             client = global_vars.get_dapr_client()
-            completion_data = {
-                "object_id": object_id,
-                "originating_container_id": originating_container_id,
-                "workflow_id": instance_id,
-                "completed": completed,
-                "file_size": file_size,
-                "timestamp": datetime.now(UTC),
-            }
+            completion = WorkflowCompletion(
+                object_id=object_id,
+                project_id=project_id,
+                originating_container_id=originating_container_id,
+                workflow_id=instance_id,
+                completed=completed,
+                file_size=file_size,
+                timestamp=datetime.now(UTC),
+            )
 
             await client.publish_event(
                 pubsub_name=WORKFLOW_MONITOR_PUBSUB,
                 topic_name=WORKFLOW_MONITOR_COMPLETED_TOPIC,
-                data=json.dumps(jsonable(completion_data)),
+                data=completion.model_dump_json(),
                 data_content_type="application/json",
             )
 
@@ -78,4 +80,4 @@ async def publish_workflow_completion(instance_id, completed=True):
             )
 
     except Exception as e:
-        logger.exception("Error publishing workflow completion event", workflow_id=instance_id, error=str(e))
+        logger.exception("Error publishing workflow completion event", workflow_id=instance_id, error=type(e).__name__)

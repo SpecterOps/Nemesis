@@ -12,8 +12,13 @@ from mcp_helpers import Tokens, build_app, call, headers, text_of, tool_names
 from web_api.mcp import formatting, reference
 from web_api.mcp.reference import EXTRACTED_DATA_KINDS, GUIDE_SECTIONS, TOPICS, ReferenceContext
 
-READER = make_principal(Permission.FILES_READ)
-CREDS = make_principal(Permission.FILES_READ, Permission.CREDENTIALS_READ)
+READER = make_principal(Permission.FILES_LIST, Permission.FILES_VIEW)
+CREDS = make_principal(
+    Permission.FILES_LIST,
+    Permission.FILES_VIEW,
+    Permission.CREDENTIALS_VIEW_DPAPI,
+    Permission.CREDENTIALS_VIEW_CHROMIUM,
+)
 
 DECOMPILERS = [
     {"name": "ilspy", "display_name": "ILSpy", "formats": ["pe"], "available": True, "version": "9.1"},
@@ -225,7 +230,7 @@ def test_every_kind_is_listed_with_its_fields_and_filters():
 
 def test_kinds_needing_credentials_are_marked_unavailable_without_them():
     text = render(READER, "extracted_data_kinds")
-    assert text.count("UNAVAILABLE to you: needs the credentials:Read permission.") == 2
+    assert text.count("UNAVAILABLE to you: needs the credentials:ViewChromium permission.") == 4  # the chromium tables
 
 
 def test_one_kind_and_an_unknown_kind():

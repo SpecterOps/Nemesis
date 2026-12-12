@@ -10,6 +10,7 @@ import fnmatch
 import os
 import posixpath
 from dataclasses import dataclass
+from uuid import UUID
 
 import asyncpg
 import yaml
@@ -75,7 +76,7 @@ class FileLinkingEngine:
     def _load_rules(self) -> None:
         """Load all YAML rule files from the rules directory."""
         if not os.path.exists(self.rules_dir):
-            logger.warning("Rules directory does not exist", rules_dir=self.rules_dir)
+            logger.warning("Rules directory does not exist")
             return
 
         rules_loaded = 0
@@ -90,9 +91,9 @@ class FileLinkingEngine:
                             self.rules.append(rule)
                             rules_loaded += 1
                     except Exception as e:
-                        logger.exception("Error loading rule file", rule_path=rule_path, error=str(e))
+                        logger.exception("Error loading rule file", error=type(e).__name__)
 
-        logger.info("Loaded file linking rules", count=rules_loaded, rules_dir=self.rules_dir)
+        logger.info("Loaded file linking rules", count=rules_loaded)
 
     def _load_rule_file(self, rule_path: str) -> LinkingRule | None:
         """Load a single YAML rule file."""
@@ -134,7 +135,7 @@ class FileLinkingEngine:
             )
 
         except Exception as e:
-            logger.exception("Error parsing rule file", rule_path=rule_path, error=str(e))
+            logger.exception("Error parsing rule file", error=type(e).__name__)
             return None
 
     def _matches_trigger(self, file_enriched: FileEnriched, trigger: Trigger) -> bool:
@@ -166,12 +167,12 @@ class FileLinkingEngine:
 
         return True
 
-    async def _resolve_backward(self, project: str, source: str, linked_path: str) -> tuple[str, FileListingStatus]:
+    async def _resolve_backward(self, project_id: UUID, source: str, linked_path: str) -> tuple[str, FileListingStatus]:
         """
         Perform backward resolution: check if a placeholder path has a matching real file.
 
         Args:
-            project: Project the file belongs to
+            project_id: ID of the project the file belongs to
             source: Source identifier
             linked_path: Path that may contain placeholders
 
@@ -186,35 +187,25 @@ class FileLinkingEngine:
         if "<" in linked_path and ">" in linked_path:
             try:
                 resolved_path = await self.placeholder_resolver.try_resolve_placeholder_path(
-                    project, source, linked_path
+                    project_id, source, linked_path
                 )
                 if resolved_path:
-                    logger.info(
-                        "Backward resolution: found existing file for placeholder",
-                        placeholder_path=linked_path,
-                        real_path=resolved_path,
-                        source=source,
-                    )
+                    logger.info("Backward resolution: found existing file for placeholder")
                     final_path = resolved_path
                     status = FileListingStatus.COLLECTED
             except Exception as e:
-                logger.warning(
-                    "Error in backward placeholder resolution",
-                    linked_path=linked_path,
-                    source=source,
-                    error=str(e),
-                )
+                logger.warning("Error in backward placeholder resolution", error=type(e).__name__)
 
         return final_path, status
 
-    async def _resolve_forward_for_table(self, project: str, source: str, real_path: str, table_name: str) -> None:
+    async def _resolve_forward_for_table(self, project_id: UUID, source: str, real_path: str, table_name: str) -> None:
         """
         Perform forward resolution for a specific table: check if a real path matches placeholders.
 
         Resolves ALL matching placeholders, not just the first one.
 
         Args:
-            project: Project the file belongs to
+            project_id: ID of the project the file belongs to
             source: Source identifier
             real_path: The real file path (no placeholders)
             table_name: Either "file_listings" or "file_linkings"
@@ -224,7 +215,7 @@ class FileLinkingEngine:
             return
 
         try:
-            placeholder_entries = await self.db_service.get_placeholder_entries(project, source)
+            placeholder_entries = await self.db_service.get_placeholder_entries(project_id, source)
 
             for entry in placeholder_entries:
                 if entry["table_name"] != table_name:
@@ -241,27 +232,21 @@ class FileLinkingEngine:
                         placeholder_path, match
                     )
 
-                    logger.info(
-                        f"Forward resolution matched placeholder in {table_name}",
-                        placeholder_path=placeholder_path,
-                        real_path=real_path,
-                        source=source,
-                    )
+                    logger.info(f"Forward resolution matched placeholder in {table_name}")
 
                     # Update the placeholder in the appropriate table
                     if table_name == "file_listings":
-                        await self.db_service.update_file_listing_path(project, source, placeholder_path, resolved_path)
+                        await self.db_service.update_file_listing_path(
+                            project_id, source, placeholder_path, resolved_path
+                        )
                     elif table_name == "file_linkings":
-                        await self.db_service.update_file_linking_path(project, source, placeholder_path, resolved_path)
+                        await self.db_service.update_file_linking_path(
+                            project_id, source, placeholder_path, resolved_path
+                        )
                     # Continue checking other placeholders (no break)
 
         except Exception as e:
-            logger.warning(
-                f"Error in forward placeholder resolution for {table_name}",
-                real_path=real_path,
-                source=source,
-                error=str(e),
-            )
+            logger.warning(f"Error in forward placeholder resolution for {table_name}", error=type(e).__name__)
 
     def _expand_path_template(self, template: str, file_path: str) -> str:
         """Expand a path template with file-specific values."""
@@ -287,10 +272,7 @@ class FileLinkingEngine:
         for placeholder, value in replacements.items():
             expanded = expanded.replace(placeholder, value)
 
-        logger.debug(f"Template: {template}, File path: {file_path}, Expanded before normpath: {expanded}")
-
         expanded = posixpath.normpath(expanded)
-        logger.debug(f"Final expanded path: {expanded}")
 
         return expanded
 
@@ -318,7 +300,7 @@ class FileLinkingEngine:
 
         linkings_created = 0
         file_path = file_enriched.path
-        project = file_enriched.project
+        project_id = file_enriched.project_id
 
         if file_enriched.source:
             source = file_enriched.source
@@ -329,8 +311,7 @@ class FileLinkingEngine:
 
         logger.debug(
             "Applying linking rules",
-            file_path=file_path,
-            source=source,
+            object_id=file_enriched.object_id,
             mime_type=file_enriched.mime_type,
             magic_type=file_enriched.magic_type,
             size=file_enriched.size,
@@ -345,17 +326,17 @@ class FileLinkingEngine:
         # IMPORTANT: Do this BEFORE add_file_listing so the placeholder gets updated first,
         # then add_file_listing will find the updated row and not create a duplicate
         # NOTE: No transaction wrapper to avoid deadlocks during concurrent processing
-        await self._resolve_forward_for_table(project, source, file_path, "file_listings")
-        await self._resolve_forward_for_table(project, source, file_path, "file_linkings")
+        await self._resolve_forward_for_table(project_id, source, file_path, "file_listings")
+        await self._resolve_forward_for_table(project_id, source, file_path, "file_linkings")
 
         await self.db_service.add_file_listing(
-            project=project,
+            project_id=project_id,
             source=source,
             path=file_path,
             status=FileListingStatus.COLLECTED,
             object_id=file_enriched.object_id,
         )
-        logger.debug("Adding file listing (collected)", file_path=file_path, source=source)
+        logger.debug("Adding file listing (collected)", object_id=file_enriched.object_id)
 
         # Process each rule
         for rule in self.rules:
@@ -363,7 +344,9 @@ class FileLinkingEngine:
                 # Check if any trigger matches
                 for trigger in rule.triggers:
                     if self._matches_trigger(file_enriched, trigger):
-                        logger.debug("File matches rule trigger", rule_name=rule.name, file_path=file_path)
+                        logger.debug(
+                            "File matches rule trigger", rule_name=rule.name, object_id=file_enriched.object_id
+                        )
 
                         # Process linked files for this rule
                         for linked_file in rule.linked_files:
@@ -372,11 +355,11 @@ class FileLinkingEngine:
 
                                 # Backward resolution: If linked_path contains placeholders,
                                 # check if a matching real file already exists
-                                linked_path, status = await self._resolve_backward(project, source, linked_path)
+                                linked_path, status = await self._resolve_backward(project_id, source, linked_path)
 
                                 # Add file listing
                                 await self.db_service.add_file_listing(
-                                    project=project,
+                                    project_id=project_id,
                                     source=source,
                                     path=linked_path,
                                     status=status,
@@ -385,7 +368,7 @@ class FileLinkingEngine:
                                 # Add file linking
                                 link_type = f"{rule.category}:{linked_file.name}"
                                 await self.db_service.add_file_linking(
-                                    project=project,
+                                    project_id=project_id,
                                     source=source,
                                     file_path_1=file_path,
                                     file_path_2=linked_path,
@@ -398,8 +381,7 @@ class FileLinkingEngine:
                                     "Created file linking",
                                     rule_name=rule.name,
                                     linked_file=linked_file.name,
-                                    source_path=file_path,
-                                    linked_path=linked_path,
+                                    object_id=file_enriched.object_id,
                                     link_type=link_type,
                                 )
 
@@ -407,16 +389,23 @@ class FileLinkingEngine:
                         break
 
             except Exception as e:
-                logger.exception("Error processing rule", rule_name=rule.name, file_path=file_path, error=str(e))
+                logger.exception(
+                    "Error processing rule",
+                    rule_name=rule.name,
+                    object_id=file_enriched.object_id,
+                    error=type(e).__name__,
+                )
 
         if linkings_created > 0:
-            logger.info("Created file linkings from rules", file_path=file_path, linkings_created=linkings_created)
+            logger.info(
+                "Created file linkings from rules", object_id=file_enriched.object_id, linkings_created=linkings_created
+            )
 
         return linkings_created
 
     async def add_programmatic_linking(
         self,
-        project: str,
+        project_id: UUID,
         source: str,
         source_file_path: str,
         linked_file_paths: list[str],
@@ -434,7 +423,7 @@ class FileLinkingEngine:
         concurrent file processing scenarios.
 
         Args:
-            project: Project the file belongs to
+            project_id: ID of the project the file belongs to
             source: Source identifier
             source_file_path: Path of the file that triggered the linking
             linked_file_paths: List of file paths to link
@@ -449,16 +438,16 @@ class FileLinkingEngine:
         for linked_path in linked_file_paths:
             # Backward resolution: If linked_path contains placeholders,
             # check if a matching real file already exists in file_listings
-            final_linked_path, status = await self._resolve_backward(project, source, linked_path)
+            final_linked_path, status = await self._resolve_backward(project_id, source, linked_path)
 
             # Forward resolution: If linked_path is a real path,
             # check if placeholders exist that match it, and resolve them
-            await self._resolve_forward_for_table(project, source, final_linked_path, "file_linkings")
-            await self._resolve_forward_for_table(project, source, final_linked_path, "file_listings")
+            await self._resolve_forward_for_table(project_id, source, final_linked_path, "file_linkings")
+            await self._resolve_forward_for_table(project_id, source, final_linked_path, "file_listings")
 
             # Add file listing
             await self.db_service.add_file_listing(
-                project=project,
+                project_id=project_id,
                 source=source,
                 path=final_linked_path,
                 status=status,
@@ -470,7 +459,7 @@ class FileLinkingEngine:
                 full_link_type += f":{collection_reason}"
 
             await self.db_service.add_file_linking(
-                project=project,
+                project_id=project_id,
                 source=source,
                 file_path_1=source_file_path,
                 file_path_2=final_linked_path,
@@ -479,11 +468,6 @@ class FileLinkingEngine:
 
             linkings_created += 1
 
-            logger.debug(
-                "Created programmatic file linking",
-                source_path=source_file_path,
-                linked_path=final_linked_path,
-                link_type=full_link_type,
-            )
+            logger.debug("Created programmatic file linking", link_type=full_link_type)
 
         return linkings_created

@@ -4,8 +4,62 @@
 //
 // A browser can't add the token to a navigation, an <img> or a download link, so those go through the helpers at
 // the end: the bytes are fetched with the token and handed to the browser as an object URL.
-import { ACTIVE_PROJECT_HEADER, getActiveProject, projectHeaderValue } from './activeProject.js';
+import { ACTIVE_PROJECT_HEADER, getActiveProject } from './activeProject.js';
 import { clearSession, getToken } from './session.js';
+
+/** The refusal of a request naming a project the user no longer reaches (their grant ended or was revoked). */
+export const PROJECT_ACCESS_ENDED = 'project_access_ended';
+
+/** The refusal of every request but a few while the user's password is one an administrator generated. */
+export const PASSWORD_CHANGE_REQUIRED = 'password_change_required';
+
+// The refusal of an AI action while the AI assistants are switched off for the deployment or a project it reads
+export const ASSISTANTS_OFF = 'assistants_off';
+export const ASSISTANTS_OFF_MESSAGE =
+  "AI assistants are switched off for this project or for the whole deployment. They are switched on in the project's Tools tab (Settings › Projects), or for the deployment in Settings › Tools.";
+
+/** @type {Set<(projectId: string) => void>} */
+const accessEndedListeners = new Set();
+
+/**
+ * Be told when the server refuses a request because the user's access to the project it named has ended (UserContext
+ * then loads the user's projects again, and the pages ask them to choose another).
+ * @param {(projectId: string) => void} listener called with the id of the project the request named
+ * @returns {() => void} unsubscribe
+ */
+export function onProjectAccessEnded(listener) {
+  accessEndedListeners.add(listener);
+  return () => accessEndedListeners.delete(listener);
+}
+
+/** @type {Set<(projectId: string) => void>} */
+const projectDataListeners = new Set();
+
+/**
+ * Be told when a GraphQL query for the active project has been answered. Hasura answers a project the user no longer
+ * reaches with no rows rather than a refusal, so UserContext checks again then whether the user still reaches it.
+ * @param {(projectId: string) => void} listener called with the id of the project the query named
+ * @returns {() => void} unsubscribe
+ */
+export function onProjectDataRead(listener) {
+  projectDataListeners.add(listener);
+  return () => projectDataListeners.delete(listener);
+}
+
+/**
+ * Whether a response is the refusal of a project the user no longer reaches (403 `project_access_ended`).
+ * @param {Response} response
+ * @returns {Promise<boolean>}
+ */
+export async function isProjectAccessEnded(response) {
+  if (response.status !== 403) return false;
+  try {
+    const body = await response.clone().json();
+    return body?.detail === PROJECT_ACCESS_ENDED;
+  } catch {
+    return false;
+  }
+}
 
 /** Paths that answer 401 for a wrong password or code, not for an expired session. */
 const SIGN_IN_PATHS = ['/api/auth/login', '/api/auth/sso/token', '/api/auth/config'];
@@ -34,17 +88,17 @@ export function sameOriginPath(input, origin = globalThis.location?.origin) {
  * @param {HeadersInit | undefined} headers
  * @param {string | null} token
  * @param {string | undefined} origin
- * @param {string} [project]
+ * @param {string} [projectId]
  */
-export function withAuthorization(input, headers, token, origin, project = '') {
+export function withAuthorization(input, headers, token, origin, projectId = '') {
   const inherited = typeof input === 'object' && input !== null && 'headers' in input ? input.headers : undefined;
   const result = new Headers(headers ?? inherited ?? undefined);
   if (sameOriginPath(input, origin) === null) return result;
   if (token && !result.has('Authorization')) {
     result.set('Authorization', `Bearer ${token}`);
   }
-  if (project && !result.has(ACTIVE_PROJECT_HEADER)) {
-    result.set(ACTIVE_PROJECT_HEADER, projectHeaderValue(project));
+  if (projectId && !result.has(ACTIVE_PROJECT_HEADER)) {
+    result.set(ACTIVE_PROJECT_HEADER, projectId);
   }
   return result;
 }
@@ -57,7 +111,8 @@ export function withAuthorization(input, headers, token, origin, project = '') {
  */
 export async function apiFetch(input, init = {}) {
   const token = getToken();
-  const headers = withAuthorization(input, init.headers, token, undefined, getActiveProject());
+  const projectId = getActiveProject();
+  const headers = withAuthorization(input, init.headers, token, undefined, projectId);
   // eslint-disable-next-line no-restricted-globals -- the one place the app calls fetch
   const response = await fetch(input, { ...init, headers });
   const path = sameOriginPath(input);
@@ -66,6 +121,12 @@ export async function apiFetch(input, init = {}) {
   if (response.status === 401 && path !== null && !SIGN_IN_PATHS.includes(path) && getToken() === token) {
     clearSession();
   }
+  if (response.status === 403 && path !== null && projectId && accessEndedListeners.size > 0 && await isProjectAccessEnded(response)) {
+    accessEndedListeners.forEach((listener) => listener(projectId));
+  }
+  if (response.ok && projectId && path === '/hasura/v1/graphql') {
+    projectDataListeners.forEach((listener) => listener(projectId));
+  }
   return response;
 }
 
@@ -73,12 +134,21 @@ export async function apiFetch(input, init = {}) {
  * A web-api error response: its `detail` (FastAPI's; what went wrong, for people) or a fallback naming the status,
  * and its `details` when it has them (the underlying error, which the page shows on request).
  * @param {Response} response
- * @returns {Promise<{ message: string, details?: string }>}
+ * @returns {Promise<{ message: string, details?: string, code?: string }>}
  */
 export async function readError(response) {
   const fallback = `Request failed (${response.status})`;
   try {
     const body = await response.clone().json();
+    if (response.status === 403 && body?.detail === PROJECT_ACCESS_ENDED) {
+      return { message: 'Your access to this project has ended.' };
+    }
+    if (response.status === 403 && body?.detail === PASSWORD_CHANGE_REQUIRED) {
+      return { message: 'Choose your own password first: sign out and in again to be asked for it.' };
+    }
+    if (response.status === 409 && body?.detail === ASSISTANTS_OFF) {
+      return { message: ASSISTANTS_OFF_MESSAGE, code: ASSISTANTS_OFF };
+    }
     const details = typeof body?.details === 'string' && body.details ? body.details : undefined;
     if (typeof body?.detail === 'string') return { message: body.detail, details };
     if (Array.isArray(body?.detail) && body.detail.length) {
@@ -107,9 +177,17 @@ export async function errorDetail(response) {
  * @param {Response} response
  */
 export async function httpError(response) {
-  const { message, details } = await readError(response);
-  return Object.assign(new Error(message), { status: response.status, details });
+  const { message, details, code } = await readError(response);
+  return Object.assign(new Error(message), { status: response.status, details, code });
 }
+
+/**
+ * The server's refusal of an AI action because the AI assistants are switched off (409 `assistants_off`), as
+ * apiJson/httpError throw it.
+ * @param {unknown} error
+ */
+export const isAssistantsOff = (error) =>
+  typeof error === 'object' && error !== null && /** @type {{ code?: unknown }} */ (error).code === ASSISTANTS_OFF;
 
 /**
  * Call the REST API with a JSON body and get the JSON answer; throws an Error with the server's explanation, the
@@ -159,9 +237,17 @@ export function suggestedFilename(response) {
 }
 
 /**
+ * The URL that saves a stored file to disk: the server serves it for viewing with files:View, and for saving
+ * (`download=true`) only with files:Download. It carries the object id only: URLs reach access logs, so the name to
+ * save the file under is given to downloadFile instead.
+ * @param {string} objectId
+ */
+export const fileSaveUrl = (objectId) => `/api/files/${encodeURIComponent(objectId)}?download=true`;
+
+/**
  * Download a URL as the signed-in user (what an <a download> link did before requests needed a token).
  * @param {string} url
- * @param {string} [filename] used when the server suggests none
+ * @param {string | null} [filename] the name to save it under; the server's suggestion otherwise
  */
 export async function downloadFile(url, filename) {
   const response = await apiFetch(url);
@@ -169,7 +255,7 @@ export async function downloadFile(url, filename) {
   const objectUrl = URL.createObjectURL(await response.blob());
   const link = document.createElement('a');
   link.href = objectUrl;
-  link.download = suggestedFilename(response) || filename || 'download';
+  link.download = filename || suggestedFilename(response) || 'download';
   document.body.appendChild(link);
   link.click();
   link.remove();

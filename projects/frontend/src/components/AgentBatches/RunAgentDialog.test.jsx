@@ -11,19 +11,25 @@ import { apiJson } from '@/utils/api';
 import RunAgentDialog, { RunAgentButton } from './RunAgentDialog';
 
 vi.mock('@/utils/api', async (importOriginal) => ({ ...(await importOriginal()), apiJson: vi.fn() }));
-let permissions = new Set(['agents:Run', 'transforms:Create']);
-vi.mock('@/contexts/AuthContext', () => ({
-  useAuth: () => ({ can: (/** @type {string[]} */ ...names) => names.every((name) => permissions.has(name)) }),
+// What the user holds in the active project
+let permissions = new Set(['assistants:RunAnalysis', 'files:AddTransform']);
+const PROJECT_ID = '7d1c1e0e-0000-4000-8000-000000000001';
+let project = PROJECT_ID;
+vi.mock('@/contexts/UserContext', () => ({
+  useUser: () => ({
+    projectId: project,
+    projectName: project ? 'red-team' : '',
+    can: (/** @type {string[]} */ ...names) => names.every((name) => permissions.has(name)),
+    canAny: (/** @type {string[]} */ ...names) => names.some((name) => permissions.has(name)),
+  }),
 }));
-let project = 'red-team';
-vi.mock('@/contexts/UserContext', () => ({ useUser: () => ({ project }) }));
 let llm = true;
 vi.mock('@/hooks/useFeatures', () => ({ useFeatures: () => [{ llm }, true] }));
 
 /** @param {Record<string, unknown>} [definition] @param {Record<string, unknown>} [more] */
 const view = (definition = {}, more = {}) => ({
   definition: { name: 'text-summarizer', display_name: 'Text summarizer', enabled: true, paused_reason: null, input_kind: 'object_id', ...definition },
-  effective: { write_policy: {}, write_permissions: ['transforms:Create'] },
+  effective: { write_policy: {}, write_permissions: ['files:AddTransform'] },
   status: { enabled: true, paused_reason: null, global_pause: null, runnable: true, dispatch: null },
   spend: null, runs: null, problems: null,
   ...more,
@@ -32,7 +38,7 @@ const view = (definition = {}, more = {}) => ({
 const WORST = { model: 'm', tokens_per_run: 1000, tokens: 5000, price_per_token: 0.00001, price: 0.05, currency: 'USD', price_unavailable: null };
 /** @param {Record<string, unknown>} [overrides] */
 const preview = (overrides = {}) => ({
-  agent: 'text-summarizer', project: 'red-team', dry_run: true, matched: 6, skipped_done: 1, not_visible: 0, would_create: 5,
+  agent: 'text-summarizer', project_id: PROJECT_ID, dry_run: true, matched: 6, skipped_done: 1, not_visible: 0, would_create: 5,
   max_batch_size: 1000, over_limit: false, worst_case: WORST, ...overrides,
 });
 
@@ -45,7 +51,7 @@ function serve({ views = [view()], answer = preview(), createError } = {}) {
     const body = /** @type {{ dry_run: boolean }} */ (options?.body);
     if (body?.dry_run) return answer;
     if (createError) throw createError;
-    return { batch_id: 'b-1', agent: 'text-summarizer', project: 'red-team', total: 5, status: 'running' };
+    return { batch_id: 'b-1', agent: 'text-summarizer', project_id: PROJECT_ID, total: 5, status: 'running' };
   });
 }
 
@@ -60,8 +66,8 @@ const renderDialog = (props = {}) => render(
 beforeEach(() => {
   vi.mocked(apiJson).mockReset();
   vi.spyOn(console, 'error').mockImplementation(() => {});
-  permissions = new Set(['agents:Run', 'transforms:Create']);
-  project = 'red-team';
+  permissions = new Set(['assistants:RunAnalysis', 'files:AddTransform']);
+  project = PROJECT_ID;
   llm = true;
 });
 
@@ -206,7 +212,7 @@ describe('the entry button', () => {
     assert.equal(screen.queryByRole('button'), null);
   });
 
-  it('is hidden without agents:Run', () => {
+  it('is hidden without a permission to run agents', () => {
     permissions = new Set();
     renderButton();
     assert.equal(screen.queryByRole('button'), null);

@@ -35,11 +35,13 @@ from nemesis_dpapi.validation import merge_masterkey
 
 from tests.test_masterkey_merge import MASTERKEY_BYTES, MASTERKEY_GUID, RecordingObserver
 
+PROJECT_A = UUID("00000000-0000-0000-0000-00000000000a")
+
 # Committed test vectors (see test_core.py): masterkey_domain.bin is this user's, with this password
 USER_SID = "S-1-5-21-3821320868-1508310791-3575676346-1103"
 USER_PASSWORD = "Qwerty12345"
 OLD_FORMAT_MASTERKEY = "old_format/ab998260-e99d-4871-8f4b-d922b2848ce6"
-PROJECT = "proj-a"
+PROJECT = PROJECT_A
 CHOSEN_KEY = b"\x41" * 64
 
 
@@ -366,16 +368,16 @@ async def test_manager_replaces_forged_plaintext_with_verified_one_and_logs_it(c
     async with DpapiManager(storage_backend="memory", auto_decrypt=False) as manager:
         observer = RecordingObserver()
         await manager.subscribe(observer)
-        await manager.upsert_masterkey(record(CHOSEN_KEY, PlaintextSource.DOMAIN_BACKUP_KEY), project=PROJECT)
+        await manager.upsert_masterkey(record(CHOSEN_KEY, PlaintextSource.DOMAIN_BACKUP_KEY), project_id=PROJECT)
 
         with caplog.at_level(logging.ERROR, logger="nemesis_dpapi.manager"):
             await manager.upsert_masterkey(
-                record(MASTERKEY_BYTES, PlaintextSource.CREDENTIAL, verified=True), project=PROJECT
+                record(MASTERKEY_BYTES, PlaintextSource.CREDENTIAL, verified=True), project_id=PROJECT
             )
 
-        stored = (await manager.get_masterkeys(guid=MASTERKEY_GUID, project=PROJECT))[0]
+        stored = (await manager.get_masterkeys(guid=MASTERKEY_GUID, project_id=PROJECT))[0]
         assert stored.plaintext_key == MASTERKEY_BYTES and stored.plaintext_verified
-        assert await manager.decrypt_blob(Blob.from_bytes(blob_without_entropy), project=PROJECT)
+        assert await manager.decrypt_blob(Blob.from_bytes(blob_without_entropy), project_id=PROJECT)
         # The new key is announced again so data that failed with the forged key is retried
         assert [type(e) for e in observer.events] == [NewPlaintextMasterKeyEvent, NewPlaintextMasterKeyEvent]
         messages = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
@@ -387,16 +389,16 @@ async def test_manager_replaces_forged_plaintext_with_verified_one_and_logs_it(c
 async def test_manager_keeps_verified_plaintext_and_reports_conflict(caplog):
     async with DpapiManager(storage_backend="memory", auto_decrypt=False) as manager:
         await manager.upsert_masterkey(
-            record(MASTERKEY_BYTES, PlaintextSource.CREDENTIAL, verified=True), project=PROJECT
+            record(MASTERKEY_BYTES, PlaintextSource.CREDENTIAL, verified=True), project_id=PROJECT
         )
         with caplog.at_level(logging.ERROR, logger="nemesis_dpapi.manager"):
             with pytest.raises(WriteOnceViolationError) as exc_info:
-                await manager.upsert_masterkey(record(CHOSEN_KEY, PlaintextSource.LSASS), project=PROJECT)
+                await manager.upsert_masterkey(record(CHOSEN_KEY, PlaintextSource.LSASS), project_id=PROJECT)
 
         assert exc_info.value.plaintext_conflict.existing_verified is True
         assert exc_info.value.plaintext_conflict.new_source == PlaintextSource.LSASS
         assert any("kept_existing" in r.getMessage() for r in caplog.records)
-        stored = (await manager.get_masterkeys(guid=MASTERKEY_GUID, project=PROJECT))[0]
+        stored = (await manager.get_masterkeys(guid=MASTERKEY_GUID, project_id=PROJECT))[0]
         assert stored.plaintext_key == MASTERKEY_BYTES
 
 
@@ -409,7 +411,7 @@ async def test_forged_backup_section_is_overridden_by_the_users_password(
     backup_key = load_backup_key(read_file_text)
     planted = with_bbk(domain_file(get_file_path), forge_bbk(backup_key, CHOSEN_KEY))
     async with DpapiManager(storage_backend="memory", auto_decrypt=True) as manager:
-        await manager.upsert_domain_backup_key(backup_key, project=PROJECT)
+        await manager.upsert_domain_backup_key(backup_key, project_id=PROJECT)
         await manager.upsert_masterkey(
             MasterKey(
                 guid=planted.masterkey_guid,
@@ -418,17 +420,17 @@ async def test_forged_backup_section_is_overridden_by_the_users_password(
                 encrypted_key_backup=planted.domain_backup_key.raw_bytes,
                 backup_key_guid=planted.domain_backup_key.guid_key,
             ),
-            project=PROJECT,
+            project_id=PROJECT,
         )
-        stored = (await manager.get_masterkeys(guid=MASTERKEY_GUID, project=PROJECT))[0]
+        stored = (await manager.get_masterkeys(guid=MASTERKEY_GUID, project_id=PROJECT))[0]
         assert stored.plaintext_key == CHOSEN_KEY and not stored.plaintext_verified
 
         service = MasterKeyDecryptorService(manager)
         mk_keys = service._generate_mk_encryption_keys(Password(value=USER_PASSWORD), USER_SID)
         await service._decrypt_masterkeys_background(mk_keys, Password, PROJECT)
 
-        stored = (await manager.get_masterkeys(guid=MASTERKEY_GUID, project=PROJECT))[0]
+        stored = (await manager.get_masterkeys(guid=MASTERKEY_GUID, project_id=PROJECT))[0]
         assert stored.plaintext_key == MASTERKEY_BYTES
         assert stored.plaintext_verified
         assert stored.plaintext_source == PlaintextSource.CREDENTIAL
-        assert await manager.decrypt_blob(Blob.from_bytes(blob_without_entropy), project=PROJECT)
+        assert await manager.decrypt_blob(Blob.from_bytes(blob_without_entropy), project_id=PROJECT)

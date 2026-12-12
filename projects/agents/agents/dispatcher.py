@@ -12,13 +12,16 @@ selects the findings that match the trigger and have no run of this agent yet, a
   cancelled run stays so until a person re-runs it); the unique index on the trigger key backs this when two replicas
   pass at once;
 - not a finding this agent created (`origin_name = 'agent:<name>'`);
-- only findings in projects the service account can access: `auth.project_access`, the view that holds a member's
-  projects, and every project for an account whose role has projects:AccessAll, and nothing for a disabled account;
+- only findings in projects where the run would pass its access check (run_access): the AI assistants are switched
+  on for the deployment and in the project, and the service account holds there, now, the definition's
+  `run_permission`, the permissions its output handler writes with and findings:View (`auth.project_access`: its
+  grants in force, in a project or in every project, each permission while its tool is switched on; nothing for a
+  disabled account or a closed project). The built-in finding-validator needs assistants:RunTriage;
 - at most as many as the agent has free slots under `max_concurrent_runs` (its queued and running runs count) and as
   its hourly allowance under `max_runs_per_hour` (limits.hourly_allowance). A run that ends wakes the dispatcher, so
   the next ones follow at once.
 
-An agent whose service account is missing, disabled, not a service account or without a role starts nothing; so does a
+An agent whose service account is missing, disabled or not a service account starts nothing; so does a
 disabled or paused agent and the global pause (the AGENTS_PAUSED setting or the switch, read at each pass). `dispatch_status(name)` says why, for the agents page (step 4).
 
 Wake-ups: `Dispatcher.wake()` runs a pass now (thread-safe); the loop also passes every TICK_SECONDS. The handlers for
@@ -37,8 +40,10 @@ from uuid import UUID
 import structlog
 from agents import limits, runs, wakeup
 from agents.definitions import AgentDefinition, DefinitionError, FindingTrigger, effective_limits, load
+from agents.run_access import required_permissions
 from agents.settings import RuntimeSettings
 from agents.worker import Connect
+from common.workspaces import ASSISTANTS
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 
@@ -53,7 +58,7 @@ TOPIC_MCP_ACTION_DECIDED = "mcp_action_decided"
 
 TRIGGER_USER = "trigger"
 
-_ACCOUNT: LiteralString = "SELECT id, kind, disabled, role_id FROM auth.users WHERE lower(username) = lower(%s)"
+_ACCOUNT: LiteralString = "SELECT id, kind, disabled FROM auth.users WHERE lower(username) = lower(%s)"
 
 _SLOTS: LiteralString = "SELECT count(*) FROM agent_runs WHERE agent_name = %s AND status IN ('queued', 'running')"
 
@@ -67,14 +72,27 @@ FINDING_FILTER: LiteralString = """
           AND NOT EXISTS (SELECT 1 FROM findings_triage_history h WHERE h.finding_id = f.finding_id)))
 """
 
+# The projects where a triggered run acting as %(account)s passes the access check (run_access): the account holds
+# every permission of %(needed)s there now, and the AI assistants (%(assistants)s) are switched on
+_ACCOUNT_PROJECTS: LiteralString = """
+    SELECT pa.project_id FROM auth.project_access pa
+    WHERE pa.user_id = %(account)s AND pa.permission = ANY (%(needed)s::text[])
+      AND EXISTS (SELECT 1 FROM auth.tool_settings ts WHERE ts.tool = %(assistants)s AND ts.enabled)
+      AND EXISTS (SELECT 1 FROM auth.project_tools pt
+                  WHERE pt.project_id = pa.project_id AND pt.tool = %(assistants)s AND pt.enabled)
+    GROUP BY pa.project_id
+    HAVING count(DISTINCT pa.permission) = cardinality(%(needed)s::text[])
+"""
+
 # The findings a finding trigger matches that have no run yet (see the module docs); the caller limits and orders them
 _MATCHING_FINDINGS: LiteralString = (
     """
-    SELECT f.finding_id, e.project
+    SELECT f.finding_id, f.project_id
     FROM findings f
-    JOIN files_enriched e ON e.object_id = f.object_id
-    WHERE e.project IN (SELECT pa.project FROM auth.project_access pa WHERE pa.user_id = %(account)s)
-      AND """  # noqa: S608  # LiteralString parts; values are parameters
+    WHERE f.project_id IN ("""  # noqa: S608  # LiteralString parts; values are parameters
+    + _ACCOUNT_PROJECTS
+    + """)
+      AND """
     + FINDING_FILTER
     + """
       AND f.origin_name <> 'agent:' || %(agent)s
@@ -108,13 +126,11 @@ async def service_account_problem(conn: AsyncConnection, username: str | None) -
     row = await cur.fetchone()
     if row is None:
         return None, f"The service account {username!r} does not exist"
-    account_id, kind, disabled, role_id = row
+    account_id, kind, disabled = row
     if kind != "service":
         return None, f"{username!r} is not a service account"
     if disabled:
         return None, f"The service account {username!r} is disabled"
-    if role_id is None:
-        return None, f"The service account {username!r} has no role"
     return account_id, None
 
 
@@ -216,7 +232,9 @@ class Dispatcher:
                     defn = await load(conn, name)
                 except DefinitionError as e:
                     logger.warning(
-                        "An agent definition is not valid; its triggers are skipped", agent=name, error=str(e)
+                        "An agent definition is not valid; its triggers are skipped",
+                        agent=name,
+                        problems=len(e.problems),
                     )
                     self._record(name, False, f"The definition is not valid: {e}")
                     seen.add(name)
@@ -253,14 +271,37 @@ class Dispatcher:
             self._record(defn.name, False, problem)
             return 0
 
+        needed = [p.value for p in required_permissions(defn, on_finding=True)]
+        cur = await conn.execute(
+            "SELECT EXISTS (" + _ACCOUNT_PROJECTS + ")",  # noqa: S608  # LiteralString parts; values are parameters
+            {"account": account_id, "needed": needed, "assistants": ASSISTANTS.name},
+        )
+        row = await cur.fetchone()
+        if not (row and row[0]):
+            self._record(
+                defn.name,
+                False,
+                f"The service account {defn.service_account!r} holds {', '.join(needed)} together in no project "
+                "where the AI assistants are switched on",
+            )
+            return 0
+
         created = 0
         for trigger in (t for t in defn.triggers if isinstance(t, FindingTrigger)):
-            created += await self._dispatch_findings(conn, defn, trigger, account_id, defn.service_account or "")
+            created += await self._dispatch_findings(
+                conn, defn, trigger, account_id, defn.service_account or "", needed
+            )
         self._record(defn.name, True, None, created)
         return created
 
     async def _dispatch_findings(
-        self, conn: AsyncConnection, defn: AgentDefinition, trigger: FindingTrigger, account_id: UUID, username: str
+        self,
+        conn: AsyncConnection,
+        defn: AgentDefinition,
+        trigger: FindingTrigger,
+        account_id: UUID,
+        username: str,
+        needed: list[str],
     ) -> int:
         cur = await conn.execute(_SLOTS, (defn.name,))
         row = await cur.fetchone()
@@ -271,6 +312,8 @@ class Dispatcher:
             return 0
         params = {
             "account": account_id,
+            "needed": needed,
+            "assistants": ASSISTANTS.name,
             "agent": defn.name,
             "categories": list(trigger.categories),
             "min_severity": trigger.min_severity,
@@ -288,8 +331,8 @@ class Dispatcher:
                 self.settings,
                 started_by=TRIGGER_USER,
                 principal_user_id=account_id,
-                token_projects=None,
-                project=finding["project"],
+                token_project_ids=None,
+                project_id=finding["project_id"],
                 input={"finding_id": finding["finding_id"]},
                 finding_id=finding["finding_id"],
                 trigger_type="finding",
@@ -298,5 +341,5 @@ class Dispatcher:
             )
             created += result.created
         if created:
-            logger.info("Queued agent runs for findings", agent=defn.name, runs=created, service_account=username)
+            logger.info("Queued agent runs for findings", agent=defn.name, runs=created, account_id=account_id)
         return created

@@ -1,13 +1,13 @@
 """The approval queue's REST routes (`/mcp-actions`): people list, approve and reject MCP writes (docs/mcp.md).
 
-Who sees what: every signed-in caller lists their own actions; a holder of actions:Approve also lists other callers'.
-Either way only in the projects the caller can see for this request (their memberships, their token's project
-limit, the active project): an action anywhere else is "not found" (404), never 403.
+Who sees what: every signed-in caller lists their own actions; in a project where they hold mcp:ApproveActions, also
+other callers'. Either way only in the projects the caller can see for this request (their grants, their token's
+project limit, the active project): an action anywhere else is "not found" (404), never 403.
 
 Who decides: from a browser sign-in only (an API token, even the user's own, can't approve or reject: a client
-holding one must not be able to approve its own queued writes), with the permission the action's tool needs, and
-the action is their own (self-approval is allowed) or they hold actions:Approve. Rejecting takes the same as
-approving. A caller can't cancel their own action from a token either: they reject it from the web UI.
+holding one must not be able to approve its own queued writes), with the permission the action's tool needs in the
+action's project, and the action is their own (self-approval is allowed) or they hold mcp:ApproveActions in that
+project. Rejecting takes the same as approving. An action of a project that has ended can no longer be approved. A caller can't cancel their own action from a token either: they reject it from the web UI.
 
 Arguments, summaries and notes are written by models, taken from files or typed by people: they are returned as JSON
 fields, never put into a message. Secret arguments are masked.
@@ -50,11 +50,13 @@ class ActionResponse(BaseModel):
     username: str
     principal_kind: str
     credential_kind: str
-    token_projects: list[str] | None
+    token_project_ids: list[UUID] | None
+    token_project_names: list[str] | None  # display only
     client_label: str | None
     agent_name: str | None
     agent_run_id: UUID | None
-    project: str
+    project_id: UUID
+    project_name: str | None  # display only
     policy: str
     status: str
     running: bool  # approved (or auto) and not finished yet: status is still pending
@@ -118,11 +120,13 @@ def _response(action: actions.Action, principal: Principal) -> ActionResponse:
         username=action.username,
         principal_kind=action.principal_kind,
         credential_kind=action.credential_kind,
-        token_projects=list(action.token_projects) if action.token_projects is not None else None,
+        token_project_ids=list(action.token_project_ids) if action.token_project_ids is not None else None,
+        token_project_names=list(action.token_project_names) if action.token_project_names is not None else None,
         client_label=action.client_label,
         agent_name=action.agent_name,
         agent_run_id=action.agent_run_id,
-        project=action.project,
+        project_id=action.project_id,
+        project_name=action.project_name,
         policy=action.policy,
         status=action.status,
         running=action.running,
@@ -143,7 +147,7 @@ def _response(action: actions.Action, principal: Principal) -> ActionResponse:
 @router.get(
     "/mcp-actions",
     tags=["mcp"],
-    summary="List MCP writes: your own, or (with actions:Approve) everyone's in your projects",
+    summary="List MCP writes: your own, and everyone's in the projects where you hold mcp:ApproveActions",
     response_model=ActionListResponse,
     dependencies=_ANY_USER,
 )

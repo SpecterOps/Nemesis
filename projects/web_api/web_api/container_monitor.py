@@ -8,11 +8,14 @@ import zipfile
 from pathlib import Path
 from queue import Empty, Queue
 from typing import Any
+from uuid import UUID
 
 import yaml
 from common.logger import get_logger
+from common.projects import parse_project_id
 from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
+from web_api.db import get_db_pool
 from web_api.large_containers import (
     ContainerExtractionError,
     ContainerMetadataError,
@@ -87,7 +90,7 @@ def find_config_file(start_path: Path, root_path: Path) -> Path | None:
 
         metadata:
             agent_id: agent123
-            project: example
+            project: example  # the project's name (any case) or id
             source: server1
         file_filters:
             pattern_type: regex # default of regex
@@ -107,7 +110,7 @@ def find_config_file(start_path: Path, root_path: Path) -> Path | None:
         for config_name in config_names:
             config_file = current_path / config_name
             if config_file.exists() and config_file.is_file():
-                logger.info(f"Found config file: {config_file}")
+                logger.info("Found a container config file")
                 return config_file
 
         # Move up one directory
@@ -119,7 +122,7 @@ def find_config_file(start_path: Path, root_path: Path) -> Path | None:
 
         current_path = parent
 
-    logger.info(f"No config file found from {start_path} up to {root_path}")
+    logger.info("No container config file found")
     return None
 
 
@@ -136,10 +139,10 @@ def wait_for_file_stability(file_path: Path, max_wait_seconds: int = (60 * 60), 
         True if file is stable, False if timeout occurred
     """
     if not file_path.exists():
-        logger.warning(f"File does not exist: {file_path}")
+        logger.warning("Container file does not exist")
         return False
 
-    logger.info(f"Waiting for file stability: {file_path}")
+    logger.info("Waiting for container file stability")
 
     start_time = time.time()
     last_size = -1
@@ -157,7 +160,7 @@ def wait_for_file_stability(file_path: Path, max_wait_seconds: int = (60 * 60), 
             if current_size == last_size and current_mtime == last_mtime:
                 stable_checks += 1
                 if stable_checks >= required_stable_checks:
-                    logger.info(f"File is stable after {time.time() - start_time:.1f}s: {file_path}")
+                    logger.info(f"Container file is stable after {time.time() - start_time:.1f}s")
                     return True
             else:
                 # File changed, reset counter
@@ -169,10 +172,10 @@ def wait_for_file_stability(file_path: Path, max_wait_seconds: int = (60 * 60), 
             time.sleep(check_interval)
 
         except Exception as e:
-            logger.warning(f"Error checking file stability for {file_path}: {e}")
+            logger.warning(f"Error checking container file stability: {type(e).__name__}")
             time.sleep(check_interval)
 
-    logger.warning(f"File stability timeout after {max_wait_seconds}s: {file_path}")
+    logger.warning(f"Container file stability timeout after {max_wait_seconds}s")
     return False
 
 
@@ -183,11 +186,12 @@ def parse_config_file(config_path: Path | None, container_file: Path) -> dict[st
     Raises ContainerMetadataError if the config file can't be parsed or its metadata has invalid
     types (e.g. a list or boolean). Scalar values such as `project: 2024` are coerced to str.
     A broken config must not silently fall back to defaults, because the container would then
-    be ingested under the wrong project (and the source deleted afterwards).
+    be ingested under the wrong project (and the source deleted afterwards). `project` is the name
+    or id of the project, resolved when the container is picked up (resolve_project).
     """
     metadata = {
         "agent_id": "mounted_container",
-        "project": "unknown",
+        "project": None,
         "source": container_file.stem,  # base filename without extension
         "file_filters": None,
     }
@@ -232,7 +236,7 @@ def parse_config_file(config_path: Path | None, container_file: Path) -> dict[st
                 filters["pattern_type"] = "regex"
         metadata["file_filters"] = filters
 
-    logger.info(f"Parsed config from {config_path}", metadata=metadata)
+    logger.info("Parsed container config")
 
     return metadata
 
@@ -272,7 +276,7 @@ class ContainerFileHandler(FileSystemEventHandler):
         try:
             # Ignore files in completed folder
             if self._should_ignore_path(file_path):
-                logger.debug(f"Ignoring file in completed/failed folder: {file_path}")
+                logger.debug("Ignoring a file in the completed/failed folder")
                 return
 
             # Small delay to let file creation settle
@@ -280,12 +284,12 @@ class ContainerFileHandler(FileSystemEventHandler):
 
             # Check if file still exists (could have been moved/deleted quickly)
             if not file_path.exists():
-                logger.debug(f"File no longer exists, ignoring: {file_path}")
+                logger.debug("Container file no longer exists, ignoring it")
                 return
 
             # Check if it's a container file
             if is_container_file(file_path):
-                logger.info(f"New container file detected: {file_path}")
+                logger.info("New container file detected")
 
                 # Find config file
                 config_path = find_config_file(file_path.parent, self.root_path)
@@ -294,16 +298,47 @@ class ContainerFileHandler(FileSystemEventHandler):
                 try:
                     metadata = parse_config_file(config_path, file_path)
                 except ContainerMetadataError as e:
-                    logger.exception(f"Invalid container config, not processing {file_path}: {e}")
+                    logger.exception(f"Invalid container config, not processing the file: {type(e).__name__}")
                     return
 
                 # Add to processing queue
                 self.container_queue.put({"file_path": file_path, "metadata": metadata})
             else:
-                logger.debug(f"Non-container file ignored: {file_path}")
+                logger.debug("Non-container file ignored")
 
         except Exception as e:
-            logger.exception(f"Error handling file {file_path}: {e}")
+            logger.exception(f"Error handling a container file: {type(e).__name__}")
+
+
+def resolve_project(project: str | None) -> UUID | None:
+    """The id of the project a container's config names, by id or by name (case-insensitively); None when there is
+    no such project."""
+    if not project:
+        return None
+    project_id = parse_project_id(project)
+    with get_db_pool().connection() as conn:
+        if project_id is not None:
+            row = conn.execute("SELECT id FROM projects WHERE id = %s", (project_id,)).fetchone()
+        else:
+            row = conn.execute("SELECT id FROM projects WHERE lower(name) = lower(%s)", (project.strip(),)).fetchone()
+    return row[0] if row else None
+
+
+def _project_folder(project_id: UUID | None) -> str:
+    """The folder a project's processed containers are kept in: named by the project's id, so housekeeping's expunge
+    can remove them (remove_project_containers) and the folder names no project. "unknown" without a project."""
+    return str(project_id) if project_id is not None else "unknown"
+
+
+def remove_project_containers(project_id: UUID, root: Path | None = None) -> bool:
+    """Delete the project's processed containers (completed and failed). Returns True when some are left."""
+    root = root or Path(MOUNTED_CONTAINER_PATH)
+    left = False
+    for folder in (COMPLETED_FOLDER, FAILED_FOLDER):
+        path = root / folder / str(project_id)
+        shutil.rmtree(path, ignore_errors=True)
+        left = left or path.exists()
+    return left
 
 
 class ContainerMonitor:
@@ -326,14 +361,14 @@ class ContainerMonitor:
         """Delete a container file after successful processing"""
         try:
             file_path.unlink()
-            logger.info(f"Deleted processed container: {file_path}")
+            logger.info("Deleted processed container")
         except Exception as e:
-            logger.exception(f"Error deleting file {file_path}: {e}")
+            logger.exception(f"Error deleting a processed container: {type(e).__name__}")
 
     def _move_to_folder(self, file_path: Path, dest_folder: Path):
         """Move a container file into dest_folder, avoiding name conflicts"""
         try:
-            dest_folder.mkdir(exist_ok=True)
+            dest_folder.mkdir(parents=True, exist_ok=True)
 
             dest_path = dest_folder / file_path.name
 
@@ -344,18 +379,19 @@ class ContainerMonitor:
                 counter += 1
 
             shutil.move(str(file_path), str(dest_path))
-            logger.info(f"Moved container to: {dest_path}")
+            logger.info("Moved container")
 
         except Exception as e:
-            logger.exception(f"Error moving file {file_path} to {dest_folder}: {e}")
+            logger.exception(f"Error moving a container: {type(e).__name__}")
 
-    def _move_to_completed(self, file_path: Path):
-        """Move a container file to the completed folder"""
-        self._move_to_folder(file_path, self.completed_path)
+    def _move_to_completed(self, file_path: Path, project_id: UUID | None):
+        """Move a container file to the completed folder (its project's folder in it)"""
+        self._move_to_folder(file_path, self.completed_path / _project_folder(project_id))
 
-    def _move_to_failed(self, file_path: Path):
-        """Move a container that was not fully extracted to the failed folder (never delete it)"""
-        self._move_to_folder(file_path, self.failed_path)
+    def _move_to_failed(self, file_path: Path, project_id: UUID | None):
+        """Move a container that was not fully extracted to the failed folder (its project's folder in it; never
+        delete it)"""
+        self._move_to_folder(file_path, self.failed_path / _project_folder(project_id))
 
     def _process_containers(self):
         """Background thread function to process containers one at a time.
@@ -380,12 +416,23 @@ class ContainerMonitor:
                 file_path = container_info["file_path"]
                 metadata = container_info["metadata"]
 
-                logger.info(f"Processing container: {file_path}")
+                logger.info("Processing a mounted container")
+                project_id = None
 
                 try:
                     # Wait for file to be stable before processing
                     if not wait_for_file_stability(file_path):
-                        logger.error(f"File stability timeout, skipping: {file_path}")
+                        logger.error("Container file stability timeout, skipping it")
+                        continue
+
+                    # The config names the project by name or id: resolved now, so a project created after the
+                    # container was dropped is found
+                    project_id = resolve_project(metadata.get("project"))
+                    if project_id is None:
+                        logger.error(
+                            "The container's config names no existing project, keeping it in the failed folder"
+                        )
+                        self._move_to_failed(file_path, None)
                         continue
 
                     # Generate container ID
@@ -393,9 +440,10 @@ class ContainerMonitor:
 
                     # Add file information to metadata
                     file_stats = file_path.stat()
-                    processing_metadata = metadata.copy()
+                    processing_metadata = {k: v for k, v in metadata.items() if k != "project"}
                     processing_metadata.update(
                         {
+                            "project_id": project_id,
                             "filename": file_path.name,
                             "path": str(file_path),
                             "content_type": "application/octet-stream",
@@ -410,41 +458,42 @@ class ContainerMonitor:
                     )
 
                     logger.info(
-                        f"Container processing completed: {file_path}", container_id=container_id, result=result
+                        "Container processing completed",
+                        container_id=container_id,
+                        success=isinstance(result, dict) and result.get("success") is True,
                     )
 
                     # Only delete the source when extraction fully succeeded; otherwise keep the evidence
                     if not (isinstance(result, dict) and result.get("success") is True):
                         logger.error(
-                            f"Container was not fully extracted, keeping source in {self.failed_path}: {file_path}",
+                            "Container was not fully extracted, keeping the source in the failed folder",
                             container_id=container_id,
-                            error_message=result.get("error_message") if isinstance(result, dict) else None,
                         )
-                        self._move_to_failed(file_path)
+                        self._move_to_failed(file_path, project_id)
                     elif CLEANUP_CONTAINERS_AFTER_PROCESSING:
                         self._delete_source_file(file_path)
                     else:
-                        self._move_to_completed(file_path)
+                        self._move_to_completed(file_path, project_id)
 
                 except ContainerExtractionError as e:
                     logger.exception(
-                        f"Could not extract container, keeping source in {self.failed_path}: {file_path}: {e}"
+                        f"Could not extract container, keeping the source in the failed folder: {type(e).__name__}"
                     )
-                    self._move_to_failed(file_path)
+                    self._move_to_failed(file_path, project_id)
 
                 except Exception as e:
-                    logger.exception(f"Error processing container {file_path}: {e}")
+                    logger.exception(f"Error processing a mounted container: {type(e).__name__}")
 
                 finally:
                     self.container_queue.task_done()
 
             except Exception as e:
-                logger.exception(f"Unexpected error in container processing thread: {e}")
+                logger.exception(f"Unexpected error in container processing thread: {type(e).__name__}")
 
     def _scan_existing_files(self):
         """Scan for existing container files on startup"""
         try:
-            logger.info(f"Scanning for existing container files in: {self.mounted_path}")
+            logger.info("Scanning for existing container files")
 
             for file_path in self.mounted_path.rglob("*"):
                 # Skip files in completed/failed folders
@@ -453,7 +502,7 @@ class ContainerMonitor:
 
                 # Check if it's a container file
                 if is_container_file(file_path):
-                    logger.info(f"Found existing container file: {file_path}")
+                    logger.info("Found an existing container file")
 
                     # Find config file
                     config_path = find_config_file(file_path.parent, self.mounted_path)
@@ -462,14 +511,14 @@ class ContainerMonitor:
                     try:
                         metadata = parse_config_file(config_path, file_path)
                     except ContainerMetadataError as e:
-                        logger.exception(f"Invalid container config, not processing {file_path}: {e}")
+                        logger.exception(f"Invalid container config, not processing the file: {type(e).__name__}")
                         continue
 
                     # Add to processing queue
                     self.container_queue.put({"file_path": file_path, "metadata": metadata})
 
         except Exception as e:
-            logger.exception(f"Error scanning existing files: {e}")
+            logger.exception(f"Error scanning existing files: {type(e).__name__}")
 
     def _ignored_folders(self) -> tuple[Path, Path]:
         return (self.completed_path, self.failed_path)
@@ -483,10 +532,10 @@ class ContainerMonitor:
         try:
             # Validate mounted path exists
             if not self.mounted_path.exists():
-                logger.error(f"Mounted container path does not exist: {self.mounted_path}")
+                logger.error("The mounted container folder does not exist")
                 return
 
-            logger.info(f"Starting container monitor for: {self.mounted_path}")
+            logger.info("Starting container monitor")
 
             self.running = True
 
@@ -509,7 +558,7 @@ class ContainerMonitor:
             logger.info("Container file monitoring started")
 
         except Exception as e:
-            logger.exception(f"Error starting container monitor: {e}")
+            logger.exception(f"Error starting container monitor: {type(e).__name__}")
             self.stop()
 
     def stop(self):

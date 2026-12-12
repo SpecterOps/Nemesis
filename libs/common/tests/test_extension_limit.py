@@ -6,6 +6,7 @@ import pytest
 from common import data_issues
 from common.helpers import MAX_EXTENSION_LENGTH, get_file_extension
 from common.models import FileEnriched
+from common.projects import EXAMPLE_PROJECT_ID
 from pydantic import ValidationError
 
 
@@ -42,8 +43,7 @@ def test_long_suffix_is_dropped_and_logged(issues):
             "object_id": str(object_id),
             "length": len(suffix) + 1,
             "limit": MAX_EXTENSION_LENGTH,
-            "prefix": ("." + suffix)[:20],
-        }
+        }  # no part of the suffix: it comes from the file name
     ]
 
 
@@ -52,9 +52,8 @@ def enriched(extension):
         "object_id": str(uuid4()),
         "agent_id": "a",
         "source": "host://ws01",
-        "project": "p",
+        "project_id": str(EXAMPLE_PROJECT_ID),
         "timestamp": "2026-01-01T00:00:00Z",
-        "expiration": "2027-01-01T00:00:00Z",
         "path": "/x",
         "file_name": "x",
         "extension": extension,

@@ -1,6 +1,6 @@
 """Storage backend implementations.
 
-Every repository is scoped to a project: entries are keyed by (project, ...) and reads only see the caller's project.
+Every repository is scoped to a project: entries are keyed by (project_id, ...) and reads only see the caller's project.
 """
 
 from uuid import UUID
@@ -16,9 +16,9 @@ class InMemoryMasterKeyRepository:
     """In-memory storage for masterkeys."""
 
     def __init__(self) -> None:
-        self._masterkeys: dict[tuple[str, UUID], MasterKey] = {}
+        self._masterkeys: dict[tuple[UUID, UUID], MasterKey] = {}
 
-    async def upsert_masterkey(self, masterkey: MasterKey, *, project: str) -> None:
+    async def upsert_masterkey(self, masterkey: MasterKey, *, project_id: UUID) -> None:
         """Add or merge a project's masterkey with write-once semantics.
 
         The new record is merged into any stored record for the GUID (see ``merge_masterkey``): NULL fields are
@@ -28,7 +28,7 @@ class InMemoryMasterKeyRepository:
         Raises:
             WriteOnceViolationError: If a field already holds a different non-NULL value
         """
-        key = (project, masterkey.guid)
+        key = (project_id, masterkey.guid)
         if key in self._masterkeys:
             masterkey, conflicts, plaintext_conflict = merge_masterkey(self._masterkeys[key], masterkey)
             if conflicts:
@@ -40,7 +40,7 @@ class InMemoryMasterKeyRepository:
         self,
         guid: UUID | None = None,
         *,
-        project: str,
+        project_id: UUID,
         encryption_filter: EncryptionFilter = EncryptionFilter.ALL,
         backup_key_guid: UUID | None = None,
         masterkey_type: list[MasterKeyType] | None = None,
@@ -59,11 +59,11 @@ class InMemoryMasterKeyRepository:
         """
         # If guid is provided, return single masterkey as a list
         if guid is not None:
-            mk = self._masterkeys.get((project, guid))
+            mk = self._masterkeys.get((project_id, guid))
             return [mk] if mk is not None else []
 
         # Otherwise, return filtered list
-        masterkeys = [mk for (mk_project, _), mk in self._masterkeys.items() if mk_project == project]
+        masterkeys = [mk for (mk_project, _), mk in self._masterkeys.items() if mk_project == project_id]
 
         # Filter by decryption status
         if encryption_filter == EncryptionFilter.ENCRYPTED_ONLY:
@@ -83,22 +83,22 @@ class InMemoryMasterKeyRepository:
 
         return masterkeys
 
-    async def delete_masterkey(self, guid: UUID, *, project: str) -> None:
+    async def delete_masterkey(self, guid: UUID, *, project_id: UUID) -> None:
         """Delete a project's masterkey by GUID."""
-        if (project, guid) not in self._masterkeys:
-            raise StorageError(f"Masterkey {guid} not found in project {project!r}")
-        del self._masterkeys[(project, guid)]
+        if (project_id, guid) not in self._masterkeys:
+            raise StorageError(f"Masterkey {guid} not found in project {project_id!r}")
+        del self._masterkeys[(project_id, guid)]
 
 
 class InMemoryDomainBackupKeyRepository:
     """In-memory storage for domain backup keys."""
 
     def __init__(self) -> None:
-        self._backup_keys: dict[tuple[str, UUID], DomainBackupKey] = {}
-        self._backup_key_ids: dict[tuple[str, UUID], int] = {}
+        self._backup_keys: dict[tuple[UUID, UUID], DomainBackupKey] = {}
+        self._backup_key_ids: dict[tuple[UUID, UUID], int] = {}
         self._next_id: int = 1
 
-    async def upsert_backup_key(self, key: DomainBackupKey, *, project: str) -> int:
+    async def upsert_backup_key(self, key: DomainBackupKey, *, project_id: UUID) -> int:
         """Add or update a project's domain backup key with write-once semantics.
 
         Re-submitting a stored key merges into it: the key data must match, and a NULL domain controller on
@@ -110,7 +110,7 @@ class InMemoryDomainBackupKeyRepository:
         Raises:
             WriteOnceViolationError: If attempting to modify fields that already have values
         """
-        store_key = (project, key.guid)
+        store_key = (project_id, key.guid)
         if store_key in self._backup_keys:
             existing = self._backup_keys[store_key]
 
@@ -130,7 +130,7 @@ class InMemoryDomainBackupKeyRepository:
         self._backup_key_ids[store_key] = key_id
         return key_id
 
-    async def get_backup_keys(self, guid: UUID | None = None, *, project: str) -> list[DomainBackupKey]:
+    async def get_backup_keys(self, guid: UUID | None = None, *, project_id: UUID) -> list[DomainBackupKey]:
         """Retrieve a project's backup key(s).
 
         Args:
@@ -141,37 +141,37 @@ class InMemoryDomainBackupKeyRepository:
             A list of DomainBackupKey objects (empty list if no matches)
         """
         if guid is not None:
-            key = self._backup_keys.get((project, guid))
+            key = self._backup_keys.get((project_id, guid))
             return [key] if key is not None else []
 
-        return [key for (key_project, _), key in self._backup_keys.items() if key_project == project]
+        return [key for (key_project, _), key in self._backup_keys.items() if key_project == project_id]
 
-    async def delete_backup_key(self, guid: UUID, *, project: str) -> None:
+    async def delete_backup_key(self, guid: UUID, *, project_id: UUID) -> None:
         """Delete a project's backup key by GUID."""
-        if (project, guid) not in self._backup_keys:
-            raise StorageError(f"Domain backup key {guid} not found in project {project!r}")
-        del self._backup_keys[(project, guid)]
+        if (project_id, guid) not in self._backup_keys:
+            raise StorageError(f"Domain backup key {guid} not found in project {project_id!r}")
+        del self._backup_keys[(project_id, guid)]
 
 
 class InMemoryDpapiSystemCredentialRepository:
     """In-memory storage for DPAPI system credentials."""
 
     def __init__(self) -> None:
-        self._credentials: dict[str, list[DpapiSystemCredential]] = {}
+        self._credentials: dict[UUID, list[DpapiSystemCredential]] = {}
 
-    async def upsert_credential(self, cred: DpapiSystemCredential, *, project: str) -> None:
+    async def upsert_credential(self, cred: DpapiSystemCredential, *, project_id: UUID) -> None:
         """Add or update a project's DPAPI system credential."""
-        credentials = self._credentials.setdefault(project, [])
+        credentials = self._credentials.setdefault(project_id, [])
         for i, existing_cred in enumerate(credentials):
             if existing_cred.user_key == cred.user_key and existing_cred.machine_key == cred.machine_key:
                 credentials[i] = cred
                 return
         credentials.append(cred)
 
-    async def get_all_credentials(self, *, project: str) -> list[DpapiSystemCredential]:
+    async def get_all_credentials(self, *, project_id: UUID) -> list[DpapiSystemCredential]:
         """Retrieve all of a project's DPAPI system credentials."""
-        return list(self._credentials.get(project, []))
+        return list(self._credentials.get(project_id, []))
 
-    async def delete_all_credentials(self, *, project: str) -> None:
+    async def delete_all_credentials(self, *, project_id: UUID) -> None:
         """Delete all of a project's DPAPI system credentials."""
-        self._credentials.pop(project, None)
+        self._credentials.pop(project_id, None)

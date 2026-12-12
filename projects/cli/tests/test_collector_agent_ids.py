@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 import yaml
@@ -24,6 +24,7 @@ from nemesis_cli.stage1_connector import stage1_connector as stage1
 from pydantic import ValidationError
 
 SETTINGS_DIR = Path(__file__).resolve().parent.parent / "nemesis_cli" / "examples"
+PROJECT_ID = UUID("6d4f2c1e-8b3a-4f5d-9e7c-1a2b3c4d5e6f")
 
 
 @pytest.mark.parametrize("model", [CobaltStrikeConfig, OutflankConfig, MythicConfig])
@@ -49,7 +50,9 @@ def mythic_settings(tmp_path, monkeypatch, agent_id):
     path = tmp_path / "mythic.yaml"
     path.write_text(yaml.safe_dump(data))
     get_settings.cache_clear()
-    return get_settings(str(path))
+    settings = get_settings(str(path))
+    settings.project_id = PROJECT_ID  # looked up when the connector starts
+    return settings
 
 
 @pytest.mark.parametrize("agent_id", ["", " \t\n", None, 123])
@@ -91,6 +94,7 @@ async def test_mythic_id_reaches_upload(tmp_path, monkeypatch, agent_id):
         uploaded = nemesis.post_file.call_args.args[1]
         assert uploaded.agent_id == ("mythic" if agent_id is ... else agent_id)
         assert uploaded.path == "C:/test.txt"
+        assert uploaded.project_id == PROJECT_ID
         assert svc.db.get("filemetafile-1") == 1
     finally:
         svc.db.close()
@@ -138,6 +142,8 @@ async def test_configured_collectors_upload_and_isolate_state(tmp_path, monkeypa
     cache = MagicMock()
     cache.initialize = AsyncMock()
     monkeypatch.setattr(module, "ImplantCache", MagicMock(return_value=cache))
+    resolve = AsyncMock(return_value=PROJECT_ID)
+    monkeypatch.setattr(module, "resolve_project", resolve)
     nemesis = MagicMock()
     nemesis.post_file = AsyncMock(return_value=FileWithMetadataResponse(object_id=uuid4(), submission_id=uuid4()))
     processors = []
@@ -173,10 +179,15 @@ async def test_configured_collectors_upload_and_isolate_state(tmp_path, monkeypa
     assert nemesis.post_file.call_count == 2
     expected_id = f"{framework}-initial" if custom else ("cobaltstrike" if framework == "cobaltstrike" else "stage1")
     assert all(call.args[1].agent_id == expected_id for call in nemesis.post_file.call_args_list)
+    # The configured project (Outflank: the one named like the Outflank project) is looked up; uploads carry its id
+    expected_project = "my-assessment" if framework == "cobaltstrike" else "assessment"
+    assert [call.args[1] for call in resolve.call_args_list] == [expected_project] * 2
+    assert all(call.args[1].project_id == PROJECT_ID for call in nemesis.post_file.call_args_list)
     assert len(list((tmp_path / "cache").iterdir())) == 2
-    # Each instance logs the resolved location of its own state database.
-    logged = {r.args[-1] for r in caplog.records if "connector state for" in r.msg}
-    assert logged == {d.resolve() for d in (tmp_path / "cache").iterdir()}
+    # Each instance logs that it opened its state database, without the C2 URL or the database's path
+    opened = [r.getMessage() for r in caplog.records if "connector state database opened" in r.getMessage()]
+    assert len(opened) == 2
+    assert not any(str(d.resolve()) in r.getMessage() for d in (tmp_path / "cache").iterdir() for r in caplog.records)
     # Setup closes the databases; both reopen with their own persisted records.
     for path in (tmp_path / "cache").iterdir():
         with KVStore(path) as db:
@@ -190,7 +201,7 @@ async def test_mythic_state_isolated_and_persistent(tmp_path, monkeypatch, caplo
     first = SyncService(cfg)
     await first.initialize_db()
     logged = [r.args[-1] for r in caplog.records if r.msg == "Mythic connector state: %s"]
-    expected = collector_state_path(cfg.db.path, "mythic", cfg.mythic.url, cfg.project, cfg.mythic.agent_id)
+    expected = collector_state_path(cfg.db.path, "mythic", cfg.mythic.url, str(PROJECT_ID), cfg.mythic.agent_id)
     assert logged == [expected.resolve()]
     first.db.mset({"last_file_id": 100, "filemetafile-1": 1})
     cfg.mythic.url = "https://second.local:7443"
@@ -245,3 +256,25 @@ def test_existing_state_root_permissions_untouched(tmp_path):
     root.chmod(0o755)
     collector_state_path(root, "outflank", "https://c2.local", "assessment", "stage1")
     assert (root.stat().st_mode & 0o777) == 0o755
+
+
+@pytest.mark.asyncio
+async def test_outflank_configured_project_wins_over_the_outflank_project(tmp_path, monkeypatch):
+    data = yaml.safe_load((SETTINGS_DIR / "settings_outflank.yaml").read_text())
+    data["cache_db_path"] = str(tmp_path / "cache")
+    data["outflank"][0]["project"] = str(PROJECT_ID)
+    config_path = tmp_path / "settings.yaml"
+    config_path.write_text(yaml.safe_dump(data))
+    cfg = load_config(str(config_path), "outflank")
+    client = MagicMock()
+    client.authenticate = AsyncMock(return_value=True)
+    client.get_project_info = AsyncMock(return_value={"name": "assessment"})
+    context = MagicMock()
+    context.__aenter__ = AsyncMock(return_value=client)
+    monkeypatch.setattr(stage1, "OutflankC2Client", MagicMock(return_value=context))
+    resolve = AsyncMock(side_effect=RuntimeError("stop after the lookup"))
+    monkeypatch.setattr(stage1, "resolve_project", resolve)
+    with pytest.raises(RuntimeError, match="stop after the lookup"):
+        await stage1.setup_outflank_monitor(cfg.outflank[0], cfg, logging.getLogger(__name__), MagicMock())
+    assert resolve.call_args.args[1] == str(PROJECT_ID)
+    client.get_project_info.assert_not_awaited()

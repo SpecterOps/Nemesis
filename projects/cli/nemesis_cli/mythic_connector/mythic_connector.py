@@ -35,5 +35,5 @@ async def start(config_path: str, debug: bool, dry_run: bool = False, ignore_cer
     except PreflightError:
         raise  # its message says what to do; the command reports it without a traceback
     except Exception as e:
-        logger.exception(f"Fatal error: {e}")
+        logger.exception(f"Fatal error: {type(e).__name__}")
         raise click.Abort() from e

@@ -2,11 +2,11 @@
 
 import asyncio
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import aiohttp
 import pytest
@@ -34,6 +34,9 @@ from nemesis_cli.stage1_connector.download_monitor import OutflankDownloadMonito
 from nemesis_cli.stage1_connector.download_processor import OutflankDownloadProcessor
 from nemesis_cli.stage1_connector.outflankc2_client import Download as OutflankDownload
 from nemesis_cli.stage1_connector.outflankc2_client import OutflankC2Client
+
+PROJECT_ID = UUID("6d4f2c1e-8b3a-4f5d-9e7c-1a2b3c4d5e6f")
+
 
 COLLECTED = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 
@@ -77,7 +80,7 @@ def writer(data=b"data"):
 class Harness:
     """One processor of either kind, with a mocked C2 client and Nemesis client."""
 
-    def __init__(self, kind, tmp_path, *, max_file_size=None, expiration_days=100):
+    def __init__(self, kind, tmp_path, *, max_file_size=None):
         self.kind = kind
         self.nemesis = MagicMock()
         self.nemesis.post_file = AsyncMock(return_value=accepted())
@@ -87,20 +90,18 @@ class Harness:
             self.processor = CobaltStrikeDownloadProcessor(
                 tmp_path / "db",
                 self.nemesis,
-                "proj",
+                PROJECT_ID,
                 cobalt_strike=self.c2,
                 max_file_size=max_file_size,
-                expiration_days=expiration_days,
             )
             self.owner = SimpleNamespace(computer="ws01", bid="b1")
         else:
             self.processor = OutflankDownloadProcessor(
                 tmp_path / "db",
                 self.nemesis,
-                "proj",
+                PROJECT_ID,
                 outflank=self.c2,
                 max_file_size=max_file_size,
-                expiration_days=expiration_days,
             )
             self.owner = SimpleNamespace(hostname="ws01", uid="i1")
 
@@ -420,16 +421,14 @@ async def test_client_download_enforces_max_bytes(tmp_path, client_cls):
 
 
 @pytest.mark.asyncio
-async def test_metadata_uses_collection_time_and_expiration_days(tmp_path):
+async def test_metadata_uses_collection_time(tmp_path):
     for kind in ("cobaltstrike", "outflank"):
         (tmp_path / kind).mkdir()
-        h = make_harness(tmp_path / kind, kind, expiration_days=30)
+        h = make_harness(tmp_path / kind, kind)
         try:
             await h.process(h.download())
             metadata = h.nemesis.post_file.await_args.args[1]
             assert metadata.timestamp == COLLECTED
-            assert metadata.expiration - datetime.now(UTC) > timedelta(days=29)
-            assert metadata.expiration - datetime.now(UTC) <= timedelta(days=30)
             assert metadata.path == "C:\\Users\\bob\\a.txt"
             assert metadata.source == "host://ws01"
         finally:
@@ -612,7 +611,7 @@ async def test_local_dir_file_appearing_later_is_uploaded(tmp_path):
     downloads.mkdir()
     nemesis = MagicMock()
     nemesis.post_file = AsyncMock(return_value=accepted())
-    processor = OutflankDownloadProcessor(tmp_path / "db", nemesis, "proj", outflank_downloads_dir_path=downloads)
+    processor = OutflankDownloadProcessor(tmp_path / "db", nemesis, PROJECT_ID, outflank_downloads_dir_path=downloads)
     try:
         download = of_download(uid="late")
         await processor.process_outflank_download(download, None)
@@ -635,7 +634,7 @@ async def test_local_dir_oversize_file_is_permanent(tmp_path):
     nemesis = MagicMock()
     nemesis.post_file = AsyncMock()
     processor = OutflankDownloadProcessor(
-        tmp_path / "db", nemesis, "proj", outflank_downloads_dir_path=downloads, max_file_size=10
+        tmp_path / "db", nemesis, PROJECT_ID, outflank_downloads_dir_path=downloads, max_file_size=10
     )
     try:
         download = of_download(uid="big", size=None)

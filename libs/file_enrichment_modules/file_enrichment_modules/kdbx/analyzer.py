@@ -398,7 +398,7 @@ class KDBXAnalyzer(EnrichmentModule):
                 tmp_display_file.write(summary_markdown)
                 tmp_display_file.flush()
 
-                object_id = await self.storage.upload_file(tmp_display_file.name)
+                object_id = await self.storage.upload_file(tmp_display_file.name, project_id=file_enriched.project_id)
 
                 displayable_parsed = Transform(
                     type="displayable_parsed",
@@ -433,7 +433,7 @@ class KDBXAnalyzer(EnrichmentModule):
             if file_path:
                 return await self._analyze_kdbx(file_path, file_enriched)
             else:
-                async with self.storage.download(file_enriched.object_id) as file:
+                async with self.storage.download(file_enriched.object_id, project_id=file_enriched.project_id) as file:
                     return await self._analyze_kdbx(file.name, file_enriched)
 
         except Exception:

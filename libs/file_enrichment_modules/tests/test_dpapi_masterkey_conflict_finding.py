@@ -3,7 +3,7 @@
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from file_enrichment_modules.dpapi_masterkey import analyzer as masterkey_analyzer
@@ -11,7 +11,7 @@ from file_enrichment_modules.dpapi_masterkey.analyzer import DPAPIMasterkeyAnaly
 from nemesis_dpapi import DpapiManager, MasterKey, MasterKeyFile, MasterKeyType
 
 FIXTURE = Path(__file__).resolve().parents[2] / "nemesis_dpapi" / "tests" / "fixtures" / "masterkey_domain.bin"
-PROJECT = "proj-a"
+PROJECT_ID = UUID("5b0d6a5e-3f1c-4b8e-9a51-0c1e2f3a4b5c")
 
 
 def make_analyzer(manager: DpapiManager) -> DPAPIMasterkeyAnalyzer:
@@ -26,7 +26,7 @@ async def run(module: DPAPIMasterkeyAnalyzer):
     object_id = uuid4()
     file_enriched = SimpleNamespace(
         object_id=object_id,
-        project=PROJECT,
+        project_id=PROJECT_ID,
         path="/C:/Users/bob/AppData/Roaming/Microsoft/Protect/S-1-5-21-1-2-3-1001/" + FIXTURE.name,
         source="host://bob-pc",
     )
@@ -52,7 +52,7 @@ async def test_masterkey_file_conflicting_with_a_planted_record_is_a_finding():
         # A planted file for the same GUID got there first
         await manager.upsert_masterkey(
             MasterKey(guid=guid, masterkey_type=MasterKeyType.USER, encrypted_key_usercred=b"\x00" * 104),
-            project=PROJECT,
+            project_id=PROJECT_ID,
         )
         object_id, result = await run(make_analyzer(manager))
 

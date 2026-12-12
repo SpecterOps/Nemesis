@@ -15,9 +15,13 @@ vi.mock('@/utils/api', async (importOriginal) => ({
   apiFetch: vi.fn(),
   apiJson: vi.fn(),
 }));
-const permissions = new Set(['agents:Run', 'settings:Manage']);
-vi.mock('@/contexts/AuthContext', () => ({
-  useAuth: () => ({ can: (/** @type {string[]} */ ...names) => names.every((name) => permissions.has(name)) }),
+// What the user holds: assistants:RunAnalysis in the active project, settings:Manage through a system role
+const permissions = new Set(['assistants:RunAnalysis', 'settings:Manage']);
+vi.mock('@/contexts/UserContext', () => ({
+  useUser: () => ({
+    canAny: (/** @type {string[]} */ ...names) => names.some((name) => !name.startsWith('settings:') && permissions.has(name)),
+    canSystem: (/** @type {string[]} */ ...names) => names.every((name) => !name.startsWith('assistants:') && permissions.has(name)),
+  }),
 }));
 
 /** @param {Record<string, unknown>} [definition] @param {Record<string, unknown>} [more] */
@@ -26,7 +30,7 @@ const view = (definition = {}, more = {}) => ({
     name: 'text-summarizer', display_name: 'Text summarizer', description: 'Summarizes a file', builtin: true,
     enabled: true, paused_reason: null, service_account: null, input_kind: 'object_id', ...definition,
   },
-  effective: { write_policy: { tag_file: 'approve' }, write_permissions: ['transforms:Create'] },
+  effective: { write_policy: { tag_file: 'approve' }, write_permissions: ['files:AddTransform'] },
   status: { enabled: true, paused_reason: null, global_pause: null, runnable: true, dispatch: { can_dispatch: false, reason: 'it has no triggers', created: 0, checked_at: '2026-12-08T10:00:00Z' } },
   spend: { spent: 0.5, max_budget: 10, budget_duration: '30d', source: 'ledger', error: null },
   runs: { queued: 2, running: 1, recent: { window_hours: 24, ended: 10, failed: 3, failure_rate: 0.3 } },
@@ -57,7 +61,7 @@ const renderSection = () => render(<MemoryRouter><AgentsSection /></MemoryRouter
 
 beforeEach(() => {
   permissions.clear();
-  for (const p of ['agents:Run', 'settings:Manage']) permissions.add(p);
+  for (const p of ['assistants:RunAnalysis', 'settings:Manage']) permissions.add(p);
   vi.mocked(apiJson).mockReset();
   vi.mocked(apiFetch).mockReset();
   vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -77,7 +81,7 @@ describe('the agent list', () => {
     within(card).getByText('3 of 10 failed in the last 24 h (30%)');
     within(card).getByText('$0.50 of $10.00 per 30d');
     within(card).getByText('tag_file: approve');
-    within(card).getByText('transforms:Create');
+    within(card).getByText('files:AddTransform');
 
     const paused = screen.getByRole('article', { name: 'Translator' });
     within(paused).getByText('UI-defined');
@@ -122,6 +126,17 @@ describe('who may change things', () => {
     assert.equal(within(own).queryByRole('button', { name: 'Reset to default' }), null);
     screen.getByRole('button', { name: 'New agent' });
     screen.getByRole('button', { name: 'Pause all agents' });
+  });
+
+  it('asks for no agents without a permission to run or manage them, and says why', async () => {
+    permissions.clear();
+    permissions.add('system:Read');
+    serve();
+    renderSection();
+    await screen.findByText(/The agents are listed for those who can run them/);
+    const paths = vi.mocked(apiJson).mock.calls.map(([path]) => path);
+    assert.equal(paths.includes('/api/agents/definitions'), false);
+    assert.equal(paths.includes('/api/agents/pause'), false);
   });
 
   it('shows no control without settings:Manage', async () => {

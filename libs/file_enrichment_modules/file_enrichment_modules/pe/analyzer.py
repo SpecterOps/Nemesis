@@ -107,7 +107,7 @@ def _parse_dotnet(binary) -> dict[str, Any]:
             version = root[16 : 16 + version_length].split(b"\x00", 1)[0]
             dotnet["metadata_version"] = version.decode("ascii", errors="replace")
     except Exception as e:
-        logger.warning("Could not parse detailed .NET metadata", e=e)
+        logger.warning("Could not parse detailed .NET metadata", e=type(e).__name__)
     return dotnet
 
 
@@ -133,7 +133,7 @@ def _parse_exports(binary) -> dict[str, Any]:
                 }
             )
         except Exception as e:
-            logger.warning("Exception parsing export entry", e=e)
+            logger.warning("Exception parsing export entry", e=type(e).__name__)
     return result
 
 
@@ -322,7 +322,7 @@ def parse_pe_file(file_path: str) -> dict[str, Any]:
                 "addressof_new_exeheader": dos_header.addressof_new_exeheader,
             }
         except Exception as e:
-            logger.warning("Exception parsing dos_header", e=e)
+            logger.warning("Exception parsing dos_header", e=type(e).__name__)
 
         try:
             header = binary.header
@@ -336,7 +336,7 @@ def parse_pe_file(file_path: str) -> dict[str, Any]:
                 "characteristics": [str(c) for c in header.characteristics_list],
             }
         except Exception as e:
-            logger.warning("Exception parsing file_header", e=e)
+            logger.warning("Exception parsing file_header", e=type(e).__name__)
 
         try:
             optional_header = binary.optional_header
@@ -372,7 +372,7 @@ def parse_pe_file(file_path: str) -> dict[str, Any]:
                 "numberof_rva_and_size": optional_header.numberof_rva_and_size,
             }
         except Exception as e:
-            logger.warning("Exception parsing optional_header", e=e)
+            logger.warning("Exception parsing optional_header", e=type(e).__name__)
 
         # Sections
         for section in binary.sections:
@@ -388,7 +388,7 @@ def parse_pe_file(file_path: str) -> dict[str, Any]:
                 }
                 result["sections"].append(section_data)
             except Exception as e:
-                logger.warning("Exception parsing section", section_name=section.name, e=e)
+                logger.warning("Exception parsing section", section_name=section.name, e=type(e).__name__)
 
         # Imports
         if binary.has_imports:
@@ -405,21 +405,21 @@ def parse_pe_file(file_path: str) -> dict[str, Any]:
                         import_data["entries"].append(function_data)
                     result["imports"].append(import_data)
                 except Exception as e:
-                    logger.warning("Exception parsing import", import_name=import_entry.name, e=e)
+                    logger.warning("Exception parsing import", import_name=import_entry.name, e=type(e).__name__)
 
         # Exports
         if binary.has_exports:
             try:
                 result["exports"] = _parse_exports(binary)
             except Exception as e:
-                logger.warning("Exception parsing exports", e=e)
+                logger.warning("Exception parsing exports", e=type(e).__name__)
 
         # TLS
         if binary.has_tls:
             try:
                 result["tls"] = _parse_tls(binary)
             except Exception as e:
-                logger.warning("Exception parsing tls", e=e)
+                logger.warning("Exception parsing tls", e=type(e).__name__)
 
         # Resources
         if binary.has_resources:
@@ -437,7 +437,7 @@ def parse_pe_file(file_path: str) -> dict[str, Any]:
                             }
                             result["resources"].append(resource_data)
                         except Exception as e:
-                            logger.warning("Exception parsing resource", e=e)
+                            logger.warning("Exception parsing resource", e=type(e).__name__)
 
         # Debug
         if binary.has_debug:
@@ -460,14 +460,14 @@ def parse_pe_file(file_path: str) -> dict[str, Any]:
                         result.setdefault("codeview", codeview)
                     result["debug"].append(debug_data)
             except Exception as e:
-                logger.warning("Exception parsing debug", e=e)
+                logger.warning("Exception parsing debug", e=type(e).__name__)
 
         # .NET metadata
         if is_dotnet:
             try:
                 result["dotnet"] = _parse_dotnet(binary)
             except Exception as e:
-                logger.warning("Exception parsing .NET metadata", e=e)
+                logger.warning("Exception parsing .NET metadata", e=type(e).__name__)
 
         # Signatures
         if binary.has_signatures:
@@ -475,13 +475,13 @@ def parse_pe_file(file_path: str) -> dict[str, Any]:
                 # Checks every signature and that the signed digest matches the file's authentihash
                 result["general_info"]["signature_verification"] = str(binary.verify_signature())
             except Exception as e:
-                logger.warning("Exception verifying signatures", e=e)
+                logger.warning("Exception verifying signatures", e=type(e).__name__)
 
             for signature in binary.signatures:
                 try:
                     result["signatures"].append(_parse_signature(signature))
                 except Exception as e:
-                    logger.warning("Exception parsing signature", e=e)
+                    logger.warning("Exception parsing signature", e=type(e).__name__)
 
         return result
 
@@ -582,7 +582,9 @@ rule python_packed_executable
                 file_bytes = f.read(num_bytes)
         else:
             # Fallback to downloading the file itself
-            file_bytes = await self.storage.download_bytes(file_enriched.object_id, length=num_bytes)
+            file_bytes = await self.storage.download_bytes(
+                file_enriched.object_id, length=num_bytes, project_id=file_enriched.project_id
+            )
 
         should_run = len(self.yara_rule.scan(file_bytes).matching_rules) > 0
         return should_run
@@ -602,7 +604,7 @@ rule python_packed_executable
             enrichment_result.results = parse_pe_file(file_path)
             return enrichment_result
         except Exception:
-            logger.exception(message=f"Error analyzing PE file for {file_enriched.file_name}")
+            logger.exception("Error analyzing PE file", object_id=file_enriched.object_id)
             return None
 
     def _is_python_packed(self, file_bytes: bytes) -> bool:
@@ -637,7 +639,7 @@ rule python_packed_executable
             return log_file, py_files, output_dir
 
         except Exception as e:
-            logger.warning("pydecipher failed to unpack file", error=repr(e), file_path=file_path)
+            logger.warning("pydecipher failed to unpack file", error=type(e).__name__)
             shutil.rmtree(output_dir, ignore_errors=True)
             return None, [], None
         except BaseException:  # cancelled: the process is already gone
@@ -664,7 +666,7 @@ rule python_packed_executable
                         zf.write(py_file, os.path.basename(py_file))
             return zip_path
         except Exception as e:
-            logger.warning("Failed to create unpacked zip", error=str(e))
+            logger.warning("Failed to create unpacked zip", error=type(e).__name__)
             if os.path.exists(zip_path):
                 os.unlink(zip_path)
             return None
@@ -694,7 +696,7 @@ rule python_packed_executable
             if not self._is_python_packed(file_bytes):
                 return enrichment_result
 
-            logger.info("Detected Python-packed PE, attempting to unpack", file_name=file_enriched.file_name)
+            logger.info("Detected Python-packed PE, attempting to unpack", object_id=file_enriched.object_id)
 
             log_file, py_files, output_dir = await self._unpack_python_pe(file_path)
 
@@ -707,7 +709,7 @@ rule python_packed_executable
                 return enrichment_result
 
             # Upload zip to storage
-            zip_object_id = await self.storage.upload_file(zip_path)
+            zip_object_id = await self.storage.upload_file(zip_path, project_id=file_enriched.project_id)
 
             # Create transform
             transform = Transform(
@@ -734,9 +736,8 @@ rule python_packed_executable
                 object_id=zip_object_id,
                 agent_id=file_enriched.agent_id,
                 source=file_enriched.source,
-                project=file_enriched.project,
+                project_id=file_enriched.project_id,
                 timestamp=file_enriched.timestamp,
-                expiration=file_enriched.expiration,
                 path=f"{file_enriched.path}/UnpackedPython.zip",
                 originating_object_id=file_enriched.object_id,
                 nesting_level=(file_enriched.nesting_level or 0) + 1,
@@ -761,7 +762,7 @@ rule python_packed_executable
             return enrichment_result
 
         except Exception as e:
-            logger.warning("Error during Python unpack attempt", error=str(e))
+            logger.warning("Error during Python unpack attempt", error=type(e).__name__)
             return enrichment_result
 
         finally:
@@ -792,7 +793,7 @@ rule python_packed_executable
                 result = await self._try_python_unpack(file_path, file_enriched, result)
                 return result
             else:
-                async with self.storage.download(file_enriched.object_id) as file:
+                async with self.storage.download(file_enriched.object_id, project_id=file_enriched.project_id) as file:
                     result = self._analyze_pe(file.name, file_enriched)
                     # Check for Python packing and unpack
                     result = await self._try_python_unpack(file.name, file_enriched, result)

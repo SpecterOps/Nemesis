@@ -3,7 +3,7 @@
 display_name: Report Generator
 description: Generates comprehensive risk assessment reports based on compromise data
 # What reading reports needs: the report's figures come from web-api, gathered as the person asking
-run_permission: reports:Read
+run_permission: reports:Generate
 input_kind: report_data
 # The report's figures as the prompt (builtin/hooks.py); the output is kept on the run, and the synthesis route
 # returns it

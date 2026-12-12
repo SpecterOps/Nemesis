@@ -1,10 +1,12 @@
 """web-api calls the agents service as the user whose request it is carrying out."""
 
 from unittest.mock import AsyncMock, MagicMock
+from uuid import UUID
 
 import httpx
 import pytest
 import web_api.main as main
+from auth_helpers import ALPHA_PROJECT_ID as ALPHA
 from auth_helpers import make_principal, signed_in_as
 from common.auth.permissions import Permission
 from common.auth.tokens import TokenKind, token_hash, token_kind
@@ -70,7 +72,7 @@ def stored_token(pool):
 
 def test_an_agent_call_carries_a_token_minted_for_the_caller(as_user, pool, upstream, monkeypatch):
     monkeypatch.setenv("DAPR_API_TOKEN", "sidecar-token")
-    who = make_principal(Permission.AGENTS_RUN)
+    who = make_principal(Permission.ASSISTANTS_RUN_ANALYSIS)
     with signed_in_as(who):
         response = as_user.post("/agents/text_summarizer", json={"object_id": OID})
     assert response.status_code == 200
@@ -87,28 +89,31 @@ def test_an_agent_call_carries_a_token_minted_for_the_caller(as_user, pool, upst
 
 
 def test_the_token_keeps_the_project_limit_of_the_callers_own_token(as_user, pool, upstream):
-    who = make_principal(Permission.AGENTS_RUN, credential=TokenKind.API, token_projects=("alpha",))
+    who = make_principal(
+        Permission.ASSISTANTS_RUN_ANALYSIS, projects=(ALPHA,), credential=TokenKind.API, token_project_ids=(ALPHA,)
+    )
     with signed_in_as(who):
         assert as_user.post("/agents/translate", json={"object_id": OID}).status_code == 200
-    assert stored_token(pool)[3] == ["alpha"]
+    assert stored_token(pool)[3] == [ALPHA]
 
 
-@pytest.mark.parametrize(("active", "sent"), [("alpha", "alpha"), ("Équipe rouge/2", "%C3%89quipe%20rouge%2F2")])
-def test_the_callers_active_project_goes_with_the_call(as_user, pool, upstream, active, sent):
-    """The agents service narrows to it as web-api does (a run started from the web interface is in its project)."""
-    with signed_in_as(make_principal(Permission.AGENTS_RUN, active_project=active)):
+def test_the_callers_active_project_goes_with_the_call(as_user, pool, upstream):
+    """The agents service narrows to it as web-api does (a run started from the web interface is in its project):
+    the project's id, which is all the agents service takes in the header."""
+    who = make_principal(Permission.ASSISTANTS_RUN_ANALYSIS, projects=(ALPHA,), active_project_id=ALPHA)
+    with signed_in_as(who):
         assert as_user.post("/agents/text_summarizer", json={"object_id": OID}).status_code == 200
-    assert upstream.call_args.kwargs["headers"]["X-Nemesis-Project"] == sent
+    assert upstream.call_args.kwargs["headers"]["X-Nemesis-Project"] == str(ALPHA)
 
 
 def test_no_active_project_sends_no_project_header(as_user, pool, upstream):
-    with signed_in_as(make_principal(Permission.AGENTS_RUN)):
+    with signed_in_as(make_principal(Permission.ASSISTANTS_RUN_ANALYSIS)):
         as_user.post("/agents/text_summarizer", json={"object_id": OID})
     assert "X-Nemesis-Project" not in upstream.call_args.kwargs["headers"]
 
 
 def test_each_call_gets_its_own_token(as_user, pool, upstream):
-    with signed_in_as(make_principal(Permission.AGENTS_RUN)):
+    with signed_in_as(make_principal(Permission.ASSISTANTS_RUN_ANALYSIS)):
         as_user.post("/agents/text_summarizer", json={"object_id": OID})
         as_user.post("/agents/text_summarizer", json={"object_id": OID})
     first, second = (call.kwargs["headers"]["Authorization"] for call in upstream.call_args_list)
@@ -116,7 +121,7 @@ def test_each_call_gets_its_own_token(as_user, pool, upstream):
 
 
 def test_no_token_is_minted_for_a_caller_without_the_permission(as_user, pool, upstream):
-    with signed_in_as(make_principal(Permission.FILES_READ)):
+    with signed_in_as(make_principal(Permission.FILES_VIEW)):
         assert as_user.post("/agents/text_summarizer", json={"object_id": OID}).status_code == 403
     pool.cursor.execute.assert_not_called()
     upstream.assert_not_called()
@@ -125,9 +130,9 @@ def test_no_token_is_minted_for_a_caller_without_the_permission(as_user, pool, u
 @pytest.mark.parametrize(
     ("method", "path", "permission", "agents_path"),
     [
-        ("GET", "/agents", Permission.AGENTS_RUN, "metadata"),
+        ("GET", "/agents", Permission.ASSISTANTS_RUN_ANALYSIS, "metadata"),
         ("GET", "/agents/spend-data", Permission.SYSTEM_READ, "spend-data"),
-        ("POST", "/agents/llm_credential_analysis", Permission.AGENTS_RUN, "llm_credential_analysis"),
+        ("POST", "/agents/llm_credential_analysis", Permission.ASSISTANTS_RUN_ANALYSIS, "llm_credential_analysis"),
     ],
 )
 def test_every_agents_call_goes_out_as_the_caller(as_user, pool, upstream, method, path, permission, agents_path):
@@ -153,13 +158,17 @@ def test_no_call_to_the_agents_service_bypasses_the_delegated_token():
 # --- the chatbot ---------------------------------------------------------------------------------------------
 
 
-def test_the_chatbot_refuses_a_token_limited_to_projects(as_user, pool, upstream):
+def test_the_chatbot_needs_assistants_chat_in_a_project_the_request_reaches(as_user, pool, upstream):
+    """Its tools read as the caller, under the caller's grants: a token limited to a project where the assistants
+    are not granted (or switched off) can't use it."""
     who = make_principal(
-        Permission.CHATBOT_USE, Permission.PROJECTS_ACCESS_ALL, credential=TokenKind.API, token_projects=("alpha",)
+        Permission.ASSISTANTS_CHAT,
+        credential=TokenKind.API,
+        token_project_ids=(UUID("00000000-0000-0000-0000-0000000000ee"),),
     )
     with signed_in_as(who):
         response = as_user.post("/chatbot/stream", json={"message": "hi"})
-    assert response.status_code == 403
+    assert response.status_code == 403 and "assistants:Chat" in response.json()["detail"]
     pool.cursor.execute.assert_not_called()
 
 
@@ -194,7 +203,7 @@ def test_the_chatbot_stream_goes_out_as_the_caller(as_user, pool, monkeypatch):
     asked_for = []
     monkeypatch.setattr(main.httpx, "AsyncClient", FakeClient)
     monkeypatch.setattr(main, "connections_for", lambda principal: asked_for.append(principal) or mine)
-    caller = make_principal(Permission.CHATBOT_USE, Permission.PROJECTS_ACCESS_ALL)
+    caller = make_principal(Permission.ASSISTANTS_CHAT)
     with signed_in_as(caller):
         # Connections named in the request are not used: only the caller's own, as stored, go to the agents
         theirs = [{"name": "x", "url": "https://attacker.example.test", "token": "t"}]
@@ -205,7 +214,7 @@ def test_the_chatbot_stream_goes_out_as_the_caller(as_user, pool, monkeypatch):
     assert token_hash(seen["headers"]["Authorization"].split(" ")[1]) == stored_token(pool)[0]
 
 
-@pytest.mark.parametrize("active", [None, "alpha"])
+@pytest.mark.parametrize("active", [None, ALPHA])
 def test_the_chatbot_answers_from_the_callers_active_project(as_user, pool, monkeypatch, active):
     """The agents get the project the web interface works in, never one named in the request body."""
     seen = {}
@@ -236,11 +245,11 @@ def test_the_chatbot_answers_from_the_callers_active_project(as_user, pool, monk
 
     monkeypatch.setattr(main.httpx, "AsyncClient", FakeClient)
     monkeypatch.setattr(main, "connections_for", lambda principal: [])
-    caller = make_principal(Permission.CHATBOT_USE, Permission.PROJECTS_ACCESS_ALL, active_project=active)
+    caller = make_principal(Permission.ASSISTANTS_CHAT, projects=(ALPHA,), active_project_id=active)
     with signed_in_as(caller):
-        response = as_user.post("/chatbot/stream", json={"message": "hi", "project": "beta"})
+        response = as_user.post("/chatbot/stream", json={"message": "hi", "project_id": str(UUID(int=0xBE7A))})
     assert response.status_code == 200
-    assert seen["body"]["project"] == active
+    assert seen["body"]["project_id"] == (str(active) if active else None)
 
 
 # --- the control surface (plan §11) is forwarded as the caller, and its answers pass through ------------------
@@ -254,7 +263,7 @@ def answer(status: int, body=None, text: str | None = None) -> httpx.Response:
 
 
 RUN = "00000000-0000-0000-0000-0000000000cd"
-EDITOR = (Permission.AGENTS_RUN, Permission.SETTINGS_MANAGE)
+EDITOR = (Permission.ASSISTANTS_RUN_ANALYSIS, Permission.SETTINGS_MANAGE)
 
 
 @pytest.mark.parametrize(
@@ -286,7 +295,7 @@ EDITOR = (Permission.AGENTS_RUN, Permission.SETTINGS_MANAGE)
 def test_each_control_route_goes_out_as_the_caller_with_the_active_project(
     as_user, pool, upstream, method, path, agents_path, body
 ):
-    who = make_principal(*EDITOR, active_project="alpha")
+    who = make_principal(*EDITOR, projects=(ALPHA,), active_project_id=ALPHA)
     upstream.return_value = answer(200, {"ok": True})
     with signed_in_as(who):
         response = as_user.request(method, path, json=body)
@@ -295,26 +304,27 @@ def test_each_control_route_goes_out_as_the_caller_with_the_active_project(
     assert call.args == (method, f"{main.AGENTS_APP_URL}{agents_path}")
     assert call.kwargs["json_body"] == body
     headers = call.kwargs["headers"]
-    assert headers["X-Nemesis-Project"] == "alpha"
+    assert headers["X-Nemesis-Project"] == str(ALPHA)
     token = headers["Authorization"].split(" ")[1]
     assert token_kind(token) is TokenKind.DELEGATED
-    assert stored_token(pool) == (token_hash(token), who.user_id, "agents", None)
+    # The token is limited to the active project too, so the agents service reaches no other with it
+    assert stored_token(pool) == (token_hash(token), who.user_id, "agents", [ALPHA])
 
 
 def test_a_start_may_wait_for_its_run(as_user, pool, upstream):
-    with signed_in_as(make_principal(Permission.AGENTS_RUN)):
+    with signed_in_as(make_principal(Permission.ASSISTANTS_RUN_ANALYSIS)):
         as_user.post("/agents/translator/runs", json={"input": {"object_id": OID}, "wait_seconds": 60})
     assert upstream.call_args.kwargs["timeout"] == main.AGENT_START_TIMEOUT > 60
 
 
 def test_the_batches_list_forwards_its_filters_and_checks_them(as_user, pool, upstream):
-    with signed_in_as(make_principal(Permission.AGENTS_RUN, active_project="alpha")):
+    with signed_in_as(make_principal(Permission.ASSISTANTS_RUN_ANALYSIS, projects=(ALPHA,), active_project_id=ALPHA)):
         response = as_user.get("/agent-batches", params={"agent": "translator", "status": "stopped"})
         assert response.status_code == 200
         assert upstream.call_args.args[1] == (
             f"{main.AGENTS_APP_URL}/agent-batches?agent=translator&status=stopped&limit=50&offset=0"
         )
-        assert upstream.call_args.kwargs["headers"]["X-Nemesis-Project"] == "alpha"
+        assert upstream.call_args.kwargs["headers"]["X-Nemesis-Project"] == str(ALPHA)
         assert as_user.get("/agent-batches", params={"limit": 500}).status_code == 422
         assert as_user.get("/agent-batches/not-a-uuid").status_code == 422
         assert as_user.post("/agent-batches/not-a-uuid/cancel").status_code == 422
@@ -326,20 +336,20 @@ def test_the_batches_list_forwards_its_filters_and_checks_them(as_user, pool, up
     [
         (200, {"dry_run": True, "matched": 3, "would_create": 3, "worst_case": {"price": None}}),
         (201, {"batch_id": RUN, "total": 3, "status": "running"}),
-        (403, {"detail": "Project 'beta' does not exist or you are not assigned to it"}),
+        (403, {"detail": "You have no access to that project"}),
         (409, {"detail": "Text Translator is paused: Budget spent"}),
         (422, {"detail": "The selection would start 1200 runs", "would_create": 1200, "over_limit": True}),
     ],
 )
 def test_a_batchs_answer_passes_through(as_user, pool, upstream, status, body):
     upstream.return_value = answer(status, body)
-    with signed_in_as(make_principal(Permission.AGENTS_RUN, active_project="alpha")):
+    with signed_in_as(make_principal(Permission.ASSISTANTS_RUN_ANALYSIS, projects=(ALPHA,), active_project_id=ALPHA)):
         response = as_user.post("/agents/translator/batches", json={"selection": {}})
     assert response.status_code == status and response.json() == body
 
 
 def test_the_runs_list_forwards_its_filters(as_user, pool, upstream):
-    with signed_in_as(make_principal(Permission.AGENTS_RUN)):
+    with signed_in_as(make_principal(Permission.ASSISTANTS_RUN_ANALYSIS)):
         response = as_user.get("/agent-runs", params={"agent": "translator", "status": "failed", "object_id": OID})
         assert response.status_code == 200
         url = upstream.call_args.args[1]
@@ -393,8 +403,8 @@ def test_a_name_that_is_not_an_agents_never_reaches_the_agents_service(as_user, 
 @pytest.mark.parametrize(
     ("method", "path", "held"),
     [
-        ("PUT", "/agents/definitions/translator", Permission.AGENTS_RUN),
-        ("PUT", "/agents/pause", Permission.AGENTS_RUN),
+        ("PUT", "/agents/definitions/translator", Permission.ASSISTANTS_RUN_ANALYSIS),
+        ("PUT", "/agents/pause", Permission.ASSISTANTS_RUN_ANALYSIS),
         ("POST", "/agents/translator/runs", Permission.SETTINGS_MANAGE),
         ("GET", "/agent-runs", Permission.SETTINGS_MANAGE),
         ("POST", "/agents/translator/batches", Permission.SETTINGS_MANAGE),

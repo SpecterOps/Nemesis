@@ -25,7 +25,7 @@ describe('startAgentRun', () => {
 
   it('shows the detail of a refusal: the 403 that names a missing permission, a 409, a 422', async () => {
     for (const [status, detail] of [
-      [403, 'Summarizer writes its results as you (transform output), which needs transforms:Create. Missing permission: transforms:Create'],
+      [403, 'Summarizer writes its results as you (transform output), which needs files:AddTransform. Missing permission: files:AddTransform'],
       [409, 'Text summarizer is paused: 5 failed runs in a row'],
       [422, 'object_id must be a file\'s ID'],
     ]) {

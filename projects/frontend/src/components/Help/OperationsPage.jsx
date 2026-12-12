@@ -12,10 +12,10 @@ import { LoadingState } from '@/components/shared/LoadingSpinner';
 // Reached from the Help page's links and from the proxy, which sends a browser without the cookie here. Only those
 // open the tool at once; from anywhere else (another site's link) the user has to click to open it.
 const OperationsPage = () => {
-  const { can } = useAuth();
+  const { canSystem } = useAuth();
   const { search } = useLocation();
   const next = toolPath(new URLSearchParams(search).get('next'));
-  const allowed = can('system:Operate');
+  const allowed = canSystem('system:Operate');
   const [automatic] = useState(() => cameFromNemesis(document.referrer, window.location.origin));
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));

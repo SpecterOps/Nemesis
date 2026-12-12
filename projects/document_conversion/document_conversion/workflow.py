@@ -66,7 +66,9 @@ def document_conversion_workflow(ctx: DaprWorkflowContext, workflow_input: dict)
             except TaskFailedError as e:
                 failed_steps.append(name)
                 if not ctx.is_replaying:
-                    logger.warning("Document conversion step failed", step=name, object=object_id, error=str(e)[:300])
+                    logger.warning(
+                        "Document conversion step failed", step=name, object_id=object_id, error=e.details.error_type
+                    )
                 continue
             if result is not None:
                 valid_transforms.append(result)
@@ -92,7 +94,9 @@ def document_conversion_workflow(ctx: DaprWorkflowContext, workflow_input: dict)
             except TaskFailedError as e:
                 failed_outputs += 1
                 if not ctx.is_replaying:
-                    logger.warning("Storing or publishing a transform failed", object=object_id, error=str(e)[:300])
+                    logger.warning(
+                        "Storing or publishing a transform failed", object_id=object_id, error=e.details.error_type
+                    )
         if store_and_publish_tasks and failed_outputs == len(store_and_publish_tasks):
             raise RuntimeError("storing and publishing every transform failed")
 

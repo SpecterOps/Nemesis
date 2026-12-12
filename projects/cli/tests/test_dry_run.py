@@ -98,7 +98,7 @@ async def test_mythic_dry_run_uses_preview_and_temporary_cache(tmp_path):
     config = Settings(
         project="project",
         mythic=MythicConfig("http://mythic.local", UsernamePasswordCredential("user", "pw")),
-        nemesis=MythicNemesisConfig("https://nemesis.local", TokenCredential("nem_test"), 10, 1000),
+        nemesis=MythicNemesisConfig("https://nemesis.local", TokenCredential("nem_test"), 1000),
         db=DatabaseConfig(str(tmp_path / "production.db")),
         networking=NetworkingConfig(2, True),
     )
@@ -112,6 +112,7 @@ async def test_mythic_dry_run_uses_preview_and_temporary_cache(tmp_path):
     await service.run(dry_run=True)
 
     assert isinstance(observed["client"], PreviewNemesisClient)
+    assert config.project_id == observed["client"].preview_project_id("project")
     assert observed["cache_path"] != config.db.path
     assert not Path(observed["cache_path"]).exists()
     assert config.db.path == str(tmp_path / "production.db")
@@ -120,22 +121,25 @@ async def test_mythic_dry_run_uses_preview_and_temporary_cache(tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("connector", ["outflank", "cobaltstrike"])
-async def test_c2_processor_preview_is_successful_without_remote_ids(tmp_path, caplog, connector):
+async def test_c2_processor_preview_is_successful_without_remote_ids(tmp_path, caplog, capsys, connector):
     import logging
 
     caplog.set_level(logging.INFO)
     source_file = tmp_path / "download.bin"
     source_file.write_bytes(b"sample")
     preview = PreviewNemesisClient()
+    project_id = preview.preview_project_id("My-Project")
 
     if connector == "outflank":
-        processor = OutflankDownloadProcessor(tmp_path / "outflank.db", preview, "project", outflank=MagicMock())
+        processor = OutflankDownloadProcessor(tmp_path / "outflank.db", preview, project_id, outflank=MagicMock())
         download = SimpleNamespace(uid="download-1", implant_uid="implant-1", path="C:/download.bin")
         processor._get_downloaded_file = AsyncMock(return_value=OutflankDownloadedFileInfo(source_file, False, True))
         process = processor.process_outflank_download(download, SimpleNamespace(hostname="host-a"))
         key = "download:download-1"
     else:
-        processor = CobaltStrikeDownloadProcessor(tmp_path / "cobalt.db", preview, "project", cobalt_strike=MagicMock())
+        processor = CobaltStrikeDownloadProcessor(
+            tmp_path / "cobalt.db", preview, project_id, cobalt_strike=MagicMock()
+        )
         download = SimpleNamespace(id="download-2", bid="beacon-1", path="C:/", name="download.bin")
         processor._get_downloaded_file = AsyncMock(return_value=CobaltDownloadedFileInfo(source_file, False, True))
         process = processor.process_cobaltstrike_download(download, SimpleNamespace(computer="host-b"))
@@ -147,7 +151,10 @@ async def test_c2_processor_preview_is_successful_without_remote_ids(tmp_path, c
         assert cached["success"] is True
         assert cached["object_id"] is None
         assert cached["submission_id"] is None
-        assert "WOULD UPLOAD" in caplog.text
+        out = capsys.readouterr().out
+        assert "WOULD UPLOAD" in out
+        # A project named by name is shown by that name: a dry run never looks it up
+        assert "project=My-Project " in out
         assert "Successfully uploaded" not in caplog.text
         assert "Error in process_download" not in caplog.text
     finally:

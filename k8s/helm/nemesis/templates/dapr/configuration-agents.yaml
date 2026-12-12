@@ -8,13 +8,13 @@ metadata:
     {{- include "nemesis.labels" . | nindent 4 }}
 spec:
   # The secrets API refuses every secret but these (components still resolve their own secretKeyRefs)
-  {{- include "nemesis.daprSecretsApiScopes" (concat (include "nemesis.daprDbSecrets" . | fromJsonArray) (list "HASURA_ADMIN_SECRET" "LITELLM_ADMIN_KEY")) | nindent 2 }}
+  {{- include "nemesis.daprSecretsApiScopes" (concat (include "nemesis.daprDbSecrets" . | fromJsonArray) (list "LITELLM_ADMIN_KEY")) | nindent 2 }}
   {{- include "nemesis.daprAccessControl" (dict "context" . "apps" (list "agents")) | nindent 2 }}
   metric:
     enabled: true
   {{- if .Values.monitoring.enabled }}
   tracing:
-    expandParams: true
+    expandParams: false
     samplingRate: "1"
     otel:
       protocol: grpc

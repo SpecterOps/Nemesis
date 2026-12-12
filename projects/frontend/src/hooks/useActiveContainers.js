@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { useAuth } from '@/contexts/AuthContext';
 import { useUser } from '@/contexts/UserContext';
 import { getHasuraWsClient } from '@/utils/hasura';
 import { getToken } from '@/utils/session';
@@ -11,14 +10,13 @@ export const ACTIVE_CONTAINERS_BADGE = 'bg-emerald-100 dark:bg-emerald-500/15 te
 export const activeContainersLabel = (count) => `${count} container upload${count === 1 ? '' : 's'} in progress`;
 
 /**
- * Container uploads in the active project still being extracted or processed, kept live (0 without files:Read).
+ * Container uploads in the active project still being extracted or processed, kept live (0 without files:List).
  * The table has a row per container, so counting it live is cheap.
  * @returns {number}
  */
 export function useActiveContainers() {
-  const { can } = useAuth();
-  const canReadFiles = can('files:Read');
-  const { project } = useUser();
+  const { projectId, can } = useUser();
+  const canReadFiles = can('files:List');
   const [count, setCount] = useState(0);
 
   useEffect(() => {
@@ -43,7 +41,7 @@ export function useActiveContainers() {
         complete: () => {},
       }
     );
-  }, [canReadFiles, project]);
+  }, [canReadFiles, projectId]);
 
   return canReadFiles ? count : 0;
 }

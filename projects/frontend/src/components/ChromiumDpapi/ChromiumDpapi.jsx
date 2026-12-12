@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useUser } from '@/contexts/UserContext';
 import ChromiumHistory from '../Chromium/ChromiumHistory';
 import ChromiumDownloads from '../Chromium/ChromiumDownloads';
 import ChromiumLogins from '../Chromium/ChromiumLogins';
@@ -8,21 +9,28 @@ import DpapiMasterKeys from '../Dpapi/DpapiMasterKeys';
 import DpapiDomainBackupKeys from '../Dpapi/DpapiDomainBackupKeys';
 import DpapiSubmitCredential from '../Dpapi/DpapiSubmitCredential';
 
-const ChromiumDpapi = () => {
-  const [activeTab, setActiveTab] = useState('history');
-  const [tabActions, setTabActions] = useState(null);
+/**
+ * Every tab, with the permission it needs in the active project.
+ * @type {{ id: string, label: string, needs: string, component: import('react').ComponentType<any> }[]}
+ */
+export const CREDENTIAL_TABS = [
+  { id: 'history', label: 'History', needs: 'credentials:ViewChromium', component: ChromiumHistory },
+  { id: 'downloads', label: 'Downloads', needs: 'credentials:ViewChromium', component: ChromiumDownloads },
+  { id: 'logins', label: 'Logins', needs: 'credentials:ViewChromium', component: ChromiumLogins },
+  { id: 'cookies', label: 'Cookies', needs: 'credentials:ViewChromium', component: ChromiumCookies },
+  { id: 'stateKeys', label: 'State Keys', needs: 'credentials:ViewChromium', component: ChromiumStateKeys },
+  { id: 'masterKeys', label: 'Master Keys', needs: 'credentials:ViewDpapi', component: DpapiMasterKeys },
+  { id: 'domainBackupKeys', label: 'Domain Backup Keys', needs: 'credentials:ViewDpapi', component: DpapiDomainBackupKeys },
+  { id: 'submitCredential', label: 'Submit Key Material', needs: 'credentials:SubmitDpapi', component: DpapiSubmitCredential }
+];
 
-  /** @type {{ id: string, label: string, component: import('react').ComponentType<any> }[]} */
-  const tabs = [
-    { id: 'history', label: 'History', component: ChromiumHistory },
-    { id: 'downloads', label: 'Downloads', component: ChromiumDownloads },
-    { id: 'logins', label: 'Logins', component: ChromiumLogins },
-    { id: 'cookies', label: 'Cookies', component: ChromiumCookies },
-    { id: 'stateKeys', label: 'State Keys', component: ChromiumStateKeys },
-    { id: 'masterKeys', label: 'Master Keys', component: DpapiMasterKeys },
-    { id: 'domainBackupKeys', label: 'Domain Backup Keys', component: DpapiDomainBackupKeys },
-    { id: 'submitCredential', label: 'Submit Key Material', component: DpapiSubmitCredential }
-  ];
+// Browser data and DPAPI key material, a tab for each kind the user may see (and one to submit key material)
+const ChromiumDpapi = () => {
+  const { can } = useUser();
+  const tabs = CREDENTIAL_TABS.filter((tab) => can(tab.needs));
+  const [chosenTab, setActiveTab] = useState(() => tabs[0]?.id ?? '');
+  const activeTab = tabs.some((tab) => tab.id === chosenTab) ? chosenTab : tabs[0]?.id ?? '';
+  const [tabActions, setTabActions] = useState(null);
 
   const ActiveComponent = tabs.find(tab => tab.id === activeTab)?.component;
 

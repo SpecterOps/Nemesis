@@ -33,7 +33,7 @@ async def update_workflow_status_to_running(ctx: WorkflowActivityContext, activi
         logger.exception(
             "Failed to update workflow status to RUNNING",
             instance_id=instance_id,
-            error=str(e),
+            error=type(e).__name__,
         )
         # Don't raise - we don't want to fail the workflow just because status update failed
 
@@ -63,7 +63,7 @@ async def finalize_workflow_success(ctx: WorkflowActivityContext, activity_input
         logger.exception(
             "Failed to finalize workflow status",
             instance_id=instance_id,
-            error=str(e),
+            error=type(e).__name__,
         )
         # Don't raise - we don't want to fail the workflow just because status update failed
 
@@ -81,11 +81,7 @@ async def finalize_workflow_failure(ctx: WorkflowActivityContext, activity_input
     error_message = activity_input.get("error_message", "Unknown error")
 
     try:
-        logger.error(
-            "Finalizing workflow as failed",
-            instance_id=instance_id,
-            error_message=error_message,
-        )
+        logger.error("Finalizing workflow as failed", instance_id=instance_id)
 
         await global_vars.tracking_service.update_status(
             instance_id=instance_id,
@@ -96,6 +92,6 @@ async def finalize_workflow_failure(ctx: WorkflowActivityContext, activity_input
         logger.exception(
             "Failed to finalize workflow failure status",
             instance_id=instance_id,
-            error=str(e),
+            error=type(e).__name__,
         )
         # Don't raise - we don't want to fail the workflow just because status update failed

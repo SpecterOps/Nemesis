@@ -43,11 +43,11 @@ def _main() -> Any:
     return main
 
 
-def _file_project(object_id: UUID) -> str | None:
+def _file_project(object_id: UUID) -> UUID | None:
     """The project of the file OBJECT_ID, looked up as the caller (blocking): None when it doesn't exist or is in a
     project the caller can't see. file-enrichment runs modules on files it has enriched (files_enriched) only."""
     with read_connection() as conn:
-        row = conn.execute("SELECT project FROM files_enriched WHERE object_id = %s", (object_id,)).fetchone()
+        row = conn.execute("SELECT project_id FROM files_enriched WHERE object_id = %s", (object_id,)).fetchone()
     return row[0] if row is not None else None
 
 
@@ -74,14 +74,14 @@ async def prepare(
             "Unknown module_name: the enrichment service does not run it. "
             "get_reference(topic='enrichment_modules') lists the modules it runs."
         )
-    project = await asyncio.to_thread(_file_project, oid)
-    if project is None:
+    project_id = await asyncio.to_thread(_file_project, oid)
+    if project_id is None:
         raise ToolError(f"Unknown object_id: {oid}")
-    if not await main.storage.check_file_exists(oid):
-        raise ToolError(f"The file {oid} is not in storage (it may have expired), so no module can run on it.")
+    if not await main.storage.check_file_exists(oid, project_id=project_id):
+        raise ToolError(f"The file {oid} is not in storage, so no module can run on it.")
     return Prepared(
         {"object_id": str(oid), "module_name": module_name},
-        project,
+        project_id,
         f"Run enrichment module {module_name} on file {oid}",
     )
 
@@ -125,12 +125,12 @@ TOOL = WriteTool(NAME, prepare, perform)
 
 # --- get_action's downstream section ---------------------------------------------------------------------------------
 
-# One workflow, read as the caller: row-level security shows a workflow when its file is in one of the caller's projects
+# One workflow, read as the caller: row-level security shows a workflow in one of the caller's projects
 _WORKFLOW = """
     SELECT status, start_time, runtime_seconds, enrichments_success, enrichments_failure
     FROM workflows WHERE wf_id = %s
 """
-NOT_KNOWN = "No record of this workflow: it may have been cleared, or its file is no longer in a project you can reach."
+NOT_KNOWN = "No record of this workflow: it may have been cleared, or it is in a project you no longer reach."
 
 
 def _read_workflow(instance_id: str) -> tuple[Any, ...] | None:

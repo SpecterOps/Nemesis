@@ -1,28 +1,6 @@
 # Housekeeping Service
 
-A microservice for the Nemesis platform that handles the automated cleanup of expired files and database entries.
+Deletes the data of projects whose retention has ended, from the object store and the database. Data has no
+expiration of its own: it lives as long as its project (end date plus retention).
 
-## Purpose
-
-This service periodically checks for files and database entries that have passed their expiration date and removes them from both the SeaweedFS storage and the database tables. This helps maintain system performance and ensures compliance with data retention policies.
-
-## Features
-
-- Scheduled daily cleanup of expired data (configurable)
-- Handles deletion of files from SeaweedFS storage
-- Cleans up related database entries
-- Supports manual triggering of cleanup jobs
-- Maintains proper logging of cleanup activities
-
-## Configuration
-
-The service can be configured using environment variables:
-
-- `CLEANUP_SCHEDULE`: Cron expression for the cleanup schedule (default: `0 0 * * *` - midnight every day)
-- `LOG_LEVEL`: Set the logging level (default: `INFO`)
-
-## Endpoints
-
-- `GET /healthz`: Health check endpoint for Docker healthcheck
-- `GET /`: Service information
-- `POST /trigger-cleanup`: Manually trigger a cleanup job
+See [docs/housekeeping.md](../../docs/housekeeping.md) for the project phases, settings and endpoints.

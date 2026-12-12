@@ -523,14 +523,14 @@ every template gets the same value.
 {{- include "nemesis.generatedSecret" (dict "context" . "name" "S3_SECRET_KEY" "value" .Values.credentials.s3.secretKey "path" "credentials.s3.secretKey" "publicDefaults" (list "Qwerty12345")) -}}
 {{- end }}
 
-{{/* Password of chatbot_readonly, the chatbot's read-only Postgres role (credentials.chatbotDbPassword) */}}
-{{- define "nemesis.chatbotDbPassword" -}}
-{{- include "nemesis.generatedSecret" (dict "context" . "name" "CHATBOT_DB_PASSWORD" "value" .Values.credentials.chatbotDbPassword "path" "credentials.chatbotDbPassword" "publicDefaults" (list "chatbot_pass_change_me")) -}}
-{{- end }}
-
 {{/* Password of nemesis_api, the Postgres role web-api runs a request's queries as (credentials.apiDbPassword) */}}
 {{- define "nemesis.apiDbPassword" -}}
 {{- include "nemesis.generatedSecret" (dict "context" . "name" "NEMESIS_API_DB_PASSWORD" "value" .Values.credentials.apiDbPassword "path" "credentials.apiDbPassword") -}}
+{{- end }}
+
+{{/* Password of nemesis_alerting, the Postgres role the alerting service logs in as (credentials.alertingDbPassword) */}}
+{{- define "nemesis.alertingDbPassword" -}}
+{{- include "nemesis.generatedSecret" (dict "context" . "name" "NEMESIS_ALERTING_DB_PASSWORD" "value" .Values.credentials.alertingDbPassword "path" "credentials.alertingDbPassword") -}}
 {{- end }}
 
 {{/* Key web-api encrypts the connectors' stored credentials with (credentials.secretsKey; generated when empty) */}}
@@ -553,9 +553,29 @@ every template gets the same value.
 {{- include "nemesis.generatedSecret" (dict "context" . "secret" "nemesis-dapr-app-token" "name" "token" "value" .Values.credentials.daprAppApiToken "path" "credentials.daprAppApiToken") -}}
 {{- end }}
 
-{{/* Token agents' sidecar presents to agents (credentials.daprAgentsAppApiToken), in the nemesis-dapr-agents-app-token Secret */}}
-{{- define "nemesis.daprAgentsAppApiToken" -}}
-{{- include "nemesis.generatedSecret" (dict "context" . "secret" "nemesis-dapr-agents-app-token" "name" "token" "value" .Values.credentials.daprAgentsAppApiToken "path" "credentials.daprAgentsAppApiToken") -}}
+{{/* Token agents' sidecar presents to agents (credentials.agentsAppApiToken), in the nemesis-agents-app-token Secret */}}
+{{- define "nemesis.agentsAppApiToken" -}}
+{{- include "nemesis.generatedSecret" (dict "context" . "secret" "nemesis-agents-app-token" "name" "token" "value" .Values.credentials.agentsAppApiToken "path" "credentials.agentsAppApiToken") -}}
+{{- end }}
+
+{{/* Token file-enrichment's sidecar presents to file-enrichment (credentials.fileEnrichmentAppApiToken), in the nemesis-file-enrichment-app-token Secret */}}
+{{- define "nemesis.fileEnrichmentAppApiToken" -}}
+{{- include "nemesis.generatedSecret" (dict "context" . "secret" "nemesis-file-enrichment-app-token" "name" "token" "value" .Values.credentials.fileEnrichmentAppApiToken "path" "credentials.fileEnrichmentAppApiToken") -}}
+{{- end }}
+
+{{/* Token document-conversion's sidecar presents to document-conversion (credentials.documentConversionAppApiToken), in the nemesis-document-conversion-app-token Secret */}}
+{{- define "nemesis.documentConversionAppApiToken" -}}
+{{- include "nemesis.generatedSecret" (dict "context" . "secret" "nemesis-document-conversion-app-token" "name" "token" "value" .Values.credentials.documentConversionAppApiToken "path" "credentials.documentConversionAppApiToken") -}}
+{{- end }}
+
+{{/* Token decompiler-service's sidecar presents to decompiler-service (credentials.decompilerAppApiToken), in the nemesis-decompiler-app-token Secret */}}
+{{- define "nemesis.decompilerAppApiToken" -}}
+{{- include "nemesis.generatedSecret" (dict "context" . "secret" "nemesis-decompiler-app-token" "name" "token" "value" .Values.credentials.decompilerAppApiToken "path" "credentials.decompilerAppApiToken") -}}
+{{- end }}
+
+{{/* Token housekeeping's sidecar presents to housekeeping (credentials.housekeepingAppApiToken), in the nemesis-housekeeping-app-token Secret */}}
+{{- define "nemesis.housekeepingAppApiToken" -}}
+{{- include "nemesis.generatedSecret" (dict "context" . "secret" "nemesis-housekeeping-app-token" "name" "token" "value" .Values.credentials.housekeepingAppApiToken "path" "credentials.housekeepingAppApiToken") -}}
 {{- end }}
 
 {{/*
@@ -598,16 +618,33 @@ Compose's infra/dapr/configuration/ files list the same.
 */}}
 {{- define "nemesis.daprInvokeCallers" -}}
 {{- dict
-  "web-api" (list)
-  "file-enrichment" (list "web-api")
-  "document-conversion" (list)
+  "web-api" (list "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "agents" "housekeeping")
+  "file-enrichment" (list "web-api" "housekeeping")
+  "document-conversion" (list "housekeeping")
   "titus-scanner" (list)
   "dotnet-service" (list)
-  "decompiler-service" (list "web-api")
+  "decompiler-service" (list "web-api" "housekeeping")
   "alerting" (list "web-api")
   "housekeeping" (list "web-api")
   "gotenberg" (list "web-api" "file-enrichment" "document-conversion")
-  "agents" (list "web-api" "alerting") | toJson -}}
+  "agents" (list "web-api" "alerting" "housekeeping") | toJson -}}
+{{- end }}
+
+{{/*
+Callers that may invoke only some routes of a callee: callee -> caller -> the route (POST), as JSON. Every other caller
+in nemesis.daprInvokeCallers may call any route. The services fetch their projects' object keys from web-api
+(common/object_keys.py); housekeeping asks each service to drop an expunged project's data (common/project_expunge.py).
+Compose's infra/dapr/configuration/ files list the same.
+*/}}
+{{- define "nemesis.daprInvokeOperations" -}}
+{{- $keys := "/internal/object-keys" -}}
+{{- $expunge := "/internal/projects/expunge" -}}
+{{- dict
+  "web-api" (dict "file-enrichment" $keys "document-conversion" $keys "titus-scanner" $keys "dotnet-service" $keys "decompiler-service" $keys "agents" $keys "housekeeping" $expunge)
+  "file-enrichment" (dict "housekeeping" $expunge)
+  "document-conversion" (dict "housekeeping" $expunge)
+  "decompiler-service" (dict "housekeeping" $expunge)
+  "agents" (dict "housekeeping" $expunge) | toJson -}}
 {{- end }}
 
 {{/* Each Dapr app's component name -> its Dapr app ID (the values' dapr.appId; gotenberg's is fixed), as JSON */}}
@@ -633,19 +670,40 @@ Usage: under a Configuration's spec, {{- include "nemesis.daprAccessControl" (di
 */}}
 {{- define "nemesis.daprAccessControl" -}}
 {{- $callers := include "nemesis.daprInvokeCallers" .context | fromJson -}}
+{{- $operations := include "nemesis.daprInvokeOperations" .context | fromJson -}}
 {{- $appIds := include "nemesis.daprAppIds" .context | fromJson -}}
-{{- $allowed := list -}}
-{{- range .apps }}{{ range (index $callers .) }}{{ $allowed = append $allowed (index $appIds .) }}{{ end }}{{ end -}}
+{{- /* caller app ID -> the routes it may call ("*": any) */ -}}
+{{- $allowed := dict -}}
+{{- range $app := .apps }}
+{{- $limited := index $operations $app | default dict -}}
+{{- range $caller := (index $callers $app) }}
+{{- $id := index $appIds $caller -}}
+{{- $routes := get $allowed $id | default list -}}
+{{- $route := get $limited $caller | default "*" -}}
+{{- $_ := set $allowed $id (append $routes $route | uniq | sortAlpha) -}}
+{{- end }}
+{{- end -}}
 accessControl:
   defaultAction: deny
   trustDomain: public
-  {{- with $allowed | uniq | sortAlpha }}
+  {{- if $allowed }}
   policies:
-    {{- range . }}
-    - appId: {{ . }}
-      defaultAction: allow
+    {{- range $id := keys $allowed | sortAlpha }}
+    {{- $routes := get $allowed $id }}
+    - appId: {{ $id }}
       trustDomain: public
       namespace: {{ include "nemesis.namespace" $.context }}
+      {{- if has "*" $routes }}
+      defaultAction: allow
+      {{- else }}
+      defaultAction: deny
+      operations:
+        {{- range $routes }}
+        - name: {{ . }}
+          httpVerb: ["POST"]
+          action: allow
+        {{- end }}
+      {{- end }}
     {{- end }}
   {{- end }}
 {{- end }}

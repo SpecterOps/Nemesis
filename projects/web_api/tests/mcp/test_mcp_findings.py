@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 
 import pytest
-from auth_helpers import make_principal
+from auth_helpers import ALPHA_PROJECT_ID, make_principal
 from common.auth.permissions import Permission
 from fake_db import FakeCursor
 from fastapi.testclient import TestClient
@@ -15,11 +15,19 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp_helpers import Tokens, build_app, call, headers, text_of, tool_names
 from web_api.mcp.tools import findings
 
-READER = make_principal(Permission.FINDINGS_READ, username="reader")
-FILES_ONLY = make_principal(Permission.FILES_READ, username="files")
+READER = make_principal(Permission.FINDINGS_LIST, Permission.FINDINGS_VIEW, username="reader")
+FILES_ONLY = make_principal(Permission.FILES_LIST, Permission.FILES_VIEW, username="files")
 OBJ = "11111111-1111-1111-1111-111111111111"
 T1 = datetime(2026, 1, 1, tzinfo=UTC)
 T2 = datetime(2026, 1, 2, tzinfo=UTC)
+
+
+@pytest.fixture(autouse=True)
+def viewer(monkeypatch):
+    """The caller get_finding checks the finding's project against (findings.caller): findings:View in the alpha project."""
+    principal = make_principal(Permission.FINDINGS_LIST, Permission.FINDINGS_VIEW)
+    monkeypatch.setattr(findings, "caller", lambda: principal)
+    return principal
 
 
 def fake_db(monkeypatch, results):
@@ -92,7 +100,7 @@ def test_every_filter_becomes_a_parameterised_condition(monkeypatch):
     _, cur = search(
         monkeypatch,
         [[], [(0,)]],
-        project="alpha",
+        project_id=ALPHA_PROJECT_ID,
         source="h_1",
         agent_id="ag",
         path="x%y",
@@ -109,7 +117,7 @@ def test_every_filter_becomes_a_parameterised_condition(monkeypatch):
     )
     sql, params = cur.executed[0]
     for fragment in (
-        "fe.project = %(p0)s",
+        "fe.project_id = %(p0)s",
         "fe.source ILIKE %(p1)s",
         "fe.agent_id = %(p2)s",
         "f.file_path ILIKE %(p3)s",
@@ -125,7 +133,7 @@ def test_every_filter_becomes_a_parameterised_condition(monkeypatch):
         "f.finding_name ILIKE %(p13)s",
     ):
         assert fragment in sql
-    assert params["p0"] == "alpha"
+    assert params["p0"] == ALPHA_PROJECT_ID
     assert params["p1"] == "%h\\_1%" and params["p3"] == "%x\\%y%"
     assert params["p6"] == when
     assert params["p7"] == OBJ  # normalised
@@ -311,7 +319,7 @@ def finding_row(data=None, raw=None):
         OBJ,
         "/p/f.txt",
         "host1",
-        "alpha",
+        ALPHA_PROJECT_ID,
         "true_positive",
         True,
         T1,
@@ -343,7 +351,7 @@ def test_get_finding_returns_record_data_and_history(monkeypatch):
     names = [s.split("\n")[0] for s in sections(text)]
     assert names == ["finding", "data", "triage_history"]
     assert "raw_data" not in text.split("## triage_history")[0].replace('"raw":1', "")
-    assert '"file_path":"/p/f.txt"' in text and '"project":"alpha"' in text
+    assert '"file_path":"/p/f.txt"' in text and f'"project_id":"{ALPHA_PROJECT_ID}"' in text
     assert '"username":"alice"' in text and '"explanation":"because"' in text and '"confidence":0.9' in text
     assert text.count("<untrusted-data-") == 3
 

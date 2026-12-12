@@ -18,17 +18,17 @@ from web_api.mcp.server import WRITE_NOTE, NemesisMcp, transport_security, write
 @pytest.mark.parametrize(
     ("tool", "permissions"),
     [
-        ("get_overview", {Permission.FILES_READ}),
-        ("get_reference", {Permission.FILES_READ}),
-        ("browse", {Permission.FILES_READ}),
-        ("search_files", {Permission.FILES_READ}),
-        ("search_content", {Permission.FILES_READ}),
-        ("get_file", {Permission.FILES_READ}),
-        ("read_file", {Permission.FILES_READ}),
-        ("get_enrichment", {Permission.FILES_READ}),
-        ("search_findings", {Permission.FINDINGS_READ}),
-        ("get_finding", {Permission.FINDINGS_READ}),
-        ("search_extracted_data", {Permission.FILES_READ}),
+        ("get_overview", {Permission.FILES_LIST}),
+        ("get_reference", {Permission.FILES_LIST}),
+        ("browse", {Permission.FILES_LIST}),
+        ("search_files", {Permission.FILES_LIST}),
+        ("search_content", {Permission.FILES_VIEW}),
+        ("get_file", {Permission.FILES_LIST}),
+        ("read_file", {Permission.FILES_VIEW}),
+        ("get_enrichment", {Permission.FILES_VIEW}),
+        ("search_findings", {Permission.FINDINGS_LIST}),
+        ("get_finding", {Permission.FINDINGS_VIEW}),
+        ("search_extracted_data", {Permission.FILES_VIEW}),
     ],
 )
 def test_phase_1_read_tools_need_the_permission_of_their_rest_counterpart(tool, permissions):
@@ -41,7 +41,7 @@ def test_every_write_tool_has_one_permission_and_an_external_default():
     for name, entry in writes.items():
         assert len(entry.permissions) == 1 and not entry.with_writes and name in policy.EXTERNAL_DEFAULTS, name
     assert policy.TOOLS["triage_finding"].permissions == {Permission.FINDINGS_TRIAGE}
-    assert policy.TOOLS["tag_file"].permissions == {Permission.FILES_ANNOTATE}
+    assert policy.TOOLS["tag_file"].permissions == {Permission.FILES_TAG}
 
 
 def test_get_action_needs_no_permission_and_exists_only_with_write_tools():
@@ -56,9 +56,11 @@ def test_nobody_unauthenticated_and_no_unknown_tool():
 
 
 def test_visible_tools_follow_permissions():
-    reader = make_principal(Permission.FILES_READ)
+    reader = make_principal(Permission.FILES_LIST, Permission.FILES_VIEW)
     assert visible_tools(reader, ["get_reference", "search_findings"]) == {"get_reference"}
-    both = make_principal(Permission.FILES_READ, Permission.FINDINGS_READ)
+    both = make_principal(
+        Permission.FILES_LIST, Permission.FILES_VIEW, Permission.FINDINGS_LIST, Permission.FINDINGS_VIEW
+    )
     assert visible_tools(both, ["get_reference", "search_findings"]) == {"get_reference", "search_findings"}
 
 
@@ -141,7 +143,7 @@ def test_a_read_tool_cannot_claim_to_write():
 
 def test_a_write_tool_cannot_be_added_with_add_tool(monkeypatch):
     """A write tool's effect must go through the action flow: add_tool refuses it, annotations or not."""
-    monkeypatch.setitem(policy.TOOLS, "tag_file", ToolPolicy(ToolKind.WRITE, frozenset({Permission.FILES_ANNOTATE})))
+    monkeypatch.setitem(policy.TOOLS, "tag_file", ToolPolicy(ToolKind.WRITE, frozenset({Permission.FILES_TAG})))
 
     async def tag_file() -> str:
         return "x"
@@ -164,7 +166,7 @@ async def _perform(execution, arguments) -> Performed:
 
 
 def test_a_write_tool_needs_its_own_annotations(monkeypatch):
-    monkeypatch.setitem(policy.TOOLS, "tag_file", ToolPolicy(ToolKind.WRITE, frozenset({Permission.FILES_ANNOTATE})))
+    monkeypatch.setitem(policy.TOOLS, "tag_file", ToolPolicy(ToolKind.WRITE, frozenset({Permission.FILES_TAG})))
     tool = WriteTool("tag_file", _prepare, _perform)
     for annotations in (
         ToolAnnotations(read_only_hint=True),
@@ -186,13 +188,13 @@ def test_a_write_tool_needs_a_write_entry_and_an_external_default(monkeypatch):
         fresh().add_write_tool(WriteTool("not_in_table", _prepare, _perform), description="x", annotations=annotations)
     with pytest.raises(ValueError, match="not a write tool"):
         fresh().add_write_tool(WriteTool("get_file", _prepare, _perform), description="x", annotations=annotations)
-    monkeypatch.setitem(policy.TOOLS, "no_default", ToolPolicy(ToolKind.WRITE, frozenset({Permission.FILES_ANNOTATE})))
+    monkeypatch.setitem(policy.TOOLS, "no_default", ToolPolicy(ToolKind.WRITE, frozenset({Permission.FILES_TAG})))
     with pytest.raises(ValueError, match="EXTERNAL_DEFAULTS"):
         fresh().add_write_tool(WriteTool("no_default", _prepare, _perform), description="x", annotations=annotations)
 
 
 def test_a_write_tool_must_be_async(monkeypatch):
-    monkeypatch.setitem(policy.TOOLS, "tag_file", ToolPolicy(ToolKind.WRITE, frozenset({Permission.FILES_ANNOTATE})))
+    monkeypatch.setitem(policy.TOOLS, "tag_file", ToolPolicy(ToolKind.WRITE, frozenset({Permission.FILES_TAG})))
 
     def blocking(execution, arguments):
         return Performed({})
@@ -206,7 +208,7 @@ def test_a_write_tool_must_be_async(monkeypatch):
 
 
 def test_a_write_tool_description_ends_with_the_shared_note(monkeypatch):
-    monkeypatch.setitem(policy.TOOLS, "tag_file", ToolPolicy(ToolKind.WRITE, frozenset({Permission.FILES_ANNOTATE})))
+    monkeypatch.setitem(policy.TOOLS, "tag_file", ToolPolicy(ToolKind.WRITE, frozenset({Permission.FILES_TAG})))
     server = fresh()
     server.add_write_tool(
         WriteTool("tag_file", _prepare, _perform),

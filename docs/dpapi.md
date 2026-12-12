@@ -131,11 +131,11 @@ DPAPI artifacts are automatically processed when:
 
 ### Submitting Credentials via the API
 
-`POST /api/dpapi/credentials` takes the same credential types. Every request must include a non-empty `project`:
+`POST /api/dpapi/credentials` takes the same credential types. Every request must include the `project_id` (the project's UUID; `GET /api/projects?name=<name>` returns it):
 
 ```bash
 curl -k -H "Authorization: Bearer $NEMESIS_API_TOKEN" -H 'Content-Type: application/json' https://nemesis:7443/api/dpapi/credentials \
-  -d '{"type": "dpapi_system", "project": "ASSESS-123", "value": "<80 hex characters>"}'
+  -d '{"type": "dpapi_system", "project_id": "<project UUID>", "value": "<80 hex characters>"}'
 ```
 
-A request without `project` (or with a blank one) is rejected with HTTP 422.
+A request without `project_id` (or with one that isn't a UUID) is rejected with HTTP 422.

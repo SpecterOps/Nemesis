@@ -43,11 +43,11 @@ def test_env_prefixes():
 def test_the_environment_overrides_the_file(tmp_path, monkeypatch):
     path = sample(tmp_path, "outflank", conn_timeout_sec=30)
     monkeypatch.setenv("NEMESIS_OUTFLANK__CONN_TIMEOUT_SEC", "5")
-    monkeypatch.setenv("NEMESIS_OUTFLANK__NEMESIS__EXPIRATION_DAYS", "7")
+    monkeypatch.setenv("NEMESIS_OUTFLANK__NEMESIS__MAX_FILE_SIZE", "7")
     monkeypatch.setenv("NEMESIS_OUTFLANK__CACHE_DB_PATH", str(tmp_path / "state"))
     cfg = load_config(path, "outflank")
     assert cfg.conn_timeout_sec == 5
-    assert cfg.nemesis.expiration_days == 7  # nested key, merged into the file's [nemesis]
+    assert cfg.nemesis.max_file_size == 7  # nested key, merged into the file's [nemesis]
     assert str(cfg.nemesis.url).startswith("https://")  # the rest of [nemesis] still comes from the file
     assert cfg.cache_db_path == tmp_path / "state"
 
@@ -165,7 +165,7 @@ def test_nemesis_token_from_the_environment(tmp_path, monkeypatch):
     [
         ("sync", "pending_give_up_days", 0),
         ("sync", "max_pending_subscriptions", True),
-        ("nemesis", "expiration_days", "x"),
+        ("nemesis", "max_file_size", "x"),
     ],
 )
 def test_mythic_bad_values(tmp_path, section, key, value):

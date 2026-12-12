@@ -119,7 +119,9 @@ rule Detect_Kubeconfig {
             with open(file_path, "rb") as f:
                 file_bytes = f.read(file_enriched.size)
         else:
-            file_bytes = await self.storage.download_bytes(file_enriched.object_id, length=file_enriched.size)
+            file_bytes = await self.storage.download_bytes(
+                file_enriched.object_id, length=file_enriched.size, project_id=file_enriched.project_id
+            )
 
         # Must be plaintext; a UTF-16 file (BOM) may not have been classified as such
         if not file_enriched.is_plaintext and not file_bytes.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
@@ -463,7 +465,7 @@ rule Detect_Kubeconfig {
             try:
                 kubeconfig = load_kubeconfig_yaml(content)
             except yaml.YAMLError as e:
-                logger.exception(f"Failed to parse kubeconfig YAML: {e}")
+                logger.exception(f"Failed to parse kubeconfig YAML: {type(e).__name__}")
                 return None
 
             if not kubeconfig or not isinstance(kubeconfig, dict):
@@ -624,7 +626,9 @@ rule Detect_Kubeconfig {
                 tmp_display_file.write(display)
                 tmp_display_file.flush()
 
-                display_object_id = await self.storage.upload_file(tmp_display_file.name)
+                display_object_id = await self.storage.upload_file(
+                    tmp_display_file.name, project_id=file_enriched.project_id
+                )
 
                 displayable_parsed = Transform(
                     type="displayable_parsed",
@@ -640,7 +644,7 @@ rule Detect_Kubeconfig {
             return enrichment_result
 
         except Exception:
-            logger.exception(message=f"Error analyzing kubeconfig for {file_enriched.file_name}")
+            logger.exception("Error analyzing kubeconfig", object_id=file_enriched.object_id)
             return None
 
     async def process(self, object_id: UUID, file_path: str | None = None) -> EnrichmentResult | None:
@@ -660,7 +664,9 @@ rule Detect_Kubeconfig {
             if file_path:
                 return await self._analyze_kubeconfig(file_path, file_enriched)
             else:
-                async with self.storage.download(file_enriched.object_id) as temp_file:
+                async with self.storage.download(
+                    file_enriched.object_id, project_id=file_enriched.project_id
+                ) as temp_file:
                     return await self._analyze_kubeconfig(temp_file.name, file_enriched)
 
         except Exception:

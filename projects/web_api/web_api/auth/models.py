@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from common.models2.api import ensure_utc_datetime
+from common.models2.api import UTCDatetime, ensure_utc_datetime
 from common.project_alerts import DestinationInput
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from web_api.auth.passwords import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH
@@ -12,7 +12,8 @@ from web_api.auth.passwords import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH
 Username = Annotated[str, Field(min_length=1, max_length=255, pattern=r"^\S(.*\S)?$")]
 NewPassword = Annotated[str, Field(min_length=MIN_PASSWORD_LENGTH, max_length=MAX_PASSWORD_LENGTH)]
 Name = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^\S(.*\S)?$")]
-# A project's name is part of URLs (/projects/{name}/members): no slash, no surrounding whitespace
+# A project's name is a label people read and type (container drop folders are named by it): no slash, no surrounding
+# whitespace
 ProjectName = Annotated[str, Field(min_length=1, max_length=255, pattern=r"^[^\s/]([^/]*[^\s/])?$")]
 
 
@@ -44,24 +45,67 @@ class UserResponse(BaseModel):
     kind: Literal["user", "service"]
     display_name: str
     email: str | None
-    role: str | None
+    roles: list[str] = Field(
+        description="The system roles the account holds now, through its own grants and its groups' (sorted names)"
+    )
     disabled: bool
     has_password: bool
     sso: bool
+    sso_pending: bool = Field(
+        False, description="Waiting for the person's first single sign-on (it has no other way in)"
+    )
+    password_must_change: bool = Field(
+        False,
+        description="Holds a password an administrator generated: until its user chooses their own, only GET /auth/me, "
+        "PUT /auth/password and POST /auth/logout answer (403 password_change_required otherwise)",
+    )
     locked: bool
     last_login_at: datetime | None
     created_at: datetime
-    permissions: list[str]
+    permissions: list[str] = Field(description="The system permissions those roles give now")
+
+
+ProjectPhase = Literal["active", "retention", "expunging_raw", "raw_expunged", "expunging_retained", "expunged"]
+
+
+class AccountProjectResponse(BaseModel):
+    """A project an account reaches now."""
+
+    id: UUID
+    name: str
+    permissions: list[str] = Field(description="The project and tool permissions the account holds there now")
+
+
+class MyProjectResponse(BaseModel):
+    """A project the caller has access to now, with what they may do there."""
+
+    id: UUID
+    name: str
+    phase: ProjectPhase
+    ends_at: datetime = Field(description="When work on the project ends")
+    raw_expunge_at: datetime = Field(description="When the project's data is deleted")
+    access_ends_at: datetime = Field(
+        description="When the caller's access ends unless a grant changes: the latest end of their grants in force"
+    )
+    permissions: list[str] = Field(description="The project and tool permissions the caller holds there now")
+    assistants_missing: list[str] = Field(
+        description="Read permissions the AI assistants use that the caller lacks there: their answers leave that "
+        "data out"
+    )
 
 
 class MeResponse(UserResponse):
-    active_project: str | None = Field(
-        description="The project the web interface last worked in, while the user can still reach it (null: none chosen)"
+    active_project_id: UUID | None = Field(
+        description="The id of the project the web interface last worked in, while the user can still reach it (null: "
+        "none chosen)"
+    )
+    projects: list[MyProjectResponse] = Field(
+        description="Every project the caller has access to now (within an API token's project limit)"
     )
 
 
 class SetActiveProjectRequest(_Strict):
-    project: ProjectName | None = Field(description="A project you can reach, or null to forget the choice")
+    project_id: UUID | None = Field(description="The id of a project you can reach, or null to forget the choice")
 
 
 class ChangePasswordRequest(_Strict):
@@ -74,31 +118,69 @@ class CreateUserRequest(_Strict):
     kind: Literal["user", "service"] = "user"
     display_name: str = Field("", max_length=255)
     email: str | None = Field(None, max_length=320)
-    role: str | None = None
-    password: NewPassword | None = None
+    role: str | None = Field(
+        None,
+        description="A system role to give the account at once (a grant from now on, with no end; you must hold all "
+        "of its permissions). Others are given under /system-access",
+    )
+    sso: bool = Field(
+        False,
+        description="For someone who will use single sign-on: no password; their first sign-in with this email "
+        "address, verified by the provider, takes the account",
+    )
+
+
+class CreatedUserResponse(UserResponse):
+    password: str | None = Field(
+        description="A person's local account: the password generated for it, shown this once for the administrator "
+        "to hand over (its user chooses their own at their first sign-in). null for single sign-on and service "
+        "accounts"
+    )
+
+
+class GeneratedPasswordResponse(BaseModel):
+    password: str = Field(
+        description="The new password, shown this once for the administrator to hand over; its user chooses their "
+        "own at their next sign-in"
+    )
 
 
 class UpdateUserRequest(_Strict):
-    """Only the fields sent are changed. `role: null` removes the role (the account keeps no permissions)."""
+    """Only the fields sent are changed. System roles are given and revoked under /system-access."""
 
     display_name: str | None = Field(None, max_length=255)
     email: str | None = Field(None, max_length=320)
-    role: str | None = None
     disabled: bool | None = None
-    password: NewPassword | None = None
+    sso: Literal[True] | None = Field(
+        None,
+        description="Make a person's local account one that waits for their first single sign-on with its email "
+        "address: its password, sessions and tokens are removed",
+    )
+
+
+RoleKind = Literal["system", "project"]
 
 
 class RoleResponse(BaseModel):
     id: UUID
     name: str
+    kind: RoleKind = Field(
+        description="system: Nemesis-wide permissions; project: permissions in a project. Both are held through grants"
+    )
     description: str
-    builtin: bool
+    builtin: bool = Field(description="One of the roles every deployment starts with")
+    editable: bool = Field(description="Whether its permissions can be changed (not the system role Admin)")
     permissions: list[str]
-    users: int
+    grants: int = Field(description="Grants not revoked that give it")
+    retention_access_default: bool = Field(
+        description="Grants of it keep access during the project's retention unless the granter says otherwise "
+        "(the grant dialog's initial value; each grant stores its own)"
+    )
 
 
 class CreateRoleRequest(_Strict):
     name: Name
+    kind: RoleKind
     description: str = Field("", max_length=1000)
     permissions: list[str] = Field(default_factory=list)
 
@@ -110,13 +192,18 @@ class UpdateRoleRequest(_Strict):
 
 class PermissionResponse(BaseModel):
     name: str
-    requires: list[str]  # permissions a role must also hold to hold this one
+    group: Literal["system", "project", "tool"]
+    tool: str | None = Field(description="The tool it is an action of (tool permissions)")
+    workspace: str | None = Field(description="The workspace of that tool")
+    read: bool = Field(description="A tool action that only reads")
+    description: str = Field(description="What the permission allows, in a sentence")
 
 
 class TokenResponse(BaseModel):
     id: UUID
     name: str
-    projects: list[str] | None
+    project_ids: list[UUID] | None = Field(description="The projects the token is limited to (null: no extra limit)")
+    project_names: list[str] | None = Field(description="Their names, in the same order (for display)")
     created_at: datetime
     expires_at: datetime | None
     revoked_at: datetime | None
@@ -129,7 +216,9 @@ class CreatedTokenResponse(TokenResponse):
 
 class CreateTokenRequest(_Strict):
     name: str = Field(min_length=1, max_length=255, pattern=r"^\S(.*\S)?$")
-    projects: list[str] | None = Field(None, description="Limit the token to these projects (default: no extra limit)")
+    project_ids: list[UUID] | None = Field(
+        None, description="Limit the token to these projects, by id (default: no extra limit)"
+    )
     expires_at: datetime | None = Field(None, description="ISO 8601 with a timezone (default: never)")
 
     @field_validator("expires_at", mode="before")
@@ -137,48 +226,266 @@ class CreateTokenRequest(_Strict):
     def _aware(cls, value: object) -> object:
         return ensure_utc_datetime(value) if value is not None else None
 
-    @field_validator("projects")
+    @field_validator("project_ids")
     @classmethod
-    def _projects(cls, value: list[str] | None) -> list[str] | None:
+    def _projects(cls, value: list[UUID] | None) -> list[UUID] | None:
         if value is not None and not value:
             raise ValueError("list at least one project, or leave it out for no extra limit")
         return sorted(set(value)) if value is not None else None
 
 
 class ProjectResponse(BaseModel):
-    name: str
+    id: UUID = Field(description="Identifies the project in every API")
+    name: str = Field(description="A label, unique case-insensitively, that can be changed")
     description: str
-    archived: bool
+    starts_at: datetime
+    ends_at: datetime = Field(description="When work on the project ends: it takes no new data after this")
+    raw_retention_days: int = Field(description="Days after ends_at that the project's data is kept")
+    retained_retention_days: int = Field(
+        description="Days after ends_at that anonymized and metadata-only data is kept: always 365"
+    )
+    raw_expunge_at: datetime = Field(description="When the project's data is deleted")
+    retained_expunge_at: datetime = Field(description="When what was retained after that is deleted too")
+    phase: ProjectPhase = Field(
+        description="active until ends_at, then retention until the data is deleted, then where the deletion stands"
+    )
     created_at: datetime
-    members: int
-    alert_destination_configured: bool = False
+    members: int = Field(description="Grants in this project that are not revoked (global access grants not counted)")
+    permissions: list[str] = Field(description="The project and tool permissions the caller holds there now")
+    access_ends_at: datetime | None = Field(description="When the caller's access ends (null: they have none now)")
+    alert_destination_configured: bool = Field(
+        description="Whether the project's finding alerts go to its own destination instead of the deployment's"
+    )
+
+
+# No longer than the retained data is kept (projects.RETAINED_RETENTION_DAYS)
+_RetentionDays = Annotated[int, Field(ge=0, le=365)]
 
 
 class CreateProjectRequest(_Strict):
     name: ProjectName
     description: str = Field("", max_length=2000)
-    alert_destination: DestinationInput | None = None
+    starts_at: UTCDatetime | None = Field(
+        None,
+        description="ISO 8601 with a timezone, before ends_at. A date kept on record: access follows grants. Omitted: now",
+    )
+    ends_at: UTCDatetime = Field(description="ISO 8601 with a timezone. Must be in the future.")
+    raw_retention_days: _RetentionDays | None = Field(None, description="Omitted: DEFAULT_RAW_RETENTION_DAYS")
+    lead: UUID | None = Field(
+        None, description="An account to make the project's first Lead (a grant of the role Lead, until the end)"
+    )
+    tools: dict[str, bool] | None = Field(
+        None,
+        description="Tools switched on or off in the project (GET /workspaces lists them). Tools left out take their "
+        "default: on, unless the tool sends data outside Nemesis.",
+    )
+    alert_destination: DestinationInput | None = Field(
+        None,
+        description="Where the project's finding alerts go instead of the deployment's channels (GET "
+        "/projects/alert-destination-options lists the providers). Write-only: never shown again",
+    )
 
 
 class UpdateProjectRequest(_Strict):
+    name: ProjectName | None = Field(None, description="A new name (409 when another project has it)")
     description: str | None = Field(None, max_length=2000)
-    archived: bool | None = Field(None, description="An archived project stays readable but takes no new data")
-    alert_destination: DestinationInput | None = None
+    starts_at: UTCDatetime | None = Field(
+        None,
+        description="ISO 8601 with a timezone, before the (new) ends_at. A date kept on record: access follows grants",
+    )
+    ends_at: UTCDatetime | None = Field(None, description="ISO 8601 with a timezone, after the (new) starts_at")
+    raw_retention_days: _RetentionDays | None = None
+    confirm_name: str | None = Field(
+        None, description="The project's current name, required when the new dates would delete its data now"
+    )
+
+
+class ExpungeProjectRequest(_Strict):
+    confirm_name: str = Field(description="The project's name")
 
 
 class PersonResponse(BaseModel):
-    """Someone a project can be assigned to."""
+    """Someone a grant can be given to."""
 
     id: UUID
     username: str
     display_name: str
     kind: Literal["user", "service"]
-    role: str | None
+    roles: list[str] = Field(description="The system roles they hold now (sorted names)")
     disabled: bool
-    all_projects: bool = Field(description="Their role reaches every project without being assigned")
 
 
-class MemberResponse(PersonResponse):
+class GroupSummary(BaseModel):
+    """A group a grant can be given to."""
+
+    id: UUID
+    name: str
+    description: str
+    oidc_group: str | None
+
+
+# --- grants (web_api.auth.grants) -----------------------------------------------------------------------------
+
+
+class GrantSubject(BaseModel):
+    kind: Literal["user", "group"]
+    id: UUID
+    name: str = Field(description="The account's username or the group's name")
+    display_name: str
+
+
+class GrantRole(BaseModel):
+    id: UUID
+    name: str
+
+
+GrantStatus = Literal["current", "scheduled", "ended", "revoked"]
+
+
+class GrantResponse(BaseModel):
+    id: UUID
+    kind: RoleKind = Field(
+        description="project: a project role, in a project or every project; system: a system role, Nemesis-wide"
+    )
+    project_id: UUID | None = Field(description="null: a global access grant, in every project, or a system role")
+    project_name: str | None = Field(
+        description="The project's name now (null: a global access grant or a system role)"
+    )
+    is_global: bool = Field(description="A global access grant: a project role in every project")
+    subject: GrantSubject
+    role: GrantRole
+    starts_at: datetime
+    ends_at: datetime | None = Field(description="null: until the project ends (a system role: no end)")
+    retention_access: bool = Field(
+        description="Also holds during the project's retention, until its data is deleted (never for a system role)"
+    )
+    status: GrantStatus = Field(
+        description="By the grant's own dates: scheduled before starts_at, ended after ends_at. A current grant "
+        "still gives nothing in a project that has ended (unless retention_access) or whose data is gone."
+    )
+    created_at: datetime
+    changed_at: datetime
+    changed_by: str | None = Field(description="Username of who made the grant or its last change")
+    revoked_at: datetime | None
+
+
+class CreateGrantRequest(_Strict):
+    user_id: UUID | None = Field(None, description="The account to give the grant to (or group_id)")
+    group_id: UUID | None = Field(None, description="The group to give the grant to (or user_id)")
+    role_id: UUID = Field(description="A project role (a system role under /system-access)")
+    starts_at: UTCDatetime | None = Field(None, description="Omitted: now")
+    ends_at: UTCDatetime | None = Field(None, description="Omitted: until the project ends (a system role: no end)")
+    retention_access: bool = Field(False, description="Project roles only: 422 for a system role")
+
+
+class UpdateGrantRequest(_Strict):
+    """Only the fields sent change. `ends_at: null` makes the grant last until the project ends (a system role's: with
+    no end)."""
+
+    role_id: UUID | None = None
+    starts_at: UTCDatetime | None = None
+    ends_at: UTCDatetime | None = None
+    retention_access: bool | None = None
+
+
+class GrantEventResponse(BaseModel):
+    id: int
+    grant_id: UUID
+    kind: RoleKind = Field(description="The kind of the grant's role")
+    project_id: UUID | None = Field(description="null: a global access grant or a system role")
+    project_name: str | None = Field(
+        description="The project's name when it happened (null: a global access grant or a system role)"
+    )
+    event: Literal["granted", "changed", "revoked", "removed"]
+    at: datetime
+    actor: str | None = Field(
+        description="Username of who did it, as it was then (null: removed with an account, or given by Nemesis "
+        "itself at a first single sign-on)"
+    )
+    subject_kind: Literal["user", "group"]
+    subject_id: UUID
+    subject_name: str
+    role_id: UUID
+    role_name: str
+    starts_at: datetime
+    ends_at: datetime | None
+    retention_access: bool
+
+
+# --- tools and workspaces ---------------------------------------------------------------------------------------
+
+
+class ToolResponse(BaseModel):
+    name: str
+    title: str
+    description: str
+    workspace: str
+    sends_data_out: bool = Field(description="Sends project data outside Nemesis")
+    default_in_project: bool = Field(description="Whether it starts switched on in a new project")
+    enabled: bool = Field(description="Switched on for the deployment")
+    permissions: list[str]
+    read_permissions: list[str]
+
+
+class WorkspaceResponse(BaseModel):
+    name: str
+    title: str
+    tools: list[ToolResponse]
+
+
+class ProjectToolResponse(BaseModel):
+    name: str
+    title: str
+    workspace: str
+    enabled: bool = Field(description="Switched on in this project")
+    enabled_globally: bool = Field(description="Switched on for the deployment: usable only when both are on")
+    sends_data_out: bool
+
+
+class ExpungeProblemResponse(BaseModel):
+    project_id: UUID
+    project_name: str
+    stage: Literal["raw", "retained"] = Field(description="The data due to be deleted: raw, then retained")
+    due_at: datetime = Field(description="When it was due")
+    attempts: int = Field(description="Runs that failed so far")
+    last_error_class: str | None = Field(description="The kind of the last failure (no message is kept)")
+    overdue: bool = Field(description="More than a day past due")
+    failing: bool = Field(description="Failed often enough to need a look")
+
+
+class SetToolRequest(_Strict):
+    enabled: bool
+
+
+# --- groups (web_api.auth.groups) ----------------------------------------------------------------------------
+
+
+class GroupResponse(GroupSummary):
+    members: int
+    created_at: datetime
+
+
+class CreateGroupRequest(_Strict):
+    name: Annotated[str, Field(min_length=1, max_length=255, pattern=r"^\S(.*\S)?$")]
+    description: str = Field("", max_length=1000)
+    oidc_group: str | None = Field(
+        None,
+        min_length=1,
+        max_length=255,
+        description="The identity provider's group whose members this group follows at each single sign-on",
+    )
+
+
+class UpdateGroupRequest(_Strict):
+    """Only the fields sent change; `oidc_group: null` stops following the identity provider."""
+
+    name: Annotated[str, Field(min_length=1, max_length=255, pattern=r"^\S(.*\S)?$")] | None = None
+    description: str | None = Field(None, max_length=1000)
+    oidc_group: str | None = Field(None, min_length=1, max_length=255)
+
+
+class GroupMemberResponse(PersonResponse):
+    email: str | None = Field(description="Their email address, when the account has one")
     added_at: datetime
 
 

@@ -1,6 +1,6 @@
 # Enrichment API
 
-**Version:** 0.1.0
+**Version:** 2.2.3
 
 API for file enrichment services
 
@@ -14,7 +14,7 @@ This documentation is automatically generated from the OpenAPI specification.
 
 List agent batches
 
-The batches the caller may see (their projects', the active project's in the web interface, within their token's limit), newest first, with their status (running, completed, cancelled, or stopped while the agent can't run, with the reason) and their runs counted by status. Needs agents:Run.
+The batches the caller may see (their projects', the active project's in the web interface, within their token's limit), newest first, with their status (running, completed, cancelled, or stopped while the agent can't run, with the reason) and their runs counted by status. Needs assistants:RunAnalysis or assistants:RunTriage.
 
 **Parameters:**
 
@@ -31,7 +31,7 @@ The batches the caller may see (their projects', the active project's in the web
 
 Get an agent batch
 
-One batch: its selection, status, runs counted by status and its first failed runs (run id, error kind, error); 404 when the caller may not see it. Needs agents:Run.
+One batch: its selection, status, runs counted by status and its first failed runs (run id, error kind, error); 404 when the caller may not see it. Needs assistants:RunAnalysis or assistants:RunTriage.
 
 **Parameters:**
 
@@ -59,7 +59,7 @@ Cancel a batch the caller can see, with its agent's run_permission: its queued r
 
 List agent runs
 
-The runs the caller may see, newest first: those in their projects (the active project's), and a run with no project only to whoever started it and to holders of projects:AccessAll, never through a token limited to projects. Needs agents:Run.
+The runs the caller may see, newest first: those in their projects (the active project's), and a run with no project only to whoever started it, never through a token limited to projects. Needs assistants:RunAnalysis or assistants:RunTriage.
 
 **Parameters:**
 
@@ -79,7 +79,7 @@ The runs the caller may see, newest first: those in their projects (the active p
 
 Get an agent run
 
-One run in full (input, output, attempts, usage, error, tool calls); 404 when the caller may not see it. Needs agents:Run.
+One run in full (input, output, attempts, usage, error, tool calls); 404 when the caller may not see it. Needs assistants:RunAnalysis or assistants:RunTriage.
 
 **Parameters:**
 
@@ -121,7 +121,7 @@ Start a run the caller can see again, acting as the caller, checked as a start.
 
 List agent definitions
 
-Every agent definition with its effective limits, budget and write policy, its status (enabled, paused and why, the global pause, the dispatcher's last word), its spend over its budget period and its runs (queued, running, and the failure rate of those that ended in the last 24 hours). Needs agents:Run.
+Every agent definition with its effective limits, budget and write policy, its status (enabled, paused and why, the global pause, the dispatcher's last word), its spend over its budget period and its runs (queued, running, and the failure rate of those that ended in the last 24 hours). Needs assistants:RunAnalysis, assistants:RunTriage or settings:Manage.
 
 **Returns:** 200 on success
 
@@ -131,7 +131,7 @@ Every agent definition with its effective limits, budget and write policy, its s
 
 Create an agent definition
 
-Save a new, UI-defined agent (generic hooks only); 422 lists every problem in `problems`, 409 when the name is taken. Naming a service_account also needs users:Manage. Needs settings:Manage.
+Save a new, UI-defined agent (generic hooks only); 422 lists every problem in `problems`, 409 when the name is taken or the service_account has active API tokens. Naming a service_account also needs users:Manage. Needs settings:Manage.
 
 **Request Body:** JSON object
 
@@ -157,7 +157,7 @@ Delete a UI-defined agent; a built-in one can't be deleted (409): disable or res
 
 Get an agent definition
 
-One agent definition, as the list shows it. Needs agents:Run.
+One agent definition, as the list shows it. Needs assistants:RunAnalysis, assistants:RunTriage or settings:Manage.
 
 **Parameters:**
 
@@ -171,7 +171,7 @@ One agent definition, as the list shows it. Needs agents:Run.
 
 Save an agent definition
 
-Save the definition (a built-in one keeps the edit over its default); 422 lists every problem in `problems`. Changing its service_account also needs users:Manage. Needs settings:Manage.
+Save the definition (a built-in one keeps the edit over its default); 422 lists every problem in `problems`; 409 when its service_account has active API tokens. Changing its service_account also needs users:Manage. Needs settings:Manage.
 
 **Parameters:**
 
@@ -215,7 +215,7 @@ Clear the agent's pause (after failed runs in a row, or a spent budget); `resume
 
 Get the global agent pause
 
-Whether every agent is paused: by the AGENTS_PAUSED setting or by the switch (either one). Needs agents:Run.
+Whether every agent is paused: by the AGENTS_PAUSED setting or by the switch (either one). Needs assistants:RunAnalysis, assistants:RunTriage or settings:Manage.
 
 **Returns:** 200 on success
 
@@ -267,6 +267,20 @@ Body `{"input": {...}, "wait_seconds": optional, at most 60}`. The input is what
 
 
 ## Auth
+
+### `GET /auth/cli/authorize`
+
+Whether a command-line sign-in was allowed already
+
+The /cli-login page asks before offering to allow: a challenge is allowed once, so a reloaded page says so instead.
+
+**Parameters:**
+
+- `code_challenge` (string, **required**):
+
+**Returns:** 200 on success
+
+---
 
 ### `POST /auth/cli/authorize`
 
@@ -354,6 +368,8 @@ End the current session
 
 The signed-in user
 
+With every project the caller has access to now: its phase and dates, when the caller's access ends, the project and tool permissions they hold there (the web interface shows only what they allow), and the read permissions the AI assistants would lack for them there.
+
 **Returns:** 200 on success
 
 ---
@@ -417,6 +433,8 @@ browser opening a tool without a pass is sent to the web interface to get one; a
 
 Change your password
 
+Signs out your other sessions and CLI sign-ins. A password an administrator generated (`password_must_change` in GET /auth/me) must be replaced here before anything else answers.
+
 **Request Body:** `ChangePasswordRequest` (JSON)
 
 **Returns:** 204 on success
@@ -435,7 +453,9 @@ The sign-in page calls this after the identity provider sent the browser back. T
 
 ### `GET /permissions`
 
-The permissions a role can hold
+The permission catalogue
+
+Every permission, in its group: system permissions (system roles), project permissions and tool permissions (project roles), each tool permission with its tool and workspace, and what each allows.
 
 **Returns:** 200 on success
 
@@ -485,6 +505,91 @@ Change a role
 
 ---
 
+### `GET /roles/{role_id}/grants`
+
+Who holds a role, and where
+
+The grants that give the role (revoked ones left out), each with its holder. A project role's with their project (null: a global access grant), only those the caller may see: in the projects whose grants they may list (project:View there, or every project with projects:ViewAll), and the global access grants. A system role's only to holders of users:Manage (an empty list otherwise). 404 for an unknown role.
+
+**Parameters:**
+
+- `role_id` (string, **required**):
+
+**Returns:** 200 on success
+
+---
+
+### `GET /system-access`
+
+List system-role grants
+
+Who holds which system role: accounts and groups (whose members all hold it), each grant with its dates. An account's system permissions are those of all its grants in force, its own and its groups'.
+
+**Parameters:**
+
+- `include_revoked` (boolean, optional): Revoked grants too
+
+**Returns:** 200 on success
+
+---
+
+### `POST /system-access`
+
+Give an account or a group a system role
+
+From `starts_at` (omitted: now) until `ends_at` (omitted: no end). 422 for a project role or `retention_access`. You must hold every permission of the role: to give it, and to change or revoke a grant of it (its current role and the new one), or 403. A grant to your own account can't be given, changed or revoked by you (409); one to a group you belong to can.
+
+**Request Body:** `CreateGrantRequest` (JSON)
+
+**Returns:** 201 on success
+
+---
+
+### `GET /system-access/history`
+
+The system-role grants' history
+
+Every system-role grant given, changed, revoked or removed, newest first, with the names as they were then.
+
+**Parameters:**
+
+- `limit` (integer, optional): At most this many entries, newest first
+- `before` (unknown, optional): Entries older than this id (the last one of a page)
+
+**Returns:** 200 on success
+
+---
+
+### `DELETE /system-access/{grant_id}`
+
+Revoke a system-role grant
+
+Takes effect on the holder's next request. The grant stays in the history. You must hold every permission of the role: to give it, and to change or revoke a grant of it (its current role and the new one), or 403. A grant to your own account can't be given, changed or revoked by you (409); one to a group you belong to can.
+
+**Parameters:**
+
+- `grant_id` (string, **required**):
+
+**Returns:** 204 on success
+
+---
+
+### `PATCH /system-access/{grant_id}`
+
+Change a system-role grant
+
+Its role or dates (`ends_at: null`: no end). A revoked grant doesn't change (409). You must hold every permission of the role: to give it, and to change or revoke a grant of it (its current role and the new one), or 403. A grant to your own account can't be given, changed or revoked by you (409); one to a group you belong to can.
+
+**Parameters:**
+
+- `grant_id` (string, **required**):
+
+**Request Body:** `UpdateGrantRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
+
 ### `GET /tokens`
 
 List your API tokens
@@ -497,7 +602,7 @@ List your API tokens
 
 Create an API token
 
-The token is in the response and can't be read again. It acts as you, with your current role and projects; `projects` limits it further.
+The token is in the response and can't be read again. It acts as you, with your current roles and projects; `project_ids` limits it further. 409 for an account an agent acts as (an agent definition's `service_account`, or `triage-agent`).
 
 **Request Body:** `CreateTokenRequest` (JSON)
 
@@ -528,6 +633,8 @@ List users
 ### `POST /users`
 
 Create a user
+
+A person's local account gets a generated password, in the response this once (`password`): hand it to them, and they choose their own at their first sign-in. Nobody sets another person's password.
 
 **Request Body:** `CreateUserRequest` (JSON)
 
@@ -561,6 +668,34 @@ Change a user
 
 ---
 
+### `POST /users/{user_id}/password`
+
+Reset a user's password
+
+Generates a new password for another person's account, in the response this once: hand it to them, and they choose their own at their next sign-in. Their sessions, CLI sign-ins and API tokens end. An account waiting for its first single sign-on becomes a local one.
+
+**Parameters:**
+
+- `user_id` (string, **required**):
+
+**Returns:** 200 on success
+
+---
+
+### `GET /users/{user_id}/projects`
+
+List the projects an account reaches
+
+The projects the account reaches now and its permissions there (the choices for its tokens' projects), as far as you reach them too.
+
+**Parameters:**
+
+- `user_id` (string, **required**):
+
+**Returns:** 200 on success
+
+---
+
 ### `GET /users/{user_id}/tokens`
 
 List a user's API tokens
@@ -576,6 +711,8 @@ List a user's API tokens
 ### `POST /users/{user_id}/tokens`
 
 Create an API token for a service account
+
+The token is in the response and can't be read again. 409 for a person's account, and for a service account an agent acts as (an agent definition's `service_account`, or `triage-agent`): create a separate service account for the tool instead.
 
 **Parameters:**
 
@@ -723,7 +860,7 @@ Decompile a file
 
 Start decompiling a PE, ELF or Mach-O file. With resolve_symbols (the default), the PDB of a PE is fetched from the enabled symbol stores first. The run shows as the file's `decompilation` transform with status queued, then running (with progress), and its output replaces it as the file's transforms. 409 while a run with the same decompiler is queued or running for the file. `options` are the decompiler's settings (GET /decompilers lists them); left out ones take their default, and an unknown option or value is a 400.
 
-**Request Body:** `DecompileRequest` (JSON)
+**Request Body:** `DecompileStart` (JSON)
 
 **Returns:** 202 on success
 
@@ -836,7 +973,7 @@ Immediate sub-folders (first page only) and a keyset-paged list of files directl
 
 **Parameters:**
 
-- `project` (string, **required**): Project the source belongs to
+- `project_id` (string, **required**): Id of the project the source belongs to
 - `source` (string, **required**): file_listings source
 - `path` (string, optional): Folder path without leading slash ('' for the root)
 - `cursor` (unknown, optional): Return files after this path (next_cursor of the previous page)
@@ -855,7 +992,7 @@ Paged list of a source's needs_to_be_collected paths with the linkings that requ
 
 **Parameters:**
 
-- `project` (string, **required**): Project the source belongs to
+- `project_id` (string, **required**): Id of the project the source belongs to
 - `source` (string, **required**): file_listings source
 - `offset` (integer, optional):
 - `limit` (integer, optional):
@@ -911,8 +1048,11 @@ Upload file with metadata
 Upload a file using multipart/form-data with metadata.
     Returns an object_id for the uploaded file and submission_id for the metadata submission.
 
-    `timestamp` and `expiration` must be ISO 8601 datetimes with a timezone (`Z` or an offset such as
-    `+02:00`); times without one are rejected with 400. They are stored in UTC.
+    `timestamp` must be an ISO 8601 datetime with a timezone (`Z` or an offset such as `+02:00`); a time
+    without one is rejected with 400. It is stored in UTC.
+
+    The file is kept as long as its project keeps data: a file has no expiration of its own. A project that has
+    ended takes no new files (409).
 
     Optional fields describe the file on its original system: `creation_time`, `access_time` and
     `modification_time` (timezone-aware like the above) and `security_info`
@@ -920,17 +1060,17 @@ Upload a file using multipart/form-data with metadata.
 
     Example:
     ```
-    curl -k -H "Authorization: Bearer $NEMESIS_API_TOKEN" -F "file=@example.txt"          -F 'metadata={"agent_id":"agent123","project":"proj1","timestamp":"2024-01-29T12:00:00Z","expiration":"2024-02-29T12:00:00Z","path":"/tmp/example.txt"}'          https://nemesis:7443/api/files
+    curl -k -H "Authorization: Bearer $NEMESIS_API_TOKEN" -F "file=@example.txt"          -F 'metadata={"agent_id":"agent123","project_id":"00000000-0000-0000-0000-000000000001","timestamp":"2024-01-29T12:00:00Z","path":"/tmp/example.txt"}'          https://nemesis:7443/api/files
     ```
 
     Example:
     ```
-    curl -k -H "Authorization: Bearer $NEMESIS_API_TOKEN" -F "file=@example.txt"          -F 'metadata={"agent_id":"agent123","project":"proj1","path":"/tmp/example.txt"}'          https://nemesis:7443/api/files
+    curl -k -H "Authorization: Bearer $NEMESIS_API_TOKEN" -F "file=@example.txt"          -F 'metadata={"agent_id":"agent123","project_id":"00000000-0000-0000-0000-000000000001","path":"/tmp/example.txt"}'          https://nemesis:7443/api/files
     ```
 
     Example with original file times and ownership:
     ```
-    curl -k -H "Authorization: Bearer $NEMESIS_API_TOKEN" -F "file=@example.txt"          -F 'metadata={"agent_id":"agent123","project":"proj1","path":"/tmp/example.txt","modification_time":"2024-01-28T09:15:00Z","security_info":{"owner":"alice","group":"staff","mode":33188}}'          https://nemesis:7443/api/files
+    curl -k -H "Authorization: Bearer $NEMESIS_API_TOKEN" -F "file=@example.txt"          -F 'metadata={"agent_id":"agent123","project_id":"00000000-0000-0000-0000-000000000001","path":"/tmp/example.txt","modification_time":"2024-01-28T09:15:00Z","security_info":{"owner":"alice","group":"staff","mode":33188}}'          https://nemesis:7443/api/files
     ```
 
 **Request Body:** See OpenAPI spec for details
@@ -941,15 +1081,15 @@ Upload a file using multipart/form-data with metadata.
 
 ### `GET /files/{object_id}`
 
-Download a file
+Read or download a file
 
-Download a file by its object ID with optional raw format and custom filename
+A file's (or a transform's) content by its object ID, for viewing: files:View in the file's project. With download=true it is served for saving as an attachment (named after its object ID: the client names the saved file, so no file name travels in the URL), which needs files:Download there too.
 
 **Parameters:**
 
-- `object_id` (string, **required**): Unique identifier of the file to download
-- `raw` (boolean, optional): Whether to return the file in raw format
-- `name` (string, optional): Custom filename for the downloaded file
+- `object_id` (string, **required**): Unique identifier of the file to read
+- `raw` (boolean, optional): Show the file inline as plain text (for viewing)
+- `download` (boolean, optional): Serve the file as an attachment to save (needs files:Download)
 - `offset` (integer, optional): Byte offset to start reading from
 - `length` (integer, optional): Number of bytes to read (0 = entire file)
 
@@ -986,13 +1126,271 @@ The project of a file (or a file's transform) in any of the caller's projects, w
 ---
 
 
+## Groups
+
+### `GET /groups`
+
+List groups
+
+**Returns:** 200 on success
+
+---
+
+### `POST /groups`
+
+Create a group
+
+With `oidc_group`, its members follow that identity provider group at each single sign-on.
+
+**Request Body:** `CreateGroupRequest` (JSON)
+
+**Returns:** 201 on success
+
+---
+
+### `DELETE /groups/{group_id}`
+
+Delete a group
+
+Its grants go with it (their history stays). 403 when its system-role grants give permissions you don't hold.
+
+**Parameters:**
+
+- `group_id` (string, **required**):
+
+**Returns:** 204 on success
+
+---
+
+### `PATCH /groups/{group_id}`
+
+Change a group
+
+Changing `oidc_group` changes who is in it: 403 when its system-role grants give permissions you don't hold.
+
+**Parameters:**
+
+- `group_id` (string, **required**):
+
+**Request Body:** `UpdateGroupRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /groups/{group_id}/members`
+
+List a group's members
+
+**Parameters:**
+
+- `group_id` (string, **required**):
+
+**Returns:** 200 on success
+
+---
+
+### `DELETE /groups/{group_id}/members/{user_id}`
+
+Remove an account from a group
+
+Takes effect on their next request. 409 for a group that follows the identity provider; 403 when the group's system-role grants give permissions you don't hold.
+
+**Parameters:**
+
+- `group_id` (string, **required**):
+- `user_id` (string, **required**):
+
+**Returns:** 204 on success
+
+---
+
+### `PUT /groups/{group_id}/members/{user_id}`
+
+Add an account to a group
+
+409 for a group that follows the identity provider; 403 when the group's system-role grants give permissions you don't hold.
+
+**Parameters:**
+
+- `group_id` (string, **required**):
+- `user_id` (string, **required**):
+
+**Returns:** 204 on success
+
+---
+
+
+## Mcp
+
+### `GET /mcp-actions`
+
+List MCP writes: your own, and everyone's in the projects where you hold mcp:ApproveActions
+
+**Parameters:**
+
+- `status` (unknown, optional):
+- `user` (unknown, optional): A user id or username
+- `agent` (unknown, optional):
+- `tool` (unknown, optional):
+- `limit` (integer, optional):
+- `before` (unknown, optional): Only actions with a smaller id (paging)
+
+**Returns:** 200 on success
+
+---
+
+### `POST /mcp-actions/approve`
+
+Approve several queued MCP writes (each on its own: one that can't be approved doesn't stop the rest)
+
+**Request Body:** `BulkDecisionRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `POST /mcp-actions/reject`
+
+Reject several queued MCP writes (each on its own)
+
+**Request Body:** `BulkDecisionRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /mcp-actions/{action_id}`
+
+One MCP write you may see
+
+**Parameters:**
+
+- `action_id` (integer, **required**):
+
+**Returns:** 200 on success
+
+---
+
+### `POST /mcp-actions/{action_id}/approve`
+
+Approve a queued MCP write: it runs now, as the caller who asked
+
+**Parameters:**
+
+- `action_id` (integer, **required**):
+
+**Request Body:** See OpenAPI spec for details
+
+**Returns:** 200 on success
+
+---
+
+### `POST /mcp-actions/{action_id}/reject`
+
+Reject a queued MCP write
+
+**Parameters:**
+
+- `action_id` (integer, **required**):
+
+**Request Body:** See OpenAPI spec for details
+
+**Returns:** 200 on success
+
+---
+
+### `PUT /transform-uploads/{token}`
+
+Send the content of an MCP add_transform call made with upload=true (the URL it returned; no sign-in)
+
+**Parameters:**
+
+- `token` (string, **required**):
+
+**Returns:** 200 on success
+
+---
+
+
 ## Projects
+
+### `GET /global-project-access`
+
+List global access grants
+
+Grants in every project, including projects created later.
+
+**Parameters:**
+
+- `include_revoked` (boolean, optional): Revoked grants too
+
+**Returns:** 200 on success
+
+---
+
+### `POST /global-project-access`
+
+Give a global access grant
+
+**Request Body:** `CreateGrantRequest` (JSON)
+
+**Returns:** 201 on success
+
+---
+
+### `GET /global-project-access/history`
+
+The global access grants' history
+
+**Parameters:**
+
+- `limit` (integer, optional): At most this many entries, newest first
+- `before` (unknown, optional): Entries older than this id (the last one of a page)
+
+**Returns:** 200 on success
+
+---
+
+### `DELETE /global-project-access/{grant_id}`
+
+Revoke a global access grant
+
+**Parameters:**
+
+- `grant_id` (string, **required**):
+
+**Returns:** 204 on success
+
+---
+
+### `PATCH /global-project-access/{grant_id}`
+
+Change a global access grant
+
+**Parameters:**
+
+- `grant_id` (string, **required**):
+
+**Request Body:** `UpdateGrantRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
 
 ### `GET /people`
 
-List who can be assigned to projects
+List the accounts grants can be given to
 
-Names and roles only, for those who assign people to projects without managing accounts.
+Names and system roles only, for those who give grants (a project's people, global access grants, a new project's Lead) without managing accounts.
+
+**Returns:** 200 on success
+
+---
+
+### `GET /people/groups`
+
+List the groups grants can be given to
 
 **Returns:** 200 on success
 
@@ -1000,7 +1398,14 @@ Names and roles only, for those who assign people to projects without managing a
 
 ### `GET /projects`
 
-List the projects you can reach
+List the projects you have access to, or every project
+
+Each with the project and tool permissions you hold there now and when your access ends. Holders of projects:ViewAll get every project still holding its data, those they have no access to with no permissions (their details read-only), and with `include_closed` also the projects whose data is being deleted or is gone, which nobody has access to any more: their dates, grants and access history stay on record. `name` narrows the list to the project of that name (case-insensitive, at most one), to find a project's id from its name.
+
+**Parameters:**
+
+- `include_closed` (boolean, optional): Also projects whose data is being deleted or is gone (projects:ViewAll)
+- `name` (unknown, optional): Only the project of this name (case-insensitive): resolves a name to its id
 
 **Returns:** 200 on success
 
@@ -1010,7 +1415,7 @@ List the projects you can reach
 
 Create a project
 
-Data can only be submitted to a project that exists. Needs projects:AccessAll too (which every role holding projects:Manage has).
+Data can only be submitted to a project that exists. A project is worked on until its end date, kept for its retention, and then its data is deleted. The response carries the project's `id`, which every other API takes; the name is a label that can change (unique, case-insensitively: 409). Creating a project gives no access to it: `lead` makes someone its first Lead, and global access grants reach it at once.
 
 **Request Body:** `CreateProjectRequest` (JSON)
 
@@ -1018,25 +1423,37 @@ Data can only be submitted to a project that exists. Needs projects:AccessAll to
 
 ---
 
-### `DELETE /projects/{name}`
+### `GET /projects/alert-destination-options`
 
-Delete a project that holds no data
+The alert providers a project's finding alerts may go to
 
-**Parameters:**
+The providers the deployment allows (PROJECT_ALERT_PROVIDERS), each with its configuration methods, their fields and, for a self-hosted provider, its approved servers (PROJECT_ALERT_SERVERS). For those who create projects or switch a project's tools.
 
-- `name` (string, **required**):
-
-**Returns:** 204 on success
+**Returns:** 200 on success
 
 ---
 
-### `PATCH /projects/{name}`
+### `GET /projects/{project_id}`
 
-Describe, archive or reopen a project
+A project
 
 **Parameters:**
 
-- `name` (string, **required**):
+- `project_id` (string, **required**):
+
+**Returns:** 200 on success
+
+---
+
+### `PATCH /projects/{project_id}`
+
+Rename or describe a project, move its start and end dates and its retention
+
+Needs project:ManageDates in the project (`name` renames it: 409 when another project has that name), and project:DeleteData as well for dates that bring the data's deletion forward. Everything the project holds follows its dates, and so do grants without an end date of their own: there is nothing to update on the data. The start date is only on record. Dates that are already past delete the data at the next cleanup, which takes confirm_name. 409 once the data is being deleted.
+
+**Parameters:**
+
+- `project_id` (string, **required**):
 
 **Request Body:** `UpdateProjectRequest` (JSON)
 
@@ -1044,43 +1461,189 @@ Describe, archive or reopen a project
 
 ---
 
-### `GET /projects/{name}/members`
+### `DELETE /projects/{project_id}/alert-destination`
 
-List the people assigned to a project
+Send a project's finding alerts to the deployment's channels again
 
 **Parameters:**
 
-- `name` (string, **required**):
+- `project_id` (string, **required**):
 
 **Returns:** 200 on success
 
 ---
 
-### `DELETE /projects/{name}/members/{user_id}`
+### `PUT /projects/{project_id}/alert-destination`
 
-Remove someone from a project
+Send a project's finding alerts to its own destination
 
-Takes effect on their next request, including queries and subscriptions that are already open.
+Instead of the deployment's alert channels, while alert notifications are on in the project. The destination is write-only: it is never shown again, only whether one is set. Needs project:ManageTools.
 
 **Parameters:**
 
-- `name` (string, **required**):
-- `user_id` (string, **required**):
+- `project_id` (string, **required**):
+
+**Request Body:** `DestinationInput` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `POST /projects/{project_id}/expunge`
+
+Delete a project's data now
+
+Hands the project to the housekeeping service, which deletes its data at its next run (CLEANUP_SCHEDULE), whatever the project's dates say. This can't be undone. The project itself stays, with its dates, grants and their history. Needs project:DeleteData.
+
+**Parameters:**
+
+- `project_id` (string, **required**):
+
+**Request Body:** `ExpungeProjectRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /projects/{project_id}/grants`
+
+Who has access to a project
+
+The project's grants, then the global access grants, which reach every project.
+
+**Parameters:**
+
+- `project_id` (string, **required**):
+- `include_revoked` (boolean, optional): Revoked grants too
+
+**Returns:** 200 on success
+
+---
+
+### `POST /projects/{project_id}/grants`
+
+Give an account or a group a project role in a project
+
+Any project role can be given, including ones you don't hold. Your own access (or a group's you belong to) only changes if you already hold a tool permission in the project. 409 once the project's data is being deleted (only holders of projects:ManageGlobalAccess still see such a project).
+
+**Parameters:**
+
+- `project_id` (string, **required**):
+
+**Request Body:** `CreateGrantRequest` (JSON)
+
+**Returns:** 201 on success
+
+---
+
+### `DELETE /projects/{project_id}/grants/{grant_id}`
+
+Revoke a grant
+
+Takes effect on the holder's next request, including queries and subscriptions that are already open. The grant stays in the history.
+
+**Parameters:**
+
+- `project_id` (string, **required**):
+- `grant_id` (string, **required**):
 
 **Returns:** 204 on success
 
 ---
 
-### `PUT /projects/{name}/members/{user_id}`
+### `PATCH /projects/{project_id}/grants/{grant_id}`
 
-Assign someone to a project
+Change a grant
 
 **Parameters:**
 
-- `name` (string, **required**):
-- `user_id` (string, **required**):
+- `project_id` (string, **required**):
+- `grant_id` (string, **required**):
 
-**Returns:** 204 on success
+**Request Body:** `UpdateGrantRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /projects/{project_id}/history`
+
+A project's access history
+
+Every grant given, changed, revoked or removed in the project, newest first, with the names as they were then. Kept after the project's data is deleted.
+
+**Parameters:**
+
+- `project_id` (string, **required**):
+- `limit` (integer, optional): At most this many entries, newest first
+- `before` (unknown, optional): Entries older than this id (the last one of a page)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /projects/{project_id}/tools`
+
+The tools switched on in a project
+
+**Parameters:**
+
+- `project_id` (string, **required**):
+
+**Returns:** 200 on success
+
+---
+
+### `PUT /projects/{project_id}/tools/{tool}`
+
+Switch a tool on or off in a project
+
+Off, the tool's data is hidden from everyone in the project at once, through every API (it is kept, and processing goes on); on again, it is back.
+
+**Parameters:**
+
+- `project_id` (string, **required**):
+- `tool` (string, **required**):
+
+**Request Body:** `SetToolRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /system/project-expunges`
+
+Expunges that need attention
+
+Projects whose data is more than a day past its deletion date, or whose deletion has failed many times in a row: the data is still stored. Each names the stage (raw or retained data), when it was due, how many runs failed and the kind of the last failure. Empty when all is well. Needs system:Read.
+
+**Returns:** 200 on success
+
+---
+
+### `PUT /tools/{tool}`
+
+Switch a tool on or off for the deployment
+
+Off, the tool's data is hidden from every user in every project (it is kept, and processing goes on).
+
+**Parameters:**
+
+- `tool` (string, **required**):
+
+**Request Body:** `SetToolRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /workspaces`
+
+The workspaces and their tools
+
+Each tool with its permissions and whether it is switched on for the deployment.
+
+**Returns:** 200 on success
 
 ---
 
@@ -1162,7 +1725,7 @@ Generate and download a PDF report for a specific source. POST allows including 
 
 Generate LLM synthesis for source report
 
-Generate AI-based risk assessment synthesis for a specific source. NOT CACHED - regenerated each time.
+Generate AI-based risk assessment synthesis for a specific source. NOT CACHED - regenerated each time. 409 assistants_off unless the AI assistants are on for the deployment and in each project the report reads.
 
 **Parameters:**
 
@@ -1184,7 +1747,7 @@ Get a list of all sources with summary statistics
 
 **Parameters:**
 
-- `project` (unknown, optional): Filter by project name
+- `project_id` (unknown, optional): Filter by project id
 - `start_date` (unknown, optional): Filter by start date
 - `end_date` (unknown, optional): Filter by end date
 
@@ -1202,7 +1765,7 @@ Get system-wide statistics and findings across all sources
 
 - `start_date` (unknown, optional): Filter by start date
 - `end_date` (unknown, optional): Filter by end date
-- `project` (unknown, optional): Filter by project name
+- `project_id` (unknown, optional): Filter by project id
 - `sources_limit` (integer, optional): Max number of (most recently active) sources to include; 0 = all sources
 
 **Returns:** 200 on success
@@ -1219,7 +1782,7 @@ Generate and download a PDF report for the entire system
 
 - `start_date` (unknown, optional): Filter by start date
 - `end_date` (unknown, optional): Filter by end date
-- `project` (unknown, optional): Filter by project name
+- `project_id` (unknown, optional): Filter by project id
 
 **Returns:** 200 on success
 
@@ -1229,14 +1792,14 @@ Generate and download a PDF report for the entire system
 
 Generate LLM synthesis for system report
 
-Generate AI-based risk assessment synthesis for the entire system. NOT CACHED - regenerated each time.
+Generate AI-based risk assessment synthesis for the entire system. NOT CACHED - regenerated each time. 409 assistants_off unless the AI assistants are on for the deployment and in each project the report reads.
 
 **Parameters:**
 
 - `max_tokens` (integer, optional): Maximum tokens for LLM analysis
 - `start_date` (unknown, optional): Filter by start date
 - `end_date` (unknown, optional): Filter by end date
-- `project` (unknown, optional): Filter by project name
+- `project_id` (unknown, optional): Filter by project id
 
 **Returns:** 200 on success
 
@@ -1249,7 +1812,7 @@ Generate AI-based risk assessment synthesis for the entire system. NOT CACHED - 
 
 Get available agents
 
-Get a list of available AI agents with their metadata and capabilities
+Get a list of available AI agents with their metadata and capabilities: for those who run them (assistants:RunAnalysis) and those who edit their prompts (settings:Manage)
 
 **Returns:** 200 on success
 
@@ -1313,11 +1876,9 @@ Get information about configured alert channels (currently Slack only)
 
 ### `POST /system/cleanup`
 
-Trigger database and datalake cleanup
+Delete the data of every project
 
-Trigger the housekeeping service to clean up expired files and database entries. Optionally specify an ISO datetime with a timezone, or 'all' to remove all files. Only 'all' also purges the RabbitMQ queues and resets the workflow manager state, and only once housekeeping accepted the request. If housekeeping reports an error the request fails with 502 (504 on timeout, 503 if unreachable) and nothing is purged.
-
-**Request Body:** `CleanupRequest` (JSON)
+Wipe the deployment: the housekeeping service deletes every file and database entry of every project, then the RabbitMQ queues are purged and the workflow manager state is reset. To delete the data of one project, use POST /projects/{project_id}/expunge. If housekeeping reports an error the request fails with 502 (504 on timeout, 503 if unreachable) and nothing is purged.
 
 **Returns:** 200 on success
 
@@ -1376,16 +1937,6 @@ Free space on each SeaweedFS data disk (from its Prometheus metrics, cached for 
 ### `GET /system/upload-health`
 
 Check upload readiness
-
-**Returns:** 200 on success
-
----
-
-### `POST /system/yara/reload`
-
-Reload Yara rules
-
-Trigger a reload of all Yara rules in the backend across all workers/replicas
 
 **Returns:** 200 on success
 

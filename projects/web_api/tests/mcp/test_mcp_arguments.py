@@ -15,7 +15,7 @@ from web_api.mcp.policy import ToolKind, ToolPolicy
 from web_api.mcp.server import _shape, check_arguments, shown_name
 
 EVERYTHING = make_principal(*Permission, username="admin")
-READER = make_principal(Permission.FILES_READ, username="reader")
+READER = make_principal(Permission.FILES_LIST, Permission.FILES_VIEW, username="reader")
 
 
 @pytest.fixture
@@ -26,7 +26,9 @@ def tokens(monkeypatch):
 @pytest.fixture
 def ran(monkeypatch):
     """A test tool, `echo`, that reports the arguments it was given (so a call that passes the check is seen)."""
-    monkeypatch.setitem(policy.TOOLS, "echo", ToolPolicy(ToolKind.READ, frozenset({Permission.FILES_READ})))
+    monkeypatch.setitem(
+        policy.TOOLS, "echo", ToolPolicy(ToolKind.READ, frozenset({Permission.FILES_LIST, Permission.FILES_VIEW}))
+    )
     calls: list[dict] = []
     return calls
 
@@ -136,7 +138,7 @@ def test_a_refused_call_is_logged_with_its_outcome_and_the_unknown_names(server_
     records = [r for r in logs if r.get("event") == "mcp_tool_call"]
     assert len(records) == 1
     assert records[0]["outcome"] == "invalid_arguments" and records[0]["tool"] == "echo"
-    assert records[0]["arguments"]["count"] == "2"
+    assert records[0]["arguments"]["count"] == 2
     assert "bogus??x?" in records[0]["arguments"]["unknown_arguments"]
 
 
@@ -152,6 +154,7 @@ def test_a_refused_call_is_logged_with_its_outcome_and_the_unknown_names(server_
         ("search_files", {"start_time": "not-a-date-SECRET"}, "start_time must be an ISO 8601 date and time"),
         ("search_files", {"group_by": ["a", "b", "c", "d"]}, "group_by must be a list of names (at most 3)"),
         ("search_files", {"has_findings": "perhaps"}, "has_findings must be true or false"),
+        ("search_files", {"project_id": "example-SECRET"}, "project_id must be an id (a UUID, e.g. "),
         ("search_content", {}, "query is required (text of at most 500 characters)"),
         ("search_content", {"query": "q" * 501}, "query must be text of at most 500 characters"),
         ("get_finding", {"finding_id": 0}, "finding_id must be a whole number from 1 to"),

@@ -37,8 +37,8 @@ class ContainerContentsAnalyzer(EnrichmentModule):
 
         logger.info(
             f"ContainerContentsAnalyzer should_run: {should_run}",
+            object_id=file_enriched.object_id,
             mime_type=file_enriched.mime_type,
-            path=file_enriched.path,
         )
         return should_run
 
@@ -103,7 +103,9 @@ class ContainerContentsAnalyzer(EnrichmentModule):
                 with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as tmp_report:
                     tmp_report.write(summary_content)
                     tmp_report.flush()
-                    summary_object_id = await self.storage.upload_file(tmp_report.name)
+                    summary_object_id = await self.storage.upload_file(
+                        tmp_report.name, project_id=file_enriched.project_id
+                    )
 
                     transforms.append(
                         Transform(

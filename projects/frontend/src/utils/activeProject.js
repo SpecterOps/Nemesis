@@ -1,13 +1,14 @@
-// The project the web interface works in. Every request to Nemesis names it (apiFetch, and the GraphQL websocket
-// when it connects), and the server then shows and accepts only that project's data. Without one, a request reaches
-// all of the user's projects.
+// The project the web interface works in, by id. Every request to Nemesis names it (apiFetch, and the GraphQL
+// websocket when it connects), and the server then shows and accepts only that project's data. Without one, a request
+// reaches all of the user's projects.
 
+import { takesData } from './projectLifecycle.js';
 import { onSessionChange } from './session.js';
 
 export const ACTIVE_PROJECT_HEADER = 'X-Nemesis-Project';
 
 let active = '';
-/** @type {Set<(project: string) => void>} */
+/** @type {Set<(projectId: string) => void>} */
 const listeners = new Set();
 // Settled once the signed-in user's projects have loaded and the active project is known (it may be '': none)
 /** @type {() => void} */
@@ -28,22 +29,23 @@ const unknown = () => {
 };
 unknown();
 
+/** The active project's id ('' for none). */
 export function getActiveProject() {
   return active;
 }
 
-/** The active project, once it is known: a connection that names it must not be opened before then. */
+/** The active project's id, once it is known: a connection that names it must not be opened before then. */
 /** @returns {Promise<string>} */
 export function whenActiveProjectKnown() {
   return known.then(() => active);
 }
 
-/** @param {string} project '' for none */
-export function setActiveProject(project) {
+/** @param {string} projectId '' for none */
+export function setActiveProject(projectId) {
   markKnown();
-  if (project === active) return;
-  active = project;
-  listeners.forEach((listener) => listener(project));
+  if (projectId === active) return;
+  active = projectId;
+  listeners.forEach((listener) => listener(projectId));
 }
 
 /**
@@ -63,43 +65,35 @@ onSessionChange((session) => {
   if (session === null) resetActiveProject();
 });
 
-/** @param {(project: string) => void} listener @returns {() => void} unsubscribe */
+/** @param {(projectId: string) => void} listener @returns {() => void} unsubscribe */
 export function onActiveProjectChange(listener) {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
 
-/**
- * The header value: URL-encoded, since a project name may hold any character and a header only ASCII.
- * @param {string} project
- */
-export const projectHeaderValue = (project) => encodeURIComponent(project);
+/** @typedef {import('./projectLifecycle.js').Project} Project */
 
 /**
- * A project as GET /api/projects returns it (web_api's ProjectResponse, in part)
- * @typedef {{ name: string, description?: string, archived: boolean }} Project
- */
-
-/**
- * The active project, the one every page shows and new data goes to: the user's choice while they can still reach it
- * (an archived project can be looked at), else none, and the web interface asks them to choose one. Never a project
- * picked for them: data must not land in a project nobody chose.
- * @param {string} stored
- * @param {Project[] | null} projects null while they are loading
+ * The active project's id, the project every page shows and new data goes to: the user's choice while they can still
+ * reach it (a project that has ended can be looked at), else none, and the web interface asks them to choose one. Never
+ * a project picked for them: data must not land in a project nobody chose.
+ * @param {string} stored the chosen project's id
+ * @param {{ id: string }[] | null} projects null while they are loading
  */
 export const currentProject = (stored, projects) => {
   if (projects === null) return '';
-  return projects.some((p) => p.name === stored) ? stored : '';
+  return projects.some((p) => p.id === stored) ? stored : '';
 };
 
 /**
  * What to tell a user who has no active project, once their projects have loaded:
- * - `lost`: the project they worked in, when it was deleted or they lost access to it ('' otherwise)
- * - `choices`: the projects to choose from (open ones first; an archived one can still be looked at)
- * @param {string} stored
- * @param {Project[]} projects
+ * - `lost`: the id of the project they worked in, when it was deleted or they lost access to it ('' otherwise)
+ * - `choices`: the projects to choose from (those taking data first; one that has ended can still be looked at)
+ * @template {{ id: string, phase: string }} P
+ * @param {string} stored the chosen project's id
+ * @param {P[]} projects
  */
 export const projectPrompt = (stored, projects) => ({
-  lost: stored && !projects.some((p) => p.name === stored) ? stored : '',
-  choices: [...projects.filter((p) => !p.archived), ...projects.filter((p) => p.archived)]
+  lost: stored && !projects.some((p) => p.id === stored) ? stored : '',
+  choices: [...projects.filter(takesData), ...projects.filter((p) => !takesData(p))]
 });

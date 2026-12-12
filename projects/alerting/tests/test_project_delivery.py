@@ -17,7 +17,7 @@ from common.project_alerts import (
 
 KEY = "A" * 30
 TOKEN = "A" * 40
-OBJECT_ID = UUID("8c4ad9b5-3c1a-4c55-9f5e-1f8f2a6e0c11")
+PROJECT_ID = UUID("8c4ad9b5-3c1a-4c55-9f5e-1f8f2a6e0c11")
 SERVERS = {provider: {"work": "alerts.example.com"} for provider in ("matrix", "mattermost", "signal", "gotify")}
 
 
@@ -115,15 +115,38 @@ async def test_project_destination_only_sends_while_enabled(monkeypatch):
     deliver = AsyncMock(return_value=True)
     shared = AsyncMock(return_value=True)
     monkeypatch.setattr(service, "is_initialized", True)
-    monkeypatch.setattr(service, "get_alert_project", AsyncMock(return_value={"apprise_url": url}))
+    monkeypatch.setattr(service, "read_alert_destination", AsyncMock(return_value=url))
     monkeypatch.setattr(service, "deliver_project_alert", deliver)
     monkeypatch.setattr(service.apobj, "async_notify", shared)
     monkeypatch.setattr(service, "get_project_alert_policy", lambda: Policy(("discord",), {}))
     alert = Alert(title="Finding", body="Test", severity=8)
-    assert await service.send_alert_with_retries(alert, object_id=OBJECT_ID) == "sent"
+    assert await service.send_alert_with_retries(alert, project_id=PROJECT_ID) == "sent"
     deliver.assert_awaited_once_with(url, "discord.com", "Finding", "Test")
     monkeypatch.setattr(service, "get_project_alert_policy", lambda: Policy((), {}))
-    assert await service.send_alert_with_retries(alert, object_id=OBJECT_ID) == "failed"
+    assert await service.send_alert_with_retries(alert, project_id=PROJECT_ID) == "failed"
+    shared.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_project_without_destination_uses_the_shared_channels(monkeypatch):
+    deliver = AsyncMock(return_value=True)
+    shared = AsyncMock(return_value=True)
+    monkeypatch.setattr(service, "is_initialized", True)
+    monkeypatch.setattr(service, "read_alert_destination", AsyncMock(return_value=None))
+    monkeypatch.setattr(service, "deliver_project_alert", deliver)
+    monkeypatch.setattr(service.apobj, "async_notify", shared)
+    assert await service.send_alert_with_retries(Alert(title="Finding", body="Test"), project_id=PROJECT_ID) == "sent"
+    shared.assert_awaited_once()
+    deliver.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_unreadable_destination_sends_nothing(monkeypatch):
+    shared = AsyncMock(return_value=True)
+    monkeypatch.setattr(service, "is_initialized", True)
+    monkeypatch.setattr(service, "read_alert_destination", AsyncMock(side_effect=OSError("down")))
+    monkeypatch.setattr(service.apobj, "async_notify", shared)
+    assert await service.send_alert_with_retries(Alert(title="Finding", body="Test"), project_id=PROJECT_ID) == "failed"
     shared.assert_not_awaited()
 
 
@@ -164,33 +187,26 @@ async def test_delivery_uses_proxy_even_with_parent_bypass(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_triaged_finding_uses_its_file_to_route_the_alert(monkeypatch):
-    import asyncio
-    from unittest.mock import MagicMock
-
-    async def subscription(_query):
-        yield {
-            "findings_triage_history": [
-                {
-                    "id": 1,
-                    "finding_id": 2,
-                    "value": "true_positive",
-                    "finding": {"finding_name": "Finding", "object_id": str(OBJECT_ID)},
-                }
-            ]
-        }
-        raise asyncio.CancelledError
-
-    client = MagicMock()
-    client.return_value.__aenter__.return_value.subscribe = subscription
+async def test_triaged_finding_routes_the_alert_by_its_project(monkeypatch):
+    triage = {
+        "triage_id": 1,
+        "finding_id": 2,
+        "value": "true_positive",
+        "confidence": 0.9,
+        "finding_name": "Finding",
+        "object_id": "1d6a3f4e-0000-4000-8000-000000000001",
+        "category": "credential",
+        "severity": 7,
+        "origin_name": "module",
+        "file_path": "/a",
+        "project_id": PROJECT_ID,
+    }
     send = AsyncMock(return_value="sent")
-    monkeypatch.setattr(service, "Client", client)
-    monkeypatch.setattr(service, "WebsocketsTransport", MagicMock())
+    monkeypatch.setattr(service, "claim_triaged_findings", AsyncMock(return_value=[triage]))
     monkeypatch.setattr(service, "send_alert_with_retries", send)
     monkeypatch.setattr(service, "alert_settings", {"llm_triage_values_to_alert": ["true_positive"]})
-    with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(service.handle_findings_triage_subscription(), timeout=2)
-    assert send.await_args.kwargs == {"object_id": str(OBJECT_ID)}
+    await service.send_triaged_findings()
+    assert send.await_args.kwargs == {"project_id": PROJECT_ID}
 
 
 def test_worker_pins_https_authority_proxy_and_tls(monkeypatch):

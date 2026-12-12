@@ -28,40 +28,45 @@ import { Link, Navigate, Route, BrowserRouter as Router, Routes, useLocation, us
 
 // Providers
 import { AuthProvider, useAuth, useCurrentUser } from '@/contexts/AuthContext';
+import { importWithReload } from '@/utils/chunkReload';
+import { hasAnyAccess, pageAllowed, refusalText } from '@/utils/pageAccess';
 import { TriageModeProvider } from '@/contexts/TriageModeContext';
 import { UserProvider, useUser } from '@/contexts/UserContext';
 import { ThemeProvider } from './components/ThemeProvider';
 
 // Components
 import ProjectGate from '@/components/shared/ProjectGate';
+import ExpungeProblemsBanner from '@/components/shared/ExpungeProblemsBanner';
+import ProjectLifecycleBanner from '@/components/shared/ProjectLifecycleBanner';
 import StorageWarningBanner from '@/components/shared/StorageWarningBanner';
 import Tooltip from '@/components/shared/Tooltip2';
+import ChoosePasswordPage from '@/components/Auth/ChoosePasswordPage';
 import LoginPage from '@/components/Auth/LoginPage';
 import { useWaitingActionCount } from '@/components/McpActions/useWaitingActionCount';
 
 // Pages load on first visit (each is its own chunk; Monaco, sql.js, charts etc. only load where used)
-const AgentBatchDetail = lazy(() => import('./components/AgentBatches/AgentBatchDetail'));
-const AgentBatchesPage = lazy(() => import('./components/AgentBatches/AgentBatchesPage'));
-const AgentRunDetail = lazy(() => import('./components/AgentRuns/AgentRunDetail'));
-const AgentRunsPage = lazy(() => import('./components/AgentRuns/AgentRunsPage'));
-const ChatbotPage = lazy(() => import('./components/Chatbot/ChatbotPage'));
-const CliLoginPage = lazy(() => import('./components/CliLogin/CliLoginPage'));
-const ChromiumDpapi = lazy(() => import('./components/ChromiumDpapi/ChromiumDpapi'));
-const StatsOverview = lazy(() => import('./components/Dashboard/StatsOverview'));
-const FileBrowser = lazy(() => import('./components/FileBrowser/FileBrowser'));
-const FileList = lazy(() => import('./components/FileList/FileList'));
-const UploadPage = lazy(() => import('./components/FileUpload/UploadPage'));
-const FileViewer = lazy(() => import('./components/FileViewer/FileViewer'));
-const FindingsListContainer = lazy(() => import('./components/Findings/FindingsList'));
-const HelpPage = lazy(() => import('./components/Help/HelpPage'));
-const McpActionsPage = lazy(() => import('./components/McpActions/McpActionsPage'));
-const OperationsPage = lazy(() => import('./components/Help/OperationsPage'));
-const ReportingPage = lazy(() => import('./components/Reporting/ReportingPage'));
-const SourceReportPage = lazy(() => import('./components/Reporting/SourceReportPage'));
-const SystemReportPage = lazy(() => import('./components/Reporting/SystemReportPage'));
-const DocumentSearch = lazy(() => import('./components/Search/DocumentSearch'));
-const SettingsPage = lazy(() => import('./components/Settings/SettingsPage'));
-const YaraRulesManager = lazy(() => import('./components/Yara/YaraManager'));
+const AgentBatchDetail = lazy(importWithReload(() => import('./components/AgentBatches/AgentBatchDetail')));
+const AgentBatchesPage = lazy(importWithReload(() => import('./components/AgentBatches/AgentBatchesPage')));
+const AgentRunDetail = lazy(importWithReload(() => import('./components/AgentRuns/AgentRunDetail')));
+const AgentRunsPage = lazy(importWithReload(() => import('./components/AgentRuns/AgentRunsPage')));
+const ChatbotPage = lazy(importWithReload(() => import('./components/Chatbot/ChatbotPage')));
+const CliLoginPage = lazy(importWithReload(() => import('./components/CliLogin/CliLoginPage')));
+const ChromiumDpapi = lazy(importWithReload(() => import('./components/ChromiumDpapi/ChromiumDpapi')));
+const StatsOverview = lazy(importWithReload(() => import('./components/Dashboard/StatsOverview')));
+const FileBrowser = lazy(importWithReload(() => import('./components/FileBrowser/FileBrowser')));
+const FileList = lazy(importWithReload(() => import('./components/FileList/FileList')));
+const UploadPage = lazy(importWithReload(() => import('./components/FileUpload/UploadPage')));
+const FileViewer = lazy(importWithReload(() => import('./components/FileViewer/FileViewer')));
+const FindingsListContainer = lazy(importWithReload(() => import('./components/Findings/FindingsList')));
+const HelpPage = lazy(importWithReload(() => import('./components/Help/HelpPage')));
+const McpActionsPage = lazy(importWithReload(() => import('./components/McpActions/McpActionsPage')));
+const OperationsPage = lazy(importWithReload(() => import('./components/Help/OperationsPage')));
+const ReportingPage = lazy(importWithReload(() => import('./components/Reporting/ReportingPage')));
+const SourceReportPage = lazy(importWithReload(() => import('./components/Reporting/SourceReportPage')));
+const SystemReportPage = lazy(importWithReload(() => import('./components/Reporting/SystemReportPage')));
+const DocumentSearch = lazy(importWithReload(() => import('./components/Search/DocumentSearch')));
+const SettingsPage = lazy(importWithReload(() => import('./components/Settings/SettingsPage')));
+const YaraRulesManager = lazy(importWithReload(() => import('./components/Yara/YaraManager')));
 
 // Assets
 import logoDark from './img/nemesis_logo_dark.png';
@@ -89,7 +94,7 @@ const Logo = () => (
   </>
 );
 
-/** @typedef {{ id: string, label: string, icon: import('lucide-react').LucideIcon, path: string, count?: number, countLabel?: string, busy?: number, busyLabel?: string, needs?: string }} NavEntry */
+/** @typedef {{ id: string, label: string, icon: import('lucide-react').LucideIcon, path: string, count?: number, countLabel?: string, busy?: number, busyLabel?: string }} NavEntry */
 
 // A sidebar link; ISCOLLAPSED shows only its icon, with the label as a tooltip
 /** @param {{ item: NavEntry, isCollapsed: boolean, onClose?: () => void }} props */
@@ -168,8 +173,8 @@ const NavItem = ({ item, isCollapsed, onClose }) => {
     </button>
   );
 
-  // Show tooltip if sidebar is collapsed, for the Findings item, or while the item shows work in progress
-  if (isCollapsed || isFindingsItem || busy > 0) {
+  // Show tooltip if sidebar is collapsed, for the Findings item, or while the item shows a count or work in progress
+  if (isCollapsed || isFindingsItem || (count > 0 && item.countLabel) || busy > 0) {
     return (
       <div className="w-full flex justify-center">
         <Tooltip
@@ -198,13 +203,12 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
   const isCollapsed = storedCollapsed && !narrow;
   const [findingsCount, setFindingsCount] = useState(0);
   const [features] = useFeatures();
-  const { can } = useAuth();
-  const canReadFindings = can('findings:Read');
   // The count is the active project's: counted again when it changes
-  const { project } = useUser();
-  // Anyone with a role may have MCP clients asking for writes: their own actions are theirs to see and decide
-  const hasRole = useCurrentUser().permissions.length > 0;
-  const waitingActions = useWaitingActionCount(hasRole && Boolean(project), project);
+  const { projectId, can, canAny, canInSomeProject, canSystem } = useUser();
+  const canReadFindings = can('findings:List');
+  // MCP writes waiting for a decision in the active project, for those who decide them there
+  const canApproveActions = can('mcp:ApproveActions');
+  const waitingActions = useWaitingActionCount(canApproveActions, projectId);
 
   useEffect(() => {
     document.documentElement.style.setProperty('--navbar-width', `${isCollapsed ? 64 : 256}px`);
@@ -277,7 +281,7 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
       clearInterval(refreshId);
       unsubscribe();
     };
-  }, [canReadFindings, project]);
+  }, [canReadFindings, projectId]);
 
   const activeContainers = useActiveContainers();
 
@@ -288,27 +292,26 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
     onCollapse?.(newState);
   };
 
-  // Pages are listed only for those who can use them (the server decides; this keeps dead ends out of the menu)
+  // Pages are listed only for those who can use them in the active project (the server decides; this keeps dead ends
+  // out of the menu). PAGE_ACCESS says what each needs.
+  /** @type {NavEntry[]} */
   const navigationItems = [
-    { id: 'files', label: 'Files', icon: FileText, path: '/files', needs: 'files:Read' },
-    // The upload form, and the container uploads beside it (which reading files is enough for)
-    {
-      id: 'upload', label: 'File Upload', icon: Upload, path: '/upload', needs: can('files:Upload') ? 'files:Upload' : 'files:Read',
-      busy: activeContainers, busyLabel: activeContainersLabel(activeContainers),
-    },
-    { id: 'findings', label: `Findings - ${findingsCount} Untriaged`, icon: Siren, path: '/findings', count: findingsCount, needs: 'findings:Read' },
-    { id: 'search', label: 'Document Search', icon: Search, path: '/search', needs: 'files:Read' },
-    { id: 'file-browser', label: 'File Browser', icon: FolderTree, path: '/file-browser', needs: 'files:Read' },
-    { id: 'chromium-dpapi', label: 'Chrome/DPAPI', icon: Globe, path: '/chrome-dpapi', needs: 'credentials:Read' },
-    { id: 'yara', label: 'Yara Rules', icon: FileSearch, path: '/yara-rules', needs: 'files:Read' },
-    { id: 'reporting', label: 'Reporting', icon: BarChart2, path: '/reporting', needs: 'reports:Read' },
-    // Every signed-in user: their own MCP clients' writes, and everyone's for a holder of actions:Approve
-    ...(hasRole ? [{ id: 'mcp-actions', label: 'MCP Actions', icon: ClipboardCheck, path: '/mcp-actions', count: waitingActions, countLabel: 'waiting' }] : []),
+    { id: 'files', label: 'Files', icon: FileText, path: '/files' },
+    // The upload form, and the container uploads beside it
+    { id: 'upload', label: 'File Upload', icon: Upload, path: '/upload', busy: activeContainers, busyLabel: activeContainersLabel(activeContainers) },
+    { id: 'findings', label: `Findings - ${findingsCount} Untriaged`, icon: Siren, path: '/findings', count: findingsCount },
+    { id: 'search', label: 'Document Search', icon: Search, path: '/search' },
+    { id: 'file-browser', label: 'File Browser', icon: FolderTree, path: '/file-browser' },
+    { id: 'chromium-dpapi', label: 'Chrome/DPAPI', icon: Globe, path: '/chrome-dpapi' },
+    { id: 'yara', label: 'Yara Rules', icon: FileSearch, path: '/yara-rules' },
+    { id: 'reporting', label: 'Reporting', icon: BarChart2, path: '/reporting' },
+    // MCP writes waiting for a person's decision
+    { id: 'mcp-actions', label: 'MCP Actions', icon: ClipboardCheck, path: '/mcp-actions', count: waitingActions, countLabel: 'waiting' },
     // The chatbot needs the LLM services (--llm)
-    ...(features.llm ? [{ id: 'chatbot', label: 'Chatbot', icon: Bot, path: '/chatbot', needs: 'chatbot:Use' }] : []),
-    // The agents' runs: the LLM services (--llm) and agents:Run
-    ...(features.llm ? [{ id: 'agent-runs', label: 'Agent Runs', icon: ListChecks, path: '/agent-runs', needs: 'agents:Run' }] : []),
-  ].filter((item) => !item.needs || can(item.needs));
+    ...(features.llm ? [{ id: 'chatbot', label: 'Chatbot', icon: Bot, path: '/chatbot' }] : []),
+    // The agents' runs: the LLM services (--llm)
+    ...(features.llm ? [{ id: 'agent-runs', label: 'Agent Runs', icon: ListChecks, path: '/agent-runs' }] : []),
+  ].filter((item) => pageAllowed(item.path, { can, canAny, canInSomeProject, canSystem }));
 
   const utilityItems = [
     { id: 'settings', label: 'Settings', icon: Settings, path: '/settings' },
@@ -396,11 +399,11 @@ const Refusal = ({ children }) => (
 );
 
 // A page reached by its URL without the permission its menu entry needs: say so instead of failing to load
-/** @param {{ permission: string, what: string, children: import('react').ReactNode }} props */
-const Needs = ({ permission, what, children }) => {
-  const { can } = useAuth();
-  if (can(permission)) return children;
-  return <Refusal>Your role doesn&apos;t include {what} ({permission}). Ask an administrator.</Refusal>;
+/** @param {{ path: string, what: string, children: import('react').ReactNode }} props */
+const Needs = ({ path, what, children }) => {
+  const checks = useUser();
+  if (pageAllowed(path, checks)) return children;
+  return <Refusal>{refusalText(what, !projectFree(path) && !!checks.projectId)}</Refusal>;
 };
 
 const NotFound = () => (
@@ -418,7 +421,8 @@ const FileViewerRoute = () => {
 
 // Pages that don't show project data: usable without an active project (a manager creates the first project in
 // Settings, and anyone can change their account)
-const PROJECT_FREE = ['/settings', '/help', '/operations', '/account', '/access', '/cli-login'];
+// The YARA rules are the deployment's, so they need no project either
+const PROJECT_FREE = ['/settings', '/help', '/operations', '/account', '/access', '/cli-login', '/yara-rules'];
 /** @param {string} path */
 const projectFree = (path) => PROJECT_FREE.some((p) => path === p || path.startsWith(`${p}/`));
 
@@ -426,13 +430,12 @@ const projectFree = (path) => PROJECT_FREE.some((p) => path === p || path.starts
 // ask for one while there is none
 /** @param {{ children: import('react').ReactNode }} props */
 const ProjectScope = ({ children }) => {
-  const { project, projectsLoaded } = useUser();
+  const { projectId } = useUser();
   const user = useCurrentUser();
   const { pathname } = useLocation();
-  if (!projectsLoaded) return <LoadingState message="Loading projects..." />;
-  // Without a role there is nothing to show anyway: the banner above says so
-  if (!project && user.permissions.length > 0 && !projectFree(pathname)) return <ProjectGate />;
-  return <Fragment key={project}>{children}</Fragment>;
+  // Without a role or a project there is nothing to show anyway: the banner above says so
+  if (!projectId && hasAnyAccess(user) && !projectFree(pathname)) return <ProjectGate />;
+  return <Fragment key={projectId}>{children}</Fragment>;
 };
 
 // The signed-in application. Rendered only with a session, so no page ever asks the API as nobody.
@@ -441,7 +444,7 @@ const Shell = () => {
     const savedState = localStorage.getItem('sidebarCollapsed');
     return savedState ? JSON.parse(savedState) : false;
   });
-  const { can } = useAuth();
+  const { canSystem } = useAuth();
   const user = useCurrentUser();
   const narrow = useIsNarrow();
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -520,41 +523,44 @@ const Shell = () => {
                   </header>
                 )}
                 <main className="p-2">
-                  {can('system:Read') && <StorageWarningBanner />}
-                  {user.permissions.length === 0 && (
+                  {canSystem('system:Read') && <StorageWarningBanner />}
+                  {canSystem('system:Read') && <ExpungeProblemsBanner />}
+                  <ProjectLifecycleBanner />
+                  {!hasAnyAccess(user) && (
                     <p role="status" className="m-2 rounded-md bg-amber-50 dark:bg-amber-900/30 p-3 text-sm text-amber-800 dark:text-amber-200">
-                      Your account has no role yet, so there is nothing to show. Ask an administrator to assign one.
+                      Your account has no role and no project yet, so there is nothing to show. Ask an administrator.
                     </p>
                   )}
                   <ProjectScope>
                   <Suspense fallback={<LoadingState message="Loading page..." />}>
                   <Routes>
-                    <Route path="/" element={can('files:Read') ? <StatsOverview /> : <Navigate to="/settings/profile" replace />} />
+                    <Route path="/" element={<StatsOverview />} />
                     <Route path="/login" element={<Navigate to="/" replace />} />
-                    <Route path="/files" element={<Needs permission="files:Read" what="files"><FileList /></Needs>} />
-                    <Route path="/files/:objectId" element={<Needs permission="files:Read" what="files"><FileViewerRoute /></Needs>} />
-                    <Route path="/file-browser" element={<Needs permission="files:Read" what="files"><FileBrowser /></Needs>} />
-                    <Route path="/upload" element={<UploadPage tab="files" />} />
-                    <Route path="/upload/containers" element={<UploadPage tab="containers" />} />
-                    <Route path="/search" element={<Needs permission="files:Read" what="files"><DocumentSearch /></Needs>} />
-                    <Route path="/findings" element={<Needs permission="findings:Read" what="findings"><FindingsListContainer /></Needs>} />
-                    <Route path="/chrome-dpapi" element={<Needs permission="credentials:Read" what="credentials"><ChromiumDpapi /></Needs>} />
-                    <Route path="/yara-rules" element={<Needs permission="files:Read" what="files"><YaraRulesManager /></Needs>} />
+                    <Route path="/files" element={<Needs path="/files" what="files"><FileList /></Needs>} />
+                    <Route path="/files/:objectId" element={<Needs path="/files" what="files"><FileViewerRoute /></Needs>} />
+                    <Route path="/file-browser" element={<Needs path="/file-browser" what="files"><FileBrowser /></Needs>} />
+                    <Route path="/upload" element={<Needs path="/upload" what="uploads"><UploadPage tab="files" /></Needs>} />
+                    <Route path="/upload/containers" element={<Needs path="/upload" what="uploads"><UploadPage tab="containers" /></Needs>} />
+                    <Route path="/search" element={<Needs path="/search" what="document search"><DocumentSearch /></Needs>} />
+                    <Route path="/findings" element={<Needs path="/findings" what="findings"><FindingsListContainer /></Needs>} />
+                    <Route path="/chrome-dpapi" element={<Needs path="/chrome-dpapi" what="credentials"><ChromiumDpapi /></Needs>} />
+                    <Route path="/yara-rules" element={<Needs path="/yara-rules" what="YARA rules"><YaraRulesManager /></Needs>} />
                     <Route path="/containers" element={<MovedTo path="/upload/containers" />} />
-                    <Route path="/chatbot" element={<LlmOnly><Needs permission="chatbot:Use" what="the chatbot"><ChatbotPage /></Needs></LlmOnly>} />
-                    <Route path="/agent-runs" element={<LlmOnly><Needs permission="agents:Run" what="agent runs"><AgentRunsPage /></Needs></LlmOnly>} />
-                    <Route path="/agent-runs/:runId" element={<LlmOnly><Needs permission="agents:Run" what="agent runs"><AgentRunDetail /></Needs></LlmOnly>} />
-                    <Route path="/agent-batches" element={<LlmOnly><Needs permission="agents:Run" what="agent batches"><AgentBatchesPage /></Needs></LlmOnly>} />
-                    <Route path="/agent-batches/:batchId" element={<LlmOnly><Needs permission="agents:Run" what="agent batches"><AgentBatchDetail /></Needs></LlmOnly>} />
-                    <Route path="/reporting" element={<Needs permission="reports:Read" what="reports"><ReportingPage /></Needs>} />
-                    <Route path="/reporting/source/:sourceName" element={<Needs permission="reports:Read" what="reports"><SourceReportPage /></Needs>} />
-                    <Route path="/reporting/system" element={<Needs permission="reports:Read" what="reports"><SystemReportPage /></Needs>} />
-                    <Route path="/mcp-actions" element={<McpActionsPage />} />
+                    <Route path="/chatbot" element={<LlmOnly><Needs path="/chatbot" what="the chatbot"><ChatbotPage /></Needs></LlmOnly>} />
+                    <Route path="/agent-runs" element={<LlmOnly><Needs path="/agent-runs" what="agent runs"><AgentRunsPage /></Needs></LlmOnly>} />
+                    <Route path="/agent-runs/:runId" element={<LlmOnly><Needs path="/agent-runs" what="agent runs"><AgentRunDetail /></Needs></LlmOnly>} />
+                    <Route path="/agent-batches" element={<LlmOnly><Needs path="/agent-runs" what="agent batches"><AgentBatchesPage /></Needs></LlmOnly>} />
+                    <Route path="/agent-batches/:batchId" element={<LlmOnly><Needs path="/agent-runs" what="agent batches"><AgentBatchDetail /></Needs></LlmOnly>} />
+                    <Route path="/reporting" element={<Needs path="/reporting" what="reports"><ReportingPage /></Needs>} />
+                    <Route path="/reporting/source/:sourceName" element={<Needs path="/reporting" what="reports"><SourceReportPage /></Needs>} />
+                    <Route path="/reporting/system" element={<Needs path="/reporting" what="reports"><SystemReportPage /></Needs>} />
+                    <Route path="/mcp-actions" element={<Needs path="/mcp-actions" what="MCP actions"><McpActionsPage /></Needs>} />
                     {/* The former Access and Account pages are sections of Settings now */}
                     <Route path="/access" element={<Navigate to="/settings/projects" replace />} />
                     <Route path="/account" element={<MovedTo path="/settings/profile" />} />
                     <Route path="/settings" element={<SettingsPage />} />
-                    <Route path="/settings/:section" element={<SettingsPage />} />
+                    {/* A section, and for Projects a project's page and its tab: /settings/projects/<project id>/<tab> */}
+                    <Route path="/settings/:section/:itemId?/:tab?" element={<SettingsPage />} />
                     <Route path="/help" element={<HelpPage />} />
                     <Route path="/operations" element={<OperationsPage />} />
                     <Route path="/cli-login" element={<CliLoginPage />} />
@@ -576,6 +582,8 @@ const Gate = () => {
   const { status, user } = useAuth();
   if (status === 'loading') return <LoadingState message="Loading..." />;
   if (status !== 'signedIn' || !user) return <LoginPage />;
+  // An administrator generated their password: the server answers nothing else until they choose their own
+  if (user.password_must_change) return <ChoosePasswordPage />;
   // Keyed by user: another account signing in (here or in another tab) starts from a clean page state
   return <Shell key={user.id} />;
 };

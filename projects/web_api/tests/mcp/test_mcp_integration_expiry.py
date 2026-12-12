@@ -44,14 +44,14 @@ def overdue(pg, count: int, *, status: str = "pending", tool: str = "create_find
         return [
             conn.execute(
                 "INSERT INTO mcp_actions (tool_name, arguments, summary, user_id, username, principal_kind, "
-                "credential_kind, project, policy, status, expires_at, upload_token_hash) VALUES (%s, %s, 's', %s, %s, "
+                "credential_kind, project_id, policy, status, expires_at, upload_token_hash) VALUES (%s, %s, 's', %s, %s, "
                 "'user', 'api', %s, %s, %s, now() - interval '1 minute', %s) RETURNING id",
                 (
                     tool,
                     '{"object_id": "x", "secret": "s3cret"}',
                     pg.world.users["a"],
                     f"mcpit-a-{pg.world.tag}",
-                    pg.world.a.name,
+                    str(pg.world.a.id),
                     "auto" if status == "awaiting_upload" else "approve",
                     status,
                     uuid.uuid4().hex * 2 if status == "awaiting_upload" else None,
@@ -126,13 +126,3 @@ def test_an_upload_that_never_came_expires_and_its_token_is_cleared(pg, monkeypa
     ended = asyncio.run(expiry.expire_once({}))
     assert ids[0] in [a.id for a in ended]
     assert statuses(ids)[ids[0]] == ("expired", None)
-
-
-def test_a_database_without_the_table_is_survived(pg, monkeypatch):
-    """The table missing (an older database): expire_due fails with UndefinedTable, which the pass logs once."""
-    missing = f"mcp_actions_missing_{uuid.uuid4().hex[:8]}"
-    monkeypatch.setattr(actions, "_DUE", actions._DUE.replace("mcp_actions", missing))
-    state: dict = {}
-    assert asyncio.run(expiry.expire_once(state)) == []
-    assert state["no_table"] is True
-    assert asyncio.run(expiry.expire_once(state)) == []

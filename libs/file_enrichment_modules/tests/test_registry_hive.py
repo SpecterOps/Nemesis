@@ -23,7 +23,7 @@ from file_enrichment_modules.registry_hive.parsing import (
     _regipy_value_to_bytes,
 )
 
-from tests.harness import FileEnrichedFactory, ModuleTestHarness
+from tests.harness import TEST_PROJECT_ID, FileEnrichedFactory, ModuleTestHarness
 
 # Path to NIST CFReDS registry hive fixtures
 FIXTURES_DIR = os.path.join(os.path.dirname(__file__), "fixtures", "registry_hives")
@@ -1029,7 +1029,7 @@ class TestIsolatedParsing:
 
     @pytest.mark.asyncio
     async def test_security_hive_registers_dpapi_system_keys_in_the_parent(self, isolated_analyzer):
-        results = await isolated_analyzer._process_security_hive(SECURITY_HIVE, SYSTEM_HIVE, project="proj-a")
+        results = await isolated_analyzer._process_security_hive(SECURITY_HIVE, SYSTEM_HIVE, project_id=TEST_PROJECT_ID)
         assert results == _json_round_trip(parsing.process_security_hive(SECURITY_HIVE, SYSTEM_HIVE))
 
         dpapi_secrets = [s for s in results["lsa_secrets"] if s["secret_type"] == "dpapi_system"]
@@ -1038,7 +1038,7 @@ class TestIsolatedParsing:
         assert [(c.args[0].machine_key.hex(), c.args[0].user_key.hex()) for c in upsert.await_args_list] == [
             (s["machine_key"], s["user_key"]) for s in dpapi_secrets
         ]
-        assert all(c.kwargs == {"project": "proj-a"} for c in upsert.await_args_list)
+        assert all(c.kwargs == {"project_id": TEST_PROJECT_ID} for c in upsert.await_args_list)
 
     @pytest.mark.asyncio
     async def test_security_hive_skips_malformed_dpapi_keys(self, isolated_analyzer):
@@ -1051,7 +1051,7 @@ class TestIsolatedParsing:
             "bootkey_available": True,
         }
         with patch("file_enrichment_modules.registry_hive.analyzer.run_isolated", AsyncMock(return_value=parsed)):
-            await isolated_analyzer._process_security_hive(SECURITY_HIVE, SYSTEM_HIVE, project="p")
+            await isolated_analyzer._process_security_hive(SECURITY_HIVE, SYSTEM_HIVE, project_id=TEST_PROJECT_ID)
         upsert = isolated_analyzer.dpapi_manager.upsert_system_credential
         assert [c.args[0].machine_key for c in upsert.await_args_list] == [b"\x01"]
 
@@ -1062,7 +1062,9 @@ class TestIsolatedParsing:
             assert await isolated_analyzer._identify_hive_type(SAM_HIVE) is None
             system = await isolated_analyzer._process_system_hive(SYSTEM_HIVE)
             sam = await isolated_analyzer._process_sam_hive(SAM_HIVE, SYSTEM_HIVE)
-            security = await isolated_analyzer._process_security_hive(SECURITY_HIVE, SYSTEM_HIVE, project="p")
+            security = await isolated_analyzer._process_security_hive(
+                SECURITY_HIVE, SYSTEM_HIVE, project_id=TEST_PROJECT_ID
+            )
         assert system["error"] == "Could not parse SYSTEM hive" and system["bootkey"] is None
         assert sam["error"] == "Could not parse SAM hive" and sam["accounts"] == []
         assert security["error"] == "Could not parse SECURITY hive" and security["lsa_secrets"] == []

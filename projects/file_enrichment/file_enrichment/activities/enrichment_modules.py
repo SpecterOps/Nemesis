@@ -19,7 +19,7 @@ from file_enrichment.module_runner import (
     ModuleRunner,
     ModuleTimeoutError,
 )
-from file_enrichment.transforms_store import delete_unused_transform_files, store_enrichment_result
+from file_enrichment.transforms_store import delete_unused_transform_files, file_project_id, store_enrichment_result
 
 logger = get_logger(__name__)
 
@@ -74,14 +74,16 @@ async def run_enrichment_modules(ctx: WorkflowActivityContext, activity_input: d
                 # Download file as a separate span
                 with tracer.start_as_current_span("download_file") as download_span:
                     set_object_id_attribute(download_span, object_id)
-                    temp_file = await cleanup.enter_async_context(global_vars.storage.download(object_id))
+                    project_id = await project_of(object_id)
+                    temp_file = await cleanup.enter_async_context(
+                        global_vars.storage.download(object_id, project_id=project_id)
+                    )
                     file_size = os.path.getsize(temp_file.name)  # noqa: ASYNC240  # a stat of a local file just written
                     download_span.set_attribute("file_size", file_size)
 
                     logger.debug(
                         "Downloaded file for processing",
                         object_id=object_id,
-                        temp_file=temp_file.name,
                         size=file_size,
                     )
 
@@ -120,7 +122,7 @@ async def run_enrichment_modules(ctx: WorkflowActivityContext, activity_input: d
 
                             if result:
                                 # Store enrichment result directly in database
-                                await store_enrichment_results(object_id, module_name, result)
+                                await store_enrichment_results(object_id, module_name, result, project_id)
 
                                 results.append((module_name, {"status": "success", "module": module_name}))
                                 logger.debug("Module completed successfully with results", module_name=module_name)
@@ -149,7 +151,7 @@ async def run_enrichment_modules(ctx: WorkflowActivityContext, activity_input: d
                                     "Error in enrichment module",
                                     module_name=module_name,
                                     object_id=object_id,
-                                    error=str(e),
+                                    error=type(e).__name__,
                                 )
                                 module_span.set_attribute("module.status", "error")
 
@@ -159,7 +161,7 @@ async def run_enrichment_modules(ctx: WorkflowActivityContext, activity_input: d
                             failure_list.append(failure_msg)  # Keep for logging
 
                             results.append((module_name, None))
-                            module_span.set_attribute("module.error", str(e)[:200])
+                            module_span.set_attribute("module.error", type(e).__name__)
                             # Continue with other modules instead of raising
 
             # Tracking is now done incrementally inside the loop above
@@ -170,9 +172,9 @@ async def run_enrichment_modules(ctx: WorkflowActivityContext, activity_input: d
             )
 
         except Exception as e:
-            logger.exception("Error in run_enrichment_modules", object_id=object_id, error=str(e))
+            logger.exception("Error in run_enrichment_modules", object_id=object_id, error=type(e).__name__)
             span.set_attribute("error", True)
-            span.set_attribute("error.message", str(e)[:200])
+            span.set_attribute("error.type", type(e).__name__)
             raise
 
         logger.debug("Enrichment modules processing completed", object_id=object_id, total_modules=len(results))
@@ -276,7 +278,7 @@ async def determine_modules_to_process(
             if stuck is not None and stuck not in outcomes:
                 outcomes[stuck] = ("timeout", None)
         except Exception as e:
-            logger.exception("Error running should_process checks", object_id=object_id, error=str(e))
+            logger.exception("Error running should_process checks", object_id=object_id, error=type(e).__name__)
             break
         remaining = [m for m in batch if m not in outcomes]
 
@@ -291,7 +293,9 @@ async def determine_modules_to_process(
                 error = ModuleTimeoutError(f"{module_name}.should_process", SHOULD_PROCESS_TIMEOUT_SECONDS)
                 failures.append(f"{module_name}:{error}"[:150])
         elif kind == "error":
-            logger.error("Error in should_process", module_name=module_name, error=str(value)[:300])
+            logger.error(
+                "Error in should_process", module_name=module_name, object_id=object_id, error=type(value).__name__
+            )
 
     return modules_to_process
 
@@ -368,12 +372,18 @@ async def record_module_outcome(
         logger.warning("Could not record module outcome", module_name=module_name, instance_id=workflow_id)
 
 
-async def store_enrichment_results(object_id: UUID, module_name: str, result: EnrichmentResult):
-    """Store enrichment results, transforms, and findings in the database."""
+async def project_of(object_id: UUID) -> UUID:
+    """The file's project ID: its object is stored (and encrypted) under it."""
+    assert global_vars.asyncpg_pool is not None
+    return await file_project_id(global_vars.asyncpg_pool, object_id)
+
+
+async def store_enrichment_results(object_id: UUID, module_name: str, result: EnrichmentResult, project_id: UUID):
+    """Store enrichment results, transforms, and findings in the database (PROJECT_ID: the file's)."""
     assert global_vars.asyncpg_pool is not None
     async with global_vars.asyncpg_pool.acquire() as conn:
         async with conn.transaction():
             replaced_files = await store_enrichment_result(conn, object_id, module_name, result)
 
     # Outside the transaction: the rows are committed, so a failed delete only leaves a file behind
-    await delete_unused_transform_files(global_vars.asyncpg_pool, global_vars.storage, replaced_files)
+    await delete_unused_transform_files(global_vars.asyncpg_pool, global_vars.storage, replaced_files, project_id)

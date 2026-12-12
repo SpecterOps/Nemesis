@@ -10,7 +10,7 @@ from fastapi import HTTPException
 from starlette.requests import Request
 from web_api.mcp.caller import CLIENT_LABEL_HEADER, Caller, McpAuth, client_label, current_caller
 
-ALICE = make_principal(Permission.FILES_READ, username="alice")
+ALICE = make_principal(Permission.FILES_LIST, Permission.FILES_VIEW, username="alice")
 
 
 def scope(headers: dict[str, str] | None = None, kind: str = "http") -> dict:

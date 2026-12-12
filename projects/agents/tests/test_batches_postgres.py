@@ -1,20 +1,20 @@
 """Batch runs (plan §7.1, §11, §13) against a real Postgres with two projects (pg_support.py says how to run them): the
-selection as the starter in their active project, the preview and its worst-case spend, create, skipping what is
-done, the size cap, pacing under the claim, the computed status, cancel, and who sees which batch."""
+selection as the starter in one project (where they hold the agent's permissions), the preview and its worst-case
+spend, create, skipping what is done, the size cap, pacing under the claim, the computed status, cancel, a closed
+project, and who sees which batch."""
 
 from contextlib import contextmanager
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import agents.main as agents_main
+import psycopg
 import pytest
 import pytest_asyncio
 from agents import batches, definitions, limits, runs
 from agents.dispatcher import Dispatcher
 from agents.worker import RunOutcome, Worker
-from common.auth.permissions import Permission
 from common.auth.principal import Principal
-from common.auth.tokens import TokenKind
 from fastapi import Request
 from fastapi.testclient import TestClient
 from pg_support import (
@@ -23,9 +23,11 @@ from pg_support import (
     PROJECT_B,
     add_finding,
     add_user,
+    close_project,
     connect,
     definition,
     needs_postgres,
+    principal,
     reset,
     settings,
     store_definition,
@@ -34,44 +36,34 @@ from psycopg.types.json import Jsonb
 
 pytestmark = [needs_postgres, pytest.mark.asyncio]
 
-OPERATOR = (
-    Permission.AGENTS_RUN,
-    Permission.FILES_READ,
-    Permission.FINDINGS_READ,
-    Permission.FINDINGS_TRIAGE,
-    Permission.FINDINGS_CREATE,
-    Permission.TRANSFORMS_CREATE,
-)
+RUN, TRIAGE = "assistants:RunAnalysis", "assistants:RunTriage"
 FILE_AGENT, FINDING_AGENT = "file-notes", "finding-notes"
+# The projects each person of the world holds their permissions in
+MEMBER_OF = {"alice": (PROJECT_A,), "bob": (PROJECT_A, PROJECT_B), "carol": (PROJECT_A, PROJECT_B)}
 
 
 def who(
     user_id: UUID,
     name: str,
-    *permissions: Permission,
-    token_projects: tuple[str, ...] | None = None,
-    active_project: str | None = PROJECT_A,
-    access_all: bool = False,
+    *permissions: str,
+    projects: tuple[UUID, ...] | None = None,
+    token_project_ids: tuple[UUID, ...] | None = None,
+    active_project_id: UUID | None = PROJECT_A,
 ) -> Principal:
-    granted = {p.value for p in permissions or OPERATOR}
-    if access_all:
-        granted.add(Permission.PROJECTS_ACCESS_ALL.value)
-    return Principal(
-        user_id=user_id,
-        username=f"agents-test-{name}",
-        kind="user",
-        role="test",
-        permissions=frozenset(granted),
-        credential=TokenKind.API if token_projects is not None else TokenKind.SESSION,
-        credential_id="test",
-        token_projects=token_projects,
-        active_project=active_project,
+    """NAME's request: every tool permission (or PERMISSIONS) in each of their projects (or PROJECTS)."""
+    return principal(
+        user_id,
+        name,
+        projects=MEMBER_OF[name] if projects is None else projects,
+        permissions=permissions or None,
+        token_project_ids=token_project_ids,
+        active_project_id=active_project_id,
     )
 
 
 async def add_file(
     conn,
-    project: str,
+    project_id: UUID,
     path: str = "/data/a.txt",
     *,
     source: str = "agents-test-host1",
@@ -81,10 +73,10 @@ async def add_file(
 ) -> UUID:
     object_id = uuid4()
     await conn.execute(
-        "INSERT INTO files_enriched (object_id, agent_id, source, project, timestamp, expiration, path, file_name, "
+        "INSERT INTO files_enriched (object_id, agent_id, source, project_id, timestamp, path, file_name, "
         "extension, size, magic_type, mime_type, is_plaintext, is_container, hashes, file_tags) VALUES "
-        "(%s, 'agent', %s, %s, now(), now(), %s, %s, %s, 1, 'text', %s, true, false, '{}', %s)",
-        (object_id, source, project, path, path.rsplit("/", 1)[-1], extension, mime_type, list(tags)),
+        "(%s, 'agent', %s, %s, now(), %s, %s, %s, 1, 'text', %s, true, false, '{}', %s)",
+        (object_id, source, project_id, path, path.rsplit("/", 1)[-1], extension, mime_type, list(tags)),
     )
     return object_id
 
@@ -104,7 +96,7 @@ async def world(monkeypatch):
         users = {
             "alice": await add_user(conn, "alice", projects=(PROJECT_A,)),
             "bob": await add_user(conn, "bob", projects=(PROJECT_A, PROJECT_B)),
-            "carol": await add_user(conn, "carol", access_all=True),
+            "carol": await add_user(conn, "carol", everywhere=True),
         }
         files_a = [
             await add_file(conn, PROJECT_A, "/c/users/x/notes.txt", tags=("interesting",)),
@@ -174,7 +166,7 @@ async def counts(conn) -> tuple[int, int]:
 async def batch_runs(conn, batch_id) -> list[tuple]:
     cur = await conn.execute(
         "SELECT object_id, finding_id, trigger_type, trigger_key, priority, started_by, principal_user_id, "
-        "token_projects, project, status, input FROM agent_runs WHERE batch_id = %s ORDER BY trigger_key",
+        "token_project_ids, project_id, status, input FROM agent_runs WHERE batch_id = %s ORDER BY trigger_key",
         (batch_id,),
     )
     return await cur.fetchall()
@@ -188,16 +180,16 @@ def worker(cfg=None, **values) -> Worker:
     return Worker(connect, succeed, cfg or settings(**values), tick_seconds=3600)
 
 
-# --- the selection: as the starter, in their active project --------------------------------------------------------
+# --- the selection: as the starter, in one project --------------------------------------------------------
 
 
 async def test_a_file_batch_runs_as_the_starter_in_their_active_project(world):
-    caller = who(world.bob, "bob", active_project=PROJECT_A)
+    caller = who(world.bob, "bob", active_project_id=PROJECT_A)
     response = start(caller, selection={}, input={"target_language": "German"})
     assert response.status_code == 201, response.text
     body = response.json()
     assert (body["total"], body["matched"], body["skipped_done"], body["not_visible"]) == (4, 4, 0, 0)
-    assert body["project"] == PROJECT_A and body["status"] == "running"
+    assert body["project_id"] == str(PROJECT_A) and body["status"] == "running"
     rows = await batch_runs(world.conn, UUID(body["batch_id"]))
     assert {r[0] for r in rows} == set(world.files_a)  # nothing of B's, though bob is in B too
     for row in rows:
@@ -207,7 +199,7 @@ async def test_a_file_batch_runs_as_the_starter_in_their_active_project(world):
         assert row[5:10] == ("agents-test-bob", world.bob, None, PROJECT_A, "queued")
         assert row[10] == {"target_language": "German"}
     cur = await world.conn.execute(
-        "SELECT agent_name, started_by, principal_user_id, token_projects, project, selection, total, status "
+        "SELECT agent_name, started_by, principal_user_id, token_project_ids, project_id, selection, total, status "
         "FROM agent_batches WHERE id = %s",
         (UUID(body["batch_id"]),),
     )
@@ -222,7 +214,7 @@ async def test_a_file_batch_runs_as_the_starter_in_their_active_project(world):
         "running",
     )
     # In B, only B's
-    response = start(who(world.bob, "bob", active_project=PROJECT_B), selection={})
+    response = start(who(world.bob, "bob", active_project_id=PROJECT_B), selection={})
     assert response.json()["total"] == 2
 
 
@@ -292,22 +284,49 @@ async def test_explicit_ids_from_another_project_or_unseen_are_left_out_and_coun
     assert (found["matched"], found["not_visible"]) == (1, 1)
 
 
-async def test_the_batch_needs_an_active_project_of_the_callers_within_the_tokens_limit(world):
+async def test_the_batch_works_in_one_project_where_the_caller_holds_the_permissions(world):
     before = await counts(world.conn)
-    response = start(who(world.carol, "carol", access_all=True, active_project=None), selection={})
-    assert response.status_code == 422 and "active project" in response.json()["detail"]
-    # Not a member of B
-    assert start(who(world.alice, "alice", active_project=PROJECT_B), selection={}).status_code == 403
-    # bob's token is limited to A: B is outside it, even though he is a member
-    limited = who(world.bob, "bob", token_projects=(PROJECT_A,), active_project=PROJECT_B)
+    # carol may run the agent in two projects and names neither
+    response = start(who(world.carol, "carol", active_project_id=None), selection={})
+    assert response.status_code == 422 and "name the project" in response.json()["detail"]
+    # alice holds nothing in B
+    assert start(who(world.alice, "alice", active_project_id=PROJECT_B), selection={}).status_code == 403
+    # bob's token is limited to A: B is outside it, though he may run the agent there
+    limited = who(world.bob, "bob", token_project_ids=(PROJECT_A,), active_project_id=PROJECT_B)
     assert start(limited, selection={}).status_code == 403
     assert start(limited, selection={}, dry_run=True).status_code == 403
     assert await counts(world.conn) == before
-    # Inside it, the batch keeps the token's limit
-    inside = start(who(world.bob, "bob", token_projects=(PROJECT_A,), active_project=PROJECT_A), selection={})
+    # Inside it, the batch and its runs keep the token's limit
+    inside = start(who(world.bob, "bob", token_project_ids=(PROJECT_A,), active_project_id=PROJECT_A), selection={})
     assert inside.status_code == 201
-    rows = await batch_runs(world.conn, UUID(inside.json()["batch_id"]))
-    assert {tuple(r[7]) for r in rows} == {(PROJECT_A,)}
+    batch_id = UUID(inside.json()["batch_id"])
+    assert {tuple(r[7]) for r in await batch_runs(world.conn, batch_id)} == {(PROJECT_A,)}
+    cur = await world.conn.execute("SELECT token_project_ids, project_id FROM agent_batches WHERE id = %s", (batch_id,))
+    assert await cur.fetchone() == ([PROJECT_A], PROJECT_A)
+    # With no project named, the one project where the caller may run the agent: alice's A; bob's B through a token
+    # limited to it
+    alone = start(who(world.alice, "alice", active_project_id=None), selection={"extensions": ["xml"]})
+    assert alone.status_code == 201 and alone.json()["project_id"] == str(PROJECT_A)
+    through = start(who(world.bob, "bob", token_project_ids=(PROJECT_B,), active_project_id=None), selection={})
+    assert through.status_code == 201 and (through.json()["project_id"], through.json()["total"]) == (str(PROJECT_B), 2)
+
+
+async def test_permissions_held_in_another_project_do_not_count(world):
+    """The agent's run permission, and the one that opens its items, are needed in the batch's own project."""
+    everything = principal(world.bob, "bob").project_permissions[PROJECT_A]
+    for missing, agent in ((RUN, FILE_AGENT), ("files:View", FILE_AGENT), ("findings:View", FINDING_AGENT)):
+        split = principal(
+            world.bob,
+            "bob",
+            project_permissions={PROJECT_A: everything - {missing}, PROJECT_B: everything},
+            active_project_id=PROJECT_A,
+        )
+        for dry_run in (True, False):
+            response = start(split, agent, selection={}, dry_run=dry_run)
+            assert response.status_code == 403 and missing in response.json()["detail"], (missing, response.text)
+    assert await counts(world.conn) == (0, 0)
+    # In B, where he holds them all, it starts
+    assert start(who(world.bob, "bob", active_project_id=PROJECT_B), selection={}).status_code == 201
 
 
 @pytest.mark.parametrize(("kind", "template"), [("text", "{text}"), ("source", "{source}"), ("report_data", "")])
@@ -348,23 +367,18 @@ async def test_unknown_request_fields_are_refused(world):
 
 
 async def test_the_up_front_refusal_and_the_disabled_check_create_nothing(world):
-    # text-summarizer writes a transform as the caller: without transforms:Create, refused, naming it
-    response = start(who(world.alice, "alice", Permission.AGENTS_RUN), "text-summarizer", selection={})
-    assert response.status_code == 403 and "transforms:Create" in response.json()["detail"]
-    assert (
-        start(
-            who(world.alice, "alice", Permission.AGENTS_RUN), "text-summarizer", selection={}, dry_run=True
-        ).status_code
-        == 403
-    )
+    # text-summarizer writes a transform as the caller: without files:AddTransform, refused, naming it
+    reader = who(world.alice, "alice", RUN, "files:View")
+    response = start(reader, "text-summarizer", selection={})
+    assert response.status_code == 403 and "files:AddTransform" in response.json()["detail"]
+    assert start(reader, "text-summarizer", selection={}, dry_run=True).status_code == 403
     # An agent's own run_permission
+    assert start(reader, selection={}, dry_run=True).status_code == 200
+    await world.conn.execute("UPDATE agent_definitions SET run_permission = %s WHERE name = %s", (TRIAGE, FILE_AGENT))
+    response = start(reader, selection={})
+    assert response.status_code == 403 and TRIAGE in response.json()["detail"]
     await world.conn.execute(
-        "UPDATE agent_definitions SET run_permission = 'settings:Manage' WHERE name = %s", (FILE_AGENT,)
-    )
-    response = start(who(world.alice, "alice"), selection={})
-    assert response.status_code == 403 and "settings:Manage" in response.json()["detail"]
-    await world.conn.execute(
-        "UPDATE agent_definitions SET run_permission = 'agents:Run', enabled = false WHERE name = %s", (FILE_AGENT,)
+        "UPDATE agent_definitions SET run_permission = %s, enabled = false WHERE name = %s", (RUN, FILE_AGENT)
     )
     assert start(who(world.alice, "alice"), selection={}).status_code == 409
     assert start(who(world.alice, "alice"), "no-such-agent", selection={}).status_code == 404
@@ -436,8 +450,8 @@ async def test_items_with_a_succeeded_run_are_skipped_unless_rerun(world):
             world.cfg,
             started_by="x",
             principal_user_id=world.alice,
-            token_projects=None,
-            project=PROJECT_A,
+            token_project_ids=None,
+            project_id=PROJECT_A,
             input={},
             object_id=object_id,
         )
@@ -511,9 +525,9 @@ async def test_a_batch_of_a_thousand_does_not_starve_triage(world):
     """Priority orders the claim: a triggered run queued after a full batch is claimed first, of the same agent and
     of another agent."""
     await world.conn.execute(
-        "INSERT INTO files_enriched (object_id, agent_id, source, project, timestamp, expiration, path, file_name, "
+        "INSERT INTO files_enriched (object_id, agent_id, source, project_id, timestamp, path, file_name, "
         "extension, size, magic_type, mime_type, is_plaintext, is_container, hashes) "
-        "SELECT gen_random_uuid(), 'agent', 'agents-test-bulk', %s, now(), now(), '/bulk/' || i, 'f' || i, '.bin', 1, "
+        "SELECT gen_random_uuid(), 'agent', 'agents-test-bulk', %s, now(), '/bulk/' || i, 'f' || i, '.bin', 1, "
         "'data', 'application/octet-stream', false, false, '{}' FROM generate_series(1, 996) i",
         (PROJECT_A,),
     )
@@ -526,8 +540,8 @@ async def test_a_batch_of_a_thousand_does_not_starve_triage(world):
         world.cfg,
         started_by="trigger",
         principal_user_id=world.carol,
-        token_projects=None,
-        project=PROJECT_A,
+        token_project_ids=None,
+        project_id=PROJECT_A,
         input={"finding_id": world.findings_a[0]},
         finding_id=world.findings_a[0],
         trigger_type="finding",
@@ -540,8 +554,8 @@ async def test_a_batch_of_a_thousand_does_not_starve_triage(world):
         world.cfg,
         started_by="trigger",
         principal_user_id=world.carol,
-        token_projects=None,
-        project=PROJECT_A,
+        token_project_ids=None,
+        project_id=PROJECT_A,
         input={},
         object_id=world.files_a[0],
         trigger_type="file",
@@ -604,6 +618,7 @@ async def test_status_runs_completes_and_counts_from_its_runs(world):
     failures = {f["run_id"]: f for f in body["failures"]}
     assert set(failures) == {str(ids[1]), str(ids[2])}
     assert failures[str(ids[1])]["error_kind"] == "model" and failures[str(ids[1])]["error"] == "bad output"
+    assert detail(who(world.alice, "alice", RUN), batch_id).json()["failures"] == []
     with as_caller(alice) as client:
         assert client.post(f"/agent-batches/{batch_id}/cancel").status_code == 409
 
@@ -655,22 +670,52 @@ async def test_cancel_stops_queued_runs_only(world):
 
 
 async def test_cancel_needs_sight_of_the_batch_and_the_agents_run_permission(world):
-    batch_id = start(who(world.bob, "bob", active_project=PROJECT_B), selection={}).json()["batch_id"]
+    batch_id = start(who(world.bob, "bob", active_project_id=PROJECT_B), selection={}).json()["batch_id"]
     with as_caller(who(world.alice, "alice")) as client:
         assert client.post(f"/agent-batches/{batch_id}/cancel").status_code == 404
         assert client.post(f"/agent-batches/{uuid4()}/cancel").status_code == 404
-    await world.conn.execute(
-        "UPDATE agent_definitions SET run_permission = 'settings:Manage' WHERE name = %s", (FILE_AGENT,)
-    )
-    with as_caller(who(world.bob, "bob", active_project=PROJECT_B)) as client:
+    # Holding the agent's run permission in another project only: unseen too
+    elsewhere = principal(world.bob, "bob", project_permissions={PROJECT_A: frozenset({RUN}), PROJECT_B: frozenset()})
+    with as_caller(elsewhere) as client:
+        assert client.post(f"/agent-batches/{batch_id}/cancel").status_code == 404
+    # Seen with either run permission in the batch's project; cancelled only with the agent's
+    triager = who(world.bob, "bob", TRIAGE, active_project_id=PROJECT_B)
+    assert detail(triager, batch_id).status_code == 200
+    with as_caller(triager) as client:
         response = client.post(f"/agent-batches/{batch_id}/cancel")
-        assert response.status_code == 403 and "settings:Manage" in response.json()["detail"]
+        assert response.status_code == 403 and RUN in response.json()["detail"]
+    await world.conn.execute("UPDATE agent_definitions SET run_permission = %s WHERE name = %s", (TRIAGE, FILE_AGENT))
+    with as_caller(who(world.bob, "bob", RUN, active_project_id=PROJECT_B)) as client:
+        response = client.post(f"/agent-batches/{batch_id}/cancel")
+        assert response.status_code == 403 and TRIAGE in response.json()["detail"]
     # The agent deleted: its runs' snapshot's permission counts
     await world.conn.execute("DELETE FROM agent_definitions WHERE name = %s", (FILE_AGENT,))
-    with as_caller(who(world.bob, "bob", active_project=PROJECT_B)) as client:
+    with as_caller(triager) as client:
+        assert client.post(f"/agent-batches/{batch_id}/cancel").status_code == 403
+    with as_caller(who(world.bob, "bob", RUN, active_project_id=PROJECT_B)) as client:
         assert client.post(f"/agent-batches/{batch_id}/cancel").status_code == 200
     cur = await world.conn.execute("SELECT count(*) FROM agent_runs WHERE status = 'queued'")
     assert (await cur.fetchone())[0] == 0
+
+
+async def test_a_closed_project_takes_no_new_batch_and_its_batches_can_still_be_cancelled(world):
+    alice = who(world.alice, "alice")
+    existing = start(alice, selection={"extensions": ["xml"]}).json()["batch_id"]
+    await close_project(world.conn, PROJECT_A)
+    before = await counts(world.conn)
+    defn = await definitions.load(world.conn, FILE_AGENT)
+    selection = batches.parse_selection(defn, {})
+    assert (await batches.preview(world.conn, defn, world.cfg, PROJECT_A, selection)).would_create == 4
+    with pytest.raises(psycopg.Error) as refused:
+        await batches.create(world.conn, defn, world.cfg, alice, PROJECT_A, selection, input={})
+    assert refused.value.sqlstate == "NM001"
+    assert await counts(world.conn) == before  # neither the batch nor a run of it
+    result = await batches.cancel(world.conn, alice, UUID(existing))
+    assert len(result.cancelled) == 1 and result.still_running == 0
+    # The other project is untouched
+    bob = who(world.bob, "bob", active_project_id=PROJECT_B)
+    created = await batches.create(world.conn, defn, world.cfg, bob, PROJECT_B, selection, input={})
+    assert created.total == 2
 
 
 async def test_a_deleted_agents_batch_shows_stopped(world):
@@ -685,8 +730,8 @@ async def test_a_deleted_agents_batch_shows_stopped(world):
 
 
 async def test_who_sees_which_batch(world):
-    in_a = start(who(world.bob, "bob", active_project=PROJECT_A), selection={}).json()["batch_id"]
-    in_b = start(who(world.bob, "bob", active_project=PROJECT_B), FINDING_AGENT, selection={}).json()["batch_id"]
+    in_a = start(who(world.bob, "bob", active_project_id=PROJECT_A), selection={}).json()["batch_id"]
+    in_b = start(who(world.bob, "bob", active_project_id=PROJECT_B), FINDING_AGENT, selection={}).json()["batch_id"]
 
     def listed(principal, **params):
         with as_caller(principal) as client:
@@ -694,19 +739,32 @@ async def test_who_sees_which_batch(world):
         assert response.status_code == 200
         return [b["id"] for b in response.json()["batches"]]
 
-    assert listed(who(world.alice, "alice", active_project=None)) == [in_a]
+    assert listed(who(world.alice, "alice", active_project_id=None)) == [in_a]
     assert detail(who(world.alice, "alice"), in_b).status_code == 404
     assert detail(who(world.alice, "alice"), in_a).status_code == 200
     # bob sees both without an active project, and the active project's in the web interface
-    assert listed(who(world.bob, "bob", active_project=None)) == [in_b, in_a]
-    assert listed(who(world.bob, "bob", active_project=PROJECT_A)) == [in_a]
+    assert listed(who(world.bob, "bob", active_project_id=None)) == [in_b, in_a]
+    assert listed(who(world.bob, "bob", active_project_id=PROJECT_A)) == [in_a]
     # carol (every project) sees both, but not through a token limited to A
-    assert listed(who(world.carol, "carol", access_all=True, active_project=None)) == [in_b, in_a]
-    limited = who(world.carol, "carol", access_all=True, token_projects=(PROJECT_A,), active_project=None)
+    assert listed(who(world.carol, "carol", active_project_id=None)) == [in_b, in_a]
+    limited = who(world.carol, "carol", token_project_ids=(PROJECT_A,), active_project_id=None)
     assert listed(limited) == [in_a]
     assert detail(limited, in_b).status_code == 404
+    # Either run permission in the batch's project shows it, whichever its agent needs
+    triager = who(world.bob, "bob", TRIAGE, projects=(PROJECT_B,), active_project_id=None)
+    assert listed(triager) == [in_b]
+    assert detail(triager, in_a).status_code == 404
+    mixed = principal(
+        world.bob, "bob", project_permissions={PROJECT_A: frozenset({TRIAGE}), PROJECT_B: frozenset({RUN})}
+    )
+    assert listed(mixed) == [in_b, in_a]
+    # Opening the project's files and findings is not enough
+    reader = who(world.bob, "bob", "files:View", "findings:View", active_project_id=None)
+    with as_caller(reader) as client:
+        assert client.get("/agent-batches").status_code == 403
+        assert client.get(f"/agent-batches/{in_a}").status_code == 403
     # Filters and paging
-    bob = who(world.bob, "bob", active_project=None)
+    bob = who(world.bob, "bob", active_project_id=None)
     assert listed(bob, agent=FINDING_AGENT) == [in_b]
     assert listed(bob, status="completed") == []
     with as_caller(bob) as client:
@@ -714,7 +772,11 @@ async def test_who_sees_which_batch(world):
         assert page["has_more"] is True and len(page["batches"]) == 1
         assert client.get("/agent-batches", params={"status": "done"}).status_code == 422
     body = detail(bob, in_a).json()
-    assert body["agent_name"] == FILE_AGENT and body["project"] == PROJECT_A and body["started_by"] == "agents-test-bob"
+    assert (
+        body["agent_name"] == FILE_AGENT
+        and body["project_id"] == str(PROJECT_A)
+        and body["started_by"] == "agents-test-bob"
+    )
 
 
 # --- pricing from LiteLLM (mocked transport: no real call) --------------------------------------------------------

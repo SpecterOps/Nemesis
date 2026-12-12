@@ -96,8 +96,9 @@ _CLAIM: LiteralString = (
         locked_by = %(worker)s, locked_until = CURRENT_TIMESTAMP + make_interval(secs => %(lease)s)
     FROM locked WHERE a.id = locked.id
     RETURNING a.id, a.agent_name, a.definition_snapshot, a.input, a.attempt, a.max_attempts, a.priority,
-              a.created_at, a.trigger_type, a.trigger_key, a.started_by, a.principal_user_id, a.token_projects,
-              a.project, a.object_id, a.finding_id, a.parent_run_id, a.depth, a.batch_id
+              a.created_at, a.trigger_type, a.trigger_key, a.started_by, a.principal_user_id, a.token_project_ids,
+              a.project_id, (SELECT p.name FROM projects p WHERE p.id = a.project_id) AS project_name,
+              a.object_id, a.finding_id, a.parent_run_id, a.depth, a.batch_id
 """
 )
 
@@ -111,8 +112,9 @@ _RECOVER: LiteralString = """
         next_attempt_at = CURRENT_TIMESTAMP, locked_by = NULL, locked_until = NULL
     WHERE status = 'running' AND locked_until <= CURRENT_TIMESTAMP
     RETURNING id, agent_name, status, error, definition_snapshot, input, attempt, max_attempts, priority, created_at,
-              trigger_type, trigger_key, started_by, principal_user_id, token_projects, project, object_id, finding_id,
-              parent_run_id, depth, batch_id
+              trigger_type, trigger_key, started_by, principal_user_id, token_project_ids, project_id,
+              (SELECT p.name FROM projects p WHERE p.id = agent_runs.project_id) AS project_name, object_id,
+              finding_id, parent_run_id, depth, batch_id
 """
 
 _RENEW: LiteralString = """
@@ -142,14 +144,15 @@ class ClaimedRun:
     trigger_key: str | None
     started_by: str
     principal_user_id: UUID
-    token_projects: tuple[str, ...] | None
-    project: str | None
+    token_project_ids: tuple[UUID, ...] | None  # the starter's credential's project limit (None: none)
+    project_id: UUID  # the project the run works in
     object_id: UUID | None
     finding_id: int | None
     parent_run_id: UUID | None
     depth: int
     batch_id: UUID | None
     worker_id: str
+    project_name: str | None = None  # the project's name, for the prompt's {project}
 
 
 @dataclass
@@ -201,8 +204,9 @@ def _claimed(row: dict[str, Any], worker_id: str) -> ClaimedRun:
         trigger_key=row["trigger_key"],
         started_by=row["started_by"],
         principal_user_id=row["principal_user_id"],
-        token_projects=tuple(row["token_projects"]) if row["token_projects"] is not None else None,
-        project=row["project"],
+        token_project_ids=tuple(row["token_project_ids"]) if row["token_project_ids"] is not None else None,
+        project_id=row["project_id"],
+        project_name=row.get("project_name"),
         object_id=row["object_id"],
         finding_id=row["finding_id"],
         parent_run_id=row["parent_run_id"],
@@ -397,7 +401,9 @@ class Worker:
             try:
                 claimed.append(_claimed(row, self.id))
             except ValueError as e:
-                logger.warning("An agent run's definition snapshot is not valid", run_id=row["id"], error=str(e))
+                logger.warning(
+                    "An agent run's definition snapshot is not valid", run_id=row["id"], error=type(e).__name__
+                )
                 await runs.finish_run(
                     conn, row["id"], self.id, runs.FAILED, error_kind=limits.INTERNAL, error=f"Bad definition: {e}"
                 )

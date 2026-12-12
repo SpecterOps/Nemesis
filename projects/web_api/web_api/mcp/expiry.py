@@ -12,8 +12,7 @@ This runs it on a timer as well, so an overdue action is marked expired, its sec
 - Every web-api process runs it, with no lock: expire_due claims each overdue row with FOR UPDATE SKIP LOCKED and ends
   it in the same transaction, so two processes (or replicas) running at once each end a row once, and its event is
   published once, by the one that ended it.
-- It never stops the app: a failed pass is logged (once until a pass succeeds again) and the next one runs on time. A
-  database without the mcp_actions table (older than the approval queue) is logged once.
+- It never stops the app: a failed pass is logged (once until a pass succeeds again) and the next one runs on time.
 - Leaving the block cancels it without waiting for a pass in progress (that pass's database work finishes on its
   own in its worker thread).
 """
@@ -22,7 +21,6 @@ import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
-import psycopg
 from common.logger import get_logger
 from web_api.mcp import actions
 
@@ -38,26 +36,18 @@ STOP_TIMEOUT_SECONDS = 5.0
 
 async def expire_once(state: dict[str, bool]) -> list[actions.Action]:
     """One pass: end the overdue actions, then publish an event for each (actions.expire_and_publish, with its two
-    halves called here so a missing table can be told apart and logged once). Never raises. STATE carries what was
-    already logged across passes."""
+    halves called here so a failure is logged once until it recovers). Never raises. STATE carries what was already
+    logged across passes."""
     try:
         ended = await asyncio.to_thread(actions.expire_due)
-    except psycopg.errors.UndefinedTable:
-        if not state.get("no_table"):
-            logger.warning(
-                "MCP action expiry: the mcp_actions table does not exist (the database predates the approval "
-                "queue); expiry does nothing until it does"
-            )
-            state["no_table"] = True
-        return []
     except Exception:
         if not state.get("failing"):
             logger.warning("MCP action expiry failed; retrying on the next pass", exc_info=True)
             state["failing"] = True
         return []
-    if state.get("failing") or state.get("no_table"):
+    if state.get("failing"):
         logger.info("MCP action expiry is working again")
-    state["failing"] = state["no_table"] = False
+    state["failing"] = False
     for action in ended:
         await actions.publish_decided(action)
     if ended:

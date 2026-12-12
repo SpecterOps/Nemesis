@@ -30,7 +30,7 @@ def install_uv_dependencies(module_path: Path):
         logger.info("Dependencies installed successfully")
         return True
     except subprocess.CalledProcessError as e:
-        logger.exception(f"Error running uv: {e}")
+        logger.exception(f"Error running uv: {type(e).__name__}")
         return False
 
 
@@ -55,7 +55,7 @@ def run_analyzer(module_path: Path, target_file: Path, use_uv: bool = True):
             return None
 
     except subprocess.CalledProcessError as e:
-        logger.exception(f"Error running analyzer: {e}")
+        logger.exception(f"Error running analyzer: {type(e).__name__}")
         return None
 
 
@@ -74,7 +74,7 @@ def main(module_path: Path, target_file: Path, skip_deps: bool, no_uv: bool) -> 
     """
     analyzer_path = module_path / "analyzer.py"
     if not analyzer_path.exists():
-        logger.error(f"analyzer.py not found in module directory: {analyzer_path}")
+        logger.error("analyzer.py not found in the module directory")
         sys.exit(1)
 
     # Handle uv installation if needed

@@ -41,7 +41,7 @@ def _principal(name: str):
     if name == "no_permissions":
         return make_principal(username="nobody")
     if name == "files_read_only":
-        return make_principal(Permission.FILES_READ, username="reader")
+        return make_principal(Permission.FILES_LIST, Permission.FILES_VIEW, username="reader")
     return make_principal(*Permission, username="admin")
 
 
@@ -92,9 +92,11 @@ def test_the_number_of_tools_each_caller_sees(listing, name):
     if fixed is not None:
         assert len(shown) == fixed, f"{name} sees {len(shown)} tools; raising this is a deliberate, reviewed change"
     else:
-        # files:Read alone: exactly the tools whose only permission is files:Read
+        # files:List and files:View alone: exactly the tools that need one of them only
         assert {t["name"] for t in shown} == {
-            n for n, e in policy.TOOLS.items() if e.permissions == {Permission.FILES_READ}
+            n
+            for n, e in policy.TOOLS.items()
+            if e.permissions and e.permissions <= {Permission.FILES_LIST, Permission.FILES_VIEW}
         }
 
 

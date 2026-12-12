@@ -6,7 +6,7 @@ description: >-
   triaged (every category but extracted_hash, yara_match and extracted_data), as its service account.
 # Triggered runs act as this account: its role and projects decide which findings are triaged (docs/agents.md)
 service_account: triage-agent
-run_permission: agents:Run
+run_permission: assistants:RunTriage
 input_kind: finding_id
 # The finding's summary; a finding without one gets a not_triaged row, and one whose file's other findings agree gets
 # their decision (TRIAGE_CONSENSUS_THRESHOLD), both without a model call (builtin/hooks.py)

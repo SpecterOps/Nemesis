@@ -1,5 +1,5 @@
 """The control surface's rules that need no database: the permissions each output handler's writes need, the up-front
-refusal, who may name a service account, what an editor's definition may carry, the global pause's two sources, and a
+refusal (per project), the project a run works in, who may name a service account, what an editor's definition may carry, the global pause's two sources, and a
 start that waits for its run."""
 
 from contextlib import asynccontextmanager
@@ -11,24 +11,37 @@ import agents.main as agents_main
 import pytest
 from agents import control, hooks, limits
 from agents.definitions import AgentDefinition, DefinitionError, load_seed_files
-from common.auth.permissions import Permission
+from common.auth.permissions import SYSTEM_PERMISSIONS, Permission
 from common.auth.principal import Principal
 from common.auth.tokens import TokenKind
-from fastapi import Request
+from fastapi import HTTPException, Request
 from fastapi.testclient import TestClient
 
 SEEDS = {seed.name: seed for seed in load_seed_files()}
 
 
-def principal(*permissions: Permission, **overrides) -> Principal:
+ALPHA, BETA = UUID(int=0xA), UUID(int=0xB)
+
+RUN, TRIAGE = Permission.ASSISTANTS_RUN_ANALYSIS, Permission.ASSISTANTS_RUN_TRIAGE
+ADD_TRANSFORM, CREATE_FINDING = Permission.FILES_ADD_TRANSFORM, Permission.FINDINGS_CREATE
+
+
+def principal(*permissions: Permission, also: dict[UUID, set[Permission]] | None = None, **overrides) -> Principal:
+    """A caller holding PERMISSIONS: the system ones through their roles, the others in project ALPHA; and ALSO's in
+    the other projects it names."""
+    system = {p.value for p in permissions if p in SYSTEM_PERMISSIONS}
+    in_projects = {ALPHA: frozenset(p.value for p in permissions if p not in SYSTEM_PERMISSIONS)}
+    for project_id, held in (also or {}).items():
+        in_projects[project_id] = frozenset(p.value for p in held)
     values = {
         "user_id": UUID(int=1),
         "username": "tester",
         "kind": "user",
-        "role": "Test",
-        "permissions": frozenset(p.value for p in permissions),
+        "roles": ("Test",),
+        "permissions": frozenset(system),
         "credential": TokenKind.SESSION,
         "credential_id": "x",
+        "project_permissions": {k: v for k, v in in_projects.items() if v},
     }
     return Principal(**{**values, **overrides})
 
@@ -36,11 +49,11 @@ def principal(*permissions: Permission, **overrides) -> Principal:
 def test_each_output_handler_names_the_permissions_its_writes_need():
     assert {name: sorted(p.value for p in hooks.handler_permissions(name)) for name in hooks.OUTPUT_HANDLERS} == {
         "none": [],
-        "transform": ["transforms:Create"],
+        "transform": ["files:AddTransform"],
         "findings": ["findings:Create"],
         "triage": ["findings:Triage"],
-        "translation": ["transforms:Create"],
-        "credential_analysis": ["findings:Create", "transforms:Create"],
+        "translation": ["files:AddTransform"],
+        "credential_analysis": ["files:AddTransform", "findings:Create"],
     }
     assert hooks.handler_permissions("no-such-handler") == frozenset()
 
@@ -48,27 +61,109 @@ def test_each_output_handler_names_the_permissions_its_writes_need():
 @pytest.mark.parametrize(
     ("agent", "held", "missing"),
     [
-        ("credential-analyzer", {Permission.AGENTS_RUN, Permission.TRANSFORMS_CREATE}, ["findings:Create"]),
-        ("credential-analyzer", {Permission.AGENTS_RUN}, ["findings:Create", "transforms:Create"]),
-        ("text-summarizer", {Permission.AGENTS_RUN}, ["transforms:Create"]),
-        ("finding-validator", {Permission.AGENTS_RUN}, ["findings:Triage"]),
-        ("report-synthesizer", {Permission.REPORTS_READ}, []),
+        ("credential-analyzer", {RUN, ADD_TRANSFORM}, ["findings:Create"]),
+        ("credential-analyzer", {RUN}, ["files:AddTransform", "findings:Create"]),
+        ("credential-analyzer", {RUN, ADD_TRANSFORM, CREATE_FINDING}, []),
+        ("text-summarizer", {RUN}, ["files:AddTransform"]),
+        ("finding-validator", {TRIAGE}, ["findings:Triage"]),
+        ("report-synthesizer", {Permission.REPORTS_GENERATE}, []),
     ],
 )
 def test_missing_write_permissions(agent, held, missing):
-    assert control.missing_write_permissions(SEEDS[agent], principal(*held)) == missing
+    assert control.missing_write_permissions(SEEDS[agent], principal(*held), ALPHA) == missing
+
+
+def test_write_permissions_held_in_another_project_do_not_count():
+    caller = principal(RUN, also={BETA: {RUN, ADD_TRANSFORM, CREATE_FINDING}})
+    analyzer = SEEDS["credential-analyzer"]
+    assert control.missing_write_permissions(analyzer, caller, ALPHA) == ["files:AddTransform", "findings:Create"]
+    assert control.missing_write_permissions(analyzer, caller, BETA) == []
+    assert control.missing_write_permissions(analyzer, caller, UUID(int=0xC)) == [
+        "files:AddTransform",
+        "findings:Create",
+    ]
 
 
 def test_the_refusal_names_the_run_permission_first_then_the_writes():
     analyzer = SEEDS["credential-analyzer"]
-    nothing = control.run_refusal(analyzer, principal())
-    assert nothing is not None and "Missing permission: agents:Run" in nothing
-    writes = control.run_refusal(analyzer, principal(Permission.AGENTS_RUN))
-    assert writes is not None and "Missing permission: findings:Create, transforms:Create" in writes
-    held = principal(Permission.AGENTS_RUN, Permission.FINDINGS_CREATE, Permission.TRANSFORMS_CREATE)
-    assert control.run_refusal(analyzer, held) is None
+    nothing = control.run_refusal(analyzer, principal(), ALPHA)
+    assert nothing is not None and "Missing permission: assistants:RunAnalysis" in nothing
+    writes = control.run_refusal(analyzer, principal(RUN), ALPHA)
+    assert writes is not None and "Missing permission: files:AddTransform, findings:Create" in writes
+    held = principal(RUN, CREATE_FINDING, ADD_TRANSFORM)
+    assert control.run_refusal(analyzer, held, ALPHA) is None
     report = SEEDS["report-synthesizer"]
-    assert "reports:Read" in (control.run_refusal(report, principal(Permission.AGENTS_RUN)) or "")
+    assert "reports:Generate" in (control.run_refusal(report, principal(RUN), ALPHA) or "")
+    assert control.run_refusal(report, principal(Permission.REPORTS_GENERATE), ALPHA) is None
+    # Triage has its own permission: running the file agents doesn't give it, and the other way round
+    validator = SEEDS["finding-validator"]
+    assert "assistants:RunTriage" in (control.run_refusal(validator, principal(RUN), ALPHA) or "")
+    assert control.run_refusal(validator, principal(TRIAGE, Permission.FINDINGS_TRIAGE), ALPHA) is None
+    assert "assistants:RunAnalysis" in (control.run_refusal(analyzer, principal(TRIAGE), ALPHA) or "")
+
+
+def test_the_refusal_is_about_the_runs_project():
+    """Holding everything in one project starts nothing in another: there the same caller is refused, and where the
+    AI assistants are off (no assistants permission counts there) too."""
+    summarizer = SEEDS["text-summarizer"]
+    caller = principal(RUN, ADD_TRANSFORM, also={BETA: {ADD_TRANSFORM}})
+    assert control.run_refusal(summarizer, caller, ALPHA) is None
+    refused = control.run_refusal(summarizer, caller, BETA)  # e.g. BETA has the assistants switched off
+    assert refused is not None and "Missing permission: assistants:RunAnalysis" in refused
+    assert control.run_refusal(summarizer, caller, UUID(int=0xC)) is not None  # a project they aren't in at all
+    # A token limited to BETA can't use what the account holds in ALPHA
+    limited = principal(RUN, ADD_TRANSFORM, token_project_ids=(BETA,))
+    assert control.run_refusal(summarizer, limited, ALPHA) is not None
+    # Nor a request that works in BETA
+    elsewhere = principal(RUN, ADD_TRANSFORM, also={BETA: {RUN}}, active_project_id=BETA)
+    assert control.run_refusal(summarizer, elsewhere, ALPHA) is not None
+
+
+def test_a_system_permission_starts_no_agent():
+    """settings:Manage edits the agents; it runs none of them."""
+    admin = principal(Permission.SETTINGS_MANAGE, Permission.USERS_MANAGE)
+    assert control.run_refusal(SEEDS["translator"], admin, ALPHA) is not None
+
+
+@pytest.mark.parametrize(
+    ("permission", "project", "allowed"),
+    [
+        ("assistants:RunAnalysis", ALPHA, True),
+        ("assistants:RunAnalysis", BETA, False),  # held in ALPHA only
+        ("assistants:RunTriage", ALPHA, False),  # another permission
+        ("assistants:RunTriage", BETA, True),
+        ("agents:Run", ALPHA, False),  # what an old snapshot recorded: no longer a permission
+        ("", ALPHA, False),
+        (None, ALPHA, False),
+    ],
+)
+def test_may_cancel_needs_the_agents_run_permission_in_the_runs_project(permission, project, allowed):
+    caller = principal(RUN, also={BETA: {TRIAGE}})
+    assert control.may_cancel(caller, project, permission) is allowed
+
+
+# --- the project a run about no file or finding works in --------------------------------------------------------------
+
+
+def test_the_working_project_is_the_active_project():
+    caller = principal(RUN, also={BETA: {RUN}}, active_project_id=BETA)
+    assert agents_main.working_project(caller, RUN) == BETA
+
+
+def test_without_an_active_project_it_is_the_one_project_where_the_permission_is_held():
+    caller = principal(RUN, also={BETA: {Permission.FILES_VIEW}})  # an API token: no header
+    assert agents_main.working_project(caller, RUN) == ALPHA
+    # A token limited to one of two leaves one
+    both = principal(RUN, also={BETA: {RUN}}, token_project_ids=(BETA,))
+    assert agents_main.working_project(both, RUN) == BETA
+
+
+@pytest.mark.parametrize("also", [{BETA: {RUN}}, None])
+def test_a_choice_of_projects_or_none_is_refused(also):
+    caller = principal(RUN, also=also) if also else principal(Permission.FILES_VIEW)
+    with pytest.raises(HTTPException) as refused:
+        agents_main.working_project(caller, RUN)
+    assert refused.value.status_code == 422 and "X-Nemesis-Project" in refused.value.detail
 
 
 def test_not_runnable_says_why():
@@ -95,7 +190,7 @@ def test_naming_a_service_account_needs_users_manage(stored, wanted, refused):
     assert (answer is not None) is refused
     if refused:
         assert "users:Manage" in answer
-    admin = principal(Permission.SETTINGS_MANAGE, Permission.USERS_MANAGE, Permission.PROJECTS_ACCESS_ALL)
+    admin = principal(Permission.SETTINGS_MANAGE, Permission.USERS_MANAGE)
     assert control.service_account_refusal(admin, stored, wanted) is None
 
 
@@ -176,11 +271,11 @@ def started(monkeypatch):
     async def get_run(_conn, _principal, _run_id):
         return states.pop(0) if len(states) > 1 else states[0]
 
-    async def definition(name, _principal):
+    async def definition(name):
         return SEEDS[name]
 
     async def target(_defn, raw, _principal):
-        return control.RunInput({}, object_id=UUID(raw["object_id"])), "alpha"
+        return control.RunInput({}, object_id=UUID(raw["object_id"])), ALPHA
 
     monkeypatch.setattr(agents_main, "_connect", connect)
     monkeypatch.setattr(agents_main.runs, "get_run", get_run)
@@ -195,7 +290,7 @@ def call_start(body):
     app = agents_main.app
 
     def fake_authenticator(request: Request) -> None:
-        request.state.principal = principal(Permission.AGENTS_RUN, Permission.TRANSFORMS_CREATE)
+        request.state.principal = principal(RUN, ADD_TRANSFORM)
 
     app.dependency_overrides[agents_main.authenticator] = fake_authenticator
     try:
@@ -219,6 +314,7 @@ def test_wait_seconds_answers_with_the_output_once_the_run_ends(started):
         "usage": {},
     }
     agents_main.start_run.assert_awaited_once()  # ty: ignore[unresolved-attribute]
+    assert agents_main.start_run.await_args.kwargs["project_id"] == ALPHA  # ty: ignore[unresolved-attribute]
 
 
 def test_wait_seconds_answers_with_the_run_id_when_time_is_up(started):
@@ -237,10 +333,10 @@ def test_the_dispatch_status_is_shown_as_the_dispatcher_last_saw_it():
     from agents.dispatcher import DispatchStatus
 
     when = datetime(2026, 12, 9, tzinfo=UTC)
-    shown = control._dispatch(DispatchStatus("a", False, "The service account 'x' has no role", 0, when))
+    shown = control._dispatch(DispatchStatus("a", False, "The service account 'x' is disabled", 0, when))
     assert shown == {
         "can_dispatch": False,
-        "reason": "The service account 'x' has no role",
+        "reason": "The service account 'x' is disabled",
         "created": 0,
         "checked_at": when.isoformat(),
     }

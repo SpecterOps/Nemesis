@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 import web_api.main as main
-from auth_helpers import make_principal
+from auth_helpers import ALPHA_PROJECT_ID, make_principal
 from common.auth.permissions import Permission
 from fake_actions import FakeActions
 from fastapi import FastAPI, HTTPException
@@ -20,8 +20,10 @@ from web_api.mcp.policy import Policy, ToolKind
 from web_api.mcp.server import NemesisMcp
 from web_api.mcp.tools import enrichment, status
 
-RUNNER = make_principal(Permission.FILES_READ, Permission.ENRICHMENTS_RUN, username="alice")
-NO_RUN = make_principal(Permission.FILES_READ, Permission.FINDINGS_READ, username="bob")
+RUNNER = make_principal(Permission.FILES_LIST, Permission.FILES_VIEW, Permission.FILES_RUN_ENRICHMENT, username="alice")
+NO_RUN = make_principal(
+    Permission.FILES_LIST, Permission.FILES_VIEW, Permission.FINDINGS_LIST, Permission.FINDINGS_VIEW, username="bob"
+)
 FILE = "6f1c7c1e-2b55-4c1b-9a43-6d0c1d1a2b3c"
 INSTANCE = f"enrichment.{uuid.uuid4().hex}.{FILE}"
 
@@ -30,7 +32,7 @@ class Storage:
     def __init__(self):
         self.present = True
 
-    async def check_file_exists(self, object_id):
+    async def check_file_exists(self, object_id, **_kw):
         return self.present
 
 
@@ -40,7 +42,7 @@ def flow(monkeypatch):
     list, file lookup, storage and the route's shared function replaced."""
     monkeypatch.setattr(policy, "_external_write_policy", lambda: "default")
     store = FakeActions().install(monkeypatch)
-    files = {uuid.UUID(FILE): "alpha"}
+    files = {uuid.UUID(FILE): ALPHA_PROJECT_ID}
     monkeypatch.setattr(enrichment, "_file_project", lambda oid: files.get(oid))
     modules = ["yara_scanner", "pe_analyzer"]
     service = SimpleNamespace(up=True)
@@ -93,7 +95,7 @@ def _args(**overrides):
 
 def test_it_is_a_write_tool_needing_enrichments_run_that_waits_for_approval_by_default():
     entry = policy.TOOLS["run_enrichment"]
-    assert entry.kind is ToolKind.WRITE and entry.permissions == {Permission.ENRICHMENTS_RUN}
+    assert entry.kind is ToolKind.WRITE and entry.permissions == {Permission.FILES_RUN_ENRICHMENT}
     assert policy.EXTERNAL_DEFAULTS["run_enrichment"] is Policy.APPROVE
     assert enrichment.TOOL.secret_arguments == frozenset()
 
@@ -168,7 +170,7 @@ def test_by_default_it_waits_for_approval_and_starts_nothing(flow):
     text, error = flow.do(**_args())
     assert not error and '"pending_approval"' in text
     (row,) = flow.store.rows.values()
-    assert row.status == "pending" and row.policy == "approve" and row.project == "alpha"
+    assert row.status == "pending" and row.policy == "approve" and row.project_id == ALPHA_PROJECT_ID
     assert row.arguments == {"object_id": FILE, "module_name": "yara_scanner"}
     assert row.summary == f"Run enrichment module yara_scanner on file {FILE}"
     assert flow.started == []

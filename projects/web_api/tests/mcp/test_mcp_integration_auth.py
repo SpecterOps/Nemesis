@@ -1,8 +1,8 @@
 """Who the MCP route says is calling, through the real Authenticator against the real `auth` tables.
 
 mcp_helpers fakes the token lookup; here nothing is faked between the HTTP request and the database: the route's
-McpAuth runs Authenticator.resolve, which reads auth.api_tokens, auth.sessions, auth.users and the role's permissions
-in PostgreSQL (as the owner, which can read the auth schema; web_api uses its own connection the same way).
+McpAuth runs Authenticator.resolve, which reads auth.api_tokens, auth.sessions, auth.users and the permissions of the
+account's grants (auth.project_access) in PostgreSQL (as the owner, which can read the auth schema; web_api uses its own connection the same way).
 
 The one stand-in is the identity provider: a verified access token is a JWT only the provider can check, so the
 provider object is a mock that vouches for one subject, behind the real web_api.auth.provider.external_identity.
@@ -23,12 +23,13 @@ import psycopg
 import pytest
 from common.auth import store
 from common.auth.deps import Authenticator
-from common.auth.permissions import OPERATOR, Permission
+from common.auth.permissions import Permission
+from common.auth.roles import OPERATOR, PROJECT_ROLES
 from common.auth.tokens import TokenKind, new_token, token_hash
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from mcp_helpers import BASE_URL, MODERN_PROTOCOL, NEMESIS_URL, call, headers, result, rpc, tool_names
-from mcp_pg import OWNER_URL, ROLE_PERMISSIONS, needs_postgres
+from mcp_pg import OWNER_URL, needs_postgres
 from web_api.auth import provider
 from web_api.mcp.server import create_mcp
 
@@ -85,20 +86,27 @@ class Accounts:
             (ISSUER, self.subject, self.user_id),
         )
 
-    def role_without(self, permission: Permission) -> str:
-        """A role with the operator's permissions minus PERMISSION; returns its name."""
+    def role_without(self, *permissions: Permission) -> str:
+        """A project role with the Operator's permissions minus PERMISSIONS; returns its name."""
         name = f"mcpit-role-{uuid.uuid4().hex[:8]}"
-        ((role_id,),) = self.sql("INSERT INTO auth.roles (name) VALUES (%s) RETURNING id", (name,))
-        for perm in sorted(ROLE_PERMISSIONS[OPERATOR] - {permission.value}):
+        ((role_id,),) = self.sql("INSERT INTO auth.roles (name, kind) VALUES (%s, 'project') RETURNING id", (name,))
+        (operator,) = (r for r in PROJECT_ROLES if r.name == OPERATOR)
+        gone = {p.value for p in permissions}
+        for perm in sorted(p.value for p in operator.permissions if p.value not in gone):
             self.sql("INSERT INTO auth.role_permissions (role_id, permission) VALUES (%s, %s)", (role_id, perm))
         self.extra_roles.append(name)
         return name
 
-    def set_role(self, name: str) -> None:
-        self.sql(
-            "UPDATE auth.users SET role_id = (SELECT id FROM auth.roles WHERE name = %s) WHERE id = %s",
-            (name, self.user_id),
-        )
+    def set_role(self, name: str | None) -> None:
+        """The account's grant in project A now gives the project role NAME (None: no grant at all)."""
+        project = str(self.pg.world.a.id)
+        self.sql("DELETE FROM auth.grants WHERE user_id = %s AND project_id = %s", (self.user_id, project))
+        if name is not None:
+            self.sql(
+                "INSERT INTO auth.grants (project_id, user_id, role_id) "
+                "VALUES (%s, %s, (SELECT id FROM auth.roles WHERE name = %s AND kind = 'project'))",
+                (project, self.user_id, name),
+            )
 
     def set_disabled(self, disabled: bool) -> None:
         self.sql("UPDATE auth.users SET disabled = %s WHERE id = %s", (disabled, self.user_id))
@@ -134,9 +142,8 @@ def accounts(pg, monkeypatch):
             oidc_client_id="nemesis",
             oidc_client_secret="",
             oidc_proxy_url="",
-            # No group rules: roles are assigned in Nemesis
+            # No group rules: system roles are granted in Nemesis
             oidc_groups_claim="groups",
-            group_roles={},
             oidc_required_group="",
         ),
     )
@@ -152,6 +159,7 @@ def client(accounts, monkeypatch):
     """An MCP route whose callers are resolved by the real Authenticator over the real auth tables."""
     # The harness stands a table-backed fake in for the token lookup (for its own route); this route uses the real one
     monkeypatch.setattr(auth_deps, "resolve_token", store.resolve_token)
+    monkeypatch.setattr(auth_deps, "load_project_permissions", store.load_project_permissions)
     authenticator = Authenticator(
         lambda: psycopg.connect(OWNER_URL, autocommit=True), external=provider.external_identity
     )
@@ -211,10 +219,10 @@ def test_a_disabled_users_session_and_provider_token_are_refused_too(client, acc
         assert response.status_code == 401 and response.headers["WWW-Authenticate"] == "Bearer"
 
 
-def test_a_role_change_between_two_requests_changes_the_tool_list(client, accounts):
+def test_a_grant_change_between_two_requests_changes_the_tool_list(client, accounts):
     before = tools_of(client, accounts.api)
     assert FINDINGS_TOOLS <= before and "get_reference" in before
-    accounts.set_role(accounts.role_without(Permission.FINDINGS_READ))
+    accounts.set_role(accounts.role_without(Permission.FINDINGS_LIST, Permission.FINDINGS_VIEW))
     after = tools_of(client, accounts.api)
     assert after == before - FINDINGS_TOOLS
     # the tool is not just hidden: a call to it is refused as an unknown tool, and the others still work
@@ -226,8 +234,8 @@ def test_a_role_change_between_two_requests_changes_the_tool_list(client, accoun
     assert tools_of(client, accounts.api) == before
 
 
-def test_a_user_with_no_role_sees_no_tools_and_gets_them_back_with_a_role(client, accounts):
-    accounts.sql("UPDATE auth.users SET role_id = NULL WHERE id = %s", (accounts.user_id,))
+def test_a_user_with_no_grant_sees_no_tools_and_gets_them_back_with_one(client, accounts):
+    accounts.set_role(None)
     assert tools_of(client, accounts.api) == set()
     accounts.set_role(OPERATOR)
     assert "get_reference" in tools_of(client, accounts.api)
@@ -254,7 +262,7 @@ def test_session_and_provider_tokens_resolve_to_the_same_user_as_the_api_token(c
     assert answers["session"] == answers["api"] == answers["provider"]
     total, rows = answers["api"]
     assert total == len(rows) > 0
-    assert {r["project"] for r in rows} == {w.a.name}  # user a belongs to project A only
+    assert {r["project_id"] for r in rows} == {str(w.a.id)}  # user a belongs to project A only
 
 
 def test_a_provider_token_the_provider_does_not_vouch_for_is_refused(client, accounts):

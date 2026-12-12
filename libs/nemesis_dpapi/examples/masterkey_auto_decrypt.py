@@ -27,11 +27,12 @@ import struct
 from pathlib import Path
 from uuid import UUID
 
+from common.projects import EXAMPLE_PROJECT_ID
 from Crypto.PublicKey import RSA
 from nemesis_dpapi import DomainBackupKey, DpapiManager, EncryptionFilter, MasterKey, MasterKeyFile
 
-# DPAPI key material is scoped to a project; these examples use one.
-PROJECT = "example-project"
+# DPAPI key material is scoped to a project; these examples use the default one.
+PROJECT = EXAMPLE_PROJECT_ID
 
 
 def create_incorrect_backup_key(correct_key_data: bytes) -> bytes:
@@ -125,12 +126,14 @@ async def masterkeys_first_then_backup_key(mk_domain: MasterKeyFile, backup_key_
                     encrypted_key_usercred=mk_domain.master_key,
                     encrypted_key_backup=mk_domain.domain_backup_key.raw_bytes if mk_domain.domain_backup_key else None,
                 ),
-                project=PROJECT,
+                project_id=PROJECT,
             )
 
         # Check initial state
-        all_keys = await dpapi.get_masterkeys(project=PROJECT)
-        decrypted_keys = await dpapi.get_masterkeys(encryption_filter=EncryptionFilter.DECRYPTED_ONLY, project=PROJECT)
+        all_keys = await dpapi.get_masterkeys(project_id=PROJECT)
+        decrypted_keys = await dpapi.get_masterkeys(
+            encryption_filter=EncryptionFilter.DECRYPTED_ONLY, project_id=PROJECT
+        )
         print(f"Initial state: {len(all_keys)} total, {len(decrypted_keys)} decrypted")
 
         # Add the domain backup key - this should trigger automatic decryption
@@ -141,15 +144,15 @@ async def masterkeys_first_then_backup_key(mk_domain: MasterKeyFile, backup_key_
             key_data=base64.b64decode(backup_key_data["key"]),
             domain_controller=backup_key_data["dc"],
         )
-        await dpapi.upsert_domain_backup_key(backup_key, project=PROJECT)
+        await dpapi.upsert_domain_backup_key(backup_key, project_id=PROJECT)
 
         # Give the background auto-decryption task a moment to complete
         await asyncio.sleep(0.1)
 
         # Check final state - should show more decrypted keys if auto-decryption worked
-        all_keys_final = await dpapi.get_masterkeys(project=PROJECT)
+        all_keys_final = await dpapi.get_masterkeys(project_id=PROJECT)
         decrypted_keys_final = await dpapi.get_masterkeys(
-            encryption_filter=EncryptionFilter.DECRYPTED_ONLY, project=PROJECT
+            encryption_filter=EncryptionFilter.DECRYPTED_ONLY, project_id=PROJECT
         )
         print(f"After backup key: {len(all_keys_final)} total, {len(decrypted_keys_final)} decrypted")
 
@@ -174,11 +177,11 @@ async def backup_key_first_then_masterkeys(
             key_data=base64.b64decode(backup_key_data["key"]),
             domain_controller=backup_key_data["dc"],
         )
-        await dpapi2.upsert_domain_backup_key(backup_key, project=PROJECT)
+        await dpapi2.upsert_domain_backup_key(backup_key, project_id=PROJECT)
 
         # Check initial state (should have backup key but no masterkeys)
-        backup_keys = await dpapi2.get_backup_keys(project=PROJECT)
-        all_keys_before = await dpapi2.get_masterkeys(project=PROJECT)
+        backup_keys = await dpapi2.get_backup_keys(project_id=PROJECT)
+        all_keys_before = await dpapi2.get_masterkeys(project_id=PROJECT)
         print(f"Initial state: {len(backup_keys)} backup keys, {len(all_keys_before)} masterkeys")
 
         # Add masterkeys - these should be auto-decrypted using existing backup key
@@ -193,7 +196,7 @@ async def backup_key_first_then_masterkeys(
                     encrypted_key_usercred=mk_domain.master_key,
                     encrypted_key_backup=mk_domain.domain_backup_key.raw_bytes,
                 ),
-                project=PROJECT,
+                project_id=PROJECT,
             )
 
         # Local masterkey (won't be decrypted by domain backup key)
@@ -205,16 +208,16 @@ async def backup_key_first_then_masterkeys(
                     encrypted_key_usercred=mk_local.master_key,
                     encrypted_key_backup=mk_local.backup_key,
                 ),
-                project=PROJECT,
+                project_id=PROJECT,
             )
 
         # Give the background auto-decryption task a moment to complete
         await asyncio.sleep(0.1)
 
         # Check final state
-        all_keys_after = await dpapi2.get_masterkeys(project=PROJECT)
+        all_keys_after = await dpapi2.get_masterkeys(project_id=PROJECT)
         decrypted_keys_after = await dpapi2.get_masterkeys(
-            encryption_filter=EncryptionFilter.DECRYPTED_ONLY, project=PROJECT
+            encryption_filter=EncryptionFilter.DECRYPTED_ONLY, project_id=PROJECT
         )
         print(f"After adding masterkeys: {len(all_keys_after)} total, {len(decrypted_keys_after)} decrypted")
 
@@ -241,13 +244,13 @@ async def auto_decryption_disabled(mk_domain: MasterKeyFile, backup_key_data: di
                     encrypted_key_usercred=mk_domain.master_key,
                     encrypted_key_backup=mk_domain.domain_backup_key.raw_bytes,
                 ),
-                project=PROJECT,
+                project_id=PROJECT,
             )
 
         # Check state before backup key
-        all_keys_before = await dpapi_no_auto.get_masterkeys(project=PROJECT)
+        all_keys_before = await dpapi_no_auto.get_masterkeys(project_id=PROJECT)
         decrypted_keys_before = await dpapi_no_auto.get_masterkeys(
-            encryption_filter=EncryptionFilter.DECRYPTED_ONLY, project=PROJECT
+            encryption_filter=EncryptionFilter.DECRYPTED_ONLY, project_id=PROJECT
         )
         print(f"Before backup key: {len(all_keys_before)} total, {len(decrypted_keys_before)} decrypted")
 
@@ -260,13 +263,13 @@ async def auto_decryption_disabled(mk_domain: MasterKeyFile, backup_key_data: di
             key_data=incorrect_key_data,
             domain_controller=backup_key_data["dc"],
         )
-        await dpapi_no_auto.upsert_domain_backup_key(backup_key_disabled, project=PROJECT)
+        await dpapi_no_auto.upsert_domain_backup_key(backup_key_disabled, project_id=PROJECT)
         await asyncio.sleep(0.1)
 
         # Check state after backup key
-        all_keys_after = await dpapi_no_auto.get_masterkeys(project=PROJECT)
+        all_keys_after = await dpapi_no_auto.get_masterkeys(project_id=PROJECT)
         decrypted_keys_after = await dpapi_no_auto.get_masterkeys(
-            encryption_filter=EncryptionFilter.DECRYPTED_ONLY, project=PROJECT
+            encryption_filter=EncryptionFilter.DECRYPTED_ONLY, project_id=PROJECT
         )
         print(f"After backup key: {len(all_keys_after)} total, {len(decrypted_keys_after)} decrypted")
 

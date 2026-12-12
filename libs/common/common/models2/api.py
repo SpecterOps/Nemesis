@@ -29,12 +29,6 @@ class HealthResponse(BaseModel):
     status: str = Field(description="Health status of the service")
 
 
-class YaraReloadResponse(BaseModel):
-    """Model representing Yara rules reload response"""
-
-    message: str = Field(description="Status message for Yara rules reload")
-
-
 class APIInfo(BaseModel):
     """Model representing API information"""
 
@@ -103,12 +97,10 @@ class FileFilters(BaseModel):
 
 # Column sizes shared by the upload models and other writers (see infra/postgres/01-schema.sql)
 MAX_AGENT_ID_LENGTH = 255
-MAX_PROJECT_LENGTH = 255
+MAX_PROJECT_LENGTH = 255  # projects.name
 MAX_SOURCE_LENGTH = 1000
 SOURCE_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
 
-# Every stored row belongs to a project: required, non-blank, and within the database column's 255 characters.
-ProjectName = Annotated[str, Field(min_length=1, max_length=MAX_PROJECT_LENGTH, pattern=r"\S")]
 # The agent/tool that submitted the file (VARCHAR(255)); required and non-blank.
 AgentId = Annotated[str, Field(min_length=1, max_length=MAX_AGENT_ID_LENGTH, pattern=r"\S")]
 # Where the file came from, e.g. "host://WS01" (VARCHAR(1000)); required and non-blank.
@@ -153,14 +145,10 @@ class FileMetadata(BaseModel):
         default=UNKNOWN_SOURCE,
         description=f"Where the file came from, e.g. 'host://WS01'. Omitted or null means '{UNKNOWN_SOURCE}'.",
     )
-    project: ProjectName
+    project_id: UUID
     timestamp: UTCDatetime | None = Field(
         default=None,
         description="ISO 8601 timestamp with a timezone (e.g. 'Z') of when the data was collected",
-    )
-    expiration: UTCDatetime | None = Field(
-        default=None,
-        description="ISO 8601 expiration date with a timezone (e.g. 'Z'): when the data should be deleted",
     )
     path: str
     creation_time: UTCDatetime | None = Field(
@@ -184,9 +172,8 @@ class FileMetadata(BaseModel):
             "example": {
                 "agent_id": "beacon123",
                 "source": "host://192.168.1.1",
-                "project": "assess-test",
+                "project_id": "00000000-0000-0000-0000-000000000001",
                 "timestamp": "2025-01-06T23:48:46.925656Z",
-                "expiration": "2026-01-06T23:48:46.925656Z",
                 "path": "/path/to/file",
                 "file_filters": {
                     "include": ["*.exe", "*/Users/**/*"],
@@ -197,9 +184,7 @@ class FileMetadata(BaseModel):
         }
     }
 
-    @field_serializer(
-        "timestamp", "expiration", "creation_time", "access_time", "modification_time", when_used="unless-none"
-    )
+    @field_serializer("timestamp", "creation_time", "access_time", "modification_time", when_used="unless-none")
     def serialize_datetime(self, dt: datetime, _info):
         return dt.isoformat()
 
@@ -217,9 +202,8 @@ class ContainerFromMountRequest(BaseModel):
                 "metadata": {
                     "agent_id": "beacon123",
                     "source": "host://192.168.1.1",
-                    "project": "assess-test",
+                    "project_id": "00000000-0000-0000-0000-000000000001",
                     "timestamp": "2025-01-06T23:48:46.925656Z",
-                    "expiration": "2026-01-06T23:48:46.925656Z",
                     "path": "/mounted/large_archive.zip",
                     "file_filters": {
                         "include": ["*.exe", "*/Users/**/*"],
@@ -241,7 +225,6 @@ class ContainerFromMountRequest(BaseModel):
 # class MetadataOnlyRequest(BaseModel):
 #     object_id: UUID = Field(..., description="Unique identifier of an existing file")
 #     timestamp: Optional[str] = Field(None, description="Timestamp of the submission (ISO format)")
-#     expiration: Optional[str] = Field(None, description="Expiration date of the file (ISO format)")
 #     # Add other metadata fields as needed
 
 
@@ -271,7 +254,3 @@ class ContainerFromMountRequest(BaseModel):
 #     version: str = Field(..., description="API version")
 #     status: str = Field(..., description="API operational status")
 #     endpoints: dict[str, str] = Field(..., description="Available API endpoints")
-
-
-# class YaraReloadResponse(BaseModel):
-#     message: str = Field(..., description="Status message for Yara rules reload")

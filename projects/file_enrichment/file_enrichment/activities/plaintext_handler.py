@@ -5,12 +5,14 @@ import io
 import json
 from uuid import UUID
 
+from common.auth.access import switched_on
 from common.helpers import as_uuid, create_text_reader
 from common.logger import get_logger
 from common.models import TitusInput
 from common.queues import TITUS_INPUT_TOPIC, TITUS_PUBSUB
 from common.state_helpers import get_file_enriched_async
 from common.workflows.setup import workflow_activity
+from common.workspaces import SECRET_VALIDATION
 from dapr.ext.workflow.workflow_activity_context import WorkflowActivityContext
 
 from .. import global_vars
@@ -56,7 +58,7 @@ async def handle_file_if_plaintext(ctx: WorkflowActivityContext, activity_input)
     # if the file is plaintext, make sure we index it
     if file_enriched.is_plaintext:
         try:
-            async with global_vars.storage.download(object_id) as tmp_file:
+            async with global_vars.storage.download(object_id, project_id=file_enriched.project_id) as tmp_file:
                 async with _SPLIT_SLOTS:
                     chunks = await asyncio.to_thread(_read_plaintext_chunks, tmp_file.name, PLAINTEXT_CHUNK_MAX_BYTES)
             await _store_plaintext_chunks(object_id, chunks)
@@ -66,10 +68,15 @@ async def handle_file_if_plaintext(ctx: WorkflowActivityContext, activity_input)
             result["errors"].append(f"index: {e}")
             await _record_failure(ctx, "plaintext_index")
 
-    # Submit the file to Titus
+    # Submit the file to Titus. Its secrets are tried against outside services only where the project allows it.
     try:
+        validate = await _secret_validation_on(file_enriched.project_id)
         titus_input = TitusInput(
-            object_id=object_id, workflow_id=ctx.workflow_id, original_path=file_enriched.path or ""
+            object_id=object_id,
+            project_id=file_enriched.project_id,
+            workflow_id=ctx.workflow_id,
+            original_path=file_enriched.path or "",
+            validate_secrets=validate,
         )
         await global_vars.get_dapr_client().publish_event(
             pubsub_name=TITUS_PUBSUB,
@@ -84,6 +91,16 @@ async def handle_file_if_plaintext(ctx: WorkflowActivityContext, activity_input)
         await _record_failure(ctx, "titus_submit")
 
     return result
+
+
+async def _secret_validation_on(project_id: UUID) -> bool:
+    """Whether Titus may try the project's secrets against outside services (the project's secret validation switch,
+    common.workspaces.SECRET_VALIDATION). Unknown (the switch can't be read): no, and the scan goes on without it."""
+    try:
+        return await switched_on(global_vars.asyncpg_pool, SECRET_VALIDATION.name, project_id)
+    except Exception as e:
+        logger.warning("Could not read the project's secret validation switch: not validating", error=type(e).__name__)
+        return False
 
 
 async def _record_failure(ctx: WorkflowActivityContext, name: str) -> None:

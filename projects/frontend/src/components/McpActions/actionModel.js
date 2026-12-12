@@ -19,11 +19,13 @@
  * @property {string} username
  * @property {string} principal_kind 'user' or 'service'
  * @property {string} credential_kind session, api, delegated, cli, external
- * @property {string[] | null} token_projects
+ * @property {string[] | null} token_project_ids the projects the caller's token is limited to (null: not limited)
+ * @property {string[] | null} token_project_names their names, to show
  * @property {string | null} client_label
  * @property {string | null} agent_name
  * @property {string | null} agent_run_id
- * @property {string} project
+ * @property {string} project_id
+ * @property {string} project_name
  * @property {string} policy auto, approve or deny
  * @property {string} status pending, awaiting_upload, executed, failed, rejected, expired, denied
  * @property {boolean} running approved (or auto) and not finished: status is still pending
@@ -37,7 +39,7 @@
  * @property {string | null} expires_at
  * @property {string | null} content_expired_at when housekeeping cleared its content (arguments, summary, note,
  *   result, error), long after it was decided; null while it still has it
- * @property {boolean} can_decide whether the signed-in user may approve or reject it now (the server's answer)
+ * @property {boolean} can_decide whether the action can be decided now by the signed-in user (the server's answer)
  */
 
 /** @typedef {{ actions: McpAction[], total: number, nextBefore: number | null }} McpActionPage */
@@ -82,6 +84,8 @@ const isRecord = (value) => typeof value === 'object' && value !== null && !Arra
 const str = (value) => (typeof value === 'string' ? value : '');
 /** @param {unknown} value */
 const strOrNull = (value) => (typeof value === 'string' ? value : null);
+/** @param {unknown} value @returns {string[] | null} */
+const strList = (value) => (Array.isArray(value) ? value.filter((v) => typeof v === 'string') : null);
 
 /**
  * One action from the API, or null if it isn't shaped like one (no usable id).
@@ -100,11 +104,13 @@ export function parseAction(raw) {
     username: str(raw.username),
     principal_kind: str(raw.principal_kind),
     credential_kind: str(raw.credential_kind),
-    token_projects: Array.isArray(raw.token_projects) ? raw.token_projects.filter((p) => typeof p === 'string') : null,
+    token_project_ids: strList(raw.token_project_ids),
+    token_project_names: strList(raw.token_project_names),
     client_label: strOrNull(raw.client_label),
     agent_name: strOrNull(raw.agent_name),
     agent_run_id: strOrNull(raw.agent_run_id),
-    project: str(raw.project),
+    project_id: str(raw.project_id),
+    project_name: str(raw.project_name),
     policy: str(raw.policy),
     status: str(raw.status),
     running: raw.running === true,
@@ -348,7 +354,7 @@ export function formatTime(value) {
 export function decisionProblem(status) {
   switch (status) {
     case 403:
-      return "You can't decide this action: deciding takes a browser sign-in and the permission its tool needs, and someone else's action takes actions:Approve.";
+      return "You can't decide this action: deciding takes a browser sign-in and mcp:ApproveActions in its project.";
     case 404:
       return 'This action is not there any more, or not in a project you can see now.';
     case 409:

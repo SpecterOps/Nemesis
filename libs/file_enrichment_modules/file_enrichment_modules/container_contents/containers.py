@@ -15,6 +15,7 @@ from common.helpers import calculate_file_hash, nesting_limit_reached
 from common.logger import get_logger
 from common.models import File, FileEnriched
 from common.queues import FILES_NEW_FILE_TOPIC, FILES_PUBSUB
+from common.storage import StorageS3
 from dapr.aio.clients import DaprClient
 from py7zr.compressor import SupportedMethods
 
@@ -115,7 +116,7 @@ def estimate_container_size(path: str, limit: int | None = None) -> int:
             # File is not a supported archive format
             return -1
     except Exception as e:
-        logger.warning(f"Error in estimate_container_size: {e}")
+        logger.warning(f"Error in estimate_container_size: {type(e).__name__}")
         return -1
 
 
@@ -145,7 +146,7 @@ def _extract_zip(path: str, extract_dir: str, max_size: int, skipped_encrypted: 
         for member in members:
             extract_path = os.path.join(extract_dir, member.filename)
             if not is_safe_archive_member_name(member.filename) or not is_safe_path(extract_dir, extract_path):
-                logger.warning(f"Unsafe path in archive: {member.filename}")
+                logger.warning("Unsafe path in archive, member skipped")
                 continue
 
             if member.is_dir():
@@ -154,7 +155,7 @@ def _extract_zip(path: str, extract_dir: str, max_size: int, skipped_encrypted: 
 
             # Encrypted members can't be read without a password; skip them and keep the rest.
             if member.flag_bits & ZIP_FLAG_ENCRYPTED:
-                logger.info("Skipping encrypted archive member", member=member.filename)
+                logger.info("Skipping encrypted archive member")
                 skipped_encrypted.append(member.filename)
                 continue
 
@@ -194,26 +195,26 @@ def _extract_7z(path: str, extract_dir: str, max_size: int, skipped_encrypted: l
             # Reject the entire archive before extraction if it contains links
             # or any entry type other than a regular file or directory.
             if member.is_symlink or not (member.is_file or member.is_directory):
-                logger.warning(f"Unsafe file type in 7z archive: {filename}")
+                logger.warning("Unsafe file type in 7z archive")
                 return False
 
             if not is_safe_archive_member_name(filename):
-                logger.warning(f"Unsafe path in archive: {filename}")
+                logger.warning("Unsafe path in archive")
                 return False
 
             extract_path = os.path.join(extract_dir, filename)
             if not is_safe_path(extract_dir, extract_path):
-                logger.warning(f"Path traversal attempt detected: {filename}")
+                logger.warning("Path traversal attempt detected in archive")
                 return False
 
             if member.is_file and filename in encrypted:
-                logger.info("Skipping encrypted archive member", member=filename)
+                logger.info("Skipping encrypted archive member")
                 skipped_encrypted.append(filename)
                 continue
 
             if member.is_file:
                 if member.uncompressed < 0:
-                    logger.warning(f"Invalid uncompressed size for archive member: {filename}")
+                    logger.warning("Invalid uncompressed size for an archive member")
                     return False
 
                 total_uncompressed_size += member.uncompressed
@@ -235,7 +236,7 @@ def _extract_7z(path: str, extract_dir: str, max_size: int, skipped_encrypted: l
         for item in dirs + files:
             item_path = os.path.join(root, item)
             if os.path.islink(item_path) or not is_safe_path(extract_dir, item_path):
-                logger.warning(f"Unsafe path found after extraction: {item_path}")
+                logger.warning("Unsafe path found after extraction")
                 shutil.rmtree(extract_dir, ignore_errors=True)
                 return False
 
@@ -256,19 +257,19 @@ def _extract_tar(path: str, extract_dir: str, max_size: int) -> bool:
 
             # Only regular files and directories; links, devices and FIFOs are skipped.
             if not (member.isreg() or member.isdir()):
-                logger.warning(f"Unsafe file type in archive: {member.name}, type {member.type}")
+                logger.warning("Unsafe file type in archive, member skipped", member_type=str(member.type))
                 continue
 
             extract_path = os.path.join(extract_dir, member.name)
             if not is_safe_archive_member_name(member.name) or not is_safe_path(extract_dir, extract_path):
-                logger.warning(f"Unsafe path in archive: {member.name}")
+                logger.warning("Unsafe path in archive, member skipped")
                 continue
 
             # The "data" extraction filter's checks (absolute paths, traversal, special files).
             try:
                 tarfile.data_filter(member, extract_dir)
             except tarfile.FilterError as e:
-                logger.warning(f"Unsafe archive member: {member.name}: {e}")
+                logger.warning("Unsafe archive member skipped", error=type(e).__name__)
                 continue
 
             if member.isdir():
@@ -317,14 +318,14 @@ def safe_extract_archive(
             raise FileNotSupportedException("File is not a supported archive format")
 
     except ExtractionLimitExceeded as e:
-        logger.warning("Max extraction size exceeded, possible archive bomb", error=str(e))
+        logger.warning("Max extraction size exceeded, possible archive bomb", error=type(e).__name__)
         return False
     except py7zr.exceptions.PasswordRequired:
         # Encrypted 7z headers: not even the member list can be read without the password.
-        logger.info("Archive is encrypted, password required to list its members", path=path)
+        logger.info("Archive is encrypted, password required to list its members")
         return False
     except Exception:
-        logger.exception(message="Error in safe_extract_archive")
+        logger.exception("Error in safe_extract_archive")
         return False
 
 
@@ -359,7 +360,7 @@ def archive_member_details(path: str, object_id: uuid.UUID | None = None) -> dic
                     if member.isfile():
                         details[member.name] = tar_member_details(member)
     except Exception:
-        logger.warning("Could not read archive member times", archive=path, exc_info=True)
+        logger.warning("Could not read archive member times", object_id=object_id, exc_info=True)
     return details
 
 
@@ -384,7 +385,7 @@ def extract_archive(path: str, max_size: int | None = None, skipped_encrypted: l
 class ContainerExtractor:
     def __init__(
         self,
-        storage,
+        storage: StorageS3,
         dapr_client: DaprClient,
         extracted_archive_size_limit: int = 1_073_741_824,  # 1GB default
         allowed_extensions: set | None = None,  # Optional whitelist of allowed file extensions
@@ -415,17 +416,9 @@ class ContainerExtractor:
         try:
             return extract_archive(temp_file.name, self.extracted_archive_size_limit, skipped_encrypted)
         except FileNotSupportedException:
-            logger.warning(
-                "File is not a supported archive format",
-                path=file_enriched.path,
-                file_path_on_disk=temp_file.name,
-            )
+            logger.warning("File is not a supported archive format", object_id=file_enriched.object_id)
         except ArchiveExtractionError:
-            logger.warning(
-                "Failed to safely extract archive",
-                path=file_enriched.path,
-                file_path_on_disk=temp_file.name,
-            )
+            logger.warning("Failed to safely extract archive", object_id=file_enriched.object_id)
         return None
 
     def get_real_path(self, extracted_path, tmp_dir, file_enriched):
@@ -436,7 +429,7 @@ class ContainerExtractor:
 
             # Reject paths that try to go up the directory tree
             if rel_path.startswith(".."):
-                logger.warning(f"Rejecting suspicious relative path: {rel_path}", archive_file_path=file_enriched.path)
+                logger.warning("Rejecting suspicious relative path", object_id=file_enriched.object_id)
                 return None
 
             # Join with the destination base path
@@ -449,11 +442,7 @@ class ContainerExtractor:
 
             return real_path
         except Exception:
-            logger.exception(
-                message="Error calculating real path",
-                extracted_path=extracted_path,
-                archive_file_path=file_enriched.path,
-            )
+            logger.exception("Error calculating real path", object_id=file_enriched.object_id)
             return None
 
     async def publish_file_message(self, file_message: File):
@@ -478,37 +467,26 @@ class ContainerExtractor:
 
             # Verify path is safe
             if not is_safe_path(tmp_dir, extracted_file_path):
-                logger.warning(
-                    f"Possible path traversal attempt: {extracted_file_path}", archive_file_path=file_enriched.path
-                )
+                logger.warning("Possible path traversal attempt", object_id=file_enriched.object_id)
                 return False
 
             # Check for symbolic links
             if os.path.islink(extracted_file_path):
                 link_target = os.path.realpath(extracted_file_path)
                 if not is_safe_path(tmp_dir, link_target):
-                    logger.warning(
-                        f"Potentially unsafe symbolic link: {extracted_file_path} -> {link_target}",
-                        archive_file_path=file_enriched.path,
-                    )
+                    logger.warning("Potentially unsafe symbolic link", object_id=file_enriched.object_id)
                     return False
 
             # Check filename length
             if len(os.path.basename(extracted_file_path)) > 255:
-                logger.warning(
-                    f"Filename too long, may be malicious: {extracted_file_path}", archive_file_path=file_enriched.path
-                )
+                logger.warning("Filename too long, may be malicious", object_id=file_enriched.object_id)
                 return False
 
             # Check file extension if whitelist is provided
             if self.allowed_extensions:
                 file_ext = os.path.splitext(extracted_file_path)[1].lower()
                 if file_ext not in self.allowed_extensions:
-                    logger.warning(
-                        f"File has disallowed extension: {file_ext}",
-                        extracted_file_path=extracted_file_path,
-                        archive_file_path=file_enriched.path,
-                    )
+                    logger.warning("File has a disallowed extension", object_id=file_enriched.object_id)
                     return False
 
             # Calculate the real path
@@ -518,15 +496,11 @@ class ContainerExtractor:
 
             # An archive that contains itself (a zip/gzip quine) would otherwise be extracted forever
             if calculate_file_hash(extracted_file_path, "sha256") == file_enriched.hashes.sha256.lower():
-                logger.warning(
-                    "Archive contains a copy of itself, skipping it",
-                    extracted_file_path=extracted_file_path,
-                    archive_file_path=file_enriched.path,
-                )
+                logger.warning("Archive contains a copy of itself, skipping it", object_id=file_enriched.object_id)
                 return False
 
             # Process the file
-            object_id = await self.storage.upload_file(extracted_file_path)
+            object_id = await self.storage.upload_file(extracted_file_path, project_id=file_enriched.project_id)
             nesting_level = (file_enriched.nesting_level or 0) + 1
 
             member_path = pathlib.PurePath(os.path.relpath(extracted_file_path, tmp_dir)).as_posix()
@@ -534,9 +508,8 @@ class ContainerExtractor:
                 object_id=object_id,
                 agent_id=file_enriched.agent_id,
                 source=file_enriched.source,
-                project=file_enriched.project,
+                project_id=file_enriched.project_id,
                 timestamp=file_enriched.timestamp,
-                expiration=file_enriched.expiration,
                 path=real_path,
                 originating_object_id=file_enriched.object_id,
                 nesting_level=nesting_level,
@@ -546,17 +519,14 @@ class ContainerExtractor:
             await self.publish_file_message(file_message)
 
             logger.info(
-                f"Submitted extracted file '{real_path}' to Nemesis",
+                "Submitted extracted file to Nemesis",
+                object_id=object_id,
                 originating_object_id=file_enriched.object_id,
             )
             return True
 
         except Exception:
-            logger.exception(
-                message="process_archive error",
-                extracted_file_path=extracted_file_path,
-                archive_file_path=file_enriched.path,
-            )
+            logger.exception("process_archive error", object_id=file_enriched.object_id)
 
         return False
 
@@ -565,19 +535,21 @@ class ContainerExtractor:
         if nesting_limit_reached(file_enriched.nesting_level):
             logger.warning(
                 "Container is nested too deeply, not extracting it",
-                path=file_enriched.path,
                 object_id=file_enriched.object_id,
                 nesting_level=file_enriched.nesting_level,
             )
             return
 
         try:
-            async with self.storage.download(file_enriched.object_id) as temp_file:
+            async with self.storage.download(file_enriched.object_id, project_id=file_enriched.project_id) as temp_file:
                 archive_size = estimate_container_size(temp_file.name, self.extracted_archive_size_limit)
 
                 if not self.should_extract_archive(archive_size):
                     logger.warning(
-                        f"process_archive: '{file_enriched.path}' ({temp_file.name}) is over the projected decompressed limit of {self.extracted_archive_size_limit} bytes or size could not be determined"
+                        "process_archive: container is over the projected decompressed limit or its size could not "
+                        "be determined",
+                        object_id=file_enriched.object_id,
+                        limit=self.extracted_archive_size_limit,
                     )
                     return
 
@@ -596,7 +568,7 @@ class ContainerExtractor:
                         if processed_files >= max_files_to_process:
                             logger.warning(
                                 f"Reached maximum number of files to process ({max_files_to_process})",
-                                archive_file_path=file_enriched.path,
+                                object_id=file_enriched.object_id,
                             )
                             break
 
@@ -607,16 +579,15 @@ class ContainerExtractor:
 
                     logger.info(
                         "Files processed from archive",
-                        archive_file_path=file_enriched.path,
+                        object_id=file_enriched.object_id,
                         processed_files=processed_files,
                         skipped_encrypted_files=len(skipped_encrypted),
                     )
                     if skipped_encrypted:
                         logger.info(
                             "Encrypted archive members were not extracted",
-                            archive_file_path=file_enriched.path,
+                            object_id=file_enriched.object_id,
                             skipped_encrypted_files=len(skipped_encrypted),
-                            members=skipped_encrypted[:50],
                         )
                 finally:
                     # Clean up the extracted directory
@@ -624,5 +595,5 @@ class ContainerExtractor:
                         shutil.rmtree(tmp_dir, ignore_errors=True)
 
         except Exception:
-            logger.exception("Error processing container", file_enriched=file_enriched)
+            logger.exception("Error processing container", object_id=file_enriched.object_id)
             raise

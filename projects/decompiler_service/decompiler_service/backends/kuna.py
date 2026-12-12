@@ -148,9 +148,7 @@ class KunaBackend:
         language = options.get("language", LANGUAGE_OPTION.default)
         deadline = time.monotonic() + limits.timeout_seconds
         env = self.environment(pdb)
-        logger.info(
-            "Running kuna", binary=binary.name, with_pdb=pdb is not None, jobs=limits.jobs, mode=mode, language=language
-        )
+        logger.info("Running kuna", with_pdb=pdb is not None, jobs=limits.jobs, mode=mode, language=language)
 
         poller = asyncio.create_task(poll_progress(out_dir, on_progress)) if on_progress is not None else None
         try:

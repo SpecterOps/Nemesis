@@ -37,9 +37,10 @@ def _max_text_bytes() -> int:
     return load_settings(TaskSettings).agent_max_text_bytes
 
 
-# Whether the file is plain text, and its extracted_text transform (the first one) if it has one
+# The file's project (its objects are stored under it), whether the file is plain text, and its extracted_text
+# transform (the first one) if it has one
 _TEXT_SOURCES: LiteralString = """
-    SELECT e.is_plaintext,
+    SELECT e.project_id, e.is_plaintext,
            (SELECT t.transform_object_id FROM transforms t
             WHERE t.object_id = e.object_id AND t.type = 'extracted_text'
             ORDER BY t.transform_id LIMIT 1)
@@ -59,17 +60,20 @@ async def read_text_content(storage: StorageS3, conninfo: str, object_id: UUID) 
         raise TextUnavailable(f"Could not look up the file's text: {type(e).__name__}: {e}") from e
     if row is None:
         return ""
-    is_plaintext, extracted_text = row
+    project_id, is_plaintext, extracted_text = row
     sources = [s for s in (object_id if is_plaintext else None, extracted_text) if s is not None]
     if not sources:
         return ""
     failure: Exception | None = None
-    for source in sources:
+    for stored_id in sources:
         try:
-            data = await storage.download_bytes(source, length=_max_text_bytes())
+            data = await storage.download_bytes(stored_id, length=_max_text_bytes(), project_id=project_id)
         except Exception as e:
             logger.warning(
-                "Could not read a file's text from storage", object_id=object_id, source=source, error=str(e)
+                "Could not read a file's text from storage",
+                object_id=object_id,
+                read_object_id=stored_id,
+                error=type(e).__name__,
             )
             failure = e
             continue
@@ -94,6 +98,16 @@ def _replace(conninfo: str, object_id: UUID, module_name: str, transform: Transf
         return replace_module_transforms_psycopg(conn, object_id, module_name, [transform])
 
 
+async def file_project_id(conninfo: str, object_id: UUID) -> UUID:
+    """The project ID of the enriched file OBJECT_ID (where its derived objects are stored). LookupError if none."""
+    async with await psycopg.AsyncConnection.connect(conninfo) as conn:
+        cur = await conn.execute("SELECT project_id FROM files_enriched WHERE object_id = %s", (object_id,))
+        row = await cur.fetchone()
+    if row is None:
+        raise LookupError(f"file {object_id} is not enriched")
+    return row[0]
+
+
 INSERT_TRANSFORM: LiteralString = """
     INSERT INTO transforms (object_id, type, transform_object_id, metadata)
     VALUES (%s, %s, %s, %s)
@@ -110,10 +124,11 @@ async def store_markdown_transform(
     *,
     module_name: str | None = None,
 ) -> UUID:
-    """Upload TEXT as a new object and record it as a TRANSFORM_TYPE transform of OBJECT_ID. With MODULE_NAME, it
-    replaces the transforms stored under that name for the file (and their objects are deleted once nothing refers to
-    them); without, it is added beside them."""
-    transform_id = await storage.upload(text.encode("utf-8"))
+    """Upload TEXT as a new object (in the file's project) and record it as a TRANSFORM_TYPE transform of OBJECT_ID.
+    With MODULE_NAME, it replaces the transforms stored under that name for the file (and their objects are deleted
+    once nothing refers to them); without, it is added beside them."""
+    project_id = await file_project_id(conninfo, object_id)
+    transform_id = await storage.upload(text.encode("utf-8"), project_id=project_id)
     if module_name is None:
         async with await psycopg.AsyncConnection.connect(conninfo) as conn:
             await conn.execute(
@@ -129,5 +144,5 @@ async def store_markdown_transform(
     transform = Transform(type=transform_type, object_id=transform_id, metadata=metadata)
     replaced = await asyncio.to_thread(_replace, conninfo, object_id, module_name, transform)
     if replaced:
-        await delete_unused_transform_files_psycopg(lambda: _connect(conninfo), storage, replaced)
+        await delete_unused_transform_files_psycopg(lambda: _connect(conninfo), storage, replaced, project_id)
     return transform_id

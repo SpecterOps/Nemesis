@@ -122,6 +122,20 @@ def test_repo_manifest_takes_only_tracked_files(tmp_path):
     assert manifest["files"]["env.example"]["sha256"] == sha(b"X=1\n")
 
 
+def test_a_tracked_file_deleted_in_the_checkout_is_left_out(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "infra").mkdir(parents=True)
+    (repo / "compose.yaml").write_text("services:\n  a:\n    volumes:\n      - ./infra:/infra:ro\n")
+    (repo / "infra" / "kept.sh").write_text("#!/bin/sh\n")
+    (repo / "infra" / "gone.sh").write_text("#!/bin/sh\n")
+    (repo / "env.example").write_text("X=1\n")
+    git(repo, "init", "-q")
+    git(repo, "add", "compose.yaml", "env.example", "infra/kept.sh", "infra/gone.sh")
+    (repo / "infra" / "gone.sh").unlink()
+    assert sorted(bundle.tracked_files(repo)) == ["compose.yaml", "env.example", "infra/kept.sh"]
+    assert sorted(bundle.repo_manifest(repo)["files"]) == ["compose.yaml", "env.example", "infra/kept.sh"]
+
+
 def test_repo_manifest_needs_compose_yaml(tmp_path):
     with pytest.raises(bundle.BundleError, match=r"no compose\.yaml"):
         bundle.repo_manifest(tmp_path)

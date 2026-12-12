@@ -3,7 +3,7 @@
 import io
 import tarfile
 import zipfile
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -16,6 +16,7 @@ from common.file_details import (
 )
 from common.models import File, FileEnriched
 from common.models2.api import FileMetadata, SecurityInfo
+from common.projects import EXAMPLE_PROJECT_ID
 from common.state_helpers import _transform_file_enriched_data
 from pydantic import ValidationError
 
@@ -84,9 +85,8 @@ def file_fields(**overrides):
         "object_id": uuid4(),
         "agent_id": "a",
         "source": "host://ws01",
-        "project": "p",
+        "project_id": str(EXAMPLE_PROJECT_ID),
         "timestamp": now,
-        "expiration": now + timedelta(days=1),
         "path": "/x",
     } | overrides
 

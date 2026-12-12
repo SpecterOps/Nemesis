@@ -5,6 +5,7 @@ import hashlib
 import os
 import sys
 from urllib.parse import urlparse
+from uuid import UUID
 
 import pytest
 import pytest_asyncio
@@ -47,11 +48,11 @@ async def servers():
 def config(mythic_server: MythicSurrogate, nemesis_server: NemesisSurrogate, db_path: str) -> Settings:
     return Settings(
         project="integration-test",
+        project_id=UUID("6d4f2c1e-8b3a-4f5d-9e7c-1a2b3c4d5e6f"),
         mythic=MythicConfig(mythic_server.url, UsernamePasswordCredential("operator", "password")),
         nemesis=ConnectorNemesisConfig(
             url=urlparse(nemesis_server.url),
             credential=TokenCredential("nem_test"),
-            expiration_days=100,
             max_file_size=100_000_000,
         ),
         db=DatabaseConfig(db_path),
@@ -372,7 +373,6 @@ async def test_real_cli_dry_run_downloads_without_touching_configured_database(s
                 "nemesis": {
                     "url": "http://127.0.0.1:1",
                     "credential": {"token": "nem_unused"},
-                    "expiration_days": 30,
                     "max_file_size": 1000000,
                 },
                 "db": {"path": str(production_db)},

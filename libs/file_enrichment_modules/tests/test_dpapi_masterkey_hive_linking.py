@@ -9,10 +9,12 @@ import pytest
 from file_enrichment_modules.dpapi_masterkey import analyzer as mk_module
 from file_enrichment_modules.dpapi_masterkey.analyzer import DPAPIMasterkeyAnalyzer
 
+from tests.harness import TEST_PROJECT_ID
+
 FILE_ENRICHED = SimpleNamespace(
     object_id=uuid4(),
     source="host://ws01",
-    project="p",
+    project_id=TEST_PROJECT_ID,
     path="C:/Windows/System32/Microsoft/Protect/S-1-5-18/User/3c1f0d1e-0000-4000-8000-000000000001",
 )
 

@@ -11,6 +11,7 @@ Needs the database variables of mcp_pg.py.
 
 import asyncio
 import json
+import uuid
 from contextlib import contextmanager
 from dataclasses import replace
 from types import SimpleNamespace
@@ -78,9 +79,7 @@ def pg():
             seeded = auth_deps.resolve_token
             principal = mcp_pg.principals(h.world)["a"]
             token = new_token(TokenKind.API)
-            EXTRA_TOKENS[token] = replace(
-                principal, permissions=principal.permissions - {Permission.CREDENTIALS_SUBMIT.value}
-            )
+            EXTRA_TOKENS[token] = mcp_pg.without(principal, Permission.CREDENTIALS_SUBMIT_DPAPI)
 
             def resolve_token(conn, token, audience=None):
                 return EXTRA_TOKENS.get(token) or seeded(conn, token, audience)
@@ -177,11 +176,18 @@ def test_auto_hands_it_to_file_enrichment_once_and_keeps_it_nowhere(pg, monkeypa
     assert not out.error, out.text
     action_id = int(out.meta["action_id"])
     (sent,) = SERVICE.calls
-    assert sent == {"type": "password", "project": pg.world.a.name, "value": PASSWORD, "user_sid": SID}
+    assert {**sent, "project_id": str(sent["project_id"])} == {
+        "type": "password",
+        "project_id": str(pg.world.a.id),
+        "value": PASSWORD,
+        "user_sid": SID,
+    }
     row = assert_over_and_cleared(action_id, "executed")
-    assert row["project"] == pg.world.a.name and row["policy"] == "auto" and row["downstream_ref"] is None
+    assert str(row["project_id"]) == str(pg.world.a.id) and row["policy"] == "auto" and row["downstream_ref"] is None
     assert row["result"]["type"] == "password" and row["result"]["decryption"].startswith("started")
-    assert EVENTS == [{"action_id": action_id, "status": "executed", "agent_run_id": None}]
+    assert EVENTS == [
+        {"action_id": action_id, "project_id": str(pg.world.a.id), "status": "executed", "agent_run_id": None}
+    ]
     assert_no_leak(out.text, logs, EVENTS)
 
 
@@ -203,7 +209,7 @@ def test_waiting_it_is_stored_masked_everywhere_then_approved_and_cleared(pg, te
     assert done.status_code == 200, done.text
     assert done.json()["status"] == "executed"
     (sent,) = SERVICE.calls
-    assert sent["value"] == PASSWORD and sent["project"] == pg.world.a.name
+    assert sent["value"] == PASSWORD and str(sent["project_id"]) == str(pg.world.a.id)
     row = assert_over_and_cleared(action_id, "executed")
     assert row["user_id"] == pg.world.users["a"] and row["decided_by"] == f"mcpit-mgr-{pg.world.tag}"
     after = pg.call("a", "get_action", action_id=action_id)
@@ -231,15 +237,8 @@ def test_expired_never_sends_it_and_clears_it(pg, logs):
 
 def test_failed_at_approval_never_sends_it_and_clears_it(pg, logs):
     action_id = queued(pg.call("a", "submit_dpapi_credential", **password()))
-    with owner() as conn:
-        conn.execute("DELETE FROM auth.project_members WHERE project = %s AND user_id = %s",
-                     (pg.world.a.name, pg.world.users["a"]))  # fmt: skip
-    try:
+    with mcp_pg.regranted(pg.world, "a", None):  # no grant in the project any more
         done = decide(action_id, who(pg, "mgr"))
-    finally:
-        with owner() as conn:
-            conn.execute("INSERT INTO auth.project_members (project, user_id) VALUES (%s, %s)",
-                         (pg.world.a.name, pg.world.users["a"]))  # fmt: skip
     assert done.status == "failed" and "project" in done.error
     assert SERVICE.calls == []
     assert_over_and_cleared(action_id, "failed")
@@ -275,14 +274,14 @@ def test_a_credential_applies_to_one_project_the_caller_can_reach(pg, monkeypatc
     monkeypatch.setattr(policy, "_external_write_policy", lambda: "auto")
     with owner() as conn:
         before = conn.execute("SELECT count(*) FROM mcp_actions").fetchone()[0]
-    # Another project's name is unknown, as one that doesn't exist
-    out = pg.call("a", "submit_dpapi_credential", **password(project=pg.world.b.name))
+    # Another project's id is unknown, as one that doesn't exist
+    out = pg.call("a", "submit_dpapi_credential", **password(project_id=str(pg.world.b.id)))
     assert out.error and "Unknown project" in out.text
-    out = pg.call("a", "submit_dpapi_credential", **password(project="no-such-project"))
+    out = pg.call("a", "submit_dpapi_credential", **password(project_id=str(uuid.uuid4())))
     assert out.error and "Unknown project" in out.text
-    # A's token limited to B reaches no project at all
+    # A's token limited to B reaches no project at all: no tools
     out = pg.call("a_token_b", "submit_dpapi_credential", **password())
-    assert out.error and "no project" in out.text
+    assert out.error and "Unknown tool" in out.text
     # The manager reaches every project: one must be named
     out = pg.call("mgr", "submit_dpapi_credential", **password())
     assert out.error and "more than one project" in out.text
@@ -290,30 +289,36 @@ def test_a_credential_applies_to_one_project_the_caller_can_reach(pg, monkeypatc
         assert conn.execute("SELECT count(*) FROM mcp_actions").fetchone()[0] == before
     assert SERVICE.calls == []
     # Named, it goes to that project only; the active project names it too
-    assert not pg.call("mgr", "submit_dpapi_credential", **password(project=pg.world.b.name)).error
-    assert not pg.call("mgr", "submit_dpapi_credential", active_project=pg.world.a.name, **password()).error
-    assert [c["project"] for c in SERVICE.calls] == [pg.world.b.name, pg.world.a.name]
+    assert not pg.call("mgr", "submit_dpapi_credential", **password(project_id=str(pg.world.b.id))).error
+    assert not pg.call("mgr", "submit_dpapi_credential", active_project=str(pg.world.a.id), **password()).error
+    assert [str(c["project_id"]) for c in SERVICE.calls] == [str(pg.world.b.id), str(pg.world.a.id)]
 
 
-def test_an_archived_project_is_refused_now(pg):
+def test_an_ended_project_is_refused_now(pg):
     with owner() as conn:
-        conn.execute("UPDATE projects SET archived = true WHERE name = %s", (pg.world.a.name,))
+        ends_at = conn.execute(
+            "UPDATE projects p SET ends_at = now() - interval '1 second' FROM projects old "
+            "WHERE p.id = %s AND old.id = p.id RETURNING old.ends_at",
+            (str(pg.world.a.id),),
+        ).fetchone()[0]
     try:
         out = pg.call("a", "submit_dpapi_credential", **password())
     finally:
         with owner() as conn:
-            conn.execute("UPDATE projects SET archived = false WHERE name = %s", (pg.world.a.name,))
-    assert out.error and "archived" in out.text and SERVICE.calls == []
+            conn.execute("UPDATE projects SET ends_at = %s WHERE id = %s", (ends_at, pg.world.a.id))
+    assert out.error and "ended" in out.text and SERVICE.calls == []
 
 
 def test_perform_as_someone_outside_the_project_sends_nothing(pg):
     """perform runs as the action's principal: user b can't submit to A whatever the stored arguments say (the
     route's own project check, as b, refuses it)."""
-    execution = Execution(action_id=0, principal=who(pg, "b", active_project=pg.world.b.name), project=pg.world.b.name)
-    stored = {"type": "password", "project": pg.world.a.name, "value": PASSWORD, "user_sid": SID}
+    execution = Execution(
+        action_id=0, principal=who(pg, "b", active_project_id=pg.world.b.id), project_id=pg.world.b.id
+    )
+    stored = {"type": "password", "project_id": str(pg.world.a.id), "value": PASSWORD, "user_sid": SID}
     with auth_deps.bound_caller(execution.principal), pytest.raises(ToolError) as e:
         asyncio.run(dpapi.perform(execution, stored))
-    assert "no longer assigned" in str(e.value) and PASSWORD not in str(e.value)
+    assert "no longer have access" in str(e.value) and PASSWORD not in str(e.value)
     assert SERVICE.calls == []
 
 

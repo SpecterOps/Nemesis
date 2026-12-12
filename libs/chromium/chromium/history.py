@@ -32,14 +32,18 @@ async def process_chromium_history(
 
     # Extract username and browser from file path
     username, browser = parse_chromium_file_path(file_enriched.path or "")
-    logger.debug("[process_chromium_history]", username=username, browser=browser)
+    logger.debug("[process_chromium_history]", object_id=object_id, browser=browser)
 
     # Get database file. A download must stay open until parsing is done: the temp file is deleted on close.
     async with AsyncExitStack() as stack:
         if file_path:
             db_path = file_path
         else:
-            db_path = (await stack.enter_async_context(StorageMinio().download(file_enriched.object_id))).name
+            db_path = (
+                await stack.enter_async_context(
+                    StorageMinio().download(file_enriched.object_id, project_id=file_enriched.project_id)
+                )
+            ).name
 
         # Process both tables
         assert asyncpg_pool is not None, "asyncpg_pool is required for history processing"
@@ -78,7 +82,7 @@ async def _insert_history_urls(
                     file_enriched.object_id,
                     file_enriched.agent_id,
                     file_enriched.source,
-                    file_enriched.project,
+                    file_enriched.project_id,
                     username,
                     browser,
                     url,
@@ -92,10 +96,10 @@ async def _insert_history_urls(
         async with asyncpg_pool.acquire() as conn:
             insert_sql = """
                 INSERT INTO chromium.history
-                (originating_object_id, agent_id, source, project, username, browser,
+                (originating_object_id, agent_id, source, project_id, username, browser,
                  url, title, visit_count, last_visit_time)
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-                ON CONFLICT (project, source, username, browser, url, title, last_visit_time) WHERE source <> 'unknown://unknown'
+                ON CONFLICT (project_id, source, username, browser, url, title, last_visit_time) WHERE source <> 'unknown://unknown'
                 DO UPDATE SET
                     url = EXCLUDED.url,
                     title = EXCLUDED.title,
@@ -108,7 +112,7 @@ async def _insert_history_urls(
         logger.info("Inserted URLs into database", count=len(urls_data))
 
     except Exception as e:
-        logger.exception("Error processing History URLs", error=str(e))
+        logger.exception("Error processing History URLs", error=type(e).__name__)
         raise
 
 
@@ -130,7 +134,7 @@ def _read_download_rows(conn: sqlite3.Connection) -> list[tuple]:
         require_tables(conn, "downloads_url_chains")
     except UnexpectedSqliteSchema as e:
         # Missing (very old profile) or not a plain table: fall back to the tab URL
-        logger.debug("Not using downloads_url_chains", reason=str(e))
+        logger.debug("Not using downloads_url_chains", reason=type(e).__name__)
         return conn.execute(DOWNLOADS_QUERY).fetchall()
     return conn.execute(DOWNLOADS_WITH_CHAIN_QUERY).fetchall()
 
@@ -153,7 +157,7 @@ async def _insert_history_downloads(
                     file_enriched.object_id,
                     file_enriched.agent_id,
                     file_enriched.source,
-                    file_enriched.project,
+                    file_enriched.project_id,
                     username,
                     browser,
                     download_url or tab_url,
@@ -168,10 +172,10 @@ async def _insert_history_downloads(
         async with asyncpg_pool.acquire() as conn:
             insert_sql = """
                 INSERT INTO chromium.downloads
-                (originating_object_id, agent_id, source, project, username, browser,
+                (originating_object_id, agent_id, source, project_id, username, browser,
                  url, download_path, start_time, end_time, total_bytes)
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-                ON CONFLICT (project, source, username, browser, url, download_path, start_time) WHERE source <> 'unknown://unknown'
+                ON CONFLICT (project_id, source, username, browser, url, download_path, start_time) WHERE source <> 'unknown://unknown'
                 DO UPDATE SET
                     url = EXCLUDED.url,
                     download_path = EXCLUDED.download_path,
@@ -185,5 +189,5 @@ async def _insert_history_downloads(
         logger.info("Inserted downloads into database", count=len(downloads_data))
 
     except Exception as e:
-        logger.exception("Error processing History downloads", error=str(e))
+        logger.exception("Error processing History downloads", error=type(e).__name__)
         raise

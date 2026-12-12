@@ -5,7 +5,6 @@ import asyncio
 import aiohttp
 import structlog
 from agents.settings import LlmSettings
-from common.log_safety import mask
 from common.settings import cached_settings
 from dapr.aio.clients import DaprClient
 
@@ -83,7 +82,7 @@ async def get_token_from_dapr() -> str | None:
 
         logger.info("No existing token found in Dapr state store")
     except Exception as e:
-        logger.exception(f"Unexpected error retrieving token from Dapr: {e}")
+        logger.exception(f"Unexpected error retrieving token from Dapr: {type(e).__name__}")
 
     return None
 
@@ -99,7 +98,7 @@ async def save_token_to_dapr(token: str) -> bool:
         return True
 
     except Exception as e:
-        logger.exception(f"Unexpected error saving token to Dapr: {e}")
+        logger.exception(f"Unexpected error saving token to Dapr: {type(e).__name__}")
 
     return False
 
@@ -122,7 +121,7 @@ async def validate_token(token: str) -> bool:
                     logger.error(f"Token validation failed: {response.status}")
 
     except (TimeoutError, aiohttp.ClientError) as e:
-        logger.exception(f"Token validation failed: {e}")
+        logger.exception(f"Token validation failed: {type(e).__name__}")
 
     return False
 
@@ -140,7 +139,6 @@ async def create_new_token() -> str | None:
                 "max_budget": MAX_BUDGET,
                 "budget_duration": BUDGET_DURATION,
             }
-            logger.info(f"create_payload: {create_payload}")
 
             async with session.post(
                 f"{LITELLM_API_URL}/user/new",
@@ -175,7 +173,7 @@ async def create_new_token() -> str | None:
                 logger.error(f"Failed to generate API key: {response.status}")
 
         except (TimeoutError, aiohttp.ClientError) as e:
-            logger.exception(f"Failed to create token: {e}")
+            logger.exception(f"Failed to create token: {type(e).__name__}")
 
     return None
 
@@ -204,7 +202,7 @@ async def litellm_startup() -> str:
             logger.info("Using existing token from Dapr state store")
             logger.info(f"User: {LLM_EMAIL}")
             logger.info(f"Budget: ${MAX_BUDGET}")
-            logger.info("LiteLLM token available", litellm_token=mask(existing_token))
+            logger.info("LiteLLM token available")
             return existing_token
         else:
             logger.warning("Existing token is invalid, creating new one...")
@@ -227,6 +225,6 @@ async def litellm_startup() -> str:
     logger.info("Budget-limited token provisioned successfully!")
     logger.info(f"User: {LLM_EMAIL}")
     logger.info(f"Budget: ${MAX_BUDGET}")
-    logger.info("LiteLLM token available", litellm_token=mask(new_token))
+    logger.info("LiteLLM token available")
 
     return new_token

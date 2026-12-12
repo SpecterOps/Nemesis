@@ -15,7 +15,7 @@
  * @property {number} depth
  * @property {string | null} batch_id
  * @property {string} started_by 'trigger', or the username of whoever started it
- * @property {string | null} project
+ * @property {string | null} project_id the id of the project it works in (null: none)
  * @property {string | null} object_id
  * @property {number | null} finding_id
  * @property {RunStatus} status

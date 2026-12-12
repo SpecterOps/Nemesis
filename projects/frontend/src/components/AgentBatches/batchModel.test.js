@@ -9,7 +9,7 @@ import {
 /** @param {Record<string, unknown>} [definition] @param {Record<string, unknown>} [more] */
 const view = (definition = {}, more = {}) => ({
   definition: { name: 'a', display_name: 'A', enabled: true, paused_reason: null, input_kind: 'object_id', ...definition },
-  effective: { write_policy: {}, write_permissions: ['transforms:Create'] },
+  effective: { write_policy: {}, write_permissions: ['files:AddTransform'] },
   status: { enabled: true, paused_reason: null, global_pause: null, runnable: true, dispatch: null },
   spend: null, runs: null, problems: null,
   ...more,
@@ -31,18 +31,18 @@ describe('agentChoices', () => {
       view({ name: 'paused' }, { status: { enabled: true, paused_reason: 'budget spent', global_pause: null, runnable: true, dispatch: null } }),
       view({ name: 'all' }, { status: { enabled: true, paused_reason: null, global_pause: 'maintenance', runnable: true, dispatch: null } }),
       view({ name: 'broken' }, { effective: null }),
-      view({ name: 'writer' }, { effective: { write_policy: {}, write_permissions: ['transforms:Create', 'tags:Create'] } }),
-      view({ name: 'runner', run_permission: 'agents:RunSpecial' }),
+      view({ name: 'writer' }, { effective: { write_policy: {}, write_permissions: ['files:AddTransform', 'files:Tag'] } }),
+      view({ name: 'runner', run_permission: 'assistants:RunTriage' }),
     ];
-    const can = (/** @type {string[]} */ ...names) => names.every((n) => n === 'transforms:Create');
+    const can = (/** @type {string[]} */ ...names) => names.every((n) => n === 'files:AddTransform');
     const byName = Object.fromEntries(agentChoices(views, 'object_id', can).map((c) => [c.name, c.reason]));
     assert.equal(byName.ok, null);
     assert.equal(byName.off, 'disabled');
     assert.equal(byName.paused, 'paused: budget spent');
     assert.match(String(byName.all), /all agents are paused/);
     assert.match(String(byName.broken), /can't run/);
-    assert.equal(byName.writer, 'you need tags:Create');
-    assert.equal(byName.runner, 'you need agents:RunSpecial');
+    assert.equal(byName.writer, 'you need files:Tag');
+    assert.equal(byName.runner, 'you need assistants:RunTriage');
   });
 });
 

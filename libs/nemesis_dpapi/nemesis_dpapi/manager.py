@@ -50,17 +50,17 @@ from .repositories import EncryptionFilter
 logger = getLogger(__name__)
 
 
-def require_project(project: str) -> str:
-    """Validate the project every DPAPI operation is scoped to; key material never crosses projects."""
-    if not isinstance(project, str) or not project.strip():
-        raise ValueError("A non-empty project is required for DPAPI operations")
-    return project
+def require_project(project_id: UUID) -> UUID:
+    """Validate the project id every DPAPI operation is scoped to; key material never crosses projects."""
+    if not isinstance(project_id, UUID):
+        raise ValueError("A project id (UUID) is required for DPAPI operations")
+    return project_id
 
 
 class DpapiManager(DpapiManagerProtocol):
     """Main DPAPI manager for handling masterkeys, backup keys, and blob decryption.
 
-    All key material is scoped to a project: every method takes a required ``project`` and only reads, writes or
+    All key material is scoped to a project: every method takes a required ``project_id`` and only reads, writes or
     decrypts with that project's keys.
     """
 
@@ -140,7 +140,7 @@ class DpapiManager(DpapiManagerProtocol):
         self,
         masterkey: MasterKey,
         *,
-        project: str,
+        project_id: UUID,
     ) -> None:
         """Add or update a project's masterkey (encrypted or plaintext).
 
@@ -152,15 +152,15 @@ class DpapiManager(DpapiManagerProtocol):
 
         Args:
             masterkey: MasterKey object to add or update
-            project: Project the masterkey belongs to
+            project_id: ID of the project the masterkey belongs to
 
         Raises:
-            ValueError: If plaintext_key and plaintext_key_sha1 don't match, or project is empty
+            ValueError: If plaintext_key and plaintext_key_sha1 don't match, or project_id is not a UUID
             WriteOnceViolationError: If a field already holds a different non-NULL value, or the record's known
                 masterkey_type differs from the new known type. For a plaintext disagreement that kept the stored
                 plaintext, ``plaintext_conflict`` describes both sides.
         """
-        require_project(project)
+        require_project(project_id)
         if not self._initialized:
             await self._initialize_storage()
 
@@ -181,18 +181,20 @@ class DpapiManager(DpapiManagerProtocol):
 
         # Merge with the stored record: NULL fields are filled from the new record, while two different non-NULL
         # values (or two different known masterkey types) are a write-once conflict.
-        existing_list = await self._masterkey_repo.get_masterkeys(guid=new_masterkey.guid, project=project)
+        existing_list = await self._masterkey_repo.get_masterkeys(guid=new_masterkey.guid, project_id=project_id)
         existing = existing_list[0] if existing_list else None
         plaintext_replaced = False
         if existing is not None:
             new_masterkey, conflicts, plaintext_conflict = merge_masterkey(existing, new_masterkey)
             if plaintext_conflict is not None:
                 plaintext_replaced = plaintext_conflict.replaced
+                conflict = plaintext_conflict.describe()
                 logger.error(
-                    "Conflicting plaintexts for DPAPI masterkey %s in project %r: %s",
-                    plaintext_conflict.guid,
-                    project,
-                    plaintext_conflict.describe(),
+                    "Conflicting plaintexts for DPAPI masterkey %s: existing source %s, new source %s, %s",
+                    conflict["masterkey_guid"],
+                    conflict["existing_source"],
+                    conflict["new_source"],
+                    conflict["resolution"],
                 )
             if conflicts:
                 raise WriteOnceViolationError("masterkey", str(new_masterkey.guid), conflicts, plaintext_conflict)
@@ -200,7 +202,7 @@ class DpapiManager(DpapiManagerProtocol):
                 return  # Nothing new (e.g. the same masterkey file ingested again)
 
         # Call repository to perform the upsert (repository layer also enforces write-once at SQL level)
-        await self._masterkey_repo.upsert_masterkey(new_masterkey, project=project)
+        await self._masterkey_repo.upsert_masterkey(new_masterkey, project_id=project_id)
 
         # Publish appropriate event based on what was added. A replaced plaintext is a new key for the GUID, so
         # data that failed to decrypt with the old one is retried.
@@ -211,21 +213,21 @@ class DpapiManager(DpapiManagerProtocol):
         )
         if new_masterkey.is_decrypted and (not had_plaintext or plaintext_replaced):
             await self._publisher.publish_event(
-                NewPlaintextMasterKeyEvent(project=project, masterkey_guid=new_masterkey.guid)
+                NewPlaintextMasterKeyEvent(project_id=project_id, masterkey_guid=new_masterkey.guid)
             )
         if (
             not new_masterkey.is_decrypted
             and (new_masterkey.encrypted_key_usercred or new_masterkey.encrypted_key_backup)
         ) or (new_masterkey.is_decrypted and not new_masterkey.plaintext_verified and gained_usercred):
             await self._publisher.publish_event(
-                NewEncryptedMasterKeyEvent(project=project, masterkey_guid=new_masterkey.guid)
+                NewEncryptedMasterKeyEvent(project_id=project_id, masterkey_guid=new_masterkey.guid)
             )
 
     async def get_masterkeys(
         self,
         guid: UUID | None = None,
         *,
-        project: str,
+        project_id: UUID,
         encryption_filter: EncryptionFilter = EncryptionFilter.ALL,
         backup_key_guid: UUID | None = None,
         masterkey_type: list[MasterKeyType] | None = None,
@@ -242,18 +244,18 @@ class DpapiManager(DpapiManagerProtocol):
         Returns:
             A list of MasterKeys (empty list if no matches)
         """
-        require_project(project)
+        require_project(project_id)
         if not self._initialized:
             await self._initialize_storage()
         return await self._masterkey_repo.get_masterkeys(
             guid,
-            project=project,
+            project_id=project_id,
             encryption_filter=encryption_filter,
             backup_key_guid=backup_key_guid,
             masterkey_type=masterkey_type,
         )
 
-    async def upsert_domain_backup_key(self, backup_key: DomainBackupKey, *, project: str) -> int:
+    async def upsert_domain_backup_key(self, backup_key: DomainBackupKey, *, project_id: UUID) -> int:
         """Add or update a project's domain backup key and decrypt the project's compatible masterkeys.
 
         Re-submitting a stored key merges into it: the key data must match, and a domain controller is kept once
@@ -261,16 +263,16 @@ class DpapiManager(DpapiManagerProtocol):
 
         Args:
             backup_key: Domain backup key to add or update
-            project: Project the backup key belongs to
+            project_id: ID of the project the backup key belongs to
 
         Returns:
             The ID of the inserted or updated backup key
 
         Raises:
-            ValueError: If domain_controller is an empty string, or project is empty
+            ValueError: If domain_controller is an empty string, or project_id is not a UUID
             WriteOnceViolationError: If attempting to modify fields that already have values
         """
-        require_project(project)
+        require_project(project_id)
         if not self._initialized:
             await self._initialize_storage()
 
@@ -278,20 +280,22 @@ class DpapiManager(DpapiManagerProtocol):
         validate_no_empty_string(backup_key.domain_controller, "domain_controller")
 
         # Merge with the stored record: the key data must match, a missing domain controller never conflicts
-        existing_list = await self._backup_key_repo.get_backup_keys(guid=backup_key.guid, project=project)
+        existing_list = await self._backup_key_repo.get_backup_keys(guid=backup_key.guid, project_id=project_id)
         if existing_list:
             backup_key, conflicts = merge_backup_key(existing_list[0], backup_key)
             if conflicts:
                 raise WriteOnceViolationError("backup_key", str(backup_key.guid), conflicts)
 
         # Call repository to perform the upsert (repository layer also enforces write-once at SQL level)
-        backup_key_id = await self._backup_key_repo.upsert_backup_key(backup_key, project=project)
+        backup_key_id = await self._backup_key_repo.upsert_backup_key(backup_key, project_id=project_id)
 
-        await self._publisher.publish_event(NewDomainBackupKeyEvent(project=project, backup_key_guid=backup_key.guid))
+        await self._publisher.publish_event(
+            NewDomainBackupKeyEvent(project_id=project_id, backup_key_guid=backup_key.guid)
+        )
 
         return backup_key_id
 
-    async def get_backup_keys(self, guid: UUID | None = None, *, project: str) -> list[DomainBackupKey]:
+    async def get_backup_keys(self, guid: UUID | None = None, *, project_id: UUID) -> list[DomainBackupKey]:
         """Retrieve a project's domain backup key(s).
 
         Args:
@@ -301,39 +305,39 @@ class DpapiManager(DpapiManagerProtocol):
         Returns:
             A list of DomainBackupKey objects (empty list if no matches)
         """
-        require_project(project)
+        require_project(project_id)
         if not self._initialized:
             await self._initialize_storage()
 
-        return await self._backup_key_repo.get_backup_keys(guid, project=project)
+        return await self._backup_key_repo.get_backup_keys(guid, project_id=project_id)
 
-    async def upsert_system_credential(self, cred: DpapiSystemCredential, *, project: str) -> None:
+    async def upsert_system_credential(self, cred: DpapiSystemCredential, *, project_id: UUID) -> None:
         """Add or update a project's DPAPI system credential.
 
         Args:
             cred: DPAPI system credential to add or update
-            project: Project the credential belongs to
+            project_id: ID of the project the credential belongs to
         """
-        require_project(project)
+        require_project(project_id)
         if not self._initialized:
             await self._initialize_storage()
 
-        await self._dpapi_system_cred_repo.upsert_credential(cred, project=project)
-        await self._publisher.publish_event(NewDpapiSystemCredentialEvent(project=project, credential=cred))
+        await self._dpapi_system_cred_repo.upsert_credential(cred, project_id=project_id)
+        await self._publisher.publish_event(NewDpapiSystemCredentialEvent(project_id=project_id, credential=cred))
 
-    async def get_system_credentials(self, *, project: str) -> list[DpapiSystemCredential]:
+    async def get_system_credentials(self, *, project_id: UUID) -> list[DpapiSystemCredential]:
         """Retrieve all of a project's DPAPI system credentials.
 
         Returns:
             A list of DpapiSystemCredential objects (empty list if no matches)
         """
-        require_project(project)
+        require_project(project_id)
         if not self._initialized:
             await self._initialize_storage()
 
-        return await self._dpapi_system_cred_repo.get_all_credentials(project=project)
+        return await self._dpapi_system_cred_repo.get_all_credentials(project_id=project_id)
 
-    async def decrypt_blob(self, blob: Blob, entropy: bytes | None = None, *, project: str) -> bytes:
+    async def decrypt_blob(self, blob: Blob, entropy: bytes | None = None, *, project_id: UUID) -> bytes:
         """Decrypt a DPAPI blob using the project's masterkeys.
 
         Args:
@@ -349,12 +353,12 @@ class DpapiManager(DpapiManagerProtocol):
             MasterKeyNotDecryptedError: If masterkey exists but is not decrypted
             DPAPIBlobDecryptionError: If blob decryption fails
         """
-        require_project(project)
+        require_project(project_id)
         if not self._initialized:
             await self._initialize_storage()
 
         # Find the required masterkey
-        masterkeys = await self._masterkey_repo.get_masterkeys(guid=blob.masterkey_guid, project=project)
+        masterkeys = await self._masterkey_repo.get_masterkeys(guid=blob.masterkey_guid, project_id=project_id)
         if not masterkeys:
             raise MasterKeyNotFoundError(blob.masterkey_guid)
 

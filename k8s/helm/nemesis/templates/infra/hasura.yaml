@@ -58,7 +58,7 @@ spec:
                   name: nemesis-secrets
                   key: HASURA_DATABASE_URL
             # No console: it needs the admin secret, which also works on the public GraphQL endpoint and never expires,
-            # so nobody but the services may hold it
+            # so only Hasura holds it: no service uses it
             - name: HASURA_GRAPHQL_ENABLE_CONSOLE
               value: "false"
             - name: HASURA_GRAPHQL_ADMIN_SECRET
@@ -74,7 +74,7 @@ spec:
               value: {{ .Values.hasura.logLevel | quote }}
             # A request without the admin secret is a user's: Hasura asks web-api who it is (forwarding the
             # request's Authorization header) and refuses it without a valid token. Every user gets the role
-            # `user` from the Hasura metadata, which shows only their projects; services use the admin secret
+            # `user` from the Hasura metadata, which shows only their projects
             - name: HASURA_GRAPHQL_AUTH_HOOK
               value: "http://web-api:{{ .Values.webApi.port }}/auth/hasura"
             - name: HASURA_GRAPHQL_AUTH_HOOK_MODE
@@ -86,8 +86,10 @@ spec:
             # The UI reaches Hasura from the same origin (/hasura) or server-side: no CORS for other sites
             - name: HASURA_GRAPHQL_DISABLE_CORS
               value: "true"
+            # No query-log, http-log or websocket-log: they hold GraphQL operations with their variables (file
+            # names, search terms), the latter two for failed requests (docs/data_lifecycle.md)
             - name: HASURA_GRAPHQL_ENABLED_LOG_TYPES
-              value: "startup, http-log, webhook-log, websocket-log, query-log"
+              value: "startup, webhook-log"
           volumeMounts:
             - name: metadata
               mountPath: /hasura-metadata

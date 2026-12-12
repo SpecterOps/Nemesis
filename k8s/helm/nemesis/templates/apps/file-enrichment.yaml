@@ -18,7 +18,7 @@ spec:
       labels:
         {{- include "nemesis.selectorLabels" (dict "name" "file-enrichment" "context" .) | nindent 8 }}
       annotations:
-        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.fileEnrichment.dapr.appId "appPort" (toString .Values.fileEnrichment.port) "config" .Values.fileEnrichment.dapr.config "sidecarImage" .Values.dapr.sidecarImage "maxRequestSizeMB" "1024" "logLevel" .Values.fileEnrichment.dapr.logLevel) | nindent 8 }}
+        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.fileEnrichment.dapr.appId "appPort" (toString .Values.fileEnrichment.port) "config" .Values.fileEnrichment.dapr.config "sidecarImage" .Values.dapr.sidecarImage "appTokenSecret" "nemesis-file-enrichment-app-token" "maxRequestSizeMB" "1024" "logLevel" .Values.fileEnrichment.dapr.logLevel) | nindent 8 }}
         prometheus.io/scrape: "true"
         prometheus.io/port: {{ .Values.fileEnrichment.port | quote }}
         prometheus.io/path: "/metrics"
@@ -51,6 +51,12 @@ spec:
             - name: DAPR_GRPC_PORT
               value: "50001"
             {{- include "nemesis.daprApiTokenEnv" . | nindent 12 }}
+            # What the sidecar presents on the calls it makes to this app (dapr.io/app-token-secret)
+            - name: APP_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: nemesis-file-enrichment-app-token
+                  key: token
             - name: DAPR_HTTP_PORT
               value: "3500"
             - name: LOG_LEVEL
@@ -69,6 +75,8 @@ spec:
               value: {{ .Values.fileEnrichment.env.moduleTimeoutSeconds | quote }}
             - name: ENRICHMENT_MODULE_WORKERS
               value: {{ .Values.fileEnrichment.env.moduleWorkers | quote }}
+            - name: YARA_RULESET_CHECK_SECONDS
+              value: {{ .Values.fileEnrichment.env.yaraRulesetCheckSeconds | quote }}
             - name: MAX_PARALLEL_WORKFLOWS
               value: {{ .Values.fileEnrichment.env.maxParallelWorkflows | quote }}
             - name: MAX_WORKFLOW_EXECUTION_TIME
@@ -92,11 +100,6 @@ spec:
             {{- include "nemesis.postgresEnv" . | nindent 12 }}
             {{- include "nemesis.s3Env" (dict "context" . "service" "file-enrichment") | nindent 12 }}
             {{- include "nemesis.rabbitmqEnv" . | nindent 12 }}
-            - name: HASURA_ADMIN_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: nemesis-secrets
-                  key: HASURA_ADMIN_SECRET
           readinessProbe:
             httpGet:
               path: /healthz

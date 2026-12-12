@@ -1,7 +1,7 @@
 """Every stored file has a source; an omitted one becomes unknown://unknown, which is never correlated."""
 
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -9,6 +9,7 @@ import pytest
 from common import data_issues
 from common.models import File
 from common.models2.api import UNKNOWN_SOURCE, FileMetadata, is_known_source
+from common.projects import EXAMPLE_PROJECT_ID
 from pydantic import ValidationError
 
 REPO = Path(__file__).resolve().parents[3]
@@ -24,7 +25,7 @@ def issues(monkeypatch):
 
 def metadata(**overrides) -> FileMetadata:
     now = datetime.now(UTC)
-    fields = {"agent_id": "a", "project": "p", "path": "/x", "timestamp": now, "expiration": now + timedelta(days=1)}
+    fields = {"agent_id": "a", "project_id": str(EXAMPLE_PROJECT_ID), "path": "/x", "timestamp": now}
     return FileMetadata(**(fields | overrides))
 
 
@@ -55,10 +56,9 @@ def test_file_requires_non_blank_source(value):
     fields = {
         "object_id": uuid4(),
         "agent_id": "a",
-        "project": "p",
+        "project_id": str(EXAMPLE_PROJECT_ID),
         "path": "/x",
         "timestamp": now,
-        "expiration": now + timedelta(days=1),
     }
     with pytest.raises(ValidationError):
         File(**fields)  # missing
@@ -71,7 +71,11 @@ def test_defaulted_source_is_logged_when_file_is_created(issues):
     file = File.from_file_metadata(metadata(), object_id)
     assert file.source == UNKNOWN_SOURCE
     assert issues == [
-        {"kind": "source_defaulted", "field": "files.source", "object_id": str(object_id), "source": UNKNOWN_SOURCE}
+        {
+            "kind": "source_defaulted",
+            "field": "files.source",
+            "object_id": str(object_id),
+        }  # the source (a host name) is not logged
     ]
 
 
@@ -121,9 +125,9 @@ def test_listings_and_linkings_never_hold_unknown_source(table):
     "table", ["chromium.history", "chromium.downloads", "chromium.state_keys", "chromium.logins", "chromium.cookies"]
 )
 def test_chromium_uniqueness_excludes_unknown_source(table):
-    assert "UNIQUE (project, source" not in table_body(table)
+    assert "UNIQUE (project_id, source" not in table_body(table)
     pattern = (
-        rf"CREATE UNIQUE INDEX IF NOT EXISTS \w+ ON {re.escape(table)} \(project, source[^)]*\)\n"
+        rf"CREATE UNIQUE INDEX IF NOT EXISTS \w+ ON {re.escape(table)} \(project_id, source[^)]*\)\n"
         rf"\s+(?:NULLS NOT DISTINCT )?WHERE source <> '{re.escape(UNKNOWN_SOURCE)}';"
     )
     assert re.search(pattern, SCHEMA), table

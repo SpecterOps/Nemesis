@@ -44,9 +44,9 @@ def clean_yara_rules(input_dir: str, output_file: str | None = None) -> None:
                         yara_x.compile(plyara_utils.rebuild_yara_rule(parsed_yara_rule))
                         yara_rule_definitions.append(parsed_yara_rule)
                     except Exception as e:
-                        print(f"Yara compile error in '{yara_file_path}': {e}")
+                        print(f"Yara compile error in '{yara_file_path}': {type(e).__name__}")
             except Exception as e:
-                print(f"Error parsing yara file '{yara_file_path}': {e}")
+                print(f"Error parsing yara file '{yara_file_path}': {type(e).__name__}")
         parser.clear()
 
     with open(output_file, "w") as f:
@@ -83,7 +83,7 @@ def main():
         clean_yara_rules(args.input_dir, args.output_file)
         return 0
     except Exception as e:
-        print(f"Error: {e}")
+        print(f"Error: {type(e).__name__}")
         return 1
 
 

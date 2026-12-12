@@ -153,13 +153,20 @@ expected = [
     ("seaweedfs", "file-enrichment", 8333), ("seaweedfs", "web-api", 8333), ("seaweedfs", "titus-scanner", 8333),
     ("seaweedfs", "dotnet-service", 8333),
     ("seaweedfs", "housekeeping", 8333), ("seaweedfs", "prometheus", 9324), ("seaweedfs", "web-api", 9324),
-    ("hasura", "alerting", 8080), ("hasura", "agents", 8080),
     # Dapr service invocation (internal gRPC)
     ("file-enrichment", "web-api", 50002), ("housekeeping", "web-api", 50002), ("alerting", "web-api", 50002),
     ("agents", "web-api", 50002), ("agents", "alerting", 50002),
     ("gotenberg", "web-api", 50002), ("gotenberg", "file-enrichment", 50002),
-    ("gotenberg", "document-conversion", 50002), ("gotenberg", "agents", 50002),
+    ("gotenberg", "document-conversion", 50002),
     ("file-enrichment", "file-enrichment", 50002), ("document-conversion", "document-conversion", 50002),
+    # Object keys: every service that reads or writes objects asks web-api
+    ("web-api", "file-enrichment", 50002), ("web-api", "document-conversion", 50002),
+    ("web-api", "decompiler-service", 50002), ("web-api", "agents", 50002), ("web-api", "titus-scanner", 50002),
+    ("web-api", "dotnet-service", 50002),
+    # Project expunge: housekeeping calls every service that holds workflows or scratch files
+    ("web-api", "housekeeping", 50002), ("file-enrichment", "housekeeping", 50002),
+    ("document-conversion", "housekeeping", 50002), ("decompiler-service", "housekeeping", 50002),
+    ("agents", "housekeeping", 50002),
     # observability
     ("file-enrichment", "prometheus", 9090), ("gotenberg", "prometheus", 9464), ("file-enrichment", "prometheus", 8001),
     ("otel-collector", "file-enrichment", 4317), ("otel-collector", "gotenberg", 4317), ("tempo", "otel-collector", 4317),
@@ -177,7 +184,9 @@ forbidden = [
     ("pgbouncer", "gotenberg", 5432), ("rabbitmq", "gotenberg", 5672),
     ("seaweedfs", "gotenberg", 8333), ("seaweedfs", "loki", 8333), ("seaweedfs", "web-api", 9333), ("seaweedfs", "web-api", 8080),
     ("seaweedfs", "web-api", 8888), ("hasura", "file-enrichment", 8080), ("hasura", "gotenberg", 8080),
-    ("web-api", "gotenberg", 50002), ("agents", "file-enrichment", 50002), ("web-api", "document-conversion", 50002),
+    ("hasura", "agents", 8080), ("hasura", "alerting", 8080), ("hasura", "web-api", 8080),
+    ("web-api", "gotenberg", 50002), ("agents", "file-enrichment", 50002), ("web-api", "alerting", 50002),
+    ("housekeeping", "file-enrichment", 50002), ("alerting", "housekeeping", 50002),
     ("file-enrichment", "web-api", 8001), ("litellm", "file-enrichment", 4000), ("postgres", TRAEFIK, 5432),
 ]
 for target, src, port in forbidden:
@@ -281,13 +290,14 @@ check("agents: only the connectors proxy URL (the connectors role)",
       env_of("agents")["CONNECTORS_PROXY_URL"]["valueFrom"]["secretKeyRef"] == {"name": "nemesis-egress-proxy", "key": "connectors-url"})
 check("web-api: the key that encrypts the connectors' credentials comes from nemesis-secrets",
       web_env["NEMESIS_SECRETS_KEY"]["valueFrom"]["secretKeyRef"] == {"name": "nemesis-secrets", "key": "NEMESIS_SECRETS_KEY"})
-check("web-api: single sign-on is off by default, with every setting passed",
+check("web-api: single sign-on is off by default, with every setting passed and no group-to-role map",
       {k: web_env[k]["value"] for k in ("OIDC_ISSUER_URL", "OIDC_CLIENT_ID", "OIDC_DISPLAY_NAME", "OIDC_SCOPES", "OIDC_GROUPS_CLAIM",
-                                        "OIDC_GROUP_ROLE_MAP", "OIDC_REQUIRED_GROUP", "OIDC_AUTO_PROVISION",
+                                        "OIDC_REQUIRED_GROUP", "OIDC_AUTO_PROVISION", "OIDC_DEFAULT_ROLE",
                                         "OIDC_ACCEPT_ACCESS_TOKENS", "OIDC_API_AUDIENCE")}
       == {"OIDC_ISSUER_URL": "", "OIDC_CLIENT_ID": "", "OIDC_DISPLAY_NAME": "single sign-on", "OIDC_SCOPES": "openid profile email",
-          "OIDC_GROUPS_CLAIM": "groups", "OIDC_GROUP_ROLE_MAP": "", "OIDC_REQUIRED_GROUP": "", "OIDC_AUTO_PROVISION": "true",
-          "OIDC_ACCEPT_ACCESS_TOKENS": "false", "OIDC_API_AUDIENCE": "nemesis-api"})
+          "OIDC_GROUPS_CLAIM": "groups", "OIDC_REQUIRED_GROUP": "", "OIDC_AUTO_PROVISION": "true", "OIDC_DEFAULT_ROLE": "",
+          "OIDC_ACCEPT_ACCESS_TOKENS": "false", "OIDC_API_AUDIENCE": "nemesis-api"}
+      and "OIDC_GROUP_ROLE_MAP" not in web_env)
 check("web-api: the client secret comes from nemesis-secrets",
       web_env["OIDC_CLIENT_SECRET"]["valueFrom"]["secretKeyRef"] == {"name": "nemesis-secrets", "key": "OIDC_CLIENT_SECRET"})
 check("web-api: links and the redirect URI use the deployment's URL", web_env["NEMESIS_URL"]["value"].endswith("/"))

@@ -22,8 +22,10 @@ service account (**Settings > Accounts**), give it only the projects it needs, a
 (`infra/traefik/certs/server.crt` in the deployment's checkout) rather than turning verification off: without
 verification, anyone on the network path can read the token.
 
-**The project.** Without a project named, a request reaches every project you can reach. To work in one, send its
-name in the `X-Nemesis-Project` header (URL-encoded); both APIs then read and write only that project.
+**The project.** Projects are identified by their id (a UUID); the name is a label that can change. Find a
+project's id by its name with `GET /api/projects?name=<name>` (case-insensitive). Without a project named, a request
+reaches every project you can reach. To work in one, send its id in the `X-Nemesis-Project` header (a malformed id
+is a 400); both APIs then read and write only that project.
 
 ## The REST API
 
@@ -45,11 +47,14 @@ nemesis = httpx.Client(
 
 # Who am I, and what may I do?
 me = nemesis.get("/auth/me").raise_for_status().json()
-print(me["username"], me["role"], me["permissions"])
+print(me["username"], me["roles"], me["permissions"])
 
-# Upload a file into a project
+# The project's id, from its name
+(project,) = nemesis.get("/projects", params={"name": "acme-2026"}).raise_for_status().json()
+
+# Upload a file into it
 with open("loot/unattend.xml", "rb") as f:
-    metadata = {"agent_id": "my-script", "project": "acme-2026", "path": "C:/Windows/Panther/unattend.xml"}
+    metadata = {"agent_id": "my-script", "project_id": project["id"], "path": "C:/Windows/Panther/unattend.xml"}
     uploaded = nemesis.post("/files", files={"file": f}, data={"metadata": json.dumps(metadata)}).raise_for_status()
 print(uploaded.json()["object_id"])
 ```
@@ -70,7 +75,10 @@ from gql.transport.requests import RequestsHTTPTransport
 
 transport = RequestsHTTPTransport(
     url=f"{os.environ['NEMESIS_URL']}/hasura/v1/graphql",
-    headers={"Authorization": f"Bearer {os.environ['NEMESIS_API_TOKEN']}", "X-Nemesis-Project": "acme-2026"},
+    headers={
+        "Authorization": f"Bearer {os.environ['NEMESIS_API_TOKEN']}",
+        "X-Nemesis-Project": os.environ["NEMESIS_PROJECT_ID"],  # the project's id
+    },
     verify="server.crt",
 )
 # Hasura rejects the includeDeprecated introspection argument that gql 4 sends by default

@@ -2,7 +2,7 @@
 # agent_definitions takes this file at every start; an edited one is kept.
 display_name: Text Summarizer
 description: Creates concise summaries of text content using LLM analysis
-run_permission: agents:Run
+run_permission: assistants:RunAnalysis
 input_kind: object_id
 input_builder: file_text
 output_schema:

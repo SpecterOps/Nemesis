@@ -1,13 +1,16 @@
 """Which MCP tools a caller may see and call, and what happens to a write (the permissions are listed in docs/mcp.md).
 
 Every tool needs the existing Nemesis permission its REST route or Hasura permission uses, so MCP never grants more
-than the rest of the product. A tool the caller lacks a permission for is left out of `tools/list` and refused if
-called anyway (server.py does both, from this table).
+than the rest of the product. A tool the caller holds the permission for in no project is left out of `tools/list`
+and refused if called anyway (server.py does both, from this table). Permissions are held per project, through
+grants (with the tool switched on there): a read reaches the projects where the caller holds it, a write the one
+project it names, where the caller must hold it (actions.check_project).
 
 Writes go through two decision points, in this order:
 
-- permission (TOOLS, may_call): may this caller make this write at all? Row-level security then decides whether the
-  objects it names are in the caller's projects (the write tool looks them up as the caller);
+- permission (TOOLS, may_call, then actions.check_project in the call's project): may this caller make this write?
+  Row-level security decides whether the objects it names are in the caller's projects (the write tool looks them
+  up as the caller);
 - policy (resolve): for a write the caller may make, `auto` (run it now), `approve` (queue it for a person) or `deny`
   (refuse it). A policy can hold back a write the caller may make; it never allows one the caller may not.
 
@@ -38,8 +41,8 @@ class Policy(StrEnum):
 
 @dataclass(frozen=True)
 class ToolPolicy:
-    """What calling a tool takes: every permission in PERMISSIONS (none: any signed-in caller). WITH_WRITES: the tool exists only while
-    write tools are enabled (MCP_ENABLE_WRITE_TOOLS), like the write tools themselves (get_action)."""
+    """What calling a tool takes: every permission in PERMISSIONS (none: any signed-in caller). WITH_WRITES: the tool
+    exists only while write tools are enabled (MCP_ENABLE_WRITE_TOOLS), like the write tools themselves (get_action)."""
 
     kind: ToolKind
     permissions: frozenset[Permission]
@@ -58,35 +61,34 @@ def _write(permission: Permission) -> ToolPolicy:
 
 
 # A tool can only be registered once it has an entry here (server.py), so a tool can't ship without stating
-# who may call it. Finer checks inside a tool (findings sections, the credential kinds of search_extracted_data)
-# are the tool's own.
+# who may call it. Each tool needs the permission its REST route or GraphQL table needs (docs/mcp.md):
+# - a read tool is listed and callable while the caller holds its permissions in at least one project; what it reads
+#   spans every project where they do, row-level security keeping each row to its own project and permission;
+# - a write tool likewise, and each call then needs the permission in the one project it writes to
+#   (actions.check_project).
+# Finer checks inside a tool (findings sections, the credential kinds of search_extracted_data) are the tool's own.
 TOOLS: dict[str, ToolPolicy] = {
-    "get_overview": _read(Permission.FILES_READ),
-    "get_reference": _read(Permission.FILES_READ),
-    "browse": _read(Permission.FILES_READ),
-    "search_files": _read(Permission.FILES_READ),
-    "search_content": _read(Permission.FILES_READ),
-    "get_file": _read(Permission.FILES_READ),
-    "read_file": _read(Permission.FILES_READ),
-    "get_enrichment": _read(Permission.FILES_READ),
-    "search_findings": _read(Permission.FINDINGS_READ),
-    "get_finding": _read(Permission.FINDINGS_READ),
-    "search_extracted_data": _read(Permission.FILES_READ),
+    "get_overview": _read(Permission.FILES_LIST),
+    "get_reference": _read(Permission.FILES_LIST),
+    "browse": _read(Permission.FILES_LIST),
+    "search_files": _read(Permission.FILES_LIST),
+    "search_content": _read(Permission.FILES_VIEW),  # files' text, as the document search
+    "get_file": _read(Permission.FILES_LIST),  # its enrichments and transforms only where files:View is held (RLS)
+    "read_file": _read(Permission.FILES_VIEW),  # a file's content, as GET /files/{object_id}
+    "get_enrichment": _read(Permission.FILES_VIEW),
+    "search_findings": _read(Permission.FINDINGS_LIST),
+    "get_finding": _read(Permission.FINDINGS_VIEW),
+    "search_extracted_data": _read(Permission.FILES_VIEW),
     # Any signed-in caller, for its own actions only (actions.py); there are no actions without write tools
     "get_action": ToolPolicy(ToolKind.READ, frozenset(), with_writes=True),
     "create_finding": _write(Permission.FINDINGS_CREATE),
     "triage_finding": _write(Permission.FINDINGS_TRIAGE),
-    "tag_file": _write(Permission.FILES_ANNOTATE),
-    "add_transform": _write(Permission.TRANSFORMS_CREATE),
-    "run_enrichment": _write(Permission.ENRICHMENTS_RUN),  # as POST /enrichments/{enrichment_name}
-    "submit_dpapi_credential": _write(Permission.CREDENTIALS_SUBMIT),  # as POST /dpapi/credentials
-    "start_decompile": _write(Permission.ENRICHMENTS_RUN),  # as POST /decompile
+    "tag_file": _write(Permission.FILES_TAG),
+    "add_transform": _write(Permission.FILES_ADD_TRANSFORM),
+    "run_enrichment": _write(Permission.FILES_RUN_ENRICHMENT),  # as POST /enrichments/{enrichment_name}
+    "submit_dpapi_credential": _write(Permission.CREDENTIALS_SUBMIT_DPAPI),  # as POST /dpapi/credentials
+    "start_decompile": _write(Permission.FILES_RUN_ENRICHMENT),  # as POST /decompile
 }
-
-# The write tools' entries, added to TOOLS as each tool is built (one permission each):
-#   triage_finding: findings:Triage     tag_file: files:Annotate     add_transform: transforms:Create
-#   create_finding: findings:Create     run_enrichment, start_decompile: enrichments:Run
-#   submit_dpapi_credential: credentials:Submit     run_agent: agents:Run
 
 # What an outside client's write does under MCP_EXTERNAL_WRITE_POLICY=default, per tool. The rule for a new write
 # tool: `auto` only if it is additive (it hides and overwrites nothing an analyst sees), starts no work and spends

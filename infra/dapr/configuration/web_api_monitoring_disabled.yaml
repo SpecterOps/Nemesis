@@ -28,10 +28,68 @@ spec:
           - RABBITMQ_PASSWORD
   # Service invocation of web-api is refused unless the caller's certificate (Sentry, mTLS) names one of these
   # app IDs (k8s/helm/nemesis/templates/_helpers.tpl nemesis.daprInvokeCallers lists the same). Workflow and
-  # actor calls are not affected.
+  # actor calls are not affected. A caller listed with operations may call only those routes (other services fetch
+  # object keys from web-api; housekeeping asks each service to drop an expunged project's data).
   accessControl:
     defaultAction: deny
     trustDomain: public
+    policies:
+      - appId: agents
+        defaultAction: deny
+        trustDomain: public
+        namespace: default
+        operations:
+          - name: /internal/object-keys
+            httpVerb: ["POST"]
+            action: allow
+      - appId: decompiler-service
+        defaultAction: deny
+        trustDomain: public
+        namespace: default
+        operations:
+          - name: /internal/object-keys
+            httpVerb: ["POST"]
+            action: allow
+      - appId: document-conversion
+        defaultAction: deny
+        trustDomain: public
+        namespace: default
+        operations:
+          - name: /internal/object-keys
+            httpVerb: ["POST"]
+            action: allow
+      - appId: dotnet-service
+        defaultAction: deny
+        trustDomain: public
+        namespace: default
+        operations:
+          - name: /internal/object-keys
+            httpVerb: ["POST"]
+            action: allow
+      - appId: file-enrichment
+        defaultAction: deny
+        trustDomain: public
+        namespace: default
+        operations:
+          - name: /internal/object-keys
+            httpVerb: ["POST"]
+            action: allow
+      - appId: titus-scanner
+        defaultAction: deny
+        trustDomain: public
+        namespace: default
+        operations:
+          - name: /internal/object-keys
+            httpVerb: ["POST"]
+            action: allow
+      - appId: housekeeping
+        defaultAction: deny
+        trustDomain: public
+        namespace: default
+        operations:
+          - name: /internal/projects/expunge
+            httpVerb: ["POST"]
+            action: allow
   metric:
     enabled: true
     http:

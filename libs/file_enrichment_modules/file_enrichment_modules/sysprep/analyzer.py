@@ -74,7 +74,9 @@ rule Windows_Unattended_Answer_File {
         else:
             # Fallback to downloading the file itself
             num_bytes = file_enriched.size if file_enriched.size < self.size_limit else self.size_limit
-            file_bytes = await self.storage.download_bytes(file_enriched.object_id, length=num_bytes)
+            file_bytes = await self.storage.download_bytes(
+                file_enriched.object_id, length=num_bytes, project_id=file_enriched.project_id
+            )
 
         should_run = len(self.yara_rule.scan(file_bytes).matching_rules) > 0
         return should_run
@@ -249,7 +251,7 @@ rule Windows_Unattended_Answer_File {
                 tmp_display_file.write(display)
                 tmp_display_file.flush()
 
-                object_id = await self.storage.upload_file(tmp_display_file.name)
+                object_id = await self.storage.upload_file(tmp_display_file.name, project_id=file_enriched.project_id)
 
                 displayable_parsed = Transform(
                     type="displayable_parsed",
@@ -265,7 +267,7 @@ rule Windows_Unattended_Answer_File {
             return enrichment_result
 
         except Exception:
-            logger.exception(message=f"Error analyzing sysprep config for {file_enriched.file_name}")
+            logger.exception("Error analyzing sysprep config", object_id=file_enriched.object_id)
             return None
 
     async def process(self, object_id: UUID, file_path: str | None = None) -> EnrichmentResult | None:
@@ -285,7 +287,9 @@ rule Windows_Unattended_Answer_File {
             if file_path:
                 return await self._analyze_sysprep(file_path, file_enriched)
             else:
-                async with self.storage.download(file_enriched.object_id) as temp_file:
+                async with self.storage.download(
+                    file_enriched.object_id, project_id=file_enriched.project_id
+                ) as temp_file:
                     return await self._analyze_sysprep(temp_file.name, file_enriched)
 
         except Exception:

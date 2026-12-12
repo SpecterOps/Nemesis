@@ -233,7 +233,6 @@ CONTAINER_ONLY: dict[str, str] = {
     "DAPR_LOG_LEVEL": "the Dapr sidecar's",
     "OMP_THREAD_LIMIT": "Tesseract (OCR) threads",
     "TIKA_USE_OCR": "selects the Tika config file",
-    "HASURA_ADMIN_SECRET": "secret (read from Dapr's secret store)",
     **dict.fromkeys(
         (
             "POSTGRES_USER",

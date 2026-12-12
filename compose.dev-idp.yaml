@@ -19,8 +19,9 @@ services:
       - NEMESIS_ALLOW_HTTP_AUTH=true
       # The realm adds the audience nemesis-api to its access tokens: accept them as API credentials
       - OIDC_ACCEPT_ACCESS_TOKENS=true
-      # The realm's groups; the first entry with a group the user is in gives the role
-      - 'OIDC_GROUP_ROLE_MAP={"nemesis-admins": "Admin", "nemesis-managers": "Manager", "nemesis-operators": "Operator"}'
+      # Everyone the realm signs in starts as an Operator. More (Admin, Pm) comes from groups in Nemesis that follow the
+      # realm's groups and hold those system roles (infra/keycloak/README.md)
+      - OIDC_DEFAULT_ROLE=Operator
 
 networks:
   dev-idp:

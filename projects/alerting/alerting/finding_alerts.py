@@ -2,11 +2,11 @@
 
 file_enrichment claims each new finding once (findings.alerted_at) and publishes a FindingAlert; this module turns it
 into the Alert the Apprise path sends, unless the agents service (LLM triage) is up and handles that category (triage
-then alerts through the findings_triage_history subscription).
+then alerts once the triage result is in: build_triage_alert, from alerting.claim_triaged_findings).
 
 When a person cancels a finding's triage run, no triage row comes: the agents service publishes FindingTriageCancelled
-instead, and alerting sends the alert it held, as an untriaged finding (`load_untriaged_finding`), once per finding
-(`ReleasedFindings`).
+instead, and alerting sends the alert it held, as an untriaged finding (`load_untriaged_finding`, from
+alerting.untriaged_finding), once per finding (`ReleasedFindings`).
 """
 
 import asyncio
@@ -14,9 +14,9 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable
 from typing import Any
-from uuid import UUID
 
 import aiohttp
+from alerting.database import untriaged_finding
 from common.dapr_auth import dapr_api_headers
 from common.finding_alert import finding_alert
 from common.helpers import sanitize_file_path
@@ -62,6 +62,32 @@ def build_finding_alert(finding: FindingAlert, nemesis_url: str, note: str | Non
     )
 
 
+def build_triage_alert(triage: dict[str, Any], nemesis_url: str) -> Alert:
+    """The alert for a finding LLM triage has decided on: a row of alerting.claim_triaged_findings(). `nemesis_url`
+    ends with "/"."""
+    category, severity, file_path = triage["category"], triage["severity"], triage["file_path"]
+    lines = []
+    if category and severity is not None:
+        lines.append(f"- *Category:* {category} / *Severity:* {severity}")
+    if file_path:
+        lines.append(f"- *File Path:* {sanitize_file_path(file_path)}")
+    if triage["confidence"] is not None:
+        lines.append(f"- *Triage Value:* {triage['value']} (*Confidence:* {triage['confidence']:.2f})")
+    object_id = triage["object_id"]
+    lines.append(
+        f"*<{nemesis_url}findings?object_id={object_id}|View Finding in Nemesis>* / "
+        f"*<{nemesis_url}files?object_id={object_id}|View File in Nemesis>*"
+    )
+    return Alert(
+        title=triage["finding_name"] or "Unknown Finding",
+        body="\n".join(lines),
+        service=triage["origin_name"],
+        category=category,
+        severity=severity,
+        file_path=file_path,
+    )
+
+
 async def probe_agents() -> bool:
     """Probe the agents service once via Dapr; True means LLM functionality is enabled."""
     dapr_port = load_settings(DaprSettings).dapr_http_port
@@ -73,7 +99,7 @@ async def probe_agents() -> bool:
             ) as response:
                 return response.status == 200
     except Exception as e:
-        logger.debug("Agents service not reachable", error=str(e))
+        logger.debug("Agents service not reachable", error=type(e).__name__)
         return False
 
 
@@ -136,57 +162,21 @@ async def left_to_llm_triage(finding: FindingAlert) -> bool:
 # --- a cancelled triage run hands its finding back ---
 
 TRIAGE_CANCELLED_NOTE = "LLM triage was cancelled"
-HASURA_URL = "http://hasura:8080/v1/graphql"
-HASURA_TIMEOUT_SECONDS = 10.0
 # How many released findings are remembered (a duplicate message comes soon after the first, as a redelivery)
 RELEASED_MEMORY = 10_000
 
-_CANCELLED_TRIAGE_FINDING = """
-query CancelledTriageFinding($finding_id: bigint!) {
-  findings_by_pk(finding_id: $finding_id) {
-    finding_id
-    finding_name
-    category
-    severity
-    origin_name
-    object_id
-    raw_data
-    file_path
-    triage_id
-  }
-}
-"""
 
-
-async def _hasura(query: str, variables: dict[str, Any], admin_secret: str) -> dict[str, Any]:
-    """The data of one GraphQL query, as the admin; raises on an HTTP or GraphQL error (the message is then retried)."""
-    async with aiohttp.ClientSession() as session:
-        async with session.post(
-            HASURA_URL,
-            json={"query": query, "variables": variables},
-            headers={"x-hasura-admin-secret": admin_secret},
-            timeout=aiohttp.ClientTimeout(total=HASURA_TIMEOUT_SECONDS),
-        ) as response:
-            response.raise_for_status()
-            body = await response.json()
-    if body.get("errors"):
-        raise RuntimeError(f"Hasura answered with errors: {body['errors']}")
-    return body["data"]
-
-
-async def load_untriaged_finding(finding_id: int, admin_secret: str) -> tuple[FindingAlert | None, str]:
-    """The finding FINDING_ID as a FindingAlert, when its held alert is still owed, and why not otherwise: it was
-    deleted, it has been triaged since (that triage alerts through the findings_triage_history subscription), or its
-    category is one LLM triage never takes (it was alerted at once)."""
-    data = await _hasura(_CANCELLED_TRIAGE_FINDING, {"finding_id": finding_id}, admin_secret)
-    row = data.get("findings_by_pk")
+async def load_untriaged_finding(finding_id: int) -> tuple[FindingAlert | None, str]:
+    """The finding FINDING_ID as a FindingAlert, when its held alert is still owed, and why not otherwise: the database
+    hands it over only while it exists, has never been triaged (a triage alerts by itself: claim_triaged_findings), no
+    triage run of it is queued or running, and its project's alerts are on; and its category may be one LLM triage
+    never takes (it was alerted at once). Raises when the database can't answer."""
+    row = await untriaged_finding(finding_id)
     if row is None:
-        return None, "the finding no longer exists"
-    if row.get("triage_id") is not None:
-        return None, "the finding has been triaged since"
+        return None, "the finding is gone, has been triaged or queued for triage since, or its project's alerts are off"
     if row["category"] in LLM_EXCLUDED_CATEGORIES:
         return None, "its category is alerted at once, without LLM triage"
-    return finding_alert(row, UUID(str(row["object_id"])), row.get("file_path") or "UNKNOWN"), "untriaged"
+    return finding_alert(row, row["object_id"], row["project_id"], row["file_path"] or "UNKNOWN"), "untriaged"
 
 
 class ReleasedFindings:
@@ -206,7 +196,3 @@ class ReleasedFindings:
         if len(self._ids) > self.size:
             self._ids.popitem(last=False)
         return True
-
-    def forget(self, finding_id: int) -> None:
-        """Release a claim whose finding could not be read, so the redelivered message tries again."""
-        self._ids.pop(finding_id, None)

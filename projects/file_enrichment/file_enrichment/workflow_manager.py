@@ -1,6 +1,5 @@
 # src/workflow/workflow_manager.py
 import asyncio
-import os
 
 import asyncpg
 from common.logger import get_logger
@@ -58,7 +57,7 @@ class WorkflowManager:
             logger.warning(
                 "Workflow failed",
                 instance_id=state_obj.instance_id,
-                error=state_obj.failure_details.message if state_obj.failure_details else "Unknown",
+                error_type=state_obj.failure_details.error_type if state_obj.failure_details else "Unknown",
             )
 
         return state_obj.runtime_status.name
@@ -70,7 +69,6 @@ class WorkflowManager:
         tracer = get_tracer()
 
         object_id = file.object_id
-        base_filename = os.path.basename(file.path) if file.path else None
 
         with tracer.start_as_current_span("start_workflow") as current_span:
             current_span.set_attribute("workflow.type", "enrichment_workflow")
@@ -81,7 +79,7 @@ class WorkflowManager:
                 assert global_vars.tracking_service is not None
                 instance_id = await global_vars.tracking_service.register_workflow(
                     object_id=object_id,
-                    filename=base_filename,
+                    project_id=file.project_id,
                 )
 
                 logger.info(
@@ -141,7 +139,6 @@ class WorkflowManager:
             # Extract metadata for tracking
             object_id = workflow_input.object_id
             enrichment_name = workflow_input.enrichment_name
-            filename = f"bulk:{enrichment_name} ({object_id})"
 
             with tracer.start_as_current_span("start_single_enrichment_workflow") as span:
                 span.set_attribute("workflow.start", True)
@@ -153,7 +150,6 @@ class WorkflowManager:
                 assert global_vars.tracking_service is not None
                 instance_id = await global_vars.tracking_service.register_workflow(
                     object_id=object_id,
-                    filename=filename,
                 )
 
                 # Add workflow ID to trace for trace searches

@@ -60,13 +60,13 @@ _STATE_KEY_UPDATE = ",\n                    ".join(
 # Upsert of one profile's state keys; each decrypted key survives a re-ingest that can't decrypt it (audit #26)
 STATE_KEYS_UPSERT_SQL = f"""
 INSERT INTO chromium.state_keys
-(originating_object_id, agent_id, source, project, username, browser,
+(originating_object_id, agent_id, source, project_id, username, browser,
  key_masterkey_guid, key_bytes_enc, key_bytes_dec, key_is_decrypted,
  app_bound_key_enc, app_bound_key_system_masterkey_guid,
  app_bound_key_user_masterkey_guid, app_bound_key_system_dec, app_bound_key_user_dec,
  app_bound_key_dec, app_bound_key_is_decrypted)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
-ON CONFLICT (project, source, username, browser) WHERE source <> 'unknown://unknown'
+ON CONFLICT (project_id, source, username, browser) WHERE source <> 'unknown://unknown'
 DO UPDATE SET
 {_STATE_KEY_UPDATE}
 """  # noqa: S608  # constant SQL fragments
@@ -92,7 +92,7 @@ async def process_chromium_local_state(
 
     # Extract username and browser from file path
     username, browser = parse_chromium_file_path(file_enriched.path or "")
-    logger.debug("[process_chromium_local_state()]", username=username, browser=browser)
+    logger.debug("[process_chromium_local_state()]", object_id=object_id, browser=browser)
 
     # Get file content
     # Blocking reads are fine: this runs in the chromium_localstate enrichment module, on a module_runner worker loop
@@ -102,7 +102,7 @@ async def process_chromium_local_state(
             content = f.read()
     else:
         storage = StorageMinio()
-        async with storage.download(file_enriched.object_id) as temp_file:
+        async with storage.download(file_enriched.object_id, project_id=file_enriched.project_id) as temp_file:
             with open(temp_file.name, encoding="utf-8") as f:  # noqa: ASYNC230
                 content = f.read()
 
@@ -144,7 +144,7 @@ def _parse_app_bound_key(app_bound_key_b64: str) -> tuple[bytes, str | None]:
         return app_bound_key_bytes, None
 
     except Exception as e:
-        logger.warning("Failed to parse app-bound key", error=str(e))
+        logger.warning("Failed to parse app-bound key", error=type(e).__name__)
         return base64.b64decode(app_bound_key_b64), None
 
 
@@ -174,7 +174,7 @@ async def _add_user_masterkey_link(
         )
 
     await add_file_linking(
-        file_enriched.project,
+        file_enriched.project_id,
         file_enriched.source,
         file_enriched.path,
         masterkey_path,
@@ -183,7 +183,7 @@ async def _add_user_masterkey_link(
     )
 
 
-async def _get_chromekeys_from_source(source: str, asyncpg_pool: asyncpg.Pool, *, project: str) -> list[bytes]:
+async def _get_chromekeys_from_source(source: str, asyncpg_pool: asyncpg.Pool, *, project_id: UUID) -> list[bytes]:
     """A project's decrypted Chrome keys for a source, newest first.
 
     A source can have more than one (its SYSTEM masterkey rotated, or a planted CNG file): callers try each, and the
@@ -201,14 +201,14 @@ async def _get_chromekeys_from_source(source: str, asyncpg_pool: asyncpg.Pool, *
         async with asyncpg_pool.acquire() as conn:
             rows = await conn.fetch(
                 """SELECT key_bytes_dec FROM chromium.chrome_keys
-                   WHERE project = $1 AND source = $2 AND source <> 'unknown://unknown' AND key_is_decrypted = TRUE
+                   WHERE project_id = $1 AND source = $2 AND source <> 'unknown://unknown' AND key_is_decrypted = TRUE
                    ORDER BY id DESC""",
-                project,
+                project_id,
                 source,
             )
             return [row["key_bytes_dec"] for row in rows if row["key_bytes_dec"]]
     except Exception as e:
-        logger.warning("Failed to lookup chrome key from source", error=str(e))
+        logger.warning("Failed to lookup chrome key from source", error=type(e).__name__)
         return []
 
 
@@ -229,10 +229,10 @@ async def _insert_state_keys(
         os_crypt = data.get("os_crypt", {})
 
         # DPAPI keys, chromekeys and state keys are only ever used within the file's project.
-        state_key_project = file_enriched.project
+        state_key_project = file_enriched.project_id
 
         # Get Chrome key from chrome_keys table if available
-        chromekeys = await _get_chromekeys_from_source(file_enriched.source, asyncpg_pool, project=state_key_project)
+        chromekeys = await _get_chromekeys_from_source(file_enriched.source, asyncpg_pool, project_id=state_key_project)
 
         key_bytes_dec = b""
         key_is_decrypted = False
@@ -263,7 +263,7 @@ async def _insert_state_keys(
             dpapi_blob = Blob.from_bytes(dpapi_blob_bytes)
             key_masterkey_guid = str(dpapi_blob.masterkey_guid)
             try:
-                key_bytes_dec = await dpapi_manager.decrypt_blob(dpapi_blob, project=state_key_project)
+                key_bytes_dec = await dpapi_manager.decrypt_blob(dpapi_blob, project_id=state_key_project)
                 if key_bytes_dec:
                     key_is_decrypted = True
                     logger.debug(
@@ -282,7 +282,9 @@ async def _insert_state_keys(
                 await _add_user_masterkey_link(file_enriched, username, dpapi_blob.masterkey_guid, asyncpg_pool)
 
             except Exception as e:
-                logger.warning(f"Unable to decrypt state key DPAPI blob: {dpapi_blob.masterkey_guid}", error=str(e))
+                logger.warning(
+                    f"Unable to decrypt state key DPAPI blob: {dpapi_blob.masterkey_guid}", error=type(e).__name__
+                )
 
         # Get app_bound_encrypted_key (post v127)
         app_bound_key_b64 = os_crypt.get("app_bound_encrypted_key")
@@ -307,7 +309,7 @@ async def _insert_state_keys(
 
             # add the masterkey file path (now that we know the key GUID) as a link/listing
             await add_file_linking(
-                file_enriched.project,
+                file_enriched.project_id,
                 file_enriched.source,
                 file_enriched.path,
                 masterkey_path,
@@ -315,7 +317,7 @@ async def _insert_state_keys(
                 connection_pool=asyncpg_pool,
             )
             await add_file_linking(
-                file_enriched.project,
+                file_enriched.project_id,
                 file_enriched.source,
                 file_enriched.path,
                 cng_system_private_key_path,
@@ -329,7 +331,7 @@ async def _insert_state_keys(
                     dpapi_portion = app_bound_key_enc[4:]
                     # Step 1 - decrypt with a SYSTEM masterkey
                     app_bound_key_system_dec = await dpapi_manager.decrypt_blob(
-                        Blob.from_bytes(dpapi_portion), project=state_key_project
+                        Blob.from_bytes(dpapi_portion), project_id=state_key_project
                     )
                 else:
                     logger.warning("App-bound key missing APPB header, cannot decrypt")
@@ -341,7 +343,7 @@ async def _insert_state_keys(
 
                     try:
                         # Step 2 - decrypt with a _user_ masterkey
-                        abe_blob_bytes = await dpapi_manager.decrypt_blob(user_blob, project=state_key_project)
+                        abe_blob_bytes = await dpapi_manager.decrypt_blob(user_blob, project_id=state_key_project)
                         if abe_blob_bytes:
                             # Store the intermediate value after USER key decryption
                             app_bound_key_user_dec = abe_blob_bytes
@@ -375,10 +377,10 @@ async def _insert_state_keys(
                         await _add_user_masterkey_link(file_enriched, username, user_blob.masterkey_guid, asyncpg_pool)
 
                     except Exception as e:
-                        logger.warning(f"Unable to decrypt/process final app bound key blob: {e}")
+                        logger.warning(f"Unable to decrypt/process final app bound key blob: {type(e).__name__}")
 
             except Exception as e:
-                logger.warning(f"Unable to decrypt intermediate/outer app bound key blob: {e}")
+                logger.warning(f"Unable to decrypt intermediate/outer app bound key blob: {type(e).__name__}")
 
         # Skip if no keys are present
         if not key_bytes_enc and not app_bound_key_enc:
@@ -390,7 +392,7 @@ async def _insert_state_keys(
             "originating_object_id": file_enriched.object_id,
             "agent_id": file_enriched.agent_id,
             "source": file_enriched.source,
-            "project": file_enriched.project,
+            "project_id": file_enriched.project_id,
             "username": username,
             "browser": browser,
             "key_masterkey_guid": key_masterkey_guid,
@@ -422,7 +424,7 @@ async def _insert_state_keys(
                 file_enriched.object_id,
                 file_enriched.agent_id,
                 file_enriched.source,
-                file_enriched.project,
+                file_enriched.project_id,
                 username,
                 browser,
                 key_masterkey_guid,
@@ -441,7 +443,7 @@ async def _insert_state_keys(
             # Get the inserted state key ID
             result = await conn.fetchrow(
                 """SELECT id FROM chromium.state_keys
-                   WHERE project = $1 AND source = $2 AND source <> 'unknown://unknown' AND username = $3 AND browser = $4""",
+                   WHERE project_id = $1 AND source = $2 AND source <> 'unknown://unknown' AND username = $3 AND browser = $4""",
                 state_key_project,
                 file_enriched.source,
                 username,
@@ -454,7 +456,7 @@ async def _insert_state_keys(
                     """
                     UPDATE chromium.logins
                     SET state_key_id = $1
-                    WHERE project = $5 AND source = $2 AND source <> 'unknown://unknown' AND username = $3 AND browser = $4
+                    WHERE project_id = $5 AND source = $2 AND source <> 'unknown://unknown' AND username = $3 AND browser = $4
                     AND state_key_id IS NULL
                     AND encryption_type IN ('key', 'abe')
                 """,
@@ -469,7 +471,7 @@ async def _insert_state_keys(
                     """
                     UPDATE chromium.cookies
                     SET state_key_id = $1
-                    WHERE project = $5 AND source = $2 AND source <> 'unknown://unknown' AND username = $3 AND browser = $4
+                    WHERE project_id = $5 AND source = $2 AND source <> 'unknown://unknown' AND username = $3 AND browser = $4
                     AND state_key_id IS NULL
                     AND encryption_type IN ('key', 'abe')
                 """,
@@ -497,7 +499,7 @@ async def _insert_state_keys(
         # they would wait for an unrelated masterkey upload.
         if key_is_decrypted or app_bound_key_is_decrypted:
             await retry_decrypt_chromium_data_for_state_key(
-                file_enriched.source, username, browser, asyncpg_pool, project=state_key_project
+                file_enriched.source, username, browser, asyncpg_pool, project_id=state_key_project
             )
 
         # A masterkey decrypted while this file was processed swept chromium.state_keys before this row existed.
@@ -516,26 +518,28 @@ async def _insert_state_keys(
                 progress = await retry_decrypt_state_key(state_key_id, dpapi_manager, asyncpg_pool)
                 if progress["decrypted_v1"] or progress["decrypted_abe_stage2"]:
                     await retry_decrypt_chromium_data_for_state_key(
-                        file_enriched.source, username, browser, asyncpg_pool, project=state_key_project
+                        file_enriched.source, username, browser, asyncpg_pool, project_id=state_key_project
                     )
         except Exception as e:
-            logger.warning("Failed to retry state key stored undecrypted", state_key_id=state_key_id, error=str(e))
+            logger.warning(
+                "Failed to retry state key stored undecrypted", state_key_id=state_key_id, error=type(e).__name__
+            )
 
         return serializable_data
 
     except json.JSONDecodeError as e:
-        logger.exception("Failed to parse Local State JSON", error=str(e))
+        logger.exception("Failed to parse Local State JSON", error=type(e).__name__)
         raise
     except Exception as e:
-        logger.exception("Error processing Local State", error=str(e))
+        logger.exception("Error processing Local State", error=type(e).__name__)
         raise
 
 
-async def _any_masterkey_decrypted(dpapi_manager: DpapiManager, guids: list[str | None], project: str) -> bool:
+async def _any_masterkey_decrypted(dpapi_manager: DpapiManager, guids: list[str | None], project_id: UUID) -> bool:
     """Whether any of these masterkeys of the project is decrypted now."""
     for guid in guids:
         if guid and await dpapi_manager.get_masterkeys(
-            guid=UUID(str(guid)), project=project, encryption_filter=EncryptionFilter.DECRYPTED_ONLY
+            guid=UUID(str(guid)), project_id=project_id, encryption_filter=EncryptionFilter.DECRYPTED_ONLY
         ):
             return True
     return False
@@ -566,7 +570,7 @@ async def retry_decrypt_state_key(state_key_id: int, dpapi_manager: DpapiManager
     async with asyncpg_pool.acquire() as conn:
         row = await conn.fetchrow(
             """
-            SELECT id, project, source, username, browser,
+            SELECT id, project_id, source, username, browser,
                    key_masterkey_guid, key_bytes_enc, key_bytes_dec, key_is_decrypted,
                    app_bound_key_enc, app_bound_key_system_masterkey_guid,
                    app_bound_key_user_masterkey_guid, app_bound_key_system_dec,
@@ -583,7 +587,7 @@ async def retry_decrypt_state_key(state_key_id: int, dpapi_manager: DpapiManager
 
         _record_id = row["id"]
         # Keys are only looked up within the state key's own project
-        state_key_project = row["project"]
+        state_key_project = row["project_id"]
         source = row["source"]
         username = row["username"]
         browser = row["browser"]
@@ -608,7 +612,7 @@ async def retry_decrypt_state_key(state_key_id: int, dpapi_manager: DpapiManager
 
                 dpapi_blob = Blob.from_bytes(dpapi_blob_bytes)
                 try:
-                    key_bytes_dec = await dpapi_manager.decrypt_blob(dpapi_blob, project=state_key_project)
+                    key_bytes_dec = await dpapi_manager.decrypt_blob(dpapi_blob, project_id=state_key_project)
                     if key_bytes_dec:
                         key_is_decrypted = True
                         result["decrypted_v1"] = True
@@ -637,10 +641,10 @@ async def retry_decrypt_state_key(state_key_id: int, dpapi_manager: DpapiManager
                     # Masterkey still not available, skip silently
                     pass
                 except Exception as e:
-                    logger.warning("Error decrypting v1 state key", state_key_id=state_key_id, error=str(e))
+                    logger.warning("Error decrypting v1 state key", state_key_id=state_key_id, error=type(e).__name__)
 
         except Exception as e:
-            logger.warning("Error processing v1 state key", state_key_id=state_key_id, error=str(e))
+            logger.warning("Error processing v1 state key", state_key_id=state_key_id, error=type(e).__name__)
 
     # Try to decrypt post-v127 app_bound_encrypted_key
     if app_bound_key_enc and len(app_bound_key_enc) > 0:
@@ -652,7 +656,7 @@ async def retry_decrypt_state_key(state_key_id: int, dpapi_manager: DpapiManager
                     system_blob = Blob.from_bytes(dpapi_portion)
                     try:
                         app_bound_key_system_dec = await dpapi_manager.decrypt_blob(
-                            system_blob, project=state_key_project
+                            system_blob, project_id=state_key_project
                         )
                         if app_bound_key_system_dec:
                             result["decrypted_abe_stage1"] = True
@@ -689,23 +693,27 @@ async def retry_decrypt_state_key(state_key_id: int, dpapi_manager: DpapiManager
                         # SYSTEM masterkey still not available
                         pass
                     except Exception as e:
-                        logger.warning("Error decrypting ABE stage 1", state_key_id=state_key_id, error=str(e))
+                        logger.warning(
+                            "Error decrypting ABE stage 1", state_key_id=state_key_id, error=type(e).__name__
+                        )
 
             except Exception as e:
-                logger.warning("Error processing ABE stage 1", state_key_id=state_key_id, error=str(e))
+                logger.warning("Error processing ABE stage 1", state_key_id=state_key_id, error=type(e).__name__)
 
         # Stage 2: Decrypt inner layer with USER masterkey and derive final key
         if len(app_bound_key_system_dec) > 0 and not app_bound_key_is_decrypted:
             try:
                 user_blob = Blob.from_bytes(app_bound_key_system_dec)
                 try:
-                    abe_blob_bytes = await dpapi_manager.decrypt_blob(user_blob, project=state_key_project)
+                    abe_blob_bytes = await dpapi_manager.decrypt_blob(user_blob, project_id=state_key_project)
                     if abe_blob_bytes:
                         # Store the intermediate value after USER key decryption
                         app_bound_key_user_dec = abe_blob_bytes
 
                         # Get chrome_key from database
-                        chromekeys = await _get_chromekeys_from_source(source, asyncpg_pool, project=state_key_project)
+                        chromekeys = await _get_chromekeys_from_source(
+                            source, asyncpg_pool, project_id=state_key_project
+                        )
 
                         # Always attempt to parse the ABE blob (works for v2 without chromekey)
                         abe_parsed, derived = derive_abe_key_with_chromekeys(abe_blob_bytes, chromekeys)
@@ -760,7 +768,6 @@ async def retry_decrypt_state_key(state_key_id: int, dpapi_manager: DpapiManager
                                 logger.warning(
                                     "ABE parsing failed, likely v3 waiting for Chrome key",
                                     state_key_id=state_key_id,
-                                    source=source,
                                 )
                             else:
                                 logger.warning("Failed to parse ABE blob", state_key_id=state_key_id)
@@ -783,10 +790,10 @@ async def retry_decrypt_state_key(state_key_id: int, dpapi_manager: DpapiManager
                     # USER masterkey still not available
                     pass
                 except Exception as e:
-                    logger.warning("Error decrypting ABE stage 2", state_key_id=state_key_id, error=str(e))
+                    logger.warning("Error decrypting ABE stage 2", state_key_id=state_key_id, error=type(e).__name__)
 
             except Exception as e:
-                logger.warning("Error processing ABE stage 2", state_key_id=state_key_id, error=str(e))
+                logger.warning("Error processing ABE stage 2", state_key_id=state_key_id, error=type(e).__name__)
 
     # If we made any progress, update linked logins and cookies
     if result["decrypted_v1"] or result["decrypted_abe_stage2"]:
@@ -796,7 +803,7 @@ async def retry_decrypt_state_key(state_key_id: int, dpapi_manager: DpapiManager
                     """
                     UPDATE chromium.logins
                     SET state_key_id = $1
-                    WHERE project = $5 AND source = $2 AND source <> 'unknown://unknown' AND username = $3 AND browser = $4
+                    WHERE project_id = $5 AND source = $2 AND source <> 'unknown://unknown' AND username = $3 AND browser = $4
                     AND state_key_id IS NULL
                     AND encryption_type IN ('key', 'abe')
                     """,
@@ -811,7 +818,7 @@ async def retry_decrypt_state_key(state_key_id: int, dpapi_manager: DpapiManager
                     """
                     UPDATE chromium.cookies
                     SET state_key_id = $1
-                    WHERE project = $5 AND source = $2 AND source <> 'unknown://unknown' AND username = $3 AND browser = $4
+                    WHERE project_id = $5 AND source = $2 AND source <> 'unknown://unknown' AND username = $3 AND browser = $4
                     AND state_key_id IS NULL
                     AND encryption_type IN ('key', 'abe')
                     """,
@@ -831,7 +838,9 @@ async def retry_decrypt_state_key(state_key_id: int, dpapi_manager: DpapiManager
                     )
 
         except Exception as e:
-            logger.warning("Error linking logins/cookies to state key", state_key_id=state_key_id, error=str(e))
+            logger.warning(
+                "Error linking logins/cookies to state key", state_key_id=state_key_id, error=type(e).__name__
+            )
 
     return result
 
@@ -842,13 +851,13 @@ async def retry_decrypt_state_keys_for_masterkey(
     asyncpg_pool: asyncpg.Pool,
     masterkey_type: str | None = None,
     *,
-    project: str,
+    project_id: UUID,
 ) -> dict:
     """Find the project's state_keys waiting for this masterkey and try to decrypt them.
 
     Args:
         masterkey_guid: The GUID of the newly available masterkey
-        project: Project the masterkey belongs to; only that project's state keys are retried
+        project_id: ID of the project the masterkey belongs to; only that project's state keys are retried
         dpapi_manager: DpapiManager instance for decryption
         asyncpg_pool: Async Postgres connection pool
         masterkey_type: Optional masterkey type ('system', 'user', 'unknown') for optimization
@@ -870,31 +879,31 @@ async def retry_decrypt_state_keys_for_masterkey(
                 # SYSTEM keys only used for v2 ABE stage 1
                 query = """
                     SELECT DISTINCT id FROM chromium.state_keys
-                    WHERE project = $2
+                    WHERE project_id = $2
                     AND app_bound_key_system_masterkey_guid = $1
                     AND length(app_bound_key_system_dec) = 0
                 """
-                state_key_rows = await conn.fetch(query, str(masterkey_guid), project)
+                state_key_rows = await conn.fetch(query, str(masterkey_guid), project_id)
             elif masterkey_type == "user":
                 # USER keys used for both v1 and v2 ABE stage 2
                 query = """
                     SELECT DISTINCT id FROM chromium.state_keys
-                    WHERE project = $3
+                    WHERE project_id = $3
                     AND ((key_masterkey_guid = $1 AND key_is_decrypted = FALSE)
                     OR (app_bound_key_user_masterkey_guid = $2 AND app_bound_key_is_decrypted = FALSE))
                 """
-                state_key_rows = await conn.fetch(query, str(masterkey_guid), str(masterkey_guid), project)
+                state_key_rows = await conn.fetch(query, str(masterkey_guid), str(masterkey_guid), project_id)
             else:
                 # Unknown type - check all possible uses
                 query = """
                     SELECT DISTINCT id FROM chromium.state_keys
-                    WHERE project = $4
+                    WHERE project_id = $4
                     AND ((key_masterkey_guid = $1 AND key_is_decrypted = FALSE)
                     OR (app_bound_key_system_masterkey_guid = $2 AND length(app_bound_key_system_dec) = 0)
                     OR (app_bound_key_user_masterkey_guid = $3 AND app_bound_key_is_decrypted = FALSE))
                 """
                 state_key_rows = await conn.fetch(
-                    query, str(masterkey_guid), str(masterkey_guid), str(masterkey_guid), project
+                    query, str(masterkey_guid), str(masterkey_guid), str(masterkey_guid), project_id
                 )
 
             state_key_ids = [row["id"] for row in state_key_rows]
@@ -922,7 +931,7 @@ async def retry_decrypt_state_keys_for_masterkey(
 
             except Exception as e:
                 error_msg = f"Error processing state_key {state_key_id}: {str(e)}"
-                logger.warning("Failed to retry decrypt state key", state_key_id=state_key_id, error=str(e))
+                logger.warning("Failed to retry decrypt state key", state_key_id=state_key_id, error=type(e).__name__)
                 result["errors"].append(error_msg)
 
         logger.info(
@@ -935,14 +944,16 @@ async def retry_decrypt_state_keys_for_masterkey(
 
     except Exception as e:
         error_msg = f"Database error during retroactive decryption: {str(e)}"
-        logger.exception("Error in retry_decrypt_state_keys_for_masterkey", masterkey_guid=masterkey_guid, error=str(e))
+        logger.exception(
+            "Error in retry_decrypt_state_keys_for_masterkey", masterkey_guid=masterkey_guid, error=type(e).__name__
+        )
         result["errors"].append(error_msg)
 
     return result
 
 
 async def retry_decrypt_state_keys_for_chromekey(
-    source: str, chromekey: bytes, asyncpg_pool: asyncpg.Pool, *, project: str
+    source: str, chromekey: bytes, asyncpg_pool: asyncpg.Pool, *, project_id: UUID
 ) -> dict:
     """Find all state_keys from a source waiting for chromekey and try to decrypt them.
 
@@ -971,19 +982,18 @@ async def retry_decrypt_state_keys_for_chromekey(
                 SELECT id, source, username, browser, app_bound_key_user_dec,
                        app_bound_key_user_masterkey_guid
                 FROM chromium.state_keys
-                WHERE project = $2
+                WHERE project_id = $2
                 AND source = $1 AND source <> 'unknown://unknown'
                 AND app_bound_key_is_decrypted = FALSE
                 AND app_bound_key_user_dec IS NOT NULL
                 AND length(app_bound_key_user_dec) > 0
             """
-            state_keys = await conn.fetch(query, source, project)
+            state_keys = await conn.fetch(query, source, project_id)
         # A chromekey only unlocks state keys of its own project
-        state_key_project = project
+        state_key_project = project_id
 
         logger.debug(
             "Found state keys waiting for chromekey",
-            source=source,
             count=len(state_keys),
         )
 
@@ -1036,7 +1046,7 @@ async def retry_decrypt_state_keys_for_chromekey(
                                 """
                                 UPDATE chromium.logins
                                 SET state_key_id = $1
-                                WHERE project = $5 AND source = $2 AND source <> 'unknown://unknown' AND username = $3 AND browser = $4
+                                WHERE project_id = $5 AND source = $2 AND source <> 'unknown://unknown' AND username = $3 AND browser = $4
                                 AND state_key_id IS NULL
                                 AND encryption_type IN ('key', 'abe')
                                 """,
@@ -1051,7 +1061,7 @@ async def retry_decrypt_state_keys_for_chromekey(
                                 """
                                 UPDATE chromium.cookies
                                 SET state_key_id = $1
-                                WHERE project = $5 AND source = $2 AND source <> 'unknown://unknown' AND username = $3 AND browser = $4
+                                WHERE project_id = $5 AND source = $2 AND source <> 'unknown://unknown' AND username = $3 AND browser = $4
                                 AND state_key_id IS NULL
                                 AND encryption_type IN ('key', 'abe')
                                 """,
@@ -1064,14 +1074,12 @@ async def retry_decrypt_state_keys_for_chromekey(
 
                         result["state_keys_decrypted"] += 1
                         await retry_decrypt_chromium_data_for_state_key(
-                            source_val, username, browser, asyncpg_pool, project=state_key_project
+                            source_val, username, browser, asyncpg_pool, project_id=state_key_project
                         )
 
                         logger.debug(
                             "Successfully decrypted ABE v3 with chromekey",
                             state_key_id=state_key_id,
-                            source=source_val,
-                            username=username,
                             browser=browser,
                             abe_version=abe_parsed.get("version"),
                             logins_updated=logins_updated,
@@ -1081,13 +1089,11 @@ async def retry_decrypt_state_keys_for_chromekey(
                         logger.warning(
                             "Failed to derive ABE key with chromekey",
                             state_key_id=state_key_id,
-                            source=source_val,
                         )
                 else:
                     logger.warning(
                         "Failed to parse ABE blob with chromekey",
                         state_key_id=state_key_id,
-                        source=source_val,
                     )
 
             except Exception as e:
@@ -1095,13 +1101,12 @@ async def retry_decrypt_state_keys_for_chromekey(
                 logger.warning(
                     "Failed to decrypt state key with chromekey",
                     state_key_id=state_key_id,
-                    error=str(e),
+                    error=type(e).__name__,
                 )
                 result["errors"].append(error_msg)
 
         logger.info(
             "Completed retroactive state_key decryption for chromekey",
-            source=source,
             attempted=result["state_keys_attempted"],
             decrypted=result["state_keys_decrypted"],
             errors=len(result["errors"]),
@@ -1109,7 +1114,7 @@ async def retry_decrypt_state_keys_for_chromekey(
 
     except Exception as e:
         error_msg = f"Database error during retroactive chromekey decryption: {str(e)}"
-        logger.exception("Error in retry_decrypt_state_keys_for_chromekey", source=source, error=str(e))
+        logger.exception("Error in retry_decrypt_state_keys_for_chromekey", error=type(e).__name__)
         result["errors"].append(error_msg)
 
     return result

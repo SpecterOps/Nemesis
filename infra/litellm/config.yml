@@ -21,3 +21,12 @@ general_settings:
   # Scripts reach /llm with their Nemesis API token in the Authorization header (the operations sign-in), so
   # LiteLLM clients (UI included) send their key as "x-litellm-api-key: Bearer sk-..." instead.
   litellm_key_header_name: x-litellm-api-key
+  # Prompts and responses are never stored: not in the spend logs (costs, models and token counts only), and failed
+  # requests are not recorded at all (their rows would carry the request)
+  store_prompts_in_spend_logs: false
+  disable_error_logs: true
+
+litellm_settings:
+  # No prompt or response text in logging callbacks or in exception messages (LiteLLM's own logs)
+  turn_off_message_logging: true
+  redact_messages_in_exceptions: true

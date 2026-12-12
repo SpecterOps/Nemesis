@@ -7,7 +7,9 @@ from typing import Any
 import colorlog
 import structlog
 from agents.settings import PhoenixSettings
+from common.logger import format_exc_info_safely, redact_sensitive_fields
 from common.settings import LoggingSettings, TracingSettings, load_settings
+from common.tracing import SafeSpanExporter
 from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter as HTTPOTLPSpanExporter
@@ -37,10 +39,13 @@ def configure_logging():
 
     # Create a ProcessorFormatter for structlog that includes color formatting
     formatter = structlog.stdlib.ProcessorFormatter(
-        processor=structlog.dev.ConsoleRenderer(colors=True),
+        # The exception arrives rendered without messages (format_exc_info_safely): print it as it is
+        processor=structlog.dev.ConsoleRenderer(colors=True, exception_formatter=structlog.dev.plain_traceback),
         foreign_pre_chain=[
             structlog.stdlib.add_log_level,
             structlog.stdlib.add_logger_name,
+            redact_sensitive_fields,
+            format_exc_info_safely,
         ],
     )
 
@@ -74,7 +79,9 @@ def configure_logging():
             structlog.stdlib.filter_by_level,
             # add_worker_id,
             structlog.stdlib.add_log_level,
-            structlog.processors.format_exc_info,
+            structlog.stdlib.PositionalArgumentsFormatter(),
+            redact_sensitive_fields,
+            format_exc_info_safely,
             structlog.stdlib.ProcessorFormatter.wrap_for_formatter,
         ],
         logger_factory=structlog.stdlib.LoggerFactory(),
@@ -133,7 +140,7 @@ def get_tracer(tracer_name: str, otel_exporter_enabled: bool = True):
         )
 
         trace_provider = TracerProvider(resource=resource)
-        span_processor = BatchSpanProcessor(otlp_exporter)
+        span_processor = BatchSpanProcessor(SafeSpanExporter(otlp_exporter))
         trace_provider.add_span_processor(span_processor)
         trace.set_tracer_provider(trace_provider)
     else:
@@ -192,20 +199,12 @@ def setup_phoenix_llm_tracing():
                                 # Also set the AGENT_NAME attribute using OpenInference convention
                                 span.set_attribute(SpanAttributes.AGENT_NAME, _agent_metadata["agent_name"])
 
-                            # Set session ID if file_path is provided (use file path as session)
-                            if "file_path" in _agent_metadata:
-                                span.set_attribute(SpanAttributes.SESSION_ID, _agent_metadata["file_path"])
-
-                            # Add other metadata using METADATA attribute (OpenInference convention)
+                            # Ids only: the object, workflow or run the agent works on (never a path or name)
                             metadata = {
-                                k: v for k, v in _agent_metadata.items() if k not in ["agent_name"] and v is not None
+                                k: str(v) for k, v in _agent_metadata.items() if k.endswith("_id") and v is not None
                             }
                             if metadata:
                                 span.set_attribute(SpanAttributes.METADATA, json.dumps(metadata))
-
-                            # Add tags if provided
-                            if "tags" in _agent_metadata and isinstance(_agent_metadata["tags"], list):
-                                span.set_attribute(SpanAttributes.TAG_TAGS, _agent_metadata["tags"])
 
             # Get the existing tracer provider (already set up for OTLP export)
             existing_provider = trace.get_tracer_provider()
@@ -216,7 +215,9 @@ def setup_phoenix_llm_tracing():
 
             # Phoenix exporter using HTTP OTLP
             phoenix_endpoint = load_settings(PhoenixSettings).phoenix_endpoint
-            phoenix_exporter = HTTPOTLPSpanExporter(endpoint=phoenix_endpoint)
+            # Phoenix gets models, timings, token counts and ids: no prompt, response or tool data (the agents
+            # instrument with include_content=False, and SafeSpanExporter drops whatever else could carry it)
+            phoenix_exporter = SafeSpanExporter(HTTPOTLPSpanExporter(endpoint=phoenix_endpoint))
 
             # Add our custom processor to enhance spans
             existing_provider.add_span_processor(CustomPydanticAIProcessor(span_filter=is_openinference_span))
@@ -239,11 +240,11 @@ def setup_phoenix_llm_tracing():
             return True
 
         except ImportError as e:
-            logger.exception(f"Failed to import Phoenix instrumentation: {e}")
+            logger.exception(f"Failed to import Phoenix instrumentation: {type(e).__name__}")
             logger.exception("Make sure openinference-instrumentation-pydantic-ai is installed")
             return False
         except Exception as e:
-            logger.exception("Failed to setup Phoenix tracing", error=str(e))
+            logger.exception("Failed to setup Phoenix tracing", error=type(e).__name__)
             return False
 
     else:

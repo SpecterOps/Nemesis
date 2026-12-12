@@ -13,10 +13,10 @@ from pg_support import PROJECT_A, PROJECT_B, add_account, add_file, add_finding,
 @dataclass
 class World:
     conn: object
-    alice: UUID  # a member of project A
-    bob: UUID  # a member of A and B
-    carol: UUID  # every project (projects:AccessAll)
-    dave: UUID  # a member of A, disabled
+    alice: UUID  # every tool permission in project A
+    bob: UUID  # in A and B
+    carol: UUID  # in every project (a global access grant)
+    dave: UUID  # in A, disabled
     file_a: UUID
     file_b: UUID
     finding_a: int
@@ -29,7 +29,7 @@ async def world():
         await reset(conn)
         alice = await add_user(conn, "alice", projects=(PROJECT_A,))
         bob = await add_user(conn, "bob", projects=(PROJECT_A, PROJECT_B))
-        carol = await add_user(conn, "carol", access_all=True)
+        carol = await add_user(conn, "carol", everywhere=True)
         dave = await add_account(conn, "dave", kind="user", projects=(PROJECT_A,), disabled=True)
         file_a = await add_file(conn, PROJECT_A, "/a/secret.txt")
         file_b = await add_file(conn, PROJECT_B, "/b/secret.txt")

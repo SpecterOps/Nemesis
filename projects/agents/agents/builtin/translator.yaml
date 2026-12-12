@@ -2,7 +2,7 @@
 # agent_definitions takes this file at every start; an edited one is kept.
 display_name: Text Translator
 description: Translates text content to a specified target language using a LLM
-run_permission: agents:Run
+run_permission: assistants:RunAnalysis
 input_kind: object_id
 # The file's text, and English when the run names no target_language (builtin/hooks.py)
 input_builder: translation_text

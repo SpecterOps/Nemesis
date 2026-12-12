@@ -39,7 +39,7 @@ async def start_workflow_with_concurrency_control(file_enriched: FileEnriched, *
         object_id = file_enriched.object_id
         instance_id = await global_vars.tracking_service.register_workflow(
             object_id=object_id,
-            filename=file_enriched.file_name,
+            project_id=file_enriched.project_id,
         )
 
         # Add to active workflows tracking
@@ -47,14 +47,12 @@ async def start_workflow_with_concurrency_control(file_enriched: FileEnriched, *
             active_workflows[instance_id] = {
                 "object_id": object_id,
                 "start_time": asyncio.get_event_loop().time(),
-                "filename": file_enriched.file_name,
             }
 
         logger.debug(
             "Scheduling document conversion workflow",
             instance_id=instance_id,
             object_id=object_id,
-            file_name=file_enriched.file_name,
             active_count=len(active_workflows),
         )
 
@@ -96,7 +94,7 @@ async def monitor_workflow_completion(instance_id: str):
                 try:
                     await client.terminate_workflow(instance_id)
                 except Exception as term_error:
-                    logger.exception(f"Failed to terminate workflow {instance_id}: {term_error}")
+                    logger.exception(f"Failed to terminate workflow {instance_id}: {type(term_error).__name__}")
                 break
 
             try:
@@ -107,7 +105,7 @@ async def monitor_workflow_completion(instance_id: str):
             except TimeoutError:
                 continue  # the next pass terminates it
             except Exception as wait_error:
-                logger.warning(f"Error waiting for workflow {instance_id}: {wait_error}")
+                logger.warning(f"Error waiting for workflow {instance_id}: {type(wait_error).__name__}")
                 await asyncio.sleep(2)
                 continue
 

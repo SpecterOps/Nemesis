@@ -8,6 +8,8 @@ import fitz  # PyMuPDF
 from common.helpers import can_convert_to_pdf
 from common.logger import get_logger
 from common.models import CloudEvent, FileEnriched
+from common.object_keys import NoObjectKeyError
+from common.project_gate import is_closed_project_error
 from common.storage import StorageS3
 from minio.error import S3Error
 
@@ -95,7 +97,7 @@ async def is_encrypted_file(file_data: FileEnriched) -> bool:
 
     # The first call constructs the client, which reads the S3 secrets from Dapr (blocking)
     storage = await asyncio.to_thread(_storage)
-    async with storage.download(file_data.object_id) as temp_file:
+    async with storage.download(file_data.object_id, project_id=file_data.project_id) as temp_file:
         return await asyncio.to_thread(_is_protected, temp_file.name, file_data.magic_type)
 
 
@@ -131,13 +133,11 @@ async def conversion_input_subscription_handler(event: CloudEvent[FileEnriched])
                 logger.warning(
                     "Skipping document_conversion_workflow - protected container",
                     object_id=file_enriched.object_id,
-                    path=file_enriched.path,
                 )
                 return
             logger.info(
                 "File is encrypted or protected: only extracting strings",
                 object_id=file_enriched.object_id,
-                path=file_enriched.path,
             )
 
         # Start workflow with semaphore control for backpressure
@@ -151,7 +151,7 @@ async def conversion_input_subscription_handler(event: CloudEvent[FileEnriched])
                 "File not found in MinIO - dropping message to prevent retry loop",
                 object_id=file_enriched.object_id,
                 error_code=e.code,
-                error_message=str(e),
+                error_message=type(e).__name__,
             )
             # Return success to Dapr to acknowledge and drop the message
             # This prevents infinite retries for missing files
@@ -165,7 +165,16 @@ async def conversion_input_subscription_handler(event: CloudEvent[FileEnriched])
             )
             raise
 
-    except Exception:
+    except NoObjectKeyError:
+        # The project's object key is gone (its data was expunged) or it never stored an object: nothing to convert
+        logger.info("The file's project has no object key; not converting it", object_id=file_enriched.object_id)
+        return
+
+    except Exception as e:
+        if is_closed_project_error(e):
+            # The project's data is being deleted (the database or the key service refused). Acknowledge the message.
+            logger.info("Project is closed; not converting its file", object_id=file_enriched.object_id)
+            return
         # Catch-all for unexpected errors - these should be retried
         logger.exception(
             message="Unexpected error handling file_enriched event - message will be requeued",

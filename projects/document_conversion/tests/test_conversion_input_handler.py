@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
+from common.object_keys import KeyServiceError, NoObjectKeyError, ProjectClosedError
 from minio.error import S3Error
 
 # document_conversion.workflow imports activities that reach Dapr/SeaweedFS at import time
@@ -21,12 +22,15 @@ with patch("common.storage.StorageS3", MagicMock()):  # extract_text creates one
     import document_conversion.subscriptions.conversion_input as handler
 import document_conversion.workflow_manager as wm  # noqa: E402
 
+PROJECT_ID = uuid4()
+
 
 def _file(
     magic_type: str, mime_type: str = "application/octet-stream", file_name: str = "file.bin", is_container=False
 ):
     return SimpleNamespace(
         object_id=uuid4(),
+        project_id=PROJECT_ID,
         magic_type=magic_type,
         path="/x/file",
         mime_type=mime_type,
@@ -38,13 +42,17 @@ def _file(
 class _Storage:
     """Records downloads; `missing` makes them fail like Minio does for an absent object."""
 
-    def __init__(self, missing: bool = False):
+    def __init__(self, missing: bool = False, error: Exception | None = None):
         self.missing = missing
+        self.error = error
         self.downloads = []
 
     @asynccontextmanager
-    async def download(self, object_id):
+    async def download(self, object_id, *, project_id):
+        assert project_id, "storage calls name the project"
         self.downloads.append(object_id)
+        if self.error is not None:
+            raise self.error
         if self.missing:
             raise S3Error(code="NoSuchKey", message="gone", resource="r", request_id="", host_id="", response=None)  # pyright: ignore[reportArgumentType]
         yield SimpleNamespace(name="/tmp/downloaded")
@@ -241,3 +249,37 @@ async def test_handler_skips_archives_without_checking_or_starting(monkeypatch, 
     f = _file("Zip archive data", "application/zip", "bundle.zip", is_container=True)
     await handler.conversion_input_subscription_handler(SimpleNamespace(data=f))  # pyright: ignore[reportArgumentType]
     start.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_file_of_a_closed_project_is_acknowledged(monkeypatch, start):
+    """The database refuses to register a workflow for a project whose data is being deleted: nothing to retry."""
+
+    class ClosedProject(Exception):
+        sqlstate = "NM001"
+
+    monkeypatch.setattr(handler, "_storage", lambda: _Storage())
+    monkeypatch.setattr(handler, "is_pdf_encrypted", lambda path: False)
+    start.side_effect = ClosedProject()
+    f = _file("PDF document, version 1.7")
+    await handler.conversion_input_subscription_handler(SimpleNamespace(data=f))  # pyright: ignore[reportArgumentType]
+    start.side_effect = RuntimeError("dapr down")
+    with pytest.raises(RuntimeError):  # anything else is still retried
+        await handler.conversion_input_subscription_handler(SimpleNamespace(data=f))  # pyright: ignore[reportArgumentType]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error", [NoObjectKeyError("expunged"), ProjectClosedError("closed")], ids=["key gone", "project closed"]
+)
+async def test_a_file_whose_project_key_is_gone_or_closed_is_acknowledged(monkeypatch, start, error):
+    monkeypatch.setattr(handler, "_storage", lambda: _Storage(error=error))
+    await handler.conversion_input_subscription_handler(SimpleNamespace(data=_file("PDF document")))  # pyright: ignore[reportArgumentType]
+    start.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_unreachable_key_service_is_retried(monkeypatch, start):
+    monkeypatch.setattr(handler, "_storage", lambda: _Storage(error=KeyServiceError("web-api down")))
+    with pytest.raises(KeyServiceError):
+        await handler.conversion_input_subscription_handler(SimpleNamespace(data=_file("PDF document")))  # pyright: ignore[reportArgumentType]

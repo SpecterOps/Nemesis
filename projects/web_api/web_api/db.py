@@ -63,4 +63,4 @@ def user_db() -> ScopedPool:
 def user_db_any_project() -> ScopedPool:
     """user_db() without the narrowing to the request's active project: still only the caller's projects (and their
     token's limit). For telling the web interface which of them an object is in, never for reading data."""
-    return ScopedPool(_get_scoped_pool(), replace(caller(), active_project=None))
+    return ScopedPool(_get_scoped_pool(), replace(caller(), active_project_id=None))

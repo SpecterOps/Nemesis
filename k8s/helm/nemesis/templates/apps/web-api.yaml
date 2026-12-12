@@ -52,11 +52,12 @@ spec:
                 secretKeyRef:
                   name: nemesis-secrets
                   key: NEMESIS_PASSWORD
-            # Password of nemesis_api, the database role a request's queries run as
+            # The alert providers a project may send its finding alerts to
             - name: PROJECT_ALERT_PROVIDERS
               value: {{ join "," .Values.alerting.env.projectProviders | quote }}
             - name: PROJECT_ALERT_SERVERS
               value: {{ .Values.alerting.env.projectServers | toJson | quote }}
+            # Password of nemesis_api, the database role a request's queries run as
             - name: NEMESIS_API_DB_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -108,12 +109,12 @@ spec:
               value: {{ .Values.auth.oidc.scopes | quote }}
             - name: OIDC_GROUPS_CLAIM
               value: {{ .Values.auth.oidc.groupsClaim | quote }}
-            - name: OIDC_GROUP_ROLE_MAP
-              value: {{ .Values.auth.oidc.groupRoleMap | quote }}
             - name: OIDC_REQUIRED_GROUP
               value: {{ .Values.auth.oidc.requiredGroup | quote }}
             - name: OIDC_AUTO_PROVISION
               value: {{ .Values.auth.oidc.autoProvision | quote }}
+            - name: OIDC_DEFAULT_ROLE
+              value: {{ .Values.auth.oidc.defaultRole | quote }}
             - name: OIDC_ACCEPT_ACCESS_TOKENS
               value: {{ .Values.auth.oidc.acceptAccessTokens | quote }}
             - name: OIDC_API_AUDIENCE
@@ -146,8 +147,8 @@ spec:
               value: {{ ternary "enabled" "disabled" .Values.llm.enabled | quote }}
             - name: LOG_LEVEL
               value: {{ .Values.nemesis.logLevel | quote }}
-            - name: DEFAULT_EXPIRATION_DAYS
-              value: {{ .Values.nemesis.defaultExpirationDays | quote }}
+            - name: DEFAULT_RAW_RETENTION_DAYS
+              value: {{ .Values.nemesis.defaultRawRetentionDays | quote }}
             - name: DISK_SPACE_ALERTS_ENABLED
               value: {{ .Values.webApi.env.diskSpaceAlertsEnabled | quote }}
             - name: DISK_SPACE_ALERT_THRESHOLD_PERCENT
@@ -157,11 +158,6 @@ spec:
             {{- include "nemesis.postgresEnv" . | nindent 12 }}
             {{- include "nemesis.s3Env" (dict "context" . "service" "web-api") | nindent 12 }}
             {{- include "nemesis.rabbitmqEnv" . | nindent 12 }}
-            - name: HASURA_ADMIN_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: nemesis-secrets
-                  key: HASURA_ADMIN_SECRET
             {{- if .Values.mountedContainers.enabled }}
             - name: CLEANUP_CONTAINERS_AFTER_PROCESSING
               value: {{ .Values.mountedContainers.cleanupAfterProcessing | quote }}

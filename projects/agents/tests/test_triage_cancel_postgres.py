@@ -14,19 +14,30 @@ import pytest
 import pytest_asyncio
 from agents import definitions, hooks, runs
 from agents.dispatcher import Dispatcher
-from common.auth.permissions import Permission
 from common.auth.principal import Principal
-from common.auth.tokens import TokenKind
 from common.models import FindingTriageCancelled
 from common.queues import ALERTING_PUBSUB, ALERTING_TRIAGE_CANCELLED_TOPIC
 from fastapi import Request
 from fastapi.testclient import TestClient
-from pg_support import DSN, PROJECT_A, add_file, add_finding, add_user, connect, needs_postgres, reset, settings
+from pg_support import (
+    DSN,
+    PROJECT_A,
+    PROJECT_B,
+    add_file,
+    add_finding,
+    add_user,
+    connect,
+    needs_postgres,
+    principal,
+    reset,
+    settings,
+)
 from psycopg.types.json import Jsonb
 
 pytestmark = [needs_postgres, pytest.mark.asyncio]
 
 TRIAGE_AGENT = "finding-validator"
+TRIAGE = "assistants:RunTriage"
 
 
 @pytest_asyncio.fixture
@@ -37,7 +48,7 @@ async def world(monkeypatch):
         await reset(conn)
         seeds = definitions.load_seed_files()
         await definitions.seed_builtins(conn, seeds)
-        carol = await add_user(conn, "carol", access_all=True)
+        carol = await add_user(conn, "carol", everywhere=True)
         file_a = await add_file(conn, PROJECT_A)
         findings = [await add_finding(conn, file_a), await add_finding(conn, file_a)]
         cfg = settings()
@@ -52,31 +63,15 @@ async def world(monkeypatch):
 
 
 def carol(world) -> Principal:
-    permissions = (
-        Permission.AGENTS_RUN,
-        Permission.FINDINGS_READ,
-        Permission.FINDINGS_TRIAGE,
-        Permission.FILES_READ,
-        Permission.TRANSFORMS_CREATE,
-        Permission.PROJECTS_ACCESS_ALL,
-    )
-    return Principal(
-        user_id=world.carol,
-        username="agents-test-carol",
-        kind="user",
-        role="test",
-        permissions=frozenset(p.value for p in permissions),
-        credential=TokenKind.SESSION,
-        credential_id="test",
-    )
+    return principal(world.carol, "carol", projects=(PROJECT_A, PROJECT_B))
 
 
 @contextmanager
-def as_carol(world):
+def as_carol(world, caller: Principal | None = None):
     app = agents_main.app
 
     def fake_authenticator(request: Request) -> None:
-        request.state.principal = carol(world)
+        request.state.principal = caller or carol(world)
 
     app.dependency_overrides[agents_main.authenticator] = fake_authenticator
     try:
@@ -93,8 +88,8 @@ async def queue(world, agent: str = TRIAGE_AGENT, *, finding_id: int | None = No
         world.cfg,
         started_by="agents-test-carol",
         principal_user_id=world.carol,
-        token_projects=None,
-        project=PROJECT_A,
+        token_project_ids=None,
+        project_id=PROJECT_A,
         input={"finding_id": finding_id} if finding_id is not None else {"object_id": str(world.file_a)},
         object_id=None if finding_id is not None else world.file_a,
         finding_id=finding_id,
@@ -121,8 +116,44 @@ async def test_a_cancelled_triage_run_hands_its_finding_back(world, status):
     with as_carol(world) as client:
         response = client.post(f"/agent-runs/{run_id}/cancel")
     assert response.status_code == 200 and response.json()["was"] == status
-    world.publish.assert_awaited_once_with(finding)
+    world.publish.assert_awaited_once_with(finding, PROJECT_A)
     assert await triage_rows(world, finding) == 0  # the finding stays untriaged
+
+
+async def test_the_message_names_the_runs_own_project(world):
+    finding = await add_finding(world.conn, await add_file(world.conn, PROJECT_B))
+    defn = await definitions.load(world.conn, TRIAGE_AGENT)
+    created = await runs.create_run(
+        world.conn,
+        defn,
+        world.cfg,
+        started_by="agents-test-carol",
+        principal_user_id=world.carol,
+        token_project_ids=None,
+        project_id=PROJECT_B,
+        input={"finding_id": finding},
+        finding_id=finding,
+    )
+    with as_carol(world) as client:
+        assert client.post(f"/agent-runs/{created.run_id}/cancel").status_code == 200
+    world.publish.assert_awaited_once_with(finding, PROJECT_B)
+
+
+async def test_a_caller_without_the_runs_permission_in_its_project_cancels_and_publishes_nothing(world):
+    finding = world.findings[0]
+    run_id = await queue(world, finding_id=finding)
+    for held in ({PROJECT_B: frozenset({TRIAGE})}, {PROJECT_A: frozenset({"assistants:RunAnalysis"})}):
+        with as_carol(world, principal(world.carol, "carol", project_permissions=held)) as client:
+            assert client.post(f"/agent-runs/{run_id}/cancel").status_code == 404
+    world.publish.assert_not_awaited()
+    cur = await world.conn.execute("SELECT status FROM agent_runs WHERE id = %s", (run_id,))
+    assert (await cur.fetchone())[0] == "queued"
+    # With it there, the hand-off happens
+    with as_carol(
+        world, principal(world.carol, "carol", project_permissions={PROJECT_A: frozenset({TRIAGE})})
+    ) as client:
+        assert client.post(f"/agent-runs/{run_id}/cancel").status_code == 200
+    world.publish.assert_awaited_once_with(finding, PROJECT_A)
 
 
 async def test_a_run_that_already_ended_publishes_nothing(world):
@@ -147,12 +178,12 @@ async def test_not_while_another_triage_run_of_the_finding_is_pending(world):
         assert client.post(f"/agent-runs/{first}/cancel").status_code == 200
         world.publish.assert_not_awaited()  # the second run still triages it
         assert client.post(f"/agent-runs/{second}/cancel").status_code == 200
-    world.publish.assert_awaited_once_with(finding)
+    world.publish.assert_awaited_once_with(finding, PROJECT_A)
 
 
 async def test_a_batch_cancel_hands_back_each_queued_triage_runs_finding(world):
     cur = await world.conn.execute(
-        "INSERT INTO agent_batches (agent_name, started_by, principal_user_id, project, selection, total) "
+        "INSERT INTO agent_batches (agent_name, started_by, principal_user_id, project_id, selection, total) "
         "VALUES (%s, 'agents-test-carol', %s, %s, %s, 3) RETURNING id",
         (TRIAGE_AGENT, world.carol, PROJECT_A, Jsonb({})),
     )
@@ -172,12 +203,14 @@ async def test_a_batch_cancel_hands_back_each_queued_triage_runs_finding(world):
         "cancelled_runs": 2,
         "still_running": 1,
     }
-    assert sorted(call.args[0] for call in world.publish.await_args_list) == sorted([first, second])
+    assert sorted(call.args for call in world.publish.await_args_list) == sorted(
+        [(first, PROJECT_A), (second, PROJECT_A)]
+    )
 
 
 async def test_a_batch_of_another_agent_publishes_nothing(world):
     cur = await world.conn.execute(
-        "INSERT INTO agent_batches (agent_name, started_by, principal_user_id, project, selection, total) "
+        "INSERT INTO agent_batches (agent_name, started_by, principal_user_id, project_id, selection, total) "
         "VALUES ('text-summarizer', 'agents-test-carol', %s, %s, %s, 1) RETURNING id",
         (world.carol, PROJECT_A, Jsonb({})),
     )
@@ -191,16 +224,17 @@ async def test_a_batch_of_another_agent_publishes_nothing(world):
 # --- the handler itself ---
 
 
-async def test_the_message_goes_to_alerting_with_the_finding_id_only(monkeypatch):
+async def test_the_message_goes_to_alerting_with_the_finding_and_its_project_only(monkeypatch):
     client = MagicMock(publish_event=AsyncMock())
     client.__aenter__ = AsyncMock(return_value=client)
     client.__aexit__ = AsyncMock(return_value=False)
     monkeypatch.setattr(builtin_hooks, "DaprClient", MagicMock(return_value=client))
-    await builtin_hooks.publish_triage_cancelled(17)
+    await builtin_hooks.publish_triage_cancelled(17, PROJECT_A)
     kwargs = client.publish_event.await_args.kwargs
     assert (kwargs["pubsub_name"], kwargs["topic_name"]) == (ALERTING_PUBSUB, ALERTING_TRIAGE_CANCELLED_TOPIC)
-    assert FindingTriageCancelled.model_validate_json(kwargs["data"]) == FindingTriageCancelled(finding_id=17)
-    assert set(FindingTriageCancelled.model_validate_json(kwargs["data"]).model_dump()) == {"finding_id"}
+    sent = FindingTriageCancelled.model_validate_json(kwargs["data"])
+    assert sent == FindingTriageCancelled(finding_id=17, project_id=PROJECT_A)
+    assert set(sent.model_dump()) == {"finding_id", "project_id"}
 
 
 async def test_a_failed_publish_is_retried_then_logged_and_the_cancel_stands(world, monkeypatch):
@@ -233,7 +267,10 @@ async def test_a_failing_cancel_handler_is_logged(monkeypatch):
     monkeypatch.setitem(hooks.CANCEL_HANDLERS, "triage", failing)
     logger = MagicMock()
     monkeypatch.setattr(hooks, "logger", logger)
-    run = hooks.CancelledRun(id=UUID(int=1), agent_name=TRIAGE_AGENT, output_handler="triage", finding_id=3)
-    await hooks.on_cancelled([run, hooks.CancelledRun(id=UUID(int=2), agent_name="x", output_handler="none")], connect)
+    run = hooks.CancelledRun(
+        id=UUID(int=1), agent_name=TRIAGE_AGENT, output_handler="triage", project_id=PROJECT_A, finding_id=3
+    )
+    other = hooks.CancelledRun(id=UUID(int=2), agent_name="x", output_handler="none", project_id=PROJECT_A)
+    await hooks.on_cancelled([run, other], connect)
     failing.assert_awaited_once()
     logger.exception.assert_called_once()

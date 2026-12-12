@@ -28,7 +28,7 @@ from agents import hooks
 from agents.mcp_catalog import CONTENT_TOOLS, MCP_SERVERS, UNTRUSTED_AUTO_TOOLS
 from agents.settings import BUDGET_DURATION_PATTERN, RuntimeSettings
 from common.auth.agent_accounts import ACTIVE_TOKEN, AGENT_ACCOUNT_NAMES, AGENT_ACCOUNTS_LOCK, BUILTIN_AGENT_ACCOUNT
-from common.auth.permissions import Permission
+from common.auth.permissions import Permission, tool_of
 from jsonschema import SchemaError
 from jsonschema.validators import Draft202012Validator
 from psycopg import AsyncConnection, sql
@@ -186,7 +186,7 @@ class AgentDefinition(_Strict):
     display_name: Annotated[str, Field(min_length=1, max_length=255)]
     description: str = ""
     service_account: Annotated[str, Field(min_length=1, max_length=255)] | None = None
-    run_permission: str = Permission.AGENTS_RUN.value
+    run_permission: str = Permission.ASSISTANTS_RUN_ANALYSIS.value
     builtin: bool = False
     enabled: bool = True
     paused_reason: str | None = None
@@ -260,10 +260,12 @@ def definition_problems(defn: AgentDefinition) -> list[str]:
     """Every reason DEFN can't be saved (empty: it can)."""
     problems: list[str] = []
 
-    try:
-        Permission(defn.run_permission)
-    except ValueError:
-        problems.append(f"run_permission {defn.run_permission!r} is not a permission")
+    # Whoever a run acts as holds it in the run's project: a tool permission (a system permission names no project)
+    if tool_of(defn.run_permission) is None:
+        problems.append(
+            f"run_permission {defn.run_permission!r} is not a tool permission (such as "
+            f"{Permission.ASSISTANTS_RUN_ANALYSIS.value})"
+        )
 
     # Hooks: known names, and only the generic ones for a UI-defined agent (its definition can't carry code)
     for kind, name, registry, generic in (

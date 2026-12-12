@@ -1,7 +1,7 @@
 """Tests for publish_enriched activity functions."""
 
 import sys
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from unittest.mock import MagicMock
 
 from common.models import FileEnriched, FileHashes
@@ -26,9 +26,8 @@ class TestShouldConvertDocument:
             object_id="00000000-0000-0000-0000-000000000123",
             agent_id="test-agent",
             source="host://ws01",
-            project="test-project",
+            project_id="00000000-0000-0000-0000-000000000001",
             timestamp=datetime.now(UTC),
-            expiration=datetime.now(UTC) + timedelta(days=30),
             path="/test/path/file.txt",
             file_name="file.txt",
             extension="txt",

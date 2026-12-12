@@ -12,6 +12,10 @@ import AgentBatchDetail from './AgentBatchDetail';
 import AgentBatchesPage from './AgentBatchesPage';
 
 vi.mock('@/utils/api', async (importOriginal) => ({ ...(await importOriginal()), apiJson: vi.fn() }));
+const PROJECT_ID = '7d1c1e0e-0000-4000-8000-000000000001';
+vi.mock('@/contexts/UserContext', () => ({
+  useUser: () => ({ projects: [{ id: PROJECT_ID, name: 'red-team' }] }),
+}));
 vi.mock('./batchModel.js', async (importOriginal) => ({ ...(await importOriginal()), POLL_MS: 20 }));
 
 const BATCH_ID = '11111111-2222-3333-4444-555555555555';
@@ -20,8 +24,8 @@ const RUN_ID = 'aaaaaaaa-2222-3333-4444-555555555555';
 const COUNTS = { queued: 0, running: 0, succeeded: 0, failed: 0, cancelled: 0, budget_exceeded: 0, skipped: 0 };
 /** @param {Record<string, unknown>} [overrides] */
 const batch = (overrides = {}) => ({
-  id: BATCH_ID, agent_name: 'text-summarizer', started_by: 'alice', principal_user_id: 'u1', token_projects: null,
-  project: 'red-team', selection: { source: 'host1', rerun: false }, total: 10, status: 'running', stopped_reason: null,
+  id: BATCH_ID, agent_name: 'text-summarizer', started_by: 'alice', principal_user_id: 'u1', token_project_ids: null,
+  project_id: PROJECT_ID, selection: { source: 'host1', rerun: false }, total: 10, status: 'running', stopped_reason: null,
   runs: { ...COUNTS, queued: 4, running: 1, succeeded: 4, failed: 1 }, created_at: '2026-12-08T10:00:00Z', failures: [],
   ...overrides,
 });

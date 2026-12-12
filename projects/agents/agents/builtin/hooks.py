@@ -83,7 +83,8 @@ OUTPUT_TYPES: dict[str, type] = {
 # --- finding-validator ---
 
 _FINDING: LiteralString = """
-    SELECT f.finding_name, f.category, f.severity, f.object_id, f.data, e.path, e.project
+    SELECT f.finding_name, f.category, f.severity, f.object_id, f.data, e.path,
+           (SELECT p.name FROM projects p WHERE p.id = e.project_id) AS project
     FROM findings f JOIN files_enriched e ON e.object_id = f.object_id
     WHERE f.finding_id = %s
 """
@@ -245,13 +246,13 @@ _OTHER_ACTIVE_TRIAGE: LiteralString = """
 """
 
 
-async def publish_triage_cancelled(finding_id: int) -> None:
+async def publish_triage_cancelled(finding_id: int, project_id: UUID) -> None:
     """Tell alerting (topic finding_triage_cancelled) that no triage row will come for FINDING_ID from this run."""
     async with DaprClient() as client:
         await client.publish_event(
             pubsub_name=ALERTING_PUBSUB,
             topic_name=ALERTING_TRIAGE_CANCELLED_TOPIC,
-            data=FindingTriageCancelled(finding_id=finding_id).model_dump_json(),
+            data=FindingTriageCancelled(finding_id=finding_id, project_id=project_id).model_dump_json(),
             data_content_type="application/json",
         )
 
@@ -270,7 +271,7 @@ async def triage_cancelled(run: CancelledRun, connect: "Connect") -> None:
     delay = RELEASE_RETRY_SECONDS
     for attempt in range(1, RELEASE_ATTEMPTS + 1):
         try:
-            await publish_triage_cancelled(run.finding_id)
+            await publish_triage_cancelled(run.finding_id, run.project_id)
         except Exception:
             if attempt == RELEASE_ATTEMPTS:
                 logger.exception(
@@ -379,7 +380,7 @@ async def credential_analysis(run: "ClaimedRun", output: Any, ctx: HookContext) 
         raise InputError("The credential analysis needs the run's file (object_id)")
     credentials = CredentialAnalysisResponse.model_validate(output).credentials
     report = credentials_to_markdown(credentials)
-    transform_object_id = await ctx.storage.upload(report.encode("utf-8"))
+    transform_object_id = await ctx.storage.upload(report.encode("utf-8"), project_id=run.project_id)
     transform = Transform(
         type="llm_extracted_credentials",
         object_id=transform_object_id,
@@ -416,7 +417,9 @@ async def credential_analysis(run: "ClaimedRun", output: Any, ctx: HookContext) 
     module_name = task_io.transform_module_name(run.agent_name, "llm_extracted_credentials")
     replaced = await asyncio.to_thread(_store_credentials, ctx.conninfo, object_id, module_name, transform, finding)
     if replaced:
-        await delete_unused_transform_files_psycopg(lambda: psycopg.connect(ctx.conninfo), ctx.storage, replaced)
+        await delete_unused_transform_files_psycopg(
+            lambda: psycopg.connect(ctx.conninfo), ctx.storage, replaced, run.project_id
+        )
     return {
         "handler": "credential_analysis",
         "transform_type": "llm_extracted_credentials",
@@ -527,9 +530,9 @@ def register() -> None:
     hooks.register_output_handler("triage", triage, [Permission.FINDINGS_TRIAGE])
     hooks.register_failure_handler("triage", triage_failed)
     hooks.register_cancel_handler("triage", triage_cancelled)
-    hooks.register_output_handler("translation", translation, [Permission.TRANSFORMS_CREATE])
+    hooks.register_output_handler("translation", translation, [Permission.FILES_ADD_TRANSFORM])
     hooks.register_output_handler(
-        "credential_analysis", credential_analysis, [Permission.TRANSFORMS_CREATE, Permission.FINDINGS_CREATE]
+        "credential_analysis", credential_analysis, [Permission.FILES_ADD_TRANSFORM, Permission.FINDINGS_CREATE]
     )
 
 

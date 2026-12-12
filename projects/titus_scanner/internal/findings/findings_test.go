@@ -12,6 +12,8 @@ import (
 	"github.com/specterops/nemesis/titus-scanner/internal/models"
 )
 
+const testProjectID = "0b9c1c7e-6a59-4c4b-9d4e-3a3f1d2b7c11"
+
 var now = time.Unix(1_800_000_000, 0)
 
 func b64url(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
@@ -157,8 +159,8 @@ func TestBuild(t *testing.T) {
 		{RuleName: "JSON Web Token (base64url-encoded)", RuleType: "secret", MatchedContent: live},
 		{RuleName: "JSON Web Token (base64url-encoded)", RuleType: "secret", MatchedContent: old},
 	}
-	r := Build("11111111-1111-1111-1111-111111111111", "wf-1", matches, models.ScanStats{MatchesFound: 3}, now)
-	if r.ModuleName != "titus" || r.WorkflowID != "wf-1" || len(r.Results.Matches) != 3 {
+	r := Build("11111111-1111-1111-1111-111111111111", testProjectID, "wf-1", matches, models.ScanStats{MatchesFound: 3}, now)
+	if r.ModuleName != "titus" || r.ProjectID != testProjectID || r.WorkflowID != "wf-1" || len(r.Results.Matches) != 3 {
 		t.Fatalf("unexpected result header: %+v", r)
 	}
 	if len(r.Findings) != 2 {
@@ -171,9 +173,10 @@ func TestBuild(t *testing.T) {
 		t.Errorf("unexpected finding: %+v", f)
 	}
 
-	empty := Build("11111111-1111-1111-1111-111111111111", "wf-1", nil, models.ScanStats{}, now)
+	empty := Build("11111111-1111-1111-1111-111111111111", testProjectID, "wf-1", nil, models.ScanStats{}, now)
 	data, _ := json.Marshal(empty)
-	if !strings.Contains(string(data), `"matches":[]`) || !strings.Contains(string(data), `"findings":[]`) {
+	if !strings.Contains(string(data), `"matches":[]`) || !strings.Contains(string(data), `"findings":[]`) ||
+		!strings.Contains(string(data), `"project_id":"`+testProjectID+`"`) {
 		t.Errorf("empty result must carry empty arrays, not null: %s", data)
 	}
 }
@@ -196,7 +199,7 @@ func TestWriteContractFixture(t *testing.T) {
 			Snippet: `password = "hunter2"`, Location: models.MatchLocation{Line: 5, Column: 1},
 			GitCommit: &models.GitCommitInfo{CommitID: "abc", Author: "Dev", AuthorEmail: "dev@example.com", CommitDate: "1753487005 -0700", Message: "add config"}},
 	}
-	r := Build("8c4ad9b5-3c1a-4c55-9f5e-1f8f2a6e0c11", "file_enrichment.8c4ad9b5", matches, models.ScanStats{BlobsSeen: 1, BlobsScanned: 1, BytesSeen: 100, BytesScanned: 100, MatchesFound: 2}, now)
+	r := Build("8c4ad9b5-3c1a-4c55-9f5e-1f8f2a6e0c11", "3f2a9c4e-1b7d-4e8a-9c6f-2d5b8a1e7c30", "file_enrichment.8c4ad9b5", matches, models.ScanStats{BlobsSeen: 1, BlobsScanned: 1, BytesSeen: 100, BytesScanned: 100, MatchesFound: 2}, now)
 	for i := range r.Findings {
 		r.Findings[i].Data[0].Metadata.Summary = Summary(r.Findings[i].RawData.Match, "00000000-0000-4000-8000-000000000000", now)
 	}
@@ -239,7 +242,7 @@ func TestDifferentialAgainstPython(t *testing.T) {
 	results := []result{}
 	stats := models.ScanStats{BlobsSeen: 1, BlobsScanned: 1, BytesSeen: 10, BytesScanned: 10, MatchesFound: 1}
 	for _, m := range matches {
-		r := Build("00000000-0000-0000-0000-000000000001", "wf", []models.MatchInfo{m}, stats, time.Now())
+		r := Build("00000000-0000-0000-0000-000000000001", testProjectID, "wf", []models.MatchInfo{m}, stats, time.Now())
 		matchJSON, _ := json.Marshal(m)
 		resultJSON, _ := json.Marshal(r)
 		results = append(results, result{

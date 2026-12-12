@@ -8,7 +8,6 @@ nemesis:
     # A Nemesis API token. In the web interface: Settings > API tokens; for an unattended connector, create a
     # service account under Settings > Accounts and a token for it. Limit the token to this connector's project.
     token: "nem_..."
-  expiration_days: 100
   max_file_size: 1000000000
   # Optional PEM file of CAs to trust for Nemesis instead of the system trust store.
   # ca_file: "~/nemesis-ca.pem"
@@ -19,6 +18,9 @@ outflank:
       username: "nemesis_bot"
       password: "outflank_password"
     agent_id: "stage1"
+    # Optional: Nemesis project to upload to, by name or id (looked up once at start). Default: the Nemesis
+    # project named like the Outflank project.
+    # project: "my-assessment"
     # Optional PEM file of CAs to trust for this server instead of the system trust store.
     # ca_file: "~/outflank-ca.pem"
 

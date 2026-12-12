@@ -46,7 +46,7 @@ async def extract_text(ctx: WorkflowActivityContext, file_input: dict) -> dict |
         if not can_extract_plaintext(file_enriched.mime_type):
             return None
 
-        async with storage.download(file_enriched.object_id) as temp_file:
+        async with storage.download(file_enriched.object_id, project_id=file_enriched.project_id) as temp_file:
             extracted_text: str | None = None
             try:
                 java_file = java.File(temp_file.name)
@@ -57,7 +57,7 @@ async def extract_text(ctx: WorkflowActivityContext, file_input: dict) -> dict |
                 logger.warning(
                     "Tika extraction failed",
                     object_id=file_enriched.object_id,
-                    error=str(e),
+                    error=type(e).__name__,
                 )
                 # Record failure in database
                 await global_vars.tracking_service.update_enrichment_results(
@@ -70,7 +70,9 @@ async def extract_text(ctx: WorkflowActivityContext, file_input: dict) -> dict |
                 return None
 
             # Upload extracted text (encoding a large document takes a while: off the loop)
-            object_id = await storage.upload(await asyncio.to_thread(extracted_text.encode, "utf-8"))
+            object_id = await storage.upload(
+                await asyncio.to_thread(extracted_text.encode, "utf-8"), project_id=file_enriched.project_id
+            )
 
             transform = Transform(
                 type="extracted_text",
@@ -103,7 +105,7 @@ async def extract_text(ctx: WorkflowActivityContext, file_input: dict) -> dict |
                 failure_list=[f"extract_tika_text:{str(e)[:100]}"],
             )
         except Exception as db_error:
-            logger.exception(f"Failed to update extract_tika_text failure in database: {str(db_error)}")
+            logger.exception(f"Failed to update extract_tika_text failure in database: {type(db_error).__name__}")
 
         raise
 
@@ -274,7 +276,7 @@ def init_tika():
     global tika_instance
     config_path = load_settings(TikaSettings).tika_config
     ocr_languages = ocr_languages_from_env()
-    logger.info("Configuring Tika", config=config_path, ocr_languages=ocr_languages)
+    logger.info("Configuring Tika", ocr_languages=ocr_languages)
 
     with open(config_path) as f:
         config_json = render_tika_config(f.read(), ocr_languages)
@@ -288,9 +290,9 @@ def init_tika():
     try:
         loader = java.TikaLoader.load(java.Paths.get(temp_config_path))
         tika_instance = java.Tika(loader.loadDetectors(), loader.loadAutoDetectParser())
-        logger.info("Tika initialized successfully", config=config_path, ocr_languages=ocr_languages)
+        logger.info("Tika initialized successfully", ocr_languages=ocr_languages)
     except Exception as e:
-        logger.exception("Failed to load Tika config", config=config_path, ocr_languages=ocr_languages)
+        logger.exception("Failed to load Tika config", ocr_languages=ocr_languages)
         raise e
     finally:
         os.unlink(temp_config_path)

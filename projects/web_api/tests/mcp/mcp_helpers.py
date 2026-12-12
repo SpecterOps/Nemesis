@@ -39,6 +39,8 @@ class Tokens:
             return self._principals.get(token)
 
         monkeypatch.setattr(auth_deps, "resolve_token", resolve_token)
+        # The principals issued here carry their project permissions already
+        monkeypatch.setattr(auth_deps, "load_project_permissions", lambda conn, principal: principal)
         return self
 
 

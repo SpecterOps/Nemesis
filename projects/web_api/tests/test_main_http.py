@@ -240,12 +240,13 @@ class TestAgentRoutes:
         response = client.post("/agents/text_summarizer", json={"object_id": "00000000-0000-0000-0000-0000000000ab"})
         assert response.status_code == status
         body = response.json()
-        # A sentence for people, naming the job; the agents service's own answer as the details
+        # A sentence for people, naming the job; the agents service's own answer as the details (for the user only)
         assert message in body["detail"] and "summarization" in body["detail"]
         assert details in body["details"]
         logged = logger.error.call_args or logger.warning.call_args
         assert logged.kwargs["agent"] == "text_summarizer"
-        assert details in str(logged.kwargs.get("body", logged.kwargs.get("error")))
+        # The answer can quote the file or the model's error: the log names the job, never the answer
+        assert details not in str(logged)
 
     def test_an_unreachable_agents_service_is_logged_with_its_traceback(self, client, http_mock, monkeypatch):
         logger = MagicMock()
@@ -435,6 +436,9 @@ class TestWorkflowCompletion:
         )
 
 
+PROJECT_A = "00000000-0000-0000-0000-0000000000a1"
+
+
 class TestDpapiCredentials:
     """DPAPI credentials are scoped to a project: it is required and forwarded to file-enrichment."""
 
@@ -442,11 +446,13 @@ class TestDpapiCredentials:
 
     def test_project_is_forwarded(self, client, http_mock):
         http_mock.return_value = _response(json_body={"status": "success"})
-        response = client.post("/dpapi/credentials", json={**self.BODY, "project": "proj-a"})
+        response = client.post("/dpapi/credentials", json={**self.BODY, "project_id": PROJECT_A})
         assert response.status_code == 200
-        assert http_mock.await_args.kwargs["json_body"]["project"] == "proj-a"
+        assert str(http_mock.await_args.kwargs["json_body"]["project_id"]) == PROJECT_A
 
-    @pytest.mark.parametrize("body", [BODY, {**BODY, "project": ""}, {**BODY, "project": "   "}])
-    def test_missing_or_blank_project_is_rejected(self, client, http_mock, body):
+    @pytest.mark.parametrize(
+        "body", [BODY, {**BODY, "project_id": ""}, {**BODY, "project_id": "proj-a"}, {**BODY, "project": PROJECT_A}]
+    )
+    def test_missing_or_malformed_project_is_rejected(self, client, http_mock, body):
         assert client.post("/dpapi/credentials", json=body).status_code == 422
         http_mock.assert_not_awaited()

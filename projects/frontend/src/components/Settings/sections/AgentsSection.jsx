@@ -1,10 +1,10 @@
-import { Bot, ListChecks, Pause, Play, Plus, Save, X } from 'lucide-react';
+import { Bot, ListChecks, Pause, Play, Plus } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 
-import { Button, inputClass, labelClass, Panel } from '@/components/Access/shared';
+import { Button, inputClass, labelClass, NoMatches, Panel, SearchBox, useSearch } from '@/components/Access/shared';
 import ErrorNotice from '@/components/shared/ErrorNotice';
-import { useAuth } from '@/contexts/AuthContext';
+import { useUser } from '@/contexts/UserContext';
 import { apiFetch, apiJson } from '@/utils/api';
 import { reportFailure } from '@/utils/failure';
 
@@ -161,26 +161,10 @@ const ChatbotPromptCard = ({ editable }) => {
             />
           </div>
           <div className="flex gap-2 justify-end">
-            <button
-              onClick={() => { setEditing(false); setPrompt(''); setError(null); }}
-              disabled={saving}
-              className="flex items-center gap-1 px-3 py-1 text-xs border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-600 disabled:opacity-50 rounded transition-colors"
-            >
-              <X className="w-3 h-3" />
-              Cancel
-            </button>
-            <button
-              onClick={() => void save()}
-              disabled={saving || !prompt.trim()}
-              className="flex items-center gap-1 px-3 py-1 text-xs bg-green-600 text-white hover:bg-green-700 disabled:bg-gray-400 rounded transition-colors"
-            >
-              {saving ? (
-                <div className="w-3 h-3 border border-white border-t-transparent rounded-full animate-spin" />
-              ) : (
-                <Save className="w-3 h-3" />
-              )}
+            <Button size="sm" onClick={() => { setEditing(false); setPrompt(''); setError(null); }} disabled={saving}>Cancel</Button>
+            <Button size="sm" kind="primary" onClick={() => void save()} disabled={saving || !prompt.trim()}>
               {saving ? 'Saving...' : 'Save'}
-            </button>
+            </Button>
           </div>
         </div>
       )}
@@ -239,15 +223,17 @@ export const GlobalPauseControl = ({ pause, canManage, onChanged }) => {
   );
 };
 
-// The AI agents (agents:Run): their definitions and status, edited with settings:Manage, the global pause, and what
-// the LLM has cost (system:Read)
+// The AI agents: their definitions and status (listed for those who can run them in the active project or manage the
+// settings), edited with settings:Manage, the global pause, and what the LLM has cost (system:Read)
 const AgentsSection = () => {
-  const { can } = useAuth();
-  const canManage = can('settings:Manage');
-  const canReadSystem = can('system:Read');
+  const { canAny, canSystem } = useUser();
+  const canManage = canSystem('settings:Manage');
+  const canRun = canAny('assistants:RunAnalysis', 'assistants:RunTriage');
+  const canListAgents = canManage || canRun;
+  const canReadSystem = canSystem('system:Read');
 
   const [views, setViews] = useState(/** @type {DefinitionView[]} */ ([]));
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(canListAgents);
   const [error, setError] = useState(/** @type {Failure | null} */ (null));
   const [pause, setPause] = useState(/** @type {GlobalPause | null} */ (null));
   const [pauseError, setPauseError] = useState(/** @type {Failure | null} */ (null));
@@ -257,6 +243,7 @@ const AgentsSection = () => {
   const [spendError, setSpendError] = useState(/** @type {Failure | null} */ (null));
 
   useEffect(() => {
+    if (!canListAgents) return undefined;
     let cancelled = false;
     void (async () => {
       try {
@@ -279,7 +266,7 @@ const AgentsSection = () => {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [canListAgents]);
 
   useEffect(() => {
     if (!canReadSystem) return;
@@ -320,18 +307,20 @@ const AgentsSection = () => {
     });
   }, []);
 
+  const search = useSearch(views, (v) => [v.definition.name, v.definition.display_name, v.definition.description]);
+
   return (
     <>
       <Panel
         icon={Bot}
         title="Agents"
         description="The AI agents: what each does, whether it is running, what it has spent, and (with settings:Manage) its definition"
-        actions={
+        actions={canRun && (
           <Link to="/agent-runs" className="inline-flex items-center gap-1 text-sm text-blue-600 dark:text-blue-400 hover:underline">
             <ListChecks className="w-4 h-4" aria-hidden="true" />
             Agent runs
           </Link>
-        }
+        )}
       >
         {pause && <GlobalPauseControl pause={pause} canManage={canManage} onChanged={setPause} />}
         {pauseError && <ErrorNotice message={pauseError.message} details={pauseError.details} />}
@@ -342,8 +331,11 @@ const AgentsSection = () => {
             <div className="animate-spin h-8 w-8 border-2 border-blue-500 rounded-full border-t-transparent" />
           </div>
         ) : views.length > 0 ? (
+          <>
+          <SearchBox label="Search agents" query={search.query} onChange={search.setQuery} shown={search.shown.length} total={views.length} />
+          {search.shown.length === 0 && <NoMatches query={search.query} />}
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-            {views.map((view) => (
+            {search.shown.map((view) => (
               <AgentDefinitionCard
                 key={view.definition.name}
                 view={view}
@@ -353,9 +345,12 @@ const AgentsSection = () => {
               />
             ))}
           </div>
+          </>
         ) : !error && (
           <div className="w-full text-center py-8 text-gray-500 dark:text-gray-400">
-            No agents available. The agents service may be unavailable.
+            {canListAgents
+              ? 'No agents available. The agents service may be unavailable.'
+              : 'The agents are listed for those who can run them in the active project or manage the settings.'}
           </div>
         )}
 

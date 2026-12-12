@@ -10,6 +10,7 @@ import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
 
 import pytest
 import pytest_asyncio
@@ -28,6 +29,7 @@ with patch("common.storage.StorageS3", MagicMock()):
     from file_enrichment.routes import health
 
 OBJECT_ID = "00000000-0000-0000-0000-000000000001"
+PROJECT_ID = uuid4()
 WORKFLOW_ID = "file_enrichment.runner-test"
 
 
@@ -237,29 +239,29 @@ async def test_main_loop_proxy_runs_coroutines_on_the_service_loop(runner):
     class Manager:
         label = "dpapi"
 
-        async def decrypt_blob(self, blob, *, project):
-            return asyncio.get_running_loop(), blob, project
+        async def decrypt_blob(self, blob, *, project_id):
+            return asyncio.get_running_loop(), blob, project_id
 
     proxy = MainLoopProxy(Manager(), main_loop)
 
     async def module():
-        return await proxy.decrypt_blob(b"blob", project="p"), proxy.label
+        return await proxy.decrypt_blob(b"blob", project_id="p"), proxy.label
 
     (loop, blob, project), label = await runner.run("dpapi.process", module, timeout=5)
     assert (loop, blob, project, label) == (main_loop, b"blob", "p", "dpapi")
-    assert (await proxy.decrypt_blob(b"x", project="q"))[0] is main_loop  # direct call on the service loop
+    assert (await proxy.decrypt_blob(b"x", project_id="q"))[0] is main_loop  # direct call on the service loop
 
 
 @pytest.mark.asyncio
 async def test_main_loop_proxy_propagates_errors(runner):
     class Manager:
-        async def upsert_masterkey(self, mk, *, project):
+        async def upsert_masterkey(self, mk, *, project_id):
             raise LookupError("no such key")
 
     proxy = MainLoopProxy(Manager(), asyncio.get_running_loop())
 
     async def module():
-        await proxy.upsert_masterkey("mk", project="p")
+        await proxy.upsert_masterkey("mk", project_id="p")
 
     with pytest.raises(LookupError, match="no such key"):
         await runner.run("dpapi.process", module, timeout=5)
@@ -298,6 +300,7 @@ def activity(monkeypatch, tmp_path):
     download.__aenter__.return_value = temp_file
     monkeypatch.setattr(global_vars, "storage", SimpleNamespace(download=MagicMock(return_value=download)))
     monkeypatch.setattr(global_vars, "asyncpg_pool", None)
+    monkeypatch.setattr(enrichment_modules, "project_of", AsyncMock(return_value=PROJECT_ID))
     record = AsyncMock()
     mark = AsyncMock()
     earlier = AsyncMock(return_value=set())
@@ -306,7 +309,7 @@ def activity(monkeypatch, tmp_path):
     monkeypatch.setattr(enrichment_modules, "load_modules_finished_in_earlier_attempt", earlier)
     stored = []
     monkeypatch.setattr(
-        enrichment_modules, "store_enrichment_results", AsyncMock(side_effect=lambda o, m, r: stored.append(m))
+        enrichment_modules, "store_enrichment_results", AsyncMock(side_effect=lambda o, m, r, p: stored.append(m))
     )
     monkeypatch.setattr(enrichment_modules, "PROCESS_TIMEOUT_SECONDS", 0.2)
     monkeypatch.setattr(enrichment_modules, "SHOULD_PROCESS_TIMEOUT_SECONDS", 0.2)
@@ -354,6 +357,8 @@ async def test_timed_out_module_is_reported_and_the_others_still_run(activity):
     failure = next(c for c in activity.record.await_args_list if c.args[1:] == ("evtx",))
     assert failure.kwargs == {"failure": ["evtx:evtx.process timed out after 0.2s"]}
     activity.download.__aexit__.assert_awaited_once()
+    # The download names the file's project: its object is stored and encrypted under it
+    assert global_vars.storage.download.call_args.kwargs == {"project_id": PROJECT_ID}
 
 
 @pytest.mark.asyncio

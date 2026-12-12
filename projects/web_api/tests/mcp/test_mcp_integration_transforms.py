@@ -40,27 +40,27 @@ class Storage:
         self.objects: dict[uuid.UUID, bytes] = {}
         self.deleted: list[uuid.UUID] = []
 
-    async def upload(self, data: bytes) -> uuid.UUID:
+    async def upload(self, data: bytes, **_kw) -> uuid.UUID:
         oid = uuid.uuid4()
         self.objects[oid] = bytes(data)
         return oid
 
-    async def upload_file(self, path: str) -> uuid.UUID:
+    async def upload_file(self, path: str, **_kw) -> uuid.UUID:
         return await self.upload(Path(path).read_bytes())
 
-    async def delete_object(self, oid: uuid.UUID) -> bool:
+    async def delete_object(self, oid: uuid.UUID, **_kw) -> bool:
         self.deleted.append(oid)
         self.objects.pop(oid, None)
         return True
 
     # What read_file uses
-    async def check_file_exists(self, oid) -> bool:
+    async def check_file_exists(self, oid, **_kw) -> bool:
         return uuid.UUID(str(oid)) in self.objects
 
-    async def get_object_stats(self, oid):
+    async def get_object_stats(self, oid, **_kw):
         return SimpleNamespace(size=len(self.objects[uuid.UUID(str(oid))]))
 
-    async def download_bytes(self, oid, offset, length):
+    async def download_bytes(self, oid, offset, length, **_kw):
         return self.objects[uuid.UUID(str(oid))][offset : offset + length]
 
 
@@ -158,8 +158,8 @@ def cleanup(pg):
         for p in pg.world.projects:
             conn.execute(
                 "DELETE FROM transforms WHERE module_name LIKE 'mcp:%%' AND object_id IN "
-                "(SELECT object_id FROM files_enriched WHERE project = %s)",
-                (p.name,),
+                "(SELECT object_id FROM files_enriched WHERE project_id = %s)",
+                (p.id,),
             )
 
 
@@ -190,9 +190,11 @@ def test_inline_auto_stores_one_object_and_one_row_as_the_caller(pg, fresh, clea
     }
     r = action_row(action_id)
     assert r["status"] == "executed" and r["policy"] == "auto" and r["username"] == username(pg, "a")
-    assert r["project"] == pg.world.a.name and r["tool_name"] == "add_transform"
+    assert str(r["project_id"]) == str(pg.world.a.id) and r["tool_name"] == "add_transform"
     # Nothing but the action's own event: no file event, so no enrichment starts
-    assert EVENTS == [{"action_id": action_id, "status": "executed", "agent_run_id": None}]
+    assert EVENTS == [
+        {"action_id": action_id, "project_id": str(pg.world.a.id), "status": "executed", "agent_run_id": None}
+    ]
     # get_action reports it, with the transform_object_id to read
     out = pg.call("a", "get_action", action_id=action_id)
     assert out.meta["status"] == "executed"
@@ -261,17 +263,23 @@ def test_a_crafted_username_cannot_replace_another_users_transform(pg, fresh, cl
     crafted = f"{username(pg, 'a')}:text_translation"
     with owner() as conn:
         user_id = conn.execute(
-            "INSERT INTO auth.users (username, role_id) VALUES (%s, (SELECT id FROM auth.roles WHERE name = 'Operator'))"
-            " RETURNING id",
+            "WITH u AS (INSERT INTO auth.users (username) VALUES (%s) RETURNING id), "
+            "g AS (INSERT INTO auth.grants (user_id, role_id, role_kind) "
+            "SELECT u.id, r.id, 'system' FROM u, auth.roles r WHERE r.name = 'Operator' AND r.kind = 'system') "
+            "SELECT id FROM u",
             (crafted,),
         ).fetchone()[0]
-        conn.execute("INSERT INTO auth.project_members (project, user_id) VALUES (%s, %s)", (pg.world.a.name, user_id))
+        conn.execute(
+            "INSERT INTO auth.grants (project_id, user_id, role_id) VALUES (%s, %s, "
+            "(SELECT id FROM auth.roles WHERE name = 'Operator' AND kind = 'project'))",
+            (str(pg.world.a.id), user_id),
+        )
     try:
         mallory = make_principal(
             user_id=user_id,
             username=crafted,
             permissions=who(pg, "a").permissions,
-            active_project=pg.world.a.name,
+            active_project_id=pg.world.a.id,
         )
         arguments = {
             "object_id": oid,
@@ -285,7 +293,9 @@ def test_a_crafted_username_cannot_replace_another_users_transform(pg, fresh, cl
 
         async def run():
             with bound_caller(mallory):
-                return await tool.perform(Execution(action_id=1, principal=mallory, project=pg.world.a.name), arguments)
+                return await tool.perform(
+                    Execution(action_id=1, principal=mallory, project_id=pg.world.a.id), arguments
+                )
 
         done = asyncio.run(run())
         assert done.result["module_name"] == f"mcp:{username(pg, 'a')}%3Atext_translation:x"
@@ -301,8 +311,8 @@ def test_a_crafted_username_cannot_replace_another_users_transform(pg, fresh, cl
 def test_another_projects_file_is_unknown_and_nothing_is_recorded(pg, fresh):
     out = add(pg, "a", project="b", text="x")
     assert out.error and "Unknown object_id" in out.text
-    out = add(pg, "a_token_b", text="x")  # user a, through a token limited to B: A's file is out of reach
-    assert out.error and "Unknown object_id" in out.text
+    out = add(pg, "a_token_b", text="x")  # user a, through a token limited to B, a project a lacks
+    assert out.error and "Unknown tool" in out.text
     out = add(pg, "a", text="x", object_id=str(uuid.uuid4()))
     assert out.error and "Unknown object_id" in out.text
     with owner() as conn:
@@ -330,7 +340,7 @@ def test_validation_errors(pg, fresh):
 def test_the_insert_runs_as_the_caller_and_row_level_security_refuses_another_project(pg, fresh):
     """perform as user a, for B's file (prepare would have refused it): nothing is attached, and the object stored
     in between is deleted."""
-    a = who(pg, "a", active_project=pg.world.a.name)
+    a = who(pg, "a", active_project_id=pg.world.a.id)
     arguments = {
         "object_id": pg.world.b.oid("notes"),
         "type": "t",
@@ -343,7 +353,7 @@ def test_the_insert_runs_as_the_caller_and_row_level_security_refuses_another_pr
 
     async def run():
         with bound_caller(a):
-            return await tool.perform(Execution(action_id=1, principal=a, project=pg.world.a.name), arguments)
+            return await tool.perform(Execution(action_id=1, principal=a, project_id=pg.world.a.id), arguments)
 
     with pytest.raises(Exception, match="no longer in a project"):
         asyncio.run(run())
@@ -407,24 +417,11 @@ def test_a_user_who_lost_the_permission_or_project_before_approval_gets_failed(p
     monkeypatch.setattr(policy, "_external_write_policy", lambda: "approve")
     first = queued(add(pg, text="one"))
     second = queued(add(pg, text="two"))
-    with owner() as conn:
-        role = conn.execute("SELECT role_id FROM auth.users WHERE id = %s", (pg.world.users["a"],)).fetchone()[0]
-        conn.execute("UPDATE auth.users SET role_id = NULL WHERE id = %s", (pg.world.users["a"],))
-    try:
+    with mcp_pg.regranted(pg.world, "a", "Files Viewer"):  # a role without the tool's permission
         done = decide(first, who(pg, "mgr"))
-    finally:
-        with owner() as conn:
-            conn.execute("UPDATE auth.users SET role_id = %s WHERE id = %s", (role, pg.world.users["a"]))
-    assert done.status == "failed" and "transforms:Create" in done.error
-    with owner() as conn:
-        conn.execute("DELETE FROM auth.project_members WHERE project = %s AND user_id = %s",
-                     (pg.world.a.name, pg.world.users["a"]))  # fmt: skip
-    try:
+    assert done.status == "failed" and "files:AddTransform" in done.error
+    with mcp_pg.regranted(pg.world, "a", None):  # no grant in the project any more
         done = decide(second, who(pg, "mgr"))
-    finally:
-        with owner() as conn:
-            conn.execute("INSERT INTO auth.project_members (project, user_id) VALUES (%s, %s)",
-                         (pg.world.a.name, pg.world.users["a"]))  # fmt: skip
     assert done.status == "failed" and "project" in done.error
     assert fresh.objects == {} and transforms_of(pg.world.a.oid("notes")) == []
 
@@ -462,7 +459,9 @@ def test_an_upload_attaches_once_and_get_action_follows_it(pg, fresh, cleanup, t
     done = pg.call("a", "get_action", action_id=action_id)
     assert done.meta["status"] == "executed"
     assert json.loads(done.data)["result"]["transform_object_id"] == str(row["transform_object_id"])
-    assert EVENTS == [{"action_id": action_id, "status": "executed", "agent_run_id": None}]
+    assert EVENTS == [
+        {"action_id": action_id, "project_id": str(pg.world.a.id), "status": "executed", "agent_run_id": None}
+    ]
     # The token worked once
     again = test_client.put(f"/transform-uploads/{token}", content=PNG)
     assert again.status_code == 404 and again.json()["detail"] == routes.UPLOAD_NOT_FOUND
@@ -524,15 +523,9 @@ def test_content_that_does_not_fit_its_display_is_refused(pg, fresh, test_client
 
 def test_an_upload_whose_caller_lost_the_permission_fails_without_storing(pg, fresh, test_client):
     action_id, token = upload_url(add(pg, upload=True, display="pdf"))
-    with owner() as conn:
-        role = conn.execute("SELECT role_id FROM auth.users WHERE id = %s", (pg.world.users["a"],)).fetchone()[0]
-        conn.execute("UPDATE auth.users SET role_id = NULL WHERE id = %s", (pg.world.users["a"],))
-    try:
+    with mcp_pg.regranted(pg.world, "a", "Files Viewer"):  # a role without the tool's permission
         response = test_client.put(f"/transform-uploads/{token}", content=b"%PDF-1.7")
-    finally:
-        with owner() as conn:
-            conn.execute("UPDATE auth.users SET role_id = %s WHERE id = %s", (role, pg.world.users["a"]))
-    assert response.status_code == 403 and "transforms:Create" in response.json()["detail"]
+    assert response.status_code == 403 and "files:AddTransform" in response.json()["detail"]
     r = action_row(action_id)
     assert r["status"] == "failed" and r["executed_at"] is None and fresh.objects == {}
 
@@ -554,10 +547,16 @@ def test_uploads_count_against_the_cap_and_concurrent_calls_cannot_pass_it(pg, f
     user = uuid.uuid4()
     name = f"mcpit-upcap-{pg.world.tag}"
     with owner() as conn:
-        conn.execute("INSERT INTO auth.users (id, username, role_id) VALUES (%s, %s, "
-                     "(SELECT id FROM auth.roles WHERE name = 'Manager'))", (user, name))  # fmt: skip
+        conn.execute("WITH u AS (INSERT INTO auth.users (id, username) VALUES (%s, %s) RETURNING id) "
+                     "INSERT INTO auth.grants (user_id, role_id, role_kind) SELECT u.id, r.id, 'system' FROM u, auth.roles r "
+                     "WHERE r.name = 'Operator' AND r.kind = 'system'", (user, name))  # fmt: skip
+        conn.execute(
+            "INSERT INTO auth.grants (project_id, user_id, role_id) VALUES (%s, %s, "
+            "(SELECT id FROM auth.roles WHERE name = 'Lead' AND kind = 'project'))",
+            (str(pg.world.a.id), user),
+        )
     principal = who(pg, "mgr", user_id=user, username=name)
-    prepared = actions.Prepared({"object_id": pg.world.a.oid("notes")}, pg.world.a.name, "s")
+    prepared = actions.Prepared({"object_id": pg.world.a.oid("notes")}, pg.world.a.id, "s")
     caller = Caller(principal=principal)
     results: list = []
     start = threading.Barrier(10)
@@ -590,7 +589,7 @@ def test_uploads_count_against_the_cap_and_concurrent_calls_cannot_pass_it(pg, f
 
 
 def test_two_live_upload_tokens_cannot_share_a_hash(pg):
-    prepared = actions.Prepared({"object_id": pg.world.a.oid("notes")}, pg.world.a.name, "s")
+    prepared = actions.Prepared({"object_id": pg.world.a.oid("notes")}, pg.world.a.id, "s")
     caller = Caller(principal=who(pg, "a"))
     digest = actions.upload_token_hash("t" * 43)
     actions._record_upload(caller, "add_transform", prepared, 900, digest, 10_000)

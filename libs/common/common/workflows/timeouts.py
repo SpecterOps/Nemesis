@@ -43,12 +43,15 @@ OnTimeout = Callable[[str], Awaitable[None]]
 _FINISHED = {DaprWorkflowStatus.COMPLETED, DaprWorkflowStatus.FAILED, DaprWorkflowStatus.TERMINATED}
 
 # One page of overdue workflows, after the last one seen ($3, $4), oldest first. Uses idx_workflows_running_start.
+# Only of projects still worked on: a closed project's rows can't be changed, and its expunge cancels its workflows
+# (common.workflows.project_cancel).
 _OVERDUE_SQL = """
     SELECT wf_id, start_time, EXTRACT(EPOCH FROM (now() - start_time))::float8 AS runtime_seconds
     FROM workflows
     WHERE status = 'RUNNING'
       AND wf_id LIKE $1
       AND start_time < now() - make_interval(secs => $2)
+      AND EXISTS (SELECT 1 FROM projects p WHERE p.id = workflows.project_id AND p.state = 'active')
       AND ($3::timestamptz IS NULL OR (start_time, wf_id) > ($3, $4))
     ORDER BY start_time, wf_id
     LIMIT $5
@@ -138,7 +141,9 @@ class WorkflowTimeoutSweeper:
                 if not await self._already_ended(wf_id, e):
                     # Still running or unknown (sidecar unavailable, ...): mark it only once it is terminated, or the
                     # workflow would go on running and never be purged
-                    logger.warning("Could not terminate overdue workflow; will retry", wf_id=wf_id, error=str(e))
+                    logger.warning(
+                        "Could not terminate overdue workflow; will retry", wf_id=wf_id, error_class=type(e).__name__
+                    )
                     return False
                 reason = f"Workflow ended without recording its result (still RUNNING after {runtime_seconds:.0f}s)"
 
@@ -186,7 +191,11 @@ async def register_timeout_job(dapr_client: DaprClient) -> None:
         except Exception as e:
             delay = REGISTER_RETRY_SECONDS[min(attempt, len(REGISTER_RETRY_SECONDS) - 1)]
             log = logger.warning if attempt else logger.info
-            log("Could not register the workflow timeout job yet; retrying", error=str(e), retry_in_seconds=delay)
+            log(
+                "Could not register the workflow timeout job yet; retrying",
+                error_class=type(e).__name__,
+                retry_in_seconds=delay,
+            )
             attempt += 1
             await asyncio.sleep(delay)
             continue

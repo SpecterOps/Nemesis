@@ -111,7 +111,11 @@ async def test_failure_cancels_other_monitors(config):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("error", [None, RuntimeError("Server disconnected")])
 async def test_authentication_failure_includes_server(config, error):
-    with patch(f"{MODULE}.CobaltStrikeClient") as client, patch(f"{MODULE}.ImplantCache") as cache:
+    with (
+        patch(f"{MODULE}.CobaltStrikeClient") as client,
+        patch(f"{MODULE}.ImplantCache") as cache,
+        patch(f"{MODULE}.resolve_project", new_callable=AsyncMock),
+    ):
         session = client.return_value.__aenter__.return_value
         session.authenticate = AsyncMock(return_value=False, side_effect=error)
         with pytest.raises(
@@ -145,4 +149,19 @@ def test_cli_failure_exits_nonzero(tmp_path):
     ):
         result = CliRunner().invoke(cli, ["connect-cobaltstrike", "--config", str(config_path)])
     assert result.exit_code == 1
-    assert "Nemesis preflight check failed" in str(logging.return_value.exception.call_args.args[1])
+    assert str(logging.return_value.exception.call_args.args[1]) == "RuntimeError"  # the class, not the message
+
+
+@pytest.mark.asyncio
+async def test_unknown_project_stops_before_cobalt_strike(config):
+    from nemesis_cli.preflight import PreflightError
+
+    refusal = PreflightError("Project 'test' does not exist or these credentials can't reach it.")
+    with (
+        patch(f"{MODULE}.CobaltStrikeClient") as client,
+        patch(f"{MODULE}.resolve_project", new_callable=AsyncMock, side_effect=refusal) as resolve,
+        pytest.raises(PreflightError, match="Project 'test' does not exist"),
+    ):
+        await setup_cobaltstrike_monitor(config.cobaltstrike[0], config, MagicMock(), MagicMock())
+    assert resolve.await_args.args[1] == "test"
+    client.assert_not_called()

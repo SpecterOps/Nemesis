@@ -70,7 +70,7 @@ class AutoDecryptionObserver(DpapiObserver):
         logger.debug(f"New domain backup key added: {event.backup_key_guid}, attempting decryption...")
 
         start_time = time.perf_counter()
-        await self._attempt_masterkey_decryption_with_backup_key(event.backup_key_guid, event.project)
+        await self._attempt_masterkey_decryption_with_backup_key(event.backup_key_guid, event.project_id)
         end_time = time.perf_counter()
 
         logger.debug(f"_attempt_masterkey_decryption_with_backup_key took {end_time - start_time:.4f} seconds")
@@ -78,7 +78,7 @@ class AutoDecryptionObserver(DpapiObserver):
     async def _handle_new_encrypted_masterkey(self, event: NewEncryptedMasterKeyEvent) -> None:
         """Attempt to decrypt a new masterkey using existing domain backup keys."""
 
-        masterkeys = await self.dpapi_manager.get_masterkeys(guid=event.masterkey_guid, project=event.project)
+        masterkeys = await self.dpapi_manager.get_masterkeys(guid=event.masterkey_guid, project_id=event.project_id)
 
         if not masterkeys:
             raise ValueError(f"New masterkey {event.masterkey_guid} not found in the DB!")
@@ -94,8 +94,8 @@ class AutoDecryptionObserver(DpapiObserver):
         # - (TODO) Available user credentials
 
         tasks = [
-            self._create_task(self._decrypt_with_backup_keys(masterkey, event.project)),
-            self._create_task(self._decrypt_with_system_credentials(masterkey, event.project)),
+            self._create_task(self._decrypt_with_backup_keys(masterkey, event.project_id)),
+            self._create_task(self._decrypt_with_system_credentials(masterkey, event.project_id)),
         ]
 
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -106,13 +106,13 @@ class AutoDecryptionObserver(DpapiObserver):
         logger.debug("New DPAPI_SYSTEM credential added. Attempting decryption...")
 
         start_time = time.perf_counter()
-        await self._attempt_masterkey_decryption_with_system_credential(event.credential, event.project)
+        await self._attempt_masterkey_decryption_with_system_credential(event.credential, event.project_id)
         end_time = time.perf_counter()
 
         logger.debug(f"_attempt_masterkey_decryption_with_system_credential took {end_time - start_time:.4f} seconds")
 
     async def _attempt_masterkey_decryption_with_system_credential(
-        self, credential: DpapiSystemCredential, project: str, encrypted_masterkeys: list[MasterKey] | None = None
+        self, credential: DpapiSystemCredential, project_id: UUID, encrypted_masterkeys: list[MasterKey] | None = None
     ) -> None:
         """Attempt to decrypt all encrypted masterkeys using the new DPAPI system credentials."""
         start_time = time.perf_counter()
@@ -122,7 +122,7 @@ class AutoDecryptionObserver(DpapiObserver):
         if encrypted_masterkeys is None:
             # Filter out User masterkeys. Unverified plaintexts are included: DPAPI_SYSTEM verifies them.
             encrypted_masterkeys = await self.dpapi_manager.get_masterkeys(
-                project=project,
+                project_id=project_id,
                 encryption_filter=EncryptionFilter.UNVERIFIED,
                 masterkey_type=[MasterKeyType.SYSTEM, MasterKeyType.SYSTEM_USER, MasterKeyType.UNKNOWN],
             )
@@ -148,10 +148,10 @@ class AutoDecryptionObserver(DpapiObserver):
                     continue
 
                 logger.info(f"Successfully decrypted masterkey {encrypted_mk.guid} with DPAPI_SYSTEM credential")
-                await self.dpapi_manager.upsert_masterkey(plaintext_mk, project=project)
+                await self.dpapi_manager.upsert_masterkey(plaintext_mk, project_id=project_id)
             except Exception as e:
                 logger.exception(
-                    f"Error decrypting masterkey with DPAPI_SYSTEM credential. MasterKey UUID: {encrypted_mk.guid}: {e}"
+                    f"Error decrypting masterkey with DPAPI_SYSTEM credential. MasterKey UUID: {encrypted_mk.guid}: {type(e).__name__}"
                 )
                 continue
 
@@ -159,7 +159,7 @@ class AutoDecryptionObserver(DpapiObserver):
         logger.debug(f"_attempt_masterkey_decryption_with_system_credential took {end_time - start_time:.4f} seconds")
 
     async def _attempt_masterkey_decryption_with_backup_key(
-        self, backup_key_guid: UUID, project: str, encrypted_masterkeys: list[MasterKey] | None = None
+        self, backup_key_guid: UUID, project_id: UUID, encrypted_masterkeys: list[MasterKey] | None = None
     ) -> None:
         """Attempt to decrypt masterkeys using a backup key."""
 
@@ -168,7 +168,7 @@ class AutoDecryptionObserver(DpapiObserver):
                 # Filter out SYSTEM masterkeys. Unverified plaintexts are included so that a different plaintext
                 # from the domain backup section is surfaced as a conflict.
                 encrypted_masterkeys = await self.dpapi_manager.get_masterkeys(
-                    project=project,
+                    project_id=project_id,
                     encryption_filter=EncryptionFilter.UNVERIFIED,
                     masterkey_type=[MasterKeyType.USER, MasterKeyType.UNKNOWN],
                 )
@@ -176,7 +176,7 @@ class AutoDecryptionObserver(DpapiObserver):
             if not encrypted_masterkeys:
                 return
 
-            backup_keys = await self.dpapi_manager.get_backup_keys(guid=backup_key_guid, project=project)
+            backup_keys = await self.dpapi_manager.get_backup_keys(guid=backup_key_guid, project_id=project_id)
 
             if not backup_keys:
                 return
@@ -238,23 +238,23 @@ class AutoDecryptionObserver(DpapiObserver):
                     )
 
                     try:
-                        await self.dpapi_manager.upsert_masterkey(new_mk, project=project)
+                        await self.dpapi_manager.upsert_masterkey(new_mk, project_id=project_id)
                     except WriteOnceViolationError as e:
                         # Logged at error by the manager; carry on with the other masterkeys
                         logger.exception(
-                            f"Could not store masterkey {enc_masterkey.guid} decrypted with backup key: {e}"
+                            f"Could not store masterkey {enc_masterkey.guid} decrypted with backup key: {type(e).__name__}"
                         )
 
         except Exception as e:
-            logger.exception(f"Auto-decrypt _attempt_masterkey_decryption_with_backup_key error: {e}")
+            logger.exception(f"Auto-decrypt _attempt_masterkey_decryption_with_backup_key error: {type(e).__name__}")
 
-    async def _decrypt_with_backup_keys(self, masterkey: MasterKey, project: str) -> None:
+    async def _decrypt_with_backup_keys(self, masterkey: MasterKey, project_id: UUID) -> None:
         """Attempt to decrypt a masterkey using the project's backup keys."""
         start_time = time.perf_counter()
         if masterkey.encrypted_key_backup is None:
             return  # Cannot decrypt if there's no backup key data
 
-        backup_keys = await self.dpapi_manager.get_backup_keys(project=project)
+        backup_keys = await self.dpapi_manager.get_backup_keys(project_id=project_id)
         if not backup_keys:
             return
 
@@ -297,13 +297,13 @@ class AutoDecryptionObserver(DpapiObserver):
                     plaintext_source=result.plaintext_source,
                 )
                 logger.info(f"Successfully decrypted masterkey {masterkey.guid} with backup key {backup_key.guid}")
-                await self.dpapi_manager.upsert_masterkey(new_mk, project=project)
+                await self.dpapi_manager.upsert_masterkey(new_mk, project_id=project_id)
                 break
 
         end_time = time.perf_counter()
         logger.debug(f"_attempt_masterkey_decryption took {end_time - start_time:.4f} seconds")
 
-    async def _decrypt_with_system_credentials(self, masterkey: MasterKey, project: str) -> None:
+    async def _decrypt_with_system_credentials(self, masterkey: MasterKey, project_id: UUID) -> None:
         """Attempt to decrypt a masterkey using the project's DPAPI_SYSTEM credentials."""
 
         if masterkey.masterkey_type == MasterKeyType.USER:
@@ -313,13 +313,13 @@ class AutoDecryptionObserver(DpapiObserver):
         if masterkey.encrypted_key_usercred is None:
             return  # Cannot decrypt if there's no user credential data
 
-        system_credentials = await self.dpapi_manager.get_system_credentials(project=project)
+        system_credentials = await self.dpapi_manager.get_system_credentials(project_id=project_id)
         if not system_credentials:
             return
 
         # Try to decrypt the masterkey with each system credential
         for credential in system_credentials:
-            await self._attempt_masterkey_decryption_with_system_credential(credential, project, [masterkey])
+            await self._attempt_masterkey_decryption_with_system_credential(credential, project_id, [masterkey])
 
         end_time = time.perf_counter()
         logger.debug(f"_decrypt_with_system_credentials took {end_time - start_time:.4f} seconds")

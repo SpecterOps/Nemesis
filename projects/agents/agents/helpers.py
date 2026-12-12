@@ -141,7 +141,7 @@ def create_rate_limit_client(
             else:
                 logger.warning("Response object has no status_code", response_type=type(response).__name__)
         except Exception as e:
-            logger.warning("Response validator raised", error_type=type(e).__name__, error=str(e))
+            logger.warning("Response validator raised", error_type=type(e).__name__)
             # Only re-raise HTTP errors, not other exceptions
             if isinstance(e, HTTPStatusError):
                 raise
@@ -181,10 +181,10 @@ async def get_litellm_token():
             if "LiteLLM API not available" in str(e):
                 logger.warning("LiteLLM service is not available")
             else:
-                logger.warning(f"LiteLLM initialization failed: {e}")
+                logger.warning("LiteLLM initialization failed", error=type(e).__name__)
             return None
         except Exception as e:
-            logger.warning(f"Unexpected error initializing LiteLLM: {e}")
+            logger.warning("Unexpected error initializing LiteLLM", error=type(e).__name__)
             return None
 
         # Check available models if we have a token
@@ -198,7 +198,7 @@ async def get_litellm_token():
                 )
                 models = [model.id for model in client.models.list().data]
             except Exception as e:
-                logger.exception(f"Error initializing OpenAI client for LiteLLM: {e}")
+                logger.exception("Error initializing OpenAI client for LiteLLM", error=type(e).__name__)
                 return None
 
             if models:
@@ -211,5 +211,5 @@ async def get_litellm_token():
             return None
 
     except Exception as e:
-        logger.exception("Error initializing LiteLLM connection", error=str(e))
+        logger.exception("Error initializing LiteLLM connection", error=type(e).__name__)
         return None

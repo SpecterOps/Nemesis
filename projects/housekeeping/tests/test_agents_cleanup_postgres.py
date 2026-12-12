@@ -4,6 +4,8 @@ Run with a throwaway database named "enrichment" that has infra/postgres/01-sche
 test_dpapi_cleanup_postgres.py), e.g.
     NEMESIS_HOUSEKEEPING_TEST_POSTGRES_DSN=postgresql://postgres:test@127.0.0.1:55432/enrichment uv run pytest -q
 The cleanups work on the whole tables, so don't point it at a database whose agent rows you want to keep.
+
+Runs, batches and actions are project data as well: they go with their project (the last tests here).
 """
 
 import json
@@ -20,42 +22,59 @@ DSN = os.getenv("NEMESIS_HOUSEKEEPING_TEST_POSTGRES_DSN")
 pytestmark = pytest.mark.skipif(not DSN, reason="NEMESIS_HOUSEKEEPING_TEST_POSTGRES_DSN not set")
 
 NOW = datetime.now(UTC)
-OLD = NOW - timedelta(days=hk.DEFAULT_EXPIRATION_DAYS + 5)
+OLD = NOW - timedelta(days=hk.get_settings().default_expiration_days + 5)
 RECENT = NOW - timedelta(days=1)
 PROJECT = "hk-test-agents"
+
+
+class Db:
+    """The pool housekeeping uses and the test's project (every run, batch and action has one)."""
+
+    def __init__(self, pool: asyncpg.Pool, project_id: uuid.UUID):
+        self.pool = pool
+        self.project_id = project_id
+
+    def acquire(self):
+        return self.pool.acquire()
 
 
 @pytest_asyncio.fixture
 async def pool(monkeypatch):
     pool = await asyncpg.create_pool(DSN, min_size=1, max_size=2)
     async with pool.acquire() as conn:
-        await conn.execute("DELETE FROM mcp_actions WHERE project = $1", PROJECT)
-        await conn.execute("DELETE FROM agent_batches WHERE project = $1", PROJECT)
-        await conn.execute("DELETE FROM agent_runs WHERE project = $1", PROJECT)
+        mine = "project_id IN (SELECT id FROM projects WHERE name = $1)"
+        for table in ("mcp_actions", "agent_runs", "agent_batches", "findings", "files_enriched"):
+            await conn.execute(f"DELETE FROM {table} WHERE {mine}", PROJECT)  # noqa: S608  # constant names
         await conn.execute("DELETE FROM agent_spend WHERE agent_name LIKE 'hk-test-%'")
         await conn.execute("DELETE FROM agent_definitions WHERE name LIKE 'hk-test-%'")
-        await conn.execute("DELETE FROM files_enriched WHERE project = $1", PROJECT)
-        await conn.execute("INSERT INTO projects (name) VALUES ($1) ON CONFLICT DO NOTHING", PROJECT)
+        await conn.execute("DELETE FROM projects WHERE name = $1", PROJECT)
+        project_id = await conn.fetchval(
+            "INSERT INTO projects (name, starts_at, ends_at) VALUES ($1, $2, $3) RETURNING id",
+            PROJECT,
+            NOW - timedelta(days=1),
+            NOW + timedelta(days=30),
+        )
     monkeypatch.setattr(hk, "db_pool", pool)
-    yield pool
+    yield Db(pool, project_id)
     await pool.close()
 
 
 async def add_file(pool) -> tuple[uuid.UUID, int]:
-    """A file (expiring in the future) with one finding: (object_id, finding_id)."""
+    """A file with one finding: (object_id, finding_id)."""
     object_id = uuid.uuid4()
     async with pool.acquire() as conn:
         await conn.execute(
-            "INSERT INTO files_enriched (object_id, agent_id, source, project, timestamp, expiration, path, file_name, "
+            "INSERT INTO files_enriched (object_id, agent_id, source, project_id, timestamp, path, file_name, "
             "size, magic_type, mime_type, is_plaintext, is_container, hashes) VALUES ($1, 'a', 'host://x', $2, now(), "
-            "now() + interval '30 days', '/x.txt', 'x.txt', 1, 'text', 'text/plain', true, false, '{}')",
+            "'/x.txt', 'x.txt', 1, 'text', 'text/plain', true, false, '{}')",
             object_id,
-            PROJECT,
+            pool.project_id,
         )
         finding_id = await conn.fetchval(
-            "INSERT INTO findings (finding_name, category, severity, object_id, origin_type, origin_name, raw_data, "
-            "data) VALUES ('f', 'misc', 1, $1, 'manual', 'test', '{}', '[]') RETURNING finding_id",
+            "INSERT INTO findings (finding_name, category, severity, object_id, project_id, origin_type, origin_name, "
+            "raw_data, data) VALUES ('f', 'misc', 1, $1, $2, 'manual', 'test', '{}', '[]') RETURNING finding_id",
             object_id,
+            pool.project_id,
         )
     return object_id, finding_id
 
@@ -67,7 +86,7 @@ async def add_run(pool, status="succeeded", created_at=OLD, finished_at=OLD, **c
         "trigger_type": "manual",
         "started_by": "tester",
         "principal_user_id": uuid.uuid4(),
-        "project": PROJECT,
+        "project_id": pool.project_id,
         "status": status,
         "created_at": created_at,
         "finished_at": finished_at,
@@ -83,10 +102,10 @@ async def add_run(pool, status="succeeded", created_at=OLD, finished_at=OLD, **c
 async def add_batch(pool, created_at=OLD) -> uuid.UUID:
     async with pool.acquire() as conn:
         return await conn.fetchval(
-            "INSERT INTO agent_batches (agent_name, started_by, principal_user_id, project, selection, created_at) "
+            "INSERT INTO agent_batches (agent_name, started_by, principal_user_id, project_id, selection, created_at) "
             "VALUES ('hk-test-agent', 'tester', $1, $2, '{}', $3) RETURNING id",
             uuid.uuid4(),
-            PROJECT,
+            pool.project_id,
             created_at,
         )
 
@@ -95,7 +114,7 @@ async def add_action(pool, status="executed", created_at=OLD, decided_at=OLD, ex
     async with pool.acquire() as conn:
         return await conn.fetchval(
             "INSERT INTO mcp_actions (tool_name, arguments, summary, user_id, username, principal_kind, "
-            "credential_kind, client_label, agent_name, agent_run_id, project, policy, status, decided_by_user_id, "
+            "credential_kind, client_label, agent_name, agent_run_id, project_id, policy, status, decided_by_user_id, "
             "decided_by, decided_at, decision_note, executed_at, result, error, downstream_ref, created_at) "
             "VALUES ('triage_finding', $1, 'Triage 1 finding: from the file', $2, 'alice', 'user', 'session', 'cli', "
             "'hk-test-agent', $3, $4, 'approve', $5, $6, 'boss', $7, 'note from the file', $8, $9, 'error text', "
@@ -103,7 +122,7 @@ async def add_action(pool, status="executed", created_at=OLD, decided_at=OLD, ex
             json.dumps({"finding_ids": [1], "explanation": "text from the file"}),
             uuid.uuid4(),
             agent_run_id,
-            PROJECT,
+            pool.project_id,
             status,
             uuid.uuid4() if decided_at else None,
             decided_at,
@@ -116,7 +135,8 @@ async def add_action(pool, status="executed", created_at=OLD, decided_at=OLD, ex
 
 async def ids(pool, table) -> set:
     async with pool.acquire() as conn:
-        return {r["id"] for r in await conn.fetch(f"SELECT id FROM {table} WHERE project = $1", PROJECT)}  # noqa: S608
+        rows = await conn.fetch(f"SELECT id FROM {table} WHERE project_id = $1", pool.project_id)  # noqa: S608
+        return {r["id"] for r in rows}
 
 
 async def action_row(pool, action_id) -> dict:
@@ -139,7 +159,6 @@ async def test_runs_about_nothing_go_once_over_for_the_retention_and_everything_
     old_running = await add_run(pool, status="running", finished_at=None)
     on_file = await add_run(pool, object_id=object_id)
     on_finding = await add_run(pool, finding_id=finding_id)
-    no_project = await add_run(pool, project=None)  # a text or report run
 
     assert await hk.delete_expired_agent_runs() is True
 
@@ -147,8 +166,21 @@ async def test_runs_about_nothing_go_once_over_for_the_retention_and_everything_
         recent_done, finished_lately_started_long_ago, old_queued, old_running, on_file, on_finding,
     }  # fmt: skip
     assert not {old_done, old_failed, old_cancelled_never_started} & await ids(pool, "agent_runs")
+
+
+@pytest.mark.asyncio
+async def test_every_run_and_batch_has_a_project(pool):
+    with pytest.raises(asyncpg.NotNullViolationError):
+        await add_run(pool, project_id=None)
+    with pytest.raises(asyncpg.ForeignKeyViolationError):
+        await add_run(pool, project_id=uuid.uuid4())
     async with pool.acquire() as conn:
-        assert await conn.fetchval("SELECT count(*) FROM agent_runs WHERE id = $1", no_project) == 0
+        with pytest.raises(asyncpg.NotNullViolationError):
+            await conn.execute(
+                "INSERT INTO agent_batches (agent_name, started_by, principal_user_id, selection) "
+                "VALUES ('hk-test-agent', 'tester', $1, '{}')",
+                uuid.uuid4(),
+            )
 
 
 @pytest.mark.asyncio
@@ -195,21 +227,6 @@ async def test_batches_go_when_empty_or_old_with_nothing_left_to_run(pool):
     assert {r["id"] for r in detached} == {finished_run, old_file_run}
 
 
-@pytest.mark.asyncio
-async def test_all_mode_ignores_age_but_never_deletes_unfinished_runs(pool):
-    recent_done = await add_run(pool, finished_at=RECENT)
-    queued = await add_run(pool, status="queued", finished_at=None, created_at=RECENT)
-    running = await add_run(pool, status="running", finished_at=None, created_at=RECENT)
-    recent_batch = await add_batch(pool, created_at=RECENT)
-    in_batch = await add_run(pool, batch_id=recent_batch, finished_at=RECENT, priority=2)
-
-    assert await hk.delete_expired_agent_runs(hk.EXPIRE_ALL) is True
-
-    assert await ids(pool, "agent_runs") == {queued, running}
-    assert recent_done not in await ids(pool, "agent_runs") and in_batch not in await ids(pool, "agent_runs")
-    assert await ids(pool, "agent_batches") == set()
-
-
 # --- MCP actions -----------------------------------------------------------------------------------------------------
 
 
@@ -234,8 +251,8 @@ async def test_old_decided_actions_lose_their_content_and_keep_their_record(pool
         assert (row["username"], row["principal_kind"], row["credential_kind"], row["client_label"]) == (
             "alice", "user", "session", "cli"
         )  # fmt: skip
-        assert (row["agent_name"], row["tool_name"], row["policy"], row["project"], row["decided_by"]) == (
-            "hk-test-agent", "triage_finding", "approve", PROJECT, "boss"
+        assert (row["agent_name"], row["tool_name"], row["policy"], row["project_id"], row["decided_by"]) == (
+            "hk-test-agent", "triage_finding", "approve", pool.project_id, "boss"
         )  # fmt: skip
         assert row["decided_at"] == OLD and row["created_at"] == OLD and row["user_id"] is not None
     assert (await action_row(pool, executed_long_ago_undecided))["content_expired_at"] is not None
@@ -255,14 +272,14 @@ async def test_an_action_is_stripped_once(pool):
 
 
 @pytest.mark.asyncio
-async def test_all_mode_strips_every_decided_action_but_not_waiting_ones(pool):
-    recent = await add_action(pool, decided_at=RECENT, created_at=RECENT)
-    pending = await add_action(pool, status="pending", decided_at=None, created_at=RECENT)
+async def test_actions_of_a_project_being_deleted_are_left_for_its_deletion(pool):
+    action_id = await add_action(pool)
+    async with pool.acquire() as conn:
+        await conn.execute("UPDATE projects SET state = 'expunging_raw' WHERE id = $1", pool.project_id)
 
-    assert await hk.strip_expired_mcp_actions(hk.EXPIRE_ALL) is True
+    assert await hk.strip_expired_mcp_actions() is True  # the closed project's rows refuse every change
 
-    assert (await action_row(pool, recent))["content_expired_at"] is not None
-    assert (await action_row(pool, pending))["content_expired_at"] is None
+    assert (await action_row(pool, action_id))["content_expired_at"] is None
 
 
 # --- spend -----------------------------------------------------------------------------------------------------------
@@ -311,22 +328,47 @@ async def test_spend_is_kept_for_the_longest_budget_duration(pool):
     assert gone not in await spend_ids(pool)
 
 
-@pytest.mark.asyncio
-async def test_the_all_cleanup_keeps_spend(pool, monkeypatch):
-    """run_cleanup_job("all") trims spend by age only: recent spend survives a purge of everything else."""
-    from unittest.mock import AsyncMock  # noqa: PLC0415
+# --- with the project, and the reset -----------------------------------------------------------------------------------
 
-    storage = AsyncMock()
-    storage.delete_objects_with_status.side_effect = lambda object_ids: set(object_ids)
-    storage.delete_objects_modified_before.return_value = (0, 0)
-    monkeypatch.setattr(hk, "storage", storage)
-    monkeypatch.setattr(hk, "is_initialized", True)
-    monkeypatch.setattr(hk, "_CLEANUP_RETRY_COUNT", 1)
-    monkeypatch.setattr(hk, "get_expired_object_ids", AsyncMock(return_value=[]))
+
+async def _everything(pool):
+    """A recent run of each kind, a batch, an action and some spend: (project rows by table, spend)."""
+    object_id, finding_id = await add_file(pool)
+    batch = await add_batch(pool, created_at=RECENT)
+    runs = {
+        await add_run(pool, finished_at=RECENT),
+        await add_run(pool, status="queued", finished_at=None, created_at=RECENT, batch_id=batch, priority=2),
+        await add_run(pool, status="running", finished_at=None, created_at=RECENT, object_id=object_id),
+        await add_run(pool, finished_at=RECENT, finding_id=finding_id),
+    }
+    action = await add_action(pool, status="pending", decided_at=None, created_at=RECENT, agent_run_id=min(runs))
     spend = await add_spend(pool, timedelta(days=1))
-    run = await add_run(pool, finished_at=RECENT)
+    return {"agent_runs": runs, "agent_batches": {batch}, "mcp_actions": {action}}, spend
 
-    await hk.run_cleanup_job(hk.EXPIRE_ALL)
 
+@pytest.mark.asyncio
+async def test_a_projects_runs_batches_and_actions_go_with_it_whatever_their_state(pool):
+    rows, spend = await _everything(pool)
+    for table, expected in rows.items():
+        assert await ids(pool, table) == expected
+    async with pool.acquire() as conn:
+        await conn.execute("UPDATE projects SET state = 'expunging_raw' WHERE id = $1", pool.project_id)
+
+    assert await hk.delete_project_rows(pool.project_id) is not None
+
+    assert await hk.tables_with_rows(pool.project_id) == []
+    for table in rows:
+        assert await ids(pool, table) == set()
     assert spend in await spend_ids(pool)
-    assert run not in await ids(pool, "agent_runs")
+
+
+@pytest.mark.asyncio
+async def test_the_reset_deletes_every_run_and_keeps_spend(pool):
+    """Deletes the agent rows of every project: only for a throwaway database (as the module says)."""
+    rows, spend = await _everything(pool)
+
+    assert await hk.delete_project_rows(None) is not None
+
+    for table in rows:
+        assert await ids(pool, table) == set()
+    assert spend in await spend_ids(pool)

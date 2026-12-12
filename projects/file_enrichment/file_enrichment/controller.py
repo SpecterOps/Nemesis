@@ -2,6 +2,7 @@ import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager
 
 import file_enrichment.global_vars as global_vars
+from common.auth.deps import require_sidecar
 from common.dapr_auth import dapr_stream_interceptors
 from common.db import create_connection_pool, pool_stats_logger
 from common.env_hints import warn_unknown_env
@@ -25,8 +26,7 @@ from dapr.aio.clients import DaprClient
 from dapr.ext.fastapi import DaprApp
 from dapr.ext.workflow.aio import DaprWorkflowClient as AsyncDaprWorkflowClient
 from dapr.ext.workflow.logger.options import LoggerOptions
-from fastapi import FastAPI
-from file_enrichment.postgres_notifications import postgres_notify_listener
+from fastapi import Depends, FastAPI
 from file_enrichment.settings import Settings, get_settings
 from file_linking import FileLinkingEngine
 from nemesis_dpapi import DpapiManager as NemesisDpapiManager
@@ -36,6 +36,7 @@ from .debug_utils import setup_debug_signals
 from .module_runner import ModuleRunner
 from .routes.dpapi import dpapi_background_monitor, dpapi_router
 from .routes.enrichments import router as enrichments_router
+from .routes.expunge import router as expunge_router
 from .routes.health import router as health_router
 from .subscriptions.bulk_enrichment import bulk_enrichment_subscription_handler
 from .subscriptions.external_results import external_result_subscription_handler
@@ -43,6 +44,7 @@ from .subscriptions.file import file_subscription_handler, start_workflow_slots,
 from .workflow import initialize_enrichment_modules
 from .workflow_completion import publish_workflow_completion
 from .workflow_manager import WorkflowManager
+from .yara_ruleset_watcher import watch_yara_ruleset, yara_rule_manager
 
 logger = get_logger(__name__)
 wf_runtime.start()
@@ -135,7 +137,13 @@ async def lifespan(app: FastAPI):
         global_vars.workflow_manager = wf_manager
 
         try:
-            postgres_notify_listener_task = asyncio.create_task(postgres_notify_listener(global_vars.asyncpg_pool))
+            # Reload the YARA rules when they change (each worker process checks on its own)
+            rule_manager = yara_rule_manager(global_vars.global_module_map)
+            yara_ruleset_task = (
+                asyncio.create_task(watch_yara_ruleset(rule_manager, get_settings().yara_ruleset_check_seconds))
+                if rule_manager
+                else None
+            )
 
             background_dpapi_task = asyncio.create_task(dpapi_background_monitor(app.state.dpapi_manager))
 
@@ -170,7 +178,7 @@ async def lifespan(app: FastAPI):
 
             # Cancel background tasks
             await cancel_task(background_dpapi_task, "masterkey watcher task")
-            await cancel_task(postgres_notify_listener_task, "PostgreSQL NOTIFY listener")
+            await cancel_task(yara_ruleset_task, "YARA ruleset watcher")
             await cancel_task(register_timeout_job_task, "workflow timeout job registration")
             await cancel_task(pool_stats_logger_task, "DB pool stats logger")
 
@@ -190,5 +198,7 @@ dapr_app.subscribe(pubsub=DECOMPILER_PUBSUB, topic=DECOMPILE_OUTPUT_TOPIC)(exter
 # region API Routers/Endpoints
 app.include_router(dpapi_router)
 app.include_router(enrichments_router)
+app.include_router(expunge_router)
 app.include_router(health_router)
-app.include_router(timeout_job_router)
+# The Scheduler's trigger comes through this app's sidecar, like the expunge route
+app.include_router(timeout_job_router, dependencies=[Depends(require_sidecar)])

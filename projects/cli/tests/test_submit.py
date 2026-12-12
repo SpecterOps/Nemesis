@@ -5,6 +5,7 @@ import tempfile
 from pathlib import Path
 from queue import Queue
 from unittest.mock import patch
+from uuid import UUID
 
 import httpx
 import pytest
@@ -20,6 +21,8 @@ from nemesis_cli.submit import (
     stream_files,
     validate_filters,
 )
+
+PROJECT_ID = UUID("6d4f2c1e-8b3a-4f5d-9e7c-1a2b3c4d5e6f")
 
 # --- UploadTracker ---
 
@@ -221,26 +224,26 @@ class TestValidateFilters:
 
 class TestCreateMetadata:
     def test_basic_metadata(self):
-        result = create_metadata("/path/to/file.txt", "project-1", "agent-1")
+        result = create_metadata("/path/to/file.txt", PROJECT_ID, "agent-1")
         assert result["agent_id"] == "agent-1"
-        assert result["project"] == "project-1"
+        assert result["project_id"] == str(PROJECT_ID)
         assert result["path"] == "/path/to/file.txt"
         assert "source" not in result
         assert "file_filters" not in result
 
     def test_with_source(self):
-        result = create_metadata("/file.txt", "p", "a", source="host://10.0.0.1")
+        result = create_metadata("/file.txt", PROJECT_ID, "a", source="host://10.0.0.1")
         assert result["source"] == "host://10.0.0.1"
 
     def test_with_file_filters(self):
         filters = {"include": ["*.exe"], "pattern_type": "glob"}
-        result = create_metadata("/file.txt", "p", "a", file_filters=filters)
+        result = create_metadata("/file.txt", PROJECT_ID, "a", file_filters=filters)
         assert result["file_filters"] == filters
 
     def test_with_invalid_filters_raises(self):
         """create_metadata calls validate_filters internally."""
         with pytest.raises(ValueError):
-            create_metadata("/file.txt", "p", "a", file_filters={"bad_field": True})
+            create_metadata("/file.txt", PROJECT_ID, "a", file_filters={"bad_field": True})
 
 
 # --- calculate_metadata_path ---
@@ -382,8 +385,8 @@ class TestSubmitMain:
             False, args["paths"], "h:1", False, 1, "nem_t", "proj", "agent", args["file_path"], False, source="s"
         )
 
-    def test_refusal_is_one_error_line_and_exit_1(self, tmp_path):
-        refusal = submit_module.SubmissionRefused("Project 'proj' is archived and takes no new data.")
+    def test_refusal_is_one_error_line_and_exit_1(self, tmp_path, capsys):
+        refusal = submit_module.SubmissionRefused("Project 'proj' has ended and takes no new data.")
         with (
             patch.object(submit_module, "submit_files", side_effect=refusal),
             patch.object(submit_module, "logger") as logger,
@@ -391,7 +394,8 @@ class TestSubmitMain:
         ):
             self._run(tmp_path)
         assert exited.value.code == 1
-        logger.error.assert_called_once_with("Project 'proj' is archived and takes no new data.")
+        logger.error.assert_not_called()
+        assert capsys.readouterr().err == "Project 'proj' has ended and takes no new data.\n"
 
     def test_file_option_alone_is_enough(self, tmp_path):
         target = tmp_path / "one.bin"

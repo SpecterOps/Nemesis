@@ -21,6 +21,7 @@ namespace ILSpyDecompilerService.Controllers
         private readonly ILogger<DecompilerController> _logger;
         private readonly DaprClient _daprClient;
         private readonly S3StorageService _storageService;
+        private readonly IObjectKeySource _keys;
         private readonly DecompilerEngine _decompilerEngine;
         private readonly AssemblyAnalysisService _assemblyAnalysisService;
         private readonly SemaphoreSlim _processingSemaphore;
@@ -32,6 +33,7 @@ namespace ILSpyDecompilerService.Controllers
             ILogger<DecompilerController> logger,
             DaprClient daprClient,
             S3StorageService storageService,
+            IObjectKeySource keys,
             DecompilerEngine decompilerEngine,
             AssemblyAnalysisService assemblyAnalysisService,
             IConfiguration configuration)
@@ -39,6 +41,7 @@ namespace ILSpyDecompilerService.Controllers
             _logger = logger;
             _daprClient = daprClient;
             _storageService = storageService;
+            _keys = keys;
             _decompilerEngine = decompilerEngine;
             _assemblyAnalysisService = assemblyAnalysisService;
 
@@ -52,15 +55,13 @@ namespace ILSpyDecompilerService.Controllers
         [HttpPost("process")]
         public async Task<IActionResult> ProcessDecompilationRequest([FromBody] InputMessage inputMessage)
         {
-            var rawObjectJson = JsonConvert.SerializeObject(inputMessage, Formatting.Indented);
-            // _logger.LogDebug("Raw input object: {RawObject}", rawObjectJson);
-
             // Wait for semaphore to limit concurrent processing
             await _processingSemaphore.WaitAsync();
 
             string? downloadedFilePath = null;
             string? outputDirectory = null;
             string? zipFilePath = null;
+            ObjectKey? scratchKey = null;
 
             try
             {
@@ -73,11 +74,22 @@ namespace ILSpyDecompilerService.Controllers
                     return Ok(DeliveryPolicy.Drop);
                 }
 
+                if (!Guid.TryParse(inputMessage.ProjectId, out var projectId))
+                {
+                    // Every message carries its project's id: without it the object can't be read nor the result stored
+                    _logger.LogError("Invalid input message for object ID {ObjectId} - no valid project_id; dropping it", inputMessage.ObjectId);
+                    return Ok(DeliveryPolicy.Drop);
+                }
+
                 var objectId = inputMessage.ObjectId;
 
-                // Download file from Minio
-                downloadedFilePath = await _storageService.DownloadFileAsync(objectId);
-                _logger.LogDebug("File downloaded to: {downloadedFilePath}", downloadedFilePath);
+                // The project's object key (from web-api, cached); a closed or expunged project has none: dropped
+                var key = await _keys.GetAsync(projectId, write: false);
+                S3StorageService.AcquireProjectScratch(key);
+                scratchKey = key;
+
+                // Download the file from storage into the project's scratch directory
+                downloadedFilePath = await _storageService.DownloadFileAsync(key, objectId);
 
                 // Perform assembly analysis
                 _logger.LogInformation("Starting assembly analysis for object ID: {ObjectId}", objectId);
@@ -89,30 +101,33 @@ namespace ILSpyDecompilerService.Controllers
                 string? decompilationObjectId = null;
                 try
                 {
-                    outputDirectory = Path.Combine(Path.GetTempPath(), $"{objectId}_source");
+                    var scratch = S3StorageService.ProjectScratchDir(key);
+                    outputDirectory = Path.Combine(scratch, $"{objectId}_source");
                     await _decompilerEngine.DecompileAssemblyAsync(downloadedFilePath, outputDirectory);
-                    _logger.LogDebug("File decompiled to: {outputDirectory}", outputDirectory);
+                    _logger.LogDebug("Decompiled object {ObjectId}", objectId);
 
                     // Create ZIP file
                     // Stable per input object, so a retried request overwrites its own zip instead of orphaning one
                     decompilationObjectId = DeliveryPolicy.DecompilationObjectId(objectId);
-                    zipFilePath = Path.Combine(Path.GetTempPath(), decompilationObjectId);
+                    zipFilePath = Path.Combine(scratch, decompilationObjectId);
                     await _decompilerEngine.CreateZipFromDirectoryAsync(outputDirectory, zipFilePath);
 
-                    // Upload ZIP to Minio
-                    await _storageService.UploadFileAsync(zipFilePath, decompilationObjectId);
-                    _logger.LogDebug("Zip uploaded to: {decompilationObjectId}", decompilationObjectId);
+                    // Upload the ZIP, encrypted with the project's key (refused once the project is closed)
+                    var writeKey = await _keys.GetAsync(projectId, write: true);
+                    await _storageService.UploadFileAsync(writeKey, zipFilePath, decompilationObjectId);
+                    _logger.LogDebug("Zip uploaded as {DecompilationObjectId}", decompilationObjectId);
                 }
-                catch (Exception decompEx)
+                catch (Exception decompEx) when (!DeliveryPolicy.IsPermanent(decompEx) && decompEx is not KeyServiceException)
                 {
-                    _logger.LogWarning(decompEx, "Decompilation failed for object ID: {ObjectId}, continuing with analysis results only", objectId);
+                    _logger.LogWarning("Decompilation failed for object ID {ObjectId} ({ErrorType}), continuing with analysis results only",
+                        objectId, decompEx.GetType().Name);
                     decompilationObjectId = null;
                 }
 
                 // Publish the result file-enrichment stores as is: the analysis, its finding (if it found anything),
                 // and the decompiled sources (if decompilation succeeded) as a transform and a file to enrich
                 var fileName = string.IsNullOrEmpty(inputMessage.FileName) ? objectId : inputMessage.FileName;
-                var result = FindingBuilder.Build(objectId, fileName, analysisResult, decompilationObjectId);
+                var result = FindingBuilder.Build(objectId, projectId, fileName, analysisResult, decompilationObjectId);
 
                 await _daprClient.PublishEventAsync(PubSubName, OutputTopicName, result);
 
@@ -122,19 +137,23 @@ namespace ILSpyDecompilerService.Controllers
             }
             catch (Exception ex) when (DeliveryPolicy.IsPermanent(ex))
             {
-                _logger.LogWarning(ex, "Object {ObjectId} no longer exists; dropping the request", inputMessage?.ObjectId);
+                _logger.LogWarning("Object {ObjectId} no longer exists or its project is closed ({ErrorType}); dropping the request",
+                    inputMessage?.ObjectId, ex.GetType().Name);
                 return Ok(DeliveryPolicy.Drop);
             }
             catch (Exception ex)
             {
                 // Transient (storage or Dapr unavailable): Dapr retries it, a bounded number of times
-                _logger.LogError(ex, "Failed to process decompilation request for object ID: {ObjectId}", inputMessage?.ObjectId);
-                return StatusCode(500, new { success = false, error = ex.Message });
+                _logger.LogError("Failed to process decompilation request for object ID {ObjectId}: {ErrorType}",
+                    inputMessage?.ObjectId, ex.GetType().Name);
+                return StatusCode(500, new { success = false, error = ex.GetType().Name });
             }
             finally
             {
                 // Cleanup temporary files
                 _decompilerEngine.CleanupTemporaryFiles(downloadedFilePath, outputDirectory, zipFilePath);
+                if (scratchKey != null)
+                    S3StorageService.ReleaseProjectScratch(scratchKey);
 
                 // Release semaphore
                 _processingSemaphore.Release();

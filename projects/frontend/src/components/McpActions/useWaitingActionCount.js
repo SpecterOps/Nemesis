@@ -5,15 +5,15 @@ import { countWaiting, onDecision } from './mcpActionsApi.js';
 export const REFRESH_MS = 30_000;
 
 /**
- * How many MCP actions wait for a decision (the navigation badge), for the active PROJECT: counted now, every
- * REFRESH_MS while the tab is visible, and after each decision made here. 0 when it can't be counted, without a
- * word: a deployment whose database predates the approval queue answers 500, and then the badge simply isn't
- * shown and the polling stops (a decision made here still counts again).
+ * How many MCP actions wait for a decision (the navigation badge), for the active project (its id, PROJECT_ID):
+ * counted now, every REFRESH_MS while the tab is visible, and after each decision made here. 0 when it can't be
+ * counted, without a word: a deployment whose database predates the approval queue answers 500, and then the badge
+ * simply isn't shown and the polling stops (a decision made here still counts again).
  * @param {boolean} enabled
- * @param {string} project
+ * @param {string} projectId
  * @returns {number}
  */
-export function useWaitingActionCount(enabled, project) {
+export function useWaitingActionCount(enabled, projectId) {
   const [count, setCount] = useState(0);
 
   useEffect(() => {
@@ -54,7 +54,7 @@ export function useWaitingActionCount(enabled, project) {
       stop();
       unsubscribe();
     };
-  }, [enabled, project]);
+  }, [enabled, projectId]);
 
   return enabled ? count : 0;
 }

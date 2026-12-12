@@ -103,7 +103,7 @@ namespace ILSpyDecompilerService.Services
         {
             try
             {
-                _logger.LogInformation($"Starting analysis of assembly: {assemblyPath}");
+                _logger.LogDebug("Starting assembly analysis");
 
                 // Validate that the file is actually an assembly
                 try
@@ -115,18 +115,18 @@ namespace ILSpyDecompilerService.Services
                     return new AssemblyAnalysis
                     {
                         AssemblyName = Path.GetFileName(assemblyPath),
-                        Error = $"file path {assemblyPath} is not an assembly"
+                        Error = "the file is not an assembly"
                     };
                 }
 
                 var result = AnalyzeAssemblyInternal(assemblyPath);
 
-                _logger.LogInformation($"Analysis completed for assembly: {assemblyPath}");
+                _logger.LogDebug("Assembly analysis completed");
                 return result;
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, $"Failed to analyze assembly: {assemblyPath}");
+                _logger.LogError("Failed to analyze the assembly: {ErrorType}", ex.GetType().Name);
                 return new AssemblyAnalysis
                 {
                     AssemblyName = Path.GetFileName(assemblyPath),

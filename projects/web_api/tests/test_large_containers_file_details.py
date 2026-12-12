@@ -11,16 +11,19 @@ from uuid import UUID
 import pytest
 from common import data_issues
 from common.file_details import tsk_meta_details
+from common.object_keys import StaticKeyring
 from web_api.large_containers import ContainerProgress, ZipContainerExtractor
 
 CID = UUID(int=0xC1D)
+PROJECT_ID = UUID(int=0xA1)
 
 
 @pytest.fixture
 def storage():
     s = MagicMock()
+    s.keyring = StaticKeyring()
     counter = iter(range(1, 1000))
-    s.upload_file = AsyncMock(side_effect=lambda _path: UUID(int=next(counter)))
+    s.upload_file = AsyncMock(side_effect=lambda _path, *, project_id: UUID(int=next(counter)))
     s.delete_object = AsyncMock(return_value=True)
     return s
 
@@ -34,7 +37,9 @@ def logged(monkeypatch):
 
 def extractor(storage, dapr):
     zip_extractor = ZipContainerExtractor(storage, dapr, ContainerProgress())
-    zip_extractor.set_container_info(CID, {"agent_id": "a", "project": "p", "source": "s", "path": "/loot/t.zip"})
+    zip_extractor.set_container_info(
+        CID, {"agent_id": "a", "project_id": PROJECT_ID, "source": "s", "path": "/loot/t.zip"}
+    )
     zip_extractor.progress_tracker.initialize(CID, 0, 0)
     return zip_extractor
 

@@ -28,6 +28,7 @@ whole result there), and never in an error or a summary, which say counts and po
 import asyncio
 import unicodedata
 from typing import Annotated, Any, Literal
+from uuid import UUID
 
 from common.models import TRIAGE_TEXT_MAX_LENGTH
 from pydantic import Field
@@ -50,7 +51,7 @@ TRIAGE_VALUES: tuple[str, ...] = ("true_positive", "false_positive", "needs_revi
 
 # The findings named, with each one's project, as the caller sees them
 _FINDINGS_SQL = """
-    SELECT f.finding_id, fe.project
+    SELECT f.finding_id, fe.project_id
     FROM findings f JOIN files_enriched fe ON fe.object_id = f.object_id
     WHERE f.finding_id = ANY (%(ids)s::bigint[])
 """
@@ -101,10 +102,10 @@ async def triage_prepare(
     if context is not None and value != "true_positive":
         raise ToolError("true_positive_context goes with value true_positive only; leave it out for other values.")
 
-    def lookup() -> dict[int, str]:
+    def lookup() -> dict[int, UUID]:
         with read_connection() as conn, conn.cursor() as cur:
             cur.execute(_FINDINGS_SQL, {"ids": ids})
-            return {int(finding_id): project for finding_id, project in cur.fetchall()}
+            return {int(finding_id): project_id for finding_id, project_id in cur.fetchall()}
 
     found = await asyncio.to_thread(lookup)
     unknown = [i for i in ids if i not in found]
@@ -172,7 +173,7 @@ TRIAGE = WriteTool("triage_finding", triage_prepare, triage_perform)
 MAX_TAGS_PER_LIST = 50
 MAX_TAG_LENGTH = 255  # file_tags.tag_name is VARCHAR(255)
 
-_FILE_SQL = "SELECT project FROM files_enriched WHERE object_id = %(oid)s"
+_FILE_SQL = "SELECT project_id FROM files_enriched WHERE object_id = %(oid)s"
 
 # The file's tags after the call, from the row as the UPDATE finds it (locked): its tags in their order, then the new
 # ones, each once, without those removed
@@ -229,21 +230,21 @@ async def tag_prepare(
     if both:
         raise ToolError(f"add[{both[0]}] is also in remove: a tag can be added or removed in one call, not both.")
 
-    def lookup() -> str | None:
+    def lookup() -> UUID | None:
         with read_connection() as conn, conn.cursor() as cur:
             cur.execute(_FILE_SQL, {"oid": oid})
             row = cur.fetchone()
             return row[0] if row is not None else None
 
-    project = await asyncio.to_thread(lookup)
-    if project is None:
+    project_id = await asyncio.to_thread(lookup)
+    if project_id is None:
         raise ToolError("File not found: check the object_id (search_files lists them).")
     parts = [f"add {len(adding)}" if adding else "", f"remove {len(removing)}" if removing else ""]
     summary = f"Tag a file: {', '.join(p for p in parts if p)} tag{'s' if len(adding) + len(removing) > 1 else ''}"
     # Removing takes away something analysts see (perhaps a tag an analyst set), so a call that removes waits for
     # approval as a whole, adds included; decided from the arguments, not from the file's tags
     floor = Policy.APPROVE if removing else None
-    return Prepared({"object_id": str(oid), "add": adding, "remove": removing}, project, summary, floor=floor)
+    return Prepared({"object_id": str(oid), "add": adding, "remove": removing}, project_id, summary, floor=floor)
 
 
 async def tag_perform(execution: Execution, arguments: dict[str, Any]) -> Performed:

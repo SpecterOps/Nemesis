@@ -1,5 +1,5 @@
-"""The agents' tables (agent_definitions, agent_runs, agent_batches, agent_spend) and the built-in Agent role, checked
-against a real PostgreSQL loaded with infra/postgres/01-schema.sql.
+"""The agents' tables (agent_definitions, agent_runs, agent_batches, agent_spend) and the seeded project role Agent,
+checked against a real PostgreSQL loaded with infra/postgres/01-schema.sql.
 
 Skipped unless NEMESIS_TEST_POSTGRES_URL (the database owner) and NEMESIS_TEST_POSTGRES_API_URL (nemesis_api) are set.
 Each test works inside one transaction that is rolled back, so nothing it writes is kept and it can run against a
@@ -39,13 +39,12 @@ def db():
 def world(db):
     """A project with one file and one finding on it."""
     tag = uuid.uuid4().hex[:8]
-    project = f"agents-{tag}"
-    db.execute("INSERT INTO projects (name) VALUES (%s)", (project,))
+    (project,) = db.execute("INSERT INTO projects (name) VALUES (%s) RETURNING id", (f"agents-{tag}",)).fetchone()
     object_id = uuid.uuid4()
     db.execute(
-        "INSERT INTO files_enriched (object_id, agent_id, source, project, timestamp, expiration, path, file_name, "
+        "INSERT INTO files_enriched (object_id, agent_id, source, project_id, timestamp, path, file_name, "
         "size, magic_type, mime_type, is_plaintext, is_container, hashes) VALUES (%s, 'a', 'host://x', %s, now(), "
-        "now() + interval '1 day', '/x.txt', 'x.txt', 1, 'text', 'text/plain', true, false, '{}')",
+        "'/x.txt', 'x.txt', 1, 'text', 'text/plain', true, false, '{}')",
         (object_id, project),
     )
     (finding_id,) = db.execute(
@@ -64,7 +63,7 @@ def run(db, project, /, **columns):
         "trigger_type": "manual",
         "started_by": "tester",
         "principal_user_id": uuid.uuid4(),
-        "project": project,
+        "project_id": project,
         **columns,
     }
     names = ", ".join(values)
@@ -78,7 +77,7 @@ def batch(db, project, /, **columns):
         "agent_name": "test-agent",
         "started_by": "tester",
         "principal_user_id": uuid.uuid4(),
-        "project": project,
+        "project_id": project,
         "selection": "{}",
         **columns,
     }
@@ -91,7 +90,7 @@ def batch(db, project, /, **columns):
 def action(db, project, agent_run_id):
     return db.execute(
         "INSERT INTO mcp_actions (tool_name, arguments, summary, user_id, username, principal_kind, credential_kind, "
-        "agent_name, agent_run_id, project, policy, status) VALUES ('tag_file', '{}', 's', %s, 'u', 'service', "
+        "agent_name, agent_run_id, project_id, policy, status) VALUES ('tag_file', '{}', 's', %s, 'u', 'service', "
         "'delegated', 'test-agent', %s, %s, 'auto', 'executed') RETURNING id",
         (uuid.uuid4(), agent_run_id, project),
     ).fetchone()[0]
@@ -130,12 +129,13 @@ def test_the_tables_have_every_planned_column(db):
     }  # fmt: skip
     assert columns["agent_runs"] == {
         "id", "agent_name", "definition_snapshot", "trigger_type", "trigger_key", "parent_run_id", "depth", "batch_id",
-        "started_by", "principal_user_id", "token_projects", "project", "object_id", "finding_id", "input", "output",
+        "started_by", "principal_user_id", "token_project_ids", "project_id", "object_id", "finding_id", "input",
+        "output",
         "status", "attempt", "max_attempts", "priority", "next_attempt_at", "locked_by", "locked_until", "error_kind",
         "error", "usage", "tool_calls", "created_at", "started_at", "finished_at",
     }  # fmt: skip
     assert columns["agent_batches"] == {
-        "id", "agent_name", "started_by", "principal_user_id", "token_projects", "project", "selection", "total",
+        "id", "agent_name", "started_by", "principal_user_id", "token_project_ids", "project_id", "selection", "total",
         "status", "created_at",
     }  # fmt: skip
     assert columns["agent_spend"] == {"id", "agent_name", "run_id", "cost", "created_at"}
@@ -151,7 +151,7 @@ def test_a_definition_takes_its_defaults_and_its_updated_at_moves(db):
         "FROM agent_definitions WHERE name = 't-agent'"
     ).fetchone()
     assert row[:14] == (
-        "agents:Run", "default", True, False, [], {}, False, "none", "none", {"mode": "none"}, [], {}, {}, None,
+        "assistants:RunAnalysis", "default", True, False, [], {}, False, "none", "none", {"mode": "none"}, [], {}, {}, None,
     )  # fmt: skip
     # The trigger sets updated_at on every change (to the transaction's time, whatever the update says)
     db.execute(
@@ -196,7 +196,7 @@ def test_an_action_can_only_name_a_run_that_exists(db, world):
 def _action_sql(project, agent_run_id):
     sql = (
         "INSERT INTO mcp_actions (tool_name, arguments, summary, user_id, username, principal_kind, credential_kind, "
-        "agent_run_id, project, policy, status) VALUES ('tag_file', '{}', 's', %s, 'u', 'user', 'session', %s, %s, "
+        "agent_run_id, project_id, policy, status) VALUES ('tag_file', '{}', 's', %s, 'u', 'user', 'session', %s, %s, "
         "'auto', 'executed')"
     )
     return sql, (uuid.uuid4(), agent_run_id, project)
@@ -217,13 +217,13 @@ def test_a_trigger_key_makes_one_run_per_agent_and_many_runs_need_no_key(db, wor
         db,
         UniqueViolation,
         "INSERT INTO agent_runs (agent_name, definition_snapshot, trigger_type, trigger_key, started_by, "
-        "principal_user_id) VALUES ('test-agent', '{}', 'finding', 'finding:1', 'trigger', %s)",
-        (uuid.uuid4(),),
+        "principal_user_id, project_id) VALUES ('test-agent', '{}', 'finding', 'finding:1', 'trigger', %s, %s)",
+        (uuid.uuid4(), world["project"]),
     )
     run(db, world["project"], agent_name="another-agent", trigger_type="finding", trigger_key="finding:1")
     for _ in range(3):
         run(db, world["project"])  # manual runs: no key
-    assert db.execute("SELECT count(*) FROM agent_runs WHERE project = %s", (world["project"],)).fetchone()[0] == 5
+    assert db.execute("SELECT count(*) FROM agent_runs WHERE project_id = %s", (world["project"],)).fetchone()[0] == 5
 
 
 @pytest.mark.parametrize(
@@ -236,7 +236,6 @@ def test_a_trigger_key_makes_one_run_per_agent_and_many_runs_need_no_key(db, wor
         ("attempt", -1),
         ("max_attempts", 0),
         ("depth", -1),
-        ("project", " "),
         ("trigger_type", ""),
     ],
 )
@@ -260,12 +259,32 @@ def test_a_run_never_has_more_attempts_than_allowed(db, world):
         run(db, world["project"], attempt=3, max_attempts=2)
 
 
-def test_a_run_about_a_file_or_finding_has_a_project_and_one_about_neither_may_not(db, world):
-    run(db, world["project"], project=None)  # text or report input
-    with pytest.raises(CheckViolation), db.transaction():
-        run(db, world["project"], project=None, object_id=world["object_id"])
-    with pytest.raises(CheckViolation), db.transaction():
-        run(db, world["project"], project=None, finding_id=world["finding_id"])
+def test_every_run_and_batch_has_a_project_that_exists(db, world):
+    for insert in (run, batch):
+        with pytest.raises(NotNullViolation), db.transaction():
+            insert(db, world["project"], project_id=None)
+        with pytest.raises(ForeignKeyViolation), db.transaction():
+            insert(db, world["project"], project_id=uuid.uuid4())
+    with pytest.raises(NotNullViolation), db.transaction():
+        run(db, world["project"], project_id=None, object_id=world["object_id"])
+
+
+def test_a_closed_project_takes_no_new_run_or_batch_and_its_rows_can_still_end(db, world):
+    queued = run(db, world["project"])
+    batch_id = batch(db, world["project"])
+    db.execute("UPDATE projects SET state = 'expunging_raw' WHERE id = %s", (world["project"],))
+
+    for insert in (run, batch):
+        with pytest.raises(psycopg.Error) as refusal, db.transaction():
+            insert(db, world["project"])
+        assert refusal.value.sqlstate == "NM001"
+
+    # The worker and a cancel still end what was queued; the deletion then removes it
+    db.execute("UPDATE agent_runs SET status = 'cancelled', finished_at = now() WHERE id = %s", (queued,))
+    db.execute("UPDATE agent_batches SET status = 'cancelled' WHERE id = %s", (batch_id,))
+    assert db.execute("SELECT status FROM agent_runs WHERE id = %s", (queued,)).fetchone() == ("cancelled",)
+    db.execute("DELETE FROM agent_runs WHERE id = %s", (queued,))
+    db.execute("DELETE FROM agent_batches WHERE id = %s", (batch_id,))
 
 
 def test_a_run_needs_its_principal_and_starter(db, world):
@@ -314,7 +333,7 @@ def test_a_definition_accepts_every_planned_input_kind(db):
         )
 
 
-@pytest.mark.parametrize(("column", "value"), [("status", "paused"), ("total", -1), ("project", None)])
+@pytest.mark.parametrize(("column", "value"), [("status", "paused"), ("total", -1), ("project_id", None)])
 def test_a_batch_refuses_bad_values(db, world, column, value):
     with pytest.raises((CheckViolation, NotNullViolation)), db.transaction():
         batch(db, world["project"], **{column: value})
@@ -356,75 +375,109 @@ def test_the_agent_tables_have_row_level_security_and_no_policy(db):
     assert sorted(rows) == sorted((t, True, 0) for t in AGENT_TABLES)
 
 
-# --- the Agent role: given to the agents' account once ---------------------------------------------------------------
+# --- the project role Agent: given to the agents' account in every project, once --------------------------------------
 
 
-def _account_role(db):
+def _grants(db):
+    """The account's grants in force: (role, kind, whether it is a global access grant)."""
     return db.execute(
-        "SELECT r.name FROM auth.users u LEFT JOIN auth.roles r ON r.id = u.role_id WHERE u.username = 'triage-agent'"
+        "SELECT r.name, g.role_kind, g.project_id IS NULL FROM auth.grants g JOIN auth.roles r ON r.id = g.role_id "
+        "JOIN auth.users u ON u.id = g.user_id WHERE u.username = 'triage-agent' AND g.revoked_at IS NULL "
+        "ORDER BY r.name"
+    ).fetchall()
+
+
+def _grant(db, role, project_id=None):
+    db.execute(
+        "INSERT INTO auth.grants (project_id, user_id, role_id, role_kind) SELECT %s, u.id, r.id, 'project' "
+        "FROM auth.users u, auth.roles r WHERE u.username = 'triage-agent' AND r.name = %s AND r.kind = 'project'",
+        (project_id, role),
+    )
+
+
+def _as_before_the_agent_role(db):
+    """The database before its first start: the other seeded roles exist, there is no Agent role, and the account
+    holds nothing."""
+    service.sync_builtin_roles(db)
+    db.execute("DELETE FROM auth.grants WHERE user_id = (SELECT id FROM auth.users WHERE username = 'triage-agent')")
+    db.execute("DELETE FROM auth.roles WHERE name = 'Agent' AND kind = 'project'")
+
+
+def test_the_start_that_creates_the_agent_role_gives_it_to_the_agents_account_in_every_project(db, world):
+    _as_before_the_agent_role(db)
+    assert _grants(db) == []
+
+    service.sync_builtin_roles(db)
+
+    assert _grants(db) == [("Agent", "project", True)]
+    # No system permission; in a project, the role's permissions of the tools switched on there. The AI assistants
+    # start off in a project, so the account's assistants:RunTriage (what triggered triage runs on) counts only once
+    # they are switched on.
+    system = db.execute(
+        "SELECT count(*) FROM auth.user_permissions up JOIN auth.users u ON u.id = up.user_id "
+        "WHERE u.username = 'triage-agent'"
     ).fetchone()[0]
+    assert system == 0
 
+    def held():
+        return {
+            r[0]
+            for r in db.execute(
+                "SELECT pa.permission FROM auth.project_access pa JOIN auth.users u ON u.id = pa.user_id "
+                "WHERE u.username = 'triage-agent' AND pa.project_id = %s",
+                (world["project"],),
+            )
+        }
 
-def _as_before_the_agent_role(db, account_role=None):
-    """The database as it was before this release: no Agent role, and the account with ACCOUNT_ROLE (a name)."""
-    service.sync_builtin_roles(db)  # the other built-in roles exist
-    db.execute(
-        "UPDATE auth.users SET role_id = (SELECT id FROM auth.roles WHERE name = %s) WHERE username = 'triage-agent'",
-        (account_role,),
-    )
-    db.execute("DELETE FROM auth.roles WHERE name = 'Agent'")
-
-
-def test_the_start_that_creates_the_agent_role_gives_it_to_the_agents_account(db):
-    _as_before_the_agent_role(db)
-    assert _account_role(db) is None
-
-    service.sync_builtin_roles(db)
-
-    assert _account_role(db) == "Agent"
-    permissions = {
-        r[0]
-        for r in db.execute(
-            "SELECT permission FROM auth.user_permissions up JOIN auth.users u ON u.id = up.user_id "
-            "WHERE u.username = 'triage-agent'"
-        )
-    }
-    assert permissions == {
-        "files:Read", "findings:Read", "findings:Triage", "files:Annotate", "findings:Create", "transforms:Create",
-        "projects:AccessAll",
+    reads_and_writes = {
+        "files:List", "files:View", "files:Tag", "files:AddTransform", "findings:List", "findings:View",
+        "findings:Triage", "findings:Create",
     }  # fmt: skip
+    assert held() == reads_and_writes
+    db.execute(
+        "INSERT INTO auth.project_tools (project_id, tool, enabled) VALUES (%s, 'assistants', TRUE) "
+        "ON CONFLICT (project_id, tool) DO UPDATE SET enabled = TRUE",
+        (world["project"],),
+    )
+    assert held() == reads_and_writes | {"assistants:RunTriage"}
 
 
-def test_a_removed_agent_role_stays_removed_across_starts(db):
-    _as_before_the_agent_role(db)
-    service.sync_builtin_roles(db)
-    db.execute("UPDATE auth.users SET role_id = NULL WHERE username = 'triage-agent'")
-
-    service.sync_builtin_roles(db)
-    service.sync_builtin_roles(db)
-
-    assert _account_role(db) is None
-
-
-def test_a_role_an_administrator_chose_stays_across_starts(db):
+def test_a_revoked_agent_grant_stays_revoked_across_starts(db):
     _as_before_the_agent_role(db)
     service.sync_builtin_roles(db)
     db.execute(
-        "UPDATE auth.users SET role_id = (SELECT id FROM auth.roles WHERE name = 'Operator') "
-        "WHERE username = 'triage-agent'"
+        "UPDATE auth.grants SET revoked_at = now() "
+        "WHERE user_id = (SELECT id FROM auth.users WHERE username = 'triage-agent')"
     )
 
     service.sync_builtin_roles(db)
+    service.sync_builtin_roles(db)
 
-    assert _account_role(db) == "Operator"
+    assert _grants(db) == []
 
 
-def test_the_agent_role_does_not_replace_a_role_the_account_already_had(db):
-    _as_before_the_agent_role(db, account_role="Operator")
+def test_grants_an_administrator_chose_stay_across_starts(db, world):
+    """Confined to one project: the global grant revoked, the role given in that project."""
+    _as_before_the_agent_role(db)
+    service.sync_builtin_roles(db)
+    db.execute(
+        "UPDATE auth.grants SET revoked_at = now() "
+        "WHERE user_id = (SELECT id FROM auth.users WHERE username = 'triage-agent')"
+    )
+    _grant(db, "Agent", world["project"])
 
     service.sync_builtin_roles(db)
 
-    assert _account_role(db) == "Operator"
+    assert _grants(db) == [("Agent", "project", False)]
+
+
+def test_the_agent_role_adds_nothing_to_an_account_that_already_has_global_access(db):
+    _as_before_the_agent_role(db)
+    _grant(db, "Support")
+
+    service.sync_builtin_roles(db)
+
+    assert _grants(db) == [("Support", "project", True)]
     assert db.execute("SELECT count(*) FROM auth.roles WHERE name = 'Agent' AND builtin").fetchone()[0] == 1
 
 

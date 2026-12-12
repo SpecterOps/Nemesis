@@ -55,7 +55,7 @@ async def get_action(
     action = await asyncio.to_thread(actions.own_action, caller, action_id)
     if action is None:
         raise ToolError(f"No action {action_id} of yours was found.")
-    data: dict[str, Any] = {"project": action.project}
+    data: dict[str, Any] = {"project_id": str(action.project_id)}
     if not action.content_expired:  # a stripped action keeps only a placeholder summary and no arguments
         data["summary"] = action.summary
         data["arguments"] = actions.shown_arguments(action.tool_name, action.arguments)

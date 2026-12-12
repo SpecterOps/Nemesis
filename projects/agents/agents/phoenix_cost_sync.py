@@ -33,7 +33,7 @@ async def fetch_litellm_model_info(admin_key: str) -> dict | None:
             response.raise_for_status()
             return response.json()
     except Exception as e:
-        logger.exception(f"Failed to fetch LiteLLM model info: {e}")
+        logger.exception(f"Failed to fetch LiteLLM model info: {type(e).__name__}")
         return None
 
 
@@ -157,11 +157,7 @@ async def insert_phoenix_model_pricing(database_url: str, model_name: str, prici
                 None,  # customization (no customization)
             )
 
-            logger.info(
-                f"Inserted token prices for model {model_id}: "
-                f"input=${pricing['input_cost_per_token']}/token, "
-                f"output=${pricing['output_cost_per_token']}/token"
-            )
+            logger.info("Inserted token prices", model_id=model_id)
 
         return True
 
@@ -203,7 +199,7 @@ async def sync_pricing_to_phoenix(model_name: str = "default") -> bool:
                     secret = await client.get_secret(store_name="nemesis-secret-store", key="LITELLM_ADMIN_KEY")
                 admin_key = secret.secret.get("LITELLM_ADMIN_KEY")
             except Exception as e:
-                logger.warning(f"Could not get LITELLM_ADMIN_KEY from Dapr: {e}")
+                logger.warning(f"Could not get LITELLM_ADMIN_KEY from Dapr: {type(e).__name__}")
 
         if not admin_key:
             logger.error("LITELLM_ADMIN_KEY not found in environment or secret store")
@@ -222,8 +218,6 @@ async def sync_pricing_to_phoenix(model_name: str = "default") -> bool:
         logger.info(
             "Extracted model pricing from LiteLLM",
             model_name=model_name,
-            input_cost_per_token=pricing["input_cost_per_token"],
-            output_cost_per_token=pricing["output_cost_per_token"],
             backend_model=pricing["backend_model"],
         )
 
@@ -240,8 +234,6 @@ async def sync_pricing_to_phoenix(model_name: str = "default") -> bool:
             logger.info(
                 "Model pricing successfully synced to Phoenix database",
                 model_name=model_name,
-                input_cost_per_token=pricing["input_cost_per_token"],
-                output_cost_per_token=pricing["output_cost_per_token"],
             )
 
         return success

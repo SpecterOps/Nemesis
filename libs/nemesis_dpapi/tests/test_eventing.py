@@ -15,6 +15,9 @@ from nemesis_dpapi.eventing import (
 )
 from nemesis_dpapi.keys import DpapiSystemCredential, NtlmHash, Password
 
+PROJECT_A = UUID("00000000-0000-0000-0000-00000000000a")
+PROJECT_B = UUID("00000000-0000-0000-0000-00000000000b")
+
 
 class TestTypedDpapiEventDeserialization:
     """Test TypedDpapiEvent deserialization."""
@@ -26,7 +29,11 @@ class TestTypedDpapiEventDeserialization:
 
         data = {
             "type_name": "NewPlaintextMasterKeyEvent",
-            "evnt": {"project": "proj-a", "masterkey_guid": str(masterkey_guid), "timestamp": timestamp.isoformat()},
+            "evnt": {
+                "project_id": PROJECT_A,
+                "masterkey_guid": str(masterkey_guid),
+                "timestamp": timestamp.isoformat(),
+            },
         }
 
         typed_event = TypedDpapiEvent(**data)
@@ -34,14 +41,14 @@ class TestTypedDpapiEventDeserialization:
         assert typed_event.type_name == "NewPlaintextMasterKeyEvent"
         assert isinstance(typed_event.evnt, NewPlaintextMasterKeyEvent)
         assert typed_event.evnt.masterkey_guid == masterkey_guid
-        assert typed_event.evnt.project == "proj-a"
+        assert typed_event.evnt.project_id == PROJECT_A
 
     def test_deserialize_from_already_instantiated_event(self):
         """Test deserializing when event is already an instance (not a dict)."""
         masterkey_guid = UUID("12345678-1234-5678-1234-567812345678")
         timestamp = datetime.now(UTC)
 
-        event = NewPlaintextMasterKeyEvent(project="proj-a", masterkey_guid=masterkey_guid, timestamp=timestamp)
+        event = NewPlaintextMasterKeyEvent(project_id=PROJECT_A, masterkey_guid=masterkey_guid, timestamp=timestamp)
 
         data = {"type_name": "NewPlaintextMasterKeyEvent", "evnt": event}
 
@@ -50,7 +57,7 @@ class TestTypedDpapiEventDeserialization:
         assert typed_event.type_name == "NewPlaintextMasterKeyEvent"
         assert isinstance(typed_event.evnt, NewPlaintextMasterKeyEvent)
         assert typed_event.evnt.masterkey_guid == masterkey_guid
-        assert typed_event.evnt.project == "proj-a"
+        assert typed_event.evnt.project_id == PROJECT_A
 
     def test_deserialize_encrypted_masterkey_event(self):
         """Test deserializing NewEncryptedMasterKeyEvent."""
@@ -58,14 +65,14 @@ class TestTypedDpapiEventDeserialization:
 
         data = {
             "type_name": "NewEncryptedMasterKeyEvent",
-            "evnt": {"project": "proj-a", "masterkey_guid": str(masterkey_guid)},
+            "evnt": {"project_id": PROJECT_A, "masterkey_guid": str(masterkey_guid)},
         }
 
         typed_event = TypedDpapiEvent(**data)
 
         assert isinstance(typed_event.evnt, NewEncryptedMasterKeyEvent)
         assert typed_event.evnt.masterkey_guid == masterkey_guid
-        assert typed_event.evnt.project == "proj-a"
+        assert typed_event.evnt.project_id == PROJECT_A
 
     def test_deserialize_domain_backup_key_event(self):
         """Test deserializing NewDomainBackupKeyEvent."""
@@ -73,7 +80,7 @@ class TestTypedDpapiEventDeserialization:
 
         data = {
             "type_name": "NewDomainBackupKeyEvent",
-            "evnt": {"project": "proj-a", "backup_key_guid": str(backup_key_guid)},
+            "evnt": {"project_id": PROJECT_A, "backup_key_guid": str(backup_key_guid)},
         }
 
         typed_event = TypedDpapiEvent(**data)
@@ -87,7 +94,7 @@ class TestTypedDpapiEventDeserialization:
 
         data = {
             "type_name": "NewDpapiSystemCredentialEvent",
-            "evnt": {"project": "proj-a", "credential": cred.model_dump()},
+            "evnt": {"project_id": PROJECT_A, "credential": cred.model_dump()},
         }
 
         typed_event = TypedDpapiEvent(**data)
@@ -104,7 +111,7 @@ class TestTypedDpapiEventDeserialization:
         data = {
             "type_name": "NewPasswordDerivedCredentialEvent",
             "evnt": {
-                "project": "proj-a",
+                "project_id": PROJECT_A,
                 "type": "Password",
                 "credential": password.model_dump(),
                 "user_sid": str(user_sid),
@@ -126,7 +133,7 @@ class TestTypedDpapiEventDeserialization:
         data = {
             "type_name": "NewPasswordDerivedCredentialEvent",
             "evnt": {
-                "project": "proj-a",
+                "project_id": PROJECT_A,
                 "type": "NtlmHash",
                 "credential": ntlm_hash.model_dump(),
             },
@@ -155,12 +162,12 @@ class TestEventProject:
             DPAPI_EVENT_CLASSES[type_name](**evnt)
 
     def test_project_survives_round_trip(self):
-        event = NewDomainBackupKeyEvent(project="proj-b", backup_key_guid=uuid4())
+        event = NewDomainBackupKeyEvent(project_id=PROJECT_B, backup_key_guid=uuid4())
         restored = TypedDpapiEvent(**TypedDpapiEvent(type_name="NewDomainBackupKeyEvent", evnt=event).model_dump())
-        assert restored.evnt.project == "proj-b"
+        assert restored.evnt.project_id == PROJECT_B
 
 
-@pytest.mark.parametrize("project", ["", "   ", None, "p" * 256])
+@pytest.mark.parametrize("project_id", ["", "   ", None, "not-a-uuid"])
 @pytest.mark.parametrize(
     ("event_cls", "fields"),
     [
@@ -169,8 +176,25 @@ class TestEventProject:
         (NewDomainBackupKeyEvent, {"backup_key_guid": uuid4()}),
     ],
 )
-def test_event_rejects_missing_blank_or_oversized_project(event_cls, fields, project):
+def test_event_rejects_a_missing_or_malformed_project_id(event_cls, fields, project_id):
     from pydantic import ValidationError
 
     with pytest.raises(ValidationError):
-        event_cls(**fields, project=project)
+        event_cls(**fields, project_id=project_id)
+
+
+@pytest.mark.parametrize("event_class", sorted(DPAPI_EVENT_CLASSES.values(), key=lambda c: c.__name__))
+def test_every_event_requires_its_project(event_class):
+    """An expunge removes a project's queued messages by the project they name (common.rabbitmq.message_project)."""
+    field = event_class.model_fields.get("project_id")
+    assert field is not None and field.is_required()
+
+
+def test_the_project_is_read_back_from_a_published_event():
+    import json
+
+    from common.rabbitmq import message_project
+
+    event = NewDomainBackupKeyEvent(project_id=PROJECT_A, backup_key_guid=uuid4())
+    published = TypedDpapiEvent(type_name=type(event).__name__, evnt=event).model_dump_json()
+    assert message_project(json.dumps({"data": json.loads(published)})) == PROJECT_A

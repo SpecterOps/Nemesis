@@ -180,7 +180,7 @@ class NewFileHandler(FileSystemEventHandler):
 
     def on_created(self, event: FileSystemEvent) -> None:
         if not event.is_directory:
-            self.logger.info(f"New file detected: {os.fsdecode(event.src_path)}")
+            self.logger.info("New file detected")
             self._touch(event.src_path)
 
     def on_modified(self, event: FileSystemEvent) -> None:
@@ -196,7 +196,7 @@ class NewFileHandler(FileSystemEventHandler):
             return
         self.tracker.forget(Path(os.fsdecode(event.src_path)))
         if event.dest_path:
-            self.logger.info(f"File moved into directory: {os.fsdecode(event.dest_path)}")
+            self.logger.info("File moved into the folder")
             self._touch(event.dest_path)
 
     def on_deleted(self, event: FileSystemEvent) -> None:
@@ -216,7 +216,7 @@ class NewFileHandler(FileSystemEventHandler):
         """Submit one complete file; errors are logged and never propagate."""
         if self.refused.is_set():
             return False
-        self.logger.info(f"Submitting completed file: {file_path}")
+        self.logger.info("Submitting a completed file")
         try:
             ok = submit_files(
                 paths=[file_path],
@@ -232,15 +232,15 @@ class NewFileHandler(FileSystemEventHandler):
                 ca_file=self.ca_file,
             )
         except SubmissionRefused as e:
-            self.logger.error(str(e))  # noqa: TRY400  # the message says what to do; no traceback
+            print(e, file=sys.stderr)  # the message says what to do (to the person running it, not a log line)
             self.refused.set()
             ok = False
         except Exception as e:
-            self.logger.exception(f"Failed to submit file {file_path}: {e}")
+            self.logger.exception(f"Failed to submit a file: {type(e).__name__}")
             ok = False
         else:
             if ok is False:
-                self.logger.error(f"Failed to submit file {file_path}")
+                self.logger.error("Failed to submit a file")
         if ok is False:
             self.tracker.submission_failed(file_path)
             return False
@@ -251,7 +251,7 @@ class NewFileHandler(FileSystemEventHandler):
             try:
                 self.process_ready()
             except Exception as e:  # keep monitoring even if one check fails
-                self.logger.exception(f"Error checking pending files: {e}")
+                self.logger.exception(f"Error checking pending files: {type(e).__name__}")
 
     def _upload_loop(self) -> None:
         while True:
@@ -304,22 +304,25 @@ def monitor_main(
         # Validate that path is a directory
         folder_path = Path(path)
         if not folder_path.exists():
-            logger.error(f"Path does not exist: {folder_path}")
+            logger.error("The folder to monitor does not exist")
             sys.exit(1)
 
         if not folder_path.is_dir():
-            logger.error(f"Path is not a directory: {folder_path}")
+            logger.error("The path to monitor is not a folder")
             sys.exit(1)
 
-        # Check the token and project once, rather than failing every file the same way
+        # Check the token and project once, rather than failing every file the same way; a project name is
+        # resolved to its id here, and the id is what every later submission names
         try:
-            if not preflight_access(host, token, project, verify_ssl, ca_file):
-                sys.exit(1)
+            project_id = preflight_access(host, token, project, verify_ssl, ca_file)
         except SubmissionRefused as e:
-            logger.error(str(e))  # noqa: TRY400  # the message says what to do; no traceback
+            print(e, file=sys.stderr)  # the message says what to do (to the person running it, not a log line)
             sys.exit(1)
+        if project_id is None:
+            sys.exit(1)
+        project = str(project_id)
 
-        logger.info(f"Monitoring folder: {folder_path}")
+        logger.info("Monitoring the folder")
 
         # Set up the watcher before submitting existing files so files written meanwhile are not missed.
         event_handler = NewFileHandler(
@@ -357,7 +360,7 @@ def monitor_main(
                         ca_file=ca_file,
                     )
                 except SubmissionRefused as e:
-                    logger.error(str(e))  # noqa: TRY400  # the message says what to do; no traceback
+                    print(e, file=sys.stderr)  # the message says what to do (to the person running it, not a log line)
                     event_handler.refused.set()
                 else:
                     if not success:

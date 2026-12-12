@@ -24,9 +24,9 @@ def pg():
 
 
 GROUPS = {
-    "search_files": ["project", "source", "extension", "mime_type", "tag", "enrichment_module"],
+    "search_files": ["project_id", "source", "extension", "mime_type", "tag", "enrichment_module"],
     "search_findings": ["category", "severity", "triage_value", "origin_name", "source", "finding_name"],
-    "search_content": ["source", "project", "extension"],
+    "search_content": ["source", "project_id", "extension"],
 }
 
 
@@ -35,19 +35,19 @@ def sweep(world, mine, other):
     o, m = other, mine
     calls = [
         ("get_overview", {}),
-        ("get_overview", {"project": o.name}),
+        ("get_overview", {"project_id": str(o.id)}),
         ("browse", {}),
-        ("browse", {"project": o.name}),
+        ("browse", {"project_id": str(o.id)}),
         ("browse", {"source": o.s1}),
-        ("browse", {"project": o.name, "source": o.s1}),
-        ("browse", {"project": o.name, "source": o.s1, "folder": f"C:/Users/{o.mark}/Documents"}),
+        ("browse", {"project_id": str(o.id), "source": o.s1}),
+        ("browse", {"project_id": str(o.id), "source": o.s1, "folder": f"C:/Users/{o.mark}/Documents"}),
         ("browse", {"source": o.s2}),
         ("browse", {"source": o.s3}),
         ("browse", {"source": world.shared_source}),
         ("browse", {"source": world.shared_source, "folder": "C:"}),
         ("browse", {"source": UNKNOWN}),
         ("search_files", {"limit": 200}),
-        ("search_files", {"project": o.name}),
+        ("search_files", {"project_id": str(o.id)}),
         ("search_files", {"path": o.mark}),
         ("search_files", {"source": world.shared_source}),
         ("search_files", {"hash": o.files["notes"].hashes["sha256"]}),
@@ -63,14 +63,14 @@ def sweep(world, mine, other):
         ("search_extracted_data", {"kind": "browser_logins", "limit": 200}),
         ("search_extracted_data", {"kind": "browser_cookies", "limit": 200}),
         ("search_extracted_data", {"kind": "browser_logins", "url_or_host": f"{o.m}.example.com"}),
-        ("search_extracted_data", {"kind": "browser_cookies", "project": o.name}),
+        ("search_extracted_data", {"kind": "browser_cookies", "project_id": str(o.id)}),
         *(
             ("search_extracted_data", {"kind": k, "limit": 200})
             for k in ("browser_history", "browser_downloads", "file_listings")
         ),
         ("search_extracted_data", {"kind": "browser_history", "name": o.mark}),
         ("search_extracted_data", {"kind": "file_listings", "status": "needs_to_be_collected", "source": o.s3}),
-        ("search_extracted_data", {"kind": "file_listings", "path": o.mark, "project": o.name}),
+        ("search_extracted_data", {"kind": "file_listings", "path": o.mark, "project_id": str(o.id)}),
         ("get_file", {"object_id": o.oid("notes"), "include": ["enrichments", "transforms", "findings", "related"]}),
         ("get_file", {"object_id": o.oid("zip"), "include": ["related"]}),
         ("get_file", {"object_id": o.oid("exe"), "include": ["related"]}),
@@ -91,11 +91,11 @@ def sweep(world, mine, other):
         extra = {"query": "commonword OR ticket OR zeppelin"} if tool == "search_content" else {}
         calls += [(tool, {"group_by": [name], **extra}) for name in names]
     for kind, names in (
-        ("browser_logins", ["source", "project", "browser", "username", "encryption_type", "is_decrypted"]),
-        ("browser_cookies", ["source", "project", "browser", "username", "host_key", "encryption_type"]),
-        ("browser_history", ["source", "project", "browser", "username", "host"]),
-        ("browser_downloads", ["source", "project", "browser", "username", "host"]),
-        ("file_listings", ["source", "project", "status"]),
+        ("browser_logins", ["source", "project_id", "browser", "username", "encryption_type", "is_decrypted"]),
+        ("browser_cookies", ["source", "project_id", "browser", "username", "host_key", "encryption_type"]),
+        ("browser_history", ["source", "project_id", "browser", "username", "host"]),
+        ("browser_downloads", ["source", "project_id", "browser", "username", "host"]),
+        ("file_listings", ["source", "project_id", "status"]),
     ):
         calls += [("search_extracted_data", {"kind": kind, "group_by": [name]}) for name in names]
     return calls
@@ -149,27 +149,36 @@ def test_a_token_limited_to_one_project_narrows_an_all_projects_user(pg):
 
 def test_the_active_project_narrows_a_manager(pg):
     w = pg.world
-    run_sweep(pg, "mgr", w.b, w.a, active_project=w.b.name)
-    run_sweep(pg, "mgr", w.a, w.b, active_project=w.a.name)
-    out = pg.call("mgr", "search_files", active_project=w.b.name, path="MARK" + w.tag, limit=1)
+    run_sweep(pg, "mgr", w.b, w.a, active_project=str(w.b.id))
+    run_sweep(pg, "mgr", w.a, w.b, active_project=str(w.a.id))
+    out = pg.call("mgr", "search_files", active_project=str(w.b.id), path="MARK" + w.tag, limit=1)
     assert out.total == len(w.b.files)
 
 
 def test_the_active_project_never_widens(pg):
-    """An operator naming a project they are not in, and a token naming one its owner is not in: nothing at all."""
+    """A project the caller does not reach named as the active project is refused outright; a token naming a
+    project its owner is not in offers no tools; a caller in an empty project sees nothing of the others."""
     w = pg.world
-    for who, active in (("a", w.b.name), ("a_token_b", None), ("out", None), ("out", w.a.name)):
-        assert pg.ok(who, "search_files", active_project=active).total == 0, who
-        assert pg.ok(who, "search_findings", active_project=active).total == 0, who
-        assert pg.ok(who, "get_overview", active_project=active).meta["files"] == "0", who
-        assert pg.ok(who, "browse", active_project=active).total == 0, who
-        for kind in ("browser_logins", "browser_cookies", "browser_history", "browser_downloads", "file_listings"):
-            assert pg.ok(who, "search_extracted_data", kind=kind, active_project=active).total == 0, who
-        assert pg.ok(who, "search_content", query="commonword", active_project=active).rows == [], who
-        out = pg.call(who, "get_file", object_id=w.a.oid("notes"), active_project=active)
-        assert out.error and out.text.startswith("File not found"), who
+    for who, active in (("a", str(w.b.id)), ("out", str(w.a.id)), ("a", str(uuid.uuid4()))):
+        assert pg.refused(who, "search_files", active_project=active) == (403, '{"detail":"project_access_ended"}')
+    # Not a project id at all: a bad request, the value never echoed
+    status, body = pg.refused("a", "search_files", active_project=f"no-such-{w.tag}")
+    assert status == 400 and "no-such" not in body
+    for tool in ("search_files", "get_overview", "browse"):
+        out = pg.call("a_token_b", tool)
+        assert out.error and "Unknown tool" in out.text
+    who = "out"
+    assert pg.ok(who, "search_files").total == 0, who
+    assert pg.ok(who, "search_findings").total == 0, who
+    assert pg.ok(who, "get_overview").meta["files"] == "0", who
+    assert pg.ok(who, "browse").total == 0, who
+    for kind in ("browser_logins", "browser_cookies", "browser_history", "browser_downloads", "file_listings"):
+        assert pg.ok(who, "search_extracted_data", kind=kind).total == 0, who
+    assert pg.ok(who, "search_content", query="commonword").rows == [], who
+    out = pg.call(who, "get_file", object_id=w.a.oid("notes"))
+    assert out.error and out.text.startswith("File not found"), who
     # The operator's own project as the active project changes nothing for them
-    assert pg.ok("a", "search_files", active_project=w.a.name).total == len(w.a.files)
+    assert pg.ok("a", "search_files", active_project=str(w.a.id)).total == len(w.a.files)
 
 
 def not_found_pairs(world, mine, other):
@@ -189,7 +198,7 @@ def not_found_pairs(world, mine, other):
          ("get_enrichment", {"object_id": fresh, "module_name": "module_one", "json_path": "parsed"})),
         (("get_finding", {"finding_id": other.findings["pii"]}), ("get_finding", {"finding_id": 9_000_000_000})),
         (("browse", {"source": other.s1}), ("browse", {"source": "no-such-source"})),
-        (("browse", {"project": other.name, "source": other.s1}), ("browse", {"project": mine.name, "source": "nope"})),
+        (("browse", {"project_id": str(other.id), "source": other.s1}), ("browse", {"project_id": str(mine.id), "source": "nope"})),
         (("browse", {"source": other.s3, "folder": f"E:/{other.mark}"}), ("browse", {"source": "nope", "folder": "E:"})),
     ]  # fmt: skip
 
@@ -218,7 +227,7 @@ def test_shared_names_keep_to_each_project(pg):
         out = pg.ok(who, "browse", source=w.shared_source, folder=f"C:/{p.mark}")
         assert [r["path"] for r in out.rows] == [p.files["shared"].path]
         rows = [r for r in pg.ok(who, "browse").rows if r["source"] == w.shared_source]
-        assert [(r["project"], r["files"], r["listed"]) for r in rows] == [(p.name, 1, 1)]
+        assert [(r["project_id"], r["files"], r["listed"]) for r in rows] == [(str(p.id), 1, 1)]
         unknown = pg.ok(who, "browse", source=UNKNOWN)
         assert [r["path"] for r in unknown.rows] == [p.files["loose"].path]
         s = pg.ok(who, "get_file", object_id=p.oid("shared"), include=["related"]).sections["related"]

@@ -8,6 +8,8 @@ Nemesis uses a project called [Apprise](https://github.com/caronc/apprise/) for 
 
 In order to enable alerting, set one or more Apprise compatible URLs to the `APPRISE_URLS` ENV variable (comma-separated for multiple URLs) before launching Nemesis. Once set, alerts on "interesting" files (e.g., parsed credentials, Nosey Parker hits, DPAPI data discovery, etc.) will be pushed to the configuered Slack webhook/channel with **Nemesis** as the bot user. These messages will contain the alert name, alert category, any additional details, a sanitized file path and a link to the [file details](usage_guide.md#file-details) and finding details in the dashboard:
 
+Alerts carry project data out of Nemesis, so they are sent only for projects whose **Alert notifications** switch is on (the project's **Tools** tab; it starts off in a new project: choose a destination under **Send finding alerts to** when creating one, or tick it) and while it is on for the deployment (**Settings > Tools**). Findings and feedback of other projects are not alerted on. See [Data Lifecycle](data_lifecycle.md#what-leaves-nemesis).
+
 Notifications go out through the [egress proxy](network.md#the-egress-proxy), which allows no destination for alerting by default: add the host each Apprise URL calls to `EGRESS_PROXY_ALERTING_ALLOW` in `.env` (for Slack webhooks, `hooks.slack.com`; see [Allowing destinations](network.md#allowing-destinations)). Apprise services that don't use HTTP(S), such as email (`mailto://`), are not supported.
 
 ![Nemesis Slack Alerting](images/nemesis-finding-slack-alert.png)
@@ -41,15 +43,15 @@ For the environment-file deployment, set `PROJECT_ALERT_PROVIDERS="slack,discord
 
 Matrix, Mattermost, Signal API, and Gotify also need a named server. In TOML, set `project_servers = { matrix = { work = "https://matrix.example.org" } }` within `[alerts]`. For the environment-file deployment, set `PROJECT_ALERT_SERVERS='{"matrix":{"work":"https://matrix.example.org"}}'`. In Helm, set `alerting.env.projectServers` to the same map. Include each server host in the alerting proxy allowlist. Configure a public HTTPS endpoint. Matrix uses the supplied homeserver directly and supports unencrypted rooms for this feature.
 
-In **Settings → Projects**, select an alert provider while creating a project or open **Alert destination** for an existing project. Slack accepts the exact incoming webhook URL from Slack, its three component tokens, or an OAuth token and a channel. Nemesis stores the destination in PostgreSQL and only shows whether it is configured. Choose **Shared default** and save to clear a project override.
+Under **Settings > Projects**, choose where a new project's finding alerts go under **Send finding alerts to**: **No alerts** (the default), the deployment's channels, or a provider. **No alerts** leaves the project's **Alert notifications** switch off; any other choice switches it on. Change it later in a project's **Tools** tab under **Alert destination** (`project:ManageTools`; API: `PUT /api/projects/{project_id}/alert-destination`). Slack accepts the exact incoming webhook URL from Slack, its three component tokens, or an OAuth token and a channel. Nemesis stores the destination in PostgreSQL, where no API role can read it, and only shows whether one is set. **Use the deployment's channels** removes it (`DELETE` on the same path).
 
-Immediate and LLM-triaged finding alerts, and the alerts a cancelled triage run releases, use the project destination. If a configured provider or server is disabled, delivery stops for that project until it is re-enabled, replaced, or cleared. Projects with no override use the shared default. User feedback keeps its own routing. If you tried the draft tagged-channel selector, re-enter the destination using the provider form.
+Immediate and LLM-triaged finding alerts, and the alerts a cancelled triage run releases, use the project destination, while the project's alert notifications are on. If a configured provider or server is disabled, delivery stops for that project until it is re-enabled, replaced, or removed. Projects without a destination use the deployment's channels. User feedback keeps its own routing. A project's destination is deleted when its data starts being deleted.
 
 Project deliveries use only the configured HTTPS hostname and port for that destination. Nemesis disables redirects and sends every request through the authenticated alerting proxy, which checks the hostname allowlist and the resolved address at connection time. Matrix uses the approved homeserver directly with discovery disabled.
 
 ### Examples for supported providers
 
-The deployment provider list controls which forms appear in **Settings → Projects**. The proxy uses a separate hostname allowlist. For example, enable Slack webhooks and Discord with the following TOML. Add `slack.com` if a project will use Slack OAuth.
+The deployment provider list controls which providers the **Projects** page offers. The proxy uses a separate hostname allowlist. For example, enable Slack webhooks and Discord with the following TOML. Add `slack.com` if a project will use Slack OAuth.
 
 ```toml
 [alerts]

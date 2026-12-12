@@ -126,7 +126,7 @@ class PIIAnalyzer(EnrichmentModule):
         if file_enriched.is_plaintext:
             if file_enriched.size > self.size_limit:
                 logger.warning(
-                    f"[pii_analyzer] file {file_enriched.path} ({file_enriched.object_id} / {file_enriched.size} bytes) exceeds the size limit of {self.size_limit} bytes, only analyzing the first {self.size_limit} bytes"
+                    f"[pii_analyzer] file ({file_enriched.object_id} / {file_enriched.size} bytes) exceeds the size limit of {self.size_limit} bytes, only analyzing the first {self.size_limit} bytes"
                 )
             return True
 
@@ -277,7 +277,9 @@ class PIIAnalyzer(EnrichmentModule):
                     tmp_display_file.write(display)
                     tmp_display_file.flush()
 
-                    object_id = await self.storage.upload_file(tmp_display_file.name)
+                    object_id = await self.storage.upload_file(
+                        tmp_display_file.name, project_id=file_enriched.project_id
+                    )
 
                     displayable_parsed = Transform(
                         type="displayable_parsed",
@@ -293,7 +295,7 @@ class PIIAnalyzer(EnrichmentModule):
             return enrichment_result
 
         except Exception:
-            logger.exception(message=f"Error analyzing PII for {file_enriched.file_name}")
+            logger.exception("Error analyzing PII", object_id=file_enriched.object_id)
             return None
 
     async def process(self, object_id: UUID, file_path: str | None = None) -> EnrichmentResult | None:
@@ -313,7 +315,9 @@ class PIIAnalyzer(EnrichmentModule):
             if file_path:
                 return await self._analyze_pii(file_path, file_enriched)
             else:
-                async with self.storage.download(file_enriched.object_id) as temp_file:
+                async with self.storage.download(
+                    file_enriched.object_id, project_id=file_enriched.project_id
+                ) as temp_file:
                     return await self._analyze_pii(temp_file.name, file_enriched)
 
         except Exception:

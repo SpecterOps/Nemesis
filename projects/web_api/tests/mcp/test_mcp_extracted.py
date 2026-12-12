@@ -1,8 +1,9 @@
-"""search_extracted_data: kinds, filters, paging, group_by, the credentials:Read rule, output framing (no database)."""
+"""search_extracted_data: kinds, filters, paging, group_by, the credentials:ViewChromium rule, output framing (no database)."""
 
 import inspect
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from uuid import UUID
 
 import pytest
 from auth_helpers import make_principal
@@ -17,8 +18,15 @@ from web_api.mcp.tools import extracted
 
 OBJ = "11111111-1111-1111-1111-111111111111"
 T = datetime(2026, 1, 2, tzinfo=UTC)
-FULL = make_principal(Permission.FILES_READ, Permission.CREDENTIALS_READ, username="full")
-FILES_ONLY = make_principal(Permission.FILES_READ, username="files")
+P = UUID("00000000-0000-0000-0000-0000000a1fa0")
+FULL = make_principal(
+    Permission.FILES_LIST,
+    Permission.FILES_VIEW,
+    Permission.CREDENTIALS_VIEW_DPAPI,
+    Permission.CREDENTIALS_VIEW_CHROMIUM,
+    username="full",
+)
+FILES_ONLY = make_principal(Permission.FILES_LIST, Permission.FILES_VIEW, username="files")
 
 
 class Fake:
@@ -49,8 +57,8 @@ def db(monkeypatch):
     return Fake(monkeypatch)
 
 
-LOGIN_ROW = ("s", "p", OBJ, "/x/Login Data", "bob", "chrome", "https://a", "alice", "pw", True, "key", T, T, 3)
-COOKIE_ROW = ("s", "p", OBJ, "/x/Cookies", "bob", "edge", ".a.com", "sid", "/", "v", T, T, True, True, "Lax", True)
+LOGIN_ROW = ("s", P, OBJ, "/x/Login Data", "bob", "chrome", "https://a", "alice", "pw", True, "key", T, T, 3)
+COOKIE_ROW = ("s", P, OBJ, "/x/Cookies", "bob", "edge", ".a.com", "sid", "/", "v", T, T, True, True, "Lax", True)
 
 
 def sql(cur, i=0):
@@ -85,14 +93,14 @@ async def test_unknown_kind_lists_the_valid_ones(db):
 @pytest.mark.asyncio
 async def test_logins_query_shape_and_output(db):
     cur = db.script([LOGIN_ROW + (T, 1)], [(1,)])
-    out = await run(kind="browser_logins", project="p", url_or_host="a.com", username="al", decrypted_only=True)
+    out = await run(kind="browser_logins", project_id=P, url_or_host="a.com", username="al", decrypted_only=True)
     q, params = sql(cur)
     assert "FROM chromium.logins l LEFT JOIN files_enriched fe ON fe.object_id = l.originating_object_id" in q
-    assert "l.password_value_dec" in q and "l.project = %(p0)s" in q
+    assert "l.password_value_dec" in q and "l.project_id = %(p0)s" in q
     assert "l.origin_url ILIKE" in q and "l.signon_realm ILIKE" in q and "l.is_decrypted IS TRUE" in q
     assert "ORDER BY COALESCE(l.date_last_used, 'epoch'::timestamptz) DESC, l.id DESC" in q
     assert "%" not in q.replace("%(", "")
-    assert params["p0"] == "p" and "%a.com%" in params.values() and "%al%" in params.values()
+    assert params["p0"] == P and "%a.com%" in params.values() and "%al%" in params.values()
     assert "total_count: 1" in out and "returned: 1" in out
     assert '"password"' in out and "pw" in out
 
@@ -224,7 +232,7 @@ async def test_unknown_sort_lists_the_valid_ones(db):
 @pytest.mark.asyncio
 async def test_group_by_returns_counts_not_rows(db):
     cur = db.script([("chrome", 4), ("edge", 1)])
-    out = await run(kind="browser_logins", group_by=["browser"], project="p")
+    out = await run(kind="browser_logins", group_by=["browser"], project_id=P)
     q, _ = sql(cur)
     assert q.startswith("SELECT l.browser, count(*) AS n FROM chromium.logins l") and "GROUP BY 1" in q
     assert '"columns":["browser","count"]' in out and "password" not in out
@@ -238,19 +246,19 @@ async def test_group_by_host_key_is_cookie_only(db):
     with pytest.raises(ToolError, match="Unknown group_by"):
         await run(kind="browser_logins", group_by=["host_key"])
     with pytest.raises(ToolError, match="at most 3"):
-        await run(kind="browser_logins", group_by=["source", "project", "browser", "username"])
+        await run(kind="browser_logins", group_by=["source", "project_id", "browser", "username"])
 
 
-# --- credentials:Read ----------------------------------------------------------------------------------------
+# --- credentials:ViewChromium ----------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("kind", ["browser_logins", "browser_cookies"])
 @pytest.mark.asyncio
 async def test_secret_kinds_need_credentials_read(monkeypatch, kind):
     fake = Fake(monkeypatch, FILES_ONLY)
-    with pytest.raises(ToolError, match="credentials:Read"):
+    with pytest.raises(ToolError, match="credentials:ViewChromium"):
         await run(kind=kind)
-    with pytest.raises(ToolError, match="credentials:Read"):
+    with pytest.raises(ToolError, match="credentials:ViewChromium"):
         await run(kind=kind, group_by=["browser"])
     assert fake.opened == 0  # refused before any query
 
@@ -301,7 +309,7 @@ def test_tool_is_listed_with_files_read_and_hidden_without(monkeypatch):
         body, is_error = text_of(
             client.post("/mcp", json=call("search_extracted_data", {"kind": "browser_logins"}), headers=headers(reader))
         )
-        assert is_error and "credentials:Read" in body
+        assert is_error and "credentials:ViewChromium" in body
 
 
 def test_definition_is_small_and_has_no_output_schema(monkeypatch):
@@ -385,9 +393,9 @@ async def test_group_by_with_a_cursor_is_refused_before_any_query(db):
 
 # --- browser_history, browser_downloads, file_listings -------------------------------------------------------
 
-HISTORY_ROW = ("s", "p", OBJ, "/x/History", "bob", "chrome", "https://a.com/x", "A title", 7, T)
-DOWNLOAD_ROW = ("s", "p", OBJ, "/x/History", "bob", "edge", "https://a.com/f.zip", "C:\\f.zip", T, T, 99)
-LISTING_ROW = ("s", "p", None, "C:/Users/bob/secret.kdbx", "needs_to_be_collected", T, T)
+HISTORY_ROW = ("s", P, OBJ, "/x/History", "bob", "chrome", "https://a.com/x", "A title", 7, T)
+DOWNLOAD_ROW = ("s", P, OBJ, "/x/History", "bob", "edge", "https://a.com/f.zip", "C:\\f.zip", T, T, 99)
+LISTING_ROW = ("s", P, None, "C:/Users/bob/secret.kdbx", "needs_to_be_collected", T, T)
 
 
 @pytest.mark.asyncio
@@ -395,7 +403,7 @@ async def test_history_query_shape_and_output(db):
     cur = db.script([HISTORY_ROW + (T, 1)], [(1,)])
     out = await run(
         kind="browser_history",
-        project="p",
+        project_id=P,
         url_or_host="a.com",
         name="title",
         username="bo",
@@ -405,7 +413,7 @@ async def test_history_query_shape_and_output(db):
     q, params = sql(cur)
     assert "FROM chromium.history h LEFT JOIN files_enriched fe ON fe.object_id = h.originating_object_id" in q
     assert "h.url ILIKE" in q and "h.title ILIKE" in q and "h.username ILIKE" in q and "h.browser ILIKE" in q
-    assert "h.last_visit_time >=" in q and "h.project = %(p0)s" in q
+    assert "h.last_visit_time >=" in q and "h.project_id = %(p0)s" in q
     assert "ORDER BY COALESCE(h.last_visit_time, 'epoch'::timestamptz) DESC, h.id DESC" in q
     assert "%a.com%" in params.values() and "%title%" in params.values()
     assert "total_count: 1" in out and "https://a.com/x" in out and "visit_count" in out
@@ -444,14 +452,14 @@ async def test_file_listings_query_shape_and_output(db):
     cur = db.script([LISTING_ROW + (T, 1)], [(1,)])
     out = await run(kind="file_listings", status="needs_to_be_collected", path="secret", source="s", sort="path")
     q, params = sql(cur)
-    assert q.startswith("SELECT fl.source, fl.project, fl.object_id, fl.path, fl.status, fl.created_at")
+    assert q.startswith("SELECT fl.source, fl.project_id, fl.object_id, fl.path, fl.status, fl.created_at")
     assert "FROM file_listings fl WHERE" in q and "files_enriched" not in q
     assert "fl.status = %(p" in q and "fl.path ILIKE" in q and "fl.source ILIKE" in q
     assert "ORDER BY fl.path ASC, fl.listing_id ASC" in q
     assert "needs_to_be_collected" in params.values() and "%secret%" in params.values()
     assert "total_count: 1" in out and "secret.kdbx" in out
     cur = db.script([("needs_to_be_collected", 3), ("collected", 1)])
-    await run(kind="file_listings", group_by=["status"], project="p")
+    await run(kind="file_listings", group_by=["status"], project_id=P)
     assert "SELECT fl.status, count(*) AS n FROM file_listings fl" in sql(cur)[0]
 
 
@@ -492,9 +500,9 @@ async def test_path_applies_only_to_downloads_and_listings(db, kind):
         await run(kind=kind, path="x")
 
 
-@pytest.mark.parametrize("kind", ["browser_history", "browser_downloads", "file_listings"])
+@pytest.mark.parametrize("kind", ["file_listings"])
 @pytest.mark.asyncio
-async def test_the_new_kinds_need_only_files_read(monkeypatch, kind):
+async def test_file_listings_need_only_files_permissions(monkeypatch, kind):
     fake = Fake(monkeypatch, FILES_ONLY)
     fake.script([], [(0,)])
     out = await run(kind=kind)
@@ -527,5 +535,10 @@ async def test_listing_text_stays_inside_the_block(db):
 def test_the_reference_describes_each_new_kind():
     for kind in ("browser_history", "browser_downloads", "file_listings"):
         spec = reference.EXTRACTED_DATA_KINDS[kind]
-        assert spec.needs is None and spec.time
+        assert spec.time
+    # Browser history and downloads are read with credentials:ViewChromium (their tables' row-level security), as
+    # every chromium table is; file listings with the files permissions
+    assert reference.EXTRACTED_DATA_KINDS["browser_history"].needs == Permission.CREDENTIALS_VIEW_CHROMIUM
+    assert reference.EXTRACTED_DATA_KINDS["browser_downloads"].needs == Permission.CREDENTIALS_VIEW_CHROMIUM
+    assert reference.EXTRACTED_DATA_KINDS["file_listings"].needs is None
     assert "file_listings" in reference.EXTRACTED_DATA_KINDS["file_listings"].table

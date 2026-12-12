@@ -25,7 +25,7 @@ namespace ILSpyDecompilerService
         {
             try
             {
-                _logger.LogInformation($"Starting decompilation of {assemblyPath}");
+                _logger.LogDebug("Starting decompilation");
 
                 var module = new PEFile(assemblyPath);
                 var resolver = new UniversalAssemblyResolver(assemblyPath, false, module.Metadata.DetectTargetFrameworkId());
@@ -53,12 +53,12 @@ namespace ILSpyDecompilerService
                     }
                 });
 
-                _logger.LogInformation($"Decompilation completed for {assemblyPath}");
+                _logger.LogDebug("Decompilation completed");
                 return outputDirectory;
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, $"Failed to decompile assembly {assemblyPath}");
+                _logger.LogError("Failed to decompile the assembly: {ErrorType}", ex.GetType().Name);
                 throw;
             }
         }
@@ -67,7 +67,7 @@ namespace ILSpyDecompilerService
         {
             try
             {
-                _logger.LogInformation($"Creating ZIP file from {sourceDirectory}");
+                _logger.LogDebug("Creating the ZIP file of the decompiled sources");
 
                 await Task.Run(() =>
                 {
@@ -77,12 +77,12 @@ namespace ILSpyDecompilerService
                     ZipFile.CreateFromDirectory(sourceDirectory, zipFilePath);
                 });
 
-                _logger.LogInformation($"ZIP file created at {zipFilePath}");
+                _logger.LogDebug("ZIP file created");
                 return zipFilePath;
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, $"Failed to create ZIP file from {sourceDirectory}");
+                _logger.LogError("Failed to create the ZIP file: {ErrorType}", ex.GetType().Name);
                 throw;
             }
         }
@@ -101,17 +101,17 @@ namespace ILSpyDecompilerService
                     if (File.Exists(path))
                     {
                         File.Delete(path);
-                        _logger.LogDebug($"Deleted temporary file: {path}");
+                        _logger.LogDebug("Deleted a temporary file");
                     }
                     else if (Directory.Exists(path))
                     {
                         Directory.Delete(path, true);
-                        _logger.LogDebug($"Deleted temporary directory: {path}");
+                        _logger.LogDebug("Deleted a temporary directory");
                     }
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning(ex, $"Failed to cleanup temporary path: {path}");
+                    _logger.LogWarning("Failed to clean up a temporary path: {ErrorType}", ex.GetType().Name);
                 }
             }
         }

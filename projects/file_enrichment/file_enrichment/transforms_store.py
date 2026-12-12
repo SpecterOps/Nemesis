@@ -14,9 +14,14 @@ import asyncpg
 import common.helpers as helpers
 from common.logger import get_logger
 from common.models import EnrichmentResult
-from common.transforms_store import delete_unused_transform_files, replace_module_transforms
+from common.transforms_store import delete_unused_transform_files, file_project_id, replace_module_transforms
 
-__all__ = ["delete_unused_transform_files", "replace_module_transforms", "store_enrichment_result"]
+__all__ = [
+    "delete_unused_transform_files",
+    "file_project_id",
+    "replace_module_transforms",
+    "store_enrichment_result",
+]
 
 logger = get_logger(__name__)
 

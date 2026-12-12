@@ -9,6 +9,7 @@ import { batchPagePath } from '@/components/AgentBatches/batchModel.js';
 import { findingHref } from '@/components/McpActions/actionModel.js';
 import ErrorNotice, { noticeActionClass } from '@/components/shared/ErrorNotice';
 import { LoadingState } from '@/components/shared/LoadingSpinner';
+import ProjectName from '@/components/shared/ProjectName';
 import { apiJson } from '@/utils/api';
 import { reportFailure } from '@/utils/failure';
 
@@ -149,7 +150,7 @@ const RunView = ({ runId }) => {
           <Field label="Status"><StatusBadge status={run.status} /></Field>
           <Field label="Agent">{run.agent_name}</Field>
           <Field label="Started by">{startedBy(run)}</Field>
-          <Field label="Project">{run.project ?? 'none'}</Field>
+          <Field label="Project"><ProjectName id={run.project_id} /></Field>
           {run.object_id && <Field label="File"><Link to={`/files/${run.object_id}`} className="text-blue-600 dark:text-blue-400 hover:underline">{run.object_id}</Link></Field>}
           {run.finding_id !== null && (
             <Field label="Finding"><Link to={findingHref(run.finding_id)} className="text-blue-600 dark:text-blue-400 hover:underline">#{run.finding_id}</Link></Field>

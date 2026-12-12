@@ -136,10 +136,10 @@ class MasterKeyDecryptionPool:
         try:
             check_masterkey_iteration_count(encrypted, self.max_iterations)
         except MasterKeyIterationCountError as e:
-            logger.warning(f"Skipping masterkey {masterkey.guid}: {e}")
+            logger.warning(f"Skipping masterkey {masterkey.guid}: {type(e).__name__}")
             return None
         except MasterKeyDecryptionError as e:
-            logger.debug(f"Skipping masterkey {masterkey.guid}: {e}")
+            logger.debug(f"Skipping masterkey {masterkey.guid}: {type(e).__name__}")
             return None
 
         masterkey_id = hashlib.sha256(encrypted).digest()
@@ -170,7 +170,7 @@ class MasterKeyDecryptionPool:
                 self._kill_executor(executor)
                 return None
             except MasterKeyDecryptionError as e:
-                logger.warning(f"Skipping masterkey {masterkey.guid}: {e}")
+                logger.warning(f"Skipping masterkey {masterkey.guid}: {type(e).__name__}")
                 self._remember_failed(pairs)
                 return None
 

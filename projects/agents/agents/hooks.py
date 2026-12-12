@@ -152,18 +152,20 @@ class CancelledRun:
     id: UUID
     agent_name: str
     output_handler: str
+    project_id: UUID
     finding_id: int | None = None
     object_id: UUID | None = None
 
     @classmethod
     def from_row(cls, row: dict[str, Any]) -> "CancelledRun":
-        """From an agent_runs row with id, agent_name, definition_snapshot, finding_id and object_id."""
+        """From an agent_runs row with id, agent_name, definition_snapshot, project_id, finding_id and object_id."""
         snapshot = row.get("definition_snapshot")
         handler = snapshot.get("output_handler") if isinstance(snapshot, dict) else None
         return cls(
             id=row["id"],
             agent_name=row["agent_name"],
             output_handler=handler if isinstance(handler, str) else "none",
+            project_id=row["project_id"],
             finding_id=row.get("finding_id"),
             object_id=row.get("object_id"),
         )
@@ -194,7 +196,9 @@ async def file_text(run: "ClaimedRun", ctx: HookContext) -> dict[str, str]:
         raise InputError("The run has no file (object_id)")
     async with ctx.connect() as conn, conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
-            "SELECT file_name, path, mime_type, project FROM files_enriched WHERE object_id = %s", (run.object_id,)
+            "SELECT e.file_name, e.path, e.mime_type, p.name AS project "
+            "FROM files_enriched e JOIN projects p ON p.id = e.project_id WHERE e.object_id = %s",
+            (run.object_id,),
         )
         row = await cur.fetchone()
     if row is None:
@@ -233,7 +237,8 @@ async def finding_summary(run: "ClaimedRun", ctx: HookContext) -> dict[str, str]
     async with ctx.connect() as conn, conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
             """
-            SELECT f.finding_name, f.category, f.severity, f.object_id, f.raw_data, f.data, e.path, e.project
+            SELECT f.finding_name, f.category, f.severity, f.object_id, f.raw_data, f.data, e.path,
+                   (SELECT p.name FROM projects p WHERE p.id = e.project_id) AS project
             FROM findings f JOIN files_enriched e ON e.object_id = f.object_id
             WHERE f.finding_id = %s
             """,
@@ -316,5 +321,5 @@ register_input_builder("none", _nothing)
 register_input_builder("file_text", file_text)
 register_input_builder("finding_summary", finding_summary)
 register_output_handler("none", _nothing)
-register_output_handler("transform", transform, [Permission.TRANSFORMS_CREATE])
+register_output_handler("transform", transform, [Permission.FILES_ADD_TRANSFORM])
 register_output_handler("findings", _placeholder("output_handler", "findings"), [Permission.FINDINGS_CREATE])

@@ -5,8 +5,8 @@ from common.env_hints import service_env_hints
 from common.settings import SettingsError, load_settings
 from web_api.settings import DiskSpaceSettings, Settings
 
-NAMES = ("DEFAULT_EXPIRATION_DAYS", "MOUNTED_CONTAINER_PATH", "CLEANUP_CONTAINERS_AFTER_PROCESSING",
-         "DISK_SPACE_ALERTS_ENABLED", "DISK_SPACE_ALERT_THRESHOLD_PERCENT")  # fmt: skip
+NAMES = ("DEFAULT_RAW_RETENTION_DAYS", "MOUNTED_CONTAINER_PATH",
+         "CLEANUP_CONTAINERS_AFTER_PROCESSING", "DISK_SPACE_ALERTS_ENABLED", "DISK_SPACE_ALERT_THRESHOLD_PERCENT")  # fmt: skip
 
 
 @pytest.fixture(autouse=True)
@@ -17,9 +17,8 @@ def clean(monkeypatch):
 
 def test_defaults():
     s = load_settings(Settings)
-    assert (s.default_expiration_days, s.mounted_container_path, s.cleanup_containers_after_processing) == (
-        100, "/mounted-containers", True,
-    )  # fmt: skip
+    assert (s.mounted_container_path, s.cleanup_containers_after_processing) == ("/mounted-containers", True)
+    assert s.default_raw_retention_days == 90
     assert s.temp_container_path == "/tmp/containers"
 
 
@@ -30,7 +29,13 @@ def test_one_mounted_container_path_without_a_trailing_slash(monkeypatch, value,
 
 
 @pytest.mark.parametrize(
-    ("name", "value"), [("DEFAULT_EXPIRATION_DAYS", "soon"), ("CLEANUP_CONTAINERS_AFTER_PROCESSING", "perhaps")]
+    ("name", "value"),
+    [
+        ("DEFAULT_RAW_RETENTION_DAYS", "soon"),
+        ("DEFAULT_RAW_RETENTION_DAYS", "0"),
+        ("DEFAULT_RAW_RETENTION_DAYS", "366"),
+        ("CLEANUP_CONTAINERS_AFTER_PROCESSING", "perhaps"),
+    ],
 )
 def test_a_bad_value_names_its_variable(monkeypatch, name, value):
     monkeypatch.setenv(name, value)
@@ -44,14 +49,14 @@ def test_disk_space_values_stay_text_so_invalid_ones_disable_alerts(monkeypatch)
 
 
 def test_mistyped_names():
-    assert service_env_hints(Settings, {"DEFAULT_EXPIRATION_DAY": "3"}) == [
-        "DEFAULT_EXPIRATION_DAY is not read: did you mean DEFAULT_EXPIRATION_DAYS?"
+    assert service_env_hints(Settings, {"DEFAULT_RAW_RETENTION_DAY": "3"}) == [
+        "DEFAULT_RAW_RETENTION_DAY is not read: did you mean DEFAULT_RAW_RETENTION_DAYS?"
     ]
 
 
 # --- signing in ----------------------------------------------------------------------------------------------
 
-SSO_NAMES = ("NEMESIS_URL", "OIDC_ISSUER_URL", "OIDC_CLIENT_ID", "OIDC_GROUP_ROLE_MAP", "OIDC_AUTO_PROVISION")
+SSO_NAMES = ("NEMESIS_URL", "OIDC_ISSUER_URL", "OIDC_CLIENT_ID", "OIDC_AUTO_PROVISION", "OIDC_DEFAULT_ROLE")
 
 
 @pytest.fixture
@@ -63,7 +68,7 @@ def sso_env(monkeypatch):
 
 def test_single_sign_on_is_off_by_default(sso_env):
     s = load_settings(Settings)
-    assert not s.sso_enabled and s.group_roles == {} and s.oidc_auto_provision is True
+    assert not s.sso_enabled and s.oidc_default_role == "" and s.oidc_auto_provision is True
     assert s.oidc_scopes == "openid profile email" and s.oidc_groups_claim == "groups" and s.oidc_proxy_url == ""
 
 
@@ -75,19 +80,9 @@ def test_an_issuer_switches_single_sign_on_on_and_needs_a_client_id(sso_env):
     assert load_settings(Settings).sso_enabled
 
 
-def test_the_group_role_map_keeps_its_order(sso_env):
-    sso_env.setenv("OIDC_GROUP_ROLE_MAP", '{"nemesis-admins": "Admin", "nemesis-operators": "Operator"}')
-    assert list(load_settings(Settings).group_roles.items()) == [
-        ("nemesis-admins", "Admin"),
-        ("nemesis-operators", "Operator"),
-    ]
-
-
-@pytest.mark.parametrize("value", ["admins=Admin", '["Admin"]', '{"admins": 1}', '{"admins": ""}'])
-def test_a_malformed_group_role_map_stops_the_service(sso_env, value):
-    sso_env.setenv("OIDC_GROUP_ROLE_MAP", value)
-    with pytest.raises(SettingsError, match="OIDC_GROUP_ROLE_MAP"):
-        load_settings(Settings)
+def test_there_is_no_group_to_role_map_any_more():
+    """Groups that follow the provider's hold system roles through grants instead."""
+    assert "oidc_group_role_map" not in Settings.model_fields
 
 
 @pytest.mark.parametrize("value", ["https://nemesis.example.test", "https://nemesis.example.test//"])

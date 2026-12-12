@@ -49,7 +49,7 @@ def settings(monkeypatch) -> RuntimeSettings:
 def test_a_minimal_definition_takes_the_defaults():
     defn = parse_definition(base())
     assert defn.model == "default" and defn.input_builder == "none" and defn.output_handler == "none"
-    assert defn.run_permission == "agents:Run" and defn.enabled and not defn.builtin
+    assert defn.run_permission == "assistants:RunAnalysis" and defn.enabled and not defn.builtin
     assert defn.toolsets == [] and defn.single_shot
     assert defn.chunking.mode == "none" and defn.triggers == []
 
@@ -210,6 +210,7 @@ def test_placeholders_are_plain_names():
 def test_refuses_a_bad_name_permission_and_limits():
     assert refused(base(name="Not A Slug"))
     assert any("run_permission" in p for p in refused(base(run_permission="agents:Everything")))
+    assert any("run_permission" in p for p in refused(base(run_permission="agents:Run")))  # the old name
     assert refused(base(limits={"max_requests": 0}))
     assert refused(base(limits={"max_requests": 3, "unknown": 1}))
     assert refused(base(budget={"budget_duration": "1 month"}))
@@ -337,7 +338,31 @@ def test_duration_seconds():
         duration_seconds("1mo")
 
 
+@pytest.mark.parametrize("permission", ["settings:Manage", "users:Manage", "system:Read", "project:View"])
+def test_the_run_permission_must_be_a_tool_permission(permission):
+    """Whoever a run acts as holds it in the run's project: a system or project permission names no tool."""
+    problems = refused(base(run_permission=permission))
+    assert any("run_permission" in p and "tool permission" in p for p in problems)
+
+
+@pytest.mark.parametrize("permission", ["assistants:RunAnalysis", "assistants:RunTriage", "reports:Generate"])
+def test_a_tool_permission_is_a_run_permission(permission):
+    assert parse_definition(base(run_permission=permission)).run_permission == permission
+
+
 # --- seed files ---
+
+
+def test_the_builtin_agents_run_permissions():
+    """Triage needs assistants:RunTriage (what the Agent project role holds), a report reports:Generate, and the file
+    agents assistants:RunAnalysis."""
+    assert {d.name: d.run_permission for d in load_seed_files()} == {
+        "credential-analyzer": "assistants:RunAnalysis",
+        "finding-validator": "assistants:RunTriage",
+        "report-synthesizer": "reports:Generate",
+        "text-summarizer": "assistants:RunAnalysis",
+        "translator": "assistants:RunAnalysis",
+    }
 
 
 def test_the_builtin_directory_loads(tmp_path):
