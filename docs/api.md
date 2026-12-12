@@ -18,7 +18,7 @@ The /cli-login page asks before offering to allow: a challenge is allowed once, 
 
 **Parameters:**
 
-- `code_challenge` (string, **required**): 
+- `code_challenge` (string, **required**):
 
 **Returns:** 200 on success
 
@@ -52,7 +52,7 @@ Its access and refresh tokens stop working at once. `nemesis logout` calls it wi
 
 **Parameters:**
 
-- `login_id` (string, **required**): 
+- `login_id` (string, **required**):
 
 **Returns:** 204 on success
 
@@ -136,9 +136,9 @@ Where the identity provider sends the browser back. Redirects to the sign-in pag
 
 **Parameters:**
 
-- `state` (string, optional): 
-- `code` (string, optional): 
-- `error` (string, optional): 
+- `state` (string, optional):
+- `code` (string, optional):
+- `error` (string, optional):
 
 ---
 
@@ -227,7 +227,7 @@ Delete a role
 
 **Parameters:**
 
-- `role_id` (string, **required**): 
+- `role_id` (string, **required**):
 
 **Returns:** 204 on success
 
@@ -239,7 +239,7 @@ Change a role
 
 **Parameters:**
 
-- `role_id` (string, **required**): 
+- `role_id` (string, **required**):
 
 **Request Body:** `UpdateRoleRequest` (JSON)
 
@@ -255,7 +255,7 @@ The grants that give the role (revoked ones left out), each with its holder. A p
 
 **Parameters:**
 
-- `role_id` (string, **required**): 
+- `role_id` (string, **required**):
 
 **Returns:** 200 on success
 
@@ -310,7 +310,7 @@ Takes effect on the holder's next request. The grant stays in the history. You m
 
 **Parameters:**
 
-- `grant_id` (string, **required**): 
+- `grant_id` (string, **required**):
 
 **Returns:** 204 on success
 
@@ -324,7 +324,7 @@ Its role or dates (`ends_at: null`: no end). A revoked grant doesn't change (409
 
 **Parameters:**
 
-- `grant_id` (string, **required**): 
+- `grant_id` (string, **required**):
 
 **Request Body:** `UpdateGrantRequest` (JSON)
 
@@ -358,7 +358,7 @@ Revoke an API token
 
 **Parameters:**
 
-- `token_id` (string, **required**): 
+- `token_id` (string, **required**):
 
 **Returns:** 204 on success
 
@@ -390,7 +390,7 @@ Delete a user
 
 **Parameters:**
 
-- `user_id` (string, **required**): 
+- `user_id` (string, **required**):
 
 **Returns:** 204 on success
 
@@ -402,7 +402,7 @@ Change a user
 
 **Parameters:**
 
-- `user_id` (string, **required**): 
+- `user_id` (string, **required**):
 
 **Request Body:** `UpdateUserRequest` (JSON)
 
@@ -418,7 +418,7 @@ Generates a new password for another person's account, in the response this once
 
 **Parameters:**
 
-- `user_id` (string, **required**): 
+- `user_id` (string, **required**):
 
 **Returns:** 200 on success
 
@@ -432,7 +432,7 @@ The projects the account reaches now and its permissions there (the choices for 
 
 **Parameters:**
 
-- `user_id` (string, **required**): 
+- `user_id` (string, **required**):
 
 **Returns:** 200 on success
 
@@ -444,7 +444,7 @@ List a user's API tokens
 
 **Parameters:**
 
-- `user_id` (string, **required**): 
+- `user_id` (string, **required**):
 
 **Returns:** 200 on success
 
@@ -456,7 +456,7 @@ Create an API token for a service account
 
 **Parameters:**
 
-- `user_id` (string, **required**): 
+- `user_id` (string, **required**):
 
 **Request Body:** `CreateTokenRequest` (JSON)
 
@@ -470,8 +470,8 @@ Revoke a user's API token
 
 **Parameters:**
 
-- `user_id` (string, **required**): 
-- `token_id` (string, **required**): 
+- `user_id` (string, **required**):
+- `token_id` (string, **required**):
 
 **Returns:** 204 on success
 
@@ -525,11 +525,11 @@ Where a connector's authorization server sends the browser back. Redirects to th
 
 **Parameters:**
 
-- `connector_name` (string, **required**): 
-- `state` (string, optional): 
-- `code` (string, optional): 
-- `error` (string, optional): 
-- `iss` (string, optional): 
+- `connector_name` (string, **required**):
+- `state` (string, optional):
+- `code` (string, optional):
+- `error` (string, optional):
+- `iss` (string, optional):
 
 ---
 
@@ -541,7 +541,7 @@ Also removes every user's stored credential for it.
 
 **Parameters:**
 
-- `connector_id` (string, **required**): 
+- `connector_id` (string, **required**):
 
 **Returns:** 204 on success
 
@@ -553,7 +553,7 @@ Change a connector
 
 **Parameters:**
 
-- `connector_id` (string, **required**): 
+- `connector_id` (string, **required**):
 
 **Request Body:** `UpdateConnectorRequest` (JSON)
 
@@ -569,7 +569,7 @@ For a `static_bearer` connector, send your token. For an `mcp_oauth` connector, 
 
 **Parameters:**
 
-- `connector_id` (string, **required**): 
+- `connector_id` (string, **required**):
 
 **Request Body:** `ConnectRequest` (JSON)
 
@@ -585,7 +585,7 @@ Removes your stored credential. Access you approved at the server itself is revo
 
 **Parameters:**
 
-- `connector_id` (string, **required**): 
+- `connector_id` (string, **required**):
 
 **Returns:** 204 on success
 
@@ -734,8 +734,8 @@ Paged list of a source's needs_to_be_collected paths with the linkings that requ
 
 - `project_id` (string, **required**): Id of the project the source belongs to
 - `source` (string, **required**): file_listings source
-- `offset` (integer, optional): 
-- `limit` (integer, optional): 
+- `offset` (integer, optional):
+- `limit` (integer, optional):
 - `search` (unknown, optional): Case-insensitive substring filter on the path
 
 **Returns:** 200 on success
@@ -896,7 +896,7 @@ Its grants go with it (their history stays). 403 when its system-role grants giv
 
 **Parameters:**
 
-- `group_id` (string, **required**): 
+- `group_id` (string, **required**):
 
 **Returns:** 204 on success
 
@@ -910,7 +910,7 @@ Changing `oidc_group` changes who is in it: 403 when its system-role grants give
 
 **Parameters:**
 
-- `group_id` (string, **required**): 
+- `group_id` (string, **required**):
 
 **Request Body:** `UpdateGroupRequest` (JSON)
 
@@ -924,7 +924,7 @@ List a group's members
 
 **Parameters:**
 
-- `group_id` (string, **required**): 
+- `group_id` (string, **required**):
 
 **Returns:** 200 on success
 
@@ -938,8 +938,8 @@ Takes effect on their next request. 409 for a group that follows the identity pr
 
 **Parameters:**
 
-- `group_id` (string, **required**): 
-- `user_id` (string, **required**): 
+- `group_id` (string, **required**):
+- `user_id` (string, **required**):
 
 **Returns:** 204 on success
 
@@ -953,8 +953,8 @@ Add an account to a group
 
 **Parameters:**
 
-- `group_id` (string, **required**): 
-- `user_id` (string, **required**): 
+- `group_id` (string, **required**):
+- `user_id` (string, **required**):
 
 **Returns:** 204 on success
 
@@ -969,11 +969,11 @@ List MCP writes: your own, and everyone's in the projects where you hold mcp:App
 
 **Parameters:**
 
-- `status` (unknown, optional): 
+- `status` (unknown, optional):
 - `user` (unknown, optional): A user id or username
-- `agent` (unknown, optional): 
-- `tool` (unknown, optional): 
-- `limit` (integer, optional): 
+- `agent` (unknown, optional):
+- `tool` (unknown, optional):
+- `limit` (integer, optional):
 - `before` (unknown, optional): Only actions with a smaller id (paging)
 
 **Returns:** 200 on success
@@ -1006,7 +1006,7 @@ One MCP write you may see
 
 **Parameters:**
 
-- `action_id` (integer, **required**): 
+- `action_id` (integer, **required**):
 
 **Returns:** 200 on success
 
@@ -1018,7 +1018,7 @@ Approve a queued MCP write: it runs now, as the caller who asked
 
 **Parameters:**
 
-- `action_id` (integer, **required**): 
+- `action_id` (integer, **required**):
 
 **Request Body:** See OpenAPI spec for details
 
@@ -1032,7 +1032,7 @@ Reject a queued MCP write
 
 **Parameters:**
 
-- `action_id` (integer, **required**): 
+- `action_id` (integer, **required**):
 
 **Request Body:** See OpenAPI spec for details
 
@@ -1046,7 +1046,7 @@ Send the content of an MCP add_transform call made with upload=true (the URL it 
 
 **Parameters:**
 
-- `token` (string, **required**): 
+- `token` (string, **required**):
 
 **Returns:** 200 on success
 
@@ -1098,7 +1098,7 @@ Revoke a global access grant
 
 **Parameters:**
 
-- `grant_id` (string, **required**): 
+- `grant_id` (string, **required**):
 
 **Returns:** 204 on success
 
@@ -1110,7 +1110,7 @@ Change a global access grant
 
 **Parameters:**
 
-- `grant_id` (string, **required**): 
+- `grant_id` (string, **required**):
 
 **Request Body:** `UpdateGrantRequest` (JSON)
 
@@ -1179,7 +1179,7 @@ A project
 
 **Parameters:**
 
-- `project_id` (string, **required**): 
+- `project_id` (string, **required**):
 
 **Returns:** 200 on success
 
@@ -1193,7 +1193,7 @@ Needs project:ManageDates in the project (`name` renames it: 409 when another pr
 
 **Parameters:**
 
-- `project_id` (string, **required**): 
+- `project_id` (string, **required**):
 
 **Request Body:** `UpdateProjectRequest` (JSON)
 
@@ -1207,7 +1207,7 @@ Send a project's finding alerts to the deployment's channels again
 
 **Parameters:**
 
-- `project_id` (string, **required**): 
+- `project_id` (string, **required**):
 
 **Returns:** 200 on success
 
@@ -1221,7 +1221,7 @@ Instead of the deployment's alert channels, while alert notifications are on in 
 
 **Parameters:**
 
-- `project_id` (string, **required**): 
+- `project_id` (string, **required**):
 
 **Request Body:** `DestinationInput` (JSON)
 
@@ -1237,7 +1237,7 @@ Hands the project to the housekeeping service, which deletes its data at its nex
 
 **Parameters:**
 
-- `project_id` (string, **required**): 
+- `project_id` (string, **required**):
 
 **Request Body:** `ExpungeProjectRequest` (JSON)
 
@@ -1253,7 +1253,7 @@ The project's grants, then the global access grants, which reach every project.
 
 **Parameters:**
 
-- `project_id` (string, **required**): 
+- `project_id` (string, **required**):
 - `include_revoked` (boolean, optional): Revoked grants too
 
 **Returns:** 200 on success
@@ -1268,7 +1268,7 @@ Any project role can be given, including ones you don't hold. Your own access (o
 
 **Parameters:**
 
-- `project_id` (string, **required**): 
+- `project_id` (string, **required**):
 
 **Request Body:** `CreateGrantRequest` (JSON)
 
@@ -1284,8 +1284,8 @@ Takes effect on the holder's next request, including queries and subscriptions t
 
 **Parameters:**
 
-- `project_id` (string, **required**): 
-- `grant_id` (string, **required**): 
+- `project_id` (string, **required**):
+- `grant_id` (string, **required**):
 
 **Returns:** 204 on success
 
@@ -1297,8 +1297,8 @@ Change a grant
 
 **Parameters:**
 
-- `project_id` (string, **required**): 
-- `grant_id` (string, **required**): 
+- `project_id` (string, **required**):
+- `grant_id` (string, **required**):
 
 **Request Body:** `UpdateGrantRequest` (JSON)
 
@@ -1314,7 +1314,7 @@ Every grant given, changed, revoked or removed in the project, newest first, wit
 
 **Parameters:**
 
-- `project_id` (string, **required**): 
+- `project_id` (string, **required**):
 - `limit` (integer, optional): At most this many entries, newest first
 - `before` (unknown, optional): Entries older than this id (the last one of a page)
 
@@ -1328,7 +1328,7 @@ The tools switched on in a project
 
 **Parameters:**
 
-- `project_id` (string, **required**): 
+- `project_id` (string, **required**):
 
 **Returns:** 200 on success
 
@@ -1342,8 +1342,8 @@ Off, the tool's data is hidden from everyone in the project at once, through eve
 
 **Parameters:**
 
-- `project_id` (string, **required**): 
-- `tool` (string, **required**): 
+- `project_id` (string, **required**):
+- `tool` (string, **required**):
 
 **Request Body:** `SetToolRequest` (JSON)
 
@@ -1369,7 +1369,7 @@ Off, the tool's data is hidden from every user in every project (it is kept, and
 
 **Parameters:**
 
-- `tool` (string, **required**): 
+- `tool` (string, **required**):
 
 **Request Body:** `SetToolRequest` (JSON)
 
@@ -1716,4 +1716,3 @@ Get the current status of the enrichment workflow system
 **Returns:** 200 on success
 
 ---
-
