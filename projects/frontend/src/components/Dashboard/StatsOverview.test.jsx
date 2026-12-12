@@ -6,7 +6,6 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, it, vi } from 'vitest';
 
 import StatsOverview from './StatsOverview';
-import { useWaitingActionCount } from '@/components/McpActions/useWaitingActionCount';
 import { apiFetch, apiJson } from '@/utils/api';
 
 // What the signed-in user holds: in the active project, and in their system role
@@ -33,7 +32,6 @@ vi.mock('@/contexts/UserContext', () => ({
   },
 }));
 vi.mock('@/components/shared/ProjectSelect', () => ({ ActiveProjectSelect: () => null }));
-vi.mock('@/components/McpActions/useWaitingActionCount', () => ({ useWaitingActionCount: vi.fn(() => 3) }));
 vi.mock('@/utils/api', () => ({
   apiJson: vi.fn(async (/** @type {string} */ path) => {
     if (path === '/api/reports/dashboard-stats') return { files: { total: 5, submitted: 2 }, triage: {} };
@@ -64,7 +62,6 @@ beforeEach(() => {
   me.hasProject = true;
   vi.mocked(apiJson).mockClear();
   vi.mocked(apiFetch).mockClear();
-  vi.mocked(useWaitingActionCount).mockClear();
 });
 afterEach(cleanup);
 
@@ -73,19 +70,16 @@ describe('the dashboard', () => {
     me.held = ['project:View', 'project:ManageMembers'];
     render(<StatsOverview />);
     const summary = screen.getByTestId('project-summary');
-    assert.match(summary.textContent ?? '', /red-team/);
     assert.match(summary.textContent ?? '', /Open/);
     assert.match(summary.textContent ?? '', /Your access ends/);
     screen.getByText(/doesn't include its files, findings or processing figures/);
     for (const name of ['Files Overview', 'Findings Overview', 'Enrichment Overview', 'Running Enrichment Workflows', 'Failed Workflows']) {
       assert.equal(section(name), null, name);
     }
-    assert.equal(screen.queryByText('MCP Actions Waiting'), null);
     assert.equal(screen.queryByText(/Last updated|Updating/), null);
     await Promise.resolve();
     assert.deepEqual(asked(), []);
     assert.equal(vi.mocked(apiFetch).mock.calls.length, 0);
-    assert.deepEqual(vi.mocked(useWaitingActionCount).mock.calls.at(-1), [false, 'id-red-team']);
   });
 
   it('shows the files and the workflows with files:List, not the findings or the queues', async () => {
@@ -127,13 +121,11 @@ describe('the dashboard', () => {
     await waitFor(() => assert.deepEqual(asked(), ['/api/queues']));
   });
 
-  it('shows the waiting MCP actions to who approves them', () => {
+  it('leaves the waiting MCP actions to the navigation', () => {
     me.held = ['mcp:ApproveActions'];
     render(<StatsOverview />);
-    screen.getByText('MCP Actions Waiting');
-    screen.getByText('3');
-    assert.deepEqual(vi.mocked(useWaitingActionCount).mock.calls.at(-1), [true, 'id-red-team']);
-    assert.equal(screen.queryByText(/doesn't include its files/), null);
+    assert.equal(screen.queryByText(/MCP Actions/), null);
+    screen.getByText(/doesn't include its files/);
   });
 
   it('tells someone without a project to ask for access', () => {

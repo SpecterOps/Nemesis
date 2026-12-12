@@ -1,6 +1,5 @@
 import { apiFetch, apiJson, httpError } from '@/utils/api';
 import { reportFailure } from '@/utils/failure';
-import { useWaitingActionCount } from '@/components/McpActions/useWaitingActionCount';
 import ErrorNotice from '@/components/shared/ErrorNotice';
 import Tooltip from '@/components/shared/Tooltip';
 import { endText, formatDay, phaseHint, phaseLabel } from '@/utils/projectLifecycle';
@@ -10,7 +9,6 @@ import {
   AlertTriangle,
   ArrowUpRight,
   CheckCircle,
-  ClipboardCheck,
   Clock,
   Eye,
   FileArchive,
@@ -248,15 +246,13 @@ const StatsOverview = () => {
   const { canSystem } = useAuth();
   const canReadQueues = canSystem('system:Read');
   // Each tool is its own: someone may see a project's files but not its findings, or the reverse
-  const { can, canInSomeProject, projectId, activeProject } = useUser();
+  const { can, canInSomeProject, activeProject } = useUser();
   const canListFiles = can('files:List');
   const canListFindings = can('findings:List');
   // The rules are the deployment's (as on their page)
   const canSeeYaraRules = canSystem('yara:Manage') || canInSomeProject('files:View');
-  const canApproveActions = can('mcp:ApproveActions');
-  const waitingActions = useWaitingActionCount(canApproveActions, projectId);
   const showsStats = canListFiles || canListFindings;
-  const showsAnything = showsStats || canReadQueues || canApproveActions;
+  const showsAnything = showsStats || canReadQueues;
   const [stats, setStats] = useState(/** @type {DashboardStats | null} */ (null));
   const [enrichmentStats, setEnrichmentStats] = useState(/** @type {EnrichmentStatus | null} */ (null));
   const [failedWorkflows, setFailedWorkflows] = useState(/** @type {FailedWorkflows | null} */ (null));
@@ -655,6 +651,18 @@ const StatsOverview = () => {
               className="min-w-[12rem] px-3 py-1.5 text-sm border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
           </div>
+          {activeProject && (
+            <div
+              data-testid="project-summary"
+              className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-gray-600 dark:text-gray-400"
+            >
+              <Tooltip content={<span className="block p-2">{phaseHint(activeProject.phase)}</span>}>
+                <span className="cursor-default">{phaseLabel(activeProject.phase)}</span>
+              </Tooltip>
+              <span>{endText(activeProject)}</span>
+              {activeProject.access_ends_at && <span>Your access ends {formatDay(activeProject.access_ends_at)}</span>}
+            </div>
+          )}
         </div>
         {showsStats && <div className="text-sm text-gray-500 dark:text-gray-400 flex items-center space-x-1">
           <Clock className="w-4 h-4" />
@@ -662,38 +670,11 @@ const StatsOverview = () => {
         </div>}
       </div>
 
-      {activeProject && (
-        <div
-          data-testid="project-summary"
-          className="flex flex-wrap items-center gap-x-6 gap-y-1 rounded-lg border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-900 px-4 py-3 text-sm text-gray-700 dark:text-gray-300"
-        >
-          <span className="font-semibold text-gray-800 dark:text-gray-200">{activeProject.name}</span>
-          <Tooltip content={<span className="block p-2">{phaseHint(activeProject.phase)}</span>}>
-            <span className="cursor-default">{phaseLabel(activeProject.phase)}</span>
-          </Tooltip>
-          <span>{endText(activeProject)}</span>
-          {activeProject.access_ends_at && <span>Your access ends {formatDay(activeProject.access_ends_at)}</span>}
-        </div>
-      )}
-
       {!showsAnything && (
         <div className="rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-dark-secondary p-4 text-sm text-gray-600 dark:text-gray-400">
           {activeProject
             ? "Your access to this project doesn't include its files, findings or processing figures. The pages you can use are in the navigation."
             : 'You have no access to a project yet. Ask a project manager for access.'}
-        </div>
-      )}
-
-      {canApproveActions && (
-        <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-4">
-          <StatCard
-            title="MCP Actions Waiting"
-            value={waitingActions}
-            icon={ClipboardCheck}
-            isLoading={false}
-            onClick={() => handleNavigation('/mcp-actions')}
-            tooltip="Writes asked for through the MCP server that wait for a person's decision"
-          />
         </div>
       )}
 

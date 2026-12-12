@@ -74,7 +74,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The Dashboard is every user's landing page: it always shows the active project's phase and dates, and each other part (files, findings, workflows, queues, MCP actions waiting) only with its permission; `GET /api/reports/dashboard-stats` answers with `files:List` or `findings:List`
+- The Dashboard is every user's landing page: it always shows the active project's phase and dates, and each other part (files, findings, workflows, queues) only with its permission, and the MCP Actions entry in the navigation counts the actions waiting; `GET /api/reports/dashboard-stats` answers with `files:List` or `findings:List`
 - The web interface explains errors in plain words, with the underlying error under **Details**, and logs them to the browser console; web-api logs failed AI and decompiler requests. A failed download, AI action or decompilation can be dismissed
 - UI: the logo opens the dashboard (no Dashboard link); Files leads the sidebar; Containers is now **Container Upload**, a tab of **File Upload**, which shows a badge while containers are being processed
 - The low-storage warning stays hidden when storage can't be checked

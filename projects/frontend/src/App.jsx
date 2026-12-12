@@ -166,8 +166,8 @@ const NavItem = ({ item, isCollapsed, onClose }) => {
     </button>
   );
 
-  // Show tooltip if sidebar is collapsed, for the Findings item, or while the item shows work in progress
-  if (isCollapsed || isFindingsItem || busy > 0) {
+  // Show tooltip if sidebar is collapsed, for the Findings item, or while the item shows a count or work in progress
+  if (isCollapsed || isFindingsItem || (count > 0 && item.countLabel) || busy > 0) {
     return (
       <div className="w-full flex justify-center">
         <Tooltip
