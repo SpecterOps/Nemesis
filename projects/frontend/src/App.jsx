@@ -547,7 +547,7 @@ const Shell = () => {
                     <Route path="/account" element={<MovedTo path="/settings/profile" />} />
                     <Route path="/settings" element={<SettingsPage />} />
                     {/* A section, and for Projects a project's page and its tab: /settings/projects/<project id>/<tab> */}
-                    <Route path="/settings/:section/:projectId?/:tab?" element={<SettingsPage />} />
+                    <Route path="/settings/:section/:itemId?/:tab?" element={<SettingsPage />} />
                     <Route path="/help" element={<HelpPage />} />
                     <Route path="/operations" element={<OperationsPage />} />
                     <Route path="/cli-login" element={<CliLoginPage />} />

@@ -25,6 +25,23 @@ beforeEach(() => {
 });
 
 describe('UsersTab', () => {
+  it('searches the accounts by name, email or role', async () => {
+    const accounts = [
+      { id: 'u1', username: 'lee', display_name: 'Lee', email: 'lee@example.com', kind: 'user', role: 'Operator', disabled: false },
+      { id: 'u2', username: 'svc', display_name: '', email: null, kind: 'service', role: 'Admin', disabled: false },
+    ];
+    vi.mocked(apiJson).mockImplementation(async (path) => (path === '/api/roles' ? ROLES : path === '/api/users' ? accounts : []));
+    render(<UsersTab />);
+    await screen.findByText('lee');
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Search accounts' }), 'example.com');
+    assert.equal(screen.queryByText('svc'), null);
+    screen.getByText('lee');
+    await userEvent.clear(screen.getByRole('searchbox', { name: 'Search accounts' }));
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Search accounts' }), 'service account');
+    screen.getByText('svc');
+    assert.equal(screen.queryByText('lee'), null);
+  });
+
   it('opens the new-account dialog from the list, with a card saying what each system role allows', async () => {
     render(<UsersTab />);
     await screen.findByText('Accounts');

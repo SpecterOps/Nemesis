@@ -1,5 +1,5 @@
 // Small pieces shared by the access-management pages (projects, users, roles, account).
-import { AlertTriangle, Check, Copy, X } from 'lucide-react';
+import { AlertTriangle, Check, Copy, Search, X } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 
 import Dialog from '@/components/ui/dialog';
@@ -260,4 +260,79 @@ export const TabBar = ({ label, tabs, current, onChange }) => (
       </button>
     ))}
   </div>
+);
+
+/**
+ * Whether ITEM matches the search QUERY: every word of the query is found, ignoring case, in one of the texts
+ * FIELDS gives for it (an empty query matches everything).
+ * @template T
+ * @param {string} query
+ * @param {T} item
+ * @param {(item: T) => (string | false | null | undefined)[]} fields
+ */
+export const matchesSearch = (query, item, fields) => {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return true;
+  const text = fields(item).filter(Boolean).join(' ').toLowerCase();
+  return words.every((word) => text.includes(word));
+};
+
+/**
+ * A list's search: the query, its setter, and the ROWS that match it (by the texts FIELDS gives for each).
+ * @template T
+ * @param {T[]} rows
+ * @param {(item: T) => (string | false | null | undefined)[]} fields
+ */
+export function useSearch(rows, fields) {
+  const [query, setQuery] = useState('');
+  const shown = rows.filter((row) => matchesSearch(query, row, fields));
+  return { query, setQuery, shown };
+}
+
+/**
+ * The row above a list: its search box, named LABEL (e.g. "Search accounts"), with a button to clear it and, while
+ * something is typed, how many of TOTAL rows match; ACTION (the list's Add button) at the right. The search box only
+ * shows once there is something to search.
+ * @param {{ label: string, query: string, onChange: (query: string) => void, shown: number, total: number,
+ *   placeholder?: string, action?: import('react').ReactNode, className?: string }} props
+ */
+export const SearchBox = ({ label, query, onChange, shown, total, placeholder, action, className = '' }) => {
+  if (total === 0 && !action) return null;
+  return (
+    <div className={`flex flex-wrap items-center gap-3 ${className}`}>
+      {total > 0 && (
+        <div className="relative w-full max-w-sm">
+          <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" aria-hidden="true" />
+          <input
+            type="search"
+            aria-label={label}
+            value={query}
+            onChange={(e) => onChange(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Escape' && query) { e.stopPropagation(); onChange(''); } }}
+            placeholder={placeholder ?? `${label}…`}
+            className={`${inputClass} pl-9 pr-9 text-sm [&::-webkit-search-cancel-button]:hidden`}
+          />
+          {query && (
+            <button
+              type="button"
+              onClick={() => onChange('')}
+              aria-label="Clear the search"
+              className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      )}
+      {total > 0 && query.trim() && (
+        <span role="status" className="shrink-0 text-xs text-gray-500 dark:text-gray-400">{shown} of {total}</span>
+      )}
+      {action && <div className="ml-auto flex shrink-0 gap-2">{action}</div>}
+    </div>
+  );
+};
+
+/** What a list says when nothing matches its search. @param {{ query: string }} props */
+export const NoMatches = ({ query }) => (
+  <p className="py-3 text-sm text-gray-500 dark:text-gray-400">Nothing matches &ldquo;{query.trim()}&rdquo;.</p>
 );

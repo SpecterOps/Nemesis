@@ -6,7 +6,10 @@ import Dialog from '@/components/ui/dialog';
 import { useAuth } from '@/contexts/AuthContext';
 import { apiJson } from '@/utils/api';
 
-import { Button, cellClass, CopyButton, formatDate, headClass, inputClass, labelClass, Panel, useAction, useConfirm, useRows } from './shared';
+import {
+  Button, cellClass, CopyButton, formatDate, headClass, inputClass, labelClass, NoMatches, Panel, SearchBox, useAction, useConfirm, useRows,
+  useSearch,
+} from './shared';
 import TokenList from './TokenList';
 
 /**
@@ -59,6 +62,10 @@ const EMPTY = { username: '', kind: 'user', signin: 'password', display_name: ''
 const UsersTab = () => {
   const { user: me, config } = useAuth();
   const users = useRows('/api/users', "Couldn't load the accounts");
+  const search = useSearch(/** @type {any[]} */ (users.rows), (u) => [
+    u.username, u.display_name, u.email, u.role ?? 'no role', u.kind === 'service' && 'service account',
+    u.disabled && 'disabled', u.locked && 'locked',
+  ]);
   const roles = useRows('/api/roles', "Couldn't load the roles");
   // An account holds a system role; project roles are given through grants in projects
   const systemRoles = /** @type {import('./access').Role[]} */ (roles.rows).filter((r) => r.kind === 'system');
@@ -238,10 +245,15 @@ const UsersTab = () => {
       <Panel
         title="Accounts" icon={Users}
         description="A system role gives Nemesis-wide permissions only: access to a project's data comes from grants in Projects."
-        actions={<Button kind="primary" icon={UserPlus} onClick={() => setAdding(true)}>Add account</Button>}
       >
         {failure && <ErrorNotice message={failure.message} details={failure.details} />}
-        <div className="overflow-x-auto">
+        <SearchBox
+          label="Search accounts" placeholder="Search by name, email or role…" className="mb-3"
+          query={search.query} onChange={search.setQuery} shown={search.shown.length} total={users.rows.length}
+          action={<Button kind="primary" icon={UserPlus} onClick={() => setAdding(true)}>Add account</Button>}
+        />
+        {search.query.trim() && search.shown.length === 0 && <NoMatches query={search.query} />}
+        {search.shown.length > 0 && <div className="overflow-x-auto">
           <table className="min-w-full">
             <thead>
               <tr>
@@ -253,7 +265,7 @@ const UsersTab = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
-              {users.rows.map((u) => {
+              {search.shown.map((u) => {
                 const self = u.id === me?.id;
                 return (
                   <tr key={u.id} className={u.disabled ? 'opacity-60' : ''}>
@@ -307,7 +319,7 @@ const UsersTab = () => {
               })}
             </tbody>
           </table>
-        </div>
+        </div>}
       </Panel>
 
       {tokenAccount && (

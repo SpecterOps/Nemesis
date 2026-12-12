@@ -97,13 +97,13 @@ def list_members(conn: Any, group_id: UUID) -> list[dict[str, Any]]:
         _get_group(cur, group_id)
         cur.execute(
             """
-            SELECT u.id, u.username, u.display_name, u.kind, r.name, u.disabled, m.added_at
+            SELECT u.id, u.username, u.display_name, u.kind, r.name, u.disabled, u.email, m.added_at
             FROM auth.group_members m JOIN auth.users u ON u.id = m.user_id LEFT JOIN auth.roles r ON r.id = u.role_id
             WHERE m.group_id = %s ORDER BY lower(u.username)
             """,
             (group_id,),
         )
-        columns = ("id", "username", "display_name", "kind", "role", "disabled", "added_at")
+        columns = ("id", "username", "display_name", "kind", "role", "disabled", "email", "added_at")
         return [dict(zip(columns, row, strict=True)) for row in cur.fetchall()]
 
 

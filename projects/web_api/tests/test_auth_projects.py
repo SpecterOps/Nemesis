@@ -930,6 +930,19 @@ def test_group_routes(test_client, svc):
         assert test_client.delete(f"/groups/{GID}").status_code == 204
 
 
+def test_a_groups_members_come_with_their_email(test_client, svc):
+    svc.groups.list_members.return_value = [
+        {"id": UID, "username": "bob", "display_name": "Bob", "kind": "user", "role": None, "disabled": False,
+         "email": "bob@example.com", "added_at": NOW},
+        {"id": uuid4(), "username": "svc", "display_name": "", "kind": "service", "role": None, "disabled": False,
+         "email": None, "added_at": NOW},
+    ]  # fmt: skip
+    with signed_in_as(make_principal(Permission.GROUPS_MANAGE, projects=())):
+        response = test_client.get(f"/groups/{GID}/members")
+    assert response.status_code == 200
+    assert [m["email"] for m in response.json()] == ["bob@example.com", None]
+
+
 def test_people_lists_who_grants_can_be_given_to(test_client, svc):
     svc.projects.list_people.return_value = [
         {"id": UID, "username": "bob", "display_name": "Bob", "kind": "user", "role": "Operator", "disabled": False}

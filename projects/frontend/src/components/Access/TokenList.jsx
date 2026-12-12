@@ -4,7 +4,9 @@ import ErrorNotice from '@/components/shared/ErrorNotice';
 import ProjectMultiSelect from '@/components/shared/ProjectMultiSelect';
 import { apiJson } from '@/utils/api';
 
-import { Button, cellClass, CopyButton, DateInput, formatDate, headClass, inputClass, labelClass, useAction, useConfirm, useRows } from './shared';
+import {
+  Button, cellClass, CopyButton, DateInput, formatDate, headClass, inputClass, labelClass, NoMatches, SearchBox, useAction, useConfirm, useRows, useSearch,
+} from './shared';
 
 import { defaultExpiry } from './tokenExpiry.js';
 
@@ -16,6 +18,7 @@ import { defaultExpiry } from './tokenExpiry.js';
  */
 const TokenList = ({ path, projects }) => {
   const tokens = useRows(path, "Couldn't load the API tokens");
+  const search = useSearch(/** @type {any[]} */ (tokens.rows), (t) => [t.name, ...(t.project_names ?? []), t.revoked_at && 'revoked']);
   const [name, setName] = useState('');
   const [limit, setLimit] = useState(/** @type {string[]} */ ([]));
   const [expires, setExpires] = useState(() => defaultExpiry());
@@ -104,6 +107,13 @@ const TokenList = ({ path, projects }) => {
       </p>
 
       {tokens.rows.length > 0 && (
+        <SearchBox
+          label="Search tokens" placeholder="Search by name or project…"
+          query={search.query} onChange={search.setQuery} shown={search.shown.length} total={tokens.rows.length}
+        />
+      )}
+      {search.query.trim() && search.shown.length === 0 && <NoMatches query={search.query} />}
+      {search.shown.length > 0 && (
         <div className="overflow-x-auto">
           <table className="min-w-full">
             <thead>
@@ -117,7 +127,7 @@ const TokenList = ({ path, projects }) => {
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
-              {tokens.rows.map((t) => (
+              {search.shown.map((t) => (
                 <tr key={t.id} className={t.revoked_at ? 'opacity-60' : ''}>
                   <td className={cellClass}>{t.name}{t.revoked_at && ' (revoked)'}</td>
                   <td className={cellClass}>{t.project_ids ? (t.project_names ?? t.project_ids).join(', ') : 'All of the owner’s'}</td>

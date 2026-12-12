@@ -15,7 +15,9 @@ import { personLabel, PROJECTS_PATH, projectSettingsPath, startOfDay } from './a
 import { ALERT_OPTIONS, ALERTS_TOOL, DestinationFields, readDestination } from './AlertDestination';
 import ProjectDetail from './ProjectDetail';
 import { LifetimeFields, parseDays, RETENTION_PROBLEM } from './ProjectSettings';
-import { Badge, Button, inputClass, labelClass, Panel, requiredLabelClass, useAction, useRows } from './shared';
+import {
+  Badge, Button, inputClass, labelClass, NoMatches, Panel, requiredLabelClass, SearchBox, useAction, useRows, useSearch,
+} from './shared';
 import ToolSections from './ToolSections';
 
 /** @typedef {import('@/utils/projectLifecycle').Project} Project */
@@ -175,13 +177,16 @@ const ProjectsTab = () => {
   // The project whose page is shown in place of the list, and the part to scroll to: /settings/projects/<id>/<part>, an
   // address that survives a rename; the browser's Back returns to the list (a user who only runs a project is sent
   // straight to theirs)
-  const { projectId: open = null, tab } = useParams();
+  const { itemId: open = null, tab } = useParams();
   const navigate = useNavigate();
   /** @param {string | null} projectId @param {string} [toTab] */
   const setOpen = (projectId, toTab) => void navigate(projectId ? projectSettingsPath(projectId, toTab) : PROJECTS_PATH);
   const [adding, setAdding] = useState(false);
   // The project just created, for the notice that says so
   const [created, setCreated] = useState(/** @type {Project | null} */ (null));
+  const search = useSearch(/** @type {Project[]} */ (projects.rows), (p) => [
+    p.name, p.description, phaseLabel(p.phase), p.id === activeId && 'active project',
+  ]);
 
   // The project picker elsewhere in the app reads the user's projects too
   const reload = async () => {
@@ -239,7 +244,6 @@ const ProjectsTab = () => {
 
       <Panel
         title="Projects" icon={FolderOpen}
-        actions={canCreate && <Button kind="primary" icon={FolderPlus} onClick={() => { setCreated(null); setAdding(true); }}>Add project</Button>}
       >
         {createdNotice}
         {open !== null && <ErrorNotice message="That project doesn't exist, or you have no access to it." />}
@@ -249,9 +253,15 @@ const ProjectsTab = () => {
             {canCreate ? 'No projects yet. Data can only be uploaded to a project.' : 'You have access to no project.'}
           </p>
         )}
+        <SearchBox
+          label="Search projects" placeholder="Search by name, description or phase…"
+          query={search.query} onChange={search.setQuery} shown={search.shown.length} total={projects.rows.length}
+          action={canCreate && <Button kind="primary" icon={FolderPlus} onClick={() => { setCreated(null); setAdding(true); }}>Add project</Button>}
+        />
+        {search.query.trim() && search.shown.length === 0 && <NoMatches query={search.query} />}
         {/* A card per project, so each stands apart from the next */}
         <ul className="space-y-3">
-          {/** @type {Project[]} */ (projects.rows).map((p) => {
+          {search.shown.map((p) => {
             return (
               <li
                 key={p.id}

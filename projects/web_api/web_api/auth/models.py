@@ -465,6 +465,7 @@ class UpdateGroupRequest(_Strict):
 
 
 class GroupMemberResponse(PersonResponse):
+    email: str | None = Field(description="Their email address, when the account has one")
     added_at: datetime
 
 

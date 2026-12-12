@@ -135,6 +135,18 @@ describe('RolesTab', () => {
     assert.equal(screen.queryByRole('dialog'), null);
   });
 
+  it('searches the roles of each kind, keeping the search when switching kinds', async () => {
+    serve(ALL);
+    render(<RolesTab />);
+    await roleRow('Lead');
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Search project roles' }), 'triage');
+    await roleRow('Triage only');
+    assert.equal(screen.queryByText('Lead'), null);
+    await userEvent.click(screen.getByRole('tab', { name: 'System' }));
+    assert.equal(/** @type {HTMLInputElement} */ (screen.getByRole('searchbox', { name: 'Search system roles' })).value, 'triage');
+    screen.getByText('Nothing matches “triage”.');
+  });
+
   it('shows an empty state for a tab without roles', async () => {
     serve({ ...ALL, '/api/roles': ROLES.filter((role) => role.kind === 'project') });
     render(<RolesTab />);
@@ -223,7 +235,7 @@ describe('RolesTab', () => {
     render(<RolesTab />);
     await roleRow('Lead');
     await userEvent.click(screen.getByRole('tab', { name: tab }));
-    await userEvent.click(screen.getByRole('button', { name: 'Add role' }));
+    await userEvent.click(screen.getByRole('button', { name: `Add ${kind} role` }));
     const dialog = within(screen.getByRole('dialog'));
     dialog.getByRole('heading', { name: `New ${kind} role` });
     assert.equal(/** @type {HTMLButtonElement} */ (dialog.getByRole('button', { name: 'Create' })).disabled, true);
@@ -243,7 +255,7 @@ describe('RolesTab', () => {
     });
     render(<RolesTab />);
     await roleRow('Lead');
-    await userEvent.click(screen.getByRole('button', { name: 'Add role' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Add project role' }));
     const dialog = within(screen.getByRole('dialog'));
     fireEvent.change(dialog.getByLabelText('Name'), { target: { value: 'Lead' } });
     await userEvent.click(dialog.getByRole('button', { name: 'Create' }));
@@ -255,7 +267,7 @@ describe('RolesTab', () => {
     serve(ALL);
     render(<RolesTab />);
     await roleRow('Triage only');
-    assert.equal(screen.queryByRole('button', { name: 'Add role' }), null);
+    assert.equal(screen.queryByRole('button', { name: /^Add .* role$/ }), null);
     assert.equal(screen.queryByRole('button', { name: /^Edit / }), null);
     const dialog = await openRole('Triage only', 'View');
     assert.equal(dialog.queryByRole('button', { name: 'Save' }), null);

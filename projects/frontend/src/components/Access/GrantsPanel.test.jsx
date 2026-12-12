@@ -85,6 +85,24 @@ beforeEach(() => {
 const rowOf = async (subject) => /** @type {HTMLElement} */ ((await screen.findByText(subject)).closest('tr'));
 
 describe("a project's grants", () => {
+  it('searches the grants by person, group, role or status', async () => {
+    serve({
+      '/api/projects/id-alpha/grants': [
+        grant(),
+        grant({ id: 'g2', subject: { kind: 'group', id: 'g-red', name: 'Red team', display_name: '' }, status: 'scheduled', starts_at: at(3), role: { id: 'r-sup', name: 'Support' } }),
+      ],
+    });
+    render(<GrantsPanel project={ALPHA} manage />);
+    await rowOf('Lee (lee)');
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Search who has access to alpha' }), 'support');
+    await rowOf('Red team (group)');
+    assert.equal(screen.queryByText('Lee (lee)'), null);
+    await userEvent.clear(screen.getByRole('searchbox', { name: 'Search who has access to alpha' }));
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Search who has access to alpha' }), 'current');
+    await rowOf('Lee (lee)');
+    assert.equal(screen.queryByText('Red team (group)'), null);
+  });
+
   it('lists the grants with their status and, when asked, the global access grants that reach it, marked', async () => {
     serve({
       '/api/projects/id-alpha/grants': [

@@ -8,7 +8,9 @@ import { formatDay } from '@/utils/projectLifecycle';
 
 import { GRANT_STATUS_LABELS, subjectLabel } from './access';
 import GrantDialog, { grantsPath } from './GrantDialog';
-import { Badge, Button, cellClass, headClass, linkClass, useAction, useConfirm, useRows } from './shared';
+import {
+  Badge, Button, cellClass, headClass, linkClass, NoMatches, SearchBox, useAction, useConfirm, useRows, useSearch,
+} from './shared';
 
 /** @typedef {import('./access').Grant} Grant */
 /** @typedef {import('./access').Role} Role */
@@ -73,7 +75,12 @@ const GrantsPanel = ({ project, projectEnd = null, manage, onChanged }) => {
   const failure = action.error ?? grants.error ?? roles.error ?? people.error ?? groups.error;
   const all = /** @type {Grant[]} */ (grants.rows);
   const fromGlobal = project === null ? 0 : all.filter((g) => g.is_global).length;
-  const rows = project === null || showGlobal ? all : all.filter((g) => !g.is_global);
+  const listed = project === null || showGlobal ? all : all.filter((g) => !g.is_global);
+  const search = useSearch(listed, (g) => [
+    g.subject.name, g.subject.display_name, g.subject.kind === 'group' && 'group', g.role.name, GRANT_STATUS_LABELS[g.status],
+    g.is_global && 'global',
+  ]);
+  const rows = search.shown;
 
   return (
     <div className="space-y-3">
@@ -91,6 +98,12 @@ const GrantsPanel = ({ project, projectEnd = null, manage, onChanged }) => {
         />
       )}
       {failure && <ErrorNotice message={failure.message} details={failure.details} />}
+      <SearchBox
+        label={project === null ? 'Search global access grants' : `Search who has access to ${project.name}`}
+        placeholder="Search by person, group, role or status…"
+        query={search.query} onChange={search.setQuery} shown={rows.length} total={listed.length}
+        action={manage && <Button kind="primary" onClick={() => setEditing('new')}>Give access</Button>}
+      />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
           <label className="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
@@ -104,9 +117,9 @@ const GrantsPanel = ({ project, projectEnd = null, manage, onChanged }) => {
             </label>
           )}
         </div>
-        {manage && <Button size="sm" kind="primary" onClick={() => setEditing('new')}>Give access</Button>}
       </div>
-      {!grants.loading && rows.length === 0 && (
+      {search.query.trim() && rows.length === 0 && <NoMatches query={search.query} />}
+      {!grants.loading && listed.length === 0 && (
         <p className="text-sm text-gray-600 dark:text-gray-400">
           {project === null ? 'No one has access to every project.' : 'No one has been given access to this project.'}
         </p>

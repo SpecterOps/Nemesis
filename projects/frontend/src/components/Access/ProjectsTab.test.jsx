@@ -120,7 +120,7 @@ const address = () => screen.getByTestId('address').textContent;
 const render = (ui, entry = '/settings/projects') =>
   renderBare(
     <MemoryRouter initialEntries={[entry]}>
-      <Routes><Route path="/settings/:section/:projectId?/:tab?" element={ui} /></Routes>
+      <Routes><Route path="/settings/:section/:itemId?/:tab?" element={ui} /></Routes>
       <Address />
     </MemoryRouter>,
   );
@@ -175,6 +175,23 @@ describe('the list', () => {
     render(<ProjectsTab />, '/settings/projects/id-gone');
     await screen.findByText("That project doesn't exist, or you have no access to it.");
     screen.getByRole('button', { name: 'Details of alpha' });
+  });
+
+  it('searches the projects by name, description or phase', async () => {
+    serve([project(), project({ id: 'id-beta', name: 'beta', description: 'Client network' }), project({ id: 'id-old', name: 'old', phase: 'retention', ends_at: at(-5), raw_expunge_at: at(85) })]);
+    render(<ProjectsTab />);
+    await screen.findByRole('button', { name: 'Details of alpha' });
+    const box = screen.getByRole('searchbox', { name: 'Search projects' });
+    await userEvent.type(box, 'client');
+    screen.getByRole('button', { name: 'Details of beta' });
+    assert.equal(screen.queryByRole('button', { name: 'Details of alpha' }), null);
+    await userEvent.clear(box);
+    await userEvent.type(box, 'retention');
+    screen.getByRole('button', { name: 'Details of old' });
+    assert.equal(screen.queryByRole('button', { name: 'Details of beta' }), null);
+    await userEvent.clear(box);
+    await userEvent.type(box, 'zzz');
+    screen.getByText('Nothing matches “zzz”.');
   });
 
   it("marks the user's active project, and only that one", async () => {

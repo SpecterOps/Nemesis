@@ -12,8 +12,8 @@ import { apiJson } from '@/utils/api';
 import { actionOf, GRANT_STATUS_LABELS, projectSettingsPath, samePermissions, setPermission, subjectLabel, toolMatrix } from './access';
 import { grantDates, STATUS_TONES } from './GrantsPanel';
 import {
-  Badge, Button, cellClass, headClass, inputClass, labelClass, linkClass, Panel, requiredLabelClass, useAction, useConfirm,
-  useRows,
+  Badge, Button, cellClass, headClass, inputClass, labelClass, linkClass, NoMatches, Panel, requiredLabelClass, SearchBox,
+  useAction, useConfirm, useRows, useSearch,
 } from './shared';
 
 // What the Seeded badge means
@@ -258,6 +258,9 @@ const RoleGrantsDialog = ({ role, onClose }) => {
   const { canSystem } = useUser();
   const grants = useRows(`/api/roles/${encodeURIComponent(role.id)}/grants`, `Couldn't load the grants of ${role.name}`);
   const rows = /** @type {Grant[]} */ (grants.rows);
+  const search = useSearch(rows, (g) => [
+    g.subject.name, g.subject.display_name, g.subject.kind === 'group' && 'group', g.is_global ? 'every project global access' : g.project_name,
+  ]);
   const hidden = grants.loading || grants.error ? 0 : Math.max(0, role.grants - rows.length);
   return (
     <Dialog open onOpenChange={onClose} size="lg">
@@ -272,6 +275,13 @@ const RoleGrantsDialog = ({ role, onClose }) => {
           <p className="text-sm text-gray-600 dark:text-gray-400">No one holds this role.</p>
         )}
         {rows.length > 0 && (
+          <SearchBox
+            label={`Search the holders of ${role.name}`} placeholder="Search by person, group or project…"
+            query={search.query} onChange={search.setQuery} shown={search.shown.length} total={rows.length}
+          />
+        )}
+        {search.query.trim() && search.shown.length === 0 && <NoMatches query={search.query} />}
+        {search.shown.length > 0 && (
           <div className="overflow-x-auto">
             <table className="min-w-full">
               <thead>
@@ -283,7 +293,7 @@ const RoleGrantsDialog = ({ role, onClose }) => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
-                {rows.map((g) => (
+                {search.shown.map((g) => (
                   <tr key={g.id} className={g.status === 'ended' ? 'opacity-60' : ''}>
                     <td className={cellClass}>{subjectLabel(g.subject)}</td>
                     <td className={cellClass}>
@@ -335,6 +345,8 @@ const RolesTab = () => {
 
   const failure = roles.error ?? catalog.error ?? workspaces.error;
   const all = /** @type {Role[]} */ (roles.rows);
+  // One search for both kinds: it stays as typed when switching between them
+  const search = useSearch(all, (r) => [r.name, r.description]);
   const openRole = opened === 'new' ? null : all.find((r) => r.id === opened);
 
   return (
@@ -342,7 +354,6 @@ const RolesTab = () => {
       title="Roles"
       icon={ShieldCheck}
       description="A project role is held through grants in a project (or in every project, under Global project access); someone with several grants has all of their permissions. A system role, one per account, is for Nemesis-wide tasks and gives no project's data."
-      actions={manage && <Button kind="primary" icon={Plus} onClick={() => setOpened('new')}>Add role</Button>}
     >
       {failure && <ErrorNotice message={failure.message} details={failure.details} />}
       {opened !== null && openRole !== undefined && (
@@ -371,13 +382,21 @@ const RolesTab = () => {
           ))}
         </TabsList>
         {ROLE_KINDS.map((kind) => {
-          const listed = all.filter((role) => role.kind === kind);
+          const ofKind = all.filter((role) => role.kind === kind);
+          const listed = search.shown.filter((role) => role.kind === kind);
           return (
             <TabsContent key={kind} value={kind}>
+              <SearchBox
+                label={`Search ${KIND_LABELS[kind].toLowerCase()} roles`} placeholder="Search by name or description…" className="mt-3"
+                query={search.query} onChange={search.setQuery} shown={listed.length} total={ofKind.length}
+                action={manage && <Button kind="primary" icon={Plus} onClick={() => { setActiveKind(kind); setOpened('new'); }}>Add {KIND_LABELS[kind].toLowerCase()} role</Button>}
+              />
               {roles.loading ? (
                 <p className="py-3 text-sm text-gray-500 dark:text-gray-400">Loading roles…</p>
-              ) : listed.length === 0 && !roles.error ? (
+              ) : ofKind.length === 0 && !roles.error ? (
                 <p className="py-3 text-sm text-gray-500 dark:text-gray-400">No {KIND_LABELS[kind].toLowerCase()} roles.</p>
+              ) : listed.length === 0 && search.query.trim() ? (
+                <NoMatches query={search.query} />
               ) : listed.length > 0 && (
                 <div className="overflow-x-auto">
                   <table className="min-w-full">

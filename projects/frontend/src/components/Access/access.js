@@ -58,6 +58,12 @@ export const projectPath = (projectId) => `/api/projects/${encodeURIComponent(pr
 /** The list of projects, in Settings */
 export const PROJECTS_PATH = '/settings/projects';
 
+/** Where Settings lists the groups, and each group's page: GROUPS_PATH/<group id>. */
+export const GROUPS_PATH = '/settings/groups';
+
+/** @param {string} groupId */
+export const groupSettingsPath = (groupId) => `${GROUPS_PATH}/${encodeURIComponent(groupId)}`;
+
 /**
  * The page of a project in Settings › Projects, at TAB when one is named: its history, or a part to scroll to
  * (settings, access, tools).
