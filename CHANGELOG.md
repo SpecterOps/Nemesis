@@ -56,6 +56,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A local account can be moved to single sign-on, and `OIDC_DEFAULT_ROLE` gives users created at their first sign-in a system role, holding at most an Operator's permissions and `projects:Create`; web-api logs an error at start when the SSO role settings name a role sign-ins would be refused for
 - API tokens (optionally limited to projects) and service accounts for the CLI, C2 connectors and scripts
 - At a terminal, `submit` and `monitor` offer to sign in through the browser when there is no working sign-in or token
+- `submit` and `monitor` slow their uploads after a 429 (Too Many Requests) and log each one as info
 - Optional acceptance of access tokens issued by the identity provider (`OIDC_ACCEPT_ACCESS_TOKENS`)
 - Connectors: the chatbot can use outside MCP servers as the asking user (OAuth or a pasted token)
 - [Scripting](docs/scripting.md) docs: the REST and GraphQL APIs from your own code with an API token

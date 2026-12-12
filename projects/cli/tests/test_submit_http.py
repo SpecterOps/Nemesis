@@ -245,6 +245,33 @@ def test_retry_on_429(small_file, no_sleep):
     assert len(transport.requests) == 2
 
 
+def test_429_is_logged_as_info_and_slows_later_uploads_on_the_client(small_file, no_sleep):
+    transport = RecordingTransport([429, 200, 429, 200, 200])
+    with create_http_client(transport=transport) as client, patch.object(submit, "logger") as mock_logger:
+        assert upload_file(small_file, HOST, client, None, PROJECT_ID)[0] is True
+        message = mock_logger.info.call_args.args[0]
+        assert message.startswith("HTTP 429 Too Many Requests") and "rate limit" in message
+        assert "uploads now wait 0.05s each" in message
+        # Retry-After's wait, then the throttle's before the retry
+        assert [c.args[0] for c in no_sleep.call_args_list] == [1.0, submit.THROTTLE_STEP]
+        no_sleep.reset_mock()
+        assert upload_file(small_file, HOST, client, None, PROJECT_ID)[0] is True
+        assert upload_file(small_file, HOST, client, None, PROJECT_ID)[0] is True
+        step = submit.THROTTLE_STEP
+        assert [round(c.args[0], 2) for c in no_sleep.call_args_list] == [step, 1.0, 2 * step, 2 * step]
+    with create_http_client(transport=RecordingTransport([200])) as other:
+        no_sleep.reset_mock()
+        assert upload_file(small_file, HOST, other, None, PROJECT_ID)[0] is True
+        assert no_sleep.call_count == 0  # another client isn't slowed
+
+
+def test_the_throttle_is_capped():
+    throttle = submit._Throttle()
+    for _ in range(100):
+        throttle.slow_down()
+    assert throttle.delay == submit.THROTTLE_MAX_DELAY
+
+
 def test_retry_after_header_is_honoured_but_capped(no_sleep):
     assert submit._retry_delay(0, httpx.Response(429, headers={"Retry-After": "5"})) == 5.0
     assert submit._retry_delay(0, httpx.Response(429, headers={"Retry-After": "9999"})) == submit.RETRY_MAX_DELAY

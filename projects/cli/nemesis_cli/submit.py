@@ -6,6 +6,7 @@ import ssl
 import sys
 import threading
 import time
+import weakref
 from collections.abc import Callable
 from pathlib import Path
 from queue import Empty, Queue
@@ -73,6 +74,38 @@ RETRYABLE_ERRORS = (
     httpx.ReadError,
     httpx.WriteError,
 )
+
+
+# After a 429 (Too Many Requests: over the server's per-client rate limit), every later upload on the same client
+# waits a little before it is sent, a step longer with each 429, so the workers slow below the limit.
+THROTTLE_STEP = 0.05
+THROTTLE_MAX_DELAY = 1.0
+
+
+class _Throttle:
+    """The wait before each upload on one client, shared by its upload threads; it grows with each 429."""
+
+    def __init__(self):
+        self.delay = 0.0
+        self._lock = threading.Lock()
+
+    def slow_down(self) -> float:
+        with self._lock:
+            self.delay = min(THROTTLE_MAX_DELAY, self.delay + THROTTLE_STEP)
+            return self.delay
+
+    def wait(self) -> None:
+        if self.delay:
+            _backoff_sleep(self.delay)
+
+
+_throttles: "weakref.WeakKeyDictionary[httpx.Client, _Throttle]" = weakref.WeakKeyDictionary()
+_throttles_lock = threading.Lock()
+
+
+def _throttle_for(client: httpx.Client) -> _Throttle:
+    with _throttles_lock:
+        return _throttles.setdefault(client, _Throttle())
 
 
 class UploadTracker:
@@ -967,8 +1000,10 @@ def upload_file(
     except Exception as e:
         return False, f"Unexpected error with {file_path}: {str(e)}", 0
 
+    throttle = _throttle_for(client)
     for attempt in range(max_attempts):
         last_try = attempt == max_attempts - 1
+        throttle.wait()
         try:
             with open(file_path, "rb") as f:
                 file_size = os.fstat(f.fileno()).st_size
@@ -983,6 +1018,17 @@ def upload_file(
                 }
                 response = client.post(url, files=files, headers=bearer_headers(token))
 
+            if response.status_code == 429:
+                spacing = throttle.slow_down()
+                if not last_try:
+                    delay = _retry_delay(attempt, response)
+                    logger.info(
+                        f"HTTP 429 Too Many Requests: Nemesis refused {file_path.name} for exceeding its rate limit "
+                        f"(attempt {attempt + 1}/{max_attempts}); retrying in {delay:g}s, and uploads now wait "
+                        f"{spacing:g}s each"
+                    )
+                    _backoff_sleep(delay)
+                    continue
             if _is_retryable_status(response.status_code) and not last_try:
                 delay = _retry_delay(attempt, response)
                 logger.debug(
