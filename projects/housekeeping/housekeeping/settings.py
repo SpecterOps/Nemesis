@@ -11,10 +11,13 @@ from common.settings import (
     TracingSettings,
     cached_settings,
 )
-from pydantic import field_validator
+from pydantic import PositiveInt, field_validator
 
 
 class Settings(LoggingSettings, TracingSettings, DaprSettings, DbPoolSettings, StorageSettings, LlmSettings):
+    # Agent runs about no file or finding are deleted this long after they ended, and decided MCP actions lose their
+    # content this long after the decision (everything else lives as long as its project)
+    default_expiration_days: PositiveInt = 100
     cleanup_schedule: str = "*/5 * * * *"  # crontab: when the cleanup runs
 
     @field_validator("cleanup_schedule")

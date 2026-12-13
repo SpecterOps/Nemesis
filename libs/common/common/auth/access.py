@@ -53,7 +53,7 @@ def tool_off_in(conn: Any, tool: str, project_ids: list[UUID]) -> list[UUID]:
         return [row[0] for row in cur.fetchall()]
 
 
-# The same switch rule, for one project, from services with an asyncpg pool (alerting, file-enrichment, agents)
+# The same switch rule, for one project, from services with an asyncpg pool (alerting, file-enrichment)
 _SWITCH_ON = """
     SELECT COALESCE((SELECT ts.enabled FROM auth.tool_settings ts WHERE ts.tool = $1), FALSE)
        AND COALESCE((SELECT pt.enabled FROM auth.project_tools pt WHERE pt.project_id = $2 AND pt.tool = $1), FALSE)
@@ -67,3 +67,18 @@ async def switched_on(conn: Any, tool: str, project_id: UUID) -> bool:
     outside Nemesis (alerts, secret validation, the LLM): it runs only when this says so. CONN: an asyncpg connection
     or pool."""
     return bool(await conn.fetchval(_SWITCH_ON, tool, project_id))
+
+
+_SWITCH_ON_PSYCOPG = """
+    SELECT COALESCE((SELECT ts.enabled FROM auth.tool_settings ts WHERE ts.tool = %(tool)s), FALSE)
+       AND COALESCE((SELECT pt.enabled FROM auth.project_tools pt
+                     WHERE pt.project_id = %(project_id)s AND pt.tool = %(tool)s), FALSE)
+       AND COALESCE((SELECT p.state = 'active' FROM projects p WHERE p.id = %(project_id)s), FALSE)
+"""
+
+
+async def switched_on_psycopg(conn: Any, tool: str, project_id: UUID) -> bool:
+    """switched_on on an async psycopg connection (the agents runtime's)."""
+    cur = await conn.execute(_SWITCH_ON_PSYCOPG, {"tool": tool, "project_id": project_id})
+    row = await cur.fetchone()
+    return bool(row and row[0])

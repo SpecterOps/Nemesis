@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import asyncpg
 import grpc
 import pytest
-from common.projects import DEFAULT_PROJECT_ID
+from common.projects import EXAMPLE_PROJECT_ID
 from common.workflows import timeouts
 from common.workflows.timeouts import (
     TIMEOUT_JOB_NAME,
@@ -285,11 +285,16 @@ async def test_sweep_sql_selects_only_this_apps_overdue_running_workflows():
     try:
         async with pool.acquire() as conn:
             now = await conn.fetchval("SELECT now()")
+            await conn.execute(  # web-api creates it at startup; a bare test database has none
+                "INSERT INTO projects (id, name) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+                EXAMPLE_PROJECT_ID,
+                f"{prefix}-example",
+            )
             for wf_id, (status, ago) in rows.items():
                 await conn.execute(
                     "INSERT INTO workflows (wf_id, project_id, status, start_time) VALUES ($1, $2, $3, $4)",
                     wf_id,
-                    DEFAULT_PROJECT_ID,
+                    EXAMPLE_PROJECT_ID,
                     status,
                     now - timedelta(seconds=ago),
                 )

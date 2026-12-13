@@ -40,7 +40,7 @@ sidecar refuses every other caller's certificate:
 | document-conversion | housekeeping: only `/internal/projects/expunge` |
 | alerting, housekeeping | web-api |
 | agents | web-api, alerting; housekeeping: only `/internal/projects/expunge` |
-| gotenberg | web-api, file-enrichment, document-conversion, agents |
+| gotenberg | web-api, file-enrichment, document-conversion |
 | titus-scanner, dotnet-service | no app |
 
 (`infra/dapr/configuration/`; Helm builds its configurations and the sidecars' NetworkPolicies from one list,
@@ -48,13 +48,14 @@ sidecar refuses every other caller's certificate:
 Helm: `templates/dapr/workflow-access-policy.yaml`) lets no app start, read, signal, terminate, purge or rerun
 another app's workflows or schedule its activities; each app runs and manages only its own.
 
-web-api, agents, file-enrichment, document-conversion and decompiler-service check the token their sidecar presents
+web-api, agents, file-enrichment, document-conversion, decompiler-service and housekeeping check the token their sidecar
+presents
 (`APP_API_TOKEN`) on their internal routes, so a container that reaches their app port directly can't call those
 routes. Each has its own token, held only by the app and its sidecar: `DAPR_APP_API_TOKEN` (web-api),
-`AGENTS_APP_API_TOKEN`, `FILE_ENRICHMENT_APP_API_TOKEN`, `DOCUMENT_CONVERSION_APP_API_TOKEN` and
-`DECOMPILER_APP_API_TOKEN` (on Kubernetes: `credentials.daprAppApiToken`, `credentials.agentsAppApiToken`,
-`credentials.fileEnrichmentAppApiToken`, `credentials.documentConversionAppApiToken` and
-`credentials.decompilerAppApiToken`, generated when empty). An app without its token configured refuses its internal
+`AGENTS_APP_API_TOKEN`, `FILE_ENRICHMENT_APP_API_TOKEN`, `DOCUMENT_CONVERSION_APP_API_TOKEN`,
+`DECOMPILER_APP_API_TOKEN` and `HOUSEKEEPING_APP_API_TOKEN` (on Kubernetes: `credentials.daprAppApiToken`,
+`credentials.agentsAppApiToken`, `credentials.fileEnrichmentAppApiToken`, `credentials.documentConversionAppApiToken`,
+`credentials.decompilerAppApiToken` and `credentials.housekeepingAppApiToken`, generated when empty). An app without its token configured refuses its internal
 routes. The other apps hold the Dapr API token (`DAPR_API_TOKEN`), which their sidecars accept only on loopback.
 
 ## Object store identities
@@ -133,6 +134,10 @@ Nothing reaches a new destination until its host is on the right list. When you:
 | Add a connector (Settings > Connectors) | `EGRESS_PROXY_CONNECTORS_ALLOW` / `egressProxy.allow.connectors` | `mcp.example.com,auth.example.com` |
 | Use a destination port other than 443 or 80 | `EGRESS_PROXY_ALLOWED_PORTS` / `egressProxy.allowedPorts` | `443,8443` |
 | Use an external object store whose nodes or ports differ from `S3_ENDPOINT` (e.g. it redirects to other nodes) | `EGRESS_PROXY_STORAGE_ALLOW` and `EGRESS_PROXY_STORAGE_PORTS` / `egressProxy.allow.storage` and `egressProxy.storagePorts` | `minio1.corp.example,minio2.corp.example` and `9000` |
+
+An upstream LiteLLM that the bundled one chains to ([docs/agents.md](agents.md#chaining-to-another-litellm)) is an LLM
+destination like any other: put its host in the `llm` list, and if it is not on port 443 or 80 add its port to
+`[egress] ports`. That list applies to every role (storage excepted), not only `llm`.
 
 Then restart Nemesis (`nemesis start`, `tools/nemesis-ctl.sh start ...` or `helm upgrade`) so the proxy picks up the
 new list. To find

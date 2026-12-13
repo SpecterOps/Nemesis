@@ -12,7 +12,7 @@ from nemesis_cli.shared.api import ErrorResponse
 
 PROJECT_HELP = (
     "Name a project the connector's token reaches, by name or id. Projects are created, and access to them given, "
-    "on the Projects page."
+    "under Settings > Projects."
 )
 
 

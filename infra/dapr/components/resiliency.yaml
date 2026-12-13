@@ -23,6 +23,7 @@ spec:
         maxRetries: 15
   targets:
     components:
+      agents: {inbound: {retry: pubsubDelivery}}
       alerting: {inbound: {retry: pubsubDelivery}}
       decompiler: {inbound: {retry: pubsubDelivery}}
       document-conversion: {inbound: {retry: pubsubDelivery}}

@@ -24,10 +24,6 @@ spec:
     defaultAction: deny
     trustDomain: public
     policies:
-      - appId: agents
-        defaultAction: allow
-        trustDomain: public
-        namespace: default
       - appId: document-conversion
         defaultAction: allow
         trustDomain: public

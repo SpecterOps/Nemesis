@@ -84,9 +84,12 @@ app_token = find(full, "Secret", "nemesis-dapr-app-token")["stringData"]["token"
 check("web-api's app token is generated and differs from the API token", len(app_token) == 48 and app_token != token)
 app_tokens = [find(full, "Secret", secret)["stringData"]["token"]
               for secret in ("nemesis-dapr-app-token", "nemesis-agents-app-token", "nemesis-file-enrichment-app-token",
-                             "nemesis-document-conversion-app-token", "nemesis-decompiler-app-token")]
+                             "nemesis-document-conversion-app-token", "nemesis-decompiler-app-token",
+                             "nemesis-housekeeping-app-token")]
 check("every app token is generated, and each differs from the others and from the API token",
       all(len(t) == 48 and t.isalnum() for t in app_tokens) and len(set(app_tokens) | {token}) == len(app_tokens) + 1)
+check("no agents app token without the LLM services",
+      not [d for d in docs("minimal.yaml") if d["kind"] == "Secret" and d["metadata"]["name"] == "nemesis-agents-app-token"])
 full2 = find(docs("full2.yaml"), "Secret", "nemesis-secrets")["stringData"]
 check("each render without an installed release generates new values", full2["POSTGRES_PASSWORD"] != secrets["POSTGRES_PASSWORD"])
 
@@ -166,7 +169,7 @@ CALLERS = {
     "decompiler-service": {"web-api": None, "housekeeping": EXPUNGE},
     "alerting": {"web-api": None}, "housekeeping": {"web-api": None},
     "agents": {"web-api": None, "alerting": None, "housekeeping": EXPUNGE},
-    "gotenberg": dict.fromkeys(("web-api", "file-enrichment", "document-conversion", "agents")),
+    "gotenberg": dict.fromkeys(("web-api", "file-enrichment", "document-conversion")),
 }
 # The apps that check the token their sidecar presents, each with its own Secret
 APP_TOKENS = {
@@ -174,6 +177,7 @@ APP_TOKENS = {
     "file-enrichment": "nemesis-file-enrichment-app-token",
     "document-conversion": "nemesis-document-conversion-app-token",
     "decompiler-service": "nemesis-decompiler-app-token",
+    "housekeeping": "nemesis-housekeeping-app-token",
 }
 
 

@@ -6,12 +6,13 @@ import { Navigate, useNavigate, useParams } from 'react-router-dom';
 import CliLogins from '@/components/Access/CliLogins';
 import Connections from '@/components/Access/Connections';
 import ConnectorsTab from '@/components/Access/ConnectorsTab';
+import ProjectsTab from '@/components/Access/ProjectsTab';
 import RolesTab from '@/components/Access/RolesTab';
 import { inputClass, Panel } from '@/components/Access/shared';
 import TokenList from '@/components/Access/TokenList';
 import UsersTab from '@/components/Access/UsersTab';
 import GroupsTab from '@/components/Access/GroupsTab';
-import GlobalAccessTab from '@/components/Access/GlobalAccessTab';
+import GlobalAccessPage from '@/components/Access/GlobalAccessPage';
 import ToolsTab from '@/components/Access/ToolsTab';
 import { useCurrentUser } from '@/contexts/AuthContext';
 import { useUser } from '@/contexts/UserContext';
@@ -33,10 +34,10 @@ const ProfileAndPreferences = () => (
 
 const TokensSection = () => (
   <>
-    <Panel title="API tokens" icon={KeyRound} description="For scripts, the CLI and connectors: a token acts as you">
+    <Panel title="API tokens" icon={KeyRound} description="For scripts, the CLI and connectors: a token acts as you.">
       <TokenList path="/api/tokens" />
     </Panel>
-    <Panel title="CLI sign-ins" icon={Terminal} description="Where nemesis login signed the command-line tool in as you">
+    <Panel title="CLI sign-ins" icon={Terminal} description="Where nemesis login signed the command-line tool in as you.">
       <CliLogins />
     </Panel>
   </>
@@ -53,7 +54,7 @@ const ConnectionsSection = () => (
 );
 
 const SymbolStoresSection = () => (
-  <Panel icon={Binary} title="Symbol stores" description="Where the Decompile button looks up PDB symbols for PE files (SYMSRV-layout HTTP(S) stores)">
+  <Panel icon={Binary} title="Symbol stores" description="Where the Decompile button looks up PDB symbols for PE files (SYMSRV-layout HTTP(S) stores).">
     <SymbolStoresEditor />
   </Panel>
 );
@@ -77,18 +78,19 @@ const inSomeProject = (user, permission) => user.projects.some((p) => p.permissi
 // --llm), `keywords` help the search
 /** @type {Section[]} */
 export const SECTIONS = [
-  { group: 'Account', id: 'profile', title: 'Profile', keywords: 'user username role sign out active project theme dark light preferences', show: () => true, Component: ProfileAndPreferences },
-  { group: 'Account', id: 'password', title: 'Password', keywords: 'change password', show: (user) => user.has_password, Component: PasswordSection },
-  { group: 'Account', id: 'tokens', title: 'API tokens', keywords: 'cli scripts token key', show: (_, { canSystem }) => canSystem('tokens:Manage'), Component: TokensSection },
-  { group: 'Account', id: 'connections', title: 'Connections', keywords: 'chatbot mcp connect oauth', show: (_, { canSystem }, features) => features.llm && canSystem('connectors:Manage'), Component: ConnectionsSection },
-  { group: 'Access', id: 'global-project-access', title: 'Global project access', keywords: 'global access grants every project all projects access permissions', show: (_, { canSystem }) => canSystem('projects:ManageGlobalAccess'), Component: GlobalAccessTab },
-  { group: 'Access', id: 'accounts', title: 'Accounts', keywords: 'users service accounts disable', show: (_, { canSystem }) => canSystem('users:Manage'), Component: UsersTab },
-  { group: 'Access', id: 'groups', title: 'Groups', keywords: 'groups members sso oidc identity provider', show: (_, { canSystem }) => canSystem('groups:Manage'), Component: GroupsTab },
+  { group: 'Your Account', id: 'profile', title: 'Profile', keywords: 'user username role sign out active project theme dark light preferences', show: () => true, Component: ProfileAndPreferences },
+  { group: 'Your Account', id: 'password', title: 'Password', keywords: 'change password', show: (user) => user.has_password, Component: PasswordSection },
+  { group: 'Your Account', id: 'tokens', title: 'API tokens', keywords: 'cli scripts token key', show: (_, { canSystem }) => canSystem('tokens:Manage'), Component: TokensSection },
+  { group: 'Your Account', id: 'connections', title: 'Connections', keywords: 'chatbot mcp connect oauth', show: (_, { canSystem }, features) => features.llm && canSystem('connectors:Manage'), Component: ConnectionsSection },
+  { group: 'Projects & Access', id: 'accounts', title: 'Accounts', keywords: 'users service accounts disable', show: (_, { canSystem }) => canSystem('users:Manage'), Component: UsersTab },
+  { group: 'Projects & Access', id: 'groups', title: 'Groups', keywords: 'groups members sso oidc identity provider', show: (_, { canSystem }) => canSystem('groups:Manage'), Component: GroupsTab },
+  { group: 'Projects & Access', id: 'projects', title: 'Projects', keywords: 'members grants access tools retention project', show: () => true, Component: ProjectsTab },
+  { group: 'Projects & Access', id: 'global-access', title: 'Global access grants', keywords: 'global access grants every project all projects system roles admin administrator permissions accounts groups', show: (_, { canSystem }) => canSystem('projects:ManageGlobalAccess') || canSystem('users:Manage'), Component: GlobalAccessPage },
   // Read by those who manage roles, and by those who give them in a project
-  { group: 'Access', id: 'roles', title: 'Roles', keywords: 'permissions operator lead viewer manager admin', show: (user, { canSystem }) => canSystem('roles:Manage') || inSomeProject(user, 'project:ManageMembers'), Component: RolesTab },
+  { group: 'Projects & Access', id: 'roles', title: 'Roles', keywords: 'permissions operator lead viewer manager admin', show: (user, { canSystem }) => canSystem('roles:Manage') || inSomeProject(user, 'project:ManageMembers'), Component: RolesTab },
   { group: 'System', id: 'tools', title: 'Tools', keywords: 'tools workspaces switch enable disable assistants', show: (_, { canSystem }) => canSystem('tools:ManageGlobal'), Component: ToolsTab },
   { group: 'System', id: 'alerts', title: 'Alerts', keywords: 'severity notifications apprise channels', show: (_, { canSystem }) => canSystem('settings:Manage') || canSystem('system:Read'), Component: AlertsSection },
-  { group: 'System', id: 'agents', title: 'Agents', keywords: 'llm prompts ai spend cost', show: (_, { can, canSystem }, features) => features.llm && (can('assistants:RunAnalysis') || canSystem('settings:Manage') || canSystem('system:Read')), Component: AgentsSection },
+  { group: 'System', id: 'agents', title: 'Agents', keywords: 'llm prompts ai spend cost definitions runs pause budget', show: (_, { canAny, canSystem }, features) => features.llm && (canAny('assistants:RunAnalysis', 'assistants:RunTriage') || canSystem('settings:Manage') || canSystem('system:Read')), Component: AgentsSection },
   { group: 'System', id: 'connectors', title: 'Connectors', keywords: 'mcp servers oauth chatbot', show: (_, { canSystem }, features) => features.llm && canSystem('settings:Manage'), Component: ConnectorsTab },
   { group: 'System', id: 'symbol-stores', title: 'Symbol stores', keywords: 'pdb symbols decompile symsrv', show: (_, { canSystem }) => canSystem('settings:Manage'), Component: SymbolStoresSection },
   { group: 'System', id: 'data', title: 'Data deletion', keywords: 'delete cleanup wipe reset', show: (_, { canSystem }) => canSystem('system:Reset'), Component: DataSection },

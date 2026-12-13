@@ -9,8 +9,8 @@ description: |
   project, and create a token for it that is limited to that project. It is
   a parameter with no default, so it is not stored in the artifact
   definition. ProjectID is the Nemesis project's id (a UUID), not its name:
-  open the project under Projects in Nemesis and copy the id at
-  the end of its address (/projects/<id>), or look it up with
+  open the project under Settings > Projects in Nemesis and copy the id from
+  the address (/settings/projects/<id>), or look it up with
   GET /api/projects?name=<name>.
 
   Every upload produces one output row: forwarded, failed after all retries,
@@ -26,7 +26,7 @@ parameters:
     description: Nemesis API token, nem_... (no default; set it when enabling the artifact)
     default: ""
   - name: ProjectID
-    description: Nemesis project id (a UUID, not the name), e.g. 00000000-0000-0000-0000-000000000001 for the default project. It must exist in Nemesis and the token must reach it
+    description: Nemesis project id (a UUID, not the name), shown in the project's address under Settings > Projects. It must exist in Nemesis and the token must reach it
     default: ""
   - name: AgentID
     description: Agent ID recorded in the Nemesis metadata

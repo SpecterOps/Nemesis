@@ -14,12 +14,12 @@ import pytest
 import web_api.main as main
 from auth_helpers import make_principal, signed_in_as
 from common.auth import roles
-from common.projects import DEFAULT_PROJECT_ID
+from common.projects import EXAMPLE_PROJECT_ID
 from fake_db import FakePool
 from web_api import db
 
 OID = "00000000-0000-0000-0000-0000000000ab"
-DEFAULT = DEFAULT_PROJECT_ID
+DEFAULT = EXAMPLE_PROJECT_ID
 ALPHA = UUID("00000000-0000-0000-0000-0000000000a1")
 BETA = UUID("00000000-0000-0000-0000-0000000000b2")
 GAMMA = UUID("00000000-0000-0000-0000-0000000000c3")
@@ -27,7 +27,7 @@ GAMMA = UUID("00000000-0000-0000-0000-0000000000c3")
 OPERATOR_USER_PERMISSIONS = next(
     r.permissions for r in roles.SEEDED_ROLES if r.name == roles.OPERATOR and r.kind == roles.PROJECT
 )
-OPERATOR_USER = make_principal(*OPERATOR_USER_PERMISSIONS, role=roles.OPERATOR, projects=(DEFAULT, BETA))
+OPERATOR_USER = make_principal(*OPERATOR_USER_PERMISSIONS, roles=(roles.OPERATOR,), projects=(DEFAULT, BETA))
 METADATA = {"agent_id": "a", "project_id": str(BETA), "path": "/tmp/x.txt", "source": "host://h"}
 
 
@@ -124,7 +124,6 @@ def test_dpapi_key_material_cannot_be_submitted_to_another_project(as_operator, 
         "/enrichments/yara",
         "/agents/text_summarizer",
         "/agents/llm_credential_analysis",
-        "/agents/dotnet_analysis",
         "/agents/translate",
     ],
 )

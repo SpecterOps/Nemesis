@@ -280,7 +280,7 @@ def _missing(missing: list[str]) -> HTTPException:
 def require(*permissions: Permission) -> Callable[[Request], Principal]:
     """A dependency that admits an authenticated caller holding every permission named (none: any caller).
 
-    A system permission is the account role's. A project or tool permission is held in the request's active
+    A system permission is held through the account's system roles. A project or tool permission is held in the request's active
     project, or (no active project) in at least one of the caller's projects: the data the route then reads is
     filtered per project and permission by the database, and a write checks its own project."""
 

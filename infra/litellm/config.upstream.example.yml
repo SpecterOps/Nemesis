@@ -1,0 +1,35 @@
+# The bundled LiteLLM chained to another LiteLLM (an OpenAI-compatible gateway): its `default` model is served by the
+# upstream. Copy this file to infra/litellm/config.local.yml (gitignored), edit it, and point [llm] litellm_config
+# (LITELLM_CONFIG_FILE) at it. The upstream's URL and key never go in this file: set [llm] upstream_litellm_api_base
+# (UPSTREAM_LITELLM_API_BASE, e.g. https://litellm.example.com/v1) and the [secrets] upstream_litellm_api_key
+# (UPSTREAM_LITELLM_API_KEY). Full guide: docs/llm_upstream.md (Using Another LiteLLM as the Model Provider).
+model_list:
+  # used if other task models are not defined
+  - model_name: default
+    litellm_params:
+      # openai/ plus the model's name on the upstream, e.g. openai/your-upstream-model
+      model: openai/your-upstream-model
+      api_base: os.environ/UPSTREAM_LITELLM_API_BASE
+      api_key: os.environ/UPSTREAM_LITELLM_API_KEY
+    # The upstream's prices, USD per token. Without them LiteLLM records every call as $0 and the agents' budgets
+    # never trip
+    model_info:
+      input_cost_per_token: 0.000003
+      output_cost_per_token: 0.000015
+
+  # # used to triage findings and determine their validity
+  # - model_name: triage
+  #   litellm_params:
+  #     model: openai/your-upstream-model
+  #     api_base: os.environ/UPSTREAM_LITELLM_API_BASE
+  #     api_key: os.environ/UPSTREAM_LITELLM_API_KEY
+  #   model_info:
+  #     input_cost_per_token: 0.000003
+  #     output_cost_per_token: 0.000015
+
+general_settings:
+  database_connection_pool_limit: 30
+  database_connection_timeout: 60
+  # Scripts reach /llm with their Nemesis API token in the Authorization header (the operations sign-in), so
+  # LiteLLM clients (UI included) send their key as "x-litellm-api-key: Bearer sk-..." instead.
+  litellm_key_header_name: x-litellm-api-key

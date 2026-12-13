@@ -1,3 +1,4 @@
+import { Bell, Lock } from 'lucide-react';
 import { useState } from 'react';
 
 import ErrorNotice from '@/components/shared/ErrorNotice';
@@ -17,33 +18,55 @@ import { Button, inputClass, labelClass, useAction, useRows } from './shared';
 /** The providers a project's finding alerts may go to (GET /api/projects/alert-destination-options) */
 export const ALERT_OPTIONS = '/api/projects/alert-destination-options';
 
+/** The switch that sends a project's alerts at all (common.workspaces.ALERTS) */
+export const ALERTS_TOOL = 'alerts';
+
+// The choices that are not a provider, so readDestination finds no destination in them: no alerts, and the project's
+// own destination as it is saved
+const NO_ALERTS = '-no-alerts-';
+const SAVED = '-saved-';
+
 /**
  * The fields of an alert destination, inside a form that reads them with readDestination. The provider and method
  * are chosen here; the values typed (credentials among them) stay in the form's inputs, never in state.
- * @param {{ options: AlertProvider[], none?: string }} props NONE: the choice that sets no destination of the project's own
+ * NOALERTS offers "No alerts": ON when it is chosen, ONCHANGE told when it is chosen or another choice replaces it.
+ * Or the choice is the caller's: CHOICE and ONCHOICE, with EXTRA choices listed first. WIDE: the choice as wide as
+ * the fields (otherwise kept narrow in a wide form).
+ * @param {{
+ *   options: AlertProvider[], none?: string, noAlerts?: { on: boolean, onChange: (on: boolean) => void },
+ *   choice?: string, onChoice?: (choice: string) => void, extra?: { value: string, label: string }[], wide?: boolean,
+ * }} props NONE: the choice that sets no destination of the project's own
  */
-export const DestinationFields = ({ options, none = "The deployment's alert channels" }) => {
-  const [provider, setProvider] = useState('');
+export const DestinationFields = ({ options, none = "The deployment's alert channels", noAlerts, choice, onChoice, extra = [], wide = false }) => {
+  const [own, setOwn] = useState('');
   const [mode, setMode] = useState('');
+  const provider = choice ?? own;
   const selected = options.find((option) => option.provider === provider);
   const selectedMode = selected?.modes.find((option) => option.mode === mode);
   return (
     <fieldset className="space-y-2">
       <label className={labelClass}>
-        Send finding alerts to
-        <select className={inputClass} name="alert_provider" value={provider} onChange={(event) => {
+        {/* The card's heading says it beside a wide form: the label is then for screen readers only */}
+        <span className={wide ? 'sr-only' : undefined}>Send finding alerts to</span>
+        <select className={`${inputClass} block ${wide ? '' : 'max-w-sm'}`} name="alert_provider" value={noAlerts?.on ? NO_ALERTS : provider} onChange={(event) => {
           const value = event.target.value;
-          setProvider(value);
+          const off = value === NO_ALERTS;
           setMode(options.find((option) => option.provider === value)?.modes[0]?.mode ?? '');
+          if (onChoice) return onChoice(value);
+          setOwn(off ? '' : value);
+          if (noAlerts && off !== noAlerts.on) noAlerts.onChange(off);
+          return undefined;
         }}>
+          {noAlerts && <option value={NO_ALERTS}>No alerts</option>}
+          {extra.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
           <option value="">{none}</option>
           {options.map((option) => <option key={option.provider} value={option.provider}>{option.label}</option>)}
         </select>
       </label>
-      {selected && (
-        <div key={provider} className="space-y-2">
+      {selected && !noAlerts?.on && (
+        <div key={provider} className="grid gap-3 sm:grid-cols-2">
           {selected.modes.length > 1 && (
-            <label className={labelClass}>
+            <label className={`${labelClass} sm:col-span-2`}>
               Configuration method
               <select className={inputClass} name="alert_mode" value={mode} onChange={(event) => setMode(event.target.value)}>
                 {selected.modes.map((method) => <option key={method.mode} value={method.mode}>{method.label}</option>)}
@@ -52,7 +75,7 @@ export const DestinationFields = ({ options, none = "The deployment's alert chan
           )}
           {selected.modes.length === 1 && <input type="hidden" name="alert_mode" value={mode} />}
           {selected.servers.length > 0 && (
-            <label className={labelClass}>
+            <label className={`${labelClass} sm:col-span-2`}>
               Server
               <select className={inputClass} name="alert_server" required defaultValue="">
                 <option value="" disabled>Select a server</option>
@@ -60,7 +83,7 @@ export const DestinationFields = ({ options, none = "The deployment's alert chan
               </select>
             </label>
           )}
-          <div key={mode} className="space-y-2">
+          <div key={mode} className="contents">
             {selectedMode?.fields.map((field) => (
               <label key={field.name} className={labelClass}>
                 {field.label}
@@ -86,7 +109,7 @@ export const DestinationFields = ({ options, none = "The deployment's alert chan
 export const readDestination = (form) => {
   const data = new FormData(form);
   const provider = data.get('alert_provider');
-  if (typeof provider !== 'string' || !provider) return null;
+  if (typeof provider !== 'string' || !provider || provider === NO_ALERTS || provider === SAVED) return null;
   /** @type {Record<string, string>} */
   const fields = {};
   for (const [key, value] of data.entries()) {
@@ -99,65 +122,136 @@ export const readDestination = (form) => {
   };
 };
 
+/** @type {Record<string, string>} */
+const CHOICE_LABELS = {
+  [NO_ALERTS]: 'No alerts',
+  [SAVED]: "This project's own destination",
+  '': "The deployment's alert channels",
+};
+
 /**
- * Where a project's finding alerts go: the deployment's channels, or a destination of its own, set here with
- * project:ManageTools (MANAGE). A destination is write-only: once saved only the fact that one is set is shown.
- * @param {{ project: import('@/utils/projectLifecycle').Project, manage: boolean, onChanged: () => Promise<void> }} props
+ * Where a project's finding alerts go: nowhere, the deployment's channels, or a destination of its own, chosen here
+ * with project:ManageTools (MANAGE). The choice starts at what is saved and Save applies a new one. A destination is
+ * write-only: once saved only the fact that one is set is shown. ALERTSON is the project's Alert notifications switch,
+ * SETALERTSON switches it (both absent: no "No alerts" choice).
+ * A card in two columns: what the section is for on the left, its configuration on the right, Save in a footer.
+ * @param {{
+ *   project: import('@/utils/projectLifecycle').Project, manage: boolean, onChanged: () => Promise<void>,
+ *   alertsOn?: boolean, setAlertsOn?: (on: boolean) => Promise<boolean>,
+ * }} props
  */
-const AlertDestination = ({ project, manage, onChanged }) => {
+const AlertDestination = ({ project, manage, onChanged, alertsOn = true, setAlertsOn }) => {
   // Once the data is being deleted no alert goes out, and the destination is gone
   const open = manage && datesEditable(project);
   const options = useRows(open ? ALERT_OPTIONS : null, "Couldn't load the alert providers");
-  const action = useAction();
+  const saved = !alertsOn && setAlertsOn ? NO_ALERTS : project.alert_destination_configured ? SAVED : '';
+  const purpose = (
+    <div className="space-y-1">
+      <div className="flex items-center gap-2">
+        <Bell className="w-5 h-5 shrink-0 text-gray-500 dark:text-gray-400" aria-hidden="true" />
+        <h3 id="project-alerts-title" className="text-lg font-semibold text-gray-900 dark:text-gray-100">Alerts</h3>
+      </div>
+      <p className="text-sm text-gray-500 dark:text-gray-400">Where the project&apos;s finding alerts are sent.</p>
+    </div>
+  );
+  return (
+    <section
+      id="project-alerts" aria-labelledby="project-alerts-title"
+      className="bg-white dark:bg-dark-secondary rounded-lg shadow-sm border border-gray-200 dark:border-gray-700 scroll-mt-4"
+    >
+      {open && options.rows.length > 0 ? (
+        // Starts afresh at what is saved whenever that changes, so nothing typed stays in the page
+        <AlertForm
+          key={saved} saved={saved} project={project} options={/** @type {AlertProvider[]} */ (options.rows)}
+          onChanged={onChanged} alertsOn={alertsOn} setAlertsOn={setAlertsOn} purpose={purpose}
+        />
+      ) : (
+        <div className={COLUMNS}>
+          {purpose}
+          <div className="space-y-3">
+            {options.error && <ErrorNotice message={options.error.message} details={options.error.details} />}
+            <dl className="grid grid-cols-[auto_1fr] gap-x-6 text-sm">
+              <dt className="text-gray-500 dark:text-gray-400">Sent to</dt>
+              <dd className="text-gray-900 dark:text-gray-100">{CHOICE_LABELS[saved]}</dd>
+            </dl>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+};
+
+// The card's two columns: its purpose (30%) and its configuration (70%), one above the other on narrow screens
+const COLUMNS = 'p-6 grid gap-6 lg:grid-cols-[3fr_7fr] items-start';
+
+/**
+ * The form of AlertDestination, starting at SAVED (the choice as it is saved), with PURPOSE in its left column.
+ * @param {{
+ *   saved: string, project: import('@/utils/projectLifecycle').Project, options: AlertProvider[],
+ *   onChanged: () => Promise<void>, alertsOn: boolean, setAlertsOn?: (on: boolean) => Promise<boolean>,
+ *   purpose: import('react').ReactNode,
+ * }} props
+ */
+const AlertForm = ({ saved, project, options, onChanged, alertsOn, setAlertsOn, purpose }) => {
+  const [choice, setChoice] = useState(saved);
   const [problem, setProblem] = useState('');
-  // Remounts the fields after a save, so nothing typed stays in the page
-  const [version, setVersion] = useState(0);
+  const action = useAction();
   const path = `${projectPath(project.id)}/alert-destination`;
+  const extra = [
+    ...(setAlertsOn ? [{ value: NO_ALERTS, label: CHOICE_LABELS[NO_ALERTS] }] : []),
+    ...(project.alert_destination_configured ? [{ value: SAVED, label: `${CHOICE_LABELS[SAVED]} (saved)` }] : []),
+  ];
+  // What is sent leaves the alerts on, unless "No alerts" is chosen
+  const switchOn = async () => alertsOn || !setAlertsOn || setAlertsOn(true);
 
   /** @param {import('react').FormEvent<HTMLFormElement>} event */
   const save = async (event) => {
     event.preventDefault();
-    const destination = readDestination(event.currentTarget);
-    if (!destination) {
-      setProblem('Choose where the alerts go.');
-      return;
-    }
     setProblem('');
-    const ok = await action.run("Couldn't save the alert destination", async () => {
-      await apiJson(path, { method: 'PUT', body: destination });
-      await onChanged();
-    });
-    if (ok) setVersion((v) => v + 1);
+    if (choice === NO_ALERTS) {
+      await setAlertsOn?.(false);
+    } else if (choice === SAVED) {
+      await switchOn();
+    } else if (choice === '') {
+      const removed = !project.alert_destination_configured || await action.run("Couldn't remove the alert destination", async () => {
+        await apiJson(path, { method: 'DELETE' });
+        await onChanged();
+      });
+      if (removed) await switchOn();
+    } else {
+      const destination = readDestination(event.currentTarget);
+      if (!destination) return setProblem('Choose where the alerts go.');
+      const ok = await action.run("Couldn't save the alert destination", async () => {
+        await apiJson(path, { method: 'PUT', body: destination });
+        await onChanged();
+      });
+      if (ok) await switchOn();
+    }
+    return undefined;
   };
 
-  const clear = () =>
-    void action.run("Couldn't remove the alert destination", async () => {
-      await apiJson(path, { method: 'DELETE' });
-      await onChanged();
-    });
-
-  const failure = action.error ?? options.error;
   return (
-    <section aria-label="Alert destination" className="space-y-2 border-t pt-3 dark:border-gray-700">
-      <h4 className="text-sm font-semibold text-gray-900 dark:text-gray-100">Alert destination</h4>
-      <p className="text-sm text-gray-600 dark:text-gray-400">
-        {project.alert_destination_configured
-          ? "Finding alerts go to this project's own destination. It isn't shown again once saved: save a new one to replace it."
-          : "Finding alerts go to the deployment's alert channels."}
-        {' '}Alerts are only sent while alert notifications are on.
-      </p>
-      {failure && <ErrorNotice message={failure.message} details={failure.details} />}
-      {open && project.alert_destination_configured && (
-        <Button size="sm" disabled={action.busy} onClick={clear}>Use the deployment&apos;s channels</Button>
-      )}
-      {open && options.rows.length > 0 && (
-        <form key={version} onSubmit={(event) => void save(event)} className="space-y-2" aria-label="New alert destination">
-          <DestinationFields options={/** @type {AlertProvider[]} */ (options.rows)} none="Choose a provider" />
+    <form onSubmit={(event) => void save(event)} aria-label="Alert destination">
+      <div className={COLUMNS}>
+        {purpose}
+        {/* Side by side, the dropdown is level with the first line of the description under the heading */}
+        <div className="space-y-3 lg:pt-6">
+          <DestinationFields options={options} choice={choice} onChoice={setChoice} extra={extra} wide />
+          {/* Under the credentials, once a provider is chosen */}
+          {options.some((option) => option.provider === choice) && (
+            <p className="flex items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400">
+              <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              Once saved, these details can&apos;t be viewed again, only replaced.
+            </p>
+          )}
           {problem && <ErrorNotice variant="field" message={problem} />}
-          <Button size="sm" kind="primary" type="submit" disabled={action.busy}>Save alert destination</Button>
-        </form>
-      )}
-    </section>
+          {action.error && <ErrorNotice message={action.error.message} details={action.error.details} />}
+        </div>
+      </div>
+      <div className="flex justify-end border-t border-gray-200 dark:border-gray-700 px-6 py-4">
+        <Button size="sm" kind="primary" type="submit" disabled={choice === saved || action.busy}>Save</Button>
+      </div>
+    </form>
   );
 };
 

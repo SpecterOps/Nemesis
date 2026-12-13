@@ -9,7 +9,7 @@ from uuid import UUID
 from common.auth.permissions import SYSTEM_PERMISSIONS, Permission
 from common.auth.principal import Principal
 from common.auth.tokens import TokenKind
-from common.projects import DEFAULT_PROJECT_ID
+from common.projects import EXAMPLE_PROJECT_ID
 from fastapi import Request
 
 # The project id route tests put in /projects/{project_id} paths (test_auth_coverage fills every path parameter so)
@@ -17,19 +17,19 @@ PLACEHOLDER_PROJECT = UUID("00000000-0000-0000-0000-000000000000")
 # The MCP tests' file project
 ALPHA_PROJECT_ID = UUID("00000000-0000-0000-0000-0000000a1fa0")
 # The projects a test principal holds its permissions in, unless it names others
-DEFAULT_PROJECTS = (DEFAULT_PROJECT_ID, PLACEHOLDER_PROJECT, ALPHA_PROJECT_ID)
+DEFAULT_PROJECTS = (EXAMPLE_PROJECT_ID, PLACEHOLDER_PROJECT, ALPHA_PROJECT_ID)
 
 
 def make_principal(*permissions: Permission, projects=DEFAULT_PROJECTS, **overrides) -> Principal:
     """A signed-in user holding PERMISSIONS (through a session, unless overridden): the system ones through their
-    role, the project and tool ones through grants in each of PROJECTS."""
+    roles, the project and tool ones through grants in each of PROJECTS."""
     held = frozenset(p.value for p in permissions)
     system = frozenset(p.value for p in SYSTEM_PERMISSIONS) & held
     values = {
         "user_id": UUID("00000000-0000-0000-0000-0000000000aa"),
         "username": "tester",
         "kind": "user",
-        "role": "Test",
+        "roles": ("Test",),
         "permissions": system,
         "credential": TokenKind.SESSION,
         "credential_id": "a" * 64,
@@ -38,7 +38,7 @@ def make_principal(*permissions: Permission, projects=DEFAULT_PROJECTS, **overri
     return Principal(**{**values, **overrides})
 
 
-ADMIN = make_principal(*Permission, role="Admin")
+ADMIN = make_principal(*Permission, roles=("Admin",))
 
 
 @contextmanager

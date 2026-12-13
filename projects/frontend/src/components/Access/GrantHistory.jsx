@@ -3,10 +3,10 @@ import { useCallback, useEffect, useState } from 'react';
 import ErrorNotice from '@/components/shared/ErrorNotice';
 import { apiJson } from '@/utils/api';
 import { reportFailure } from '@/utils/failure';
-import { formatDay } from '@/utils/projectLifecycle';
 
 import { projectPath } from './access';
-import { Button, cellClass, formatDate, headClass } from './shared';
+import { grantDates } from './GrantsPanel';
+import { Button, cellClass, formatDate, headClass, scrollTableClass, stickyHeadClass } from './shared';
 
 /** @typedef {import('./access').GrantEvent} GrantEvent */
 
@@ -17,16 +17,20 @@ export const HISTORY_PAGE = 50;
 const EVENT_LABELS = { granted: 'Granted', changed: 'Changed', revoked: 'Revoked', removed: 'Removed' };
 
 /**
- * The access history of a project (by its id, PROJECTID) or of the global access grants (PROJECTID null): every grant
- * given, changed, revoked or removed, newest first, a page at a time.
- * @param {{ projectId: string | null }} props
+ * The access history of a project (by its id, PROJECTID) or of the global access grants (PROJECTID null), or with KIND
+ * 'system' of the system-role grants: every grant given, changed, revoked or removed, newest first, a page at a time.
+ * A new VERSION (a grant given, changed or revoked on the page) loads the newest page again, the table staying in
+ * view meanwhile.
+ * @param {{ projectId: string | null, kind?: import('./access').GrantKind, version?: number }} props
  */
-const GrantHistory = ({ projectId }) => {
+const GrantHistory = ({ projectId, kind = 'project', version = 0 }) => {
   const [events, setEvents] = useState(/** @type {GrantEvent[]} */ ([]));
   const [more, setMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
-  const base = projectId === null ? '/api/global-project-access/history' : `${projectPath(projectId)}/history`;
+  const base = kind === 'system'
+    ? '/api/system-access/history'
+    : projectId === null ? '/api/global-project-access/history' : `${projectPath(projectId)}/history`;
 
   const load = useCallback(async (/** @type {number | null} */ before) => {
     setLoading(true);
@@ -46,7 +50,7 @@ const GrantHistory = ({ projectId }) => {
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- data fetch on mount
     void load(null);
-  }, [load]);
+  }, [load, version]);
 
   return (
     <div className="space-y-3">
@@ -55,9 +59,9 @@ const GrantHistory = ({ projectId }) => {
         <p className="text-sm text-gray-600 dark:text-gray-400">No changes yet.</p>
       )}
       {events.length > 0 && (
-        <div className="overflow-x-auto">
+        <div className={scrollTableClass}>
           <table className="min-w-full">
-            <thead>
+            <thead className={stickyHeadClass}>
               <tr>
                 <th className={headClass}>When</th>
                 <th className={headClass}>What</th>
@@ -75,7 +79,7 @@ const GrantHistory = ({ projectId }) => {
                   <td className={cellClass}>{e.subject_name}{e.subject_kind === 'group' ? ' (group)' : ''}</td>
                   <td className={cellClass}>{e.role_name}</td>
                   <td className={`${cellClass} whitespace-nowrap`}>
-                    {formatDay(e.starts_at)} – {e.ends_at ? formatDay(e.ends_at) : 'project end'}
+                    {grantDates(e)}
                     {e.retention_access && <span className="text-gray-500 dark:text-gray-400"> · in retention</span>}
                   </td>
                   <td className={cellClass}>{e.actor ?? '—'}</td>
@@ -86,7 +90,10 @@ const GrantHistory = ({ projectId }) => {
         </div>
       )}
       {more && (
-        <Button size="sm" disabled={loading} onClick={() => void load(events.at(-1)?.id ?? null)}>Load older</Button>
+        <div className="flex items-center gap-3 text-sm text-gray-600 dark:text-gray-400">
+          <span>{`${events.length.toLocaleString()} shown`}</span>
+          <Button size="sm" disabled={loading} onClick={() => void load(events.at(-1)?.id ?? null)}>Load older</Button>
+        </div>
       )}
     </div>
   );

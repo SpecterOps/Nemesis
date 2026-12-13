@@ -56,7 +56,7 @@ def test_mistyped_names():
 
 # --- signing in ----------------------------------------------------------------------------------------------
 
-SSO_NAMES = ("NEMESIS_URL", "OIDC_ISSUER_URL", "OIDC_CLIENT_ID", "OIDC_GROUP_ROLE_MAP", "OIDC_AUTO_PROVISION")
+SSO_NAMES = ("NEMESIS_URL", "OIDC_ISSUER_URL", "OIDC_CLIENT_ID", "OIDC_AUTO_PROVISION", "OIDC_DEFAULT_ROLE")
 
 
 @pytest.fixture
@@ -68,7 +68,7 @@ def sso_env(monkeypatch):
 
 def test_single_sign_on_is_off_by_default(sso_env):
     s = load_settings(Settings)
-    assert not s.sso_enabled and s.group_roles == {} and s.oidc_auto_provision is True
+    assert not s.sso_enabled and s.oidc_default_role == "" and s.oidc_auto_provision is True
     assert s.oidc_scopes == "openid profile email" and s.oidc_groups_claim == "groups" and s.oidc_proxy_url == ""
 
 
@@ -80,19 +80,9 @@ def test_an_issuer_switches_single_sign_on_on_and_needs_a_client_id(sso_env):
     assert load_settings(Settings).sso_enabled
 
 
-def test_the_group_role_map_keeps_its_order(sso_env):
-    sso_env.setenv("OIDC_GROUP_ROLE_MAP", '{"nemesis-admins": "Admin", "nemesis-operators": "Operator"}')
-    assert list(load_settings(Settings).group_roles.items()) == [
-        ("nemesis-admins", "Admin"),
-        ("nemesis-operators", "Operator"),
-    ]
-
-
-@pytest.mark.parametrize("value", ["admins=Admin", '["Admin"]', '{"admins": 1}', '{"admins": ""}'])
-def test_a_malformed_group_role_map_stops_the_service(sso_env, value):
-    sso_env.setenv("OIDC_GROUP_ROLE_MAP", value)
-    with pytest.raises(SettingsError, match="OIDC_GROUP_ROLE_MAP"):
-        load_settings(Settings)
+def test_there_is_no_group_to_role_map_any_more():
+    """Groups that follow the provider's hold system roles through grants instead."""
+    assert "oidc_group_role_map" not in Settings.model_fields
 
 
 @pytest.mark.parametrize("value", ["https://nemesis.example.test", "https://nemesis.example.test//"])

@@ -143,7 +143,7 @@ INVOKE_CALLERS = {
     "decompiler-service": {"web-api", "housekeeping"},
     "alerting": {"web-api"},
     "housekeeping": {"web-api"},
-    "gotenberg": {"web-api", "file-enrichment", "document-conversion", "agents"},
+    "gotenberg": {"web-api", "file-enrichment", "document-conversion"},
     "agents": {"web-api", "alerting", "housekeeping"},
 }  # fmt: skip
 KEY_ROUTE = "/internal/object-keys"
@@ -302,6 +302,7 @@ APP_TOKENS = {
     "FILE_ENRICHMENT_APP_API_TOKEN": "file-enrichment",
     "DOCUMENT_CONVERSION_APP_API_TOKEN": "document-conversion",
     "DECOMPILER_APP_API_TOKEN": "decompiler-service",
+    "HOUSEKEEPING_APP_API_TOKEN": "housekeeping",
 }
 
 
@@ -319,18 +320,22 @@ def test_only_the_apps_that_check_it_get_an_app_token():
     assert holders == {name for app in APP_TOKENS.values() for name in (app, f"{app}-dapr")}
 
 
+STATE_STORE_ONLY = {"agents"}  # the Dapr state store without workflows
+
+
 def test_no_app_may_operate_on_another_apps_workflows():
     policy = yaml.safe_load((REPO / "infra/dapr/components/workflow_access.yaml").read_text())
     assert policy["kind"] == "WorkflowAccessPolicy"
     # Rules allow; none here, so only an app's own calls (always allowed) reach its workflows
     assert not policy["spec"].get("rules")
     mount = "./infra/dapr/components/workflow_access.yaml:/dapr/components/workflow_access.yaml:ro"
-    # Every sidecar that runs workflows (has the workflow state store) loads the policy, and the policy names it
+    # Every sidecar that runs workflows (has the workflow state store) loads the policy, and the policy names it.
+    # agents has the state store for its LiteLLM keys but runs no workflows
     hosts = {
         _flag(svc["command"], "--app-id")
         for svc in _sidecars().values()
         if any("workflowstate.yaml" in v for v in svc.get("volumes", []))
-    }
+    } - STATE_STORE_ONLY
     loaders = {_flag(svc["command"], "--app-id") for svc in _sidecars().values() if mount in svc.get("volumes", [])}
     assert hosts == loaders == set(policy["scopes"])
 
@@ -447,13 +452,14 @@ def _entrypoint_identities(tmp_path: Path, script: Path, access: str, secret: st
     import signal
     import subprocess
 
-    if not shutil.which("sh") or not shutil.which("sha256sum"):
+    path = "/usr/bin:/bin"  # what the script runs with (macOS has no sha256sum there)
+    if not shutil.which("sh", path=path) or not shutil.which("sha256sum", path=path):
         pytest.skip("needs sh and sha256sum")
     config = tmp_path / "s3.json"
     text = script.read_text().replace("/etc/seaweedfs/s3.json", str(config)).replace('exec weed "$@"', "exit 0")
     run = tmp_path / "entrypoint.sh"
     run.write_text(text)
-    env = {"PATH": "/usr/bin:/bin", "S3_ACCESS_KEY": access, "S3_SECRET_KEY": secret, "S3_BUCKET": bucket}
+    env = {"PATH": path, "S3_ACCESS_KEY": access, "S3_SECRET_KEY": secret, "S3_BUCKET": bucket}
     # In its own process group, ended afterwards: the script leaves a background loop waiting for SeaweedFS
     process = subprocess.Popen(["sh", str(run)], env=env, start_new_session=True)
     try:

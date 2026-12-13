@@ -202,3 +202,9 @@ infra/traefik/certs/*
 # The Dapr sidecars' CA and tokens (generated per deployment by nemesis-ctl)
 infra/dapr/pki/*
 !infra/dapr/pki/README.md
+
+# Local planning notes
+/plans/
+
+# A local LiteLLM config (an upstream's model list; see infra/litellm/config.upstream.example.yml)
+infra/litellm/config.local.yml

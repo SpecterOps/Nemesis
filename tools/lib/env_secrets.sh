@@ -126,6 +126,41 @@ fill_random_placeholders() {
   done
 }
 
+# Append to ENV_FILE each generated secret of ENV_EXAMPLE (a <N_CHAR_RANDOM_STRING> value) it has no line for at all,
+# with a fresh random value (an older .env lacks a secret a newer release added). Present keys (even empty) and
+# existing lines are untouched. Saves the file (mode 0600) and names each secret added. Values are never printed.
+# Usage: add_missing_generated_secrets ENV_FILE ENV_EXAMPLE
+add_missing_generated_secrets() {
+  local env_file=$1 env_example=$2 line name n new added=()
+  [ -f "$env_file" ] && [ -f "$env_example" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    [[ ! "$line" =~ ^[[:space:]]*# ]] && [[ "$line" =~ $RANDOM_PLACEHOLDER_RE ]] && [[ "$line" == *=* ]] || continue
+    line="${line#"${line%%[![:space:]]*}"}"
+    name="${line%%=*}"
+    name="${name%"${name##*[![:space:]]}"}"
+    grep -qE "^[[:space:]]*${name}=" "$env_file" && continue
+    while [[ "$line" =~ $RANDOM_PLACEHOLDER_RE ]]; do
+      n="${BASH_REMATCH[1]}"
+      if [ "$n" -lt 8 ] || [ "$n" -gt 256 ]; then
+        echo "Error: ${name}: <${n}_CHAR_RANDOM_STRING> must ask for 8 to 256 characters" >&2
+        return 1
+      fi
+      line="${line/"${BASH_REMATCH[0]}"/$(random_alnum "$n")}"
+    done
+    # Start on a new line when the file doesn't end with one
+    if [ -s "$env_file" ] && [ -n "$(tail -c 1 "$env_file")" ]; then
+      printf '\n' >> "$env_file"
+    fi
+    printf '%s\n' "$line" >> "$env_file"
+    added+=("$name")
+  done < "$env_example"
+  [ ${#added[@]} -gt 0 ] || return 0
+  restrict_env_file_permissions "$env_file"
+  for name in "${added[@]}"; do
+    echo "Added a generated ${name} to .env (it was missing)."
+  done
+}
+
 # The settings COMPOSE_FILE requires, one per line: "NAME:" for ${NAME:?...} (must not be empty) and "NAME" for
 # ${NAME?...} (must be present, may be empty). Commented-out lines don't count.
 # Usage: required_compose_settings COMPOSE_FILE
@@ -330,6 +365,8 @@ export_placeholders_for_compose_down() {
       *_MEMORY) export "${name}=1g" ;;
       # A volume source: the named volume compose.yaml declares for it
       MOUNTED_CONTAINER_PATH) export "${name}=empty-mounted-containers" ;;
+      # A bind mount's source: a path, since a bare name is a named volume
+      LITELLM_CONFIG_FILE) export "${name}=./unused-by-compose-down" ;;
       *) export "${name}=unused-by-compose-down" ;;
     esac
   done

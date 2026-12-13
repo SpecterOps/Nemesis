@@ -1,7 +1,7 @@
 """The permission catalogue: every permission Nemesis checks, in three groups.
 
-- System permissions are Nemesis-wide: accounts, roles, settings, operations. A system role (one per account) holds
-  them. They give no project's data.
+- System permissions are Nemesis-wide: accounts, roles, settings, operations. System roles hold them, given to an
+  account or a group by grants; several add up. They give no project's data.
 - Project permissions are about one project: seeing it, its grants, its tools and its dates.
 - Tool permissions are the actions of a tool of a workspace (common.workspaces), named `<tool>:<Action>`. They reach
   a project's data only through that tool.

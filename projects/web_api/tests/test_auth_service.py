@@ -8,7 +8,7 @@ from uuid import UUID
 import pytest
 from auth_helpers import ADMIN, make_principal
 from common.auth.permissions import Permission
-from common.auth.roles import SEEDED_ROLES
+from common.auth.roles import AGENT, PROJECT, SEEDED_ROLES
 from common.auth.tokens import TokenKind, token_hash, token_kind
 from common.workspaces import SWITCHES
 from fake_db import FakePool
@@ -42,15 +42,17 @@ def user_row(
     user_id=UID,
     username="bob",
     kind="user",
-    role="Operator",
+    roles=("Operator",),
     permissions=("tokens:Manage",),
     disabled=False,
     sso_pending=False,
     must_change=False,
+    reached=None,
 ):
+    """A row of _USER_SELECT. REACHED: the permissions of every grant not revoked or ended (default: PERMISSIONS)."""
     return (
-        user_id, username, kind, username, None, role, disabled, not sso_pending, False, False, None, NOW,
-        list(permissions), sso_pending, must_change,
+        user_id, username, kind, username, None, list(roles), disabled, not sso_pending, False, False, None, NOW,
+        list(permissions), sso_pending, must_change, list(permissions if reached is None else reached),
     )  # fmt: skip
 
 
@@ -60,8 +62,8 @@ def local_user_row(email=None, sso=False, sso_pending=False, kind="user", user_i
     return tuple(row)
 
 
-def role_row(name="Custom", builtin=False, permissions=("tokens:Manage",), users=0, kind="system", grants=0):
-    return (RID, name, kind, "", builtin, list(permissions), users, grants)
+def role_row(name="Custom", builtin=False, permissions=("tokens:Manage",), kind="system", grants=0):
+    return (RID, name, kind, "", builtin, list(permissions), grants)
 
 
 # --- passwords -----------------------------------------------------------------------------------------------
@@ -192,12 +194,18 @@ def test_change_own_password_signs_out_the_other_sessions():
 # --- startup -------------------------------------------------------------------------------------------------
 
 
-def test_sync_builtin_roles_writes_the_missing_roles_with_their_permissions_and_every_tool_switch():
+def sync_results(created=False):
+    """Scripted results for sync_builtin_roles: each role's upsert says whether it was CREATED."""
     results = [[]]
     for role in SEEDED_ROLES:
-        results += [[(RID,)], [], *[[] for _ in role.permissions]]
-    results += [[]] * (2 * len(SWITCHES))
-    conn, pool = conn_for(results)
+        results += [[(RID, created)], [], *[[] for _ in role.permissions]]
+        if created and role.name == AGENT and role.kind == PROJECT:
+            results.append([])  # the agents' account's global access grant
+    return results + [[]] * (2 * len(SWITCHES))
+
+
+def test_sync_builtin_roles_writes_the_missing_roles_with_their_permissions_and_every_tool_switch():
+    conn, pool = conn_for(sync_results())
 
     service.sync_builtin_roles(conn)
 
@@ -211,55 +219,121 @@ def test_sync_builtin_roles_writes_the_missing_roles_with_their_permissions_and_
     assert switched == list(SWITCHES)  # the external integrations too
     per_project = [params for sql, params in pool.executed if "INSERT INTO auth.project_tools" in sql]
     assert per_project == [(name, tool.default_in_project) for name, tool in SWITCHES.items()]
+    # every role already existed: nobody is granted anything
+    assert not [sql for sql in sql_of(pool) if "INSERT INTO auth.grants" in sql]
 
 
 def test_sync_builtin_roles_rewrites_every_seeded_role_as_the_code_defines_it():
     """Seeded roles can't be edited: each start writes them again, existing ones included."""
-    results = [[]]
-    for role in SEEDED_ROLES:
-        results += [[(RID,)], [], *[[] for _ in role.permissions]]
-    results += [[]] * (2 * len(SWITCHES))
-    conn, pool = conn_for(results)
+    conn, pool = conn_for(sync_results())
 
     service.sync_builtin_roles(conn)
 
     upserts = [" ".join(sql.split()) for sql, _ in pool.executed if "INSERT INTO auth.roles" in sql]
     assert len(upserts) == len(SEEDED_ROLES)
     assert all("ON CONFLICT (name, kind) DO UPDATE SET description = EXCLUDED.description" in sql for sql in upserts)
+    # the upsert tells a new role from an existing one
+    assert all(sql.endswith("RETURNING id, (xmax = 0) AS created") for sql in upserts)
     rewritten = [sql for sql, _ in pool.executed if "DELETE FROM auth.role_permissions" in sql]
     assert len(rewritten) == len(SEEDED_ROLES)
 
 
+def test_the_start_that_creates_the_agent_role_gives_it_to_the_agents_account_in_every_project():
+    conn, pool = conn_for(sync_results(created=True))
+
+    service.sync_builtin_roles(conn)
+
+    granted = [(sql, params) for sql, params in pool.executed if "INSERT INTO auth.grants" in sql]
+    assert len(granted) == 1  # for the project role Agent only, not for the other roles created in the same start
+    sql, params = granted[0]
+    statement = " ".join(sql.split())
+    # A global access grant (no project) of the project role, to the service account of that name, by nobody
+    assert statement.startswith(
+        "INSERT INTO auth.grants (project_id, user_id, role_id, role_kind) "
+        "SELECT NULL, u.id, %(role)s, 'project' FROM auth.users u "
+        "WHERE lower(u.username) = lower(%(user)s) AND u.kind = 'service'"
+    )
+    assert params == {"role": RID, "user": "triage-agent"}
+    # after the Agent role's upsert and permissions, under the seed lock taken first
+    upsert = next(
+        i for i, (q, p) in enumerate(pool.executed) if "INSERT INTO auth.roles" in q and p[:2] == (AGENT, PROJECT)
+    )
+    assert pool.executed.index(granted[0]) > upsert
+    assert "pg_advisory_xact_lock" in pool.executed[0][0]
+
+
+def test_a_later_start_gives_the_agents_account_nothing_so_a_revoked_grant_stays_revoked():
+    """The Agent role exists from the second start on: its upsert reports it as not created, and no grant is made,
+    whatever became of the first one."""
+    conn, pool = conn_for(sync_results(created=False))
+    service.sync_builtin_roles(conn)
+    assert not [sql for sql in sql_of(pool) if "INSERT INTO auth.grants" in sql]
+
+
+def test_the_start_that_creates_the_agent_role_goes_on_without_the_agents_account():
+    """The grant is an INSERT ... SELECT from the account: no account (or one that already has a global access
+    grant), no row and no error."""
+    conn, pool = conn_for(sync_results(created=True))
+    pool.cursor_obj.rowcount = 0  # no account of that name
+    service.sync_builtin_roles(conn)  # does not raise
+    statement = " ".join(next(sql for sql in sql_of(pool) if "INSERT INTO auth.grants" in sql).split())
+    assert (
+        "AND NOT EXISTS (SELECT 1 FROM auth.grants g WHERE g.user_id = u.id AND g.project_id IS NULL "
+        "AND g.role_kind = 'project')"
+    ) in statement
+
+
 def test_the_bootstrap_admin_gets_a_global_lead_grant_once():
-    conn, pool = conn_for([[], [], [], []])
+    conn, pool = conn_for([[], [], [], [], []])
     service.ensure_bootstrap_admin(conn, "nemesis", PASSWORD)
-    sql, params = pool.executed[3]
+    sql, params = pool.executed[4]
     statement = " ".join(sql.split())
     assert statement.startswith("INSERT INTO auth.grants (project_id, user_id, role_id, retention_access, changed_by)")
     assert "SELECT NULL, u.id, r.id, TRUE" in statement
-    assert "NOT EXISTS (SELECT 1 FROM auth.grants g WHERE g.user_id = u.id AND g.project_id IS NULL)" in statement
+    # Given once: a global access grant of its own, revoked or not, means it was. A system-role grant is not one
+    assert (
+        "NOT EXISTS (SELECT 1 FROM auth.grants g WHERE g.user_id = u.id AND g.project_id IS NULL "
+        "AND g.role_kind = 'project')"
+    ) in statement
     assert params == {"user": "nemesis", "role": "Lead", "kind": "project"}
 
 
 def test_bootstrap_admin_is_created_as_an_enabled_admin():
-    conn, pool = conn_for([[], [], [], []])
+    conn, pool = conn_for([[], [], [], [], []])
 
     service.ensure_bootstrap_admin(conn, "nemesis", PASSWORD)
 
     sql, params = pool.executed[2]
     statement = " ".join(sql.split())
     assert "ON CONFLICT (lower(username)) DO UPDATE" in statement
-    assert "disabled = FALSE, failed_logins = 0, locked_until = NULL" in statement
-    assert params[0] == "nemesis" and params[3] == "Admin"
+    assert "disabled = FALSE, failed_logins = 0, locked_until = NULL" in statement and "role" not in statement
+    assert params[0] == "nemesis"
     assert verify_password(params[2], PASSWORD)
 
 
+def test_bootstrap_admin_holds_an_admin_grant_in_force_at_every_start():
+    """The way back in: a revoked, ended or scheduled Admin grant (or one through a group) is no reason to go
+    without, so a new one is given whenever the account has none of its own in force now."""
+    conn, pool = conn_for([[], [], [], [], []])
+    service.ensure_bootstrap_admin(conn, "nemesis", PASSWORD)
+    sql, params = pool.executed[3]
+    statement = " ".join(sql.split())
+    assert statement.startswith("INSERT INTO auth.grants (user_id, role_id, role_kind, changed_by)")
+    assert "SELECT u.id, r.id, 'system', u.id" in statement and "r.kind = 'system'" in statement
+    assert "NOT u.sso_pending" in statement and "u.oidc_issuer IS NULL" in statement
+    assert (
+        "NOT EXISTS (SELECT 1 FROM auth.grants g WHERE g.user_id = u.id AND g.role_id = r.id AND g.revoked_at IS NULL "
+        "AND g.starts_at <= now() AND (g.ends_at IS NULL OR now() < g.ends_at))"
+    ) in statement
+    assert params == {"user": "nemesis", "role": "Admin"}
+
+
 def test_bootstrap_admin_keeps_a_hash_that_still_matches_and_replaces_one_that_does_not():
-    conn, pool = conn_for([[], [(HASH, "user", False)], [], []])
+    conn, pool = conn_for([[], [(HASH, "user", False)], [], [], []])
     service.ensure_bootstrap_admin(conn, "nemesis", PASSWORD)
     assert pool.executed[2][1][2] == HASH
 
-    conn, pool = conn_for([[], [(HASH, "user", False)], [], []])
+    conn, pool = conn_for([[], [(HASH, "user", False)], [], [], []])
     service.ensure_bootstrap_admin(conn, "nemesis", "a different password")
     replaced = pool.executed[2][1][2]
     assert replaced != HASH and verify_password(replaced, "a different password")
@@ -281,7 +355,7 @@ def test_bootstrap_admin_leaves_an_account_that_is_not_a_local_user_alone(monkey
 
 
 def test_bootstrap_admin_upsert_never_takes_over_such_an_account_found_later():
-    conn, pool = conn_for([[], [], [], []])
+    conn, pool = conn_for([[], [], [], [], []])
     service.ensure_bootstrap_admin(conn, "nemesis", PASSWORD)
     statement = " ".join(pool.executed[2][0].split())
     assert "WHERE auth.users.kind = 'user' AND auth.users.oidc_issuer IS NULL" in statement
@@ -361,11 +435,22 @@ def test_seeded_roles_cannot_be_deleted():
     assert len(pool.executed) == 1
 
 
-def test_a_project_role_held_through_grants_cannot_be_deleted():
-    conn, _ = conn_for([[role_row(kind="project", permissions=("files:List",), grants=1)]])
+@pytest.mark.parametrize("kind", ["project", "system"])
+def test_a_role_held_through_grants_cannot_be_deleted(kind):
+    conn, _ = conn_for([[role_row(kind=kind, permissions=("files:List",) if kind == "project" else (), grants=1)]])
     with pytest.raises(HTTPException) as e:
         service.delete_role(conn, ADMIN, RID)
     assert e.value.status_code == 409 and "grants" in e.value.detail
+
+
+def test_a_roles_grants_count_grants_of_both_kinds_and_no_accounts():
+    conn, pool = conn_for([[role_row(grants=3)]])
+    (role,) = service.list_roles(conn)
+    assert role["grants"] == 3 and "users" not in role
+    assert (
+        "auth.users" not in sql_of(pool)[0]
+        and "FROM auth.grants WHERE role_id = r.id AND revoked_at IS NULL" in sql_of(pool)[0]
+    )
 
 
 def test_deleting_a_project_role_removes_its_revoked_grants():
@@ -392,13 +477,16 @@ def test_unknown_role_is_404():
 # --- users ---------------------------------------------------------------------------------------------------
 
 
-def test_create_user_generates_a_password_its_user_must_change_and_assigns_the_role():
-    conn, pool = conn_for([[(RID, ["tokens:Manage"])], [(UID,)], [user_row(must_change=True)]])
+def test_create_user_generates_a_password_its_user_must_change_and_gives_the_role_by_a_grant():
+    conn, pool = conn_for([[(RID, ["tokens:Manage"])], [(UID,)], [], [user_row(must_change=True)]])
 
     user = service.create_user(conn, ADMIN, username=" bob ", kind="user", display_name="", email=None, role="Operator")
 
     params = pool.executed[1][1]
-    assert params[0] == "bob" and params[1] == "user" and params[2] == "bob" and params[6] == RID
+    assert params[0] == "bob" and params[1] == "user" and params[2] == "bob"
+    grant_sql, grant_params = pool.executed[2]
+    assert "INSERT INTO auth.grants (user_id, role_id, role_kind, changed_by)" in grant_sql and "'system'" in grant_sql
+    assert grant_params == (UID, RID, ADMIN.user_id)
     assert re.fullmatch(r"([A-Za-z2-9]{5}-){3}[A-Za-z2-9]{5}", user["password"])
     assert verify_password(params[4], user["password"]) and params[5] is True
     assert user["username"] == "bob" and "password_hash" not in user and user["password_must_change"] is True
@@ -410,15 +498,36 @@ def test_generated_passwords_differ_and_avoid_lookalike_characters():
     assert not set("".join(passwords)) & set("0O1lI")
 
 
+def test_create_user_without_a_role_gives_no_grant():
+    conn, pool = conn_for([[(UID,)], [user_row(roles=(), permissions=())]])
+    user = service.create_user(conn, ADMIN, username="bob", kind="user", display_name="", email=None, role=None)
+    assert user["roles"] == [] and not [sql for sql in sql_of(pool) if "auth.grants" in sql.split("FROM")[0]]
+
+
+def test_create_user_refuses_a_role_beyond_the_callers_and_creates_nothing():
+    caller = make_principal(Permission.USERS_MANAGE, Permission.TOKENS_MANAGE)
+    conn, pool = conn_for([[(RID, ["tokens:Manage", "system:Reset"])]])
+    with pytest.raises(HTTPException) as e:
+        service.create_user(conn, caller, username="bob", kind="user", display_name="", email=None, role="Wiper")
+    assert e.value.status_code == 403 and len(pool.executed) == 1
+
+
+def test_create_user_refuses_an_unknown_or_project_role():
+    conn, pool = conn_for([[]])
+    with pytest.raises(HTTPException) as e:
+        service.create_user(conn, ADMIN, username="bob", kind="user", display_name="", email=None, role="Lead")
+    assert e.value.status_code == 422 and "kind = 'system'" in sql_of(pool)[0]
+
+
 def test_create_user_for_single_sign_on_waits_for_the_persons_email_address():
-    conn, pool = conn_for([[(RID, ["tokens:Manage"])], [(UID,)], [user_row(sso_pending=True)]])
+    conn, pool = conn_for([[(RID, ["tokens:Manage"])], [(UID,)], [], [user_row(sso_pending=True)]])
     user = service.create_user(
         conn, ADMIN, username="bob", kind="user", display_name="", email=" Bob@Example.test ", role="Operator",
         sso_issuer="https://idp.example.test",
     )  # fmt: skip
     params = pool.executed[1][1]
     assert params[3] == "Bob@Example.test" and params[4] is None and params[5] is False
-    assert params[7:] == (True, "https://idp.example.test")
+    assert params[6:] == (True, "https://idp.example.test")
     assert user["sso_pending"] is True and user["has_password"] is False and user["password"] is None
 
 
@@ -550,13 +659,57 @@ def test_update_user_cannot_touch_an_account_with_more_access_than_the_caller():
         assert len(pool.executed) == 1
 
 
-@pytest.mark.parametrize("changes", [{"disabled": True}, {"role": "Operator"}, {"role": None}])
-def test_update_user_refuses_disabling_or_re_roling_yourself(changes):
+def test_update_user_refuses_disabling_yourself():
     conn, pool = conn_for([[user_row(user_id=ADMIN.user_id, permissions=())]])
     with pytest.raises(HTTPException) as e:
-        service.update_user(conn, ADMIN, ADMIN.user_id, changes)
+        service.update_user(conn, ADMIN, ADMIN.user_id, {"disabled": True})
     assert e.value.status_code == 409
     assert len(pool.executed) == 1
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        # Admin through a grant that starts tomorrow: not in force, but it will be
+        user_row(roles=(), permissions=(), reached=("users:Manage", "system:Reset")),
+        # A disabled Admin: enabling it again would hand the reset password Admin
+        user_row(roles=("Admin",), permissions=("users:Manage", "system:Reset"), disabled=True),
+    ],
+    ids=["scheduled-admin", "disabled-admin"],
+)
+def test_an_account_that_holds_or_will_hold_more_than_the_caller_is_not_theirs_to_take_over(row):
+    """Judged by every system-role grant not revoked or ended, the account's own and its groups', not by what holds
+    at this moment: otherwise a password reset would take over tomorrow's administrator."""
+    caller = make_principal(Permission.USERS_MANAGE)
+    for change in (
+        lambda conn: service.reset_password(conn, caller, UID),
+        lambda conn: service.update_user(conn, caller, UID, {"disabled": False}),
+        lambda conn: service.update_user(conn, caller, UID, {"email": "x@example.test"}),
+        lambda conn: service.delete_user(conn, caller, UID),
+    ):
+        conn, pool = conn_for([[row]])
+        with pytest.raises(HTTPException) as e:
+            change(conn)
+        assert e.value.status_code == 403 and len(pool.executed) == 1
+
+
+def test_the_manageability_check_reads_every_grant_not_revoked_or_ended():
+    conn, pool = conn_for([[user_row()]])
+    service.get_user(conn, UID)
+    sql = sql_of(pool)[0]
+    # In force now, for what is shown
+    assert "g.starts_at <= now() AND (g.ends_at IS NULL OR now() < g.ends_at)" in sql
+    # Scheduled ones too, the account's own and its groups', disabled or not, for _manageable
+    reached = sql.split("u.password_must_change,", 1)[1]
+    assert "g.revoked_at IS NULL AND (g.ends_at IS NULL OR now() < g.ends_at)" in reached
+    assert "starts_at" not in reached and "disabled" not in reached
+    assert "g.group_id IN (SELECT m.group_id FROM auth.group_members m WHERE m.user_id = u.id)" in reached
+
+
+def test_an_account_within_the_callers_permissions_is_theirs_to_manage():
+    caller = make_principal(Permission.USERS_MANAGE, Permission.TOKENS_MANAGE)
+    conn, _pool = conn_for([[user_row(reached=("tokens:Manage",))], [], [], [], [], []])
+    assert service.reset_password(conn, caller, UID)
 
 
 def test_disabling_a_user_ends_their_sessions_and_removes_their_connections_to_other_systems():
@@ -604,13 +757,6 @@ def test_nobody_resets_their_own_password():
     assert e.value.status_code == 409 and len(pool.executed) == 1
 
 
-def test_removing_a_role_sets_it_to_null():
-    conn, pool = conn_for([[user_row()], [], [user_row(role=None, permissions=())]])
-    user = service.update_user(conn, ADMIN, UID, {"role": None})
-    assert pool.executed[1][1] == (None, UID)
-    assert user["role"] is None and user["permissions"] == []
-
-
 def test_delete_user_refuses_yourself_and_unknown_users():
     conn, pool = conn_for([])
     with pytest.raises(HTTPException) as e:
@@ -632,38 +778,58 @@ def test_delete_user_deletes():
 # --- API tokens ----------------------------------------------------------------------------------------------
 
 
+# The lock and the agent-account check come first: no rows from either is an account no agent acts as
+NOT_AN_AGENT_ACCOUNT = [[], []]
+
+
 def test_create_token_returns_the_token_once_and_stores_its_hash():
     expires = NOW + timedelta(days=30)
-    conn, pool = conn_for([[(ALPHA,)], [(RID,)], [(RID, "ci", [ALPHA], ["alpha"], NOW, expires, None, None)]])
+    conn, pool = conn_for(
+        [*NOT_AN_AGENT_ACCOUNT, [(ALPHA,)], [(RID,)], [(RID, "ci", [ALPHA], ["alpha"], NOW, expires, None, None)]]
+    )
 
     created = service.create_token(conn, UID, " ci ", [ALPHA], expires)
 
     token = created["token"]
     assert token_kind(token) is TokenKind.API
-    assert pool.executed[0][1] == (UID, [ALPHA])  # the owner's projects are checked first
-    params = pool.executed[1][1]
+    assert pool.executed[2][1] == (UID, [ALPHA])  # the owner's projects are checked first
+    params = pool.executed[3][1]
     assert params == (token_hash(token), UID, "ci", [ALPHA], expires)
-    assert pool.executed[2][1] == (RID,)  # read back with its project names
+    assert pool.executed[4][1] == (RID,)  # read back with its project names
     assert created["project_ids"] == [ALPHA] and created["project_names"] == ["alpha"]
     assert created["expires_at"] == expires
 
 
 def test_create_token_without_a_project_list_checks_nothing():
-    conn, pool = conn_for([[(RID,)], [(RID, "ci", None, None, NOW, None, None, None)]])
+    conn, pool = conn_for([*NOT_AN_AGENT_ACCOUNT, [(RID,)], [(RID, "ci", None, None, NOW, None, None, None)]])
     created = service.create_token(conn, UID, "ci", None, None)
     assert created["project_ids"] is None and created["project_names"] is None
-    assert len(pool.executed) == 2
+    assert len(pool.executed) == 4
 
 
 def test_create_token_rejects_a_project_its_owner_is_not_assigned_to():
-    conn, pool = conn_for([[(ALPHA,)]])
+    conn, pool = conn_for([*NOT_AN_AGENT_ACCOUNT, [(ALPHA,)]])
     with pytest.raises(HTTPException) as e:
         service.create_token(conn, UID, "ci", [ALPHA, BETA, TYPO], None)
     assert e.value.status_code == 422 and f"{BETA}, {TYPO}" in e.value.detail
-    assert len(pool.executed) == 1  # nothing was stored
+    assert len(pool.executed) == 3  # nothing was stored
     # Checked against the owner's projects (auth.project_access: where their grants give them access now)
-    sql, params = pool.executed[0]
+    sql, params = pool.executed[2]
     assert "FROM auth.project_access WHERE user_id = %s" in sql and params == (UID, [ALPHA, BETA, TYPO])
+
+
+def test_create_token_refuses_an_account_an_agent_acts_as():
+    conn, pool = conn_for([[], [("Triage-Agent",)]])
+    with pytest.raises(HTTPException) as e:
+        service.create_token(conn, UID, "ci", None, None)
+    assert e.value.status_code == 409
+    assert "Triage-Agent" in e.value.detail and "separate service account" in e.value.detail
+    statements = sql_of(pool)
+    assert len(statements) == 2  # nothing was stored
+    # Serialized with the agents service's definition saves, then checked against every definition, case-insensitively
+    assert "pg_advisory_xact_lock(hashtext('nemesis_agent_service_accounts'))" in statements[0]
+    assert "lower(username) IN (" in statements[1] and "lower(service_account) FROM agent_definitions" in statements[1]
+    assert pool.executed[1][1] == {"id": UID, "agent_account": "triage-agent"}
 
 
 def test_list_tokens_never_includes_token_material():
@@ -688,7 +854,7 @@ def test_revoking_someone_elses_or_an_unknown_token_is_404():
 
 
 @pytest.mark.parametrize("error", [ForeignKeyViolation, RestrictViolation])
-def test_a_role_assigned_to_users_cannot_be_deleted(error):
+def test_a_role_still_referenced_by_grants_cannot_be_deleted(error):
     """The database refuses (ON DELETE RESTRICT); which error it raises depends on the PostgreSQL version."""
 
     class Refusing:
@@ -704,10 +870,10 @@ def test_a_role_assigned_to_users_cannot_be_deleted(error):
         def execute(self, sql, params=None):
             self.calls += 1
             if sql.startswith("DELETE FROM auth.roles"):
-                raise error("role is referenced from table users")
+                raise error("role is referenced from table grants")
 
         def fetchone(self):
-            return role_row(users=2)
+            return role_row()
 
     class Conn:
         cur = Refusing()
@@ -717,7 +883,7 @@ def test_a_role_assigned_to_users_cannot_be_deleted(error):
 
     with pytest.raises(HTTPException) as e:
         service.delete_role(Conn(), ADMIN, RID)
-    assert e.value.status_code == 409 and "assigned to users" in e.value.detail
+    assert e.value.status_code == 409 and "held through grants" in e.value.detail
 
 
 # --- the web interface's active project ----------------------------------------------------------------------

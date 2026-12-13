@@ -13,10 +13,12 @@ from common.auth.tokens import TokenKind
 class Principal:
     """A user (or service account), with their permissions as of this request.
 
-    Read from the database on every request, so a role change, a revoked grant, a project that ended or a disabled
+    Read from the database on every request, so a revoked grant, a changed role, a project that ended or a disabled
     account applies at once.
 
-    - `permissions`: the system permissions of the account's system role.
+    - `roles`: the names of the system roles the account holds now (its own system-role grants in force and its
+      groups'), sorted.
+    - `permissions`: the system permissions those roles give together.
     - `project_permissions`: per project, the project and tool permissions the account's grants give there now
       (auth.project_access: grants in force, tools switched on), already within the credential's project limit.
     - `token_project_ids` narrows an API token to some of its owner's projects (None: no extra limit).
@@ -27,7 +29,7 @@ class Principal:
     user_id: UUID
     username: str
     kind: str  # "user" or "service"
-    role: str | None
+    roles: tuple[str, ...]
     permissions: frozenset[str]
     credential: TokenKind
     credential_id: str  # the token's hash (session, delegated, external) or id (API token); never the token
@@ -40,7 +42,7 @@ class Principal:
     password_must_change: bool = False
 
     def has(self, permission: Permission) -> bool:
-        """A system permission: the account's role holds it. A project or tool permission: held in the active
+        """A system permission: one of the account's system roles holds it. A project or tool permission: held in the active
         project, or (no active project) in at least one of the caller's projects: reads then span every project
         where it is held, each row filtered by its own project."""
         if permission in SYSTEM_PERMISSIONS:
@@ -90,13 +92,13 @@ class Principal:
 class ExternalIdentity:
     """Who an identity provider's access token says is calling, once the token has been verified.
 
-    When the provider decides roles (OIDC_GROUP_ROLE_MAP), `role_from_provider` is set and `role` is the role the
-    token's groups give (None: none of the mapped groups, so no role), applied as a sign-in would.
+    `groups` are the groups the token lists (OIDC_GROUPS_CLAIM), None when the token doesn't carry the claim: the
+    user's membership of the groups that follow the provider's is brought in line with them as a sign-in would, and
+    left as the last sign-in set it without them.
     """
 
     issuer: str
     subject: str
     token_sha256: str
     expires_at: datetime
-    role_from_provider: bool = False
-    role: str | None = None
+    groups: tuple[str, ...] | None = None

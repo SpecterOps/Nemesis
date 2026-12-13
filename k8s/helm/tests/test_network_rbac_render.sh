@@ -155,7 +155,7 @@ expected = [
     ("file-enrichment", "web-api", 50002), ("housekeeping", "web-api", 50002), ("alerting", "web-api", 50002),
     ("agents", "web-api", 50002), ("agents", "alerting", 50002),
     ("gotenberg", "web-api", 50002), ("gotenberg", "file-enrichment", 50002),
-    ("gotenberg", "document-conversion", 50002), ("gotenberg", "agents", 50002),
+    ("gotenberg", "document-conversion", 50002),
     ("file-enrichment", "file-enrichment", 50002), ("document-conversion", "document-conversion", 50002),
     # Object keys: every service that reads or writes objects asks web-api
     ("web-api", "file-enrichment", 50002), ("web-api", "document-conversion", 50002),
@@ -287,13 +287,14 @@ check("agents: only the connectors proxy URL (the connectors role)",
       env_of("agents")["CONNECTORS_PROXY_URL"]["valueFrom"]["secretKeyRef"] == {"name": "nemesis-egress-proxy", "key": "connectors-url"})
 check("web-api: the key that encrypts the connectors' credentials comes from nemesis-secrets",
       web_env["NEMESIS_SECRETS_KEY"]["valueFrom"]["secretKeyRef"] == {"name": "nemesis-secrets", "key": "NEMESIS_SECRETS_KEY"})
-check("web-api: single sign-on is off by default, with every setting passed",
+check("web-api: single sign-on is off by default, with every setting passed and no group-to-role map",
       {k: web_env[k]["value"] for k in ("OIDC_ISSUER_URL", "OIDC_CLIENT_ID", "OIDC_DISPLAY_NAME", "OIDC_SCOPES", "OIDC_GROUPS_CLAIM",
-                                        "OIDC_GROUP_ROLE_MAP", "OIDC_REQUIRED_GROUP", "OIDC_AUTO_PROVISION", "OIDC_DEFAULT_ROLE",
+                                        "OIDC_REQUIRED_GROUP", "OIDC_AUTO_PROVISION", "OIDC_DEFAULT_ROLE",
                                         "OIDC_ACCEPT_ACCESS_TOKENS", "OIDC_API_AUDIENCE")}
       == {"OIDC_ISSUER_URL": "", "OIDC_CLIENT_ID": "", "OIDC_DISPLAY_NAME": "single sign-on", "OIDC_SCOPES": "openid profile email",
-          "OIDC_GROUPS_CLAIM": "groups", "OIDC_GROUP_ROLE_MAP": "", "OIDC_REQUIRED_GROUP": "", "OIDC_AUTO_PROVISION": "true", "OIDC_DEFAULT_ROLE": "",
-          "OIDC_ACCEPT_ACCESS_TOKENS": "false", "OIDC_API_AUDIENCE": "nemesis-api"})
+          "OIDC_GROUPS_CLAIM": "groups", "OIDC_REQUIRED_GROUP": "", "OIDC_AUTO_PROVISION": "true", "OIDC_DEFAULT_ROLE": "",
+          "OIDC_ACCEPT_ACCESS_TOKENS": "false", "OIDC_API_AUDIENCE": "nemesis-api"}
+      and "OIDC_GROUP_ROLE_MAP" not in web_env)
 check("web-api: the client secret comes from nemesis-secrets",
       web_env["OIDC_CLIENT_SECRET"]["valueFrom"]["secretKeyRef"] == {"name": "nemesis-secrets", "key": "OIDC_CLIENT_SECRET"})
 check("web-api: links and the redirect URI use the deployment's URL", web_env["NEMESIS_URL"]["value"].endswith("/"))

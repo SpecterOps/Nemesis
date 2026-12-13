@@ -9,7 +9,7 @@ import pytest
 from common import data_issues
 from common.models import File
 from common.models2.api import UNKNOWN_SOURCE, FileMetadata, is_known_source
-from common.projects import DEFAULT_PROJECT_ID
+from common.projects import EXAMPLE_PROJECT_ID
 from pydantic import ValidationError
 
 REPO = Path(__file__).resolve().parents[3]
@@ -25,7 +25,7 @@ def issues(monkeypatch):
 
 def metadata(**overrides) -> FileMetadata:
     now = datetime.now(UTC)
-    fields = {"agent_id": "a", "project_id": str(DEFAULT_PROJECT_ID), "path": "/x", "timestamp": now}
+    fields = {"agent_id": "a", "project_id": str(EXAMPLE_PROJECT_ID), "path": "/x", "timestamp": now}
     return FileMetadata(**(fields | overrides))
 
 
@@ -56,7 +56,7 @@ def test_file_requires_non_blank_source(value):
     fields = {
         "object_id": uuid4(),
         "agent_id": "a",
-        "project_id": str(DEFAULT_PROJECT_ID),
+        "project_id": str(EXAMPLE_PROJECT_ID),
         "path": "/x",
         "timestamp": now,
     }

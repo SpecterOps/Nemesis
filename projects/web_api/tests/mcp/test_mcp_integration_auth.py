@@ -142,9 +142,8 @@ def accounts(pg, monkeypatch):
             oidc_client_id="nemesis",
             oidc_client_secret="",
             oidc_proxy_url="",
-            # No group rules: roles are assigned in Nemesis
+            # No group rules: system roles are granted in Nemesis
             oidc_groups_claim="groups",
-            group_roles={},
             oidc_required_group="",
         ),
     )

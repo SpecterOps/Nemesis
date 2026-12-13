@@ -3,7 +3,7 @@
 
 /**
  * The permission checks of UserContext: `can` and `canAny` against the active project, `canInSomeProject` against
- * each of the user's projects, `canSystem` against the system role.
+ * each of the user's projects, `canSystem` against the system roles.
  * @typedef {{ can: (...names: string[]) => boolean, canAny: (...names: string[]) => boolean,
  *   canInSomeProject: (...names: string[]) => boolean, canSystem: (...names: string[]) => boolean }} Checks
  */
@@ -27,6 +27,8 @@ export const PAGE_ACCESS = {
   '/yara-rules': ({ canInSomeProject, canSystem }) => canSystem('yara:Manage') || canInSomeProject('files:View'),
   '/reporting': ({ can }) => can('reports:View'),
   '/chatbot': ({ can }) => can('assistants:Chat'),
+  // The agents' runs and batches in the project: for those who may start one
+  '/agent-runs': ({ canAny }) => canAny('assistants:RunAnalysis', 'assistants:RunTriage'),
   // The MCP writes waiting for a person's decision, and those decided
   '/mcp-actions': ({ can }) => can('mcp:ApproveActions'),
 };

@@ -3,7 +3,7 @@ import { apiFetch } from '@/utils/api';
 import { useActiveProjectOpen } from '@/components/shared/ProjectSelect';
 import { useUser } from '@/contexts/UserContext';
 import { closedReason } from '@/utils/projectLifecycle';
-import { AlertTriangle, FileText, Loader2, X, MapPin, FolderArchive } from 'lucide-react';
+import { AlertTriangle, FileText, Loader2, X, MapPin, FolderArchive, Upload } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import React, { useCallback, useRef, useState } from 'react';
 import { folderCompressor, CompressionProgress } from '@/utils/FolderCompressor';
@@ -560,11 +560,8 @@ const FileUpload: React.FC = () => {
           <h2 className="text-2xl font-semibold text-gray-900 dark:text-gray-100">
             Upload Files
           </h2>
-          <p className="text-gray-600 dark:text-gray-400 mt-1">
-            <strong>Note:</strong> <em>ZIPs/containers are not auto-extracted, but this can be triggered when analyzing the file.</em>
-          </p>
-          <p className="text-sm text-gray-600 dark:text-gray-400 mt-2">
-            You can upload data into Nemesis using its CLI, C2 connectors, or its API. See{' '}
+          <p className="text-sm text-gray-600 dark:text-gray-400 mt-1">
+            Upload data into Nemesis here or using its CLI, C2 connectors, or its API (see{' '}
             <a
               href="https://specterops.github.io/Nemesis/usage_guide/#data-ingestion"
               target="_blank"
@@ -572,8 +569,10 @@ const FileUpload: React.FC = () => {
               className="text-blue-600 dark:text-blue-400 hover:underline"
             >
               Data Ingestion
-            </a>{' '}
-            for details.
+            </a>).
+          </p>
+          <p className="text-sm text-gray-600 dark:text-gray-400 mt-2">
+            <strong>Note:</strong> <em>ZIPs/containers are not auto-extracted, but this can be triggered when analyzing the file.</em>
           </p>
         </div>
 
@@ -593,18 +592,26 @@ const FileUpload: React.FC = () => {
               <FolderArchive className="w-12 h-12 text-gray-400 dark:text-gray-500" />
             </div>
             <div className="text-gray-600 dark:text-gray-400">
-              <p className="mb-2">Drag and drop files or folders here, or</p>
-              <label className="cursor-pointer text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300">
-                <span>browse for files</span>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  disabled={projectsLoaded && !projectId}
-                  onChange={handleFileSelect}
-                  className="hidden"
-                />
-              </label>
+              <p className="mb-3">Drag and drop files or folders here, or</p>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={projectsLoaded && !projectId}
+                className="inline-flex items-center gap-2 px-6 py-3 rounded-md text-base font-medium bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <Upload className="w-5 h-5" aria-hidden="true" />
+                Browse for files
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                disabled={projectsLoaded && !projectId}
+                onChange={handleFileSelect}
+                className="hidden"
+                aria-hidden="true"
+                tabIndex={-1}
+              />
               <div className="mt-3 text-xs text-gray-500 dark:text-gray-500">
                 <p>• Files: Max 100MB each</p>
                 <p>• Folders: Max 500MB uncompressed, 100MB compressed</p>

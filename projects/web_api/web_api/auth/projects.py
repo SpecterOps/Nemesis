@@ -18,7 +18,7 @@ from common.project_expunge import FAILING_AFTER_ATTEMPTS, OVERDUE_AFTER
 from common.workspaces import OUTBOUND, SWITCHES, WORKSPACES
 from fastapi import HTTPException
 from psycopg.errors import UniqueViolation
-from web_api.auth.grants import check_self
+from web_api.auth.grants import SYSTEM_ROLES_HELD, check_self
 
 # Days after its end that a project's retained data (anonymized, metadata only) is kept: the same for every project,
 # set when it is created and never changed (the schema refuses)
@@ -435,11 +435,11 @@ def set_tool(conn: Any, principal: Principal, tool: str, enabled: bool) -> list[
 
 
 def list_people(conn: Any) -> list[dict[str, Any]]:
-    """Everyone a grant can be given to: who they are and their system role, nothing about their credentials."""
+    """Everyone a grant can be given to: who they are and their system roles, nothing about their credentials."""
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT u.id, u.username, u.display_name, u.kind, r.name, u.disabled "
-            "FROM auth.users u LEFT JOIN auth.roles r ON r.id = u.role_id ORDER BY lower(u.username)"
+            f"SELECT u.id, u.username, u.display_name, u.kind, {SYSTEM_ROLES_HELD}, u.disabled "  # noqa: S608  # constant SQL
+            "FROM auth.users u ORDER BY lower(u.username)"
         )
         return [
             {
@@ -447,7 +447,7 @@ def list_people(conn: Any) -> list[dict[str, Any]]:
                 "username": row[1],
                 "display_name": row[2],
                 "kind": row[3],
-                "role": row[4],
+                "roles": list(row[4]),
                 "disabled": row[5],
             }
             for row in cur.fetchall()

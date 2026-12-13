@@ -1,9 +1,9 @@
 """Base class for all agents."""
 
 from abc import ABC, abstractmethod
+from typing import Any
 
 from common.logger import get_logger
-from dapr.ext.workflow.workflow_activity_context import WorkflowActivityContext
 
 logger = get_logger(__name__)
 
@@ -21,12 +21,12 @@ class BaseAgent(ABC):
         self.enabled: bool = True
 
     @abstractmethod
-    async def execute(self, ctx: WorkflowActivityContext, activity_input: dict) -> dict:
+    async def execute(self, ctx: Any, activity_input: dict) -> dict:
         """
         Execute the agent's main logic, on the app's event loop: keep blocking work off it.
 
         Args:
-            ctx: Workflow activity context
+            ctx: unused (the chatbot's callers pass None)
             activity_input: Input data for the agent
 
         Returns:

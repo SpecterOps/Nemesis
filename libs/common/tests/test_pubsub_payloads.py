@@ -25,6 +25,7 @@ TOPIC_PAYLOADS: dict[str, type[BaseModel] | None] = {
     queues.TITUS_INPUT_TOPIC: models.TitusInput,
     queues.TITUS_OUTPUT_TOPIC: models.TitusEnrichmentResult,
     queues.ALERTING_FINDING_ALERT_TOPIC: models.FindingAlert,
+    queues.ALERTING_TRIAGE_CANCELLED_TOPIC: models.FindingTriageCancelled,
     queues.WORKFLOW_MONITOR_COMPLETED_TOPIC: models.WorkflowCompletion,
     queues.MCP_ACTION_DECIDED_TOPIC: models.McpActionDecided,
     queues.DPAPI_EVENTS_TOPIC: None,  # nemesis_dpapi.eventing.TypedDpapiEvent (see above)

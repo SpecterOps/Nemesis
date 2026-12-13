@@ -27,12 +27,12 @@ import struct
 from pathlib import Path
 from uuid import UUID
 
-from common.projects import DEFAULT_PROJECT_ID
+from common.projects import EXAMPLE_PROJECT_ID
 from Crypto.PublicKey import RSA
 from nemesis_dpapi import DomainBackupKey, DpapiManager, EncryptionFilter, MasterKey, MasterKeyFile
 
 # DPAPI key material is scoped to a project; these examples use the default one.
-PROJECT = DEFAULT_PROJECT_ID
+PROJECT = EXAMPLE_PROJECT_ID
 
 
 def create_incorrect_backup_key(correct_key_data: bytes) -> bytes:

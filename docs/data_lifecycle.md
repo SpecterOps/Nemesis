@@ -24,7 +24,7 @@ also be deleted at once (**Delete project data now**, typed confirmation). Once 
 After the deletion only the project's **shell** stays: its name, dates, the history of its grants and the record of
 the deletion (`project_expunge_runs`: stage, step, number of attempts, the kind of the last error, when it was
 verified). No file name, count or message is kept. Nobody has access to the project any more; holders of
-`projects:ViewAll` still see the shell under **Projects**, read-only.
+`projects:ViewAll` still see the shell under **Settings > Projects**, read-only.
 
 ### Where it is deleted from
 
@@ -60,7 +60,7 @@ Nemesis about it.
 **Logs, traces and metrics may be kept as long as you like: they hold no sensitive data.** They never contain file
 names, paths, host, user or domain names, project names, file content, extracted text, findings, secrets or
 credentials. They identify things by their UUIDs (object, project, workflow, user ids); a project is named by its
-`id`, never its name (find it under **Projects**, or `GET /api/projects`).
+`id`, never its name (find it under **Settings > Projects**, or `GET /api/projects`).
 
 This holds at the default log levels. **Debug logging is for development only and may show sensitive data**: leave
 `LOG_LEVEL` and the Dapr log levels at `INFO` or quieter on a deployment that holds real data, and discard the logs of

@@ -1,4 +1,4 @@
-// What the signed-in user may do, as GET /api/auth/me says: system permissions come with their system role, project
+// What the signed-in user may do, as GET /api/auth/me says: system permissions come with their system roles, project
 // and tool permissions with their grants in each project. The web interface shows a page, tab or control only when
 // the user holds the permission behind it; the server refuses the same actions regardless. A tool switched off for
 // the deployment or the project simply isn't among the permissions. No imports, so it runs in any test.
@@ -68,7 +68,7 @@ export const permissionLabel = (permission) =>
 
 /**
  * Whether PERMISSIONS (held in a project) are only for running the project (project:View, ManageMembers, …), with
- * no tool to work with its data: the user manages the project on its project page and has no page of its data.
+ * no tool to work with its data: the user manages the project in Settings › Projects and has no page of its data.
  * @param {string[]} permissions
  */
 export const managesOnly = (permissions) => permissions.length > 0 && permissions.every((p) => p.startsWith('project:'));

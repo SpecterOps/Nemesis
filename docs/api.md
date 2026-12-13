@@ -8,6 +8,264 @@ This documentation is automatically generated from the OpenAPI specification.
 
 ---
 
+## Agents
+
+### `GET /agent-batches`
+
+List agent batches
+
+The batches the caller may see (their projects', the active project's in the web interface, within their token's limit), newest first, with their status (running, completed, cancelled, or stopped while the agent can't run, with the reason) and their runs counted by status. Needs assistants:RunAnalysis or assistants:RunTriage.
+
+**Parameters:**
+
+- `agent` (unknown, optional): Only this agent's batches
+- `status` (unknown, optional): Only batches in this status: running, completed, cancelled, stopped
+- `limit` (integer, optional): At most this many batches (has_more says if there are more)
+- `offset` (integer, optional): Skip this many batches
+
+**Returns:** 200 on success
+
+---
+
+### `GET /agent-batches/{batch_id}`
+
+Get an agent batch
+
+One batch: its selection, status, runs counted by status and its first failed runs (run id, error kind, error); 404 when the caller may not see it. Needs assistants:RunAnalysis or assistants:RunTriage.
+
+**Parameters:**
+
+- `batch_id` (string, **required**): The batch's ID
+
+**Returns:** 200 on success
+
+---
+
+### `POST /agent-batches/{batch_id}/cancel`
+
+Cancel an agent batch
+
+Cancel a batch the caller can see, with its agent's run_permission: its queued runs are cancelled and its running ones finish (409 once it was cancelled or has completed).
+
+**Parameters:**
+
+- `batch_id` (string, **required**): The batch's ID
+
+**Returns:** 200 on success
+
+---
+
+### `GET /agent-runs`
+
+List agent runs
+
+The runs the caller may see, newest first: those in their projects (the active project's), and a run with no project only to whoever started it, never through a token limited to projects. Needs assistants:RunAnalysis or assistants:RunTriage.
+
+**Parameters:**
+
+- `agent` (unknown, optional): Only this agent's runs
+- `status` (unknown, optional): Only runs in this status: queued, running, succeeded, failed, cancelled, budget_exceeded, skipped
+- `object_id` (unknown, optional): Only runs about this file
+- `finding_id` (unknown, optional): Only runs about this finding
+- `batch_id` (unknown, optional): Only runs of this batch
+- `limit` (integer, optional): At most this many runs (has_more says if there are more)
+- `offset` (integer, optional): Skip this many runs
+
+**Returns:** 200 on success
+
+---
+
+### `GET /agent-runs/{run_id}`
+
+Get an agent run
+
+One run in full (input, output, attempts, usage, error, tool calls); 404 when the caller may not see it. Needs assistants:RunAnalysis or assistants:RunTriage.
+
+**Parameters:**
+
+- `run_id` (string, **required**): The run's ID
+
+**Returns:** 200 on success
+
+---
+
+### `POST /agent-runs/{run_id}/cancel`
+
+Cancel an agent run
+
+Cancel a queued or running run the caller can see, with its agent's run_permission (409 once it has ended).
+
+**Parameters:**
+
+- `run_id` (string, **required**): The run's ID
+
+**Returns:** 200 on success
+
+---
+
+### `POST /agent-runs/{run_id}/rerun`
+
+Re-run an agent run
+
+Start a run the caller can see again, acting as the caller, checked as a start.
+
+**Parameters:**
+
+- `run_id` (string, **required**): The run's ID
+
+**Returns:** 201 on success
+
+---
+
+### `GET /agents/definitions`
+
+List agent definitions
+
+Every agent definition with its effective limits, budget and write policy, its status (enabled, paused and why, the global pause, the dispatcher's last word), its spend over its budget period and its runs (queued, running, and the failure rate of those that ended in the last 24 hours). Needs assistants:RunAnalysis, assistants:RunTriage or settings:Manage.
+
+**Returns:** 200 on success
+
+---
+
+### `POST /agents/definitions`
+
+Create an agent definition
+
+Save a new, UI-defined agent (generic hooks only); 422 lists every problem in `problems`, 409 when the name is taken or the service_account has active API tokens. Naming a service_account also needs users:Manage. Needs settings:Manage.
+
+**Request Body:** JSON object
+
+**Returns:** 200 on success
+
+---
+
+### `DELETE /agents/definitions/{name}`
+
+Delete an agent definition
+
+Delete a UI-defined agent; a built-in one can't be deleted (409): disable or reset it. Needs settings:Manage.
+
+**Parameters:**
+
+- `name` (string, **required**): The agent's name (its definition's slug)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /agents/definitions/{name}`
+
+Get an agent definition
+
+One agent definition, as the list shows it. Needs assistants:RunAnalysis, assistants:RunTriage or settings:Manage.
+
+**Parameters:**
+
+- `name` (string, **required**): The agent's name (its definition's slug)
+
+**Returns:** 200 on success
+
+---
+
+### `PUT /agents/definitions/{name}`
+
+Save an agent definition
+
+Save the definition (a built-in one keeps the edit over its default); 422 lists every problem in `problems`; 409 when its service_account has active API tokens. Changing its service_account also needs users:Manage. Needs settings:Manage.
+
+**Parameters:**
+
+- `name` (string, **required**): The agent's name (its definition's slug)
+
+**Request Body:** JSON object
+
+**Returns:** 200 on success
+
+---
+
+### `POST /agents/definitions/{name}/reset`
+
+Reset a built-in agent to its default
+
+Restore a built-in agent's definition to its default, which it then follows again (409 for an agent that isn't built in). Needs settings:Manage.
+
+**Parameters:**
+
+- `name` (string, **required**): The agent's name (its definition's slug)
+
+**Returns:** 200 on success
+
+---
+
+### `POST /agents/definitions/{name}/resume`
+
+Resume a paused agent
+
+Clear the agent's pause (after failed runs in a row, or a spent budget); `resumed` says whether it was paused. Needs settings:Manage.
+
+**Parameters:**
+
+- `name` (string, **required**): The agent's name (its definition's slug)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /agents/pause`
+
+Get the global agent pause
+
+Whether every agent is paused: by the AGENTS_PAUSED setting or by the switch (either one). Needs assistants:RunAnalysis, assistants:RunTriage or settings:Manage.
+
+**Returns:** 200 on success
+
+---
+
+### `PUT /agents/pause`
+
+Switch the global agent pause
+
+Body `{"paused": true, "reason": "..."}`. While on, no agent run starts; queued runs wait. It doesn't lift AGENTS_PAUSED. Needs settings:Manage.
+
+**Request Body:** JSON object
+
+**Returns:** 200 on success
+
+---
+
+### `POST /agents/{name}/batches`
+
+Start or preview an agent batch
+
+Body `{"selection": {...}, "input": {...}, "rerun": false, "dry_run": false}`. Runs the agent on every file (object_id agents: source, path_prefix, extensions, mime_types, tags, has_findings, or object_ids) or finding (finding_id agents: source, categories, min_severity, untriaged_only, triage_values, or finding_ids) of the active project (required) that the caller can see, acting as the caller. Items this agent already succeeded on are skipped unless rerun. With dry_run (200): matched, skipped_done, not_visible, would_create, over_limit against AGENT_MAX_BATCH_SIZE and the worst-case spend (price null with the reason when LiteLLM's prices can't be read); nothing is created. Without (201): batch_id and total. 422 for an agent that takes other input, a bad selection, no active project, too many items or nothing to run; 403 without the project or the agent's permissions; 409 while the agent is disabled or paused.
+
+**Parameters:**
+
+- `name` (string, **required**): The agent's name (its definition's slug)
+
+**Request Body:** JSON object
+
+**Returns:** 201 on success
+
+---
+
+### `POST /agents/{name}/runs`
+
+Start an agent run
+
+Body `{"input": {...}, "wait_seconds": optional, at most 60}`. The input is what the agent's input_kind takes: object_id (and target_language), finding_id, source (in the active project), text, or report_data. The run acts as the caller. Refused (403, naming it) when the caller lacks the agent's run_permission or a permission its writes need; 409 while the agent is disabled or paused.
+
+**Parameters:**
+
+- `name` (string, **required**): The agent's name (its definition's slug)
+
+**Request Body:** JSON object
+
+**Returns:** 201 on success
+
+---
+
+
 ## Auth
 
 ### `GET /auth/cli/authorize`
@@ -237,6 +495,91 @@ Change a role
 
 ---
 
+### `GET /roles/{role_id}/grants`
+
+Who holds a role, and where
+
+The grants that give the role (revoked ones left out), each with its holder. A project role's with their project (null: a global access grant), only those the caller may see: in the projects whose grants they may list (project:View there, or every project with projects:ViewAll), and the global access grants. A system role's only to holders of users:Manage (an empty list otherwise). 404 for an unknown role.
+
+**Parameters:**
+
+- `role_id` (string, **required**):
+
+**Returns:** 200 on success
+
+---
+
+### `GET /system-access`
+
+List system-role grants
+
+Who holds which system role: accounts and groups (whose members all hold it), each grant with its dates. An account's system permissions are those of all its grants in force, its own and its groups'.
+
+**Parameters:**
+
+- `include_revoked` (boolean, optional): Revoked grants too
+
+**Returns:** 200 on success
+
+---
+
+### `POST /system-access`
+
+Give an account or a group a system role
+
+From `starts_at` (omitted: now) until `ends_at` (omitted: no end). 422 for a project role or `retention_access`. You must hold every permission of the role: to give it, and to change or revoke a grant of it (its current role and the new one), or 403. A grant to your own account can't be given, changed or revoked by you (409); one to a group you belong to can.
+
+**Request Body:** `CreateGrantRequest` (JSON)
+
+**Returns:** 201 on success
+
+---
+
+### `GET /system-access/history`
+
+The system-role grants' history
+
+Every system-role grant given, changed, revoked or removed, newest first, with the names as they were then.
+
+**Parameters:**
+
+- `limit` (integer, optional): At most this many entries, newest first
+- `before` (unknown, optional): Entries older than this id (the last one of a page)
+
+**Returns:** 200 on success
+
+---
+
+### `DELETE /system-access/{grant_id}`
+
+Revoke a system-role grant
+
+Takes effect on the holder's next request. The grant stays in the history. You must hold every permission of the role: to give it, and to change or revoke a grant of it (its current role and the new one), or 403. A grant to your own account can't be given, changed or revoked by you (409); one to a group you belong to can.
+
+**Parameters:**
+
+- `grant_id` (string, **required**):
+
+**Returns:** 204 on success
+
+---
+
+### `PATCH /system-access/{grant_id}`
+
+Change a system-role grant
+
+Its role or dates (`ends_at: null`: no end). A revoked grant doesn't change (409). You must hold every permission of the role: to give it, and to change or revoke a grant of it (its current role and the new one), or 403. A grant to your own account can't be given, changed or revoked by you (409); one to a group you belong to can.
+
+**Parameters:**
+
+- `grant_id` (string, **required**):
+
+**Request Body:** `UpdateGrantRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
+
 ### `GET /tokens`
 
 List your API tokens
@@ -249,7 +592,7 @@ List your API tokens
 
 Create an API token
 
-The token is in the response and can't be read again. It acts as you, with your current role and projects; `project_ids` limits it further.
+The token is in the response and can't be read again. It acts as you, with your current roles and projects; `project_ids` limits it further. 409 for an account an agent acts as (an agent definition's `service_account`, or `triage-agent`).
 
 **Request Body:** `CreateTokenRequest` (JSON)
 
@@ -358,6 +701,8 @@ List a user's API tokens
 ### `POST /users/{user_id}/tokens`
 
 Create an API token for a service account
+
+The token is in the response and can't be read again. 409 for a person's account, and for a service account an agent acts as (an agent definition's `service_account`, or `triage-agent`): create a separate service account for the tool instead.
 
 **Parameters:**
 
@@ -1188,7 +1533,7 @@ With `oidc_group`, its members follow that identity provider group at each singl
 
 Delete a group
 
-Its grants go with it (their history stays).
+Its grants go with it (their history stays). 403 when its system-role grants give permissions you don't hold.
 
 **Parameters:**
 
@@ -1201,6 +1546,8 @@ Its grants go with it (their history stays).
 ### `PATCH /groups/{group_id}`
 
 Change a group
+
+Changing `oidc_group` changes who is in it: 403 when its system-role grants give permissions you don't hold.
 
 **Parameters:**
 
@@ -1228,7 +1575,7 @@ List a group's members
 
 Remove an account from a group
 
-Takes effect on their next request. 409 for a group that follows the identity provider.
+Takes effect on their next request. 409 for a group that follows the identity provider; 403 when the group's system-role grants give permissions you don't hold.
 
 **Parameters:**
 
@@ -1243,7 +1590,7 @@ Takes effect on their next request. 409 for a group that follows the identity pr
 
 Add an account to a group
 
-409 for a group that follows the identity provider.
+409 for a group that follows the identity provider; 403 when the group's system-role grants give permissions you don't hold.
 
 **Parameters:**
 
@@ -1847,18 +2194,6 @@ Generate AI-based risk assessment synthesis for the entire system. NOT CACHED - 
 Get available agents
 
 Get a list of available AI agents with their metadata and capabilities: for those who run them (assistants:RunAnalysis) and those who edit their prompts (settings:Manage)
-
-**Returns:** 200 on success
-
----
-
-### `POST /agents/dotnet_analysis`
-
-Run .NET assembly analysis
-
-Trigger .NET assembly analysis in background (non-blocking)
-
-**Request Body:** JSON object
 
 **Returns:** 200 on success
 

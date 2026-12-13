@@ -83,6 +83,8 @@ const LoginPage = () => {
                 id="login-username"
                 type="text"
                 autoComplete="username"
+                // eslint-disable-next-line jsx-a11y/no-autofocus -- signing in is the page's only purpose
+                autoFocus
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 className={inputClass}

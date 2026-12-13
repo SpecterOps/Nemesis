@@ -30,14 +30,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `YARA_MAX_MATCHES_PER_PATTERN` (default 10000)
 - The Yara page marks rules that don't compile, with the error, and filters them
 - Helm: NetworkPolicies, a ServiceAccount per app, `fileEnrichment.extraEnv`
-- User accounts with sign-in; a system role per account and project roles held through grants, seeded under five shared names (Operator, Manager, Pm, Support, Admin; Lead in projects) that can't be changed, plus custom roles of both kinds ([docs](docs/authentication.md))
+- User accounts with sign-in; system roles and project roles, both held through grants to accounts or groups, seeded under five shared names (Operator, Manager, Pm, Support, Admin; Lead in projects) that can't be changed, plus custom roles of both kinds ([docs](docs/authentication.md))
 - Administrators never choose a password: a new local account or a reset gets a generated one, shown once to copy, which its user must replace at their next sign-in (`POST /api/users/{user_id}/password`)
 - Projects with grants: an account or group holds a project role in a project, or in every project (global access grants), from a start to an end date (never past the project's end, or its retention with retention access) and optionally into retention; a user sees only the data their grants give, in the UI and the API
 - A project's access history: every grant given, changed, revoked or removed, kept after its data is deleted; holders of `projects:ViewAll` still see such a project, its grants and history, read-only (`GET /api/projects?include_closed=true`)
 - `projects:ViewAll` (Admin, Support, Pm, Manager): every project's description, dates, members, tools and history, read-only, without its data
 - Deleting a project's data, now or by bringing its dates forward, needs `project:DeleteData` (Lead); `project:ManageDates` changes the dates otherwise
-- Projects are identified by their id everywhere (database, APIs, `X-Nemesis-Project`, messages, URLs); the name is a label that can be changed (`PATCH /api/projects/{project_id}`), and the CLI, connectors and container drop folders still accept a name (`GET /api/projects?name=`)
-- A Projects page above Settings in the menu lists the projects, each with its own page at `/projects/<project id>`
+- Projects are identified by their id everywhere (database, APIs, `X-Nemesis-Project`, messages, URLs); the name is a label that can be changed (`PATCH /api/projects/{project_id}`), and the CLI, connectors and container drop folders still accept a name (`GET /api/projects?name=`); the `default` project's id is random, made when Nemesis is first installed
+- Each project has a page under Settings › Projects (`/settings/projects/<project id>`), with an address for each tab, and a Make active project button
+- Settings › Roles lists who holds a role and in which project, or in every project (`GET /api/roles/{role_id}/grants`)
+- System grants under Settings › Global access grants › System (`/api/system-access`, `users:Manage`): dated, revoked rather than deleted, with their own history; only roles within the giver's permissions, never to their own account ([docs](docs/authentication.md#system-grants))
+- Settings › Global access grants, with Project (global access grants) and System tabs; granting access picks accounts and groups, several at once, then the role, from searchable lists with each role's description and its permissions a click away
+- Search boxes on the settings lists: projects, accounts, groups and their members, roles and their holders, access grants, API tokens
+- Each group has a page under Settings › Groups (`/settings/groups/<group id>`) for its details and members; members are listed with their email
 - Groups, optionally following identity provider groups at sign-in
 - Tools switched on or off for the deployment and per project (File Triage: files, findings, credentials, reports, AI assistants); the AI assistants start off in new projects
 - File content needs `files:View`; saving a file (`download=true`) also `files:Download`
@@ -50,10 +55,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A project's deletion also reaches its queued messages, running workflows and scratch files, resumes where a failed run stopped, and is recorded only when no table or store holds anything of the project
 - A `default` project in a new deployment; the web interface works in one active project at a time (chosen on the Dashboard), and every page, the chatbot included, shows only its data; a link to a file in another project offers to switch
 - The web interface fits phones and tablets: a slide-out menu, tables that scroll sideways and wrapping toolbars
-- Single sign-on with any OpenID Connect provider, with optional group-to-role mapping; a development Keycloak in `infra/keycloak`
+- Single sign-on with any OpenID Connect provider; groups can follow the provider's groups and hold grants; a development Keycloak in `infra/keycloak`
 - Accounts made beforehand for single sign-on users: the first sign-in with the account's email address, verified by the provider, takes it ([docs](docs/authentication.md))
-- A local account can be moved to single sign-on, and `OIDC_DEFAULT_ROLE` gives users created at their first sign-in a system role, holding at most an Operator's permissions and `projects:Create`; web-api logs an error at start when the SSO role settings name a role sign-ins would be refused for
+- A local account can be moved to single sign-on, and `OIDC_DEFAULT_ROLE` grants users created at their first sign-in a system role, holding at most an Operator's permissions and `projects:Create`; web-api logs an error at start when it names a role sign-ins would be refused for
 - API tokens (optionally limited to projects) and service accounts for the CLI, C2 connectors and scripts
+- At a terminal, `submit` and `monitor` offer to sign in through the browser when there is no working sign-in or token
+- `submit` and `monitor` slow their uploads after a 429 (Too Many Requests) and log each one as info
 - Optional acceptance of access tokens issued by the identity provider (`OIDC_ACCEPT_ACCESS_TOKENS`)
 - Connectors: the chatbot can use outside MCP servers as the asking user (OAuth or a pasted token)
 - [Scripting](docs/scripting.md) docs: the REST API from your own code with an API token
@@ -61,7 +68,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Live updates without polling: `GET /api/data/changes/stream` sends the change markers as they move (server-sent events), each caller only their own projects'; the web interface reloads from it and finding triage starts on it ([docs](docs/scripting.md#following-new-data))
 - Docker Compose: the Dapr sidecars and Scheduler use mTLS, each sidecar with a certificate for its own app ID only (Sentry, per-deployment CA and tokens in `infra/dapr/pki`); no app may operate on another app's workflows (Compose and Helm); each app may be invoked only by its callers; web-api's sidecar token is its own secret, `DAPR_APP_API_TOKEN` ([docs](docs/network.md#dapr-sidecar-identities))
 - Each service has its own S3 identity in the bundled SeaweedFS, allowed only what it does on the bucket; SeaweedFS serves only S3 and metrics on the network ([docs](docs/network.md#object-store-identities))
-- External integrations, switched like tools: alert notifications (on in new projects), secret validation and connectors (both off in new projects); each sends a project's data out only while on for the deployment and in the project ([docs](docs/data_lifecycle.md#what-leaves-nemesis))
+- External integrations, switched like tools: alert notifications, secret validation and connectors (all off in new projects); each sends a project's data out only while on for the deployment and in the project ([docs](docs/data_lifecycle.md#what-leaves-nemesis))
 - A project's finding alerts can go to its own destination, write-only, through the providers and servers the deployment allows (`PROJECT_ALERT_PROVIDERS`, `PROJECT_ALERT_SERVERS`) ([docs](docs/alerting.md#project-alert-destinations))
 - Holders of `system:Read` see a banner when a project's data deletion keeps failing or is a day overdue (`GET /system/project-expunges`)
 - [Data Lifecycle](docs/data_lifecycle.md) docs: what is deleted, when and from where, what logs may hold, backups, and what leaves Nemesis
@@ -69,10 +76,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MCP write tools (with `MCP_ENABLE_WRITE_TOOLS` on), each acting in one project and needing its permission there: `triage_finding` (`findings:Triage`), `create_finding` (`findings:Create`), `tag_file` (`files:Tag`), `add_transform` (`files:AddTransform`; text inline or by one upload to `PUT /api/transform-uploads/{token}`), `run_enrichment` and `start_decompile` (`files:RunEnrichment`), `submit_dpapi_credential` (`credentials:SubmitDpapi`); `get_action` follows the work they start ([docs](docs/mcp.md#write-tools))
 - MCP approval queue: each write is recorded as an action (`mcp_actions`, deleted with its project) that runs at once, waits for approval or is refused per `MCP_EXTERNAL_WRITE_POLICY`; `MCP_ACTION_TTL_HOURS`, `MCP_MAX_PENDING_ACTIONS`; `/api/mcp-actions` routes and an MCP Actions page to approve and reject (`mcp:ApproveActions` in the action's project; browser sign-in only); an `mcp_action_decided` event on the `mcp` pub/sub component ([docs](docs/mcp.md#write-tools-and-approval))
 - New `mcp` tool in File Triage with `mcp:ApproveActions` (Lead, Operator); `findings:Create` and `files:AddTransform` for Lead and Operator
+- Agent runtime tables: `agent_definitions`, `agent_spend` and `agent_global_pause`, and `agent_runs` and `agent_batches`, which belong to a project by ID (`project_id`) and are deleted with it (all owner only: no API or GraphQL access); `mcp_actions.agent_run_id` references `agent_runs` and is cleared when the run is deleted; housekeeping deletes runs about no file or finding and empty or old batches `DEFAULT_EXPIRATION_DAYS` after they ended, and trims spend to the longest agent budget period (at least 30 days)
+- Seeded project role **Agent** (`files:List`, `files:View`, `findings:List`, `findings:View`, `findings:Triage`, `findings:Create`, `files:Tag`, `files:AddTransform`, `assistants:RunTriage`), given once, at the first start, to the agents' service account `triage-agent` through a global access grant; an administrator can revoke it and grant the role per project instead ([docs](docs/authentication.md#the-agents-service-account))
+- Agent runtime settings: the global pause `AGENTS_PAUSED`, `AGENTS_MAX_CONCURRENT_RUNS`, `AGENT_MAX_DEPTH`, `AGENT_MAX_BATCH_SIZE`; each agent's default limits `AGENT_MAX_ATTEMPTS`, `AGENT_SINGLE_SHOT_MAX_REQUESTS`, `AGENT_SINGLE_SHOT_TIMEOUT_SECONDS`, `AGENT_TOOL_LOOP_MAX_REQUESTS`, `AGENT_TOOL_LOOP_MAX_TOOL_CALLS`, `AGENT_TOOL_LOOP_TIMEOUT_SECONDS`, `AGENT_MAX_TOTAL_TOKENS`, `AGENT_MAX_CONCURRENT_RUNS`, `AGENT_MAX_RUNS_PER_HOUR` and budget `AGENT_MAX_BUDGET` per `AGENT_BUDGET_DURATION`; the breaker `AGENT_BREAKER_THRESHOLD`; the run queue's `AGENT_LEASE_SECONDS` and `AGENT_SHUTDOWN_GRACE_SECONDS`; and `AGENT_LITELLM_KEY_MODE` (a LiteLLM key per agent, or one key with budgets kept from recorded spend). All in `nemesis.toml` `[llm]`, `env.example` and the Helm values, with defaults ([docs](docs/agents.md#the-agent-runtime))
+- Agent runtime: every agent run is queued and recorded in `agent_runs` (status, attempts, usage, error); a run is checked against its principal's access before anything is read, files and findings reach the model in untrusted-data fields under a fixed preamble, long input can be split into pieces (`chunking`), a LiteLLM budget refusal is never retried, and finding triggers queue runs for the findings of the projects where the agent's service account holds `assistants:RunTriage` ([docs](docs/agents.md#how-a-run-is-built)). `agent_definitions` gains the optional `transform_type` and `transform_title` columns
+- Agents control API ([docs](docs/agents.md#controlling-the-agents)): `GET/POST /agents/definitions`, `GET/PUT/DELETE /agents/definitions/{name}` (with effective limits, budget and write policy, status, spend per agent and the recent failure rate), `POST /agents/definitions/{name}/reset` and `/resume`, the global pause switch `GET/PUT /agents/pause` (shared by every replica; it or `AGENTS_PAUSED` pauses every agent; new owner-only table `agent_global_pause`), `POST /agents/{name}/runs` (any agent, with the input its kind takes, optionally waiting up to 60 s for the output), `GET /agent-runs`, `GET /agent-runs/{id}`, `POST /agent-runs/{id}/cancel` and `/rerun`. Reading needs `assistants:RunAnalysis` or `assistants:RunTriage` (definitions and the pause also open with `settings:Manage`), changing `settings:Manage` (naming an agent's service account also `users:Manage`); a run is started, cancelled or re-run with its agent's `run_permission` in the run's project (`assistants:RunAnalysis` unless the definition says otherwise), and seen by those who hold it there
+- Agent batches ([docs](docs/agents.md#batches)): `POST /agents/{name}/batches` runs a file or finding agent on everything in the caller's project (the active one) that a selection matches (the trigger words plus source, path prefix and triage values, or explicit ids), as the caller and only on what they can see; `dry_run` previews the counts and the worst-case spend (priced from LiteLLM when its admin key is set), items the agent already succeeded on are skipped unless `rerun`, and more than `AGENT_MAX_BATCH_SIZE` runs is refused. `GET /agent-batches`, `GET /agent-batches/{id}` (status `running`, `completed`, `cancelled` or `stopped` while the agent is paused, progress per run status, the first failures) and `POST /agent-batches/{id}/cancel`. Batch runs queue behind triage and are exempt from `max_runs_per_hour`
+- UI for the agents ([docs](docs/agents.md#agent-settings)): Settings > Agents shows each agent's status, runs, failure rate and spend, edits its definition (JSON), resets, resumes and deletes agents, and has the global pause switch with a banner that names the source; a new **Agent Runs** page lists runs (filters, paging) and shows a run's output, error, usage and tool calls with cancel and run again
+- UI for agent batches ([docs](docs/agents.md#batches)): **Run agent on...** from the picked rows of the Files and Findings lists and from a source's report previews a batch (counts, worst-case tokens and price) before starting it, and a batch page (reached from Agent Runs) shows progress, failures and cancel
+- The bundled LiteLLM can chain to another LiteLLM: `[llm] litellm_config`, `upstream_litellm_api_base` and the `upstream_litellm_api_key` secret (`LITELLM_CONFIG_FILE`, `UPSTREAM_LITELLM_API_BASE`, `UPSTREAM_LITELLM_API_KEY`), with `infra/litellm/config.upstream.example.yml` as the model list to copy ([docs](docs/agents.md#chaining-to-another-litellm))
 
 ### Changed
 
-- The Dashboard is every user's landing page: it always shows the active project's phase and dates, and each other part (files, findings, workflows, queues, MCP actions waiting) only with its permission; `GET /api/reports/dashboard-stats` answers with `files:List` or `findings:List`
+- The Dashboard is every user's landing page: it always shows the active project's phase and dates, and each other part (files, findings, workflows, queues) only with its permission, and the MCP Actions entry in the navigation counts the actions waiting; `GET /api/reports/dashboard-stats` answers with `files:List` or `findings:List`
+- The default token limit of one agent run is 300,000 (`AGENT_MAX_TOTAL_TOKENS`, was 1,000,000); set it in `[llm] agent_max_total_tokens` or per agent with `limits.max_total_tokens`
 - The web interface explains errors in plain words, with the underlying error under **Details**, and logs them to the browser console; web-api logs failed AI and decompiler requests. A failed download, AI action or decompilation can be dismissed
 - UI: the logo opens the dashboard (no Dashboard link); Files leads the sidebar; Containers is now **Container Upload**, a tab of **File Upload**, which shows a badge while containers are being processed
 - The low-storage warning stays hidden when storage can't be checked
@@ -109,18 +126,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Triage written by an AI client through MCP is shown as "via MCP", linked to its action, with an MCP Triage filter on the findings page
 - Full-text document search (web interface, chatbot, MCP `search_content`) also finds words inside XML/HTML tags, attribute values included (e.g. the passwords in `tomcat-users.xml`); tag and attribute names match too
 - CLI `submit`/`monitor` and the C2 connectors authenticate with an API token (`--token` / `NEMESIS_API_TOKEN`) and need `--project`; basic-auth credentials are no longer accepted
-- A project must be created (on the Projects page) before data is submitted to it
+- A project must be created (Settings > Projects) before data is submitted to it
 - `NEMESIS_USER`/`NEMESIS_PASSWORD` is the first administrator account
 - The operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix) need a Nemesis user with `system:Operate` instead of a separate basic-auth login ([docs](docs/authentication.md#the-operations-tools)); RabbitMQ's UI then asks for its own account and keeps an encrypted token (`RABBITMQ_UI_TOKEN_KEY`) in the browser, not the password
 - Grafana has no accounts: its default `admin`/`admin` login, login form and basic auth are gone; everyone is its anonymous Editor, so Explore works
 - AI agents act with the access of the user who started them; the chatbot reads as the user, within their grants and tool switches; automatic triage is recorded as `triage-agent` and runs only where the AI assistants are on
+- Agent runs and batches belong to a project by ID, and agent permissions are checked in that project: `assistants:RunAnalysis` to start an agent, `assistants:RunTriage` for automatic triage
+- The five LLM agents run on the agent runtime, as definitions seeded from `projects/agents/agents/builtin` (`finding-validator`, `text-summarizer`, `translator`, `credential-analyzer`, `report-synthesizer`); their routes and answers stay the same, with the run's id ([docs](docs/agents.md))
+- BREAKING: starting an agent (the new route, the old file routes, a re-run, a batch) is refused up front, naming the permission, when the caller lacks, in the run's project, one its results are written with (`files:AddTransform`, `findings:Create`, `findings:Triage`) ([docs](docs/agents.md#controlling-the-agents))
+- Cancelling a triage run (by itself or with its batch, queued or running) writes no triage row: the finding stays untriaged and alerting sends its held alert at once as an untriaged finding, noting "LLM triage was cancelled", once per finding and not if it has been triaged since, another triage run of it is pending or the project's alerts are off ([docs](docs/agents.md#finding-validator)). The agents service publishes `finding_triage_cancelled` on the `alerting` pub/sub component
+- Finding triage runs per finding, several at once within the concurrency limits (it ran one finding at a time), acting as `triage-agent` within its grants: only projects where that account holds `assistants:RunTriage` are triaged, so where the AI assistants are on ([docs](docs/authentication.md#the-agents-service-account)); a triage that fails for good is recorded as `not_triaged` so alerts are not held, and the consensus shortcut reads each finding's latest decision in a fixed order
+- Summaries, credential analyses and translations replace the agent's previous one on the file (per language for translations) instead of adding another tab
+- The file page's summarize, credential and translate buttons start a run of the agent and follow it through the file's runs (a failed run shows its error and links to it); they need `assistants:RunAnalysis` in the file's project. Settings > Agents edits the chatbot's prompt only: the other agents' prompts are part of their definitions
+- The agents' `/healthz` answers 503 unless its run worker is running and Postgres answers; alerting then sends alerts without waiting for LLM triage
+- The agents service subscribes to `finding_alert`, `workflow_completed` and `mcp_action_decided` through its own `agents` pub/sub component (and `mcp`) instead of a Hasura subscription, and runs no Dapr workflows; web-api sends it the caller's active project, by ID
 - Logs and traces hold ids only: no file names, paths, host or user names, project names (a project is logged by its id), content or secrets; tracebacks leave out exception messages; spans leave out URLs, SQL, exception text and LLM prompts and responses (Phoenix keeps models, timings and token counts); LiteLLM stores no prompts and no failed requests
 - Traefik's access log leaves out the request path; the frontend has no access log; PostgreSQL logs errors without their detail or statement
 - Titus validates found secrets only for projects with secret validation on (`validate_secrets` in its input message)
+- `nemesis start` and `nemesis-ctl.sh start` add the generated secrets an existing `.env` lacks instead of failing: they append only missing names with fresh random values, never change a line or a key that is present, and skip a secret set in `nemesis.toml`'s `[secrets]`
+- `LITELLM_API_URL` is `[llm] litellm_url` in `nemesis.toml` and `LITELLM_API_KEY` is `[secrets] litellm_api_key` (optional): a LiteLLM you don't run, used with one key ([docs](docs/agents.md#a-litellm-you-dont-run))
+- Decided MCP actions keep their record but lose their content (arguments, summary, note, result, error) `DEFAULT_EXPIRATION_DAYS` after the decision; the MCP Actions page, `/api/mcp-actions` (`content_expired_at`) and `get_action` say the details expired ([docs](docs/mcp.md#approving-and-rejecting))
 
 ### Removed
 
-- Per-file expiration: the `expiration` upload field and column, `DEFAULT_EXPIRATION_DAYS`, the connectors' `expiration_days` and the UI's data expiration setting; data now lives as long as its project
+- Per-file expiration: the `expiration` upload field and column, the connectors' `expiration_days` and the UI's data expiration setting; data now lives as long as its project. `DEFAULT_EXPIRATION_DAYS` stays, and now only sets how long finished agent runs about no file or finding, and the content of decided MCP actions, are kept ([docs](docs/housekeeping.md#agent-runs-mcp-actions-and-agent-spend))
 - Dated cleanup: `POST /system/cleanup` takes no body and always wipes every project
 - Default `n:n` login, shipped TLS key and default passwords
 - `tools/tests` scripts, `/llm_enrichments` route, `file_enriched` topic, unused env vars, unrouted Agents and Titus pages
@@ -135,9 +164,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `filename` of workflows: the column, and the field in `/workflows/status` and `/workflows/failed`; a workflow is identified by its id and object id
 - `POST /system/yara/reload` and the Yara page's **Reload Yara Engine** button: saved rules apply on their own
 - Hasura and its GraphQL API (`/hasura`), console and `HASURA_ADMIN_SECRET`: the web interface reads and changes data through web-api's `/api/data` routes, as the signed-in user under row-level security ([docs](docs/scripting.md))
+- The LLM .NET assembly analysis agent: `POST /agents/dotnet_analysis`, its button in the file viewer, and the `DOTNET_ANALYSIS_RUN_REQUEST_LIMIT` and `DOTNET_ANALYSIS_RUN_TOKENS_LIMIT` settings (`dotnet_analysis_run_request_limit` and `dotnet_analysis_run_tokens_limit` under `[llm]` in `nemesis.toml`, Helm `llm.agents.env.dotnetAnalysisRun*`); remove them from existing configs. Results already stored stay viewable. The decompiler and deserialization analysis are unchanged
 
 ### Fixed
 
+- A credential the credential analyzer found could be alerted a second time when its file was enriched again; its finding is now marked as alerted when it is created, and its triage alerts it
+- A finding an agent had already been run on by hand, in a rerun or in a batch was triggered again; a run of any kind now keeps the agent's finding trigger from starting another
+- The built-in agents asked for a temperature of 0.2 or 0.3, which current Claude models refuse (a 400: only their default is accepted); they now send none, and a definition sets one only for a model that takes it
+- A run LiteLLM refused recorded only "400 Bad Request"; its error now carries LiteLLM's message (shortened, key-like strings masked)
+- The agents called LiteLLM at `http://litellm:4000` whatever `LITELLM_API_URL` said; they now use it (a LiteLLM you don't run), Phoenix's pricing sync included
+- A file whose text couldn't be read from storage was treated as having no text; the run is now retried
+- Phoenix labelled concurrent agent runs' spans with each other's metadata
 - Document conversion on arm64 (`JAVA_HOME` named the amd64 JRE); prod Python images now install exactly the locked packages
 - Many parser fixes (Chromium, DPAPI, EVTX, PDF, Office, keytab, KeePass, PuTTY, SAM/LSA, certificates, .NET and more; see the linked issues in the history)
 - Findings are stored and alerted once on redelivery
@@ -145,7 +182,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Titus and .NET no longer retry hopeless files forever
 - Bulk enrichment failed every task
 - JSON views rounded integers above 2^53
-- AI actions on a file (summarize, extract credentials, .NET analysis, translate) that failed looked started forever; the file page now shows the failure and why as it happens, with **Retry**. A rejected LLM API key fails at once instead of being retried for minutes
+- AI actions on a file (summarize, extract credentials, translate) that failed looked started forever; the file page now shows the failure and why as it happens, with **Retry**. A rejected LLM API key fails at once instead of being retried for minutes
 - File page: CSV transforms opened empty, files with a UTF-32 byte-order mark didn't load, a path linked twice showed an empty badge, and a text transform without a file name crashed the page
 - Leaving the chatbot or clearing its history didn't stop a streaming reply
 - Web interface crashes on missing data: search results with no extension or text, YARA rules with no source, keyboard shortcuts while a file loads, ZIP archives holding a file and a folder of the same name, empty chatbot replies
@@ -177,8 +214,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The alerting service logs in to the database as `nemesis_alerting` (`NEMESIS_ALERTING_DB_PASSWORD`, generated), which may only read what an alert says, of projects whose alerts are on; it doesn't hold the database owner's password
 - LLM triage reads and writes the database directly
 - Stored files are encrypted with a key per project (S3 SSE-C), kept wrapped by `NEMESIS_SECRETS_KEY` and destroyed when the project's data is deleted; an external object store must support SSE-C
-- Internal routes of agents, file-enrichment, document-conversion and decompiler-service require each service's own sidecar token: `AGENTS_APP_API_TOKEN`, `FILE_ENRICHMENT_APP_API_TOKEN`, `DOCUMENT_CONVERSION_APP_API_TOKEN`, `DECOMPILER_APP_API_TOKEN` (generated; Helm `credentials.<service>AppApiToken`)
+- Internal routes of agents, file-enrichment, document-conversion, decompiler-service and housekeeping (`/trigger-cleanup`) require each service's own sidecar token: `AGENTS_APP_API_TOKEN`, `FILE_ENRICHMENT_APP_API_TOKEN`, `DOCUMENT_CONVERSION_APP_API_TOKEN`, `DECOMPILER_APP_API_TOKEN`, `HOUSEKEEPING_APP_API_TOKEN` (generated; Helm `credentials.<service>AppApiToken`)
 - Dead-lettered queue messages are dropped after 7 days
+- The accounts agents act as take no API tokens: creating one for `triage-agent` or for any account an agent definition names as its `service_account` is refused (409), a definition can't name an account that has active tokens (409), and the agents service revokes such tokens at every start, logging each by token id ([docs](docs/authentication.md#the-agents-service-account))
 - Other audit and Dependabot fixes
 
 ### Development
@@ -199,6 +237,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - web_api's tests run in CI (`web-api-tests.yml`), with a PostgreSQL service for the row-level security and MCP tests
 - Replacing a file's transforms by module is shared code, `common.transforms_store`, used by enrichment and by the MCP `add_transform`
 - Services call Dapr (secrets, state, publishing, workflows) through its async clients, not blocking calls on worker threads
+- The agents project no longer depends on `gql`, `websockets` or Dapr's workflow extension
+- Documentation: a guide to using another LiteLLM as the model provider ([docs](docs/llm_upstream.md)), with `infra/litellm/README.md`
+- Commit and push hooks refuse an added line that looks like an API key (`sk-...`) or holds a string of a local denylist kept inside `.git`; `tools/check-secret-denylist.sh --history` scans every commit
 
 ## [2.2.3]
 

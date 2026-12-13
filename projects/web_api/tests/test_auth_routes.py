@@ -29,7 +29,7 @@ def user(kind="user", permissions=("tokens:Manage",), **overrides):
         "kind": kind,
         "display_name": "Bob",
         "email": None,
-        "role": "Operator",
+        "roles": ["Operator"],
         "disabled": False,
         "has_password": kind == "user",
         "sso": False,
@@ -77,7 +77,6 @@ def use_settings(monkeypatch, **values):
         oidc_display_name="single sign-on",
         oidc_scopes="openid profile email",
         oidc_groups_claim="groups",
-        group_roles={},
         oidc_required_group="",
         oidc_auto_provision=True,
         oidc_default_role="",
@@ -154,7 +153,7 @@ def test_me_returns_the_caller(test_client, svc):
         response = test_client.get("/auth/me")
     assert response.status_code == 200
     assert response.json()["username"] == "bob" and response.json()["permissions"] == ["tokens:Manage"]
-    assert response.json()["active_project_id"] == str(A)
+    assert response.json()["roles"] == ["Operator"] and response.json()["active_project_id"] == str(A)
 
 
 def test_choosing_the_active_project(test_client, svc):
@@ -228,10 +227,18 @@ def test_an_api_token_can_still_list_and_revoke_its_owners_tokens(test_client, s
 def test_update_user_passes_only_what_was_sent(test_client, svc):
     svc.update_user.return_value = user()
     with signed_in_as(ADMIN):
-        response = test_client.patch(f"/users/{UID}", json={"role": None, "display_name": None, "disabled": False})
+        response = test_client.patch(f"/users/{UID}", json={"email": None, "display_name": None, "disabled": False})
     assert response.status_code == 200
-    # role: null removes the role; a null display_name is not a change; false is a value
-    assert svc.update_user.call_args.args[3] == {"role": None, "disabled": False}
+    # email: null removes the address; a null display_name is not a change; false is a value
+    assert svc.update_user.call_args.args[3] == {"email": None, "disabled": False}
+
+
+@pytest.mark.parametrize("role", ["Admin", None])
+def test_a_role_is_no_longer_set_on_the_account(test_client, svc, role):
+    """System roles are given by grants (/system-access)."""
+    with signed_in_as(ADMIN):
+        assert test_client.patch(f"/users/{UID}", json={"role": role}).status_code == 422
+    svc.update_user.assert_not_called()
 
 
 def test_update_user_rejects_unknown_fields(test_client, svc):
@@ -261,7 +268,9 @@ def test_moving_an_account_to_single_sign_on_is_refused_where_there_is_no_single
 
 
 def test_create_user_answers_the_generated_password_once(test_client, svc):
-    svc.create_user.return_value = user(password_must_change=True, password="abcde-fghjk-mnpqr-stuvw")
+    svc.create_user.return_value = user(
+        password_must_change=True, password="abcde-fghjk-mnpqr-stuvw", permissions_reached=frozenset({"users:Manage"})
+    )
     with signed_in_as(ADMIN):
         response = test_client.post("/users", json={"username": "bob", "role": "Operator"})
     assert response.status_code == 201
@@ -269,6 +278,7 @@ def test_create_user_answers_the_generated_password_once(test_client, svc):
     assert "password" not in svc.create_user.call_args.kwargs
     assert response.json()["password"] == "abcde-fghjk-mnpqr-stuvw"
     assert response.json()["password_must_change"] is True
+    assert "permissions_reached" not in response.json()  # what the manageability check reads stays inside
 
 
 def test_an_administrator_cannot_choose_a_users_password(test_client, svc):
@@ -394,6 +404,17 @@ def test_a_service_token_is_limited_to_projects_of_the_service_account_not_of_it
         response = test_client.post(f"/users/{UID}/tokens", json={"name": "svc", "project_ids": [str(B)]})
     assert response.status_code == 422 and str(B) in response.json()["detail"]
     assert svc.create_token.call_args.args[1:4] == (UUID(UID), "svc", [B])
+
+
+@pytest.mark.parametrize("path", ["/tokens", f"/users/{UID}/tokens"])
+def test_both_token_routes_answer_the_agent_account_refusal(test_client, svc, path):
+    """service.create_token refuses an account an agent acts as; each route that creates a token passes it on."""
+    svc.get_user.return_value = user(kind="service")
+    svc.create_token.side_effect = HTTPException(status_code=409, detail="separate service account")
+    with signed_in_as(ADMIN):
+        response = test_client.post(path, json={"name": "tool"})
+    assert response.status_code == 409 and "separate service account" in response.json()["detail"]
+    svc.create_token.assert_called_once()
 
 
 def test_revoking_another_users_token_needs_a_session_and_their_access_within_yours(test_client, svc):

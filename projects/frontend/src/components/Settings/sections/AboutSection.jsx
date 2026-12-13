@@ -42,7 +42,7 @@ const AboutSection = () => {
   }, []);
 
   return (
-        <Panel icon={Info} title="Version" description="The Nemesis build this page was served from">
+        <Panel icon={Info} title="Version" description="The Nemesis build this page was served from.">
           <div className="space-y-2 text-sm">
             {versionInfo ? (
               <>

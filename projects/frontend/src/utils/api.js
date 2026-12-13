@@ -16,7 +16,7 @@ export const PASSWORD_CHANGE_REQUIRED = 'password_change_required';
 // The refusal of an AI action while the AI assistants are switched off for the deployment or a project it reads
 export const ASSISTANTS_OFF = 'assistants_off';
 export const ASSISTANTS_OFF_MESSAGE =
-  "AI assistants are switched off for this project or for the whole deployment. They are switched on in the project's Tools tab (Projects), or for the deployment in Settings › Tools.";
+  "AI assistants are switched off for this project or for the whole deployment. They are switched on in the project's Tools tab (Settings › Projects), or for the deployment in Settings › Tools.";
 
 /** @type {Set<(projectId: string) => void>} */
 const accessEndedListeners = new Set();

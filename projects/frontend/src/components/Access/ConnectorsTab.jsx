@@ -107,7 +107,7 @@ const ConnectorsTab = () => {
                     <Button size="sm" disabled={action.busy} onClick={() => void change(c, 'PATCH', { enabled: !c.enabled })}>
                       {c.enabled ? 'Switch off' : 'Switch on'}
                     </Button>
-                    <Button size="sm" kind="danger" disabled={action.busy} onClick={() => void remove(c)}>Delete</Button>
+                    <Button size="sm" kind="subtleDanger" disabled={action.busy} onClick={() => void remove(c)}>Delete</Button>
                   </td>
                 </tr>
               ))}
@@ -116,7 +116,7 @@ const ConnectorsTab = () => {
         )}
       </Panel>
 
-      <Panel title="Add a connector" icon={PlusCircle}>
+      <Panel title="Add a connector" icon={PlusCircle} description="An outside MCP server the chatbot may call for its users.">
         <form onSubmit={(e) => void create(e)} className="grid gap-3 md:grid-cols-2">
           <div>
             <label htmlFor="connector-name" className={labelClass}>Name (lowercase letters, digits, - and _)</label>

@@ -263,8 +263,10 @@ def test_a_crafted_username_cannot_replace_another_users_transform(pg, fresh, cl
     crafted = f"{username(pg, 'a')}:text_translation"
     with owner() as conn:
         user_id = conn.execute(
-            "INSERT INTO auth.users (username, role_id) VALUES (%s, (SELECT id FROM auth.roles WHERE name = 'Operator' AND kind = 'system'))"
-            " RETURNING id",
+            "WITH u AS (INSERT INTO auth.users (username) VALUES (%s) RETURNING id), "
+            "g AS (INSERT INTO auth.grants (user_id, role_id, role_kind) "
+            "SELECT u.id, r.id, 'system' FROM u, auth.roles r WHERE r.name = 'Operator' AND r.kind = 'system') "
+            "SELECT id FROM u",
             (crafted,),
         ).fetchone()[0]
         conn.execute(
@@ -545,8 +547,9 @@ def test_uploads_count_against_the_cap_and_concurrent_calls_cannot_pass_it(pg, f
     user = uuid.uuid4()
     name = f"mcpit-upcap-{pg.world.tag}"
     with owner() as conn:
-        conn.execute("INSERT INTO auth.users (id, username, role_id) VALUES (%s, %s, "
-                     "(SELECT id FROM auth.roles WHERE name = 'Operator' AND kind = 'system'))", (user, name))  # fmt: skip
+        conn.execute("WITH u AS (INSERT INTO auth.users (id, username) VALUES (%s, %s) RETURNING id) "
+                     "INSERT INTO auth.grants (user_id, role_id, role_kind) SELECT u.id, r.id, 'system' FROM u, auth.roles r "
+                     "WHERE r.name = 'Operator' AND r.kind = 'system'", (user, name))  # fmt: skip
         conn.execute(
             "INSERT INTO auth.grants (project_id, user_id, role_id) VALUES (%s, %s, "
             "(SELECT id FROM auth.roles WHERE name = 'Lead' AND kind = 'project'))",

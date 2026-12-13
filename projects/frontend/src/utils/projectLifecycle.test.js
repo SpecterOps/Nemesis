@@ -29,7 +29,7 @@ describe('datesEditable', () => {
 describe('phaseLabel', () => {
   it('names every phase in plain words', () => {
     assert.deepEqual(PHASES.map(phaseLabel), [
-      'Active', 'Ended, in retention', 'Deleting data', 'Data deleted', 'Deleting remaining records', 'All data deleted',
+      'Open', 'Ended, in retention', 'Deleting data', 'Data deleted', 'Deleting remaining records', 'All data deleted',
     ]);
   });
 

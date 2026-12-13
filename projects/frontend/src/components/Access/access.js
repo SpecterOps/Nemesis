@@ -9,28 +9,37 @@
  *   read: boolean, description?: string }} PermissionInfo
  */
 /**
- * A role as GET /api/roles lists it. A system role (one per account) holds system permissions; a project role is
- * held through grants. Seeded (`builtin`) roles can be neither edited nor deleted.
+ * A role as GET /api/roles lists it. A system role holds system permissions, a project role project and tool ones;
+ * both are held through grants (`grants`: those not revoked). Seeded (`builtin`) roles can be neither edited nor
+ * deleted.
  * @typedef {{ id: string, name: string, kind: 'system' | 'project', description: string, builtin: boolean,
- *   editable: boolean, permissions: string[], users: number, grants: number, retention_access_default: boolean }} Role
+ *   editable: boolean, permissions: string[], grants: number, retention_access_default: boolean }} Role
  */
 /** @typedef {{ kind: 'user' | 'group', id: string, name: string, display_name: string }} GrantSubject */
 /** @typedef {'current' | 'scheduled' | 'ended' | 'revoked'} GrantStatus */
+/** What a grant gives: a system role, or a project role (in a project or every project). @typedef {'system' | 'project'} GrantKind */
 /**
  * A grant: an account or a group holds a project role in a project (`project_id`; `project_name` to show), or in every
- * project (a global access grant, both null). `ends_at` null: until the project ends.
- * @typedef {{ id: string, project_id: string | null, project_name: string | null, is_global: boolean, subject: GrantSubject,
+ * project (a global access grant, both null), or a system role (`kind` 'system': no project, never in retention).
+ * `ends_at` null: until the project ends, or for a system role no end.
+ * @typedef {{ id: string, kind: GrantKind, project_id: string | null, project_name: string | null, is_global: boolean, subject: GrantSubject,
  *   role: { id: string, name: string }, starts_at: string, ends_at: string | null, retention_access: boolean,
  *   status: GrantStatus, created_at: string, changed_at: string, changed_by: string | null,
  *   revoked_at: string | null }} Grant
  */
 /**
- * An entry of a project's (or the global access grants') access history, with the names as they were then.
- * @typedef {{ id: number, grant_id: string, project_id: string | null, project_name: string | null, event: 'granted' | 'changed' | 'revoked' | 'removed',
+ * An entry of a project's (or the global access grants', or the system-role grants') access history, with the names as
+ * they were then.
+ * @typedef {{ id: number, grant_id: string, kind: GrantKind, project_id: string | null, project_name: string | null, event: 'granted' | 'changed' | 'revoked' | 'removed',
  *   at: string, actor: string | null, subject_kind: 'user' | 'group', subject_id: string, subject_name: string,
  *   role_id: string, role_name: string, starts_at: string, ends_at: string | null, retention_access: boolean }} GrantEvent
  */
-/** Someone a grant can be given to (GET /api/people). @typedef {{ id: string, username: string, display_name: string, kind: 'user' | 'service', role: string | null, disabled: boolean }} Person */
+/**
+ * Someone a grant can be given to (GET /api/people). `roles`: the system roles they hold now, directly or through a
+ * group, sorted.
+ * @typedef {{ id: string, username: string, display_name: string, kind: 'user' | 'service', roles: string[],
+ *   disabled: boolean }} Person
+ */
 /**
  * A group (GET /api/groups; GET /api/people/groups lists them without the counts). With `oidc_group` its members
  * follow that identity provider group at each single sign-on, and aren't edited by hand.
@@ -55,11 +64,34 @@
  */
 export const projectPath = (projectId) => `/api/projects/${encodeURIComponent(projectId)}`;
 
+/** Where Settings lists the system-role grants */
 /**
- * The page of a project (Projects in the sidebar).
- * @param {string} projectId
+ * Settings › Global access grants, at its TAB: the project roles granted in every project, or the system roles.
+ * @param {GrantKind} tab
  */
-export const projectPagePath = (projectId) => `/projects/${encodeURIComponent(projectId)}`;
+export const globalAccessPath = (tab) => `/settings/global-access/${tab}`;
+
+export const SYSTEM_ACCESS_PATH = globalAccessPath('system');
+
+export const GLOBAL_PROJECT_ACCESS_PATH = globalAccessPath('project');
+
+/** The list of projects, in Settings */
+export const PROJECTS_PATH = '/settings/projects';
+
+/** Where Settings lists the groups, and each group's page: GROUPS_PATH/<group id>. */
+export const GROUPS_PATH = '/settings/groups';
+
+/** @param {string} groupId */
+export const groupSettingsPath = (groupId) => `${GROUPS_PATH}/${encodeURIComponent(groupId)}`;
+
+/**
+ * The page of a project in Settings › Projects, at TAB when one is named: its history, or a part to scroll to
+ * (settings, access, tools).
+ * @param {string} projectId
+ * @param {string} [tab]
+ */
+export const projectSettingsPath = (projectId, tab) =>
+  `${PROJECTS_PATH}/${encodeURIComponent(projectId)}${tab ? `/${encodeURIComponent(tab)}` : ''}`;
 
 /** @type {Record<GrantStatus, string>} */
 export const GRANT_STATUS_LABELS = { current: 'Current', scheduled: 'Scheduled', ended: 'Ended', revoked: 'Revoked' };
@@ -74,11 +106,54 @@ export const subjectLabel = (subject) => {
 };
 
 /**
+ * The system roles the user could give: those whose permissions they all hold (CANSYSTEM), as the server allows. The
+ * server still decides, and says why when it refuses.
+ * @param {Role[]} roles
+ * @param {(...names: string[]) => boolean} canSystem
+ */
+export const grantableSystemRoles = (roles, canSystem) =>
+  roles.filter((r) => r.kind === 'system' && canSystem(...r.permissions));
+
+/**
  * A person as a choice in a list.
  * @param {Person} person
  */
 export const personLabel = (person) =>
   `${person.display_name || person.username} (${person.username}${person.kind === 'service' ? ', service account' : ''})`;
+
+/**
+ * A person as a choice in a picker, found by username, name, email or kind. ID: its id there (default: the person's).
+ * @param {Person & { email?: string | null }} person
+ * @param {string} [id]
+ * @returns {import('./shared').PickItem}
+ */
+export const personItem = (person, id = person.id) => {
+  const kind = person.kind === 'service' ? 'Service account' : 'User';
+  return {
+    id, name: person.username, aside: person.display_name, detail: [kind, person.email].filter(Boolean).join(' · '),
+    label: personLabel(person), search: [person.username, person.display_name, person.email, kind],
+  };
+};
+
+/**
+ * A role as a choice in a picker, with its description, found by name or description.
+ * @param {Role} role
+ * @returns {import('./shared').PickItem}
+ */
+export const roleItem = (role) => ({
+  id: role.id, name: role.name, detail: role.description, label: role.name, search: [role.name, role.description],
+});
+
+/**
+ * A group as a choice in a picker, found by name, description or "group". ID: its id there (default: the group's).
+ * @param {Group} group
+ * @param {string} [id]
+ * @returns {import('./shared').PickItem}
+ */
+export const groupItem = (group, id = group.id) => ({
+  id, name: group.name, detail: ['Group', group.description].filter(Boolean).join(' · '),
+  label: `${group.name} (group)`, search: [group.name, group.description, 'group'],
+});
 
 /**
  * The tool permissions of the catalogue grouped by workspace, then tool, in catalogue order, with the titles

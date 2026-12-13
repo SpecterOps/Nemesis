@@ -28,7 +28,7 @@ import { holdsAll, holdsAny, projectPermissions } from '@/utils/permissions';
  * @property {(...names: string[]) => boolean} canAny whether the user holds at least one of them there
  * @property {(...names: string[]) => boolean} canInSomeProject whether the user holds every one named in at least one
  *   of their projects (for what isn't kept per project, such as the YARA rules)
- * @property {(...names: string[]) => boolean} canSystem whether the user's system role holds every permission named
+ * @property {(...names: string[]) => boolean} canSystem whether the user's system roles hold every permission named
  */
 
 const UserContext = createContext(/** @type {UserContextValue | null} */ (null));

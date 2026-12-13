@@ -32,6 +32,7 @@ import {
   Tooltip as RechartsTooltip,
   ResponsiveContainer
 } from 'recharts';
+import { RunAgentButton } from '@/components/AgentBatches/RunAgentDialog';
 import LoadingSpinner from '@/components/shared/LoadingSpinner';
 import MarkdownRenderer from '@/components/shared/MarkdownRenderer';
 
@@ -265,6 +266,9 @@ const SourceReportPage = () => {
           </div>
         </div>
         <div className="flex items-center space-x-2">
+          {/* Batches of an agent over this source's files or findings (each hides itself without the LLM services, a permission to run agents or an active project) */}
+          <RunAgentButton inputKind="object_id" initial={{ filter: { source: sourceName } }} label="Run agent on files..." />
+          <RunAgentButton inputKind="finding_id" initial={{ filter: { source: sourceName } }} label="Run agent on findings..." />
           {/* The risk assessment needs the LLM services (--llm) */}
           {features.llm && canGenerate && (
             <button

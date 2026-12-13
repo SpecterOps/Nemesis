@@ -27,7 +27,6 @@ from common.auth.permissions import Permission
 from common.auth.tokens import TokenKind
 from common.object_keys import ProjectClosedError
 from common.project_gate import is_closed_project_error
-from common.projects import DEFAULT_PROJECT_ID
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp_pg import API_URL, OWNER_URL, needs_postgres
 from narrow_roles import OPERATOR_NO_APPROVALS
@@ -486,8 +485,9 @@ def test_past_the_cap_nothing_is_queued(pg, monkeypatch):
 def test_concurrent_queued_writes_never_pass_the_cap(pg):
     user = uuid.uuid4()
     with owner() as conn:
-        conn.execute("INSERT INTO auth.users (id, username, role_id) VALUES (%s, %s, "
-                     "(SELECT id FROM auth.roles WHERE name = 'Operator' AND kind = 'system'))", (user, f"mcpit-cap-{pg.world.tag}"))  # fmt: skip
+        conn.execute("WITH u AS (INSERT INTO auth.users (id, username) VALUES (%s, %s) RETURNING id) "
+                     "INSERT INTO auth.grants (user_id, role_id, role_kind) SELECT u.id, r.id, 'system' FROM u, auth.roles r "
+                     "WHERE r.name = 'Operator' AND r.kind = 'system'", (user, f"mcpit-cap-{pg.world.tag}"))  # fmt: skip
         conn.execute(
             "INSERT INTO auth.grants (project_id, user_id, role_id) VALUES (%s, %s, "
             "(SELECT id FROM auth.roles WHERE name = 'Lead' AND kind = 'project'))",
@@ -750,6 +750,8 @@ def test_nemesis_api_may_add_a_tag_name(pg):
 
 def test_the_checks_refuse_unknown_values():
     with owner() as conn:
+        # The project a new deployment starts with: its id is random
+        (project_id,) = conn.execute("SELECT id FROM projects WHERE name = 'default'").fetchone()
         base = (
             "t",
             "{}",
@@ -758,7 +760,7 @@ def test_the_checks_refuse_unknown_values():
             "u",
             "user",
             "session",
-            str(DEFAULT_PROJECT_ID),
+            str(project_id),
             "approve",
             "pending",
         )

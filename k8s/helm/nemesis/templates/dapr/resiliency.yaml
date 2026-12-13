@@ -18,12 +18,15 @@ spec:
         maxRetries: {{ .Values.dapr.resiliency.maxRetries }}
   targets:
     components:
-      {{- range list "alerting" "decompiler" "document-conversion" "dotnet" "dpapi" "mcp" "titus" "workflow-monitor" }}
+      {{- range list "agents" "alerting" "decompiler" "document-conversion" "dotnet" "dpapi" "mcp" "titus" "workflow-monitor" }}
       {{ . }}:
         inbound:
           retry: pubsubDelivery
       {{- end }}
 scopes:
+  {{- if .Values.llm.enabled }}
+  - {{ .Values.llm.agents.dapr.appId }}
+  {{- end }}
   - alerting
   - decompiler-service
   - document-conversion

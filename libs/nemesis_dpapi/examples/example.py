@@ -31,7 +31,7 @@ import json
 from pathlib import Path
 from uuid import UUID
 
-from common.projects import DEFAULT_PROJECT_ID
+from common.projects import EXAMPLE_PROJECT_ID
 from nemesis_dpapi import Blob, DomainBackupKey, DpapiManager, EncryptionFilter, MasterKey, MasterKeyFile
 from nemesis_dpapi.eventing import (
     DpapiEvent,
@@ -42,7 +42,7 @@ from nemesis_dpapi.eventing import (
 )
 
 # DPAPI key material is scoped to a project; these examples use the default one.
-PROJECT = DEFAULT_PROJECT_ID
+PROJECT = EXAMPLE_PROJECT_ID
 
 
 class MyDpapiEventMonitor(DpapiObserver):

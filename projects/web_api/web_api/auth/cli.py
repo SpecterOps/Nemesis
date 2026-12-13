@@ -10,7 +10,7 @@ native apps.
 4. refresh() swaps the refresh token for a new pair. A refresh token works once: one used again was copied, so the
    sign-in is revoked, and neither copy works any more.
 
-The tokens act as the user, with their current role and all of their projects, like an API token without a project
+The tokens act as the user, with their current roles and all of their projects, like an API token without a project
 limit. A sign-in ends when revoked (Settings > API tokens, or `nemesis logout`), when its refresh token goes unused
 for REFRESH_TTL, when the user's password is changed or reset, or when the account is disabled.
 """

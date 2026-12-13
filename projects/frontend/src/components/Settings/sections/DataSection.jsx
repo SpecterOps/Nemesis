@@ -65,20 +65,10 @@ const DataSection = () => {
           {deleteError && <ErrorNotice message={deleteError.message} details={deleteError.details} />}
 
           <div className="flex justify-center gap-4 mt-4">
-            <button
-              onClick={() => setShowDeleteConfirmation(false)}
-              className="px-4 py-2 bg-gray-200 hover:bg-gray-300 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-800 dark:text-gray-200 rounded-md transition-colors"
-              disabled={isDeleting}
-            >
-              No, Cancel
-            </button>
-            <button
-              onClick={() => void handleDeleteData()}
-              className="px-4 py-2 bg-red-600 hover:bg-red-700 dark:bg-red-700 dark:hover:bg-red-800 text-white rounded-md transition-colors"
-              disabled={isDeleting}
-            >
+            <Button onClick={() => setShowDeleteConfirmation(false)} disabled={isDeleting}>No, Cancel</Button>
+            <Button kind="danger" onClick={() => void handleDeleteData()} disabled={isDeleting}>
               {isDeleting ? 'Deleting...' : 'Yes, Delete All Data'}
-            </button>
+            </Button>
           </div>
         </div>
       </Dialog>

@@ -2,8 +2,9 @@
 
 Two kinds, with the same five names where both apply, so that a person's system role and the project role they are
 usually granted read the same:
-- system roles: one per account (auth.users.role_id), Nemesis-wide permissions only;
-- project roles: held through grants, in one project or (a global access grant) in all of them. Several add up.
+- system roles: Nemesis-wide permissions only, held through grants to an account or a group it belongs to;
+- project roles: held through grants, in one project or (a global access grant) in all of them.
+Grants of either kind add up.
 
 | Name     | System role (what they do in Nemesis)                  | Project role (what they do in a project)           |
 |----------|--------------------------------------------------------|----------------------------------------------------|
@@ -13,6 +14,7 @@ usually granted read the same:
 | Manager  | sees every project                                     | runs the project: people and dates; no data        |
 | Operator | signs in; works through their grants                   | works with the project's data                      |
 | Lead     | (none)                                                 | everything in the project, deleting its data too   |
+| Agent    | (none)                                                 | what the automated agents' service account does    |
 
 Every role is an explicit list of permissions, these included: nothing is given by rule. web-api writes them at
 every start as defined here, and they can't be changed or deleted: other permissions go in custom roles.
@@ -33,6 +35,7 @@ PM = "Pm"
 MANAGER = "Manager"
 OPERATOR = "Operator"
 LEAD = "Lead"
+AGENT = "Agent"
 
 
 @dataclass(frozen=True)
@@ -114,6 +117,27 @@ PROJECT_ROLES: tuple[SeededRole, ...] = (
         read_permissions()
         | {Permission.PROJECT_VIEW, Permission.PROJECT_MANAGE_TOOLS, Permission.PROJECT_MANAGE_DATES},
         retention_access=True,
+    ),
+    # For the automated agents' service account (triage-agent): what the built-in agents' triggered runs do. web-api
+    # gives it to that account in every project at the first start; an administrator confines the agents by revoking
+    # that grant and giving the role per project. Triggered triage runs where the account holds assistants:RunTriage.
+    SeededRole(
+        AGENT,
+        PROJECT,
+        "The automated agents' service account: reads files and findings, triages findings and annotates files",
+        frozenset(
+            {
+                Permission.FILES_LIST,
+                Permission.FILES_VIEW,
+                Permission.FILES_TAG,
+                Permission.FILES_ADD_TRANSFORM,
+                Permission.FINDINGS_LIST,
+                Permission.FINDINGS_VIEW,
+                Permission.FINDINGS_TRIAGE,
+                Permission.FINDINGS_CREATE,
+                Permission.ASSISTANTS_RUN_TRIAGE,
+            }
+        ),
     ),
 )
 

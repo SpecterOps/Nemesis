@@ -9,15 +9,16 @@ from uuid import uuid4
 import pytest
 from common.models import File
 from common.models2.api import FileMetadata
-from common.projects import DEFAULT_PROJECT_ID
+from common.projects import EXAMPLE_PROJECT_ID
 from pydantic import ValidationError
 
 REPO = Path(__file__).resolve().parents[3]
 SCHEMAS = [REPO / "infra/postgres/01-schema.sql", REPO / "k8s/helm/nemesis/files/01-schema.sql"]
 
 
-# Access grants name their project, or none for a global access grant (every project): they hold no project data
-NO_PROJECT = "-- NULL: a global access grant"
+# Access grants name their project, or none for a global access grant (every project) or a system grant (no project):
+# they hold no project data
+NO_PROJECT = "-- NULL: a global access grant or a system grant"
 
 
 def project_columns(schema: str) -> list[str]:
@@ -38,7 +39,7 @@ def test_only_grants_and_their_history_may_name_no_project():
 @pytest.mark.parametrize("path", SCHEMAS, ids=lambda p: p.parent.name)
 def test_every_project_column_is_a_required_project_id(path):
     columns = project_columns(path.read_text())
-    assert len(columns) >= 12
+    assert len(columns) >= 14  # the agents' runs and batches included: every run works in a project
     for column in columns:
         assert column.startswith("project_id UUID NOT NULL "), column
         assert "REFERENCES projects(id)" in column, column
@@ -67,7 +68,7 @@ def file_fields(**overrides):
         "object_id": "00000000-0000-0000-0000-000000000001",
         "agent_id": "a",
         "source": "host://ws01",
-        "project_id": str(DEFAULT_PROJECT_ID),
+        "project_id": str(EXAMPLE_PROJECT_ID),
         "timestamp": now,
         "path": "/x",
     } | overrides

@@ -171,7 +171,6 @@ def sso_config() -> sso.SsoConfig:
     return sso.SsoConfig(
         scopes=settings.oidc_scopes,
         groups_claim=settings.oidc_groups_claim,
-        group_roles=settings.group_roles,
         required_group=settings.oidc_required_group,
         auto_provision=settings.oidc_auto_provision,
         redirect_uri=sso.redirect_uri(settings.nemesis_url),
@@ -559,11 +558,11 @@ def create_user(body: CreateUserRequest, principal: CurrentPrincipal) -> dict:
 )
 def update_user(user_id: UUID, body: UpdateUserRequest, principal: CurrentPrincipal) -> dict:
     _interactive(principal)
-    # Only what was sent; null is meaningful for role and email (remove it) and ignored for the rest
+    # Only what was sent; null is meaningful for email (remove it) and ignored for the rest
     changes = {
         field: getattr(body, field)
         for field in body.model_fields_set
-        if field in ("role", "email") or getattr(body, field) is not None
+        if field == "email" or getattr(body, field) is not None
     }
     if changes.pop("sso", None):
         changes["sso_issuer"] = _sso_issuer()
@@ -610,8 +609,9 @@ def list_tokens(principal: CurrentPrincipal) -> list[dict]:
     "/tokens",
     tags=["auth"],
     summary="Create an API token",
-    description="The token is in the response and can't be read again. It acts as you, with your current role and "
-    "projects; `project_ids` limits it further.",
+    description="The token is in the response and can't be read again. It acts as you, with your current roles and "
+    "projects; `project_ids` limits it further. 409 for an account an agent acts as (an agent definition's "
+    "`service_account`, or `triage-agent`).",
     response_model=CreatedTokenResponse,
     status_code=201,
     dependencies=_TOKENS,
@@ -663,6 +663,9 @@ def list_user_tokens(user_id: UUID) -> list[dict]:
     "/users/{user_id}/tokens",
     tags=["auth"],
     summary="Create an API token for a service account",
+    description="The token is in the response and can't be read again. 409 for a person's account, and for a service "
+    "account an agent acts as (an agent definition's `service_account`, or `triage-agent`): create a separate service "
+    "account for the tool instead.",
     response_model=CreatedTokenResponse,
     status_code=201,
     dependencies=_USERS,
@@ -674,6 +677,8 @@ def create_service_token(user_id: UUID, body: CreateTokenRequest, principal: Cur
         if user["kind"] != "service":
             # A token that acts as a person is theirs to create: nobody else gets to act as them
             raise HTTPException(status_code=409, detail="Only a service account's tokens can be created for it")
+        # Before the comparison of access: an agent's account takes no token from anyone, whatever the caller reaches
+        service.refuse_agent_account(conn, user_id)
         if set(user["permissions"]) - principal.permissions or service.has_access_beyond(conn, user_id, principal):
             # Its system permissions, and in each project its grants: a token for it must not reach data the caller
             # can't (a project they don't reach, a tool they don't hold)

@@ -26,7 +26,6 @@ def config(**overrides) -> sso.SsoConfig:
     values = {
         "scopes": "openid profile email",
         "groups_claim": "groups",
-        "group_roles": {},
         "required_group": "",
         "auto_provision": True,
         "redirect_uri": REDIRECT,
@@ -50,9 +49,7 @@ class Duplicate(UniqueViolation):
 def synced(monkeypatch):
     """The groups each sign-in set the user's identity-provider groups to: (user_id, groups)."""
     calls = []
-    monkeypatch.setattr(
-        sso.auth_groups, "sync_oidc_groups", lambda cur, user_id, groups: calls.append((user_id, groups))
-    )
+    monkeypatch.setattr(sso, "sync_oidc_groups", lambda cur, user_id, groups: calls.append((user_id, groups)))
     return calls
 
 
@@ -188,7 +185,7 @@ def test_a_known_user_is_found_by_issuer_and_subject_and_left_as_they_are():
     assert sso.resolve_user(db, ISSUER, claims(preferred_username="renamed"), config()) == UID
     sql, params = db.executed[0]
     assert "WHERE oidc_issuer = %s AND oidc_subject = %s" in sql and params == (ISSUER, "subject-1")
-    assert len(db.executed) == 1  # no role map: nothing about the user is taken from the token
+    assert len(db.executed) == 1  # nothing about the user is taken from the token (its groups aside)
 
 
 def test_a_disabled_user_is_refused():
@@ -201,9 +198,9 @@ def test_the_first_sign_in_creates_the_user_without_a_role_or_a_password():
     db = Db([], [(UID,)])
     assert sso.resolve_user(db, ISSUER, claims(), config()) == UID
     sql, params = db.executed[1]
-    assert sql.startswith("INSERT INTO auth.users (username, display_name, email, oidc_issuer, oidc_subject, role_id)")
-    assert params == ("alice", "Alice A", "a@example.test", ISSUER, "subject-1", None)
-    assert "password" not in sql
+    assert sql.startswith("INSERT INTO auth.users (username, display_name, email, oidc_issuer, oidc_subject)")
+    assert params == ("alice", "Alice A", "a@example.test", ISSUER, "subject-1")
+    assert "password" not in sql and not db.statements("INSERT INTO auth.grants")
 
 
 # --- an account made beforehand for someone's first sign-in ---------------------------------------------------
@@ -270,15 +267,20 @@ def test_an_account_that_stopped_waiting_meanwhile_is_not_taken():
     assert sso.resolve_user(db, ISSUER, claims(email_verified=True), config()) == RID
 
 
-def test_a_new_user_gets_the_default_role_where_no_group_map_decides():
-    db = Db([], [(RID, False)], [(UID,)])
-    sso.resolve_user(db, ISSUER, claims(), config(default_role="Operator"))
+def test_a_new_user_gets_a_grant_of_the_default_role(synced):
+    db = Db([], [(RID, False)], [(UID,)], [])
+    sso.resolve_user(db, ISSUER, claims(groups=["admins"]), config(default_role="Operator"))
     assert db.executed[1][1] == (list(sso.BY_DEFAULT), "Operator")
-    assert db.statements("INSERT INTO auth.users")[0][1][-1] == RID
-    # With a group map the provider's groups decide, including "no role"
-    db = Db([], [(UID,)])
-    sso.resolve_user(db, ISSUER, claims(groups=[]), config(default_role="Operator", group_roles={"admins": "Admin"}))
-    assert db.statements("INSERT INTO auth.users")[0][1][-1] is None
+    ((sql, params),) = db.statements("INSERT INTO auth.grants")
+    assert "'system'" in sql and params == (UID, RID)
+    # The provider's groups still give what the groups following them hold
+    assert synced == [(UID, ["admins"])]
+
+
+def test_a_new_user_made_by_another_sign_in_at_the_same_time_gets_no_second_default_grant():
+    db = Db([], [(RID, False)], Duplicate("users_oidc_issuer_oidc_subject_key"), [(UID,)])
+    assert sso.resolve_user(db, ISSUER, claims(), config(default_role="Operator")) == UID
+    assert not db.statements("INSERT INTO auth.grants")
 
 
 def test_a_default_role_may_hold_only_what_an_operator_holds_and_creating_projects():
@@ -347,11 +349,11 @@ def test_the_required_group_is_checked_before_a_waiting_account_is_looked_for():
     assert db.executed == []
 
 
-def test_the_providers_groups_decide_the_role_of_a_taken_account_too():
-    db = Db([(RID,)], [], [(UID, False)], [(UID,)], [])
+def test_the_providers_groups_are_applied_to_a_taken_account_too(synced):
+    db = Db([], [(UID, False)], [(UID,)])
     token = claims(email_verified=True, groups=["admins"])
-    sso.resolve_user(db, ISSUER, token, config(group_roles={"admins": "Admin"}))
-    assert db.executed[-1][0].startswith("UPDATE auth.users SET role_id = %s") and db.executed[-1][1][0] == RID
+    sso.resolve_user(db, ISSUER, token, config())
+    assert synced == [(UID, ["admins"])] and not db.statements("INSERT INTO auth.grants")
 
 
 def test_an_account_that_was_taken_is_found_by_its_subject_afterwards():
@@ -407,39 +409,10 @@ def test_a_member_of_the_required_group_is_accepted():
     assert sso.resolve_user(db, ISSUER, claims(roles="nemesis-users"), config(required_group="nemesis-users", groups_claim="roles"))  # fmt: skip
 
 
-ROLE_MAP = {"nemesis-admins": "Admin", "nemesis-operators": "Operator"}
-
-
 def test_each_sign_in_sets_the_groups_that_follow_the_identity_provider(synced):
     db = Db([(UID, False)])
     assert sso.resolve_user(db, ISSUER, claims(groups=["red-team", "blue"]), config()) == UID
     assert synced == [(UID, ["red-team", "blue"])]
-
-
-def test_the_role_comes_from_the_first_matching_entry_of_the_map():
-    db = Db([(RID,)], [(UID, False)], [])
-    token = claims(groups=["nemesis-operators", "nemesis-admins"])
-    sso.resolve_user(db, ISSUER, token, config(group_roles=ROLE_MAP))
-    assert db.executed[0] == ("SELECT id FROM auth.roles WHERE name = %s AND kind = 'system'", ("Admin",))
-    assert db.executed[2][0].startswith("UPDATE auth.users SET role_id = %s") and db.executed[2][1][:2] == (RID, UID)
-
-
-def test_with_a_role_map_a_user_in_no_mapped_group_loses_their_role():
-    db = Db([(UID, False)], [])
-    sso.resolve_user(db, ISSUER, claims(groups=["something-else"]), config(group_roles=ROLE_MAP))
-    assert db.executed[1][1][:2] == (None, UID)
-
-
-def test_a_new_user_gets_the_mapped_role():
-    db = Db([(RID,)], [], [(UID,)])
-    sso.resolve_user(db, ISSUER, claims(groups=["nemesis-operators"]), config(group_roles=ROLE_MAP))
-    assert db.statements("INSERT INTO auth.users")[0][1][-1] == RID
-
-
-def test_a_role_map_naming_an_unknown_role_refuses_the_sign_in():
-    with pytest.raises(sso.SsoDenied) as e:
-        sso.resolve_user(Db([]), ISSUER, claims(groups=["nemesis-admins"]), config(group_roles={"nemesis-admins": "Admn"}))  # fmt: skip
-    assert e.value.reason == "config" and "Admn" in str(e.value)
 
 
 # --- complete and redeem -------------------------------------------------------------------------------------
@@ -513,7 +486,6 @@ def flow(monkeypatch):
         oidc_display_name="Example ID",
         oidc_scopes="openid profile email",
         oidc_groups_claim="groups",
-        group_roles={},
         oidc_required_group="",
         oidc_auto_provision=True,
         oidc_default_role="",
@@ -713,28 +685,26 @@ def test_an_unusable_provider_is_logged_and_does_not_stop_the_start(monkeypatch)
     assert "OIDC_ISSUER_URL" in log.exception.call_args.args[0]
 
 
-def test_config_problems_name_every_role_a_sign_in_would_be_refused_for():
-    db = Db([("system",)], [("project",)], [])
-    problems = sso.config_problems(db, config(group_roles={"a": "Admin", "b": "Operator", "c": "Nope", "d": "Admin"}))
-    assert len(problems) == 2
-    assert "'Operator'" in problems[0] and "project role" in problems[0]
-    assert "'Nope'" in problems[1] and "not a role" in problems[1]
-    # The default role is checked as a sign-in checks it (unused while a group map decides)
+def test_config_problems_name_a_default_role_a_sign_in_would_be_refused_for():
+    assert sso.config_problems(Db(), config()) == []
+    assert "doesn't exist" in sso.config_problems(Db([]), config(default_role="Nope"))[0]
+    # Checked as a sign-in checks it
     db = Db([(RID, True)])
     (problem,) = sso.config_problems(db, config(default_role="Admin"))
     assert "OIDC_DEFAULT_ROLE" in problem
     assert sso.config_problems(Db([(RID, False)]), config(default_role="Operator")) == []
 
 
-def test_the_development_identity_providers_group_map_names_seeded_system_roles():
+def test_the_development_identity_providers_default_role_is_a_seeded_role_a_default_may_be():
     """compose.dev-idp.yaml must keep working as the seeded roles change."""
-    import json
     from pathlib import Path
 
     import yaml
     from common.auth.roles import SYSTEM_ROLES
 
     overlay = yaml.safe_load((Path(__file__).parents[3] / "compose.dev-idp.yaml").read_text())
-    setting = next(e for e in overlay["services"]["web-api"]["environment"] if e.startswith("OIDC_GROUP_ROLE_MAP="))
-    roles = json.loads(setting.split("=", 1)[1]).values()
-    assert set(roles) <= {r.name for r in SYSTEM_ROLES}
+    environment = overlay["services"]["web-api"]["environment"]
+    assert not [e for e in environment if e.startswith("OIDC_GROUP_ROLE_MAP=")]
+    role = next(e for e in environment if e.startswith("OIDC_DEFAULT_ROLE=")).split("=", 1)[1]
+    seeded = {r.name: {p.value for p in r.permissions} for r in SYSTEM_ROLES}
+    assert seeded[role] <= set(sso.BY_DEFAULT)

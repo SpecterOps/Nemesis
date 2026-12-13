@@ -1,0 +1,29 @@
+# A built-in agent definition (agents/definitions.py AgentDefinition; builtin/README.md). An unedited row in
+# agent_definitions takes this file at every start; an edited one is kept.
+display_name: Text Summarizer
+description: Creates concise summaries of text content using LLM analysis
+run_permission: assistants:RunAnalysis
+input_kind: object_id
+input_builder: file_text
+output_schema:
+  type: object
+  x-nemesis-output-type: SummaryResponse
+output_handler: transform
+transform_type: text_summary
+transform_title: Text Summary
+# A text longer than one piece is summarized piece by piece, then the summaries combined (one call for any text that
+# fits in a piece, as before)
+chunking:
+  mode: map_reduce
+  chunk_chars: 400000
+limits:
+  max_requests: 8
+  timeout_seconds: 900
+triggers:
+  - type: manual
+system_prompt: |-
+  You are a document summarization assistant. Create a concise but thorough summary of the provided text. Focus on key points and main ideas. Include section headers to organize the summary. Use markdown formatting.
+prompt_template: |-
+  Please summarize this text:
+
+  {content}
