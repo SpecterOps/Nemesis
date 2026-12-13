@@ -80,10 +80,15 @@ async def test_every_query_calls_an_alerting_function(pool):
     pool.fetchval.return_value = True
     await database.read_alert_settings()
     await database.pending_feedback(5)
-    await database.mark_feedback_sent(ALPHA)
-    await database.claim_triaged_findings(5)
-    sql = [call.args[0] for mock in (pool.fetchrow, pool.fetch, pool.fetchval) for call in mock.await_args_list]
-    assert len(sql) == 4 and all("alerting." in s for s in sql)
+    await database.claim_feedback(ALPHA, ALPHA)
+    await database.finish_feedback(ALPHA, ALPHA, True)
+    await database.pending_triaged_findings(5)
+    sql = [
+        call.args[0]
+        for mock in (pool.fetchrow, pool.fetch, pool.fetchval, pool.execute)
+        for call in mock.await_args_list
+    ]
+    assert len(sql) == 5 and all("alerting." in s for s in sql)
 
 
 @pytest.mark.asyncio

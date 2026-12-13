@@ -42,7 +42,8 @@ def feedback_round(monkeypatch):
     mark = AsyncMock(return_value=True)
     monkeypatch.setattr(service, "pending_feedback", AsyncMock(return_value=[FEEDBACK]))
     monkeypatch.setattr(service, "read_project_name", AsyncMock(return_value="op-blue"))
-    monkeypatch.setattr(service, "mark_feedback_sent", mark)
+    monkeypatch.setattr(service, "claim_feedback", AsyncMock(return_value=True))
+    monkeypatch.setattr(service, "finish_feedback", mark)
     return mark
 
 
@@ -55,9 +56,9 @@ async def test_feedback_is_marked_handled_unless_sending_failed(monkeypatch, fee
     await service.send_pending_feedback()
     alert = send.await_args.args[0]
     assert alert.tag == "feedback" and "*project:* op-blue" in alert.body and "*user*: alice" in alert.body
-    assert feedback_round.await_count == (1 if marked else 0)
-    if marked:
-        assert feedback_round.await_args.args == (OBJECT_ID,)
+    feedback_round.assert_awaited_once()
+    assert feedback_round.await_args.args[0] == OBJECT_ID
+    assert feedback_round.await_args.args[2] is marked
 
 
 @pytest.mark.asyncio
@@ -70,7 +71,9 @@ async def test_a_failed_mark_does_not_stop_the_round(monkeypatch, feedback_round
 @pytest.mark.asyncio
 async def test_triage_values_not_asked_for_send_nothing(monkeypatch):
     send = AsyncMock(return_value="sent")
-    monkeypatch.setattr(service, "claim_triaged_findings", AsyncMock(return_value=[triage(value="false_positive")]))
+    monkeypatch.setattr(service, "claim_finding_alert", AsyncMock(return_value=True))
+    monkeypatch.setattr(service, "finish_finding_alert", AsyncMock())
+    monkeypatch.setattr(service, "pending_triaged_findings", AsyncMock(return_value=[triage(value="false_positive")]))
     monkeypatch.setattr(service, "send_alert_with_retries", send)
     monkeypatch.setattr(service, "alert_settings", {"llm_triage_values_to_alert": ["true_positive"]})
     await service.send_triaged_findings()

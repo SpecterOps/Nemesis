@@ -122,15 +122,6 @@ async def test_the_database_is_asked_through_the_alerting_function(monkeypatch, 
 # --- once per finding ---
 
 
-def test_released_findings_claim_once_and_stay_bounded():
-    released = finding_alerts.ReleasedFindings(size=2)
-    assert released.claim(1) is True
-    assert released.claim(1) is False
-    released.claim(2)
-    released.claim(3)  # the oldest (1) is dropped
-    assert released.claim(1) is True and released.claim(3) is False
-
-
 # --- the handler ---
 
 
@@ -142,7 +133,18 @@ class TestHandleFindingTriageCancelled:
         monkeypatch.setattr(alerting_main, "send_alert_with_retries", self.send)
         monkeypatch.setattr(alerting_main, "nemesis_url", URL)
         monkeypatch.setattr(alerting_main, "settings_loaded", _loaded())
-        monkeypatch.setattr(alerting_main, "released_findings", finding_alerts.ReleasedFindings())
+        self.finish = AsyncMock()
+        queued = set()
+
+        async def enqueue(finding_id, payload):
+            if finding_id in queued:
+                return False
+            queued.add(finding_id)
+            return True
+
+        monkeypatch.setattr(alerting_main, "enqueue_finding_alert", enqueue)
+        monkeypatch.setattr(alerting_main, "claim_finding_alert", AsyncMock(return_value=True))
+        monkeypatch.setattr(alerting_main, "finish_finding_alert", self.finish)
         monkeypatch.setattr(finding_alerts, "untriaged_finding", self.read)
 
     @pytest.mark.asyncio
@@ -199,11 +201,25 @@ class TestHandleFindingTriageCancelled:
         assert self.send.await_count == 1
 
     @pytest.mark.asyncio
-    async def test_a_failed_delivery_is_not_retried_by_the_message(self):
+    async def test_a_failed_delivery_is_retried_from_the_durable_queue(self, monkeypatch):
         self.send.return_value = "failed"  # send_alert_with_retries has already retried
         assert await alerting_main.handle_finding_triage_cancelled(_event()) == {}
         await alerting_main.handle_finding_triage_cancelled(_event())
         assert self.send.await_count == 1
+        assert self.finish.await_args.args[2:] == ("failed", None)
+        self.send.return_value = "sent"
+        monkeypatch.setattr(
+            alerting_main,
+            "pending_finding_alerts",
+            AsyncMock(
+                return_value=[
+                    {"finding_id": 42, "project_id": PROJECT_ID, "payload": {"cancelled": True}},
+                ]
+            ),
+        )
+        await alerting_main.send_pending_finding_alerts()
+        assert self.send.await_count == 2
+        assert self.finish.await_args.args[2:] == ("sent", None)
 
 
 def test_the_topic_is_subscribed_on_the_alerting_component():

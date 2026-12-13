@@ -2,14 +2,19 @@ import asyncio
 import re
 from contextlib import asynccontextmanager
 from typing import Any
+from uuid import uuid4
 
 import apprise
 from alerting.database import (
-    alerts_on,
-    claim_triaged_findings,
+    claim_feedback,
+    claim_finding_alert,
     close_pool,
-    mark_feedback_sent,
+    enqueue_finding_alert,
+    finish_feedback,
+    finish_finding_alert,
     pending_feedback,
+    pending_finding_alerts,
+    pending_triaged_findings,
     read_alert_destination,
     read_alert_settings,
     read_project_name,
@@ -17,7 +22,6 @@ from alerting.database import (
 from alerting.finding_alerts import (
     LLM_STATUS_TTL_SECONDS,
     TRIAGE_CANCELLED_NOTE,
-    ReleasedFindings,
     build_finding_alert,
     build_triage_alert,
     is_llm_enabled,
@@ -82,6 +86,7 @@ nemesis_url = get_settings().nemesis_url  # ends with "/"
 # feedback or triage entries one round takes
 FEEDBACK_POLL_SECONDS = 5.0
 TRIAGE_POLL_SECONDS = 5.0
+DELIVERY_TIMEOUT_SECONDS = 540.0  # Finish before the ten-minute database lease expires.
 SETTINGS_POLL_SECONDS = 10.0
 POLL_BATCH = 50
 SETTINGS_DEFAULTS = dict(alert_settings)
@@ -178,6 +183,7 @@ async def start_background_services() -> None:
         settings_loaded.set()
     _start_background(poll_alert_settings())
     _start_background(poll_feedback())
+    _start_background(poll_finding_alerts())
     logger.info("Watching the alert settings and file feedback")
     if llm_deployed():
         _start_background(watch_llm_availability())
@@ -186,16 +192,11 @@ async def start_background_services() -> None:
 
 
 async def watch_llm_availability() -> None:
-    """Track whether the agents service is up; start the triage poller once it is (also when it starts later)."""
+    """Track whether to hold new finding alerts for automated triage."""
     global llm_enabled
-    triage_started = False
     while True:
         try:
             llm_enabled = await is_llm_enabled()
-            if llm_enabled and not triage_started:
-                _start_background(poll_triaged_findings())
-                triage_started = True
-                logger.info("Watching LLM triage results")
         except Exception:
             logger.exception(message="Error checking LLM availability")
         await asyncio.sleep(LLM_STATUS_TTL_SECONDS)
@@ -256,18 +257,23 @@ async def send_pending_feedback() -> None:
     whose alerts are on). Feedback sent, or filtered out by the alert settings, is marked handled; feedback that could
     not be sent is tried again next round."""
     for feedback in await pending_feedback(POLL_BATCH):
-        body = build_feedback_message(feedback, nemesis_url, await read_project_name(feedback["project_id"]))
-        logger.info("Nemesis feedback")
-        result = await send_alert_with_retries(
-            Alert(title="Nemesis Feedback", body=body, tag="feedback", service="feedback")
-        )
-        if result == "failed":
-            logger.error("Failed to send feedback notification through Apprise after retries")
+        object_id = feedback["object_id"]
+        token = uuid4()
+        if not await claim_feedback(object_id, token):
             continue
+        result = "failed"
         try:
-            await mark_feedback_sent(feedback["object_id"])
-        except Exception as e:
-            logger.exception("Failed to update alert_sent status", error=type(e).__name__)
+            body = build_feedback_message(feedback, nemesis_url, await read_project_name(feedback["project_id"]))
+            async with asyncio.timeout(DELIVERY_TIMEOUT_SECONDS):
+                result = await send_alert_with_retries(
+                    Alert(title="Nemesis Feedback", body=body, tag="feedback", service="feedback")
+                )
+        except Exception:
+            logger.exception("Failed to send feedback alert")
+        try:
+            await finish_feedback(object_id, token, result != "failed")
+        except Exception:
+            logger.exception("Failed to record feedback alert delivery")
 
 
 async def poll_feedback() -> None:
@@ -280,36 +286,55 @@ async def poll_feedback() -> None:
         await asyncio.sleep(FEEDBACK_POLL_SECONDS)
 
 
+async def deliver_finding(
+    finding_id: int, project_id: object, alert: Alert | None, *, triage_id: int | None = None
+) -> None:
+    """Deliver one eligible candidate under a finding-level claim, or consume a filtered candidate."""
+    token = uuid4()
+    if not await claim_finding_alert(finding_id, token):
+        return
+    result = "failed"
+    try:
+        async with asyncio.timeout(DELIVERY_TIMEOUT_SECONDS):
+            result = "filtered" if alert is None else await send_alert_with_retries(alert, project_id=project_id)
+    except Exception:
+        logger.exception("Finding alert delivery failed", finding_id=finding_id)
+    await finish_finding_alert(finding_id, token, result, triage_id)
+
+
 async def send_triaged_findings() -> None:
-    """One round: claims the new LLM triage results (each once) and alerts on those whose triage value the alert
-    settings ask for (the database hands over only those of projects whose alerts are on)."""
-    for triage in await claim_triaged_findings(POLL_BATCH):
-        triage_value = triage["value"]
-        llm_triage_values = alert_settings.get("llm_triage_values_to_alert", ["true_positive"])
-        if triage_value not in llm_triage_values:
-            logger.debug(
-                f"Skipping alert for finding - triage value '{triage_value}' not in configured list",
-                finding_id=triage["finding_id"],
-                configured_values=llm_triage_values,
-            )
-            continue
-        logger.info(
-            "Processing LLM-triaged finding alert",
-            finding_id=triage["finding_id"],
-            triage_value=triage_value,
-            category=triage["category"],
-            severity=triage["severity"],
+    """Look for new automated triage, from an agent or MCP, and claim each finding before sending."""
+    for triage in await pending_triaged_findings(POLL_BATCH):
+        allowed = triage["value"] in alert_settings.get("llm_triage_values_to_alert", ["true_positive"])
+        await deliver_finding(
+            triage["finding_id"],
+            triage["project_id"],
+            build_triage_alert(triage, nemesis_url) if allowed else None,
+            triage_id=triage["triage_id"],
         )
-        await send_alert_with_retries(build_triage_alert(triage, nemesis_url), project_id=triage["project_id"])
 
 
-async def poll_triaged_findings() -> None:
-    """Sends the alerts for LLM-triaged findings, looking for new triage results every TRIAGE_POLL_SECONDS."""
+async def send_pending_finding_alerts() -> None:
+    for item in await pending_finding_alerts(POLL_BATCH):
+        payload = item["payload"]
+        finding_id = item["finding_id"]
+        project_id = item["project_id"]
+        if payload["cancelled"]:
+            finding, _ = await load_untriaged_finding(finding_id)
+            alert = build_finding_alert(finding, nemesis_url, note=TRIAGE_CANCELLED_NOTE) if finding else None
+        else:
+            alert = build_finding_alert(FindingAlert.model_validate(payload["finding"]), nemesis_url)
+        await deliver_finding(finding_id, project_id, alert)
+
+
+async def poll_finding_alerts() -> None:
+    """Send queued finding messages and automated triage, including retries after a restart."""
     while True:
-        try:
-            await send_triaged_findings()
-        except Exception:
-            logger.exception(message="Error sending LLM triage alerts")
+        for send in (send_pending_finding_alerts, send_triaged_findings):
+            try:
+                await send()
+            except Exception:
+                logger.exception("Error processing pending finding alerts")
         await asyncio.sleep(TRIAGE_POLL_SECONDS)
 
 
@@ -523,26 +548,20 @@ async def handle_finding_alert(event: CloudEvent[FindingAlert]):
     """Handler for new findings: alert on them, unless LLM triage handles the finding (it alerts after triage)."""
     finding = event.data
     try:
-        if not await alerts_on(finding.project_id):
-            logger.debug("Alerts are off for the finding's project", finding_id=finding.finding_id)
-            return {}
         await wait_for_settings()
         if await left_to_llm_triage(finding):
             logger.debug("Leaving finding to LLM triage", finding_id=finding.finding_id, category=str(finding.category))
             return {}
 
-        result = await send_alert_with_retries(build_finding_alert(finding, nemesis_url), project_id=finding.project_id)
-        if result == "failed":
-            logger.error("Finding alert could not be delivered after maximum retries", finding_id=finding.finding_id)
+        if await enqueue_finding_alert(
+            finding.finding_id, {"finding": finding.model_dump(mode="json"), "cancelled": False}
+        ):
+            await deliver_finding(finding.finding_id, finding.project_id, build_finding_alert(finding, nemesis_url))
         return {}
 
     except Exception:
         logger.exception(message="Error processing finding alert event", finding_id=finding.finding_id)
         raise
-
-
-# The findings whose held alert a cancelled triage run released (a duplicate message sends nothing)
-released_findings = ReleasedFindings()
 
 
 async def handle_finding_triage_cancelled(event: CloudEvent[FindingTriageCancelled]):
@@ -559,13 +578,10 @@ async def handle_finding_triage_cancelled(event: CloudEvent[FindingTriageCancell
     if finding is None:
         logger.info("No alert for a finding whose triage was cancelled", finding_id=finding_id, reason=why)
         return {}
-    if not released_findings.claim(finding_id):
-        return {}
-    result = await send_alert_with_retries(
-        build_finding_alert(finding, nemesis_url, note=TRIAGE_CANCELLED_NOTE), project_id=finding.project_id
-    )
-    if result == "failed":
-        logger.error("Finding alert could not be delivered after maximum retries", finding_id=finding_id)
+    if await enqueue_finding_alert(finding_id, {"cancelled": True}):
+        await deliver_finding(
+            finding_id, finding.project_id, build_finding_alert(finding, nemesis_url, note=TRIAGE_CANCELLED_NOTE)
+        )
     return {}
 
 

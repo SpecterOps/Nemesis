@@ -202,7 +202,9 @@ async def test_triaged_finding_routes_the_alert_by_its_project(monkeypatch):
         "project_id": PROJECT_ID,
     }
     send = AsyncMock(return_value="sent")
-    monkeypatch.setattr(service, "claim_triaged_findings", AsyncMock(return_value=[triage]))
+    monkeypatch.setattr(service, "claim_finding_alert", AsyncMock(return_value=True))
+    monkeypatch.setattr(service, "finish_finding_alert", AsyncMock())
+    monkeypatch.setattr(service, "pending_triaged_findings", AsyncMock(return_value=[triage]))
     monkeypatch.setattr(service, "send_alert_with_retries", send)
     monkeypatch.setattr(service, "alert_settings", {"llm_triage_values_to_alert": ["true_positive"]})
     await service.send_triaged_findings()

@@ -30,6 +30,10 @@ Here alerting can be enabled/disabled, and specific filters can be used to only 
 
 If [LLM Agents](./agents.md) are enabled, the **LLM Triage Values to Alert On** will allow you to filter on whether findings were true positives or not. A finding's alert then waits for its LLM triage (except the categories triage skips, which alert at once). If someone cancels that triage run, the finding stays untriaged and its alert is sent at once as an untriaged finding, with the note "LLM triage was cancelled", so a cancel never swallows an alert ([Finding Validator](./agents.md#finding-validator)).
 
+MCP `triage_finding` uses the same alert filters as automated agent triage, including when no agent service is running. A successful finding alert consumes the delivery for that finding, including when a later run changes its verdict. A filtered triage entry leaves the finding eligible for a later alert.
+
+Alerting records its delivery claims in PostgreSQL. A failed finding or file-feedback delivery returns to the queue for retry. After a worker crashes, another worker can retry once the claim expires. If a destination accepts an alert just before the worker loses its connection or crashes, the destination can receive a duplicate on retry.
+
 ## Project alert destinations
 
 Deployment administrators choose the providers project managers can configure. The default provider list is empty.

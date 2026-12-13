@@ -8,7 +8,9 @@ database and never reach this service.
 """
 
 import asyncio
+import json
 from typing import Any
+from uuid import UUID
 
 import asyncpg
 from alerting.settings import AlertingDbSettings
@@ -93,15 +95,39 @@ async def pending_feedback(limit: int) -> list[dict[str, Any]]:
     return [dict(row) for row in rows]
 
 
-async def mark_feedback_sent(object_id: object) -> bool:
-    """Marks the feedback on file OBJECT_ID alerted on; False when none was pending."""
-    return bool(await (await _get_pool()).fetchval("SELECT alerting.mark_feedback_sent($1)", object_id))
+async def claim_feedback(object_id: UUID, token: UUID) -> bool:
+    return bool(await (await _get_pool()).fetchval("SELECT alerting.claim_feedback($1, $2)", object_id, token))
 
 
-async def claim_triaged_findings(limit: int) -> list[dict[str, Any]]:
-    """Claims LLM triage entries not alerted on yet (at most LIMIT, each claimed once) and returns those of projects
-    whose alerts are on, with what their alerts say of the finding."""
-    rows = await (await _get_pool()).fetch("SELECT * FROM alerting.claim_triaged_findings($1)", limit)
+async def finish_feedback(object_id: UUID, token: UUID, handled: bool) -> None:
+    await (await _get_pool()).execute("SELECT alerting.finish_feedback($1, $2, $3)", object_id, token, handled)
+
+
+async def enqueue_finding_alert(finding_id: int, payload: dict[str, Any]) -> bool:
+    return bool(
+        await (await _get_pool()).fetchval(
+            "SELECT alerting.enqueue_finding_alert($1, $2)", finding_id, json.dumps(payload)
+        )
+    )
+
+
+async def pending_finding_alerts(limit: int) -> list[dict[str, Any]]:
+    rows = await (await _get_pool()).fetch("SELECT * FROM alerting.pending_finding_alerts($1)", limit)
+    return [dict(row) | {"payload": json.loads(row["payload"])} for row in rows]
+
+
+async def claim_finding_alert(finding_id: int, token: UUID) -> bool:
+    return bool(await (await _get_pool()).fetchval("SELECT alerting.claim_finding_alert($1, $2)", finding_id, token))
+
+
+async def finish_finding_alert(finding_id: int, token: UUID, outcome: str, triage_id: int | None) -> None:
+    await (await _get_pool()).execute(
+        "SELECT alerting.finish_finding_alert($1, $2, $3, $4)", finding_id, token, outcome, triage_id
+    )
+
+
+async def pending_triaged_findings(limit: int) -> list[dict[str, Any]]:
+    rows = await (await _get_pool()).fetch("SELECT * FROM alerting.pending_triaged_findings($1)", limit)
     return [dict(row) for row in rows]
 
 

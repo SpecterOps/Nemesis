@@ -283,7 +283,7 @@ CREATE TABLE IF NOT EXISTS findings_triage_history (
     -- agent). Kept as long as the entry is: an action an entry points at can't be deleted
     action_id BIGINT REFERENCES mcp_actions(id),
     -- When alerting claimed this LLM triage (automated) entry to alert on it, so each is alerted once
-    -- (alerting.claim_triaged_findings below)
+    -- (alerting.pending_triaged_findings below)
     alerted_at TIMESTAMP WITH TIME ZONE
 );
 CREATE INDEX IF NOT EXISTS idx_findings_triage_history_unalerted ON findings_triage_history (id)
@@ -2306,12 +2306,86 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
     FROM alert_settings s WHERE s.id = 1
 $$;
 
--- File feedback not alerted on yet, oldest first, at most MAX_ROWS
+-- All finding deliveries share this row. The finding owns its delivery state and deletes it on expunge.
+CREATE TABLE IF NOT EXISTS alerting.finding_alerts (
+    finding_id bigint PRIMARY KEY REFERENCES findings(finding_id) ON DELETE CASCADE,
+    pending_alert jsonb,
+    delivered_at timestamptz,
+    claim uuid,
+    claim_until timestamptz,
+    retry_at timestamptz NOT NULL DEFAULT '-infinity'
+);
+REVOKE ALL ON alerting.finding_alerts FROM PUBLIC, nemesis_alerting;
+
+-- Queue redeliverable messages before acknowledging Dapr. The project's ID always comes from the finding.
+CREATE OR REPLACE FUNCTION alerting.enqueue_finding_alert(fid bigint, payload jsonb) RETURNS boolean
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+    WITH enqueued AS (
+        INSERT INTO alerting.finding_alerts (finding_id, pending_alert)
+        SELECT f.finding_id, payload FROM findings f
+        WHERE f.finding_id = fid AND alerting.alerts_on(f.project_id)
+        ON CONFLICT (finding_id) DO UPDATE SET pending_alert = EXCLUDED.pending_alert
+        WHERE finding_alerts.delivered_at IS NULL AND finding_alerts.pending_alert IS NULL
+        RETURNING 1
+    )
+    SELECT EXISTS (SELECT FROM enqueued)
+$$;
+
+CREATE OR REPLACE FUNCTION alerting.pending_finding_alerts(max_rows integer)
+RETURNS TABLE (finding_id bigint, project_id uuid, payload jsonb)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+    SELECT a.finding_id, f.project_id, a.pending_alert
+    FROM alerting.finding_alerts a JOIN findings f USING (finding_id)
+    WHERE a.pending_alert IS NOT NULL AND a.delivered_at IS NULL
+      AND (a.claim_until IS NULL OR a.claim_until <= now()) AND a.retry_at <= now()
+      AND alerting.alerts_on(f.project_id)
+    ORDER BY a.retry_at, a.finding_id LIMIT max_rows
+$$;
+
+CREATE OR REPLACE FUNCTION alerting.claim_finding_alert(fid bigint, token uuid) RETURNS boolean
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+    WITH claimed AS (
+        INSERT INTO alerting.finding_alerts (finding_id, claim, claim_until)
+        SELECT f.finding_id, token, now() + interval '10 minutes' FROM findings f
+        WHERE f.finding_id = fid AND alerting.alerts_on(f.project_id)
+        ON CONFLICT (finding_id) DO UPDATE SET claim = EXCLUDED.claim, claim_until = EXCLUDED.claim_until
+        WHERE finding_alerts.delivered_at IS NULL AND finding_alerts.retry_at <= now()
+          AND (finding_alerts.claim_until IS NULL OR finding_alerts.claim_until <= now())
+        RETURNING 1
+    )
+    SELECT EXISTS (SELECT FROM claimed)
+$$;
+
+-- Fencing prevents an expired claim from marking a different worker's attempt complete.
+CREATE OR REPLACE FUNCTION alerting.finish_finding_alert(fid bigint, token uuid, outcome text, triage bigint)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+BEGIN
+    UPDATE alerting.finding_alerts
+    SET delivered_at = CASE WHEN outcome = 'sent' THEN now() ELSE delivered_at END,
+        pending_alert = CASE WHEN outcome = 'sent' OR (outcome = 'filtered' AND triage IS NULL)
+                             THEN NULL ELSE pending_alert END,
+        retry_at = CASE WHEN outcome = 'failed' THEN now() + interval '30 seconds' ELSE '-infinity'::timestamptz END,
+        claim = NULL, claim_until = NULL
+    WHERE finding_id = fid AND claim = token;
+    IF FOUND AND triage IS NOT NULL AND outcome IN ('sent', 'filtered') THEN
+        UPDATE findings_triage_history SET alerted_at = now() WHERE id = triage AND finding_id = fid;
+    END IF;
+END
+$$;
+
+CREATE TABLE IF NOT EXISTS alerting.feedback_claims (
+    object_id uuid PRIMARY KEY REFERENCES files_feedback(object_id) ON DELETE CASCADE,
+    claim uuid,
+    claim_until timestamptz,
+    retry_at timestamptz NOT NULL DEFAULT '-infinity'
+);
+REVOKE ALL ON alerting.feedback_claims FROM PUBLIC, nemesis_alerting;
+
+-- Feedback is claimed just before sending. A failed send backs off and a crashed worker's claim expires.
 CREATE OR REPLACE FUNCTION alerting.pending_feedback(max_rows integer)
 RETURNS TABLE (object_id uuid, project_id uuid, username text, missing_parser boolean, missing_file_viewer boolean,
                sensitive_info_not_detected boolean)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
-#variable_conflict use_column
 BEGIN
     UPDATE files_feedback ff SET alert_sent = true
     FROM projects pr
@@ -2320,46 +2394,60 @@ BEGIN
     RETURN QUERY
         SELECT ff.object_id, ff.project_id, ff.username::text, ff.missing_parser, ff.missing_file_viewer,
                ff.sensitive_info_not_detected
-        FROM files_feedback ff
+        FROM files_feedback ff LEFT JOIN alerting.feedback_claims c USING (object_id)
         WHERE ff.alert_sent = false AND alerting.alerts_on(ff.project_id)
+          AND (c.retry_at IS NULL OR c.retry_at <= now())
+          AND (c.claim_until IS NULL OR c.claim_until <= now())
         ORDER BY ff."timestamp", ff.object_id
         LIMIT max_rows;
 END
 $$;
 
--- Marks the feedback on file OBJECT alerted on; false when there was none pending
-CREATE OR REPLACE FUNCTION alerting.mark_feedback_sent(object uuid) RETURNS boolean
+CREATE OR REPLACE FUNCTION alerting.claim_feedback(object uuid, token uuid) RETURNS boolean
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+    WITH claimed AS (
+        INSERT INTO alerting.feedback_claims (object_id, claim, claim_until)
+        SELECT ff.object_id, token, now() + interval '10 minutes' FROM files_feedback ff
+        WHERE ff.object_id = object AND ff.alert_sent = false AND alerting.alerts_on(ff.project_id)
+        ON CONFLICT (object_id) DO UPDATE SET claim = EXCLUDED.claim, claim_until = EXCLUDED.claim_until
+        WHERE feedback_claims.retry_at <= now()
+          AND (feedback_claims.claim_until IS NULL OR feedback_claims.claim_until <= now())
+        RETURNING 1
+    )
+    SELECT EXISTS (SELECT FROM claimed)
+$$;
+
+CREATE OR REPLACE FUNCTION alerting.finish_feedback(object uuid, token uuid, handled boolean) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
 BEGIN
-    UPDATE files_feedback ff SET alert_sent = true
-    WHERE ff.object_id = object AND ff.alert_sent = false AND alerting.alerts_on(ff.project_id);
-    RETURN FOUND;
+    UPDATE alerting.feedback_claims c SET claim = NULL, claim_until = NULL,
+        retry_at = CASE WHEN handled THEN 'infinity'::timestamptz ELSE now() + interval '30 seconds' END
+    WHERE c.object_id = object AND c.claim = token;
+    IF FOUND AND handled THEN
+        UPDATE files_feedback ff SET alert_sent = true WHERE ff.object_id = object;
+    END IF;
 END
 $$;
 
--- Claims LLM triage entries not alerted on yet, oldest first, at most MAX_ROWS (each is claimed once, by one
--- caller), and returns those of projects whose alerts may go out, with what the alert says of the finding
-CREATE OR REPLACE FUNCTION alerting.claim_triaged_findings(max_rows integer)
+-- Automated triage from all sources uses the same filters and the same finding-level delivery claim.
+CREATE OR REPLACE FUNCTION alerting.pending_triaged_findings(max_rows integer)
 RETURNS TABLE (triage_id bigint, finding_id bigint, value text, confidence real, finding_name text,
                object_id uuid, category text, severity integer, origin_name text, file_path text, project_id uuid)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
-#variable_conflict use_column
 BEGIN
+    UPDATE findings_triage_history h SET alerted_at = now()
+    FROM projects pr
+    WHERE h.automated AND h.alerted_at IS NULL AND pr.id = h.project_id AND pr.state = 'active'
+      AND NOT alerting.alerts_on(h.project_id);
     RETURN QUERY
-        WITH claimed AS (
-            UPDATE findings_triage_history h SET alerted_at = now()
-            WHERE h.id IN (
-                SELECT h2.id FROM findings_triage_history h2 JOIN projects pr ON pr.id = h2.project_id
-                WHERE h2.automated AND h2.alerted_at IS NULL AND pr.state = 'active'
-                ORDER BY h2.id
-                LIMIT max_rows
-                FOR UPDATE OF h2 SKIP LOCKED)
-            RETURNING h.id, h.finding_id, h.value, h.confidence, h.project_id)
-        SELECT c.id, c.finding_id, c.value::text, c.confidence, f.finding_name::text, f.object_id,
-               f.category::text, f.severity, f.origin_name::text, f.file_path, c.project_id
-        FROM claimed c JOIN findings f ON f.finding_id = c.finding_id
-        WHERE alerting.alerts_on(c.project_id)
-        ORDER BY c.id;
+        SELECT h.id, h.finding_id, h.value::text, h.confidence, f.finding_name::text, f.object_id,
+               f.category::text, f.severity, f.origin_name::text, f.file_path, f.project_id
+        FROM findings_triage_history h JOIN findings f ON f.finding_id = h.finding_id
+        LEFT JOIN alerting.finding_alerts a ON a.finding_id = h.finding_id
+        WHERE h.automated AND h.alerted_at IS NULL AND alerting.alerts_on(h.project_id)
+          AND a.delivered_at IS NULL AND (a.claim_until IS NULL OR a.claim_until <= now())
+          AND (a.retry_at IS NULL OR a.retry_at <= now())
+        ORDER BY h.id LIMIT max_rows;
 END
 $$;
 

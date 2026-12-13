@@ -6,6 +6,7 @@ libs/file_enrichment_modules/tests/test_chromium_upserts_keep_decrypted_postgres
 nemesis_alerting's password and log in as it.
 """
 
+import asyncio
 import json
 import os
 import re
@@ -81,6 +82,16 @@ async def db():
     await role.close()
     await owner.execute("SET session_replication_role = replica")  # no fence: a test closes a project
     await owner.execute("UPDATE findings SET triage_id = NULL WHERE project_id = ANY($1::uuid[])", [on, off])
+    await owner.execute(
+        "DELETE FROM alerting.finding_alerts WHERE finding_id IN "
+        "(SELECT finding_id FROM findings WHERE project_id = ANY($1::uuid[]))",
+        [on, off],
+    )
+    await owner.execute(
+        "DELETE FROM alerting.feedback_claims WHERE object_id IN "
+        "(SELECT object_id FROM files_feedback WHERE project_id = ANY($1::uuid[]))",
+        [on, off],
+    )
     for table in ("findings_triage_history", "findings", "files_feedback", "files_enriched", "auth.project_tools"):
         await owner.execute(f"DELETE FROM {table} WHERE project_id = ANY($1::uuid[])", [on, off])  # noqa: S608
     await owner.execute("DELETE FROM projects WHERE id = ANY($1::uuid[])", [on, off])
@@ -91,7 +102,15 @@ async def db():
 @pytest.mark.asyncio
 async def test_the_role_reads_no_table(db):
     _, role, _, _ = db
-    for table in ("projects", "alert_settings", "findings", "files_feedback", "auth.project_alert_destinations"):
+    for table in (
+        "projects",
+        "alert_settings",
+        "findings",
+        "files_feedback",
+        "auth.project_alert_destinations",
+        "alerting.finding_alerts",
+        "alerting.feedback_claims",
+    ):
         with pytest.raises(asyncpg.InsufficientPrivilegeError):
             await role.fetch(f"SELECT * FROM {table} LIMIT 1")  # noqa: S608
 
@@ -111,18 +130,27 @@ async def test_only_projects_with_alerts_on_are_handed_over(db):
     assert [r["project_id"] for r in feedback] == [on]
     # The other project's feedback is handled: never sent, never handed over
     assert await owner.fetchval("SELECT alert_sent FROM files_feedback WHERE project_id = $1", off) is True
-    assert await role.fetchval("SELECT alerting.mark_feedback_sent($1)", feedback[0]["object_id"]) is True
-    assert await role.fetchval("SELECT alerting.mark_feedback_sent($1)", feedback[0]["object_id"]) is False
+    fid = feedback[0]["object_id"]
+    token = uuid.uuid4()
+    assert await role.fetchval("SELECT alerting.claim_feedback($1, $2)", fid, token)
+    assert not await role.fetchval("SELECT alerting.claim_feedback($1, $2)", fid, uuid.uuid4())
+    await role.execute("SELECT alerting.finish_feedback($1, $2, true)", fid, token)
+    assert await owner.fetchval("SELECT alert_sent FROM files_feedback WHERE object_id = $1", fid)
 
     claimed = [
         r
-        for r in await role.fetch("SELECT * FROM alerting.claim_triaged_findings(100)")
+        for r in await role.fetch("SELECT * FROM alerting.pending_triaged_findings(100)")
         if r["project_id"] in (on, off)
     ]
     assert [r["project_id"] for r in claimed] == [on]
+    row = claimed[0]
+    assert await role.fetchval("SELECT alerting.claim_finding_alert($1, $2)", row["finding_id"], token)
+    await role.execute(
+        "SELECT alerting.finish_finding_alert($1, $2, 'sent', $3)", row["finding_id"], token, row["triage_id"]
+    )
     assert [
         r
-        for r in await role.fetch("SELECT * FROM alerting.claim_triaged_findings(100)")
+        for r in await role.fetch("SELECT * FROM alerting.pending_triaged_findings(100)")
         if r["project_id"] in (on, off)
     ] == []
     # Both projects' LLM entries are claimed (each once); a person's triage is never alerted on
@@ -144,7 +172,7 @@ async def test_a_closed_projects_rows_are_left_alone(db):
     owner, role, _, off = db
     await owner.execute("UPDATE projects SET state = 'expunging_raw' WHERE id = $1", off)
     await role.fetch("SELECT * FROM alerting.pending_feedback(100)")
-    await role.fetch("SELECT * FROM alerting.claim_triaged_findings(100)")
+    await role.fetch("SELECT * FROM alerting.pending_triaged_findings(100)")
     assert await owner.fetchval("SELECT alert_sent FROM files_feedback WHERE project_id = $1", off) is False
     assert (
         await owner.fetchval(
@@ -216,3 +244,80 @@ async def test_an_untriaged_finding_is_handed_over_while_its_alert_is_owed(db):
         on,
     )
     assert await role.fetchrow("SELECT * FROM alerting.untriaged_finding($1)", ids[on]) is None
+
+
+@needs_postgres
+@pytest.mark.asyncio
+async def test_finding_claim_is_shared_by_replicas_and_stale_workers_cannot_settle(db):
+    owner, role, on, _ = db
+    finding = await owner.fetchval("SELECT finding_id FROM findings WHERE project_id = $1", on)
+    assert await role.fetchval("SELECT alerting.enqueue_finding_alert($1, $2)", finding, '{"cancelled":true}')
+    assert not await role.fetchval("SELECT alerting.enqueue_finding_alert($1, $2)", finding, '{"cancelled":true}')
+
+    tokens = [uuid.uuid4(), uuid.uuid4()]
+    rival = await asyncpg.connect(DSN)
+    try:
+        await rival.execute("SET ROLE nemesis_alerting")
+        results = await asyncio.gather(
+            *(
+                connection.fetchval("SELECT alerting.claim_finding_alert($1, $2)", finding, token)
+                for connection, token in zip((role, rival), tokens, strict=True)
+            )
+        )
+        assert sum(results) == 1
+        holder, successor = tokens[results.index(True)], tokens[results.index(False)]
+        assert not await role.fetch("SELECT * FROM alerting.pending_finding_alerts(10) WHERE finding_id = $1", finding)
+        await owner.execute("UPDATE alerting.finding_alerts SET claim_until = now() WHERE finding_id = $1", finding)
+        assert await rival.fetchval("SELECT alerting.claim_finding_alert($1, $2)", finding, successor)
+        await role.execute("SELECT alerting.finish_finding_alert($1, $2, 'sent', NULL)", finding, holder)
+        assert await owner.fetchval(
+            "SELECT delivered_at IS NULL FROM alerting.finding_alerts WHERE finding_id = $1", finding
+        )
+        await rival.execute("SELECT alerting.finish_finding_alert($1, $2, 'failed', NULL)", finding, successor)
+        assert not await role.fetch("SELECT * FROM alerting.pending_finding_alerts(10) WHERE finding_id = $1", finding)
+        await owner.execute("UPDATE alerting.finding_alerts SET retry_at = now() WHERE finding_id = $1", finding)
+        assert (
+            len(await rival.fetch("SELECT * FROM alerting.pending_finding_alerts(10) WHERE finding_id = $1", finding))
+            == 1
+        )
+        token = uuid.uuid4()
+        assert await rival.fetchval("SELECT alerting.claim_finding_alert($1, $2)", finding, token)
+        await rival.execute("SELECT alerting.finish_finding_alert($1, $2, 'sent', NULL)", finding, token)
+        assert not await role.fetchval("SELECT alerting.claim_finding_alert($1, $2)", finding, uuid.uuid4())
+        assert not await role.fetch(
+            "SELECT * FROM alerting.pending_triaged_findings(10) WHERE finding_id = $1", finding
+        )
+    finally:
+        await rival.close()
+
+
+@needs_postgres
+@pytest.mark.asyncio
+async def test_filtered_triage_does_not_consume_the_finding_delivery(db):
+    owner, role, on, _ = db
+    row = await role.fetchrow("SELECT * FROM alerting.pending_triaged_findings(10) WHERE project_id = $1", on)
+    fid, triage, token = row["finding_id"], row["triage_id"], uuid.uuid4()
+    assert await role.fetchval("SELECT alerting.claim_finding_alert($1, $2)", fid, token)
+    await role.execute("SELECT alerting.finish_finding_alert($1, $2, 'filtered', $3)", fid, token, triage)
+    assert not await role.fetch("SELECT * FROM alerting.pending_triaged_findings(10) WHERE project_id = $1", on)
+    assert await owner.fetchval("SELECT delivered_at IS NULL FROM alerting.finding_alerts WHERE finding_id = $1", fid)
+    assert await role.fetchval("SELECT alerting.claim_finding_alert($1, $2)", fid, uuid.uuid4())
+
+
+@needs_postgres
+@pytest.mark.asyncio
+async def test_feedback_can_retry_and_a_stale_claim_cannot_mark_it_sent(db):
+    owner, role, on, _ = db
+    oid = await owner.fetchval("SELECT object_id FROM files_feedback WHERE project_id = $1", on)
+    first, second, third = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    assert await role.fetchval("SELECT alerting.claim_feedback($1, $2)", oid, first)
+    await owner.execute("UPDATE alerting.feedback_claims SET claim_until = now() WHERE object_id = $1", oid)
+    assert await role.fetchval("SELECT alerting.claim_feedback($1, $2)", oid, second)
+    await role.execute("SELECT alerting.finish_feedback($1, $2, true)", oid, first)
+    assert not await owner.fetchval("SELECT alert_sent FROM files_feedback WHERE object_id = $1", oid)
+    await role.execute("SELECT alerting.finish_feedback($1, $2, false)", oid, second)
+    assert not await role.fetchval("SELECT alerting.claim_feedback($1, $2)", oid, third)
+    await owner.execute("UPDATE alerting.feedback_claims SET retry_at = now() WHERE object_id = $1", oid)
+    assert await role.fetchval("SELECT alerting.claim_feedback($1, $2)", oid, third)
+    await role.execute("SELECT alerting.finish_feedback($1, $2, true)", oid, third)
+    assert await owner.fetchval("SELECT alert_sent FROM files_feedback WHERE object_id = $1", oid)

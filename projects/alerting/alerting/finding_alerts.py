@@ -2,16 +2,15 @@
 
 file_enrichment claims each new finding once (findings.alerted_at) and publishes a FindingAlert; this module turns it
 into the Alert the Apprise path sends, unless the agents service (LLM triage) is up and handles that category (triage
-then alerts once the triage result is in: build_triage_alert, from alerting.claim_triaged_findings).
+then alerts once the triage result is in: build_triage_alert, from alerting.pending_triaged_findings).
 
 When a person cancels a finding's triage run, no triage row comes: the agents service publishes FindingTriageCancelled
 instead, and alerting sends the alert it held, as an untriaged finding (`load_untriaged_finding`, from
-alerting.untriaged_finding), once per finding (`ReleasedFindings`).
+alerting.untriaged_finding), with the same durable delivery claim as other finding alerts.
 """
 
 import asyncio
 import time
-from collections import OrderedDict
 from collections.abc import Callable
 from typing import Any
 
@@ -63,7 +62,7 @@ def build_finding_alert(finding: FindingAlert, nemesis_url: str, note: str | Non
 
 
 def build_triage_alert(triage: dict[str, Any], nemesis_url: str) -> Alert:
-    """The alert for a finding LLM triage has decided on: a row of alerting.claim_triaged_findings(). `nemesis_url`
+    """The alert for a finding LLM triage has decided on: a row of alerting.pending_triaged_findings(). `nemesis_url`
     ends with "/"."""
     category, severity, file_path = triage["category"], triage["severity"], triage["file_path"]
     lines = []
@@ -162,13 +161,11 @@ async def left_to_llm_triage(finding: FindingAlert) -> bool:
 # --- a cancelled triage run hands its finding back ---
 
 TRIAGE_CANCELLED_NOTE = "LLM triage was cancelled"
-# How many released findings are remembered (a duplicate message comes soon after the first, as a redelivery)
-RELEASED_MEMORY = 10_000
 
 
 async def load_untriaged_finding(finding_id: int) -> tuple[FindingAlert | None, str]:
     """The finding FINDING_ID as a FindingAlert, when its held alert is still owed, and why not otherwise: the database
-    hands it over only while it exists, has never been triaged (a triage alerts by itself: claim_triaged_findings), no
+    hands it over only while it exists, has never been triaged (a triage alerts by itself: pending_triaged_findings), no
     triage run of it is queued or running, and its project's alerts are on; and its category may be one LLM triage
     never takes (it was alerted at once). Raises when the database can't answer."""
     row = await untriaged_finding(finding_id)
@@ -177,22 +174,3 @@ async def load_untriaged_finding(finding_id: int) -> tuple[FindingAlert | None, 
     if row["category"] in LLM_EXCLUDED_CATEGORIES:
         return None, "its category is alerted at once, without LLM triage"
     return finding_alert(row, row["object_id"], row["project_id"], row["file_path"] or "UNKNOWN"), "untriaged"
-
-
-class ReleasedFindings:
-    """The findings whose held alert was released, so a duplicate FindingTriageCancelled sends nothing. Kept in memory
-    (the last RELEASED_MEMORY), as the triage subscription keeps the triage rows it alerted on: a message is
-    redelivered soon after the first, not after a restart."""
-
-    def __init__(self, size: int = RELEASED_MEMORY) -> None:
-        self.size = size
-        self._ids: OrderedDict[int, None] = OrderedDict()
-
-    def claim(self, finding_id: int) -> bool:
-        """True the first time FINDING_ID is claimed (it is then this caller's to send); False for a duplicate."""
-        if finding_id in self._ids:
-            return False
-        self._ids[finding_id] = None
-        if len(self._ids) > self.size:
-            self._ids.popitem(last=False)
-        return True
