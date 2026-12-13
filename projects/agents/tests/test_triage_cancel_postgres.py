@@ -38,6 +38,7 @@ pytestmark = [needs_postgres, pytest.mark.asyncio]
 
 TRIAGE_AGENT = "finding-validator"
 TRIAGE = "assistants:RunTriage"
+VIEW = "findings:View"
 
 
 @pytest_asyncio.fixture
@@ -139,18 +140,21 @@ async def test_the_message_names_the_runs_own_project(world):
     world.publish.assert_awaited_once_with(finding, PROJECT_B)
 
 
-async def test_a_caller_without_the_runs_permission_in_its_project_cancels_and_publishes_nothing(world):
+async def test_cancelling_triage_requires_access_to_the_run_and_its_finding(world):
     finding = world.findings[0]
     run_id = await queue(world, finding_id=finding)
-    for held in ({PROJECT_B: frozenset({TRIAGE})}, {PROJECT_A: frozenset({"assistants:RunAnalysis"})}):
+    for held in (
+        {PROJECT_B: frozenset({TRIAGE, VIEW})},
+        {PROJECT_A: frozenset({"assistants:RunAnalysis", VIEW})},
+        {PROJECT_A: frozenset({TRIAGE})},
+    ):
         with as_carol(world, principal(world.carol, "carol", project_permissions=held)) as client:
             assert client.post(f"/agent-runs/{run_id}/cancel").status_code == 404
     world.publish.assert_not_awaited()
     cur = await world.conn.execute("SELECT status FROM agent_runs WHERE id = %s", (run_id,))
     assert (await cur.fetchone())[0] == "queued"
-    # With it there, the hand-off happens
     with as_carol(
-        world, principal(world.carol, "carol", project_permissions={PROJECT_A: frozenset({TRIAGE})})
+        world, principal(world.carol, "carol", project_permissions={PROJECT_A: frozenset({TRIAGE, VIEW})})
     ) as client:
         assert client.post(f"/agent-runs/{run_id}/cancel").status_code == 200
     world.publish.assert_awaited_once_with(finding, PROJECT_A)

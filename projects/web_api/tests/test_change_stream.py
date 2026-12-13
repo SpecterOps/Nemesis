@@ -11,7 +11,7 @@ import web_api.data.change_stream as change_stream
 import web_api.data.routes as data_routes
 from auth_helpers import make_principal, signed_in_as
 from common.auth.deps import caller
-from common.projects import DEFAULT_PROJECT_ID
+from common.projects import EXAMPLE_PROJECT_ID
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from web_api.auth.deps import authenticator
@@ -149,7 +149,7 @@ async def test_a_timestamp_is_written_as_the_plain_route_writes_it(hub, monkeypa
     event = await asyncio.wait_for(anext(stream), 2)
     with signed_in_as(make_principal()):
         monkeypatch.setattr(data_routes, "_run", lambda fn: asyncio.sleep(0, {"files": moment, "findings": None}))
-        plain = TestClient(app).get("/data/changes", headers={"X-Nemesis-Project": str(DEFAULT_PROJECT_ID)})
+        plain = TestClient(app).get("/data/changes", headers={"X-Nemesis-Project": str(EXAMPLE_PROJECT_ID)})
     assert plain.status_code == 200 and event.data == plain.text
     assert json.loads(event.data) == {"files": "2026-12-11T19:04:30.950857Z", "findings": None}
     await stream.aclose()

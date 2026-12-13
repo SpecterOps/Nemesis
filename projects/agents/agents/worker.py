@@ -412,16 +412,19 @@ class Worker:
     async def renew_leases(self) -> set[UUID]:
         """Extend the lease of every run this worker holds, in one update; drop those whose row no longer names it.
         Returns the runs still held."""
-        if not self.held:
+        renewing = self.held.copy()
+        if not renewing:
             return set()
         async with self.connect() as conn:
             cur = await conn.execute(
-                _RENEW, {"ids": list(self.held), "worker": self.id, "lease": self.settings.agent_lease_seconds}
+                _RENEW, {"ids": list(renewing), "worker": self.id, "lease": self.settings.agent_lease_seconds}
             )
             kept = {row[0] for row in await cur.fetchall()}
-        for run_id in self.held - kept:
+        lost = renewing - kept
+        for run_id in self.held & lost:
             logger.info("No longer holds an agent run (cancelled or recovered elsewhere)", run_id=run_id)
-        self.held &= kept
+        # A run claimed during the query was not part of this renewal.
+        self.held.difference_update(lost)
         return set(self.held)
 
     # --- one attempt ---
