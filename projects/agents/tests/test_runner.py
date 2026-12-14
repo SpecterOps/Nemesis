@@ -172,15 +172,6 @@ async def test_nothing_to_send_skips_the_run_without_a_call(monkeypatch):
     assert outcome.error == "No text content found in the file"
 
 
-async def test_toolsets_are_not_available_yet_and_the_run_goes_on():
-    defn = text_agent(toolsets=[{"server": "nemesis", "tools": ["search_files"]}])
-    model = Model()
-    outcome = await runner(model).execute(run_of(defn))
-    assert outcome.status == runs.SUCCEEDED
-    assert any("Phase 2" in note for note in outcome.usage["notes"])
-    assert outcome.tool_calls == []
-
-
 async def test_usage_is_reported():
     outcome = await runner(Model()).execute(run_of(text_agent()))
     assert outcome.usage["requests"] == 1

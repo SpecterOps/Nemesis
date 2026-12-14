@@ -110,6 +110,9 @@ spec:
               value: {{ .Values.llm.agents.env.agentShutdownGraceSeconds | quote }}
             - name: AGENT_LITELLM_KEY_MODE
               value: {{ .Values.llm.agents.env.agentLitellmKeyMode | quote }}
+            # web-api's MCP server, which agent runs call with a delegated token per attempt (no proxy)
+            - name: NEMESIS_MCP_URL
+              value: "http://web-api:{{ .Values.webApi.port }}/mcp"
             {{- if .Values.egressProxy.enabled }}
             # The proxy user the chatbot's calls to connectors leave through (role connectors)
             - name: CONNECTORS_PROXY_URL

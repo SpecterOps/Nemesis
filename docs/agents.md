@@ -297,21 +297,59 @@ for one attempt:
    have their own: `triage`, `translation` and `credential_analysis` (below). A handler failure ends the run as
    `tool` and is not retried, so the model calls are not paid for twice. (The `findings` handler is not implemented
    yet.)
-8. **Tools.** A definition with MCP `toolsets` runs without them for now and says so in the run's usage notes;
-   connecting them comes with the next phase. The credential and the server's side are in place: each attempt will
-   call the [MCP server](mcp.md#agent-runs) with a delegated token for the run's principal, limited to the run's
-   project and good only while the run is running, and the server applies the definition to every call. `toolsets`
-   is the agent's allowlist (`[{"server": "nemesis", "tools": ["search_files", "read_file", ...]}]`, tools named one
-   by one): the run sees and may call only those tools, and of them only the ones its principal holds the permission
-   for. `write_policy` gives each write tool in the list `auto` (runs at once), `approve` (waits on the MCP Actions
-   page) or `deny` (not listed, refused). The **untrusted-read rule** applies on top: an agent that receives text
-   from files, through a content tool in its list (`read_file`, `search_content`, `get_enrichment`, `get_finding`,
-   `search_extracted_data`) or an input builder other than `none`, keeps `auto` only for `tag_file` and
-   `add_transform`; any other `auto` becomes `approve` unless `allow_auto_after_untrusted_read` is set. The policy in
-   effect that the settings page shows is computed by the same code web-api enforces
-   (`libs/common/common/agent_policy.py`), and web-api reads the definition at every call, so an edit applies to
-   running runs from their next call. An agent's findings and transforms are written under `agent:<name>`, and its
-   queued writes name the agent and the run.
+8. **Tools.** A definition with MCP `toolsets` is a tool loop: the model may call the
+   [MCP server](mcp.md#agent-runs)'s tools in its list, as many times as its limits allow, before it answers. A
+   definition without them is single-shot and gets no tools and no token.
+   - **The token.** At the start of each attempt the runtime mints a delegated token for the run's principal (the
+     person who started the run, or the agent's service account for a triggered run), limited to the run's project,
+     naming the run, and living the run's timeout plus two minutes. The runtime calls web-api's MCP server with it
+     (`NEMESIS_MCP_URL`, `http://web-api:8000/mcp`) directly, with no proxy. A retry mints a new token; a run whose
+     principal is gone or disabled gets none and ends as `internal`.
+   - **What the run may call.** `toolsets` is the agent's allowlist
+     (`[{"server": "nemesis", "tools": ["search_files", "read_file", ...]}]`, tools named one by one). The server
+     offers the run only the tools in that list that its principal holds the permission for in the run's project,
+     less the write tools whose policy is `deny`; the runtime offers the model nothing outside the list either. An
+     allowlisted tool the server does not offer (write tools switched off with `MCP_ENABLE_WRITE_TOOLS`, a permission
+     the principal lacks, a `deny` policy) is named in the run's usage (`unavailable_tools`, and a note on the run's
+     page), and the run goes on without it.
+   - **Writes.** `write_policy` gives each write tool in the list `auto` (runs at once), `approve` (waits on the MCP
+     Actions page) or `deny` (not listed, refused); saving a definition with a write tool that has no policy is
+     refused. The **untrusted-read rule** applies on top: an agent that receives text from files, through a content
+     tool in its list (`read_file`, `search_content`, `get_enrichment`, `get_finding`, `search_extracted_data`) or an
+     input builder other than `none`, keeps `auto` only for `tag_file` and `add_transform`; any other `auto` becomes
+     `approve` unless `allow_auto_after_untrusted_read` is set. The policy in effect that the settings page (and
+     `effective.write_policy` of the definitions API) shows is computed by the same code web-api enforces
+     (`libs/common/common/agent_policy.py`), and web-api reads the definition at every call, so an edit applies to
+     running runs from their next call. A write that answers `pending_approval` is a success for the run: the model
+     is told it is queued, and the run goes on. An agent's findings and transforms are written under
+     `agent:<name>`, and its queued writes name the agent and the run.
+   - **What the run records.** Every call, in order, in the run's `tool_calls` (shown on the run's page): the server
+     and tool; its arguments, masked (below); the object, finding and action ids its arguments name (`object_ids`,
+     `finding_ids`, `action_ids`); the size of the result in characters (`result_size`, not the result); for a write,
+     its `status` (`pending_approval`, `executed`, `awaiting_upload`) and `action_id`; and for a call that failed,
+     `error` (the server's message, cut to 300 characters); and the `attempt` that made it. Every attempt's calls are
+     kept, in order: a retried run shows the failed attempt's calls before the retry's. Masking: the secret arguments of a tool (`submit_dpapi_credential`'s `value`), any argument whose name
+     says it is a secret (password, passphrase, secret, credential, masterkey, private key, API key, token, PVK) and
+     any value that looks like a credential (a Nemesis API token, an `sk-` key, a JWT, a PEM private key) are
+     replaced by `***` at any depth; a transform's `text` is recorded as its size; other text is cut to 200
+     characters, lists to 20 items, objects to 50 keys, and nothing is kept more than three levels down. The output
+     handler's own record (a built-in agent's triage, say) follows the calls.
+   - **Errors and limits.** A tool error (a bad argument, an unknown id, a write the policy denies) goes back to the
+     model, which may try again, and counts as a call. `max_tool_calls` (default
+     `AGENT_TOOL_LOOP_MAX_TOOL_CALLS`) counts every call made, failed ones too, and the run ends as `limit` when the
+     model asks for more; so it does when the agent already has `MCP_MAX_PENDING_ACTIONS` writes waiting. The
+     request, token and time limits apply as for any run.
+   - **What stops a run mid-way.** web-api refusing the token: `401` (it expired, or its run was deleted) or `403`
+     with a reason (the run is no longer running, its agent was disabled or paused, agents were paused, the AI
+     assistants were switched off in the run's project, ...; [the list](mcp.md#agent-runs)). The run then ends as
+     `tool`, with the reason, and is not retried. When the reason is that the run was cancelled or another worker took
+     it over, the runtime stops and writes nothing, as between steps. The MCP server unreachable (connection refused,
+     no connection within 10 seconds, a `5xx`) ends the attempt as `transient`, and it is retried like any transient
+     failure, but only while the attempt has made no write. A retry starts the conversation again, so it would ask
+     for the same writes again; an attempt that made one (executed, queued for approval, waiting for its upload, or
+     sent with no answer because the connection dropped) is not retried after a transient failure, of the MCP server
+     or of the model: the run ends as `tool`, saying a write had already been made. A write the server refused
+     (denied, or failed) doesn't count. So a retry never repeats a write.
 
 A request LiteLLM refuses because a budget is spent is **never retried**, whatever its status (LiteLLM answers 429 or
 400): the run ends as `budget_exceeded` and the agent is paused. Ordinary rate limits and server errors are retried

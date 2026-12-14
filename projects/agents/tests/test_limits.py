@@ -134,6 +134,16 @@ def test_a_cause_cycle_ends():
     assert limits.classify(a).kind == limits.INTERNAL
 
 
+def test_errors_inside_an_exception_group_are_read():
+    """The MCP client's task groups raise a lost connection inside an exception group."""
+    lost = ExceptionGroup("unhandled errors in a TaskGroup", [httpx.ConnectError("refused", request=REQUEST)])
+    assert limits.classify(lost).kind == limits.TRANSIENT
+    wrapped = RuntimeError("Client failed to connect")
+    wrapped.__cause__ = ExceptionGroup("tg", [ValueError("x"), ExceptionGroup("inner", [httpx.ReadTimeout("t")])])
+    assert limits.classify(wrapped).kind == limits.TRANSIENT
+    assert limits.classify(ExceptionGroup("tg", [ValueError("x")])).kind == limits.INTERNAL
+
+
 def test_retry_backoff_doubles_up_to_a_cap():
     assert [limits.retry_delay(n) for n in (1, 2, 3, 4, 5, 6)] == [30, 60, 120, 240, 480, 600]
     assert limits.retry_delay(50) == limits.RETRY_MAX_SECONDS

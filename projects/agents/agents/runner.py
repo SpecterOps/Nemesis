@@ -10,15 +10,25 @@ An attempt, in order:
    missing value is an error before the model call.
 3. **Model.** `OpenAIChatModel` against LiteLLM (`LITELLM_API_URL`) with the agent's key (keys.py). The agent's system
    prompt is the untrusted-content preamble and then the definition's.
-4. **Limits.** `UsageLimits` (shared by every call of the attempt) and the timeout; between steps the runner asks
-   `runs.still_mine` and stops when the run was cancelled or its lease lost (a step already in flight finishes
-   first), without writing anything.
+3a. **Tools** (a definition with toolsets; a single-shot agent has none and gets no token). A delegated token is
+   minted for the attempt (toolsets.mint_run_token, living the effective timeout plus a margin) and the agent gets
+   web-api's MCP server (NEMESIS_MCP_URL) with it as the bearer, offering only the definition's allowlist
+   (toolsets.RunTools). web-api applies the allowlist, the principal's permissions and the write policy itself; an
+   allowlisted tool it does not offer is noted in `usage` and the run goes on without it. Every call is recorded in
+   `tool_calls`, in order (masked arguments, ids, result size, a write's status and action_id, or the error). A
+   tool error goes back to the model and counts toward `max_tool_calls`; a write that returns `pending_approval` is
+   a success. web-api refusing the token (401, or 403: the run is no longer running, its agent was disabled or
+   paused, agents were paused, the assistants were switched off, ...) stops the run as `tool`, unless the run was
+   cancelled or its lease lost (then nothing is written); the server unreachable is `transient`, unless the attempt
+   had already made a write (executed, queued, awaiting its upload, or sent with no answer): a retry would make it
+   again, so the run ends as `tool`; web-api's approval queue being full for the agent is `limit`.
+4. **Limits.** `UsageLimits` (shared by every call of the attempt: requests, total tokens, tool calls) and the
+   timeout; between steps the runner asks `runs.still_mine` and stops when the run was cancelled or its lease lost
+   (a step already in flight finishes first), without writing anything.
 5. **Output.** `output_schema` is the output type (`StructuredDict`, checked against the schema), a Pydantic class a
    built-in registered by name, or free text for no schema. Input longer than one call is split per `chunking`.
 6. **Handler.** The definition's output handler writes what the output means; a failure there ends the run as `tool`
    and is not retried (the model calls are not made again).
-
-Toolsets are not connected yet (Phase 2): a definition with toolsets runs without them, and says so in `usage.notes`.
 """
 
 import json
@@ -26,6 +36,7 @@ import re
 from collections.abc import Callable
 from typing import Any, Protocol
 
+import httpx
 import structlog
 from agents import hooks, limits, runs
 from agents.definitions import PLACEHOLDERS, AgentDefinition, effective_limits
@@ -35,8 +46,10 @@ from agents.logger import set_agent_metadata
 from agents.model_manager import ModelManager
 from agents.run_access import RunRefused, check_run_access
 from agents.settings import RuntimeSettings
+from agents.toolsets import RunTools, ToolsRefused, mint_run_token
 from agents.untrusted import PREAMBLE, data_block
 from agents.worker import ClaimedRun, Connect, RunOutcome
+from common.agent_policy import NEMESIS_SERVER
 from jsonschema.validators import Draft202012Validator
 from pydantic import BaseModel
 from pydantic_ai import Agent, ModelRetry, StructuredDict
@@ -47,7 +60,7 @@ from pydantic_ai.usage import RunUsage
 
 logger = structlog.get_logger(module=__name__)
 
-NO_TOOLS_NOTE = "MCP tools are not available to runs until Phase 2: this run had none"
+UNOFFERED_NOTE = "Tools in the allowlist that the MCP server did not offer this run (it went on without them): {tools}"
 
 # What a map_reduce run's last call is told. The parts' results are model output derived from file text, so they go
 # in untrusted-data fields too
@@ -88,6 +101,7 @@ class _Attempt:
         self.meter = CostMeter()
         self.tool_calls: list[dict[str, Any]] = []
         self.notes: list[str] = []
+        self.unavailable_tools: list[str] = []
         self.output: Any = None  # the model's output once there is one, kept if the handler then fails
 
     def usage_dict(self) -> dict[str, Any]:
@@ -103,6 +117,8 @@ class _Attempt:
             data["cost"] = self.meter.total
         if self.notes:
             data["notes"] = list(self.notes)
+        if self.unavailable_tools:
+            data["unavailable_tools"] = list(self.unavailable_tools)
         return data
 
 
@@ -186,12 +202,14 @@ class Runner:
         ctx: HookContext,
         *,
         model_factory: ModelFactory = default_model_factory,
+        mcp_transport: httpx.AsyncBaseTransport | None = None,
     ):
         self.connect = connect
         self.settings = settings
         self.keys = keys
         self.ctx = ctx
         self.model_factory = model_factory
+        self.mcp_transport = mcp_transport  # the MCP server's HTTP transport (tests); None: the network
 
     async def execute(self, run: ClaimedRun) -> RunOutcome:
         """One attempt of RUN as a RunOutcome (the worker records it). A failure is classified by limits.classify; a
@@ -255,8 +273,6 @@ class Runner:
         if hooks.is_placeholder(handler):
             raise InputError(f"The output_handler {defn.output_handler!r} is not implemented yet")
         output_type = self._output_type(defn)
-        if defn.toolsets:
-            attempt.notes.append(NO_TOOLS_NOTE)
 
         # 2. The input: values, the prompt (or the pieces of it), and the call count checked before any call
         built = await builder(run, self.ctx) or {}
@@ -269,14 +285,15 @@ class Runner:
                 f"more than this agent's max_requests of {lim.max_requests}"
             )
 
-        # 3. The model and the agent
+        # 3. The model, the tools (a token for this attempt) and the agent
         api_key = await self.keys.key_for(defn)
         model = self.model_factory(api_key, defn.model, attempt.meter)
-        agent = self._agent(defn, model, output_type, lim.max_requests)
+        tools = await self._tools(run, attempt, lim.timeout_seconds)
+        agent = self._agent(defn, model, output_type, lim.max_requests, tools)
         usage_limits = limits.usage_limits(lim)
 
         # 4/5. The calls, within the timeout
-        async def drive() -> Any:
+        async def calls() -> Any:
             outputs = []
             for prompt in prompts:
                 outputs.append(await self._call(run, agent, prompt, attempt, usage_limits))
@@ -284,6 +301,35 @@ class Runner:
                 final = self._combine_prompt(outputs)
                 return await self._call(run, agent, final, attempt, usage_limits)
             return merge_outputs(outputs)
+
+        async def drive() -> Any:
+            if tools is None:
+                return await calls()
+            try:
+                async with tools.mcp:  # one MCP session for the attempt: its calls, and every piece's
+                    missing = await tools.missing()
+                    if missing:
+                        attempt.unavailable_tools = missing
+                        attempt.notes.append(UNOFFERED_NOTE.format(tools=", ".join(missing)))
+                    return await calls()
+            except LostRun:
+                raise
+            except Exception as e:
+                if tools.refusal is None:
+                    failure = limits.classify(e)
+                    if failure.retryable and tools.writes_made:
+                        # A retry starts the conversation again and would make the same writes again
+                        raise limits.ToolFailed(
+                            f"{failure.message}. Not retried: this attempt had already made a write "
+                            f"({', '.join(dict.fromkeys(tools.writes_made))}), which a retry would repeat"
+                        ) from e
+                    raise
+                # The token was refused: because the run was cancelled or taken over (write nothing), or because
+                # the run may not call tools any more (its agent disabled or paused, the assistants switched off)
+                await self._check_still_mine(run)
+                raise limits.ToolFailed(tools.refusal.describe()) from (
+                    e.__cause__ if isinstance(e, ToolsRefused) else e
+                )
 
         output = await limits.run_with_timeout(drive(), lim.timeout_seconds)
 
@@ -367,7 +413,31 @@ class Runner:
             return cls
         return StructuredDict(json.loads(json.dumps(schema)), name=defn.name.replace("-", "_"))
 
-    def _agent(self, defn: AgentDefinition, model: Model, output_type: Any, max_requests: int) -> Agent:
+    async def _tools(self, run: ClaimedRun, attempt: _Attempt, timeout_seconds: float) -> RunTools | None:
+        """The attempt's tools: None for a single-shot agent (no token is minted). Otherwise a token minted now for
+        this attempt, and web-api's MCP server offering the definition's allowlist there, recording each call into
+        the attempt's tool_calls. RunRefused when the principal can't have a token (the run ends as `internal`)."""
+        defn = run.definition
+        if defn.single_shot:
+            return None
+        servers = {entry.server for entry in defn.toolsets}
+        if servers - {NEMESIS_SERVER}:
+            raise InputError(f"No MCP server to connect to for {sorted(servers - {NEMESIS_SERVER})}")
+        async with self.connect() as conn:
+            token = await mint_run_token(conn, run, timeout_seconds)
+        allowed = frozenset(tool for server, tool in defn.allowed_tools() if server == NEMESIS_SERVER)
+        return RunTools(
+            self.settings.nemesis_mcp_url,
+            token,
+            allowed,
+            attempt.tool_calls,
+            timeout_seconds=timeout_seconds,
+            transport=self.mcp_transport,
+        )
+
+    def _agent(
+        self, defn: AgentDefinition, model: Model, output_type: Any, max_requests: int, tools: RunTools | None = None
+    ) -> Agent:
         settings = ModelSettings()
         if defn.temperature is not None:
             settings["temperature"] = defn.temperature
@@ -381,6 +451,7 @@ class Runner:
             capabilities=ModelManager.instrumentation_capabilities(),
             retries=max(0, min(3, max_requests - 1)),
             model_settings=settings,
+            toolsets=[tools.toolset] if tools is not None else None,
         )
         if (
             defn.output_schema is not None

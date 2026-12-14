@@ -73,12 +73,18 @@ class Failure:
 
 
 def _causes(error: BaseException) -> Iterator[BaseException]:
+    """ERROR and what it was raised from, and the members of any exception group among them (the MCP client's task
+    groups raise a transport error inside one)."""
     seen: set[int] = set()
-    current: BaseException | None = error
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        yield current
-        current = current.__cause__ or current.__context__
+    pending: list[BaseException] = [error]
+    while pending:
+        current: BaseException | None = pending.pop(0)
+        while current is not None and id(current) not in seen:
+            seen.add(id(current))
+            yield current
+            if isinstance(current, BaseExceptionGroup):
+                pending.extend(current.exceptions)
+            current = current.__cause__ or current.__context__
 
 
 def _body_text(body: object) -> str:

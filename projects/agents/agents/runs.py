@@ -149,23 +149,39 @@ async def _record_spend(conn: AsyncConnection, agent_name: str, run_id: UUID, us
         )
 
 
-_FINISH: LiteralString = """
+# An attempt's tool calls, added after the earlier attempts' (a retry keeps them), each object marked with the attempt
+# that made it (the row's `attempt`: the claim counts it before the attempt runs)
+_ADD_TOOL_CALLS: LiteralString = """agent_runs.tool_calls || COALESCE((
+        SELECT jsonb_agg(
+            CASE WHEN jsonb_typeof(e) = 'object' THEN e || jsonb_build_object('attempt', agent_runs.attempt) ELSE e END
+            ORDER BY i)
+        FROM jsonb_array_elements(%(tool_calls)s::jsonb) WITH ORDINALITY AS t(e, i)), '[]'::jsonb)"""
+
+_FINISH: LiteralString = (
+    """
     UPDATE agent_runs SET
-        status = %(status)s, output = %(output)s, usage = %(usage)s, tool_calls = %(tool_calls)s,
+        status = %(status)s, output = %(output)s, usage = %(usage)s, tool_calls = """
+    + _ADD_TOOL_CALLS
+    + """,
         error_kind = %(error_kind)s, error = %(error)s, finished_at = CURRENT_TIMESTAMP,
         locked_by = NULL, locked_until = NULL
     WHERE id = %(id)s AND status = 'running' AND locked_by = %(worker)s
     RETURNING id
 """
+)
 
-_REQUEUE: LiteralString = """
+_REQUEUE: LiteralString = (
+    """
     UPDATE agent_runs SET
-        status = 'queued', usage = %(usage)s, tool_calls = %(tool_calls)s, error_kind = %(error_kind)s,
+        status = 'queued', usage = %(usage)s, tool_calls = """
+    + _ADD_TOOL_CALLS
+    + """, error_kind = %(error_kind)s,
         error = %(error)s, locked_by = NULL, locked_until = NULL,
         next_attempt_at = CURRENT_TIMESTAMP + make_interval(secs => %(delay)s)
     WHERE id = %(id)s AND status = 'running' AND locked_by = %(worker)s AND attempt < max_attempts
     RETURNING id
 """
+)
 
 
 async def _agent_of(conn: AsyncConnection, run_id: UUID) -> str | None:
@@ -187,7 +203,8 @@ async def finish_run(
     error: str | None = None,
 ) -> bool:
     """End the run RUN_ID as STATUS (succeeded, failed, budget_exceeded or skipped), if WORKER_ID still holds it.
-    Returns whether it wrote: a worker that lost its lease (or whose run was cancelled) writes nothing. The cost in
+    Returns whether it wrote: a worker that lost its lease (or whose run was cancelled) writes nothing. TOOL_CALLS
+    (this attempt's) are added after the earlier attempts' calls, each object marked with its `attempt`. The cost in
     USAGE goes to the spend ledger either way: it was spent."""
     if status not in FINAL_STATUSES:
         raise ValueError(f"Not a final status: {status!r}")

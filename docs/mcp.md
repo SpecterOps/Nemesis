@@ -66,7 +66,7 @@ A client that also has a shell and the token can call the Nemesis REST API direc
 
 ## Agent runs
 
-Nemesis's own agents (the [agent runtime](agents.md#the-agent-runtime)) call this server with a token of their own, not one a person holds. The server is ready for them: it authenticates each run and applies the agent's definition to it, as below. The agents' runner doesn't call the tools yet (that comes with its tool loop).
+Nemesis's own agents (the [agent runtime](agents.md#the-agent-runtime)) call this server with a token of their own, not one a person holds. It authenticates each run and applies the agent's definition to it, as below. What the agents' runner does with the tools (what it offers the model, what it records of each call, what ends a run) is in [How a run is built](agents.md#how-a-run-is-built), under Tools.
 
 - **One token per run attempt.** At the start of each attempt the agents service mints a short-lived delegated token (prefix `nmd_`) for the run's principal: the person who started the run, or the agent's service account for a triggered run. The token is limited to exactly the run's project, names the run, and lasts the run's timeout plus two minutes. It calls `http://web-api:8000/mcp` directly, inside the deployment (with Helm, a NetworkPolicy lets the agents pods reach web-api's port).
 - **Good for MCP only.** web-api's MCP route accepts these tokens; its REST API refuses every delegated token with `401`.

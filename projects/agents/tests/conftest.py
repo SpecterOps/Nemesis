@@ -1,5 +1,6 @@
 """Fixtures shared by the runner's Postgres tests: two projects with their users, files and findings; a spy on the file
-text a builder reads; and a spy on what the transform handler stores."""
+text a builder reads; and a spy on what the transform handler stores. And the stand-in for web-api's MCP server the
+tool-loop tests call (`server`, mcp_support.py)."""
 
 from dataclasses import dataclass
 from uuid import UUID
@@ -7,6 +8,7 @@ from uuid import UUID
 import pytest
 import pytest_asyncio
 from agents import task_io
+from mcp_support import serve
 from pg_support import PROJECT_A, PROJECT_B, add_account, add_file, add_finding, add_user, connect, reset
 
 
@@ -78,3 +80,18 @@ def stored(monkeypatch):
 
     monkeypatch.setattr(task_io, "store_markdown_transform", store)
     return calls
+
+
+@pytest.fixture(scope="module")
+def mcp_server_state():
+    """The stand-in for web-api's MCP server (mcp_support.py), one per test module."""
+    with serve() as state:
+        yield state
+
+
+@pytest.fixture
+def server(mcp_server_state):
+    """The stand-in MCP server, as it answers by default (each test changes what it needs)."""
+    mcp_server_state.reset()
+    yield mcp_server_state
+    mcp_server_state.reset()

@@ -549,7 +549,7 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     error_kind VARCHAR(16) CHECK (error_kind IN ('transient', 'model', 'limit', 'tool', 'internal')),
     error TEXT,
     usage JSONB NOT NULL DEFAULT '{}',  -- requests, input and output tokens, tool calls, cost
-    tool_calls JSONB NOT NULL DEFAULT '[]',  -- in order: tool, masked arguments, ids touched, result size, action_id
+    tool_calls JSONB NOT NULL DEFAULT '[]',  -- in order, every attempt's: tool, masked arguments, ids touched, result size, action_id, attempt
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     started_at TIMESTAMP WITH TIME ZONE,
     finished_at TIMESTAMP WITH TIME ZONE,

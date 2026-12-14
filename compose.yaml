@@ -1725,6 +1725,8 @@ services:
       - AGENT_LEASE_SECONDS=${AGENT_LEASE_SECONDS:?AGENT_LEASE_SECONDS must be set}
       - AGENT_SHUTDOWN_GRACE_SECONDS=${AGENT_SHUTDOWN_GRACE_SECONDS:?AGENT_SHUTDOWN_GRACE_SECONDS must be set}
       - AGENT_LITELLM_KEY_MODE=${AGENT_LITELLM_KEY_MODE:?AGENT_LITELLM_KEY_MODE must be set}
+      # web-api's MCP server, which agent runs call with a delegated token per attempt (directly: no proxy)
+      - NEMESIS_MCP_URL=http://web-api:8000/mcp
       # Phoenix LLM tracing configuration
       - PHOENIX_ENABLED=${PHOENIX_ENABLED:?PHOENIX_ENABLED must be set}
       - PHOENIX_ENDPOINT=${PHOENIX_ENDPOINT:?PHOENIX_ENDPOINT must be set}

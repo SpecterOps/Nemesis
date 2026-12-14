@@ -274,6 +274,27 @@ async def test_a_new_definition_is_saved_as_ui_defined_by_its_editor_with_its_ef
         assert client.post("/agents/definitions", json=body).status_code == 409
 
 
+async def test_a_write_tool_needs_a_policy_and_an_edit_shows_the_policy_after_the_untrusted_read_rule(world):
+    tools = {"toolsets": [{"server": "nemesis", "tools": ["read_file", "create_finding", "tag_file"]}]}
+    with as_caller(who(world.carol, "carol", *EDITOR)) as client:
+        missing = client.post("/agents/definitions", json=ui_agent(**tools, write_policy={"tag_file": "auto"}))
+        assert missing.status_code == 422
+        assert missing.json()["problems"] == ["write tool 'create_finding' has no write_policy (auto, approve or deny)"]
+
+        body = ui_agent(**tools, write_policy={"create_finding": "auto", "tag_file": "auto"})
+        created = client.post("/agents/definitions", json=body)
+        assert created.status_code == 201, created.text
+        # read_file returns file content: create_finding waits for approval, tag_file (additive) stays auto
+        assert created.json()["effective"]["write_policy"] == {"create_finding": "approve", "tag_file": "auto"}
+        assert created.json()["effective"]["receives_untrusted_content"] is True
+
+        name = body["name"]
+        edited = client.put(f"/agents/definitions/{name}", json={**body, "allow_auto_after_untrusted_read": True})
+        assert edited.status_code == 200, edited.text
+        assert edited.json()["effective"]["write_policy"] == {"create_finding": "auto", "tag_file": "auto"}
+        assert edited.json()["definition"]["write_policy"] == {"create_finding": "auto", "tag_file": "auto"}
+
+
 async def test_an_invalid_definition_is_refused_with_every_problem(world):
     body = ui_agent(
         input_builder="finding_triage",  # a built-in agent's hook

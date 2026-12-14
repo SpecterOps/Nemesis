@@ -161,6 +161,35 @@ async def test_requeue_for_retry_only_with_attempts_left(conn):
     assert (await row(conn, run))[0] == "running"
 
 
+async def test_each_attempts_tool_calls_are_kept_in_order_with_its_number(conn):
+    defn = await store_definition(conn, definition("alpha", limits={"max_attempts": 3}))
+    run = (await new_run(conn, defn)).run_id
+    await take(conn, run)
+    calls_1 = [{"tool": "get_file", "result_size": 3}, {"tool": "read_file", "error": "x"}]
+    assert await runs.requeue_for_retry(conn, run, "w1", 0, tool_calls=calls_1)
+    await take(conn, run)
+    assert await runs.requeue_for_retry(conn, run, "w1", 0, tool_calls=[])  # an attempt with no calls adds none
+    await take(conn, run)
+    calls_3 = [{"tool": "tag_file", "action_id": 4}, {"handler": "transform"}]
+    assert await runs.finish_run(conn, run, "w1", runs.SUCCEEDED, tool_calls=calls_3)
+    cur = await conn.execute("SELECT tool_calls FROM agent_runs WHERE id = %s", (run,))
+    assert (await cur.fetchone())[0] == [
+        {"tool": "get_file", "result_size": 3, "attempt": 1},
+        {"tool": "read_file", "error": "x", "attempt": 1},
+        {"tool": "tag_file", "action_id": 4, "attempt": 3},
+        {"handler": "transform", "attempt": 3},
+    ]
+
+
+async def test_a_finish_that_is_not_ours_adds_no_tool_calls(conn):
+    defn = await store_definition(conn, definition("alpha"))
+    run = (await new_run(conn, defn)).run_id
+    await take(conn, run)
+    assert not await runs.finish_run(conn, run, "w2", runs.SUCCEEDED, tool_calls=[{"tool": "x"}])
+    cur = await conn.execute("SELECT tool_calls FROM agent_runs WHERE id = %s", (run,))
+    assert (await cur.fetchone())[0] == []
+
+
 async def test_cancel_a_queued_and_a_running_run(conn):
     defn = await store_definition(conn, definition("alpha"))
     queued = (await new_run(conn, defn)).run_id
