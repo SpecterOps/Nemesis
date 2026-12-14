@@ -401,7 +401,7 @@ async def get_llm_spend_data():
 
 
 # --- the control surface (plan §11): definitions, the global pause, runs ---
-# Reading needs agents:Run; changing a definition, resuming an agent and the global pause need settings:Manage. A run
+# Reading needs one of the agents' run permissions or settings:Manage; changing a definition, resuming an agent and the global pause need settings:Manage. A run
 # is started, cancelled or re-run with the agent's run_permission and sight of the run (runs.list_runs' rule).
 
 

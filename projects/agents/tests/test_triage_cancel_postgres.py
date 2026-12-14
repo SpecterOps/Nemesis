@@ -150,7 +150,7 @@ async def test_a_caller_without_the_runs_permission_in_its_project_cancels_and_p
     assert (await cur.fetchone())[0] == "queued"
     # With it there, the hand-off happens
     with as_carol(
-        world, principal(world.carol, "carol", project_permissions={PROJECT_A: frozenset({TRIAGE})})
+        world, principal(world.carol, "carol", project_permissions={PROJECT_A: frozenset({TRIAGE, "findings:View"})})
     ) as client:
         assert client.post(f"/agent-runs/{run_id}/cancel").status_code == 200
     world.publish.assert_awaited_once_with(finding, PROJECT_A)
