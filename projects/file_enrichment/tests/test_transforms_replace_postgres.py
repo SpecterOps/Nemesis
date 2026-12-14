@@ -15,6 +15,7 @@ from common.models import EnrichmentResult, Transform
 with patch("common.storage.StorageS3", MagicMock()):
     import file_enrichment.activities.enrichment_modules as enrichment_modules
     import file_enrichment.global_vars as global_vars
+    import file_enrichment.transforms_store as transforms_store
 
 DSN = os.getenv("NEMESIS_TEST_POSTGRES_DSN")
 pytestmark = pytest.mark.skipif(not DSN, reason="NEMESIS_TEST_POSTGRES_DSN not set")
@@ -103,3 +104,22 @@ async def test_a_failed_file_delete_does_not_fail_the_store(env):
     new = uuid.uuid4()
     await enrichment_modules.store_enrichment_results(object_id, "mod_a", result("mod_a", new))
     assert await transform_ids(pool, object_id) == {new}
+
+
+@pytest.mark.asyncio
+async def test_failed_store_deletes_the_new_upload_but_keeps_committed_files(env, monkeypatch):
+    pool, storage, object_id = env
+    kept, orphan = uuid.uuid4(), uuid.uuid4()
+    await enrichment_modules.store_enrichment_results(object_id, "mod_a", result("mod_a", kept))
+
+    async def fail_after_writing(conn, *args):
+        await real_store(conn, *args)
+        raise RuntimeError("simulated write failure")
+
+    real_store = transforms_store.store_enrichment_result
+    monkeypatch.setattr(transforms_store, "store_enrichment_result", fail_after_writing)
+    with pytest.raises(RuntimeError, match="simulated write failure"):
+        await enrichment_modules.store_enrichment_results(object_id, "mod_a", result("mod_a", kept, orphan))
+
+    assert await transform_ids(pool, object_id) == {kept}  # rolled back to the committed result
+    storage.delete_object.assert_awaited_once_with(orphan)

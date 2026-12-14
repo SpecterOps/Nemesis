@@ -29,7 +29,7 @@ from fastapi import Body
 from pydantic import TypeAdapter, ValidationError
 
 from ..activities.publish_findings import publish_alerts_for_findings
-from ..transforms_store import delete_unused_transform_files, store_enrichment_result
+from ..transforms_store import store_result
 
 logger = get_logger(__name__)
 
@@ -71,10 +71,10 @@ async def store_external_result(
 
     if result.has_results:
         enrichment_result = result.to_enrichment_result()
-        async with pool.acquire() as conn:
-            async with conn.transaction():
-                replaced_files = await store_enrichment_result(conn, object_id, module_name, enrichment_result)
-        await delete_unused_transform_files(pool, global_vars.storage, replaced_files)
+        # A result that fails here may be delivered again, with the same transform files: keep them
+        await store_result(
+            pool, global_vars.storage, object_id, module_name, enrichment_result, delete_uploads_on_failure=False
+        )
 
     # After the commit: the workflow shows the module as done only once its results are stored. A decompilation is
     # requested later, from the file's page: its outcome is in its transforms, not on the file's (finished) workflow.
