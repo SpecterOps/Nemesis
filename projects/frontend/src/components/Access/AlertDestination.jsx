@@ -1,4 +1,4 @@
-import { Bell, Lock } from 'lucide-react';
+import { Bell, Info, Lock } from 'lucide-react';
 import { useState } from 'react';
 
 import ErrorNotice from '@/components/shared/ErrorNotice';
@@ -9,8 +9,8 @@ import { projectPath } from './access';
 import { Button, inputClass, labelClass, useAction, useRows } from './shared';
 
 /**
- * @typedef {{ name: string, label: string, secret: boolean, required: boolean }} AlertField
- * @typedef {{ mode: string, label: string, fields: AlertField[] }} AlertMode
+ * @typedef {{ name: string, label: string, secret: boolean, required: boolean, example: string, help: string }} AlertField
+ * @typedef {{ mode: string, label: string, help: string, example: string, fields: AlertField[] }} AlertMode
  * @typedef {{ provider: string, label: string, servers: string[], modes: AlertMode[] }} AlertProvider
  * @typedef {{ provider: string, mode: string, server: string | null, fields: Record<string, string> }} Destination
  */
@@ -26,9 +26,47 @@ export const ALERTS_TOOL = 'alerts';
 const NO_ALERTS = '-no-alerts-';
 const SAVED = '-saved-';
 
+const codeClass = 'px-1 py-0.5 rounded bg-white/70 dark:bg-gray-900/50 font-mono text-[0.85em] break-all';
+
+/**
+ * Help text, with each `backticked` literal value set as code.
+ * @param {{ text: string }} props
+ */
+const Rich = ({ text }) => text.split('`').map((part, index) => (
+  // eslint-disable-next-line react/no-array-index-key -- the parts of a fixed text never reorder
+  index % 2 ? <code key={index} className={codeClass}>{part}</code> : part
+));
+
+/**
+ * What to enter for a configuration method: what it is, an example of where the values come from, and each field.
+ * @param {{ mode: AlertMode }} props
+ */
+const MethodHelp = ({ mode }) => (
+  <div role="note" className="sm:col-span-2 flex gap-2.5 p-3 rounded-lg bg-blue-50 dark:bg-blue-900/20 text-sm text-gray-700 dark:text-gray-300">
+    <Info className="w-4 h-4 mt-0.5 shrink-0 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+    <div className="min-w-0 space-y-2">
+      <p><Rich text={mode.help} /></p>
+      {mode.example && (
+        <p className="px-2 py-1.5 rounded bg-white/70 dark:bg-gray-900/50 font-mono text-xs break-all">
+          <span className="sr-only">Example: </span>{mode.example}
+        </p>
+      )}
+      <dl className="space-y-1">
+        {mode.fields.filter((field) => field.help).map((field) => (
+          <div key={field.name}>
+            <dt className="inline font-medium text-gray-900 dark:text-gray-100">{field.label}: </dt>
+            <dd className="inline"><Rich text={field.help} /></dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  </div>
+);
+
 /**
  * The fields of an alert destination, inside a form that reads them with readDestination. The provider and method
- * are chosen here; the values typed (credentials among them) stay in the form's inputs, never in state.
+ * are chosen here; the values typed (credentials among them) stay in the form's inputs, never in state. Above a
+ * method's fields a note says what to enter in each, with an example.
  * NOALERTS offers "No alerts": ON when it is chosen, ONCHANGE told when it is chosen or another choice replaces it.
  * Or the choice is the caller's: CHOICE and ONCHOICE, with EXTRA choices listed first. WIDE: the choice as wide as
  * the fields (otherwise kept narrow in a wide form).
@@ -84,12 +122,14 @@ export const DestinationFields = ({ options, none = "The deployment's alert chan
             </label>
           )}
           <div key={mode} className="contents">
+            {selectedMode?.help && <MethodHelp mode={selectedMode} />}
             {selectedMode?.fields.map((field) => (
               <label key={field.name} className={labelClass}>
-                {field.label}
+                {field.label}{field.required ? '' : ' (optional)'}
                 <input
                   className={inputClass} name={`alert_field_${field.name}`}
                   type={field.secret ? 'password' : 'text'} required={field.required} maxLength={512}
+                  placeholder={field.example}
                   autoComplete={field.secret ? 'new-password' : 'off'} spellCheck={false}
                 />
               </label>

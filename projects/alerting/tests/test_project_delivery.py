@@ -1,3 +1,4 @@
+import json
 from unittest.mock import AsyncMock
 from uuid import UUID
 
@@ -8,6 +9,9 @@ import requests
 from alerting.project_delivery import deliver_project_alert, restrict_project_requests
 from common.models import Alert
 from common.project_alerts import (
+    HELP,
+    PROVIDERS,
+    SERVER_PROVIDERS,
     DestinationInput,
     Policy,
     build_destination,
@@ -17,6 +21,7 @@ from common.project_alerts import (
 
 KEY = "A" * 30
 TOKEN = "A" * 40
+SLACK_WEBHOOK_URL = f"https://hooks.slack.com/services/T12345678/B12345678/{TOKEN}"
 PROJECT_ID = UUID("8c4ad9b5-3c1a-4c55-9f5e-1f8f2a6e0c11")
 SERVERS = {provider: {"work": "alerts.example.com"} for provider in ("matrix", "mattermost", "signal", "gotify")}
 
@@ -24,8 +29,11 @@ SERVERS = {provider: {"work": "alerts.example.com"} for provider in ("matrix", "
 @pytest.mark.parametrize(
     ("provider", "mode", "fields"),
     [
-        ("slack", "webhook", {"webhook_url": f"https://hooks.slack.com/services/T12345678/B12345678/{TOKEN}"}),
+        ("slack", "webhook", {"webhook_url": SLACK_WEBHOOK_URL}),
         ("slack", "webhook_tokens", {"token_a": "T12345678", "token_b": "B12345678", "token_c": TOKEN}),
+        ("slack", "legacy_webhook", {"webhook_url": SLACK_WEBHOOK_URL}),
+        ("slack", "legacy_webhook", {"webhook_url": SLACK_WEBHOOK_URL, "channel": "C12345678"}),
+        ("slack", "legacy_webhook", {"webhook_url": SLACK_WEBHOOK_URL, "channel": "#security"}),
         ("slack", "oauth", {"oauth_token": "xoxb-12345-abcdef", "channel": "#security"}),
         ("slack", "oauth", {"oauth_token": "xoxb-12345-abcdef", "channel": "C12345678"}),
         ("discord", "webhook", {"webhook_id": "123456789012345678", "token": TOKEN}),
@@ -67,7 +75,7 @@ def test_canonical_url_loads_one_apprise_destination(provider, mode, fields, mon
     outbound = []
 
     def reject_at_adapter(_adapter, request, **kwargs):
-        outbound.append(request.url)
+        outbound.append(request)
         response = requests.Response()
         response.status_code = 403
         response.url = request.url
@@ -78,7 +86,14 @@ def test_canonical_url_loads_one_apprise_destination(provider, mode, fields, mon
     with restrict_project_requests(expected, "http://proxy.example:3128"):
         assert not notifier.notify(body="Test", title="Test")
     assert outbound
-    assert all(url.startswith(f"https://{expected}/") for url in outbound)
+    assert all(request.url.startswith(f"https://{expected}/") for request in outbound)
+    if expected == "hooks.slack.com":
+        assert outbound[0].url == SLACK_WEBHOOK_URL
+        payload = json.loads(outbound[0].body)
+        if "channel" in fields:
+            assert payload["channel"] == fields["channel"]
+        else:
+            assert "channel" not in payload
 
 
 @pytest.mark.parametrize(
@@ -91,22 +106,70 @@ def test_canonical_url_loads_one_apprise_destination(provider, mode, fields, mon
     ],
 )
 def test_server_configuration_rejects_unsafe_authorities(address):
-    import json
-
     with pytest.raises(ValueError, match="named HTTPS endpoints"):
         parse_servers(json.dumps({"signal": {"relay": address}}))
 
 
-def test_slack_requires_an_exact_incoming_webhook():
+@pytest.mark.parametrize("mode", ["webhook", "legacy_webhook"])
+def test_slack_requires_an_exact_incoming_webhook(mode):
     destination = DestinationInput(
         provider="slack",
-        mode="webhook",
+        mode=mode,
         fields={
             "webhook_url": "https://hooks.slack.com/services/T1234/B1234/secret?redirect=yes",
         },
     )
     with pytest.raises(ValueError, match="exact format"):
         build_destination(destination, Policy(("slack",), {}))
+
+
+@pytest.mark.parametrize(
+    ("mode", "fields", "error"),
+    [
+        ("legacy_webhook", {"channel": "security"}, "Invalid Channel name or ID .for example #security-alerts or"),
+        ("legacy_webhook", {"channel": "C12345678/extra"}, "Invalid Channel name or ID"),
+        ("legacy_webhook", {"token_a": "T12345678"}, "component tokens"),
+        ("webhook", {"channel": "C12345678"}, "fields required"),
+    ],
+)
+def test_slack_rejects_invalid_webhook_fields(mode, fields, error):
+    destination = DestinationInput(provider="slack", mode=mode, fields={"webhook_url": SLACK_WEBHOOK_URL, **fields})
+    with pytest.raises(ValueError, match=error):
+        build_destination(destination, Policy(("slack",), {}))
+
+
+def test_catalog_explains_every_method():
+    servers = {provider: {"work": "alerts.example.com"} for provider in SERVER_PROVIDERS}
+    catalog = Policy(tuple(PROVIDERS), servers).catalog()
+    assert [entry["provider"] for entry in catalog] == list(PROVIDERS)
+    for entry in catalog:
+        explained = HELP[entry["provider"]]
+        assert [mode["mode"] for mode in entry["modes"]] == list(explained)
+        for mode in entry["modes"]:
+            assert mode["help"].endswith(".") and mode["help"] == explained[mode["mode"]].intro
+            assert {field["name"] for field in mode["fields"]} == set(explained[mode["mode"]].fields)
+            # A literal value is between a pair of backticks
+            assert all(field["help"].endswith(".") and field["help"].count("`") % 2 == 0 for field in mode["fields"])
+
+
+def test_slack_token_method_says_which_part_of_the_webhook_url_each_token_is():
+    (slack,) = Policy(("slack",), {}).catalog()
+    tokens = next(mode for mode in slack["modes"] if mode["mode"] == "webhook_tokens")
+    assert tokens["example"] == "https://hooks.slack.com/services/T12345678/B12345678/ExampleWebhookToken123"
+    assert [field["help"] for field in tokens["fields"]] == [
+        "The first segment, like `T12345678`.",
+        "The second segment, like `B12345678`.",
+        "The last segment, like `ExampleWebhookToken123`.",
+    ]
+
+
+def test_slack_legacy_webhook_catalog_exposes_an_optional_channel():
+    (slack,) = Policy(("slack",), {}).catalog()
+    legacy = next(mode for mode in slack["modes"] if mode["mode"] == "legacy_webhook")
+    assert [(field["name"], field["required"], field["secret"], field["example"]) for field in legacy["fields"]] == [
+        ("webhook_url", True, True, "https://hooks.slack.com/services/T…/B…/…"),
+        ("channel", False, False, "#security-alerts or C12345678"),
+    ]
 
 
 @pytest.mark.asyncio

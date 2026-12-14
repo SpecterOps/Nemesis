@@ -24,6 +24,14 @@ const MATRIX = {
     { mode: 'password', label: 'Username and password', fields: [] },
   ],
 };
+const PUSHOVER = {
+  provider: 'pushover', label: 'Pushover', servers: [], modes: [{
+    mode: 'application', label: 'Application', help: 'Send through your own application.', example: '', fields: [
+      { name: 'user_key', label: 'User or group key', secret: true, required: true, example: '' },
+      { name: 'device', label: 'Device', secret: false, required: false, example: 'work-phone', help: 'One device to alert, like `work-phone`.' },
+    ],
+  }],
+};
 
 /** @param {Record<string, unknown>} [overrides] */
 const project = (overrides = {}) => ({ id: 'id-alpha', name: 'alpha', phase: 'active', alert_destination_configured: false, ...overrides });
@@ -65,6 +73,20 @@ const chosen = () => {
 const saveButton = () => /** @type {HTMLButtonElement} */ (screen.getByRole('button', { name: 'Save' }));
 
 describe("a project's alerts", () => {
+  it('say above the fields what to enter, mark those that may be left empty and show what a value looks like', async () => {
+    vi.mocked(apiJson).mockImplementation(async (path) => (path === ALERT_OPTIONS ? [PUSHOVER] : []));
+    show();
+    await choose('pushover');
+    const device = /** @type {HTMLInputElement} */ (screen.getByLabelText('Device (optional)'));
+    assert.equal(device.required, false);
+    assert.equal(device.placeholder, 'work-phone');
+    assert.equal(/** @type {HTMLInputElement} */ (screen.getByLabelText('User or group key')).required, true);
+    const note = screen.getByRole('note');
+    assert.ok(note.compareDocumentPosition(device) & Node.DOCUMENT_POSITION_FOLLOWING);
+    assert.match(note.textContent ?? '', /^Send through your own application\.Device: One device to alert, like work-phone\.$/);
+    assert.deepEqual([...note.querySelectorAll('code')].map((code) => code.textContent), ['work-phone']);
+  });
+
   it('start at what is saved, and are saved only once another choice is made', async () => {
     show();
     await screen.findByLabelText('Send finding alerts to');

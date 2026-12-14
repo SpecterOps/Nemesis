@@ -67,7 +67,8 @@ Use the following examples when filling out a project's destination. Replace the
 
 | Provider setting | Example project fields | Proxy hostname |
 |---|---|---|
-| `slack` | **Paste incoming webhook** with `https://hooks.slack.com/services/T12345678/B12345678/ExampleWebhookToken123`, or **Enter webhook tokens** with those three path segments as Token A, Token B, and Token C | `hooks.slack.com` |
+| `slack` | **Paste incoming webhook** with `https://hooks.slack.com/services/T12345678/B12345678/ExampleWebhookToken123`, or **Enter webhook tokens** with those three path segments as Token A, Token B, and Token C. Slack sends alerts to the channel selected when the webhook was created. | `hooks.slack.com` |
+| `slack` | **Legacy incoming webhook** with the URL from an existing [Slack legacy custom integration](https://docs.slack.dev/legacy/legacy-custom-integrations/legacy-custom-integrations-incoming-webhooks/). Enter a channel such as `#security-alerts` or channel ID `C12345678` to change the destination, or leave it blank to use the webhook's default channel. | `hooks.slack.com` |
 | `slack` | **OAuth token** with `xoxb-12345-example` and channel `#security-alerts` or channel ID `C12345678` | `slack.com` |
 | `discord` | **Webhook** with ID `123456789012345678` and token `ExampleDiscordWebhookToken123`. These are the two segments after `/api/webhooks/` in the Discord webhook URL. | `discord.com` |
 | `pushover` | **Application** with a Pushover user or group key, your application's API token, and optionally a device such as `work-phone` | `api.pushover.net` |

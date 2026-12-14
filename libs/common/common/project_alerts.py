@@ -55,7 +55,29 @@ FIELDS = {
     "template_name": ("Template name", r"[a-z0-9_]{1,128}", False),
     "language": ("Template language", r"[a-z]{2,3}(?:_[A-Z]{2})?", False),
 }
+# What a valid value looks like: the form's placeholder, and named when a value is refused
+EXAMPLES = {
+    "webhook_url": "https://hooks.slack.com/services/T…/B…/…",
+    "token_a": "T12345678",
+    "token_b": "B12345678",
+    "oauth_token": "xoxb-…",
+    "channel": "#security-alerts or C12345678",
+    "webhook_id": "123456789012345678",
+    "device": "work-phone",
+    "room": "#alerts:matrix.example.org",
+    "channel_id": "abcdefghijklmnopqrstuvwxyz",
+    "sender": "+12025550120",
+    "signal_recipient": "+12025550121",
+    "bot_token": "123456789:…",
+    "chat_id": "-1001234567890",
+    "phone_id": "123456789012345",
+    "whatsapp_recipient": "+12025550121",
+    "template_name": "finding_alert",
+    "language": "en_US",
+}
 SLACK_WEBHOOK = re.compile(r"https://hooks\.slack\.com/services/([A-Z0-9]{1,64})/([A-Z0-9]{1,64})/([a-zA-Z0-9]{1,128})")
+SLACK_WEBHOOK_TOKENS = ("token_a", "token_b", "token_c")
+SLACK_WEBHOOK_PATH = "slack://{token_a}/{token_b}/{token_c}"
 PLACEHOLDER = r"(?:[A-Za-z0-9_.~-]|%[0-9A-F]{2})+"
 
 
@@ -80,8 +102,13 @@ def fields(template: str) -> set[str]:
 
 MODES = {
     "slack": {
-        "webhook": Mode("Paste incoming webhook", ("slack://{token_a}/{token_b}/{token_c}?footer=no",), paste=True),
-        "webhook_tokens": Mode("Enter webhook tokens", ("slack://{token_a}/{token_b}/{token_c}?footer=no",)),
+        "webhook": Mode("Paste incoming webhook", (SLACK_WEBHOOK_PATH + "?footer=no",), paste=True),
+        "webhook_tokens": Mode("Enter webhook tokens", (SLACK_WEBHOOK_PATH + "?footer=no",)),
+        "legacy_webhook": Mode(
+            "Legacy incoming webhook",
+            (SLACK_WEBHOOK_PATH + "?footer=no", SLACK_WEBHOOK_PATH + "/{channel}?footer=no"),
+            paste=True,
+        ),
         "oauth": Mode("OAuth token", ("slack://{oauth_token}/{channel}?footer=no",)),
     },
     "discord": {"webhook": Mode("Webhook", ("discord://{webhook_id}/{token}?footer=no",))},
@@ -120,6 +147,143 @@ MODES = {
                 "whatsapp://{template_name}:{token}@{phone_id}/{whatsapp_recipient}?lang={language}",
             ),
         )
+    },
+}
+
+
+@dataclass(frozen=True)
+class Help:
+    """What to enter for a method, shown in the form above its fields; `backticks` mark a literal value."""
+
+    intro: str
+    fields: dict[str, str]
+    example: str = ""
+
+
+SLACK_URL = "https://hooks.slack.com/services/T12345678/B12345678/ExampleWebhookToken123"
+SLACK_CHANNEL = "A channel name like `#security-alerts`, or a channel ID like `C12345678`."
+MATRIX_ROOM = "A room alias like `#alerts:matrix.example.org`, or a room ID starting with `!`."
+PHONE_FORMAT = "in international format, like `+12025550120`"
+HELP = {
+    "slack": {
+        "webhook": Help(
+            "Paste the incoming webhook URL from your Slack app. Alerts go to the channel you picked when you "
+            "created the webhook.",
+            {"webhook_url": "The whole URL, exactly as Slack shows it."},
+            SLACK_URL,
+        ),
+        "webhook_tokens": Help(
+            "Your Slack incoming webhook URL ends in three segments after `/services/`. Enter them one by one.",
+            {
+                "token_a": "The first segment, like `T12345678`.",
+                "token_b": "The second segment, like `B12345678`.",
+                "token_c": "The last segment, like `ExampleWebhookToken123`.",
+            },
+            SLACK_URL,
+        ),
+        "legacy_webhook": Help(
+            "Paste the incoming webhook URL of a Slack legacy custom integration. Unlike a Slack app's webhook, "
+            "it can post to a channel of your choice.",
+            {
+                "webhook_url": "The whole URL, exactly as Slack shows it.",
+                "channel": SLACK_CHANNEL + " Leave it empty to use the webhook's own channel.",
+            },
+            SLACK_URL,
+        ),
+        "oauth": Help(
+            "Post as a Slack app or user with its OAuth token.",
+            {
+                "oauth_token": "Starts with `xoxb-`, `xoxp-` or `xoxa-`, like `xoxb-12345-example`.",
+                "channel": SLACK_CHANNEL,
+            },
+        ),
+    },
+    "discord": {
+        "webhook": Help(
+            "Your Discord webhook URL ends in two segments after `/api/webhooks/`. Enter them one by one.",
+            {
+                "webhook_id": "The number, like `123456789012345678`.",
+                "token": "The last segment, like `ExampleDiscordWebhookToken123`.",
+            },
+            "https://discord.com/api/webhooks/123456789012345678/ExampleDiscordWebhookToken123",
+        ),
+    },
+    "pushover": {
+        "application": Help(
+            "Send through your own Pushover application.",
+            {
+                "user_key": "Your user key, or a group key: 30 letters and digits.",
+                "app_token": "The API token of your Pushover application.",
+                "device": "One device to alert, like `work-phone`. Leave it empty to alert every device.",
+            },
+        ),
+    },
+    "matrix": {
+        "token": Help(
+            "Post as a Matrix account, signed in with its access token.",
+            {"token": "The account's access token.", "room": MATRIX_ROOM},
+        ),
+        "password": Help(
+            "Post as a Matrix account, signed in with its username and password.",
+            {
+                "username": "The account that posts the alerts.",
+                "password": "That account's password.",
+                "room": MATRIX_ROOM,
+            },
+        ),
+    },
+    "mattermost": {
+        "webhook": Help(
+            "Your Mattermost incoming webhook URL ends in a token after `/hooks/`.",
+            {"token": "That last segment, like `abcdefghijklmnopqrstuvwxyz`."},
+            "https://mattermost.example.org/hooks/abcdefghijklmnopqrstuvwxyz",
+        ),
+        "bot": Help(
+            "Post as a Mattermost bot account.",
+            {
+                "token": "The bot account's access token.",
+                "channel_id": "The channel's ID, not its name: 26 lowercase letters and digits.",
+            },
+        ),
+    },
+    "signal": {
+        "relay": Help(
+            "Send through the Signal relay your deployment runs.",
+            {
+                "sender": f"The phone number registered with the relay, {PHONE_FORMAT}.",
+                "signal_recipient": f"A phone number {PHONE_FORMAT}, or `group.` followed by a group's ID.",
+                "username": "Only if the relay asks for a sign-in. Enter it together with the password.",
+                "password": "Only if the relay asks for a sign-in. Enter it together with the username.",
+            },
+        ),
+    },
+    "telegram": {
+        "bot": Help(
+            "Post as a Telegram bot. Add the bot to the chat first.",
+            {
+                "bot_token": "The token BotFather gave the bot: digits, a colon, then letters and digits.",
+                "chat_id": "The chat's numeric ID. A group's or channel's is negative, like `-1001234567890`.",
+            },
+        ),
+    },
+    "gotify": {
+        "application": Help(
+            "Send through a Gotify application.",
+            {"app_token": "The application's token, from the Apps page of your Gotify server."},
+        ),
+    },
+    "whatsapp": {
+        "cloud": Help(
+            "Send through the WhatsApp Cloud API.",
+            {
+                "token": "A WhatsApp Cloud API access token.",
+                "phone_id": "The sender's phone-number ID, like `123456789012345`. It is not the phone number.",
+                "whatsapp_recipient": f"A phone number {PHONE_FORMAT}, or `#` followed by a group's ID.",
+                "template_name": "An approved message template, like `finding_alert`. Leave it empty to send "
+                "plain text.",
+                "language": "The template's language code, like `en_US`. Only with a template name.",
+            },
+        ),
     },
 }
 
@@ -185,7 +349,13 @@ class Policy:
                 "label": PROVIDERS[provider],
                 "servers": sorted(self.servers.get(provider, {})),
                 "modes": [
-                    {"mode": key, "label": mode.label, "fields": self.describe_fields(mode)}
+                    {
+                        "mode": key,
+                        "label": mode.label,
+                        "help": HELP[provider][key].intro,
+                        "example": HELP[provider][key].example,
+                        "fields": self.describe_fields(mode, HELP[provider][key].fields),
+                    }
                     for key, mode in MODES[provider].items()
                 ],
             }
@@ -194,11 +364,21 @@ class Policy:
         ]
 
     @staticmethod
-    def describe_fields(mode: Mode) -> list[dict]:
-        accepted = {"webhook_url"} if mode.paste else mode.accepted
-        required = {"webhook_url"} if mode.paste else mode.required
+    def describe_fields(mode: Mode, explained: dict[str, str]) -> list[dict]:
+        accepted = mode.accepted
+        required = mode.required
+        if mode.paste:
+            accepted = (accepted - set(SLACK_WEBHOOK_TOKENS)) | {"webhook_url"}
+            required = (required - set(SLACK_WEBHOOK_TOKENS)) | {"webhook_url"}
         return [
-            {"name": name, "label": label, "secret": secret, "required": name in required}
+            {
+                "name": name,
+                "label": label,
+                "secret": secret,
+                "required": name in required,
+                "example": EXAMPLES.get(name, ""),
+                "help": explained[name],
+            }
             for name, (label, _, secret) in FIELDS.items()
             if name in accepted
         ]
@@ -221,7 +401,8 @@ class DestinationInput(BaseModel):
 def render(template: str, values: dict[str, str], server: str) -> str:
     for name, value in values.items():
         if not re.fullmatch(FIELDS[name][1], value):
-            raise ValueError(f"Invalid {FIELDS[name][0]}")
+            example = f" (for example {EXAMPLES[name]})" if name in EXAMPLES else ""
+            raise ValueError(f"Invalid {FIELDS[name][0]}{example}")
     normalized = dict(values)
     channel = normalized.get("channel")
     if channel and not channel.startswith("#"):
@@ -248,11 +429,13 @@ def build_destination(destination: DestinationInput, policy: Policy) -> str:
 
     values = {key: value.get_secret_value() for key, value in destination.fields.items()}
     if mode.paste:
-        paste = values.get("webhook_url", "")
+        paste = values.pop("webhook_url", "")
         match = SLACK_WEBHOOK.fullmatch(paste) if len(paste) <= 300 else None
-        if set(values) != {"webhook_url"} or not match:
-            raise ValueError("Enter a Slack incoming webhook URL in the exact format shown")
-        values = dict(zip(("token_a", "token_b", "token_c"), match.groups(), strict=True))
+        if not match:
+            raise ValueError(f"Enter a Slack incoming webhook URL in the exact format {EXAMPLES['webhook_url']}")
+        if values.keys() & set(SLACK_WEBHOOK_TOKENS):
+            raise ValueError("Enter the webhook URL or its component tokens")
+        values.update(zip(SLACK_WEBHOOK_TOKENS, match.groups(), strict=True))
     for template in mode.templates:
         if values.keys() == fields(template):
             return render(template, values, server)
