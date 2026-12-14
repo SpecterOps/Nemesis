@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Original file times and ownership are kept
 - Warnings for old or misspelled Nemesis env vars
 - Parsers: .NET, PE signatures/TLS/exports, more certificate formats and private keys, KeePass 1.x, `unattend.xml`, more GPP files, EVTX scheduled-task events, encrypted archive members
-- Parser: mRemoteNG `confCons.xml` connections, decrypting AES-GCM passwords with the default master password (custom-password and legacy-cipher files are detected and flagged)
+- Parser: mRemoteNG `confCons.xml` connections, decrypting AES-GCM and legacy (pre-1.75) AES-CBC passwords with the default master password, including fully encrypted files (custom-password, DPAPI and other-cipher files are detected and flagged)
 - DPAPI masterkeys are verified; conflicting keys become findings
 - UI: server-side paging for Files, Findings, Chromium and DPAPI; shared data table; low-storage warning; queue health on the dashboard
 - `YARA_MAX_MATCHES_PER_PATTERN` (default 10000)
