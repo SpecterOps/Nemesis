@@ -186,6 +186,12 @@ const MarkdownRenderer = ({ content }) => {
           <td {...omitNode(props)} className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400" />
         ),
 
+        // Markdown here is built from collected files, so an image would make the viewer's browser request a URL
+        // that a file chose. Show the image's markdown source instead of loading it.
+        img: ({ src, alt }) => (
+          <span className="font-mono text-sm text-gray-700 dark:text-gray-300">{`![${alt || ''}](${src || ''})`}</span>
+        ),
+
         // Inline elements
         a: (props) => (
           <a {...omitNode(props)} className="text-blue-600 dark:text-blue-400 hover:underline">{props.children}</a>

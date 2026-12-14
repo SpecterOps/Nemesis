@@ -19,7 +19,7 @@ from file_enrichment.module_runner import (
     ModuleRunner,
     ModuleTimeoutError,
 )
-from file_enrichment.transforms_store import delete_unused_transform_files, store_enrichment_result
+from file_enrichment.transforms_store import store_result
 
 logger = get_logger(__name__)
 
@@ -371,9 +371,12 @@ async def record_module_outcome(
 async def store_enrichment_results(object_id: UUID, module_name: str, result: EnrichmentResult):
     """Store enrichment results, transforms, and findings in the database."""
     assert global_vars.asyncpg_pool is not None
-    async with global_vars.asyncpg_pool.acquire() as conn:
-        async with conn.transaction():
-            replaced_files = await store_enrichment_result(conn, object_id, module_name, result)
-
-    # Outside the transaction: the rows are committed, so a failed delete only leaves a file behind
-    await delete_unused_transform_files(global_vars.asyncpg_pool, global_vars.storage, replaced_files)
+    # A module's result is stored once: if that fails, nothing will ever refer to the files it uploaded
+    await store_result(
+        global_vars.asyncpg_pool,
+        global_vars.storage,
+        object_id,
+        module_name,
+        result,
+        delete_uploads_on_failure=True,
+    )

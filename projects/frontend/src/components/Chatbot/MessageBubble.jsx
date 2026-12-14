@@ -44,6 +44,9 @@ const MessageBubble = ({ message, isStreaming }) => {
                 <div className="prose prose-sm dark:prose-invert max-w-none">
                   <ReactMarkdown
                     components={{
+                      // Replies can quote collected files: show an image's markdown source instead of
+                      // letting the browser request a URL that a file chose
+                      img: ({ src, alt }) => <code>{`![${alt || ''}](${src || ''})`}</code>,
                       // Customize code blocks
                       // react-markdown v10 dropped the `inline` prop, so infer it: fenced blocks carry a
                       // language className or span multiple lines
