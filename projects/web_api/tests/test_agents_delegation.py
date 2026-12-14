@@ -66,7 +66,8 @@ def stored_token(pool):
         call.args for call in pool.cursor.execute.call_args_list if "INSERT INTO auth.delegated_tokens" in call.args[0]
     ]
     assert len(inserts) == 1
-    hashed, user_id, audience, projects, _expires = inserts[0][1]
+    hashed, user_id, audience, projects, _expires, agent_run_id = inserts[0][1]
+    assert agent_run_id is None  # a person's request, not an agent run
     return hashed, user_id, audience, projects
 
 

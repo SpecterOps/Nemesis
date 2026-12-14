@@ -1,6 +1,6 @@
 """The Nemesis MCP server, served by web_api at /mcp (public URL /api/mcp; docs/mcp.md).
 
-    nemesis_mcp = NemesisMcp(nemesis_url=..., resolve=authenticator.resolve)
+    nemesis_mcp = NemesisMcp(nemesis_url=..., resolve=mcp_authenticator.resolve)
     app.router.routes.append(nemesis_mcp.route())
     async with nemesis_mcp.run():      # in the app's lifespan, once per NemesisMcp
         ...

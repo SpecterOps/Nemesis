@@ -138,8 +138,8 @@ check(
 expected = [
     # Traefik -> every routed service
     ("frontend", TRAEFIK, 3000), ("web-api", TRAEFIK, 8000), ("hasura", TRAEFIK, 8080),
-    # Hasura asks web-api who each GraphQL caller is
-    ("web-api", "hasura", 8000),
+    # Hasura asks web-api who each GraphQL caller is; agent runs call its MCP server
+    ("web-api", "hasura", 8000), ("web-api", "agents", 8000),
     ("rabbitmq", TRAEFIK, 15672), ("grafana", TRAEFIK, 3000), ("litellm", TRAEFIK, 4000),
     ("phoenix", TRAEFIK, 6006),
     # data stores
@@ -188,6 +188,8 @@ forbidden = [
     ("web-api", "gotenberg", 50002), ("agents", "file-enrichment", 50002), ("web-api", "alerting", 50002),
     ("housekeeping", "file-enrichment", 50002), ("alerting", "housekeeping", 50002),
     ("file-enrichment", "web-api", 8001), ("litellm", "file-enrichment", 4000), ("postgres", TRAEFIK, 5432),
+    # only Hasura and the agents runtime reach web-api's port directly
+    ("web-api", "file-enrichment", 8000), ("web-api", "alerting", 8000), ("web-api", "agents", 4000),
 ]
 for target, src, port in forbidden:
     check(f"denies {src} -> {target}:{port}", not allowed(edges, target, src, port))

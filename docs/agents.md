@@ -298,7 +298,9 @@ for one attempt:
    `tool` and is not retried, so the model calls are not paid for twice. (The `findings` handler is not implemented
    yet.)
 8. **Tools.** A definition with MCP `toolsets` runs without them for now and says so in the run's usage notes;
-   connecting them comes with the next phase.
+   connecting them comes with the next phase. The credential is in place: each attempt will call the
+   [MCP server](mcp.md#agent-runs) with a delegated token for the run's principal, limited to the run's project and
+   good only while the run is running.
 
 A request LiteLLM refuses because a budget is spent is **never retried**, whatever its status (LiteLLM answers 429 or
 400): the run ends as `budget_exceeded` and the agent is paused. Ordinary rate limits and server errors are retried

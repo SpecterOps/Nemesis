@@ -64,6 +64,15 @@ An API token carries all of its owner's permissions. You cannot make a token of 
 
 A client that also has a shell and the token can call the Nemesis REST API directly, with the same permissions. Where you can, keep the token in the MCP client's own configuration and out of the agent's shell environment.
 
+## Agent runs
+
+Nemesis's own agents (the [agent runtime](agents.md#the-agent-runtime)) will call this server with a token of their own, not one a person holds. The authentication is in place; the agents don't use the tools yet (that comes with their tool loop), and their writes are refused until each agent's tool allowlist and write policy exist.
+
+- **One token per run attempt.** At the start of each attempt the agents service mints a short-lived delegated token (prefix `nmd_`) for the run's principal: the person who started the run, or the agent's service account for a triggered run. The token is limited to exactly the run's project, names the run, and lasts the run's timeout plus two minutes. It calls `http://web-api:8000/mcp` directly, inside the deployment (with Helm, a NetworkPolicy lets the agents pods reach web-api's port).
+- **Good for MCP only.** web-api's MCP route accepts these tokens; its REST API refuses every delegated token with `401`.
+- **Only while the run is running.** On every request web-api reads the run the token names and refuses the request with `403` and a `detail` naming the reason unless: the run exists and is `running` (`agent_run_not_found`, `agent_run_not_running`); its agent's definition exists, is enabled and is not paused (`agent_not_found`, `agent_disabled`, `agent_paused`); agents are not paused globally by the switch (`agents_paused`); the token's user is the run's principal and the token reaches exactly the run's project (`agent_run_principal_mismatch`, `agent_run_project_mismatch`); and the AI assistants are switched on in the run's project (`assistants_switched_off`). A delegated token that names no run is refused too (`delegated_token_without_agent_run`). So a token stops working as soon as its run ends, is cancelled or paused, or the assistants are switched off; it is never revoked, and deleting the run deletes it. The `AGENTS_PAUSED` setting is the agents service's own and is not read here: while it is set no run is claimed, so none is running.
+- **Then as the principal.** What the run reads is what its principal may read in the run's project, applied by the database as for any caller; `X-Nemesis-Project` can't widen it. The agent's name and the run's id are taken from the run, never from a header, and recorded with the run's calls and actions.
+
 ## Tools
 
 **R** tools only read. **W** tools change something. Tools and options marked **Planned** do not exist yet.
@@ -481,7 +490,7 @@ For a user or service account calling with its own token, `MCP_EXTERNAL_WRITE_PO
 - `approve`: every write waits for approval.
 - `auto`: every write runs at once. **Think before you choose this.** The files in Nemesis come from target environments, and text planted in a file can steer the model that reads it. With `auto`, such text can make a client triage findings as false positives, remove analysts' tags, start work or spend inference budget without anyone looking.
 
-Writes from Nemesis's own agents are refused for now; no agent calls this server yet.
+Writes from Nemesis's own agents are refused for now: an [agent run's token](#agent-runs) is accepted, but its writes wait for each agent's tool allowlist and write policy.
 
 ### Approving and rejecting
 

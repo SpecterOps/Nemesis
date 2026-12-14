@@ -28,6 +28,10 @@ control plane (dapr-system) and are never dialed by it. The sidecar API ports (3
 {{- if $llm }}{{ $pgDirect = concat $pgDirect (list "litellm" "phoenix" "agents") }}{{ end }}
 {{- if $mon }}{{ $pgDirect = append $pgDirect "postgres-exporter" }}{{ end }}
 {{- $prom := ternary (list "prometheus") (list) $mon }}
+{{- /* web-api's port: Hasura asks it who each GraphQL caller is; the agents runtime calls its MCP server (/mcp) with
+an agent run's delegated token */ -}}
+{{- $webApiClients := list "hasura" }}
+{{- if $llm }}{{ $webApiClients = append $webApiClients "agents" }}{{ end }}
 {{- /* Dapr service invocation: callee -> callers (each app also reaches its own replicas for workflow actors) */ -}}
 {{- $invoke := include "nemesis.daprInvokeCallers" . | fromJson }}
 
@@ -35,7 +39,7 @@ control plane (dapr-system) and are never dialed by it. The sidecar API ports (3
   (dict "name" "frontend" "rules" (list
     (dict "traefik" true "ports" (list $v.frontend.port))))
   (dict "name" "web-api" "rules" (list
-    (dict "traefik" true "from" (list "hasura") "ports" (list $v.webApi.port))))
+    (dict "traefik" true "from" $webApiClients "ports" (list $v.webApi.port))))
   (dict "name" "hasura" "rules" (list
     (dict "traefik" true "ports" (list 8080))))
   (dict "name" "rabbitmq" "rules" (list

@@ -92,7 +92,7 @@ from starlette.concurrency import run_in_threadpool
 from web_api import image_preview
 from web_api.auth import devseed, sso
 from web_api.auth import service as auth_service
-from web_api.auth.deps import authenticator
+from web_api.auth.deps import authenticator, mcp_authenticator
 from web_api.auth.operations import router as operations_router
 from web_api.auth.routes import check_sso_at_startup, sso_config
 from web_api.auth.routes import router as auth_router
@@ -395,8 +395,9 @@ app.include_router(connectors_router, dependencies=[Depends(require_llm)])
 app.include_router(mcp_actions_router)
 
 # The MCP server at /mcp (public URL /api/mcp). A plain route that authenticates every request itself, since the
-# app-level dependencies don't run for it (web_api/mcp/caller.py; tests/mcp/test_mcp_route.py).
-nemesis_mcp = create_mcp(get_settings().nemesis_url, authenticator.resolve)
+# app-level dependencies don't run for it (web_api/mcp/caller.py; tests/mcp/test_mcp_route.py). Its authenticator
+# also takes an agent run's delegated token (audience web-api), which the REST API's refuses.
+nemesis_mcp = create_mcp(get_settings().nemesis_url, mcp_authenticator.resolve)
 app.router.routes.append(nemesis_mcp.route())
 
 

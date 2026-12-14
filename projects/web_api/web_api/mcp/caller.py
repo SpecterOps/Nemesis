@@ -2,15 +2,28 @@
 
 The MCP endpoint is an ASGI app attached as a plain route, not a FastAPI route: the app-level dependencies
 (the Authenticator and bind_caller) never run for it. McpAuth does their work for each request itself, with the
-same Authenticator, so the MCP route accepts exactly the credentials the REST API does:
+Authenticator the REST API uses plus one credential more (web_api.auth.deps.mcp_authenticator):
+
+- External callers: the credentials the REST API accepts (API tokens, browser sessions, the CLI's sign-ins, the
+  identity provider's access tokens).
+- Agent runs: a delegated token the agents service minted for one attempt of a run (audience `web-api`, limited to the
+  run's project, naming the run in `agent_run_id`; agents/toolsets.py). The REST API's Authenticator has no audience,
+  so it refuses every delegated token: this one is good for MCP only.
+
+For each request:
 
 - no valid bearer token: 401 with `WWW-Authenticate: Bearer`, before the MCP SDK sees the request;
+- a delegated token: 403 unless it names an agent run that may still call tools (check_agent_run: the run exists and
+  is `running`, its agent is defined, enabled and not paused, agents are not paused globally, the token's user is
+  the run's principal and its project limit exactly the run's project, and the AI assistants are on in that
+  project), with the reason as `detail`. Read on every request through the owner's pool (the agent tables are closed
+  to nemesis_api), so a run that ends, is cancelled or paused, or whose project switches the assistants off, stops
+  its token at the next call: tokens are never revoked;
 - an active project (X-Nemesis-Project) the caller no longer reaches: 403 `project_access_ended`, as the REST API;
 - otherwise the principal is bound for the request (common.auth.deps.caller(), so web_api.db.user_db() works in
   tool handlers and their worker threads), stored on `request.state.principal`, and the request's Caller is
-  available through current_caller().
-
-Phase 1: external callers only. Agent runs (a delegated token naming the run) arrive in Phase 4.
+  available through current_caller(). An agent run's Caller carries the agent's name and the run's id, read from
+  agent_runs (never from a header).
 """
 
 import asyncio
@@ -19,14 +32,22 @@ from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from typing import Any
 from uuid import UUID
 
+from common.auth.access import switched_on_sync
 from common.auth.deps import PROJECT_ACCESS_ENDED, bound_caller
 from common.auth.principal import Principal
+from common.auth.tokens import TokenKind
+from common.logger import get_logger
+from common.workspaces import ASSISTANTS
 from fastapi import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
+from web_api import db as web_db
+
+logger = get_logger(__name__)
 
 # An optional label the client gives itself, for the record (never an input to a decision)
 CLIENT_LABEL_HEADER = "X-Nemesis-Client"
@@ -39,7 +60,7 @@ class Caller:
 
     principal: Principal
     client_label: str | None = None
-    # Phase 4: set for an agent run, from the delegated token's run. Always None for external callers.
+    # Set for an agent run, from the agent_runs row its delegated token names. Always None for external callers.
     agent_name: str | None = None
     agent_run_id: UUID | None = None
 
@@ -73,18 +94,111 @@ def _bound(found: Caller) -> Generator[None]:
         _current.reset(token)
 
 
+# --- agent runs -----------------------------------------------------------------------------------------------------
+
+# Why a delegated token is refused (403, {"detail": <reason>}). Only agent runs call this server with one
+DELEGATED_WITHOUT_RUN = "delegated_token_without_agent_run"
+AGENT_RUN_NOT_FOUND = "agent_run_not_found"
+AGENT_RUN_NOT_RUNNING = "agent_run_not_running"
+AGENT_NOT_FOUND = "agent_not_found"
+AGENT_DISABLED = "agent_disabled"
+AGENT_PAUSED = "agent_paused"
+AGENTS_PAUSED = "agents_paused"
+AGENT_RUN_PRINCIPAL_MISMATCH = "agent_run_principal_mismatch"
+AGENT_RUN_PROJECT_MISMATCH = "agent_run_project_mismatch"
+ASSISTANTS_SWITCHED_OFF = "assistants_switched_off"
+
+
+class AgentRunRefused(Exception):  # noqa: N818  (a refusal, answered as a 403)
+    """A delegated token whose run may not call tools now; REASON is one of the constants above."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class AgentRun:
+    """The run an accepted delegated token names: what the Caller records."""
+
+    id: UUID
+    agent_name: str
+
+
+# The run, its agent's switches, and the global pause switch (agent_global_pause; no row: off). The agent tables are
+# the owner's only (REVOKE ALL from nemesis_api in the schema), so this runs on the owner's pool, as the token lookup
+# does. The global pause's other half, the agents service's AGENTS_PAUSED setting, is not visible here: while it is
+# set no run is claimed, so no run is `running` to ask for one
+_AGENT_RUN_SQL = """
+    SELECT r.agent_name, r.status, r.principal_user_id, r.project_id,
+           d.name IS NOT NULL, COALESCE(d.enabled, FALSE), d.paused_reason,
+           COALESCE((SELECT g.paused FROM agent_global_pause g WHERE g.id = 1), FALSE)
+    FROM agent_runs r
+    LEFT JOIN agent_definitions d ON d.name = r.agent_name
+    WHERE r.id = %s
+"""
+
+
+def check_agent_run(conn: Any, principal: Principal) -> AgentRun:
+    """The agent run PRINCIPAL's delegated token names, if that run may call tools now; else AgentRunRefused.
+
+    The run exists and is `running`; its agent's definition exists, is enabled and not paused; agents are not paused
+    globally; the token's user is the run's principal, and the token reaches exactly the run's project; the AI
+    assistants are switched on in that project (and it still holds its data). A delegated token that names no run
+    is refused: no other service calls this server with one. CONN: a connection as the database owner."""
+    if principal.credential is not TokenKind.DELEGATED or principal.agent_run_id is None:
+        raise AgentRunRefused(DELEGATED_WITHOUT_RUN)
+    with conn.cursor() as cur:
+        cur.execute(_AGENT_RUN_SQL, (principal.agent_run_id,))
+        row = cur.fetchone()
+    if row is None:
+        raise AgentRunRefused(AGENT_RUN_NOT_FOUND)
+    agent_name, status, principal_user_id, project_id, defined, enabled, paused_reason, globally_paused = row
+    if status != "running":
+        raise AgentRunRefused(AGENT_RUN_NOT_RUNNING)
+    if not defined:
+        raise AgentRunRefused(AGENT_NOT_FOUND)
+    if not enabled:
+        raise AgentRunRefused(AGENT_DISABLED)
+    if paused_reason is not None:
+        raise AgentRunRefused(AGENT_PAUSED)
+    if globally_paused:
+        raise AgentRunRefused(AGENTS_PAUSED)
+    if principal.user_id != principal_user_id:
+        raise AgentRunRefused(AGENT_RUN_PRINCIPAL_MISMATCH)
+    if principal.token_project_ids != (project_id,):
+        raise AgentRunRefused(AGENT_RUN_PROJECT_MISMATCH)
+    if not switched_on_sync(conn, ASSISTANTS.name, project_id):
+        raise AgentRunRefused(ASSISTANTS_SWITCHED_OFF)
+    return AgentRun(id=principal.agent_run_id, agent_name=agent_name)
+
+
+def _owner_pool() -> Any:
+    """The database owner's pool (web_api.db.get_db_pool): the only role that may read the agent tables."""
+    return web_db.get_db_pool()
+
+
+def agent_run_of(principal: Principal) -> AgentRun:
+    """check_agent_run on a connection of the owner's pool. Blocking: run it in a worker thread."""
+    with _owner_pool().connection() as conn:
+        return check_agent_run(conn, principal)
+
+
 class McpAuth:
-    """ASGI wrapper: authenticate the request with RESOLVE (the app's Authenticator.resolve), then hand it to APP
-    with the caller bound. RESOLVE is blocking (a database lookup) and runs in a worker thread; it raises an
-    HTTPException (401) for a request without a valid credential."""
+    """ASGI wrapper: authenticate the request with RESOLVE (the MCP route's Authenticator.resolve), then hand it to
+    APP with the caller bound. RESOLVE is blocking (a database lookup) and runs in a worker thread; it raises an
+    HTTPException (401) for a request without a valid credential. A delegated token is then checked against its agent
+    run by AGENT_RUN (blocking too; agent_run_of unless a test gives another)."""
 
     def __init__(
         self,
         app: ASGIApp,
         resolve: Callable[[Request], Principal],
+        agent_run: Callable[[Principal], AgentRun] | None = None,
     ):
         self.app = app
         self._resolve = resolve
+        self._agent_run = agent_run or agent_run_of
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -98,13 +212,34 @@ class McpAuth:
             response = JSONResponse({"detail": e.detail}, status_code=e.status_code, headers=e.headers)
             await response(scope, receive, send)
             return
+        run: AgentRun | None = None
+        if principal.credential is TokenKind.DELEGATED:
+            # Only an agent run's token gets here (the route's Authenticator accepts delegated tokens of audience
+            # web-api only), and only while its run may still call tools
+            try:
+                run = await asyncio.to_thread(self._agent_run, principal)
+            except AgentRunRefused as e:
+                logger.info(
+                    "MCP request refused for an agent run's token",
+                    reason=e.reason,
+                    agent_run_id=str(principal.agent_run_id) if principal.agent_run_id else None,
+                    user_id=str(principal.user_id),
+                )
+                response = JSONResponse({"detail": e.reason}, status_code=403)
+                await response(scope, receive, send)
+                return
         project_id = principal.active_project_id
         if project_id is not None and not principal.reaches(project_id):
             # As the REST API answers it (common.auth.deps.Authenticator): the active project is no longer theirs
             response = JSONResponse({"detail": PROJECT_ACCESS_ENDED}, status_code=403)
             await response(scope, receive, send)
             return
-        found = Caller(principal=principal, client_label=client_label(request.headers.get(CLIENT_LABEL_HEADER)))
+        found = Caller(
+            principal=principal,
+            client_label=client_label(request.headers.get(CLIENT_LABEL_HEADER)),
+            agent_name=run.agent_name if run is not None else None,
+            agent_run_id=run.id if run is not None else None,
+        )
         # The request's state is the scope's: the SDK's own Request for this scope (ctx.request) sees both
         request.state.principal = principal
         request.state.mcp_caller = found

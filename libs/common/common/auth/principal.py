@@ -24,6 +24,8 @@ class Principal:
     - `token_project_ids` narrows an API token to some of its owner's projects (None: no extra limit).
     - `active_project_id` is the project the caller chose to work in for this request (the web interface's active
       project): it narrows what the request reads and writes further, without being a limit of the credential.
+    - `agent_run_id`: the agent run a delegated token names (web-api's MCP route accepts such a token only while the
+      run is running).
     """
 
     user_id: UUID
@@ -40,6 +42,9 @@ class Principal:
     # The account holds a password an administrator generated: until its user chooses their own, only the routes
     # that let them do so are open (common.auth.deps)
     password_must_change: bool = False
+    # The agent run a delegated token was minted for (auth.delegated_tokens.agent_run_id), None for every other
+    # credential. Only says which run the token names: the service that accepts it checks the run itself
+    agent_run_id: UUID | None = None
 
     def has(self, permission: Permission) -> bool:
         """A system permission: one of the account's system roles holds it. A project or tool permission: held in the active

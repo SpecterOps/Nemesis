@@ -1530,15 +1530,21 @@ CREATE INDEX IF NOT EXISTS idx_auth_api_tokens_user ON auth.api_tokens (user_id)
 -- A token one service mints to act for a user at another (web-api, for a user's request that the agents service
 -- carries out). Lives for a minute or two, and only the service named in `audience` accepts it. `project_ids` carries
 -- over the limit of the credential the user presented.
+-- The agents service mints one per agent run attempt for web-api's MCP server (audience 'web-api'), naming the run in
+-- `agent_run_id`: web-api accepts it only while that run is running, and deleting the run deletes its tokens.
 CREATE TABLE IF NOT EXISTS auth.delegated_tokens (
     token_sha256 CHAR(64) PRIMARY KEY,
     user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
     audience VARCHAR(64) NOT NULL CHECK (btrim(audience) <> ''),
     project_ids UUID[],
+    agent_run_id UUID REFERENCES agent_runs(id) ON DELETE CASCADE,  -- agent_runs is defined above (AGENTS)
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     expires_at TIMESTAMP WITH TIME ZONE NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_auth_delegated_tokens_expires ON auth.delegated_tokens (expires_at);
+-- The cascade from a deleted run (housekeeping deletes runs in bulk) finds its tokens by this
+CREATE INDEX IF NOT EXISTS idx_auth_delegated_tokens_agent_run ON auth.delegated_tokens (agent_run_id)
+    WHERE agent_run_id IS NOT NULL;
 
 -- The command-line tool's sign-ins (`nemesis login`, docs/authentication.md "The command-line tool"), OAuth's
 -- authorization code flow with PKCE:

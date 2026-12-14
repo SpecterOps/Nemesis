@@ -9,7 +9,7 @@ from uuid import UUID
 
 import pytest
 from common.auth import roles
-from common.auth.access import file_visible
+from common.auth.access import file_visible, switched_on_sync
 from common.auth.deps import (
     ACTIVE_PROJECT_HEADER,
     PASSWORD_CHANGE_REQUIRED,
@@ -42,7 +42,14 @@ from common.auth.permissions import (
 )
 from common.auth.principal import ExternalIdentity, Principal
 from common.auth.scoped import ScopedPool, scoped_connection_str
-from common.auth.store import DELEGATED_TOKEN_TTL, mint_delegated_token, resolve_identity, resolve_token, resolve_user
+from common.auth.store import (
+    DELEGATED_TOKEN_TTL,
+    mint_delegated_token,
+    mint_delegated_token_async,
+    resolve_identity,
+    resolve_token,
+    resolve_user,
+)
 from common.auth.tokens import TokenKind, new_token, token_hash, token_kind
 from common.workspaces import TOOLS, WORKSPACES, read_permissions, tool_permissions
 from fastapi import Depends, FastAPI, Request
@@ -97,8 +104,14 @@ class FakeConn:
 
 
 def user_row(
-    permissions=("tokens:Manage",), project_ids=None, credential_id="cred", expires_at=None, must_change=False
+    permissions=("tokens:Manage",),
+    project_ids=None,
+    credential_id="cred",
+    expires_at=None,
+    must_change=False,
+    agent_run_id=None,
 ):
+    # The delegated-token lookup has one column more (the token's agent run); the others ignore it
     return (
         USER_ID,
         "alice",
@@ -109,6 +122,7 @@ def user_row(
         project_ids,
         credential_id,
         expires_at,
+        agent_run_id,
     )
 
 
@@ -426,8 +440,9 @@ def test_mint_delegated_token_stores_the_hash_the_audience_and_the_callers_proje
     assert token_kind(token) is TokenKind.DELEGATED
     cleanup, insert = conn.cur.executed
     assert "DELETE FROM auth.delegated_tokens WHERE expires_at < now()" in cleanup[0]
-    hashed, user_id, audience, projects, expires_at = insert[1]
+    hashed, user_id, audience, projects, expires_at, agent_run_id = insert[1]
     assert (hashed, user_id, audience, projects) == (token_hash(token), principal.user_id, "agents", [ALPHA])
+    assert agent_run_id is None  # not minted for an agent run
     assert token not in str(insert)
     remaining = expires_at - datetime.now(UTC)
     assert timedelta(0) < remaining <= DELEGATED_TOKEN_TTL
@@ -437,6 +452,98 @@ def test_mint_delegated_token_keeps_no_limit_as_no_limit():
     conn = FakeConn()
     mint_delegated_token(conn, principal_with(), "agents")
     assert conn.cur.executed[1][1][3] is None
+
+
+RUN_ID = UUID("0000000a-0000-4000-8000-00000000000a")
+
+
+def test_mint_delegated_token_stores_the_agent_run_and_the_lifetime_asked_for():
+    conn = FakeConn()
+    principal = principal_with(token_project_ids=(ALPHA,))
+
+    token = mint_delegated_token(conn, principal, "web-api", timedelta(minutes=30), agent_run_id=RUN_ID)
+
+    _cleanup, (sql, params) = conn.cur.executed
+    assert "agent_run_id" in sql
+    hashed, user_id, audience, projects, expires_at, agent_run_id = params
+    assert (hashed, user_id, audience, projects, agent_run_id) == (
+        token_hash(token),
+        USER_ID,
+        "web-api",
+        [ALPHA],
+        RUN_ID,
+    )
+    remaining = expires_at - datetime.now(UTC)
+    assert timedelta(minutes=29) < remaining <= timedelta(minutes=30)
+
+
+class AsyncFakeCursor:
+    def __init__(self):
+        self.executed = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def execute(self, sql, params=None):
+        self.executed.append((sql, params))
+
+
+class AsyncFakeConn:
+    def __init__(self):
+        self.cur = AsyncFakeCursor()
+
+    def cursor(self):
+        return self.cur
+
+
+def test_the_async_twin_stores_the_same_row():
+    conn = AsyncFakeConn()
+    principal = principal_with(token_project_ids=(ALPHA,))
+
+    token = asyncio.run(
+        mint_delegated_token_async(conn, principal, "web-api", timedelta(minutes=5), agent_run_id=RUN_ID)
+    )
+
+    assert token_kind(token) is TokenKind.DELEGATED
+    (cleanup, _), (_sql, params) = conn.cur.executed
+    assert "DELETE FROM auth.delegated_tokens WHERE expires_at < now()" in cleanup
+    assert params[:4] == (token_hash(token), USER_ID, "web-api", [ALPHA]) and params[5] == RUN_ID
+    assert token not in str(conn.cur.executed)
+
+
+def test_a_delegated_token_for_an_agent_run_resolves_with_the_runs_id():
+    token = new_token(TokenKind.DELEGATED)
+    conn = FakeConn([user_row(project_ids=[ALPHA], credential_id=token_hash(token), agent_run_id=RUN_ID)])
+
+    principal = resolve_token(conn, token, audience="web-api")
+
+    assert principal is not None and principal.agent_run_id == RUN_ID
+    assert principal.token_project_ids == (ALPHA,)
+    ((sql, _params),) = conn.cur.executed
+    assert "d.agent_run_id" in sql
+
+
+def test_a_delegated_token_without_a_run_and_other_credentials_carry_none():
+    token = new_token(TokenKind.DELEGATED)
+    principal = resolve_token(FakeConn([user_row(credential_id=token_hash(token))]), token, audience="agents")
+    assert principal is not None and principal.agent_run_id is None
+    # a lookup that is not of a delegated token never reads the extra column, whatever the row holds
+    session = new_token(TokenKind.SESSION)
+    principal = resolve_token(FakeConn([user_row(agent_run_id=RUN_ID)]), session)
+    assert principal is not None and principal.agent_run_id is None
+
+
+def test_switched_on_sync_reads_the_same_rule_as_the_async_ones():
+    conn = FakeConn([(True,), (False,), None])
+    assert switched_on_sync(conn, "assistants", ALPHA) is True
+    assert switched_on_sync(conn, "assistants", ALPHA) is False
+    assert switched_on_sync(conn, "assistants", ALPHA) is False  # no row: off
+    sql, params = conn.cur.executed[0]
+    assert "auth.tool_settings" in sql and "auth.project_tools" in sql and "p.state = 'active'" in sql
+    assert params == {"tool": "assistants", "project_id": ALPHA}
 
 
 def test_authenticator_passes_its_audience(monkeypatch):
