@@ -16,7 +16,6 @@ from alerting.database import (
 from alerting.finding_alerts import (
     LLM_STATUS_TTL_SECONDS,
     TRIAGE_CANCELLED_NOTE,
-    ReleasedFindings,
     build_finding_alert,
     build_triage_alert,
     is_llm_enabled,
@@ -390,24 +389,19 @@ async def handle_finding_alert(event: CloudEvent[FindingAlert]):
         raise
 
 
-# The findings whose held alert a cancelled triage run released (a duplicate message sends nothing)
-released_findings = ReleasedFindings()
-
-
 async def handle_finding_triage_cancelled(event: CloudEvent[FindingTriageCancelled]):
     """Handler for a cancelled triage run: no triage row comes for the finding, so send the alert held for LLM triage
-    now, as an untriaged finding, once, unless the finding is gone, has been triaged (or queued for triage) since, or
-    its project's alerts are off."""
+    now, as an untriaged finding, unless the finding is gone, has been triaged (or queued for triage) since, or its
+    project's alerts are off. The database claims it once (load_untriaged_finding), so a duplicate or redelivered
+    message sends nothing, after a restart or on another replica too."""
     finding_id = event.data.finding_id
     try:
         finding, why = await load_untriaged_finding(finding_id)
     except Exception:
-        logger.exception(message="Could not read a finding whose triage was cancelled", finding_id=finding_id)
+        logger.exception(message="Could not claim a finding whose triage was cancelled", finding_id=finding_id)
         raise
     if finding is None:
         logger.info("No alert for a finding whose triage was cancelled", finding_id=finding_id, reason=why)
-        return {}
-    if not released_findings.claim(finding_id):
         return {}
     result = await send_alert_with_retries(
         build_finding_alert(finding, nemesis_url, note=TRIAGE_CANCELLED_NOTE), project_id=finding.project_id

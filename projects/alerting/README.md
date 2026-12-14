@@ -41,6 +41,7 @@ projects whose alerts are on.
 1. **Direct alerts**: Published to the `alert` topic via Dapr pub/sub
 2. **Finding alerts**: New findings, published by file enrichment
 3. **LLM triage alerts**: Findings LLM triage has decided on (with `--llm`), each alerted once
+   - A finding whose triage run was cancelled is alerted as untriaged, once (`alerting.claim_untriaged_finding` claims it in the database, `findings.triage_release_alerted_at`)
 4. **Feedback alerts**: Automatically generated from user feedback in the files_feedback table
 
 ## Endpoints

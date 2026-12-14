@@ -27,7 +27,7 @@ False positives are a fact of life, and types of files on your operation may cre
 
 Whether a project sends alerts at all is its **Alert notifications** switch; choosing **No alerts** in the **Alerts** card switches it off and hides the filters. File feedback is not filtered.
 
-If [LLM Agents](./agents.md) are enabled, the **LLM triage values to alert on** will allow you to filter on whether findings were true positives or not. A finding's alert then waits for its LLM triage (except the categories triage skips, which alert at once). If someone cancels that triage run, the finding stays untriaged and its alert is sent at once as an untriaged finding, with the note "LLM triage was cancelled", so a cancel never swallows an alert ([Finding Validator](./agents.md#finding-validator)).
+If [LLM Agents](./agents.md) are enabled, the **LLM triage values to alert on** will allow you to filter on whether findings were true positives or not. A finding's alert then waits for its LLM triage (except the categories triage skips, which alert at once). If someone cancels that triage run, the finding stays untriaged and its alert is sent at once as an untriaged finding, with the note "LLM triage was cancelled", so a cancel never swallows an alert ([Finding Validator](./agents.md#finding-validator)). That alert is sent once per finding, even if alerting restarts or runs as several replicas: a later cancelled triage run of the same finding sends no second one.
 
 ## Project alert destinations
 

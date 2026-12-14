@@ -8,6 +8,7 @@ database and never reach this service.
 """
 
 import asyncio
+from collections.abc import Iterable
 from typing import Any
 
 import asyncpg
@@ -114,11 +115,17 @@ async def claim_triaged_findings(limit: int) -> list[dict[str, Any]]:
     return [dict(row) for row in rows]
 
 
-async def untriaged_finding(finding_id: int) -> dict[str, Any] | None:
-    """Finding FINDING_ID with what its alert says, while the alert held for its LLM triage is still owed: never
-    triaged, no triage run of it queued or running, and its project's alerts on. None otherwise. Raises when the
-    database can't answer."""
-    row = await (await _get_pool()).fetchrow("SELECT * FROM alerting.untriaged_finding($1)", finding_id)
+async def claim_untriaged_finding(finding_id: int, excluded_categories: Iterable[str]) -> dict[str, Any] | None:
+    """Claims the alert held for finding FINDING_ID's LLM triage and returns the finding with what its alert says, while
+    that alert is still owed: never triaged, no triage run of it queued or running, its project's alerts on, its
+    category not one of EXCLUDED_CATEGORIES, and not claimed before (each finding is claimed once, by one caller,
+    however often the message comes or however many replicas run). None otherwise, and nothing is claimed. Raises when
+    the database can't answer."""
+    row = await (await _get_pool()).fetchrow(
+        "SELECT * FROM alerting.claim_untriaged_finding($1, $2)",
+        finding_id,
+        sorted(str(c) for c in excluded_categories),
+    )
     return dict(row) if row is not None else None
 
 

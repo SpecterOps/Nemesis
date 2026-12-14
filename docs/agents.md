@@ -411,7 +411,7 @@ Alerting holds a finding's alert until its LLM triage: every outcome either leav
 | the run failed for good (bad output, a limit, configuration, a failed retry, budget spent, its worker lost) | `not_triaged`, "Validation error: ..." |
 | a transient failure with an attempt left                                    | none yet: the run is retried                        |
 | refused because `triage-agent` no longer holds what triage needs in the finding's project, or the AI assistants were switched off there | none |
-| cancelled by a person (queued or running, by itself or with its batch)      | none: the finding stays untriaged, and alerting sends its alert now as an untriaged finding, noting "LLM triage was cancelled" (unless another triage run of the finding is still queued or running, or it has been triaged since) |
+| cancelled by a person (queued or running, by itself or with its batch)      | none: the finding stays untriaged, and alerting sends its alert now as an untriaged finding, noting "LLM triage was cancelled" (unless another triage run of the finding is still queued or running, or it has been triaged since), once per finding |
 
 The consensus counts only the agent's own decisions (not a person's, nor one an outside MCP client made).
 

@@ -182,6 +182,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Many parser fixes (Chromium, DPAPI, EVTX, PDF, Office, keytab, KeePass, PuTTY, SAM/LSA, certificates, .NET and more; see the linked issues in the history)
 - Findings are stored and alerted once on redelivery
 - A restart of the alerting service no longer re-sends the alerts of every finding LLM triage had already decided on
+- Alerting sends the alert released by a cancelled triage run once, even after a restart or with several replicas (claimed in the database)
 - Titus and .NET no longer retry hopeless files forever
 - Bulk enrichment failed every task
 - JSON views rounded integers above 2^53

@@ -263,6 +263,9 @@ CREATE TABLE IF NOT EXISTS findings (
     -- When an alert was sent (or handed to LLM triage) for this finding; alerting claims findings with this NULL, so
     -- each one is alerted once however often its results are replayed or redelivered (audit #84)
     alerted_at TIMESTAMP WITH TIME ZONE,
+    -- When alerting claimed the alert a cancelled LLM triage run released for this finding, so it is sent once however
+    -- often FindingTriageCancelled is redelivered or however many alerting replicas run (alerting.claim_untriaged_finding)
+    triage_release_alerted_at TIMESTAMP WITH TIME ZONE,
     -- Copy of files_enriched.path (findings_set_file_path / files_enriched_propagate_path triggers) so
     -- the Findings list can sort and search by path without joining files_enriched
     file_path TEXT
@@ -2353,33 +2356,47 @@ BEGIN
 END
 $$;
 
--- Finding FID when the alert held for its LLM triage is still owed (its triage run was cancelled): it has never been
--- triaged, no triage run of it is queued or running, and its project's alerts may go out. No row otherwise. raw_data
--- holds only what the alert says of a secret-scanner finding: the rule that matched and the validation outcome.
-CREATE OR REPLACE FUNCTION alerting.untriaged_finding(fid bigint)
+-- Claims the alert held for finding FID's LLM triage when it is still owed (its triage run was cancelled) and returns
+-- the finding: it has never been triaged, no triage run of it is queued or running, its project's alerts may go out,
+-- its category is not one of EXCLUDED_CATEGORIES (those LLM triage never takes: they were alerted at once), and the
+-- released alert has not been claimed yet (findings.triage_release_alerted_at). Each finding is claimed once, by one
+-- caller: the row is locked by the UPDATE and a concurrent caller finds the column set. No row otherwise, and nothing
+-- is set. raw_data holds only what the alert says of a secret-scanner finding: the rule that matched and the
+-- validation outcome.
+CREATE OR REPLACE FUNCTION alerting.claim_untriaged_finding(fid bigint, excluded_categories text[])
 RETURNS TABLE (finding_id bigint, finding_name text, category text, severity integer, origin_name text,
                raw_data jsonb, object_id uuid, file_path text, project_id uuid)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
-    SELECT f.finding_id, f.finding_name::text, f.category::text, f.severity, f.origin_name::text,
-           CASE WHEN jsonb_typeof(f.raw_data -> 'match') = 'object' THEN
-               jsonb_build_object('match', jsonb_strip_nulls(jsonb_build_object(
-                   'rule_name', f.raw_data -> 'match' -> 'rule_name',
-                   'rule_id', f.raw_data -> 'match' -> 'rule_id',
-                   'validation_result',
-                   CASE WHEN jsonb_typeof(f.raw_data -> 'match' -> 'validation_result') = 'object'
-                             AND f.raw_data -> 'match' -> 'validation_result' <> '{}'::jsonb
-                        THEN jsonb_build_object('status', COALESCE(
-                            f.raw_data -> 'match' -> 'validation_result' -> 'status', '"undetermined"'::jsonb))
-                   END)))
-           ELSE '{}'::jsonb END,
-           f.object_id, f.file_path, f.project_id
-    FROM findings f
-    WHERE f.finding_id = fid
-      AND f.triage_id IS NULL
-      AND NOT EXISTS (SELECT 1 FROM findings_triage_history h WHERE h.finding_id = f.finding_id)
-      AND NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r.finding_id = f.finding_id
-                      AND r.status IN ('queued', 'running') AND r.definition_snapshot->>'output_handler' = 'triage')
-      AND alerting.alerts_on(f.project_id)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+#variable_conflict use_column
+BEGIN
+    RETURN QUERY
+        WITH claimed AS (
+            UPDATE findings f SET triage_release_alerted_at = now()
+            WHERE f.finding_id = fid
+              AND f.triage_release_alerted_at IS NULL
+              AND f.triage_id IS NULL
+              AND NOT (f.category::text = ANY (COALESCE(excluded_categories, '{}'::text[])))
+              AND NOT EXISTS (SELECT 1 FROM findings_triage_history h WHERE h.finding_id = f.finding_id)
+              AND NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r.finding_id = f.finding_id
+                              AND r.status IN ('queued', 'running') AND r.definition_snapshot->>'output_handler' = 'triage')
+              AND alerting.alerts_on(f.project_id)
+            RETURNING f.finding_id, f.finding_name, f.category, f.severity, f.origin_name, f.raw_data, f.object_id,
+                      f.file_path, f.project_id)
+        SELECT c.finding_id, c.finding_name::text, c.category::text, c.severity, c.origin_name::text,
+               CASE WHEN jsonb_typeof(c.raw_data -> 'match') = 'object' THEN
+                   jsonb_build_object('match', jsonb_strip_nulls(jsonb_build_object(
+                       'rule_name', c.raw_data -> 'match' -> 'rule_name',
+                       'rule_id', c.raw_data -> 'match' -> 'rule_id',
+                       'validation_result',
+                       CASE WHEN jsonb_typeof(c.raw_data -> 'match' -> 'validation_result') = 'object'
+                                 AND c.raw_data -> 'match' -> 'validation_result' <> '{}'::jsonb
+                            THEN jsonb_build_object('status', COALESCE(
+                                c.raw_data -> 'match' -> 'validation_result' -> 'status', '"undetermined"'::jsonb))
+                       END)))
+               ELSE '{}'::jsonb END,
+               c.object_id, c.file_path, c.project_id
+        FROM claimed c;
+END
 $$;
 
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA alerting FROM PUBLIC;

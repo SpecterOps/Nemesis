@@ -6,17 +6,17 @@ then alerts once the triage result is in: build_triage_alert, from alerting.clai
 
 When a person cancels a finding's triage run, no triage row comes: the agents service publishes FindingTriageCancelled
 instead, and alerting sends the alert it held, as an untriaged finding (`load_untriaged_finding`, from
-alerting.untriaged_finding), once per finding (`ReleasedFindings`).
+alerting.claim_untriaged_finding): once per finding, as the database claims it (findings.triage_release_alerted_at), even
+after a restart or with several alerting replicas.
 """
 
 import asyncio
 import time
-from collections import OrderedDict
 from collections.abc import Callable
 from typing import Any
 
 import aiohttp
-from alerting.database import untriaged_finding
+from alerting.database import claim_untriaged_finding
 from common.dapr_auth import dapr_api_headers
 from common.finding_alert import finding_alert
 from common.helpers import sanitize_file_path
@@ -162,37 +162,22 @@ async def left_to_llm_triage(finding: FindingAlert) -> bool:
 # --- a cancelled triage run hands its finding back ---
 
 TRIAGE_CANCELLED_NOTE = "LLM triage was cancelled"
-# How many released findings are remembered (a duplicate message comes soon after the first, as a redelivery)
-RELEASED_MEMORY = 10_000
 
 
 async def load_untriaged_finding(finding_id: int) -> tuple[FindingAlert | None, str]:
-    """The finding FINDING_ID as a FindingAlert, when its held alert is still owed, and why not otherwise: the database
-    hands it over only while it exists, has never been triaged (a triage alerts by itself: claim_triaged_findings), no
-    triage run of it is queued or running, and its project's alerts are on; and its category may be one LLM triage
-    never takes (it was alerted at once). Raises when the database can't answer."""
-    row = await untriaged_finding(finding_id)
+    """Claims the alert held for finding FINDING_ID's LLM triage and returns the finding as a FindingAlert, when that
+    alert is still owed, and why not otherwise. The database hands it over, once, only while the finding exists, has
+    never been triaged (a triage alerts by itself: claim_triaged_findings), no triage run of it is queued or running,
+    its project's alerts are on, its category is one LLM triage takes (the others were alerted at once:
+    LLM_EXCLUDED_CATEGORIES) and it has not been claimed before. A duplicate or redelivered message, after a restart or
+    on another replica, finds it claimed and gets None.
+
+    The claim comes before the alert is sent, as for claim_triaged_findings: an alert that still fails after the
+    retries is logged and not claimed again. Raises when the database can't answer."""
+    row = await claim_untriaged_finding(finding_id, LLM_EXCLUDED_CATEGORIES)
     if row is None:
-        return None, "the finding is gone, has been triaged or queued for triage since, or its project's alerts are off"
-    if row["category"] in LLM_EXCLUDED_CATEGORIES:
-        return None, "its category is alerted at once, without LLM triage"
+        return None, (
+            "the finding is gone, has been triaged or queued for triage since, its category is alerted at once, its"
+            " project's alerts are off, or its alert was sent already"
+        )
     return finding_alert(row, row["object_id"], row["project_id"], row["file_path"] or "UNKNOWN"), "untriaged"
-
-
-class ReleasedFindings:
-    """The findings whose held alert was released, so a duplicate FindingTriageCancelled sends nothing. Kept in memory
-    (the last RELEASED_MEMORY), as the triage subscription keeps the triage rows it alerted on: a message is
-    redelivered soon after the first, not after a restart."""
-
-    def __init__(self, size: int = RELEASED_MEMORY) -> None:
-        self.size = size
-        self._ids: OrderedDict[int, None] = OrderedDict()
-
-    def claim(self, finding_id: int) -> bool:
-        """True the first time FINDING_ID is claimed (it is then this caller's to send); False for a duplicate."""
-        if finding_id in self._ids:
-            return False
-        self._ids[finding_id] = None
-        if len(self._ids) > self.size:
-            self._ids.popitem(last=False)
-        return True

@@ -1,6 +1,7 @@
 """A cancelled triage run hands its finding back (plan D19): the agents service publishes FindingTriageCancelled, and
 alerting sends the alert it held for LLM triage, as an untriaged finding, once, unless the finding is gone or has been
-triaged since. The database (alerting.untriaged_finding) and Apprise are mocked."""
+triaged since. The database (alerting.claim_untriaged_finding, which claims each finding once: test_alerting_schema.py
+runs it on Postgres) and Apprise are mocked."""
 
 import asyncio
 from unittest.mock import AsyncMock
@@ -19,7 +20,7 @@ URL = "https://nemesis.example/"
 
 
 def row(**over):
-    """A row of alerting.untriaged_finding() (asyncpg hands jsonb over as text)."""
+    """A row of alerting.claim_untriaged_finding() (asyncpg hands jsonb over as text)."""
     return {
         "finding_id": 42,
         "finding_name": "titus_secret",
@@ -50,14 +51,32 @@ def _event(finding_id: int = 42) -> CloudEvent[FindingTriageCancelled]:
     )
 
 
-# --- reading the finding ---
+class FakeClaim:
+    """alerting.claim_untriaged_finding as the database runs it: the row while the finding is owed and unclaimed, once
+    per finding; None for a finding it withholds (WITHHELD) or has claimed already."""
+
+    def __init__(self) -> None:
+        self.claimed: set[int] = set()
+        self.withheld: set[int] = set()
+        self.calls: list[tuple[int, frozenset]] = []
+
+    async def __call__(self, finding_id: int, excluded_categories) -> dict | None:
+        self.calls.append((finding_id, frozenset(excluded_categories)))
+        await asyncio.sleep(0)  # a database round trip: concurrent handlers interleave here
+        if finding_id in self.withheld or finding_id in self.claimed:
+            return None
+        self.claimed.add(finding_id)
+        return row(finding_id=finding_id)
+
+
+# --- claiming the finding ---
 
 
 class TestLoadUntriagedFinding:
     @pytest.fixture(autouse=True)
     def _database(self, monkeypatch):
         self.read = AsyncMock()
-        monkeypatch.setattr(finding_alerts, "untriaged_finding", self.read)
+        monkeypatch.setattr(finding_alerts, "claim_untriaged_finding", self.read)
 
     @pytest.mark.asyncio
     async def test_an_untriaged_finding_is_its_finding_alert(self):
@@ -67,20 +86,21 @@ class TestLoadUntriagedFinding:
         assert (finding.finding_id, finding.object_id, finding.file_path) == (42, OBJECT_ID, "/corp/deploy_secrets.txt")
         assert finding.project_id == PROJECT_ID
         assert (finding.rule_name, finding.rule_id) == ("AWS API Credentials", "np.aws.6")  # as file_enrichment's
-        assert self.read.await_args.args == (42,)
+        # The categories LLM triage never takes are left to the database, so it never claims one of them
+        assert self.read.await_args.args == (42, finding_alerts.LLM_EXCLUDED_CATEGORIES)
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ("answer", "reason"),
-        [
-            (None, "triaged or queued for triage since"),  # the database hands over nothing
-            (row(category="yara_match"), "alerted at once"),
-        ],
-    )
-    async def test_nothing_is_owed_for_a_withheld_or_excluded_finding(self, answer, reason):
-        self.read.return_value = answer
+    async def test_nothing_is_owed_when_the_database_claims_nothing(self):
+        self.read.return_value = None  # withheld, excluded, or claimed already
         finding, why = await finding_alerts.load_untriaged_finding(42)
-        assert finding is None and reason in why
+        assert finding is None
+        assert "triaged or queued for triage since" in why and "sent already" in why
+
+    @pytest.mark.asyncio
+    async def test_a_failed_claim_is_raised(self):
+        self.read.side_effect = OSError("database down")
+        with pytest.raises(OSError):
+            await finding_alerts.load_untriaged_finding(42)
 
     @pytest.mark.asyncio
     async def test_a_finding_without_a_path(self):
@@ -109,20 +129,20 @@ class _Pool:
 async def test_the_database_is_asked_through_the_alerting_function(monkeypatch, answer):
     pool = _Pool(answer)
     monkeypatch.setattr(database, "_get_pool", AsyncMock(return_value=pool))
-    assert await database.untriaged_finding(42) == answer
-    assert pool.seen == [("SELECT * FROM alerting.untriaged_finding($1)", (42,))]
+    assert await database.claim_untriaged_finding(42, {"yara_match", "extracted_hash"}) == answer
+    assert pool.seen == [
+        ("SELECT * FROM alerting.claim_untriaged_finding($1, $2)", (42, ["extracted_hash", "yara_match"]))
+    ]
 
 
-# --- once per finding ---
-
-
-def test_released_findings_claim_once_and_stay_bounded():
-    released = finding_alerts.ReleasedFindings(size=2)
-    assert released.claim(1) is True
-    assert released.claim(1) is False
-    released.claim(2)
-    released.claim(3)  # the oldest (1) is dropped
-    assert released.claim(1) is True and released.claim(3) is False
+@pytest.mark.asyncio
+async def test_the_excluded_categories_go_as_plain_text(monkeypatch):
+    pool = _Pool(None)
+    monkeypatch.setattr(database, "_get_pool", AsyncMock(return_value=pool))
+    await database.claim_untriaged_finding(42, finding_alerts.LLM_EXCLUDED_CATEGORIES)
+    ((_, (_, categories)),) = pool.seen
+    assert categories == ["extracted_data", "extracted_hash", "yara_match"]
+    assert all(type(c) is str for c in categories)
 
 
 # --- the handler ---
@@ -132,11 +152,10 @@ class TestHandleFindingTriageCancelled:
     @pytest.fixture(autouse=True)
     def _wired(self, monkeypatch):
         self.send = AsyncMock(return_value="sent")
-        self.read = AsyncMock(return_value=row())
+        self.claim = FakeClaim()
         monkeypatch.setattr(alerting_main, "send_alert_with_retries", self.send)
         monkeypatch.setattr(alerting_main, "nemesis_url", URL)
-        monkeypatch.setattr(alerting_main, "released_findings", finding_alerts.ReleasedFindings())
-        monkeypatch.setattr(finding_alerts, "untriaged_finding", self.read)
+        monkeypatch.setattr(finding_alerts, "claim_untriaged_finding", self.claim)
 
     @pytest.mark.asyncio
     async def test_sends_the_untriaged_alert_with_the_note(self):
@@ -154,12 +173,22 @@ class TestHandleFindingTriageCancelled:
         await alerting_main.handle_finding_triage_cancelled(_event())
         await alerting_main.handle_finding_triage_cancelled(_event())
         assert self.send.await_count == 1
+        assert [finding_id for finding_id, _ in self.claim.calls] == [42, 42]  # the second claim got nothing
+
+    @pytest.mark.asyncio
+    async def test_a_redelivery_after_a_restart_sends_nothing(self):
+        """The database is the only record: a finding claimed before (by an earlier process, or another replica) is
+        not sent again, though this process has never seen it."""
+        self.claim.claimed.add(42)
+        assert await alerting_main.handle_finding_triage_cancelled(_event()) == {}
+        self.send.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_second_cancellation_releases_a_previously_withheld_alert(self):
-        self.read.side_effect = [None, row()]
+        self.claim.withheld.add(42)
         await alerting_main.handle_finding_triage_cancelled(_event())
         self.send.assert_not_awaited()
+        self.claim.withheld.clear()  # e.g. the project's alerts were switched on
         await alerting_main.handle_finding_triage_cancelled(_event())
         self.send.assert_awaited_once()
 
@@ -171,28 +200,30 @@ class TestHandleFindingTriageCancelled:
     @pytest.mark.asyncio
     async def test_another_finding_is_sent_too(self):
         await alerting_main.handle_finding_triage_cancelled(_event(42))
-        self.read.return_value = row(finding_id=43)
         await alerting_main.handle_finding_triage_cancelled(_event(43))
         assert self.send.await_count == 2
 
     @pytest.mark.asyncio
     async def test_a_finding_the_database_withholds_sends_nothing(self):
-        self.read.return_value = None  # deleted, triaged or queued for triage since, or its project's alerts are off
+        self.claim.withheld.add(42)  # deleted, triaged or queued for triage since, or its project's alerts are off
         assert await alerting_main.handle_finding_triage_cancelled(_event()) == {}
         self.send.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_a_failed_read_is_raised_for_redelivery_and_then_sent(self):
-        self.read.side_effect = OSError("database down")
+    async def test_a_failed_claim_is_raised_for_redelivery_and_then_sent(self, monkeypatch):
+        down = AsyncMock(side_effect=OSError("database down"))
+        monkeypatch.setattr(finding_alerts, "claim_untriaged_finding", down)
         with pytest.raises(OSError):
             await alerting_main.handle_finding_triage_cancelled(_event())
         self.send.assert_not_awaited()
-        self.read.side_effect = None
+        monkeypatch.setattr(finding_alerts, "claim_untriaged_finding", self.claim)
         await alerting_main.handle_finding_triage_cancelled(_event())  # the redelivery
         assert self.send.await_count == 1
 
     @pytest.mark.asyncio
     async def test_a_failed_delivery_is_not_retried_by_the_message(self):
+        """The claim comes before the send, as for LLM triage results: a delivery that failed after the retries is
+        logged, and its finding stays claimed."""
         self.send.return_value = "failed"  # send_alert_with_retries has already retried
         assert await alerting_main.handle_finding_triage_cancelled(_event()) == {}
         await alerting_main.handle_finding_triage_cancelled(_event())
