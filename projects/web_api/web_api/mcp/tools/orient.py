@@ -34,7 +34,7 @@ from web_api.mcp.filters import (
     choose,
 )
 from web_api.mcp.formatting import Section, cell, render_rows, render_sections
-from web_api.mcp.policy import ToolKind, may_call
+from web_api.mcp.policy import ToolKind, may_use
 from web_api.mcp.server import NemesisMcp
 
 from mcp.server.mcpserver.exceptions import ToolError
@@ -331,14 +331,16 @@ def make_get_overview(server: NemesisMcp):
         include: Annotated[list[str] | None, Field(description="Extra sections: dpapi.", max_length=4)] = None,
     ) -> str:
         wanted = choose(include, OVERVIEW_INCLUDE, "include")
-        principal = current_caller().principal
+        who = current_caller()
+        principal = who.principal
         with_findings = principal.has(Permission.FINDINGS_LIST)
         data = await asyncio.to_thread(_overview_data, project_id, with_findings)
         try:
             modules = str(len(await reference.default_context(principal).enrichment_modules()))
         except ToolError:
             modules = "unavailable"
-        write_tools = any(p.kind is ToolKind.WRITE and p.allows(principal) for p in server.tools.values())
+        # for an agent run, only the write tools in its allowlist (policy.may_use)
+        write_tools = any(p.kind is ToolKind.WRITE and may_use(who, name) for name, p in server.tools.items())
         meta: dict[str, Any] = {"files": data["files"]}
         sections = [Section("projects", _table(["id", "name", "phase", "files", "first", "last"], data["projects"]))]
         sections.append(Section("top_sources", _table(["project_id", "source", "files"], data["sources"])))
@@ -367,7 +369,7 @@ def make_get_overview(server: NemesisMcp):
         meta |= {
             "enrichment_modules": modules,
             "write_tools": "yes" if write_tools else "no",
-            "agents": "yes" if may_call(principal, "run_agent") and "run_agent" in server.tools else "no",
+            "agents": "yes" if may_use(who, "run_agent") and "run_agent" in server.tools else "no",
         }
         return render_sections(meta, sections, notes=notes)
 

@@ -6,9 +6,13 @@ Nothing is faked between the HTTP request and the database: the route's McpAuth 
 the owner, as web_api does), and the tool reads as the run's principal under row-level security. The tokens are
 minted with common.auth.store.mint_delegated_token, as the agents service's toolsets.mint_run_token does.
 
+The agent's definition decides what the run sees and what its writes do (its allowlist and write policy, through
+common.agent_policy): the last part of this file.
+
 Needs the database variables of mcp_pg.py.
 """
 
+import json
 import uuid
 from contextlib import contextmanager
 from datetime import timedelta
@@ -26,10 +30,21 @@ from fastapi.testclient import TestClient
 from mcp_helpers import BASE_URL, NEMESIS_URL, call, headers, result, rpc, tool_names
 from mcp_pg import OWNER_URL, needs_postgres
 from psycopg.types.json import Jsonb
+from web_api.mcp import actions as mcp_actions
 from web_api.mcp import caller as mcp_caller
 from web_api.mcp.server import create_mcp
 
 pytestmark = needs_postgres
+
+
+@pytest.fixture(autouse=True)
+def _no_dapr_publish(monkeypatch):
+    """An executed write publishes mcp_action_decided through Dapr, which these tests don't run: record nothing."""
+
+    async def publish(action):
+        return None
+
+    monkeypatch.setattr(mcp_actions, "publish_decided", publish)
 
 
 @pytest.fixture(scope="module")
@@ -57,6 +72,10 @@ def owner_pool():
     yield Pool()
 
 
+# The allowlist an agent of these tests has unless a test defines another: reads only
+READS = ("search_files", "get_file")
+
+
 class Runs:
     """An agent definition and runs of it in the seeded world, with tokens minted for them; removed afterwards."""
 
@@ -64,8 +83,29 @@ class Runs:
         self.pg = pg
         self.agent = f"mcpit-agent-{pg.world.tag}-{uuid.uuid4().hex[:4]}"
         sql(
-            "INSERT INTO agent_definitions (name, display_name, input_kind) VALUES (%s, 'Test agent', 'text')",
-            (self.agent,),
+            "INSERT INTO agent_definitions (name, display_name, input_kind, toolsets) "
+            "VALUES (%s, 'Test agent', 'text', %s)",
+            (self.agent, Jsonb([{"server": "nemesis", "tools": list(READS)}])),
+        )
+
+    def define(
+        self,
+        tools: tuple[str, ...],
+        write_policy: dict[str, str] | None = None,
+        input_builder: str = "none",
+        allow_auto: bool = False,
+    ) -> None:
+        """Store the agent's allowlist on the nemesis server and its write policy (as the agents service saves them)."""
+        sql(
+            "UPDATE agent_definitions SET toolsets = %s, write_policy = %s, input_builder = %s, "
+            "allow_auto_after_untrusted_read = %s WHERE name = %s",
+            (
+                Jsonb([{"server": "nemesis", "tools": list(tools)}]),
+                Jsonb(write_policy or {}),
+                input_builder,
+                allow_auto,
+                self.agent,
+            ),
         )
 
     def run(self, user: str = "a", project=None, status: str = "running") -> uuid.UUID:
@@ -109,6 +149,8 @@ class Runs:
             sql(f"UPDATE agent_definitions SET {column} = %s WHERE name = %s", (value, self.agent))  # noqa: S608
 
     def teardown(self):
+        # the agent's actions stay (a triage entry may point at one) and go with the world's projects; each test's agent
+        # has a name of its own
         sql("DELETE FROM agent_runs WHERE agent_name = %s", (self.agent,))  # their tokens go with them
         sql("DELETE FROM agent_definitions WHERE name = %s", (self.agent,))
         sql("DELETE FROM agent_global_pause")
@@ -141,20 +183,33 @@ def seen(monkeypatch):
     return callers
 
 
-@pytest.fixture
-def client(pg, runs, seen, monkeypatch):
+@contextmanager
+def route(monkeypatch, *, write_tools: bool):
     """An MCP route as web_api builds it: the MCP Authenticator (audience web-api) over the real auth tables, and the
-    run check on the owner's connection."""
+    run check on the owner's connection. WRITE_TOOLS: as with MCP_ENABLE_WRITE_TOOLS on."""
     monkeypatch.setattr(auth_deps, "resolve_token", store.resolve_token)
     monkeypatch.setattr(auth_deps, "load_project_permissions", store.load_project_permissions)
     authenticator = Authenticator(lambda: psycopg.connect(OWNER_URL, autocommit=True), audience=WEB_API_AUDIENCE)
     with owner_pool() as pool:
         monkeypatch.setattr(mcp_caller, "_owner_pool", lambda: pool)
-        server = create_mcp(NEMESIS_URL, authenticator.resolve)
+        server = create_mcp(NEMESIS_URL, authenticator.resolve, enable_write_tools=write_tools)
         app = FastAPI(root_path="/api", lifespan=lambda _app: server.run())
         app.router.routes.append(server.route())
         with TestClient(app, base_url=BASE_URL) as c:
             yield c
+
+
+@pytest.fixture
+def client(pg, runs, seen, monkeypatch):
+    with route(monkeypatch, write_tools=False) as c:
+        yield c
+
+
+@pytest.fixture
+def writes(pg, runs, seen, monkeypatch):
+    """The route with write tools on."""
+    with route(monkeypatch, write_tools=True) as c:
+        yield c
 
 
 def post(client, token, body):
@@ -356,3 +411,278 @@ def test_a_run_token_on_a_rest_route_gets_401(test_client, runs, monkeypatch):
             response = test_client.get(path, headers={"Authorization": f"Bearer {token}"})
             assert response.status_code == 401, (path, response.text)
             assert response.headers["WWW-Authenticate"] == "Bearer"
+
+
+# --- the agent's allowlist and write policy (common.agent_policy, read from its definition) ---------------------------
+
+# The Agent role (the built-in agents' service account's): no files:RunEnrichment
+AGENT_TOOLS = (
+    "search_files",
+    "read_file",
+    "get_action",
+    "tag_file",
+    "triage_finding",
+    "create_finding",
+    "run_enrichment",
+)
+AGENT_POLICY = {"tag_file": "auto", "triage_finding": "auto", "create_finding": "deny", "run_enrichment": "auto"}
+
+
+@contextmanager
+def api_token(user: str, pg):
+    """An outside caller's API token for USER."""
+    token = new_token(TokenKind.API)
+    sql(
+        "INSERT INTO auth.api_tokens (token_sha256, user_id, name) VALUES (%s, %s, 'mcpit-ext')",
+        (token_hash(token), pg.world.users[user]),
+    )
+    try:
+        yield token
+    finally:
+        sql("DELETE FROM auth.api_tokens WHERE token_sha256 = %s", (token_hash(token),))
+
+
+def answer(response) -> tuple[str, bool]:
+    found = result(response)
+    return "".join(block["text"] for block in found["content"]), bool(found.get("isError"))
+
+
+def actions_of(agent: str) -> list[dict]:
+    with psycopg.connect(OWNER_URL, autocommit=True) as conn:
+        cur = conn.execute(
+            "SELECT tool_name, status, policy, agent_name, agent_run_id, username FROM mcp_actions "
+            "WHERE agent_name = %s ORDER BY id",
+            (agent,),
+        )
+        names = [c.name for c in cur.description]
+        return [dict(zip(names, row, strict=True)) for row in cur.fetchall()]
+
+
+def test_an_agent_run_lists_its_allowlist_its_principal_may_call_without_denied_writes(writes, runs, pg):
+    runs.define(AGENT_TOOLS, AGENT_POLICY, input_builder="none")
+    run_id = runs.run()
+    with mcp_pg.regranted(pg.world, "a", "Agent"):
+        listed = tool_names(post(writes, runs.token(run_id), rpc("tools/list")))
+        # read_file is a content tool: triage_finding is approve, still listed; create_finding is deny; the Agent
+        # role has no files:RunEnrichment
+        assert listed == {"search_files", "read_file", "get_action", "tag_file", "triage_finding"}
+        # the same user's own token: everything their permissions allow, allowlist or not
+        with api_token("a", pg) as token:
+            external = tool_names(post(writes, token, rpc("tools/list")))
+    assert {"browse", "search_findings", "get_finding", "create_finding", "triage_finding", "tag_file"} <= external
+    assert "run_enrichment" not in external
+
+
+def test_an_agent_with_only_reads_sees_no_write_tool(writes, runs):
+    run_id = runs.run()
+    listed = tool_names(post(writes, runs.token(run_id), rpc("tools/list")))
+    assert listed == set(READS)
+
+
+def test_with_write_tools_off_an_agent_sees_no_write_tool(client, runs):
+    runs.define(AGENT_TOOLS, AGENT_POLICY)
+    run_id = runs.run()
+    listed = tool_names(post(client, runs.token(run_id), rpc("tools/list")))
+    assert listed == {"search_files", "read_file"}
+
+
+def test_a_tool_outside_the_allowlist_is_refused_as_unknown(writes, runs, pg):
+    runs.define(AGENT_TOOLS, AGENT_POLICY)
+    run_id = runs.run()
+    token = runs.token(run_id)
+    # the principal may browse and search findings, the agent may not
+    for name, arguments in (("browse", {}), ("search_findings", {"limit": 1})):
+        text, error = answer(post(writes, token, call(name, arguments)))
+        assert error and text == f"Unknown tool: {name}"
+    # and a write outside the allowlist the principal could make
+    text, error = answer(post(writes, token, call("start_decompile", {"object_id": pg.world.a.oid("exe")})))
+    assert error and text == "Unknown tool: start_decompile"
+    assert actions_of(runs.agent) == []
+
+
+def test_an_allowlisted_tool_the_principal_may_not_call_is_refused_as_unknown(writes, runs, pg):
+    runs.define(AGENT_TOOLS, AGENT_POLICY)
+    run_id = runs.run()
+    with mcp_pg.regranted(pg.world, "a", "Agent"):
+        text, error = answer(
+            post(
+                writes,
+                runs.token(run_id),
+                call("run_enrichment", {"object_id": pg.world.a.oid("notes"), "module_name": "module_one"}),
+            )
+        )
+    assert error and text == "Unknown tool: run_enrichment"
+    assert actions_of(runs.agent) == []
+
+
+def test_auto_runs_at_once_and_records_the_agent(writes, runs, pg):
+    runs.define(("tag_file",), {"tag_file": "auto"})
+    run_id = runs.run()
+    tag = f"mcpit-agent-tag-{pg.world.tag}"
+    oid = pg.world.a.oid("notes")
+    text, error = answer(post(writes, runs.token(run_id), call("tag_file", {"object_id": oid, "add": [tag]})))
+    assert not error, text
+    assert tag in sql("SELECT file_tags FROM files_enriched WHERE object_id = %s", (oid,))[0][0]
+    (row,) = actions_of(runs.agent)
+    assert (row["tool_name"], row["status"], row["policy"], row["agent_run_id"]) == (
+        "tag_file",
+        "executed",
+        "auto",
+        run_id,
+    )
+    assert row["username"] == f"mcpit-a-{pg.world.tag}"  # the run's principal, with no prefix
+
+
+def test_removing_tags_waits_even_for_an_agent_with_tag_file_auto(writes, runs, pg):
+    runs.define(("tag_file",), {"tag_file": "auto"})
+    run_id = runs.run()
+    out = post(writes, runs.token(run_id), call("tag_file", {"object_id": pg.world.a.oid("notes"), "remove": ["x"]}))
+    text, error = answer(out)
+    assert not error and json.loads(text)["status"] == "pending_approval"
+    (row,) = actions_of(runs.agent)
+    assert (row["status"], row["policy"]) == ("pending", "approve")
+
+
+def test_approve_queues_the_write_with_the_agent_and_run(writes, runs, pg):
+    runs.define(("triage_finding",), {"triage_finding": "approve"})
+    run_id = runs.run()
+    fid = pg.world.a.findings["vuln"]
+    before = sql("SELECT count(*) FROM findings_triage_history WHERE finding_id = %s", (fid,))[0][0]
+    text, error = answer(
+        post(
+            writes,
+            runs.token(run_id),
+            call("triage_finding", {"finding_ids": [fid], "value": "needs_review", "explanation": "look"}),
+        )
+    )
+    assert not error and json.loads(text)["status"] == "pending_approval"
+    (row,) = actions_of(runs.agent)
+    assert (row["status"], row["policy"], row["agent_name"], row["agent_run_id"]) == (
+        "pending", "approve", runs.agent, run_id
+    )  # fmt: skip
+    assert sql("SELECT count(*) FROM findings_triage_history WHERE finding_id = %s", (fid,))[0][0] == before
+
+
+def test_deny_is_not_listed_and_refused(writes, runs, pg):
+    runs.define(("search_files", "create_finding"), {"create_finding": "deny"})
+    run_id = runs.run()
+    token = runs.token(run_id)
+    assert "create_finding" not in tool_names(post(writes, token, rpc("tools/list")))
+    arguments = {
+        "object_id": pg.world.a.oid("notes"),
+        "finding_name": "agent_denied",
+        "category": "misc",
+        "severity": 1,
+        "summary": "x",
+    }
+    text, error = answer(post(writes, token, call("create_finding", arguments)))
+    assert error and "does not allow create_finding" in text
+    assert [r["status"] for r in actions_of(runs.agent)] == ["denied"]
+    assert sql("SELECT count(*) FROM findings WHERE finding_name = 'agent_denied'")[0][0] == 0
+
+
+def triage(writes, runs, run_id, fid):
+    return answer(
+        post(
+            writes,
+            runs.token(run_id),
+            call("triage_finding", {"finding_ids": [fid], "value": "needs_review", "explanation": "agent"}),
+        )
+    )
+
+
+def test_the_untrusted_read_rule_turns_auto_into_approve(writes, runs, pg):
+    """An agent with a content tool (or an input builder) and triage_finding auto gets approve; tag_file keeps auto."""
+    runs.define(("read_file", "triage_finding", "tag_file"), {"triage_finding": "auto", "tag_file": "auto"})
+    run_id = runs.run()
+    text, error = triage(writes, runs, run_id, pg.world.a.findings["vuln"])
+    assert not error and json.loads(text)["status"] == "pending_approval"
+    tag = f"mcpit-untrusted-{pg.world.tag}"
+    text, error = answer(
+        post(writes, runs.token(run_id), call("tag_file", {"object_id": pg.world.a.oid("notes"), "add": [tag]}))
+    )
+    assert not error, text
+    assert [(r["tool_name"], r["policy"]) for r in actions_of(runs.agent)] == [
+        ("triage_finding", "approve"),
+        ("tag_file", "auto"),
+    ]
+
+    # an input builder alone counts too
+    runs.define(("triage_finding",), {"triage_finding": "auto"}, input_builder="finding_summary")
+    text, error = triage(writes, runs, runs.run(), pg.world.a.findings["vuln"])
+    assert not error and json.loads(text)["status"] == "pending_approval"
+
+
+def test_the_override_keeps_auto_after_untrusted_read(writes, runs, pg):
+    runs.define(("read_file", "triage_finding"), {"triage_finding": "auto"}, "finding_summary", allow_auto=True)
+    run_id = runs.run()
+    fid = pg.world.a.findings["vuln"]
+    text, error = triage(writes, runs, run_id, fid)
+    assert not error, text
+    (row,) = actions_of(runs.agent)
+    assert (row["status"], row["policy"]) == ("executed", "auto")
+    (automated,) = sql(
+        "SELECT automated FROM findings_triage_history WHERE finding_id = %s AND explanation = 'agent'", (fid,)
+    )[0]
+    assert automated is True
+
+
+def test_an_agents_finding_is_written_under_its_namespace(writes, runs, pg):
+    runs.define(("create_finding",), {"create_finding": "auto"})
+    run_id = runs.run()
+    name = f"agent_found_{pg.world.tag}"
+    arguments = {
+        "object_id": pg.world.a.oid("notes"),
+        "finding_name": name,
+        "category": "misc",
+        "severity": 1,
+        "summary": "x",
+    }
+    text, error = answer(post(writes, runs.token(run_id), call("create_finding", arguments)))
+    assert not error, text
+    ((origin,),) = sql("SELECT origin_name FROM findings WHERE finding_name = %s", (name,))
+    assert origin == f"agent:{runs.agent}"
+
+
+def test_an_edit_to_the_definition_applies_at_the_runs_next_request(writes, runs, pg):
+    runs.define(("search_files", "tag_file"), {"tag_file": "auto"})
+    run_id = runs.run()
+    token = runs.token(run_id)
+    assert "tag_file" in tool_names(post(writes, token, rpc("tools/list")))
+    runs.define(("search_files", "tag_file"), {"tag_file": "deny"})
+    assert "tag_file" not in tool_names(post(writes, token, rpc("tools/list")))
+    runs.define(("search_files",))
+    text, error = answer(post(writes, token, call("tag_file", {"object_id": pg.world.a.oid("notes"), "add": ["x"]})))
+    assert error and text == "Unknown tool: tag_file"
+
+
+def test_the_run_check_carries_the_definitions_policy(runs, pg):
+    """check_agent_run reads the policy columns with the run (owner connection), as common.agent_policy builds it."""
+    runs.define(("read_file", "triage_finding", "add_transform"), {"triage_finding": "auto", "add_transform": "auto"})
+    run_id = runs.run()
+    principal = Principal(
+        user_id=pg.world.users["a"],
+        username="x",
+        kind="user",
+        roles=(),
+        permissions=frozenset(),
+        credential=TokenKind.DELEGATED,
+        credential_id="",
+        token_project_ids=(pg.world.a.id,),
+        agent_run_id=run_id,
+    )
+    with psycopg.connect(OWNER_URL, autocommit=True) as conn:
+        found = mcp_caller.check_agent_run(conn, principal)
+    assert found.policy.tools == {"read_file", "triage_finding", "add_transform"}
+    assert dict(found.policy.write_policy) == {"triage_finding": "approve", "add_transform": "auto"}
+    assert found.policy.receives_untrusted_content
+
+
+def test_get_overview_says_write_tools_only_for_an_agent_with_some(writes, runs):
+    runs.define(("get_overview", "search_files"))
+    run_id = runs.run()
+    text, error = answer(post(writes, runs.token(run_id), call("get_overview")))
+    assert not error and "write_tools: no" in text, text
+    runs.define(("get_overview", "tag_file"), {"tag_file": "auto"})
+    text, error = answer(post(writes, runs.token(run_id), call("get_overview")))
+    assert not error and "write_tools: yes" in text, text

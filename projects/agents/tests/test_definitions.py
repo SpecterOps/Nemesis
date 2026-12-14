@@ -19,6 +19,7 @@ from agents.definitions import (
     receives_untrusted_content,
 )
 from agents.settings import RuntimeSettings
+from common import agent_policy
 from pydantic import ValidationError
 
 
@@ -294,6 +295,63 @@ def test_receives_untrusted_content():
     assert not receives_untrusted_content(parse_definition(base(toolsets=nemesis("search_files", "browse"))))
     assert receives_untrusted_content(parse_definition(base(toolsets=nemesis("search_content"))))
     assert receives_untrusted_content(parse_definition(base(input_kind="object_id", input_builder="file_text")))
+
+
+# --- parity with web-api: the policy web-api's MCP server builds from the stored row (common.agent_policy) ---
+
+
+def as_web_api_reads(defn: AgentDefinition) -> agent_policy.AgentPolicy:
+    """The policy web-api's caller check builds for a run of DEFN: common.agent_policy over the columns as stored
+    (the JSON the definition is saved as)."""
+    row = defn.model_dump(mode="json")
+    return agent_policy.agent_policy(
+        toolsets=row["toolsets"],
+        write_policy=row["write_policy"],
+        input_builder=row["input_builder"],
+        allow_auto_after_untrusted_read=row["allow_auto_after_untrusted_read"],
+    )
+
+
+def parity_cases() -> list[AgentDefinition]:
+    """The built-in seeds, and each again with tools and write policies on the nemesis server (the seeds have none
+    yet), with and without the override."""
+    seeds = load_seed_files()
+    cases = list(seeds)
+    for seed in seeds:
+        for tools, override in (
+            (("search_files", "read_file"), False),
+            (("search_files",), False),
+            (("get_finding",), True),
+        ):
+            cases.append(
+                parse_definition(
+                    {
+                        **seed.model_dump(),
+                        "toolsets": nemesis(*tools, *W, "run_enrichment"),
+                        "write_policy": {**dict.fromkeys(W, "auto"), "run_enrichment": "deny"},
+                        "allow_auto_after_untrusted_read": override,
+                    }
+                )
+            )
+    return cases
+
+
+@pytest.mark.parametrize(
+    "defn", parity_cases(), ids=lambda d: f"{d.name}-{len(d.toolsets)}-{d.allow_auto_after_untrusted_read}"
+)
+def test_the_agents_service_and_web_api_compute_the_same_policy(defn):
+    web_api = as_web_api_reads(defn)
+    assert dict(web_api.write_policy) == effective_write_policy(defn)
+    assert web_api.tools == {tool for server, tool in defn.allowed_tools() if server == "nemesis"}
+    assert web_api.receives_untrusted_content == receives_untrusted_content(defn)
+
+
+def test_the_builtin_seeds_policies():
+    """What the seeds give today: no tools (single-shot), so web-api lets their runs call nothing."""
+    for seed in load_seed_files():
+        policy = as_web_api_reads(seed)
+        assert policy.tools == frozenset() and dict(policy.write_policy) == {}
+        assert policy.write_policy_for("triage_finding") is WritePolicy.DENY
 
 
 # --- defaults (§15 Q3) ---

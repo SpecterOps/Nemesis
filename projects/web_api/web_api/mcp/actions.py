@@ -78,7 +78,7 @@ from common.queues import MCP_ACTION_DECIDED_TOPIC, MCP_PUBSUB
 from psycopg.types.json import Jsonb
 from web_api import db as web_db
 from web_api import settings as web_settings
-from web_api.mcp.caller import Caller, current_caller
+from web_api.mcp.caller import Caller, agent_policy_now, current_caller
 from web_api.mcp.formatting import note_action
 from web_api.mcp.policy import TOOLS, Policy, resolve
 
@@ -126,16 +126,24 @@ _USERNAME_MAX_CHARS = 97
 NAMESPACE_MAX_CHARS = 4 + _USERNAME_MAX_CHARS
 
 
-def namespace(username: str) -> str:
-    """The namespace an outside caller's work is written under (findings.origin_name, the start of a transform's
-    module_name): `mcp:<username>`, with the username percent-encoded so it never holds `:` (no username can forge
-    another caller's namespace or a module's) and a long one cut and hashed. Agent runs, when they exist, will use
-    `agent:<agent_name>`."""
-    encoded = _USERNAME_UNSAFE.sub(lambda m: "".join(f"%{b:02X}" for b in m.group().encode("utf-8")), username)
+def _encoded(name: str) -> str:
+    encoded = _USERNAME_UNSAFE.sub(lambda m: "".join(f"%{b:02X}" for b in m.group().encode("utf-8")), name)
     if len(encoded) > _USERNAME_MAX_CHARS:
-        digest = hashlib.sha256(username.encode("utf-8")).hexdigest()[:16]
+        digest = hashlib.sha256(name.encode("utf-8")).hexdigest()[:16]
         encoded = f"{encoded[:80]}~{digest}"
-    return f"mcp:{encoded}"
+    return encoded
+
+
+def namespace(username: str, agent_name: str | None = None) -> str:
+    """The namespace a caller's work is written under (findings.origin_name, the start of a transform's module_name;
+    mcp_rewrite.md §6): `agent:<agent_name>` for an agent run (AGENT_NAME, from its run's row), so an agent's output is
+    its own whoever started the run (the agents service's dispatcher skips findings of `agent:<its name>`), and
+    `mcp:<username>` for an outside caller. The name is percent-encoded so it never holds `:` (no username can forge
+    another caller's namespace or a module's; an agent's name is a slug, kept as it is) and a long one cut and
+    hashed."""
+    if agent_name is not None:
+        return f"agent:{_encoded(agent_name)}"
+    return f"mcp:{_encoded(username)}"
 
 
 # --- what a write tool is ------------------------------------------------------------------------------------------
@@ -359,13 +367,13 @@ class QueueFull(Exception):
         self.waiting = waiting
 
 
-# Writes one outside caller has waiting, against the cap: those waiting for a decision (not yet claimed, not yet
-# overdue) and those waiting for an upload's bytes (not yet overdue). One count serves both paths.
-_PENDING_COUNT = """
-    SELECT count(*) FROM mcp_actions
-    WHERE user_id = %s AND agent_name IS NULL AND expires_at > now()
-      AND ((status = 'pending' AND policy = 'approve' AND decided_at IS NULL) OR status = 'awaiting_upload')
-"""
+# Writes one caller has waiting, against the cap: those waiting for a decision (not yet claimed, not yet overdue) and
+# those waiting for an upload's bytes (not yet overdue). One count serves both paths. An outside caller's are counted
+# per user, an agent run's per agent (whoever its runs act as; mcp_rewrite.md §4.6)
+_WAITING = """expires_at > now()
+      AND ((status = 'pending' AND policy = 'approve' AND decided_at IS NULL) OR status = 'awaiting_upload')"""
+_PENDING_COUNT = f"SELECT count(*) FROM mcp_actions WHERE user_id = %s AND agent_name IS NULL AND {_WAITING}"  # noqa: S608
+_AGENT_PENDING_COUNT = f"SELECT count(*) FROM mcp_actions WHERE agent_name = %s AND {_WAITING}"  # noqa: S608
 
 # Inserted only when the project is one of the caller's (the tool looked its objects up as the caller; this holds
 # even if a tool got that wrong)
@@ -418,11 +426,16 @@ async def check_project(principal: Principal, tool: str, project_id: UUID) -> No
         raise ToolError(problem)
 
 
-def _check_cap(cur: Any, principal: Principal, cap: int) -> None:
-    """Count PRINCIPAL's waiting writes under the lock every waiting write of that caller takes until its transaction
-    ends, so concurrent calls can't pass the cap: QueueFull when CAP are already waiting."""
-    cur.execute("SELECT pg_advisory_xact_lock(%s, hashtext(%s))", (_PENDING_LOCK_KEY, str(principal.user_id)))
-    cur.execute(_PENDING_COUNT, (principal.user_id,))
+def _check_cap(cur: Any, caller: Caller, cap: int) -> None:
+    """Count CALLER's waiting writes (its user's, or for an agent run its agent's) under the lock every waiting write
+    of that caller takes until its transaction ends, so concurrent calls can't pass the cap: QueueFull when CAP are
+    already waiting."""
+    if caller.agent_name is not None:
+        key, query, value = f"agent:{caller.agent_name}", _AGENT_PENDING_COUNT, caller.agent_name
+    else:
+        key, query, value = str(caller.principal.user_id), _PENDING_COUNT, caller.principal.user_id
+    cur.execute("SELECT pg_advisory_xact_lock(%s, hashtext(%s))", (_PENDING_LOCK_KEY, key))
+    cur.execute(query, (value,))
     row = cur.fetchone()
     waiting = int(row[0]) if row else 0
     if waiting >= cap:
@@ -444,7 +457,7 @@ def _record(caller: Caller, tool: str, prepared: Prepared, policy: Policy, ttl_h
         set_caller(conn, principal)
         with conn.cursor() as cur:
             if policy is Policy.APPROVE:
-                _check_cap(cur, principal, cap)
+                _check_cap(cur, caller, cap)
             cur.execute(
                 _INSERT,
                 {
@@ -605,7 +618,7 @@ def _record_upload(caller: Caller, tool: str, prepared: Prepared, ttl_seconds: i
     with _owner_pool().connection() as conn:
         set_caller(conn, principal)
         with conn.cursor() as cur:
-            _check_cap(cur, principal, cap)
+            _check_cap(cur, caller, cap)
             cur.execute(
                 _INSERT_UPLOAD,
                 {
@@ -710,11 +723,18 @@ async def receive_upload(
     else:
         run_as, problem = await asyncio.to_thread(_original_caller, claimed)
         if run_as is not None:
+            # An agent's upload goes by its definition's policy as it is now (the run's token is not part of the PUT)
+            policy_now = (
+                await asyncio.to_thread(agent_policy_now, claimed.agent_name)
+                if claimed.agent_name is not None
+                else None
+            )
             now = Caller(
                 principal=run_as,
                 client_label=claimed.client_label,
                 agent_name=claimed.agent_name,
                 agent_run_id=claimed.agent_run_id,
+                agent_policy=policy_now,
             )
             # No floor to add: an upload call never has one stricter than auto (_check_prepared)
             if resolve(now, claimed.tool_name) is not Policy.AUTO:

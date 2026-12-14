@@ -2,11 +2,13 @@
 
 import asyncio
 import json
+from contextlib import contextmanager
 from dataclasses import replace
 from uuid import UUID
 
 import pytest
 from auth_helpers import make_principal
+from common.agent_policy import NO_TOOLS, AgentPolicy, WritePolicy
 from common.auth.deps import caller
 from common.auth.permissions import Permission
 from common.auth.tokens import TokenKind
@@ -181,6 +183,54 @@ RUN_TOKEN = make_principal(
 )
 
 
+SUMMARIZER = AgentPolicy(tools=frozenset({"search_files"}))
+
+
+@pytest.mark.parametrize(
+    ("overrides", "tools", "write_policy"),
+    [
+        # a malformed or empty definition gives no tools
+        ({"toolsets": []}, set(), {}),
+        ({"toolsets": None, "write_policy": None}, set(), {}),
+        ({"toolsets": [{"server": "other", "tools": ["tag_file"]}]}, set(), {}),
+        # the override keeps auto
+        ({"allow_auto_after_untrusted_read": True}, {"search_files", "read_file", "tag_file", "triage_finding"},
+         {"tag_file": "auto", "triage_finding": "auto"}),
+        # an input builder counts as file-derived content on its own
+        ({"input_builder": "file_text", "toolsets": [{"server": "nemesis", "tools": ["triage_finding"]}]},
+         {"triage_finding"}, {"triage_finding": "approve"}),
+        # a write tool without a policy is deny
+        ({"write_policy": {}}, {"search_files", "read_file", "tag_file", "triage_finding"},
+         {"tag_file": "deny", "triage_finding": "deny"}),
+    ],
+)  # fmt: skip
+def test_check_agent_run_builds_the_policy_from_the_definition(overrides, tools, write_policy):
+    found = check_agent_run(Conn(run_row(**overrides)), RUN_TOKEN)
+    assert found.policy.tools == tools and dict(found.policy.write_policy) == write_policy
+
+
+def test_agent_policy_now_reads_the_definition_as_it_stands(monkeypatch):
+    class Pool:
+        def __init__(self, row):
+            self.cur = Cursor([row])
+
+        @contextmanager
+        def connection(self):
+            yield self
+
+        def cursor(self):
+            return self.cur
+
+    pool = Pool(([{"server": "nemesis", "tools": ["add_transform"]}], {"add_transform": "auto"}, "file_text", False))
+    monkeypatch.setattr(mcp_caller, "_owner_pool", lambda: pool)
+    assert mcp_caller.agent_policy_now("translator").write_policy_for("add_transform") is WritePolicy.AUTO
+    ((sql, params),) = pool.cur.executed
+    assert "enabled AND paused_reason IS NULL" in sql and params == ("translator",)
+    # gone, disabled or paused: nothing
+    monkeypatch.setattr(mcp_caller, "_owner_pool", lambda: Pool(None))
+    assert mcp_caller.agent_policy_now("translator") is NO_TOOLS
+
+
 def as_principal(principal):
     def resolve(_request):
         return principal
@@ -194,14 +244,18 @@ def test_an_agent_runs_token_gets_the_agent_and_run_from_the_run_check():
 
     def agent_run(principal):
         asked.append(principal)
-        return AgentRun(id=RUN_ID, agent_name="summarizer")
+        return AgentRun(id=RUN_ID, agent_name="summarizer", policy=SUMMARIZER)
 
     # a client label claiming to be an agent changes nothing: the agent comes from the run
     sent = run(McpAuth(inner, as_principal(RUN_TOKEN), agent_run), scope({CLIENT_LABEL_HEADER: "other-agent"}))
     assert sent.status == 200 and asked == [RUN_TOKEN]
     (seen,) = inner.seen
     assert seen["mcp"] == Caller(
-        principal=RUN_TOKEN, client_label="other-agent", agent_name="summarizer", agent_run_id=RUN_ID
+        principal=RUN_TOKEN,
+        client_label="other-agent",
+        agent_name="summarizer",
+        agent_run_id=RUN_ID,
+        agent_policy=SUMMARIZER,
     )
     assert seen["mcp"].is_agent_run
 
@@ -265,15 +319,27 @@ def run_row(**overrides):
         "enabled": True,
         "paused_reason": None,
         "globally_paused": False,
+        "toolsets": [{"server": "nemesis", "tools": ["search_files", "read_file", "tag_file", "triage_finding"]}],
+        "write_policy": {"tag_file": "auto", "triage_finding": "auto"},
+        "input_builder": "none",
+        "allow_auto_after_untrusted_read": False,
     }
     return tuple({**row, **overrides}.values())
 
 
 def test_check_agent_run_accepts_a_running_run_of_the_tokens_user_and_project():
     conn = Conn(run_row())
-    assert check_agent_run(conn, RUN_TOKEN) == AgentRun(id=RUN_ID, agent_name="summarizer")
+    found = check_agent_run(conn, RUN_TOKEN)
+    assert (found.id, found.agent_name) == (RUN_ID, "summarizer")
+    # the agent's policy, from the same row: read_file is a content tool, so triage_finding's auto is approve
+    assert found.policy == AgentPolicy(
+        tools=frozenset({"search_files", "read_file", "tag_file", "triage_finding"}),
+        write_policy={"tag_file": WritePolicy.AUTO, "triage_finding": WritePolicy.APPROVE},
+        receives_untrusted_content=True,
+    )
     (lookup, lookup_params), (switch, switch_params) = conn.cur.executed
     assert "FROM agent_runs r" in lookup and "agent_definitions" in lookup and "agent_global_pause" in lookup
+    assert "d.toolsets, d.write_policy, d.input_builder, d.allow_auto_after_untrusted_read" in lookup
     assert lookup_params == (RUN_ID,)
     assert "auth.project_tools" in switch and switch_params == {"tool": "assistants", "project_id": PROJECT}
 

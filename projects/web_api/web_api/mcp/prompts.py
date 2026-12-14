@@ -24,8 +24,9 @@ from common.auth.deps import caller
 from common.auth.permissions import Permission
 from common.auth.principal import Principal
 from pydantic import Field
+from web_api.mcp.caller import Caller, current_caller
 from web_api.mcp.formatting import data_block
-from web_api.mcp.policy import may_call
+from web_api.mcp.policy import allowlisted, may_call
 from web_api.mcp.server import NemesisMcp, log_call
 
 from mcp.server.mcpserver.prompts import Prompt
@@ -89,8 +90,16 @@ def _numbered(steps: list[str]) -> str:
 
 
 def _can(server: NemesisMcp, tool: str) -> bool:
-    """Whether the current caller may call TOOL (and it is registered)."""
-    return tool in server.tools and may_call(_principal(), tool)
+    """Whether the current caller may call TOOL (and it is registered; for an agent run, it is in its allowlist)."""
+    who = _mcp_caller()
+    return tool in server.tools and may_call(_principal(), tool) and (who is None or allowlisted(who, tool))
+
+
+def _mcp_caller() -> Caller | None:
+    try:
+        return current_caller()
+    except LookupError:
+        return None
 
 
 def _principal() -> Principal:

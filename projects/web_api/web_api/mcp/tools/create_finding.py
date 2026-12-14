@@ -5,7 +5,8 @@ default (policy.EXTERNAL_DEFAULTS): a finding is shown to every analyst who can 
 services on it can start a triage run.
 
 What is stored: one `findings` row in the shape the credential analyzer writes (projects/agents/agents/tasks/
-credential_analyzer.py): origin_type `ai_agent`, origin_name the caller's namespace (`mcp:<encoded username>`, actions.namespace),
+credential_analyzer.py): origin_type `ai_agent`, origin_name the caller's namespace (`mcp:<encoded username>`, or
+`agent:<agent_name>` for an agent run; actions.namespace),
 raw_data the caller's `details` (or {}), and data `[{"type": "finding_summary", "object_id": null, "metadata": {"summary": ...}}]`,
 which the findings page renders as markdown. Written through the scoped pool as the caller, so row-level security's
 WITH CHECK refuses a file outside their projects.
@@ -150,7 +151,7 @@ def _store(execution: Execution, arguments: dict[str, Any]) -> tuple[int, bool]:
         "category": arguments["category"],
         "finding_name": arguments["finding_name"],
         "origin_type": FindingOrigin.AI_AGENT.value,
-        "origin_name": namespace(execution.principal.username),
+        "origin_name": namespace(execution.principal.username, execution.agent_name),
         "object_id": object_id,
         "severity": arguments["severity"],
         "raw_data": Jsonb(arguments.get("details") or {}),

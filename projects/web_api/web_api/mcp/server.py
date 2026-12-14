@@ -11,7 +11,8 @@
   permissions.
 - Every request is authenticated by McpAuth (caller.py) before the SDK sees it.
 - Every tool is registered through NemesisMcp.add_tool, which takes its permissions from policy.TOOLS, turns off
-  output schemas, and refuses a call the caller may not make. The tools/list middleware leaves out the tools a
+  output schemas, and refuses a call the caller may not make (policy.may_use: the permission, and for an agent run
+  its definition's allowlist; resources and prompts follow the same allowlist). The tools/list middleware leaves out the tools a
   caller may not call, and refuses calls to them (the SDK marks its middleware API provisional, hence the exact
   `mcp` pin and the tests).
 - Write tools are registered through NemesisMcp.add_write_tool only, from an actions.WriteTool: every call goes
@@ -41,6 +42,7 @@ from urllib.parse import urlsplit
 
 from common.auth.deps import caller
 from common.auth.principal import Principal
+from common.auth.tokens import TokenKind
 from common.logger import get_logger
 from pydantic import ValidationError
 from starlette.requests import Request
@@ -48,7 +50,16 @@ from starlette.routing import Route
 from web_api.mcp import actions
 from web_api.mcp.caller import Caller, McpAuth, current_caller
 from web_api.mcp.formatting import track_call
-from web_api.mcp.policy import EXTERNAL_DEFAULTS, ToolKind, ToolPolicy, may_call, policy_for, visible_tools
+from web_api.mcp.policy import (
+    EXTERNAL_DEFAULTS,
+    ToolKind,
+    ToolPolicy,
+    allowlisted,
+    may_call,
+    may_use,
+    policy_for,
+    visible_tools,
+)
 
 from mcp.server.context import CallNext, HandlerResult, ServerRequestContext
 from mcp.server.mcpserver import Context, MCPServer
@@ -120,6 +131,18 @@ def _caller() -> Caller | None:
         return current_caller()
     except LookupError:
         return None
+
+
+def _calling() -> Caller | None:
+    """Who is calling a tool: the request's Caller (McpAuth binds it); without one, the bound principal as an outside
+    client, except a delegated token's (only an agent run's Caller, which names its policy, may use one)."""
+    found = _caller()
+    if found is not None:
+        return found
+    principal = _principal()
+    if principal is None or principal.credential is TokenKind.DELEGATED:
+        return None
+    return Caller(principal=principal)
 
 
 def _unknown_tool(name: str) -> CallToolResult:
@@ -419,7 +442,7 @@ class NemesisMcp:
         @functools.wraps(fn)
         async def guarded(*args: Any, **kwargs: Any) -> str:
             started = time.perf_counter()
-            if not may_call(_principal(), tool_name):
+            if not may_use(_calling(), tool_name):
                 log_call(tool_name, kwargs, "refused", started, None, None)
                 raise ToolError(f"Unknown tool: {tool_name}")
             outcome, text = "error", None
@@ -501,7 +524,9 @@ class NemesisMcp:
             name = params.get("name")
             if not isinstance(name, str):
                 return await call_next(ctx)
-            if not may_call(_principal(), name):
+            # A tool the caller may not use (no permission, or outside an agent run's allowlist) is answered as one
+            # that doesn't exist
+            if not may_use(_calling(), name):
                 return _unknown_tool(name)
             arguments = params.get("arguments") or {}
             expected = self.arguments.get(name)
@@ -518,13 +543,13 @@ class NemesisMcp:
             return await self._gate_prompts(ctx, call_next)
         if ctx.method == "resources/read":
             uri = str((ctx.params or {}).get("uri", ""))
-            if uri not in self.visible_resources(_principal()):
+            if uri not in self.visible_resources(_principal(), _caller()):
                 # The same answer for a resource that doesn't exist and one the caller may not read
                 raise MCPError(code=INVALID_PARAMS, message="Unknown resource")
             return await call_next(ctx)
         if ctx.method == "resources/list":
             result = await call_next(ctx)
-            shown = self.visible_resources(_principal())
+            shown = self.visible_resources(_principal(), _caller())
             if isinstance(result, dict):
                 result["resources"] = [r for r in result.get("resources", []) if r.get("uri") in shown]
             elif isinstance(result, ListResourcesResult):
@@ -551,7 +576,12 @@ class NemesisMcp:
         """prompts/list shows only the prompts the caller may get, prompts/get refuses the others (prompts.visible)."""
         from web_api.mcp.prompts import visible  # noqa: PLC0415
 
-        shown = {name for name, needs in self.prompts.items() if visible(_principal(), needs)}
+        who = _caller()
+        shown = {
+            name
+            for name, needs in self.prompts.items()
+            if visible(_principal(), needs) and all(allowlisted(who, tool) for tool in needs)
+        }
         if ctx.method == "prompts/get":
             if (ctx.params or {}).get("name") not in shown:
                 # The same answer for a prompt that doesn't exist and one the caller may not get
@@ -566,13 +596,15 @@ class NemesisMcp:
             return ListPromptsResult(prompts=[])
         return result
 
-    def visible_resources(self, principal: Principal | None) -> set[str]:
+    def visible_resources(self, principal: Principal | None, who: Caller | None = None) -> set[str]:
         """The resource URIs PRINCIPAL may list and read: the reference topics, for a caller who may call
-        get_reference (the resources serve the same text), and of those the ones it may read (the topic's own
-        check, reference.TOPICS)."""
+        get_reference (the resources serve the same text; for an agent run WHO, get_reference must be in its
+        allowlist too), and of those the ones it may read (the topic's own check, reference.TOPICS)."""
         from web_api.mcp.reference import TOPICS  # noqa: PLC0415
 
         if principal is None or not may_call(principal, "get_reference"):
+            return set()
+        if who is not None and not allowlisted(who, "get_reference"):
             return set()
         return {uri for uri, topic in self.resources.items() if TOPICS[topic].available(principal)}
 

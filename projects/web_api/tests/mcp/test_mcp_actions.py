@@ -85,7 +85,7 @@ def test_resolve_fails_closed(monkeypatch, write_entries, value):
     assert resolve(caller, "unlisted") is Policy.DENY  # a write tool without an external default: never auto
     # permission first: a policy never allows a write the caller may not make
     assert resolve(Caller(principal=READER), "tag_file") is Policy.DENY
-    # agent runs: not yet (their policy comes from the agent's definition)
+    # an agent without a run or without its definition's policy: nothing (test_mcp_agent_policy.py has the rest)
     assert resolve(Caller(principal=WRITER, agent_name="triage", agent_run_id=None), "tag_file") is Policy.DENY
     assert resolve(Caller(principal=WRITER, agent_name="t", agent_run_id=uuid.uuid4()), "tag_file") is Policy.DENY
 

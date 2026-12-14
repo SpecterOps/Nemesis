@@ -204,7 +204,7 @@ CREATE TABLE IF NOT EXISTS mcp_actions (
     credential_kind VARCHAR(16) NOT NULL CHECK (credential_kind IN ('session', 'api', 'delegated', 'cli', 'external')),
     token_project_ids UUID[],  -- the credential's project limit (NULL: none), applied again when an approved action runs
     client_label VARCHAR(64),  -- X-Nemesis-Client: the client's own label, for the record only
-    agent_name VARCHAR(255),  -- set for an agent run (not yet: no agent calls the MCP server)
+    agent_name VARCHAR(255),  -- set for an agent run (from its run's row; its writes are counted per agent)
     agent_run_id UUID,  -- references agent_runs(id) ON DELETE SET NULL (added below, after that table)
     project_id UUID NOT NULL REFERENCES projects(id),
     policy VARCHAR(16) NOT NULL CHECK (policy IN ('auto', 'approve', 'deny')),

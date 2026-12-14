@@ -298,9 +298,20 @@ for one attempt:
    `tool` and is not retried, so the model calls are not paid for twice. (The `findings` handler is not implemented
    yet.)
 8. **Tools.** A definition with MCP `toolsets` runs without them for now and says so in the run's usage notes;
-   connecting them comes with the next phase. The credential is in place: each attempt will call the
-   [MCP server](mcp.md#agent-runs) with a delegated token for the run's principal, limited to the run's project and
-   good only while the run is running.
+   connecting them comes with the next phase. The credential and the server's side are in place: each attempt will
+   call the [MCP server](mcp.md#agent-runs) with a delegated token for the run's principal, limited to the run's
+   project and good only while the run is running, and the server applies the definition to every call. `toolsets`
+   is the agent's allowlist (`[{"server": "nemesis", "tools": ["search_files", "read_file", ...]}]`, tools named one
+   by one): the run sees and may call only those tools, and of them only the ones its principal holds the permission
+   for. `write_policy` gives each write tool in the list `auto` (runs at once), `approve` (waits on the MCP Actions
+   page) or `deny` (not listed, refused). The **untrusted-read rule** applies on top: an agent that receives text
+   from files, through a content tool in its list (`read_file`, `search_content`, `get_enrichment`, `get_finding`,
+   `search_extracted_data`) or an input builder other than `none`, keeps `auto` only for `tag_file` and
+   `add_transform`; any other `auto` becomes `approve` unless `allow_auto_after_untrusted_read` is set. The policy in
+   effect that the settings page shows is computed by the same code web-api enforces
+   (`libs/common/common/agent_policy.py`), and web-api reads the definition at every call, so an edit applies to
+   running runs from their next call. An agent's findings and transforms are written under `agent:<name>`, and its
+   queued writes name the agent and the run.
 
 A request LiteLLM refuses because a budget is spent is **never retried**, whatever its status (LiteLLM answers 429 or
 400): the run ends as `budget_exceeded` and the agent is paused. Ordinary rate limits and server errors are retried

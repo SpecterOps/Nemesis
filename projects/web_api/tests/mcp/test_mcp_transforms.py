@@ -91,8 +91,13 @@ def test_module_names_and_namespaces():
     assert attach.module_name("alice", "text_translation", None) == "mcp:alice:text_translation"
     assert attach.module_name("alice", "text_translation", "french") == "mcp:alice:text_translation:french"
     assert attach.module_name("Bob.Smith@corp-1", "summary", None) == "mcp:Bob.Smith@corp-1:summary"
-    with pytest.raises(ToolError):
-        attach.module_name("alice", "x", None, agent_name="translator")  # agent runs: not yet
+    # an agent run's: the agent's namespace, whoever's run it is
+    assert attach.module_name("alice", "text_translation", "french", agent_name="translator") == (
+        "agent:translator:text_translation:french"
+    )
+    assert attach.module_name("bob", "summary", None, agent_name="translator") == "agent:translator:summary"
+    # a name from the run's row is encoded like a username: it can't hold `:`
+    assert attach.module_name("alice", "x", None, agent_name="evil:mcp") == "agent:evil%3Amcp:x"
 
 
 def test_a_crafted_username_cannot_name_another_namespace():

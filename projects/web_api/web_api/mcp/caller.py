@@ -23,7 +23,9 @@ For each request:
 - otherwise the principal is bound for the request (common.auth.deps.caller(), so web_api.db.user_db() works in
   tool handlers and their worker threads), stored on `request.state.principal`, and the request's Caller is
   available through current_caller(). An agent run's Caller carries the agent's name and the run's id, read from
-  agent_runs (never from a header).
+  agent_runs (never from a header), and the agent's policy (Caller.agent_policy: its allowlist on this server and the
+  effective write policy of each write tool in it, common.agent_policy), read from its definition in the same query,
+  so an edit to the definition applies from the run's next request.
 """
 
 import asyncio
@@ -35,6 +37,7 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
+from common.agent_policy import NO_TOOLS, AgentPolicy, agent_policy
 from common.auth.access import switched_on_sync
 from common.auth.deps import PROJECT_ACCESS_ENDED, bound_caller
 from common.auth.principal import Principal
@@ -63,6 +66,9 @@ class Caller:
     # Set for an agent run, from the agent_runs row its delegated token names. Always None for external callers.
     agent_name: str | None = None
     agent_run_id: UUID | None = None
+    # An agent run's allowlist and effective write policies on this server, from its definition (policy.py applies
+    # them). None for external callers; an agent run without one may call nothing.
+    agent_policy: AgentPolicy | None = None
 
     @property
     def is_agent_run(self) -> bool:
@@ -119,20 +125,24 @@ class AgentRunRefused(Exception):  # noqa: N818  (a refusal, answered as a 403)
 
 @dataclass(frozen=True)
 class AgentRun:
-    """The run an accepted delegated token names: what the Caller records."""
+    """The run an accepted delegated token names: what the Caller records, and its agent's POLICY on this server."""
 
     id: UUID
     agent_name: str
+    policy: AgentPolicy = NO_TOOLS
 
 
-# The run, its agent's switches, and the global pause switch (agent_global_pause; no row: off). The agent tables are
-# the owner's only (REVOKE ALL from nemesis_api in the schema), so this runs on the owner's pool, as the token lookup
-# does. The global pause's other half, the agents service's AGENTS_PAUSED setting, is not visible here: while it is
-# set no run is claimed, so no run is `running` to ask for one
+# The run, its agent's switches and the definition's policy columns (common.agent_policy), and the global pause switch
+# (agent_global_pause; no row: off). The agent tables are the owner's only (REVOKE ALL from nemesis_api in the
+# schema), so this runs on the owner's pool, as the token lookup does. The global pause's other half, the agents
+# service's AGENTS_PAUSED setting, is not visible here: while it is set no run is claimed, so no run is `running` to
+# ask for one. The policy is the definition's as it is now, not the run's snapshot: an edit (a tool taken out, a
+# write set to approve) applies from the run's next request
 _AGENT_RUN_SQL = """
     SELECT r.agent_name, r.status, r.principal_user_id, r.project_id,
            d.name IS NOT NULL, COALESCE(d.enabled, FALSE), d.paused_reason,
-           COALESCE((SELECT g.paused FROM agent_global_pause g WHERE g.id = 1), FALSE)
+           COALESCE((SELECT g.paused FROM agent_global_pause g WHERE g.id = 1), FALSE),
+           d.toolsets, d.write_policy, d.input_builder, d.allow_auto_after_untrusted_read
     FROM agent_runs r
     LEFT JOIN agent_definitions d ON d.name = r.agent_name
     WHERE r.id = %s
@@ -145,7 +155,10 @@ def check_agent_run(conn: Any, principal: Principal) -> AgentRun:
     The run exists and is `running`; its agent's definition exists, is enabled and not paused; agents are not paused
     globally; the token's user is the run's principal, and the token reaches exactly the run's project; the AI
     assistants are switched on in that project (and it still holds its data). A delegated token that names no run
-    is refused: no other service calls this server with one. CONN: a connection as the database owner."""
+    is refused: no other service calls this server with one. CONN: a connection as the database owner.
+
+    The run it returns carries the agent's policy on this server (common.agent_policy.agent_policy over the
+    definition's toolsets, write_policy, input_builder and allow_auto_after_untrusted_read)."""
     if principal.credential is not TokenKind.DELEGATED or principal.agent_run_id is None:
         raise AgentRunRefused(DELEGATED_WITHOUT_RUN)
     with conn.cursor() as cur:
@@ -153,7 +166,20 @@ def check_agent_run(conn: Any, principal: Principal) -> AgentRun:
         row = cur.fetchone()
     if row is None:
         raise AgentRunRefused(AGENT_RUN_NOT_FOUND)
-    agent_name, status, principal_user_id, project_id, defined, enabled, paused_reason, globally_paused = row
+    (
+        agent_name,
+        status,
+        principal_user_id,
+        project_id,
+        defined,
+        enabled,
+        paused_reason,
+        globally_paused,
+        toolsets,
+        write_policy,
+        input_builder,
+        allow_auto,
+    ) = row
     if status != "running":
         raise AgentRunRefused(AGENT_RUN_NOT_RUNNING)
     if not defined:
@@ -170,12 +196,41 @@ def check_agent_run(conn: Any, principal: Principal) -> AgentRun:
         raise AgentRunRefused(AGENT_RUN_PROJECT_MISMATCH)
     if not switched_on_sync(conn, ASSISTANTS.name, project_id):
         raise AgentRunRefused(ASSISTANTS_SWITCHED_OFF)
-    return AgentRun(id=principal.agent_run_id, agent_name=agent_name)
+    policy = agent_policy(
+        toolsets=toolsets,
+        write_policy=write_policy,
+        input_builder=input_builder,
+        allow_auto_after_untrusted_read=allow_auto,
+    )
+    return AgentRun(id=principal.agent_run_id, agent_name=agent_name, policy=policy)
 
 
 def _owner_pool() -> Any:
     """The database owner's pool (web_api.db.get_db_pool): the only role that may read the agent tables."""
     return web_db.get_db_pool()
+
+
+_AGENT_POLICY_SQL = """
+    SELECT toolsets, write_policy, input_builder, allow_auto_after_untrusted_read
+    FROM agent_definitions WHERE name = %s AND enabled AND paused_reason IS NULL
+"""
+
+
+def agent_policy_now(agent_name: str) -> AgentPolicy:
+    """The policy of the agent AGENT_NAME as its definition stands now: NO_TOOLS when it is gone, disabled or paused.
+    For an agent's write that runs after its request (an upload, actions.receive_upload). Blocking."""
+    with _owner_pool().connection() as conn, conn.cursor() as cur:
+        cur.execute(_AGENT_POLICY_SQL, (agent_name,))
+        row = cur.fetchone()
+    if row is None:
+        return NO_TOOLS
+    toolsets, write_policy, input_builder, allow_auto = row
+    return agent_policy(
+        toolsets=toolsets,
+        write_policy=write_policy,
+        input_builder=input_builder,
+        allow_auto_after_untrusted_read=allow_auto,
+    )
 
 
 def agent_run_of(principal: Principal) -> AgentRun:
@@ -239,6 +294,7 @@ class McpAuth:
             client_label=client_label(request.headers.get(CLIENT_LABEL_HEADER)),
             agent_name=run.agent_name if run is not None else None,
             agent_run_id=run.id if run is not None else None,
+            agent_policy=run.policy if run is not None else None,
         )
         # The request's state is the scope's: the SDK's own Request for this scope (ctx.request) sees both
         request.state.principal = principal
