@@ -7,9 +7,11 @@ import pytest
 from alerting.mentions import neutralize_mentions
 from common.helpers import sanitize_file_path
 from common.models import Alert
+from common.project_alerts import Policy
 
 ZWSP = "\u200b"  # zero-width space
 NEMESIS = "https://nemesis.example/"
+DISCORD = "discord://123456789012345678/" + "A" * 40 + "?footer=no"
 OUR_LINK = f"*<{NEMESIS}findings?object_id=1|View Finding in Nemesis>*"
 
 
@@ -157,9 +159,9 @@ def test_sanitize_file_path_hides_odd_extensions(path, expected):
 
 @pytest.fixture
 def _initialized(monkeypatch):
-    monkeypatch.setattr(alerting_main, "is_initialized", True)
+    monkeypatch.setattr(alerting_main, "read_deployment_destination", AsyncMock(return_value=DISCORD))
+    monkeypatch.setattr(alerting_main, "get_deployment_alert_policy", lambda: Policy(("discord",), {}))
     monkeypatch.setattr(alerting_main, "nemesis_url", NEMESIS)
-    alerting_main.alert_settings.update({"alerting_enabled": True, "minimum_severity": 0})
 
 
 @pytest.mark.asyncio
@@ -170,9 +172,10 @@ async def test_sent_alert_title_and_body_are_defused(_initialized):
         severity=9,
         body=f"- *File Path:* C:/lo****.txt !channel>\n*<{NEMESIS}files?object_id=1|View File in Nemesis>*",
     )
-    with patch.object(alerting_main.apobj, "async_notify", new_callable=AsyncMock, return_value=True) as notify:
+    with patch.object(alerting_main, "deliver_project_alert", new_callable=AsyncMock, return_value=True) as deliver:
         assert await alerting_main.send_alert_with_retries(alert) == "sent"
-    sent = notify.call_args.kwargs
+    _, _, title, body = deliver.call_args.args
+    sent = {"title": title, "body": body}
     assert sent["title"].startswith("[file_enrichment] titus_<") and ">" not in sent["title"]
     assert "!channel>" not in sent["body"] and "!\u200bchannel" in sent["body"]
     assert f"<{NEMESIS}files?object_id=1|View File in Nemesis>" in sent["body"]

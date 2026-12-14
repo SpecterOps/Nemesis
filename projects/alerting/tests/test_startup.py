@@ -1,89 +1,37 @@
 """Alerting must subscribe right away on startup: until the app listens, its Dapr sidecar has not subscribed it, and
 RabbitMQ discards what is published to its topics (on a fresh deploy the queues don't exist yet). So the lifespan waits
-on nothing; settings and LLM detection load in the background, and alerts wait for the settings instead."""
+on nothing; LLM detection starts in the background."""
 
 import asyncio
 from unittest.mock import AsyncMock
 
 import alerting.main as alerting_main
 import pytest
-from common.models import Alert, CloudEvent
 
 
 @pytest.fixture
 def fresh(monkeypatch):
-    """New settings event and background task set; database and agents calls replaced by controllable fakes."""
-    monkeypatch.setattr(alerting_main, "settings_loaded", asyncio.Event())
+    """A new background task set; the pollers and the agents watch replaced by fakes."""
     monkeypatch.setattr(alerting_main, "background_tasks", set())
-    gate = asyncio.Event()
-
-    async def slow_settings():
-        await gate.wait()
 
     async def never():
         await asyncio.sleep(3600)
 
-    monkeypatch.setattr(alerting_main, "load_alert_settings", slow_settings)
-    monkeypatch.setattr(alerting_main, "poll_alert_settings", never)
     monkeypatch.setattr(alerting_main, "poll_feedback", never)
     monkeypatch.setattr(alerting_main, "watch_llm_availability", AsyncMock())
-    yield gate
+    yield
     for task in list(alerting_main.background_tasks):
         task.cancel()
 
 
 @pytest.mark.asyncio
-async def test_lifespan_does_not_wait_for_settings_or_agents(fresh):
-    """The database (settings) never answers here: startup must still complete at once."""
+async def test_lifespan_does_not_wait_for_the_database_or_agents(fresh):
+    """Nothing answers here: startup must still complete at once."""
     async with asyncio.timeout(1):
         async with alerting_main.lifespan(alerting_main.app):
-            assert not alerting_main.settings_loaded.is_set()
+            pass
     for task in list(alerting_main.background_tasks):
         task.cancel()
-
-
-@pytest.mark.asyncio
-async def test_alert_waits_for_settings_then_is_sent(fresh, monkeypatch):
-    send = AsyncMock(return_value="sent")
-    monkeypatch.setattr(alerting_main, "send_alert_with_retries", send)
-    event = CloudEvent[Alert](
-        data=Alert(title="t", body="b", severity=9),
-        datacontenttype="application/json",
-        id="1",
-        pubsubname="alerting",
-        source="s",
-        specversion="1.0",
-        topic="new_alert",
-        traceid="t",
-        traceparent="t",
-        tracestate="",
-        type="com.dapr.event.sent",
-    )
-    async with alerting_main.lifespan(alerting_main.app):
-        handling = asyncio.create_task(alerting_main.handle_alert(event))
-        await asyncio.sleep(0.05)
-        send.assert_not_awaited()  # held until the settings are loaded, not filtered with unloaded ones
-        fresh.set()  # settings load completes
-        await asyncio.wait_for(handling, 1)
-    send.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_settings_wait_is_bounded(monkeypatch):
-    monkeypatch.setattr(alerting_main, "settings_loaded", asyncio.Event())
-    monkeypatch.setattr(alerting_main, "SETTINGS_WAIT_SECONDS", 0.05)
-    async with asyncio.timeout(1):
-        await alerting_main.wait_for_settings()  # falls back to the defaults, as a failed load always did
-
-
-@pytest.mark.asyncio
-async def test_failed_settings_load_still_releases_alerts(monkeypatch):
-    monkeypatch.setattr(alerting_main, "settings_loaded", asyncio.Event())
-    monkeypatch.setattr(alerting_main, "background_tasks", set())
-    monkeypatch.setattr(alerting_main, "load_alert_settings", AsyncMock(side_effect=RuntimeError("database down")))
-    with pytest.raises(RuntimeError):
-        await alerting_main.start_background_services()
-    assert alerting_main.settings_loaded.is_set()
 
 
 @pytest.mark.asyncio
@@ -113,7 +61,6 @@ async def test_llm_watch_starts_triage_once_agents_appears(monkeypatch):
 async def test_llm_watch_only_with_the_llm_services(fresh, monkeypatch, value, watched):
     """Without the LLM services (no --llm) alerting neither probes the agents nor looks for their triage results."""
     monkeypatch.setenv("NEMESIS_LLM", value)
-    fresh.set()  # the settings load at once
     await alerting_main.start_background_services()
     assert alerting_main.watch_llm_availability.call_count == (1 if watched else 0)
     for task in list(alerting_main.background_tasks):

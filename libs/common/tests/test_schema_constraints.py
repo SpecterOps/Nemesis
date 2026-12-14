@@ -185,7 +185,7 @@ def test_the_alerting_role_is_granted_only_its_functions():
     functions = re.findall(
         r"CREATE OR REPLACE FUNCTION alerting\.\w+\([^)]*\)[^$]*?SECURITY DEFINER SET search_path", SCHEMA
     )
-    assert len(functions) == len(re.findall(r"CREATE OR REPLACE FUNCTION alerting\.", SCHEMA)) == 8
+    assert len(functions) == len(re.findall(r"CREATE OR REPLACE FUNCTION alerting\.", SCHEMA)) == 9
 
 
 def test_nemesis_api_may_add_tag_names():

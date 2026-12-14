@@ -91,9 +91,68 @@ async def db():
 @pytest.mark.asyncio
 async def test_the_role_reads_no_table(db):
     _, role, _, _ = db
-    for table in ("projects", "alert_settings", "findings", "files_feedback", "auth.project_alert_destinations"):
+    for table in (
+        "projects",
+        "auth.project_alert_settings",
+        "findings",
+        "files_feedback",
+        "auth.project_alert_destinations",
+        "auth.deployment_alert_destinations",
+    ):
         with pytest.raises(asyncpg.InsufficientPrivilegeError):
             await role.fetch(f"SELECT * FROM {table} LIMIT 1")  # noqa: S608
+
+
+@needs_postgres
+@pytest.mark.asyncio
+async def test_a_projects_alert_filters_are_handed_over(db):
+    owner, role, on, off = db
+    try:
+        await owner.execute(
+            "INSERT INTO auth.project_alert_settings (project_id, minimum_severity, category_excluded) "
+            "VALUES ($1, 7, '{misc}')",
+            on,
+        )
+        row = await role.fetchrow("SELECT * FROM alerting.alert_settings($1)", on)
+        assert (row["minimum_severity"], row["category_excluded"], row["llm_triage_values_to_alert"]) == (
+            7,
+            ["misc"],
+            ["true_positive"],
+        )
+        assert await role.fetchrow("SELECT * FROM alerting.alert_settings($1)", off) is None
+        with pytest.raises(asyncpg.CheckViolationError):
+            await owner.execute(
+                "INSERT INTO auth.project_alert_settings (project_id, llm_triage_values_to_alert) VALUES ($1, '{x}')",
+                off,
+            )
+    finally:
+        await owner.execute("DELETE FROM auth.project_alert_settings WHERE project_id = ANY($1::uuid[])", [on, off])
+
+
+@needs_postgres
+@pytest.mark.asyncio
+async def test_the_deployment_destination_is_handed_over_by_purpose(db):
+    owner, role, _, _ = db
+    saved = await owner.fetch("SELECT * FROM auth.deployment_alert_destinations")
+    await owner.execute("DELETE FROM auth.deployment_alert_destinations")
+    try:
+        await owner.execute(
+            "INSERT INTO auth.deployment_alert_destinations (purpose, provider, apprise_url)"
+            " VALUES ('alerts', 'discord', 'discord://1/x')"
+        )
+        assert await role.fetchval("SELECT alerting.deployment_destination('alerts')") == "discord://1/x"
+        assert await role.fetchval("SELECT alerting.deployment_destination('feedback')") is None
+        with pytest.raises(asyncpg.CheckViolationError):
+            await owner.execute(
+                "INSERT INTO auth.deployment_alert_destinations (purpose, provider, apprise_url)"
+                " VALUES ('other', 'discord', 'discord://1/x')"
+            )
+    finally:
+        await owner.execute("DELETE FROM auth.deployment_alert_destinations")
+        for row in saved:
+            await owner.execute(
+                "INSERT INTO auth.deployment_alert_destinations VALUES ($1, $2, $3, $4, $5)", *row.values()
+            )
 
 
 @needs_postgres

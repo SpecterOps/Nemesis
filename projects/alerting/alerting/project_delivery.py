@@ -1,4 +1,5 @@
-"""Send one validated project alert with a forced proxy and without logging user credentials."""
+"""Send one validated alert (to a project's or the deployment's destination) with a forced proxy and without logging
+user credentials."""
 
 import asyncio
 import json

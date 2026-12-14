@@ -72,7 +72,7 @@ async def read_project_name(project_id: object) -> str | None:
 
 
 async def read_alert_destination(project_id: object) -> str | None:
-    """The Apprise URL project PROJECT_ID's finding alerts go to instead of the deployment's channels; None when it
+    """The Apprise URL project PROJECT_ID's finding alerts go to instead of the deployment's destination; None when it
     has none. Raises when the database can't answer."""
     parsed = parse_project_id(project_id)
     if parsed is None:
@@ -80,10 +80,19 @@ async def read_alert_destination(project_id: object) -> str | None:
     return await (await _get_pool()).fetchval("SELECT alerting.alert_destination($1)", parsed)
 
 
-async def read_alert_settings() -> dict[str, Any] | None:
-    """The alert settings (the Settings page's filters); None when there are none. Raises when the database can't
-    answer."""
-    row = await (await _get_pool()).fetchrow("SELECT * FROM alerting.alert_settings()")
+async def read_deployment_destination(purpose: str) -> str | None:
+    """The Apprise URL the deployment's alerts of PURPOSE ('alerts' or 'feedback') go to; None when none is set.
+    Raises when the database can't answer."""
+    return await (await _get_pool()).fetchval("SELECT alerting.deployment_destination($1)", purpose)
+
+
+async def read_alert_settings(project_id: object) -> dict[str, Any] | None:
+    """Which of project PROJECT_ID's findings are alerted on (its alert filters); None when it keeps the defaults.
+    Raises when the database can't answer."""
+    parsed = parse_project_id(project_id)
+    if parsed is None:
+        return None
+    row = await (await _get_pool()).fetchrow("SELECT * FROM alerting.alert_settings($1)", parsed)
     return dict(row) if row is not None else None
 
 

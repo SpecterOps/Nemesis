@@ -1463,7 +1463,7 @@ Needs project:ManageDates in the project (`name` renames it: 409 when another pr
 
 ### `DELETE /projects/{project_id}/alert-destination`
 
-Send a project's finding alerts to the deployment's channels again
+Send a project's finding alerts to the deployment's destination again
 
 **Parameters:**
 
@@ -1477,13 +1477,43 @@ Send a project's finding alerts to the deployment's channels again
 
 Send a project's finding alerts to its own destination
 
-Instead of the deployment's alert channels, while alert notifications are on in the project. The destination is write-only: it is never shown again, only whether one is set. Needs project:ManageTools.
+Instead of the deployment's alert destination, while alert notifications are on in the project. The destination is write-only: it is never shown again, only whether one is set. Needs project:ManageTools.
 
 **Parameters:**
 
 - `project_id` (string, **required**):
 
 **Request Body:** `DestinationInput` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /projects/{project_id}/alert-filters`
+
+Which of a project's findings are alerted on
+
+Its minimum severity, categories and file paths to alert on or not, and (with LLM triage) the triage values that alert; the defaults until they are saved. Whether alerts go out at all is the project's Alert notifications switch.
+
+**Parameters:**
+
+- `project_id` (string, **required**):
+
+**Returns:** 200 on success
+
+---
+
+### `PUT /projects/{project_id}/alert-filters`
+
+Choose which of a project's findings are alerted on
+
+Replaces all of them (422 for a regular expression that doesn't compile). Needs project:ManageTools.
+
+**Parameters:**
+
+- `project_id` (string, **required**):
+
+**Request Body:** `AlertFilters` (JSON)
 
 **Returns:** 200 on success
 
@@ -1864,11 +1894,51 @@ Trigger text translation in background (non-blocking)
 
 ---
 
-### `GET /system/apprise-info`
+### `GET /system/alert-destination-options`
 
-Get Apprise alert information
+The alert providers the deployment's alerts may go to
 
-Get information about configured alert channels (currently Slack only)
+Every provider, each with its configuration methods, their fields and, for a self-hosted provider, its approved servers (PROJECT_ALERT_SERVERS; one without any is left out). Needs settings:Manage.
+
+**Returns:** 200 on success
+
+---
+
+### `GET /system/alert-destinations`
+
+Where the deployment's alerts go
+
+For finding alerts (`alerts`: those of projects without a destination of their own) and file feedback (`feedback`: without one it goes with the alerts), the provider of the destination, or null when none is set (no alert of that kind is sent). Destinations are write-only: only the provider is shown. Needs settings:Manage or system:Read.
+
+**Returns:** 200 on success
+
+---
+
+### `DELETE /system/alert-destinations/{purpose}`
+
+Remove a destination of the deployment's alerts
+
+Without an `alerts` destination no finding alert of a project without its own is sent; without a `feedback` one, feedback goes with the alerts. Needs settings:Manage.
+
+**Parameters:**
+
+- `purpose` (string, **required**):
+
+**Returns:** 200 on success
+
+---
+
+### `PUT /system/alert-destinations/{purpose}`
+
+Send the deployment's alerts to a destination
+
+`alerts` or `feedback`. Any provider may be used; allow the host it calls in the alerting egress allowlist. The destination is write-only: it is never shown again, only its provider. Needs settings:Manage.
+
+**Parameters:**
+
+- `purpose` (string, **required**):
+
+**Request Body:** `DestinationInput` (JSON)
 
 **Returns:** 200 on success
 

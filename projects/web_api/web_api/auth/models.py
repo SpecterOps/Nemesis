@@ -442,6 +442,14 @@ class ProjectToolResponse(BaseModel):
     sends_data_out: bool
 
 
+class DeploymentAlertDestinationResponse(BaseModel):
+    purpose: Literal["alerts", "feedback"] = Field(
+        description="alerts: finding alerts of projects without a destination of their own; feedback: file feedback"
+    )
+    provider: str | None = Field(description="The provider of the destination; null when none is set")
+    provider_label: str | None = Field(description="The provider's name, for display")
+
+
 class ExpungeProblemResponse(BaseModel):
     project_id: UUID
     project_name: str

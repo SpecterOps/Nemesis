@@ -7,6 +7,7 @@ import apprise
 import pytest
 import requests
 from alerting.project_delivery import deliver_project_alert, restrict_project_requests
+from common.alert_filters import AlertFilters
 from common.models import Alert
 from common.project_alerts import (
     HELP,
@@ -176,11 +177,11 @@ def test_slack_legacy_webhook_catalog_exposes_an_optional_channel():
 async def test_project_destination_only_sends_while_enabled(monkeypatch):
     url = f"discord://123456789012345678/{TOKEN}?footer=no"
     deliver = AsyncMock(return_value=True)
-    shared = AsyncMock(return_value=True)
-    monkeypatch.setattr(service, "is_initialized", True)
+    shared = AsyncMock(return_value=None)
+    monkeypatch.setattr(service, "project_filters", AsyncMock(return_value=AlertFilters(minimum_severity=0)))
     monkeypatch.setattr(service, "read_alert_destination", AsyncMock(return_value=url))
     monkeypatch.setattr(service, "deliver_project_alert", deliver)
-    monkeypatch.setattr(service.apobj, "async_notify", shared)
+    monkeypatch.setattr(service, "read_deployment_destination", shared)
     monkeypatch.setattr(service, "get_project_alert_policy", lambda: Policy(("discord",), {}))
     alert = Alert(title="Finding", body="Test", severity=8)
     assert await service.send_alert_with_retries(alert, project_id=PROJECT_ID) == "sent"
@@ -191,24 +192,27 @@ async def test_project_destination_only_sends_while_enabled(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_project_without_destination_uses_the_shared_channels(monkeypatch):
+async def test_project_without_destination_uses_the_deployments(monkeypatch):
+    url = f"discord://123456789012345678/{TOKEN}?footer=no"
     deliver = AsyncMock(return_value=True)
-    shared = AsyncMock(return_value=True)
-    monkeypatch.setattr(service, "is_initialized", True)
+    shared = AsyncMock(return_value=url)
+    monkeypatch.setattr(service, "project_filters", AsyncMock(return_value=AlertFilters(minimum_severity=0)))
     monkeypatch.setattr(service, "read_alert_destination", AsyncMock(return_value=None))
     monkeypatch.setattr(service, "deliver_project_alert", deliver)
-    monkeypatch.setattr(service.apobj, "async_notify", shared)
+    monkeypatch.setattr(service, "read_deployment_destination", shared)
+    # Any provider may be the deployment's, even one projects may not use
+    monkeypatch.setattr(service, "get_project_alert_policy", lambda: Policy((), {}))
     assert await service.send_alert_with_retries(Alert(title="Finding", body="Test"), project_id=PROJECT_ID) == "sent"
-    shared.assert_awaited_once()
-    deliver.assert_not_awaited()
+    shared.assert_awaited_once_with("alerts")
+    deliver.assert_awaited_once_with(url, "discord.com", "Finding", "Test")
 
 
 @pytest.mark.asyncio
 async def test_unreadable_destination_sends_nothing(monkeypatch):
-    shared = AsyncMock(return_value=True)
-    monkeypatch.setattr(service, "is_initialized", True)
+    shared = AsyncMock(return_value=None)
+    monkeypatch.setattr(service, "project_filters", AsyncMock(return_value=AlertFilters(minimum_severity=0)))
     monkeypatch.setattr(service, "read_alert_destination", AsyncMock(side_effect=OSError("down")))
-    monkeypatch.setattr(service.apobj, "async_notify", shared)
+    monkeypatch.setattr(service, "read_deployment_destination", shared)
     assert await service.send_alert_with_retries(Alert(title="Finding", body="Test"), project_id=PROJECT_ID) == "failed"
     shared.assert_not_awaited()
 
@@ -267,9 +271,9 @@ async def test_triaged_finding_routes_the_alert_by_its_project(monkeypatch):
     send = AsyncMock(return_value="sent")
     monkeypatch.setattr(service, "claim_triaged_findings", AsyncMock(return_value=[triage]))
     monkeypatch.setattr(service, "send_alert_with_retries", send)
-    monkeypatch.setattr(service, "alert_settings", {"llm_triage_values_to_alert": ["true_positive"]})
+    monkeypatch.setattr(service, "project_filters", AsyncMock(return_value=AlertFilters()))
     await service.send_triaged_findings()
-    assert send.await_args.kwargs == {"project_id": PROJECT_ID}
+    assert send.await_args.kwargs == {"project_id": PROJECT_ID, "filters": AlertFilters()}
 
 
 def test_worker_pins_https_authority_proxy_and_tls(monkeypatch):

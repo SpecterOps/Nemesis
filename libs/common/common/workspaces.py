@@ -108,7 +108,7 @@ TOOLS: dict[str, Tool] = {tool.name: tool for workspace in WORKSPACES for tool i
 ALERTS = Tool(
     "alerts",
     "Alert notifications",
-    "Findings and notices sent to the deployment's alert channels (Apprise)",
+    "Findings and notices sent to alert destinations outside Nemesis",
     (),
     frozenset(),
     sends_data_out=True,

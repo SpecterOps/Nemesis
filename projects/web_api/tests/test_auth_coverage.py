@@ -77,7 +77,11 @@ ANY_PROJECT = {
     ("GET", "/system/storage-status"),
     ("GET", "/system/project-expunges"),
     ("GET", "/system/info"),
-    ("GET", "/system/apprise-info"),
+    # where the deployment's alerts go (Settings > Alerts): no project's data
+    ("GET", "/system/alert-destination-options"),
+    ("GET", "/system/alert-destinations"),
+    ("PUT", "/system/alert-destinations/{purpose}"),
+    ("DELETE", "/system/alert-destinations/{purpose}"),
     ("GET", "/system/features"),
     ("GET", "/system/container-monitor/status"),
 }
@@ -192,6 +196,8 @@ ANY_OF = {
     ),
     # The alert providers a project may use (no project data): for project creators and tool managers
     ("GET", "/projects/alert-destination-options"): (Permission.PROJECTS_CREATE, Permission.PROJECT_MANAGE_TOOLS),
+    # Which providers the deployment's alerts go to (no credentials): for those who set them and those who watch it
+    ("GET", "/system/alert-destinations"): (Permission.SETTINGS_MANAGE, Permission.SYSTEM_READ),
     # The dashboard's counts: each covers only the rows the caller may read
     ("GET", "/reports/dashboard-stats"): (Permission.FILES_LIST, Permission.FINDINGS_LIST),
 }
@@ -243,6 +249,9 @@ def test_data_wiping_and_account_routes_need_their_own_permissions():
         ("PUT", "/agents/pause"),
     ):
         assert declared[write] == {Permission.SETTINGS_MANAGE}, write
+    for write in (("PUT", "/system/alert-destinations/{purpose}"), ("DELETE", "/system/alert-destinations/{purpose}")):
+        assert declared[write] == {Permission.SETTINGS_MANAGE}, write
+    assert declared[("GET", "/system/alert-destination-options")] == {Permission.SETTINGS_MANAGE}
     assert declared[("POST", "/auth/operations")] == {Permission.SYSTEM_OPERATE}
     assert declared[("POST", "/enrichments/{enrichment_name}/bulk")] == {
         Permission.FILES_RUN_ENRICHMENT,

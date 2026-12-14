@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-// Where a project's finding alerts go: a write-only destination of its own, set and removed with project:ManageTools.
+// Where a project's finding alerts go (a write-only destination of its own) and which findings alert, set with
+// project:ManageTools.
 import assert from 'node:assert/strict';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, it, vi } from 'vitest';
 
 import { apiJson } from '@/utils/api';
@@ -9,6 +10,13 @@ import { apiJson } from '@/utils/api';
 import AlertDestination, { ALERT_OPTIONS } from './AlertDestination';
 
 vi.mock('@/utils/api', async (importOriginal) => ({ ...(await importOriginal()), apiJson: vi.fn() }));
+const features = vi.hoisted(() => ({ llm: false, monitoring: false }));
+vi.mock('@/hooks/useFeatures', () => ({ useFeatures: () => [features, true] }));
+
+const FILTERS = {
+  minimum_severity: 4, category_included: ['credential', 'pii'], category_excluded: [],
+  file_path_included_regex: ['^/etc/'], file_path_excluded_regex: [], llm_triage_values_to_alert: ['true_positive'],
+};
 
 const DISCORD = {
   provider: 'discord', label: 'Discord', servers: [], modes: [{
@@ -40,11 +48,12 @@ const project = (overrides = {}) => ({ id: 'id-alpha', name: 'alpha', phase: 'ac
 let sent;
 beforeEach(() => {
   sent = [];
+  features.llm = false;
   vi.mocked(apiJson).mockReset();
   vi.mocked(apiJson).mockImplementation(async (path, /** @type {{ method?: string, body?: unknown }} */ { method = 'GET', body } = {}) => {
-    if (method === 'GET') return path === ALERT_OPTIONS ? [DISCORD, MATRIX] : [];
+    if (method === 'GET') return path === ALERT_OPTIONS ? [DISCORD, MATRIX] : path.endsWith('/alert-filters') ? FILTERS : [];
     sent.push({ path, method, body });
-    return {};
+    return String(path).endsWith('/alert-filters') ? body : {};
   });
 });
 
@@ -70,11 +79,13 @@ const chosen = () => {
   const select = /** @type {HTMLSelectElement} */ (screen.getByLabelText('Send finding alerts to'));
   return select.options[select.selectedIndex].text;
 };
-const saveButton = () => /** @type {HTMLButtonElement} */ (screen.getByRole('button', { name: 'Save' }));
+const saveButton = () => /** @type {HTMLButtonElement} */ (
+  within(screen.getByRole('form', { name: 'Alert destination' })).getByRole('button', { name: 'Save' })
+);
 
 describe("a project's alerts", () => {
   it('say above the fields what to enter, mark those that may be left empty and show what a value looks like', async () => {
-    vi.mocked(apiJson).mockImplementation(async (path) => (path === ALERT_OPTIONS ? [PUSHOVER] : []));
+    vi.mocked(apiJson).mockImplementation(async (path) => (path === ALERT_OPTIONS ? [PUSHOVER] : String(path).endsWith('/alert-filters') ? FILTERS : []));
     show();
     await choose('pushover');
     const device = /** @type {HTMLInputElement} */ (screen.getByLabelText('Device (optional)'));
@@ -90,10 +101,10 @@ describe("a project's alerts", () => {
   it('start at what is saved, and are saved only once another choice is made', async () => {
     show();
     await screen.findByLabelText('Send finding alerts to');
-    assert.equal(chosen(), "The deployment's alert channels");
+    assert.equal(chosen(), "The deployment's alert destination");
     assert.equal(saveButton().disabled, true);
     const select = /** @type {HTMLSelectElement} */ (screen.getByLabelText('Send finding alerts to'));
-    assert.deepEqual([...select.options].map((o) => o.text), ['No alerts', "The deployment's alert channels", 'Discord', 'Matrix']);
+    assert.deepEqual([...select.options].map((o) => o.text), ['No alerts', "The deployment's alert destination", 'Discord', 'Matrix']);
     await choose('discord');
     assert.equal(saveButton().disabled, false);
   });
@@ -173,5 +184,107 @@ describe("a project's alerts", () => {
     show({ phase: 'expunging_raw', alert_destination_configured: true });
     assert.equal(screen.queryByLabelText('Send finding alerts to'), null);
     assert.ok(!vi.mocked(apiJson).mock.calls.some(([path]) => path === ALERT_OPTIONS));
+  });
+});
+
+describe("a project's alert filters", () => {
+  const FILTERS_PATH = '/api/projects/id-alpha/alert-filters';
+  /** @param {RegExp | string} name */
+  const box = (name) => /** @type {HTMLInputElement} */ (screen.getByLabelText(name));
+
+  it('show what is saved, under the destination', async () => {
+    show();
+    assert.equal(/** @type {HTMLInputElement} */ (await screen.findByLabelText(/Minimum severity/)).value, '4');
+    assert.equal(box(/Included categories/).value, 'credential, pii');
+    assert.equal(box(/Included file paths/).value, '^/etc/');
+    assert.ok(within(screen.getByRole('form', { name: 'Alert destination' })).getByRole('group', { name: 'Filters' }));
+    assert.equal(screen.getAllByRole('button', { name: 'Save' }).length, 1);
+  });
+
+  it('are saved, parsed, with the one Save, leaving the destination alone', async () => {
+    const { setAlertsOn } = show();
+    fireEvent.change(await screen.findByLabelText(/Minimum severity/), { target: { value: '7' } });
+    fireEvent.change(box(/Excluded categories/), { target: { value: ' misc, ,informational ' } });
+    fireEvent.change(box(/Excluded file paths/), { target: { value: '\\.bak$\n\n  \n^/tmp/' } });
+    fireEvent.click(saveButton());
+    await waitFor(() => assert.equal(sent.length, 1));
+    assert.deepEqual(sent, [{
+      path: FILTERS_PATH, method: 'PUT',
+      body: { ...FILTERS, minimum_severity: 7, category_excluded: ['misc', 'informational'], file_path_excluded_regex: ['\\.bak$', '^/tmp/'] },
+    }]);
+    assert.deepEqual(setAlertsOn.mock.calls, []);
+    await waitFor(() => assert.equal(saveButton().disabled, true));
+  });
+
+  it('are saved before a new destination, which a refused filter leaves unsaved', async () => {
+    vi.mocked(apiJson).mockImplementation(async (path, /** @type {{ method?: string, body?: unknown }} */ { method = 'GET', body } = {}) => {
+      if (method === 'GET') return path === ALERT_OPTIONS ? [DISCORD, MATRIX] : FILTERS;
+      sent.push({ path, method, body });
+      if (path === FILTERS_PATH) throw Object.assign(new Error('Invalid regular expression: ('), { status: 422 });
+      return {};
+    });
+    show();
+    fireEvent.change(await screen.findByLabelText(/Included file paths/), { target: { value: '(' } });
+    await choose('discord');
+    fireEvent.change(screen.getByLabelText('Webhook ID'), { target: { value: '1234' } });
+    fireEvent.change(screen.getByLabelText('Token'), { target: { value: 'secret' } });
+    fireEvent.click(saveButton());
+    await screen.findByText(/Invalid regular expression/);
+    assert.deepEqual(sent.map((call) => call.path), [FILTERS_PATH]);
+    assert.equal(box(/Included file paths/).value, '(');
+  });
+
+  it('go as soon as "No alerts" is chosen, and are not saved with it', async () => {
+    const { setAlertsOn } = show();
+    fireEvent.change(await screen.findByLabelText(/Minimum severity/), { target: { value: '9' } });
+    await choose('-no-alerts-');
+    assert.equal(screen.queryByRole('group', { name: 'Filters' }), null);
+    fireEvent.click(saveButton());
+    await waitFor(() => assert.deepEqual(setAlertsOn.mock.calls, [[false]]));
+    assert.deepEqual(sent, []);
+  });
+
+  it('are not shown, nor read, while the alerts are off and cannot be changed', async () => {
+    show({}, { manage: false, alertsOn: false });
+    await screen.findByText('No alerts');
+    assert.equal(screen.queryByRole('group', { name: 'Filters' }), null);
+    assert.ok(!vi.mocked(apiJson).mock.calls.some(([path]) => path === FILTERS_PATH));
+  });
+
+  it('are read-only without project:ManageTools, or once the data is being deleted', async () => {
+    features.llm = true;
+    for (const [overrides, manage] of /** @type {const} */ ([[{}, false], [{ phase: 'expunging_raw' }, true]])) {
+      show(overrides, { manage });
+      assert.equal(/** @type {HTMLInputElement} */ (await screen.findByLabelText(/Minimum severity/)).disabled, true);
+      assert.equal(box('True positive').disabled, true);
+      assert.equal(screen.queryByRole('button', { name: 'Save' }), null);
+      cleanup();
+    }
+  });
+
+  it('offer the LLM triage values only with LLM triage', async () => {
+    features.llm = true;
+    show();
+    await screen.findByLabelText(/Minimum severity/);
+    fireEvent.click(box('Needs review'));
+    fireEvent.click(box('True positive'));
+    fireEvent.click(saveButton());
+    await waitFor(() => assert.equal(sent.length, 1));
+    assert.deepEqual(/** @type {any} */ (sent[0].body).llm_triage_values_to_alert, ['needs_review']);
+    cleanup();
+    features.llm = false;
+    show();
+    await screen.findByLabelText(/Minimum severity/);
+    assert.equal(screen.queryByLabelText('True positive'), null);
+  });
+
+  it("say when they can't be read", async () => {
+    vi.mocked(apiJson).mockImplementation(async (path) => {
+      if (path === ALERT_OPTIONS) return [DISCORD];
+      throw Object.assign(new Error('boom'), { status: 500 });
+    });
+    show();
+    await screen.findByText(/Couldn't load the alert filters/);
+    assert.equal(screen.queryByLabelText(/Minimum severity/), null);
   });
 });

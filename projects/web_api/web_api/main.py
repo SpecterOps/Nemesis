@@ -371,7 +371,11 @@ for _router in (auth_router, operations_router, connectors_router):
 
 
 # The requests that may carry an alert provider's credentials: their validation errors leave out what was sent
-_ALERT_DESTINATION_ROUTES = {("POST", "/projects"), ("PUT", "/projects/{project_id}/alert-destination")}
+_ALERT_DESTINATION_ROUTES = {
+    ("POST", "/projects"),
+    ("PUT", "/projects/{project_id}/alert-destination"),
+    ("PUT", "/system/alert-destinations/{purpose}"),
+}
 
 
 @app.exception_handler(RequestValidationError)
@@ -2057,41 +2061,6 @@ async def root():
         "name": "Enrichment API",
         "version": VERSION,
     }
-
-
-@app.get(
-    "/system/apprise-info",
-    dependencies=[Depends(require(Permission.SYSTEM_READ))],
-    tags=["system"],
-    summary="Get Apprise alert information",
-    description="Get information about configured alert channels (currently Slack only)",
-)
-@any_project
-async def get_apprise_info():
-    """Forward request to alerting service to get Apprise configuration info."""
-    try:
-        url = f"http://localhost:{DAPR_PORT}/v1.0/invoke/alerting/method/apprise-info"
-
-        response = await _dapr_request("GET", url, timeout=10)
-        if response.status_code != 200:
-            logger.error(f"Error from alerting service: {response.status_code}")
-            raise HTTPException(
-                status_code=response.status_code, detail=f"Error from alerting service: {response.text}"
-            )
-
-        return response.json()
-
-    except httpx.TimeoutException as e:
-        logger.exception("Timeout connecting to alerting service")
-        raise HTTPException(status_code=504, detail="Request to alerting service timed out") from e
-    except UPSTREAM_ERRORS as e:
-        logger.exception(message="Error connecting to alerting service")
-        raise HTTPException(status_code=503, detail="Alerting service unavailable") from e
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.exception(message="Error getting apprise info")
-        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 async def _scan_agent_metadata():

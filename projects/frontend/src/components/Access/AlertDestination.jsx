@@ -5,6 +5,7 @@ import ErrorNotice from '@/components/shared/ErrorNotice';
 import { apiJson } from '@/utils/api';
 import { datesEditable } from '@/utils/projectLifecycle';
 
+import AlertFilters, { useAlertFilters } from './AlertFilters';
 import { projectPath } from './access';
 import { Button, inputClass, labelClass, useAction, useRows } from './shared';
 
@@ -24,7 +25,7 @@ export const ALERTS_TOOL = 'alerts';
 // The choices that are not a provider, so readDestination finds no destination in them: no alerts, and the project's
 // own destination as it is saved
 const NO_ALERTS = '-no-alerts-';
-const SAVED = '-saved-';
+export const SAVED = '-saved-';
 
 const codeClass = 'px-1 py-0.5 rounded bg-white/70 dark:bg-gray-900/50 font-mono text-[0.85em] break-all';
 
@@ -69,13 +70,14 @@ const MethodHelp = ({ mode }) => (
  * method's fields a note says what to enter in each, with an example.
  * NOALERTS offers "No alerts": ON when it is chosen, ONCHANGE told when it is chosen or another choice replaces it.
  * Or the choice is the caller's: CHOICE and ONCHOICE, with EXTRA choices listed first. WIDE: the choice as wide as
- * the fields (otherwise kept narrow in a wide form).
+ * the fields (otherwise kept narrow in a wide form). LABEL names the choice.
  * @param {{
  *   options: AlertProvider[], none?: string, noAlerts?: { on: boolean, onChange: (on: boolean) => void },
  *   choice?: string, onChoice?: (choice: string) => void, extra?: { value: string, label: string }[], wide?: boolean,
+ *   label?: string,
  * }} props NONE: the choice that sets no destination of the project's own
  */
-export const DestinationFields = ({ options, none = "The deployment's alert channels", noAlerts, choice, onChoice, extra = [], wide = false }) => {
+export const DestinationFields = ({ options, none = "The deployment's alert destination", noAlerts, choice, onChoice, extra = [], wide = false, label = 'Send finding alerts to' }) => {
   const [own, setOwn] = useState('');
   const [mode, setMode] = useState('');
   const provider = choice ?? own;
@@ -85,7 +87,7 @@ export const DestinationFields = ({ options, none = "The deployment's alert chan
     <fieldset className="space-y-2">
       <label className={labelClass}>
         {/* The card's heading says it beside a wide form: the label is then for screen readers only */}
-        <span className={wide ? 'sr-only' : undefined}>Send finding alerts to</span>
+        <span className={wide ? 'sr-only' : undefined}>{label}</span>
         <select className={`${inputClass} block ${wide ? '' : 'max-w-sm'}`} name="alert_provider" value={noAlerts?.on ? NO_ALERTS : provider} onChange={(event) => {
           const value = event.target.value;
           const off = value === NO_ALERTS;
@@ -166,14 +168,15 @@ export const readDestination = (form) => {
 const CHOICE_LABELS = {
   [NO_ALERTS]: 'No alerts',
   [SAVED]: "This project's own destination",
-  '': "The deployment's alert channels",
+  '': "The deployment's alert destination",
 };
 
 /**
- * Where a project's finding alerts go: nowhere, the deployment's channels, or a destination of its own, chosen here
+ * Where a project's finding alerts go: nowhere, the deployment's destination, or one of its own, chosen here
  * with project:ManageTools (MANAGE). The choice starts at what is saved and Save applies a new one. A destination is
  * write-only: once saved only the fact that one is set is shown. ALERTSON is the project's Alert notifications switch,
- * SETALERTSON switches it (both absent: no "No alerts" choice).
+ * SETALERTSON switches it (both absent: no "No alerts" choice). While alerts are on, which findings are alerted on
+ * (AlertFilters) is under it, saved with the same Save.
  * A card in two columns: what the section is for on the left, its configuration on the right, Save in a footer.
  * @param {{
  *   project: import('@/utils/projectLifecycle').Project, manage: boolean, onChanged: () => Promise<void>,
@@ -185,13 +188,14 @@ const AlertDestination = ({ project, manage, onChanged, alertsOn = true, setAler
   const open = manage && datesEditable(project);
   const options = useRows(open ? ALERT_OPTIONS : null, "Couldn't load the alert providers");
   const saved = !alertsOn && setAlertsOn ? NO_ALERTS : project.alert_destination_configured ? SAVED : '';
+  const filters = useAlertFilters(project.id, alertsOn || open);
   const purpose = (
     <div className="space-y-1">
       <div className="flex items-center gap-2">
         <Bell className="w-5 h-5 shrink-0 text-gray-500 dark:text-gray-400" aria-hidden="true" />
         <h3 id="project-alerts-title" className="text-lg font-semibold text-gray-900 dark:text-gray-100">Alerts</h3>
       </div>
-      <p className="text-sm text-gray-500 dark:text-gray-400">Where the project&apos;s finding alerts are sent.</p>
+      <p className="text-sm text-gray-500 dark:text-gray-400">Where the project&apos;s finding alerts are sent, and which findings are.</p>
     </div>
   );
   return (
@@ -203,9 +207,10 @@ const AlertDestination = ({ project, manage, onChanged, alertsOn = true, setAler
         // Starts afresh at what is saved whenever that changes, so nothing typed stays in the page
         <AlertForm
           key={saved} saved={saved} project={project} options={/** @type {AlertProvider[]} */ (options.rows)}
-          onChanged={onChanged} alertsOn={alertsOn} setAlertsOn={setAlertsOn} purpose={purpose}
+          onChanged={onChanged} alertsOn={alertsOn} setAlertsOn={setAlertsOn} purpose={purpose} filters={filters}
         />
       ) : (
+        <>
         <div className={COLUMNS}>
           {purpose}
           <div className="space-y-3">
@@ -216,6 +221,8 @@ const AlertDestination = ({ project, manage, onChanged, alertsOn = true, setAler
             </dl>
           </div>
         </div>
+        {alertsOn && <AlertFilters filters={filters} editable={false} />}
+        </>
       )}
     </section>
   );
@@ -225,14 +232,15 @@ const AlertDestination = ({ project, manage, onChanged, alertsOn = true, setAler
 const COLUMNS = 'p-6 grid gap-6 lg:grid-cols-[3fr_7fr] items-start';
 
 /**
- * The form of AlertDestination, starting at SAVED (the choice as it is saved), with PURPOSE in its left column.
+ * The form of AlertDestination, starting at SAVED (the choice as it is saved), with PURPOSE in its left column, and
+ * the project's alert FILTERS under it unless "No alerts" is chosen.
  * @param {{
  *   saved: string, project: import('@/utils/projectLifecycle').Project, options: AlertProvider[],
  *   onChanged: () => Promise<void>, alertsOn: boolean, setAlertsOn?: (on: boolean) => Promise<boolean>,
- *   purpose: import('react').ReactNode,
+ *   purpose: import('react').ReactNode, filters: import('./AlertFilters').AlertFilterState,
  * }} props
  */
-const AlertForm = ({ saved, project, options, onChanged, alertsOn, setAlertsOn, purpose }) => {
+const AlertForm = ({ saved, project, options, onChanged, alertsOn, setAlertsOn, purpose, filters }) => {
   const [choice, setChoice] = useState(saved);
   const [problem, setProblem] = useState('');
   const action = useAction();
@@ -248,6 +256,9 @@ const AlertForm = ({ saved, project, options, onChanged, alertsOn, setAlertsOn, 
   const save = async (event) => {
     event.preventDefault();
     setProblem('');
+    // The filters first: a refused one leaves the destination as it was
+    if (choice !== NO_ALERTS && filters.changed && !await action.run("Couldn't save the alert filters", filters.save)) return undefined;
+    if (choice === saved) return undefined;
     if (choice === NO_ALERTS) {
       await setAlertsOn?.(false);
     } else if (choice === SAVED) {
@@ -288,8 +299,9 @@ const AlertForm = ({ saved, project, options, onChanged, alertsOn, setAlertsOn, 
           {action.error && <ErrorNotice message={action.error.message} details={action.error.details} />}
         </div>
       </div>
+      {choice !== NO_ALERTS && <AlertFilters filters={filters} editable />}
       <div className="flex justify-end border-t border-gray-200 dark:border-gray-700 px-6 py-4">
-        <Button size="sm" kind="primary" type="submit" disabled={choice === saved || action.busy}>Save</Button>
+        <Button size="sm" kind="primary" type="submit" disabled={(choice === saved && !(filters.changed && choice !== NO_ALERTS)) || action.busy}>Save</Button>
       </div>
     </form>
   );

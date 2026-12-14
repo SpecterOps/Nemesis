@@ -1,34 +1,33 @@
 # Alerting
 
-Nemesis has the ability to send alerts to a variety of services when findings matchig specific criteria are created.
-
-Nemesis uses a project called [Apprise](https://github.com/caronc/apprise/) for its alerting engine. See the [Apprise Wiki](https://github.com/caronc/apprise/wiki) for the string format needed for each alerting service.
+Nemesis sends alerts when findings matching specific criteria are created, and when users report feedback on a file, to Slack, Discord, Pushover, Matrix, Mattermost, Signal, Telegram, Gotify or WhatsApp (through [Apprise](https://github.com/caronc/apprise/)).
 
 ## Enabling Alerting
 
-In order to enable alerting, set one or more Apprise compatible URLs to the `APPRISE_URLS` ENV variable (comma-separated for multiple URLs) before launching Nemesis. Once set, alerts on "interesting" files (e.g., parsed credentials, Nosey Parker hits, DPAPI data discovery, etc.) will be pushed to the configuered Slack webhook/channel with **Nemesis** as the bot user. These messages will contain the alert name, alert category, any additional details, a sanitized file path and a link to the [file details](usage_guide.md#file-details) and finding details in the dashboard:
+Choose where alerts go on the **Settings** page, under **Alerts > Alert destinations** (`settings:Manage`):
 
-Alerts carry project data out of Nemesis, so they are sent only for projects whose **Alert notifications** switch is on (the project's **Tools** tab; it starts off in a new project: choose a destination under **Send finding alerts to** when creating one, or tick it) and while it is on for the deployment (**Settings > Tools**). Findings and feedback of other projects are not alerted on. See [Data Lifecycle](data_lifecycle.md#what-leaves-nemesis).
-
-Notifications go out through the [egress proxy](network.md#the-egress-proxy), which allows no destination for alerting by default: add the host each Apprise URL calls to `EGRESS_PROXY_ALERTING_ALLOW` in `.env` (for Slack webhooks, `hooks.slack.com`; see [Allowing destinations](network.md#allowing-destinations)). Apprise services that don't use HTTP(S), such as email (`mailto://`), are not supported.
+- **Finding alerts**: alerts on "interesting" files (e.g., parsed credentials, Nosey Parker hits, DPAPI data discovery, etc.), for projects that don't send their alerts to a [destination of their own](#project-alert-destinations). These messages contain the alert name, alert category, any additional details, a sanitized file path and a link to the [file details](usage_guide.md#file-details) and finding details in the dashboard.
+- **File feedback**: what users report from the [File Details viewer](usage_guide.md#file-details) (a missing parser or viewer, sensitive data that was missed). Without a destination of its own, feedback goes with the finding alerts.
 
 ![Nemesis Slack Alerting](images/nemesis-finding-slack-alert.png)
 
-### User Feedback
+Pick a provider and a configuration method: the form says what to enter in each field, with an example (see also the [examples below](#examples-for-supported-providers)). Any provider may be used here; a self-hosted one (Matrix, Mattermost, Signal, Gotify) is offered once a server is named for it in `PROJECT_ALERT_SERVERS` (see [Project alert destinations](#project-alert-destinations)). A destination is write-only: Nemesis stores it in PostgreSQL, where no API role can read it, and shows only its provider (holders of `system:Read` see it too); it can be replaced or removed, never read back. Without a finding alert destination, no finding alert is sent for a project without one of its own. API: `GET /api/system/alert-destinations`, and `PUT` or `DELETE` on `/api/system/alert-destinations/alerts` or `/feedback`.
 
-Apprise allows you to route different messages to different services via a tagging system. If you want user feedback from the [File Details viewer](usage_guide.md#file-details) to be routed for alerting, use an Apprise link with a `feedback` tag (e.g., `slack://Nemesis@T...k/#nemesis-feedback?tag=feedback`) - this will route user feedback actions to that specified channel, with regular alerts going to any configured channel without the feedback tag.
+Alerts carry project data out of Nemesis, so they are sent only for projects whose **Alert notifications** switch is on (the project's **Tools** tab; it starts off in a new project: choose a destination under **Send finding alerts to** when creating one, or tick it) and while it is on for the deployment (**Settings > Tools**). Findings and feedback of other projects are not alerted on. See [Data Lifecycle](data_lifecycle.md#what-leaves-nemesis).
 
-You can configure multiple Apprise URLs for alerting and user feedback (i.e., alerting to multiple services).
+Notifications go out through the [egress proxy](network.md#the-egress-proxy), which allows no destination for alerting by default: add the host each destination calls to `EGRESS_PROXY_ALERTING_ALLOW` in `.env` (`[egress] alerting` in `nemesis.toml`; the **Proxy hostname** column of the [examples](#examples-for-supported-providers), e.g. `hooks.slack.com` for Slack webhooks; see [Allowing destinations](network.md#allowing-destinations)). Each delivery may reach only its destination's host, without redirects.
 
 ## Alerting Configuration
 
-False positives are a fact of life, and types of files on your operation may create a large number of false positives. In order to help with this, Nemesis' alerting system can be dynamically configured after Nemesis is deployed via the **Settings** page on the left navigation bar:
+False positives are a fact of life, and types of files on your operation may create a large number of false positives. Each project chooses which of its findings are alerted on, in its **Tools** tab, under **Filters** in the **Alerts** card, shown while its alerts are on (seen by everyone in the project, changed with `project:ManageTools`; API: `GET`/`PUT /api/projects/{project_id}/alert-filters`):
 
-![Nemesis Slack Alerting Settings](images/nemesis_alert_settings.png)
+- **Minimum severity** (0-10, default 4): findings less severe are not alerted on.
+- **Included categories** and **Excluded categories**: comma-separated finding categories, like `credential, pii`. Empty included categories allow every category; excluded ones are never alerted on.
+- **Included file paths** and **Excluded file paths**: regular expressions, one per line, matched against the file's path. Empty included paths allow every path.
 
-Here alerting can be enabled/disabled, and specific filters can be used to only allow alerts with specific criteria to be delivered.
+Whether a project sends alerts at all is its **Alert notifications** switch; choosing **No alerts** in the **Alerts** card switches it off and hides the filters. File feedback is not filtered.
 
-If [LLM Agents](./agents.md) are enabled, the **LLM Triage Values to Alert On** will allow you to filter on whether findings were true positives or not. A finding's alert then waits for its LLM triage (except the categories triage skips, which alert at once). If someone cancels that triage run, the finding stays untriaged and its alert is sent at once as an untriaged finding, with the note "LLM triage was cancelled", so a cancel never swallows an alert ([Finding Validator](./agents.md#finding-validator)).
+If [LLM Agents](./agents.md) are enabled, the **LLM triage values to alert on** will allow you to filter on whether findings were true positives or not. A finding's alert then waits for its LLM triage (except the categories triage skips, which alert at once). If someone cancels that triage run, the finding stays untriaged and its alert is sent at once as an untriaged finding, with the note "LLM triage was cancelled", so a cancel never swallows an alert ([Finding Validator](./agents.md#finding-validator)).
 
 ## Project alert destinations
 
@@ -43,11 +42,11 @@ For the environment-file deployment, set `PROJECT_ALERT_PROVIDERS="slack,discord
 
 Matrix, Mattermost, Signal API, and Gotify also need a named server. In TOML, set `project_servers = { matrix = { work = "https://matrix.example.org" } }` within `[alerts]`. For the environment-file deployment, set `PROJECT_ALERT_SERVERS='{"matrix":{"work":"https://matrix.example.org"}}'`. In Helm, set `alerting.env.projectServers` to the same map. Include each server host in the alerting proxy allowlist. Configure a public HTTPS endpoint. Matrix uses the supplied homeserver directly and supports unencrypted rooms for this feature.
 
-Under **Settings > Projects**, choose where a new project's finding alerts go under **Send finding alerts to**: **No alerts** (the default), the deployment's channels, or a provider. **No alerts** leaves the project's **Alert notifications** switch off; any other choice switches it on. Change it later in a project's **Tools** tab under **Alert destination** (`project:ManageTools`; API: `PUT /api/projects/{project_id}/alert-destination`). Slack accepts the exact incoming webhook URL from Slack, its three component tokens, or an OAuth token and a channel. Nemesis stores the destination in PostgreSQL, where no API role can read it, and only shows whether one is set. **Use the deployment's channels** removes it (`DELETE` on the same path).
+Under **Settings > Projects**, choose where a new project's finding alerts go under **Send finding alerts to**: **No alerts** (the default), the deployment's destination, or a provider. **No alerts** leaves the project's **Alert notifications** switch off; any other choice switches it on. Change it later in a project's **Tools** tab under **Alerts** (`project:ManageTools`; API: `PUT /api/projects/{project_id}/alert-destination`). Slack accepts the exact incoming webhook URL from Slack, its three component tokens, or an OAuth token and a channel. Nemesis stores the destination in PostgreSQL, where no API role can read it, and only shows whether one is set. **The deployment's alert destination** removes it (`DELETE` on the same path).
 
-Immediate and LLM-triaged finding alerts, and the alerts a cancelled triage run releases, use the project destination, while the project's alert notifications are on. If a configured provider or server is disabled, delivery stops for that project until it is re-enabled, replaced, or removed. Projects without a destination use the deployment's channels. User feedback keeps its own routing. A project's destination is deleted when its data starts being deleted.
+Immediate and LLM-triaged finding alerts, and the alerts a cancelled triage run releases, use the project destination, while the project's alert notifications are on. If a configured provider or server is disabled, delivery stops for that project until it is re-enabled, replaced, or removed. Projects without a destination use the deployment's finding alert destination. File feedback always goes to the deployment's destinations. A project's destination is deleted when its data starts being deleted.
 
-Project deliveries use only the configured HTTPS hostname and port for that destination. Nemesis disables redirects and sends every request through the authenticated alerting proxy, which checks the hostname allowlist and the resolved address at connection time. Matrix uses the approved homeserver directly with discovery disabled.
+Deliveries, the deployment's and the projects', use only the configured HTTPS hostname and port for that destination. Nemesis disables redirects and sends every request through the authenticated alerting proxy, which checks the hostname allowlist and the resolved address at connection time. Matrix uses the approved homeserver directly with discovery disabled.
 
 ### Examples for supported providers
 
@@ -63,9 +62,9 @@ alerting = ["hooks.slack.com", "discord.com"]
 
 For an environment-file deployment, the equivalent settings are `PROJECT_ALERT_PROVIDERS="slack,discord"` and `EGRESS_PROXY_ALERTING_ALLOW="hooks.slack.com,discord.com"`. In Helm, set `alerting.env.projectProviders` to the provider list and `egressProxy.allow.alerting` to the comma-separated hostnames. Include hosts used by shared alerts and feedback in the same proxy allowlist.
 
-Use the following examples when filling out a project's destination. Replace the example tokens, IDs, phone numbers, and server addresses with your own values.
+Use the following examples when filling out a destination, the deployment's or a project's. Replace the example tokens, IDs, phone numbers, and server addresses with your own values.
 
-| Provider setting | Example project fields | Proxy hostname |
+| Provider setting | Example fields | Proxy hostname |
 |---|---|---|
 | `slack` | **Paste incoming webhook** with `https://hooks.slack.com/services/T12345678/B12345678/ExampleWebhookToken123`, or **Enter webhook tokens** with those three path segments as Token A, Token B, and Token C. Slack sends alerts to the channel selected when the webhook was created. | `hooks.slack.com` |
 | `slack` | **Legacy incoming webhook** with the URL from an existing [Slack legacy custom integration](https://docs.slack.dev/legacy/legacy-custom-integrations/legacy-custom-integrations-incoming-webhooks/). Enter a channel such as `#security-alerts` or channel ID `C12345678` to change the destination, or leave it blank to use the webhook's default channel. | `hooks.slack.com` |

@@ -106,7 +106,6 @@ SETTINGS: tuple[Setting, ...] = (
         choices=("slack", "discord", "pushover", "matrix", "mattermost", "signal", "telegram", "gotify", "whatsapp"),
     ),
     Setting("PROJECT_ALERT_SERVERS", "alerts", "project_servers", JSON_MAP),
-    Setting("APPRISE_URLS", "alerts", "apprise_urls", LIST, empty_ok=True),
     Setting("DISK_SPACE_ALERTS_ENABLED", "alerts", "disk_space_alerts_enabled", BOOL),
     Setting("DISK_SPACE_ALERT_THRESHOLD_PERCENT", "alerts", "disk_space_alert_threshold_percent", NUMBER, maximum=100),
     Setting("SEAWEEDFS_METRICS_URL", "alerts", "seaweedfs_metrics_url", TEXT),

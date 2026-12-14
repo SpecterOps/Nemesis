@@ -482,7 +482,7 @@ describe('creating a project', () => {
     await addProject();
     const box = /** @type {HTMLInputElement} */ (await screen.findByRole('checkbox', { name: /Alert notifications/ }));
     const where = /** @type {HTMLSelectElement} */ (screen.getByLabelText('Send finding alerts to'));
-    assert.deepEqual([...where.options].map((o) => o.text), ['No alerts', "The deployment's alert channels", 'Discord']);
+    assert.deepEqual([...where.options].map((o) => o.text), ['No alerts', "The deployment's alert destination", 'Discord']);
     assert.equal(where.options[where.selectedIndex].text, 'No alerts');
     assert.equal(box.checked, false);
     fireEvent.change(where, { target: { value: '' } });
@@ -490,7 +490,7 @@ describe('creating a project', () => {
     fireEvent.change(where, { target: { value: where.options[0].value } });
     assert.equal(box.checked, false);
     await userEvent.click(box);
-    assert.equal(where.options[where.selectedIndex].text, "The deployment's alert channels");
+    assert.equal(where.options[where.selectedIndex].text, "The deployment's alert destination");
     await userEvent.click(box);
     assert.equal(where.options[where.selectedIndex].text, 'No alerts');
     fill('Name', 'beta');

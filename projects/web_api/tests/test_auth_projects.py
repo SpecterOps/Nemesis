@@ -1340,3 +1340,74 @@ def test_the_destination_cannot_change_once_the_data_is_being_deleted(apprise_ur
     with pytest.raises(HTTPException) as e:
         projects.set_alert_destination(conn, LEAD, ALPHA, apprise_url)
     assert e.value.status_code == 409
+
+
+# --- a project's alert filters -----------------------------------------------------------------------------------
+
+
+def test_a_project_without_alert_filters_has_the_defaults():
+    from common.alert_filters import AlertFilters
+
+    conn, _ = conn_for([[project_row()], []])
+    assert projects.get_alert_filters(conn, LEAD, ALPHA) == AlertFilters()
+
+
+def test_saved_alert_filters_are_read_back():
+    from common.alert_filters import AlertFilters
+
+    saved = AlertFilters(minimum_severity=7, category_excluded=["misc"], file_path_included_regex=[r"^/etc/"])
+    conn, _ = conn_for([[project_row()], [tuple(saved.model_dump().values())]])
+    assert projects.get_alert_filters(conn, LEAD, ALPHA) == saved
+
+
+def test_set_alert_filters_replaces_them():
+    from common.alert_filters import AlertFilters
+
+    conn, pool = conn_for([[], [project_row()], []])
+    projects.set_alert_filters(conn, LEAD, ALPHA, AlertFilters(minimum_severity=2))
+    (sql, params) = [(sql, params) for sql, params in pool.executed if "auth.project_alert_settings" in sql][0]
+    assert sql.strip().startswith("INSERT") and "ON CONFLICT (project_id) DO UPDATE" in sql
+    assert params["minimum_severity"] == 2 and params["project_id"] == ALPHA and params["user"] == LEAD.user_id
+
+
+def test_alert_filters_cannot_change_once_the_data_is_being_deleted():
+    from common.alert_filters import AlertFilters
+
+    conn, _ = conn_for([[], [project_row(phase="expunging_raw")]])
+    with pytest.raises(HTTPException) as e:
+        projects.set_alert_filters(conn, LEAD, ALPHA, AlertFilters())
+    assert e.value.status_code == 409
+
+
+def test_alert_filters_are_seen_in_the_project_and_changed_with_manage_tools(test_client, svc):
+    from common.alert_filters import AlertFilters
+
+    svc.projects.get_alert_filters.return_value = AlertFilters()
+    svc.projects.set_alert_filters.side_effect = lambda _conn, _who, _project, filters: filters
+    body = {"minimum_severity": 6, "category_included": [" credential ", "credential"], "file_path_excluded_regex": []}
+    viewer = make_principal(Permission.PROJECT_VIEW, projects=(ALPHA, PLACEHOLDER_PROJECT))
+    with signed_in_as(viewer):
+        response = test_client.get(f"/projects/{ALPHA}/alert-filters")
+        assert response.status_code == 200 and response.json()["minimum_severity"] == 4
+        assert test_client.put(f"/projects/{ALPHA}/alert-filters", json=body).status_code == 403
+    with signed_in_as(PM):
+        response = test_client.put(f"/projects/{ALPHA}/alert-filters", json=body)
+    assert response.status_code == 200
+    assert response.json()["category_included"] == ["credential"]  # trimmed, once
+    assert response.json()["llm_triage_values_to_alert"] == ["true_positive"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"minimum_severity": 11},
+        {"file_path_included_regex": ["(unclosed"]},
+        {"llm_triage_values_to_alert": ["maybe"]},
+        {"category_excluded": [""]},
+        {"alerting_enabled": False},
+    ],
+)
+def test_wrong_alert_filters_are_refused(test_client, svc, body):
+    with signed_in_as(PM):
+        assert test_client.put(f"/projects/{ALPHA}/alert-filters", json=body).status_code == 422
+    svc.projects.set_alert_filters.assert_not_called()

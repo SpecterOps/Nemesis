@@ -6,6 +6,7 @@ from uuid import UUID
 import alerting.main as service
 import pytest
 from alerting.finding_alerts import build_triage_alert
+from common.alert_filters import AlertFilters
 from common.helpers import sanitize_file_path
 
 PROJECT_ID = UUID("8c4ad9b5-3c1a-4c55-9f5e-1f8f2a6e0c11")
@@ -18,6 +19,8 @@ FEEDBACK = {
     "missing_file_viewer": False,
     "sensitive_info_not_detected": None,
 }
+
+PROJECT = "3f2a9c4e-1b7d-4e8a-9c6f-2d5b8a1e7c30"
 
 
 def triage(**changes):
@@ -72,7 +75,28 @@ async def test_triage_values_not_asked_for_send_nothing(monkeypatch):
     send = AsyncMock(return_value="sent")
     monkeypatch.setattr(service, "claim_triaged_findings", AsyncMock(return_value=[triage(value="false_positive")]))
     monkeypatch.setattr(service, "send_alert_with_retries", send)
-    monkeypatch.setattr(service, "alert_settings", {"llm_triage_values_to_alert": ["true_positive"]})
+    monkeypatch.setattr(service, "project_filters", AsyncMock(return_value=AlertFilters()))
+    await service.send_triaged_findings()
+    send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_each_project_chooses_its_triage_values(monkeypatch):
+    send = AsyncMock(return_value="sent")
+    reviewing = AlertFilters(llm_triage_values_to_alert=["needs_review"])
+    monkeypatch.setattr(service, "claim_triaged_findings", AsyncMock(return_value=[triage(value="needs_review")]))
+    monkeypatch.setattr(service, "send_alert_with_retries", send)
+    monkeypatch.setattr(service, "project_filters", AsyncMock(return_value=reviewing))
+    await service.send_triaged_findings()
+    assert send.await_args.kwargs["filters"] is reviewing
+
+
+@pytest.mark.asyncio
+async def test_unreadable_filters_send_no_triage_alert(monkeypatch):
+    send = AsyncMock(return_value="sent")
+    monkeypatch.setattr(service, "claim_triaged_findings", AsyncMock(return_value=[triage()]))
+    monkeypatch.setattr(service, "send_alert_with_retries", send)
+    monkeypatch.setattr(service, "project_filters", AsyncMock(side_effect=OSError("down")))
     await service.send_triaged_findings()
     send.assert_not_awaited()
 
@@ -97,18 +121,11 @@ def test_the_triage_alert_leaves_out_what_is_missing():
     assert "Confidence" not in alert.body and "File Path" not in alert.body
 
 
-def test_settings_take_a_default_for_a_missing_value(monkeypatch):
-    monkeypatch.setattr(service, "alert_settings", dict(service.SETTINGS_DEFAULTS))
-    row = dict(service.SETTINGS_DEFAULTS) | {"minimum_severity": 7, "category_excluded": None}
-    assert service.apply_alert_settings(row) is True
-    assert service.alert_settings["minimum_severity"] == 7 and service.alert_settings["category_excluded"] == []
-    assert service.apply_alert_settings(row) is False  # unchanged: not logged as an update
-
-
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", [None, OSError("down")])
-async def test_settings_keep_the_defaults_when_there_are_none(monkeypatch, failure):
-    monkeypatch.setattr(service, "alert_settings", dict(service.SETTINGS_DEFAULTS))
-    monkeypatch.setattr(service, "read_alert_settings", AsyncMock(return_value=None, side_effect=failure))
-    await service.load_alert_settings()
-    assert service.alert_settings == service.SETTINGS_DEFAULTS
+async def test_a_project_without_filters_of_its_own_has_the_defaults(monkeypatch):
+    monkeypatch.setattr(service, "read_alert_settings", AsyncMock(return_value=None))
+    assert await service.project_filters(PROJECT) == AlertFilters()
+    row = AlertFilters(minimum_severity=7, llm_triage_values_to_alert=["needs_review"]).model_dump()
+    monkeypatch.setattr(service, "read_alert_settings", AsyncMock(return_value=row))
+    filters = await service.project_filters(PROJECT)
+    assert (filters.minimum_severity, filters.llm_triage_values_to_alert) == (7, ["needs_review"])

@@ -75,10 +75,10 @@ async def test_the_destination_is_read_by_id_and_a_failure_raises(pool):
 
 @pytest.mark.asyncio
 async def test_every_query_calls_an_alerting_function(pool):
-    pool.fetchrow.return_value = {"alerting_enabled": True}
+    pool.fetchrow.return_value = {"minimum_severity": 4}
     pool.fetch.return_value = []
     pool.fetchval.return_value = True
-    await database.read_alert_settings()
+    assert await database.read_alert_settings(ALPHA) == {"minimum_severity": 4}
     await database.pending_feedback(5)
     await database.mark_feedback_sent(ALPHA)
     await database.claim_triaged_findings(5)

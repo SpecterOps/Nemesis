@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
+from common.alert_filters import AlertFilters
 from common.auth.permissions import Permission
 from common.auth.principal import Principal
 from common.auth.roles import LEAD, PROJECT
@@ -363,7 +364,7 @@ def set_project_tool(
 
 
 def set_alert_destination(conn: Any, principal: Principal, project_id: UUID, apprise_url: str | None) -> dict[str, Any]:
-    """Send the project's finding alerts to APPRISE_URL instead of the deployment's channels; None: back to the
+    """Send the project's finding alerts to APPRISE_URL instead of the deployment's destination; None: back to the
     deployment's. The URL is never read back (it holds the provider's credentials)."""
     with conn.cursor() as cur:
         project = get_project(cur, principal, project_id, lock=True, write=True)
@@ -384,6 +385,45 @@ def set_alert_destination(conn: Any, principal: Principal, project_id: UUID, app
                 (project_id, apprise_url, principal.user_id),
             )
         return get_project(cur, principal, project_id)
+
+
+# auth.project_alert_settings' columns, in AlertFilters' order
+_FILTER_COLUMNS = tuple(AlertFilters.model_fields)
+
+
+def get_alert_filters(conn: Any, principal: Principal, project_id: UUID) -> AlertFilters:
+    """Which of the project's findings are alerted on: the defaults until it saves its own."""
+    with conn.cursor() as cur:
+        get_project(cur, principal, project_id)
+        cur.execute(
+            f"SELECT {', '.join(_FILTER_COLUMNS)} FROM auth.project_alert_settings WHERE project_id = %s",  # noqa: S608
+            (project_id,),
+        )
+        row = cur.fetchone()
+    return AlertFilters() if row is None else AlertFilters(**dict(zip(_FILTER_COLUMNS, row, strict=True)))
+
+
+def set_alert_filters(conn: Any, principal: Principal, project_id: UUID, filters: AlertFilters) -> AlertFilters:
+    """Alert only on the project's findings FILTERS let through."""
+    values = filters.model_dump()
+    with conn.cursor() as cur:
+        project = get_project(cur, principal, project_id, lock=True, write=True)
+        if project["phase"] not in _DATES_OPEN:
+            raise HTTPException(
+                status_code=409, detail="The project's data is being deleted or is gone: it can no longer change"
+            )
+        columns = ", ".join(_FILTER_COLUMNS)
+        cur.execute(
+            f"""
+            INSERT INTO auth.project_alert_settings (project_id, {columns}, updated_by)
+            VALUES (%(project_id)s, {", ".join(f"%({c})s" for c in _FILTER_COLUMNS)}, %(user)s)
+            ON CONFLICT (project_id) DO UPDATE
+            SET {", ".join(f"{c} = EXCLUDED.{c}" for c in _FILTER_COLUMNS)},
+                updated_by = EXCLUDED.updated_by, updated_at = now()
+            """,  # noqa: S608
+            {**values, "project_id": project_id, "user": principal.user_id},
+        )
+    return filters
 
 
 def list_tools(conn: Any) -> list[dict[str, Any]]:

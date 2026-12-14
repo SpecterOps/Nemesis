@@ -624,7 +624,7 @@ Compose's infra/dapr/configuration/ files list the same.
   "titus-scanner" (list)
   "dotnet-service" (list)
   "decompiler-service" (list "web-api" "housekeeping")
-  "alerting" (list "web-api")
+  "alerting" (list)
   "housekeeping" (list "web-api")
   "gotenberg" (list "web-api" "file-enrichment" "document-conversion")
   "agents" (list "web-api" "alerting" "housekeeping") | toJson -}}

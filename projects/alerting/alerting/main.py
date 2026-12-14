@@ -1,9 +1,7 @@
 import asyncio
 import re
 from contextlib import asynccontextmanager
-from typing import Any
 
-import apprise
 from alerting.database import (
     alerts_on,
     claim_triaged_findings,
@@ -12,6 +10,7 @@ from alerting.database import (
     pending_feedback,
     read_alert_destination,
     read_alert_settings,
+    read_deployment_destination,
     read_project_name,
 )
 from alerting.finding_alerts import (
@@ -27,43 +26,30 @@ from alerting.finding_alerts import (
 )
 from alerting.mentions import neutralize_mentions
 from alerting.project_delivery import deliver_project_alert
-from alerting.settings import AppriseSettings, Settings, get_settings
+from alerting.settings import Settings, get_settings
+from common.alert_filters import AlertFilters
 from common.env_hints import warn_unknown_env
 from common.logger import get_logger
 from common.models import Alert, CloudEvent, FindingAlert, FindingTriageCancelled
-from common.project_alerts import destination_authority, get_project_alert_policy
+from common.project_alerts import (
+    Policy,
+    destination_authority,
+    get_deployment_alert_policy,
+    get_project_alert_policy,
+)
 from common.queues import (
     ALERTING_FINDING_ALERT_TOPIC,
     ALERTING_NEW_ALERT_TOPIC,
     ALERTING_PUBSUB,
     ALERTING_TRIAGE_CANCELLED_TOPIC,
 )
-from common.settings import load_settings
 from dapr.ext.fastapi import DaprApp
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
+from fastapi import FastAPI
 
 logger = get_logger(__name__)
-apobj = apprise.Apprise()
-is_initialized = False
-
-# Global alert settings
-alert_settings: dict[str, Any] = {
-    "alerting_enabled": True,
-    "minimum_severity": 4,
-    "category_excluded": [],
-    "category_included": [],
-    "file_path_excluded_regex": [],
-    "file_path_included_regex": [],
-    "llm_triage_values_to_alert": ["true_positive"],
-}
 
 # LLM configuration: whether the agents service (LLM triage) is up, kept current by watch_llm_availability
 llm_enabled = False
-# Set once the alert settings have been loaded (or the load failed and the defaults apply): alerts wait for it, so
-# none is filtered with settings that aren't loaded yet. Startup does not wait for it: see lifespan.
-settings_loaded = asyncio.Event()
-SETTINGS_WAIT_SECONDS = get_settings().alert_settings_wait_seconds
 background_tasks: set[asyncio.Task] = set()
 LLM_EXCLUDED_CATEGORIES = ["extracted_hash", "yara_match", "extracted_data"]
 
@@ -78,85 +64,27 @@ alert_semaphore = asyncio.Semaphore(MAX_CONCURRENT_ALERTS)
 nemesis_url = get_settings().nemesis_url  # ends with "/"
 
 
-# How often new file feedback and LLM triage results are looked for, and the alert settings read again; how many
-# feedback or triage entries one round takes
+# How often new file feedback and LLM triage results are looked for; how many feedback or triage entries one round
+# takes
 FEEDBACK_POLL_SECONDS = 5.0
 TRIAGE_POLL_SECONDS = 5.0
-SETTINGS_POLL_SECONDS = 10.0
 POLL_BATCH = 50
-SETTINGS_DEFAULTS = dict(alert_settings)
-
-
-def process_apprise_url(url):
-    pattern = r"^(.*?)(?:\?tag=([^&]+))?$"
-
-    match = re.match(pattern, url)
-    if not match:
-        return {"url": url.strip("'\""), "tag": "default"}
-
-    return (match.group(1).strip("'\""), match.group(2))
-
-
-def apply_alert_settings(row: dict[str, Any]) -> bool:
-    """Puts ROW (from alerting.alert_settings()) in effect, a default for each value it lacks; True when anything
-    changed."""
-    new = {key: default if row.get(key) is None else row[key] for key, default in SETTINGS_DEFAULTS.items()}
-    if new == alert_settings:
-        return False
-    alert_settings.update(new)
-    return True
-
-
-async def load_alert_settings():
-    """Load the alert settings from the database; the defaults stay when they can't be read."""
-    try:
-        row = await read_alert_settings()
-        if row is None:
-            logger.warning("No alert settings in the database, using defaults")
-            return
-        apply_alert_settings(row)
-        logger.info("Alert settings loaded")
-    except Exception as e:
-        logger.exception("Error loading alert settings, using defaults", error=type(e).__name__)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Lifespan manager for FastAPI - handles startup and shutdown events"""
-    global is_initialized
     # Variables that look meant for this service but aren't read as written (typos, wrong case or underscores)
     warn_unknown_env(Settings, logger)
     get_project_alert_policy()
 
-    try:
-        apprise_urls = load_settings(AppriseSettings).apprise_urls
-        if apprise_urls:
-            for apprise_url in apprise_urls.split(","):
-                # make sure we grab a passed tag if one exists
-                url, tag = process_apprise_url(apprise_url)
-                if not tag:
-                    tag = "default"
-                logger.info("[alerting] adding an Apprise URL")
-                apobj.add(f"{url}?footer=no", tag=tag)
-        else:
-            # Use test endpoint as default when APPRISE_URLS is not configured
-            logger.info("No APPRISE_URLS configured, using test endpoint as default")
-            apobj.add("json://localhost:8000/test/alert?footer=no", tag="default")
+    # Nothing here may wait on other services (the database, the agents service): the Dapr sidecar subscribes this app
+    # to its topics only once the app is listening, and until then RabbitMQ discards what is published to them
+    # (on a fresh deploy the subscription queues don't exist yet). LLM detection starts in the background.
+    _start_background(start_background_services())
 
-        is_initialized = True
-
-        # Nothing here may wait on other services (the database, the agents service): the Dapr sidecar subscribes this app
-        # to its topics only once the app is listening, and until then RabbitMQ discards what is published to them
-        # (on a fresh deploy the subscription queues don't exist yet). Settings and LLM detection load in the
-        # background; alert handlers wait for the settings.
-        _start_background(start_background_services())
-
-        logger.info(f"Alert rate limiter configured with {MAX_CONCURRENT_ALERTS} concurrent alerts")
-        logger.info(f"Alert retry policy: {MAX_ALERT_RETRIES} retries with {RETRY_DELAY_SECONDS}s delay")
-
-    except Exception:
-        logger.exception(message="Error initializing Apprise")
-        raise
+    logger.info(f"Alert rate limiter configured with {MAX_CONCURRENT_ALERTS} concurrent alerts")
+    logger.info(f"Alert retry policy: {MAX_ALERT_RETRIES} retries with {RETRY_DELAY_SECONDS}s delay")
 
     yield
     await close_pool()
@@ -170,15 +98,9 @@ def _start_background(coro) -> asyncio.Task:
 
 
 async def start_background_services() -> None:
-    """Load the alert settings, then start the pollers (settings, feedback) and (with the LLM services) the LLM
-    availability watch. Until the settings are loaded, alerts wait (at most SETTINGS_WAIT_SECONDS)."""
-    try:
-        await load_alert_settings()  # falls back to the defaults on failure
-    finally:
-        settings_loaded.set()
-    _start_background(poll_alert_settings())
+    """Start the feedback poller and (with the LLM services) the LLM availability watch."""
     _start_background(poll_feedback())
-    logger.info("Watching the alert settings and file feedback")
+    logger.info("Watching file feedback")
     if llm_deployed():
         _start_background(watch_llm_availability())
     else:
@@ -201,37 +123,11 @@ async def watch_llm_availability() -> None:
         await asyncio.sleep(LLM_STATUS_TTL_SECONDS)
 
 
-async def wait_for_settings() -> None:
-    """Wait (bounded) until the alert settings are loaded, so an alert is never filtered with unloaded settings."""
-    if settings_loaded.is_set():
-        return
-    try:
-        await asyncio.wait_for(settings_loaded.wait(), timeout=SETTINGS_WAIT_SECONDS)
-    except TimeoutError:
-        logger.warning("Alert settings not loaded yet; using the defaults", waited_seconds=SETTINGS_WAIT_SECONDS)
-
-
 app = FastAPI(lifespan=lifespan)
 dapr_app = DaprApp(app)
 
-
-class TestAlert(BaseModel):
-    title: str | None = "Nemesis Alert"
-    body: str
-    service: str | None = None
-    tag: str | None = None
-
-
-async def poll_alert_settings() -> None:
-    """Re-reads the alert settings every SETTINGS_POLL_SECONDS (the Settings page changes them)."""
-    while True:
-        await asyncio.sleep(SETTINGS_POLL_SECONDS)
-        try:
-            row = await read_alert_settings()
-            if row is not None and apply_alert_settings(row):
-                logger.info("Alert settings updated")
-        except Exception as e:
-            logger.warning("Could not read the alert settings", error=type(e).__name__)
+# The tag of file feedback alerts: they go to the deployment's feedback destination, else with its alerts
+FEEDBACK_TAG = "feedback"
 
 
 def build_feedback_message(feedback: dict, base_url: str, project_name: str | None = None) -> str:
@@ -259,10 +155,10 @@ async def send_pending_feedback() -> None:
         body = build_feedback_message(feedback, nemesis_url, await read_project_name(feedback["project_id"]))
         logger.info("Nemesis feedback")
         result = await send_alert_with_retries(
-            Alert(title="Nemesis Feedback", body=body, tag="feedback", service="feedback")
+            Alert(title="Nemesis Feedback", body=body, tag=FEEDBACK_TAG, service="feedback")
         )
         if result == "failed":
-            logger.error("Failed to send feedback notification through Apprise after retries")
+            logger.error("Failed to send feedback notification after retries")
             continue
         try:
             await mark_feedback_sent(feedback["object_id"])
@@ -281,11 +177,20 @@ async def poll_feedback() -> None:
 
 
 async def send_triaged_findings() -> None:
-    """One round: claims the new LLM triage results (each once) and alerts on those whose triage value the alert
-    settings ask for (the database hands over only those of projects whose alerts are on)."""
+    """One round: claims the new LLM triage results (each once) and alerts on those whose triage value their project's
+    alert filters ask for (the database hands over only those of projects whose alerts are on)."""
     for triage in await claim_triaged_findings(POLL_BATCH):
         triage_value = triage["value"]
-        llm_triage_values = alert_settings.get("llm_triage_values_to_alert", ["true_positive"])
+        try:
+            filters = await project_filters(triage["project_id"])
+        except Exception as e:
+            logger.warning(
+                "Could not read the project's alert filters: no alert",
+                finding_id=triage["finding_id"],
+                error=type(e).__name__,
+            )
+            continue
+        llm_triage_values = filters.llm_triage_values_to_alert
         if triage_value not in llm_triage_values:
             logger.debug(
                 f"Skipping alert for finding - triage value '{triage_value}' not in configured list",
@@ -300,7 +205,9 @@ async def send_triaged_findings() -> None:
             category=triage["category"],
             severity=triage["severity"],
         )
-        await send_alert_with_retries(build_triage_alert(triage, nemesis_url), project_id=triage["project_id"])
+        await send_alert_with_retries(
+            build_triage_alert(triage, nemesis_url), project_id=triage["project_id"], filters=filters
+        )
 
 
 async def poll_triaged_findings() -> None:
@@ -313,127 +220,81 @@ async def poll_triaged_findings() -> None:
         await asyncio.sleep(TRIAGE_POLL_SECONDS)
 
 
-@app.post("/test/alert")
-async def test_alert(payload: dict):
-    """Test endpoint (the alert channel when APPRISE_URLS is empty): accepts an alert and logs that it came, not
-    what it says."""
-    try:
-        # Extract fields from Apprise JSON payload
-        title = payload.get("title", "Nemesis Alert")
-        body = payload.get("body") or payload.get("message")
-        if not body:
-            raise HTTPException(status_code=400, detail="No body or message found in payload")
-
-        # Convert to our internal format (checks the payload's shape)
-        TestAlert(
-            title=title,
-            body=body,
-            service=payload.get("service"),
-            tag=payload.get("tag"),
-        )
-        logger.info("Test alert received")
-
-        return {"status": "success", "message": "Test alert received"}
-
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e)) from e
+async def project_filters(project_id: object) -> AlertFilters:
+    """Which of PROJECT_ID's findings are alerted on (its Tools tab): the defaults unless it saved its own. Raises when
+    the database can't answer."""
+    row = await read_alert_settings(project_id)
+    return AlertFilters() if row is None else AlertFilters.model_validate(row)
 
 
-def should_filter_alert(alert: Alert) -> tuple[bool, str]:
-    """
-    Determine if an alert should be filtered based on current settings.
+def should_filter_alert(alert: Alert, filters: AlertFilters) -> tuple[bool, str]:
+    """Whether FILTERS (a project's) keep ALERT from being sent, and why. A filter applies only when the alert has
+    what it looks at (a severity, a category, a file path)."""
+    if alert.severity is not None and alert.severity < filters.minimum_severity:
+        return True, f"Severity {alert.severity} below minimum threshold {filters.minimum_severity}"
 
-    Args:
-        alert: The Alert object to check
-
-    Returns:
-        tuple: (should_filter: bool, reason: str)
-               True if alert should be filtered (not sent), False if it should be sent
-    """
-    global alert_settings
-
-    # Check if alerting is globally disabled
-    if not alert_settings.get("alerting_enabled", True):
-        return True, "Alerting is globally disabled"
-
-    # Check severity threshold (only if severity is present)
-    if alert.severity is not None:
-        min_severity = alert_settings.get("minimum_severity", 4)
-        if alert.severity < min_severity:
-            return True, f"Severity {alert.severity} below minimum threshold {min_severity}"
-
-    # Check category filters (only if category is present)
     if alert.category:
-        category_included = alert_settings.get("category_included", [])
-        category_excluded = alert_settings.get("category_excluded", [])
-
-        # If category_included is not empty, only allow those categories
-        if category_included and alert.category not in category_included:
+        if filters.category_included and alert.category not in filters.category_included:
             return True, f"Category '{alert.category}' not in included list"
-
-        # Then apply exclusion list
-        if alert.category in category_excluded:
+        if alert.category in filters.category_excluded:
             return True, f"Category '{alert.category}' is in excluded list"
 
-    # Check file path regex filters (only if file_path is present)
     if alert.file_path:
-        file_path_excluded_regexes = alert_settings.get("file_path_excluded_regex", [])
-        file_path_included_regexes = alert_settings.get("file_path_included_regex", [])
+        # The patterns compiled when they were saved (AlertFilters)
+        if filters.file_path_included_regex and not any(
+            re.search(pattern, alert.file_path) for pattern in filters.file_path_included_regex
+        ):
+            return True, "File path does not match any included regex patterns"
+        for pattern in filters.file_path_excluded_regex:
+            if re.search(pattern, alert.file_path):
+                return True, f"File path matches excluded regex: {pattern}"
 
-        # If included regexes are set, file_path must match at least one
-        if file_path_included_regexes:
-            matched_any = False
-            for pattern in file_path_included_regexes:
-                if not pattern:  # Skip empty patterns
-                    continue
-                try:
-                    if re.search(pattern, alert.file_path):
-                        matched_any = True
-                        break
-                except re.error as e:
-                    logger.exception("Invalid included file path regex in the alert settings", error=type(e).__name__)
-
-            if not matched_any:
-                return True, "File path does not match any included regex patterns"
-
-        # Then check excluded regexes - if any match, filter the alert
-        if file_path_excluded_regexes:
-            for pattern in file_path_excluded_regexes:
-                if not pattern:  # Skip empty patterns
-                    continue
-                try:
-                    if re.search(pattern, alert.file_path):
-                        return True, f"File path matches excluded regex: {pattern}"
-                except re.error as e:
-                    logger.exception("Invalid excluded file path regex in the alert settings", error=type(e).__name__)
-
-    # Alert passes all filters
     return False, "Alert passes all filters"
 
 
-async def send_alert_with_retries(alert: Alert, *, project_id: object = None) -> str:
+async def alert_destination(alert: Alert, project_id: object) -> tuple[str, Policy] | None:
+    """Where ALERT goes, with the policy its URL must meet: the project's own destination when PROJECT_ID's project has
+    one, else the deployment's (for file feedback: its feedback destination, else its alerts'). None when none is set.
+    Raises when the database can't answer."""
+    if project_id is not None:
+        url = await read_alert_destination(project_id)
+        if url is not None:
+            return url, get_project_alert_policy()
+    for purpose in ("feedback", "alerts") if alert.tag == FEEDBACK_TAG else ("alerts",):
+        url = await read_deployment_destination(purpose)
+        if url is not None:
+            return url, get_deployment_alert_policy()
+    return None
+
+
+async def send_alert_with_retries(
+    alert: Alert, *, project_id: object = None, filters: AlertFilters | None = None
+) -> str:
     """
     Send an alert with retry logic, respecting the semaphore limit.
 
     Args:
         alert: The Alert object to send
-        project_id: The project of a finding alert: it goes to the project's own destination when it has one,
-            else to the deployment's channels
+        project_id: The project of a finding alert: it is sent only if the project's alert filters let it through
+            (FILTERS, when already read), to the project's own destination when it has one, else to the deployment's.
+            Without one (file feedback, a ready-made alert) no filter applies.
 
     Returns:
-        str: "sent" if successfully sent, "filtered" if filtered out, "failed" if delivery failed
+        str: "sent" if successfully sent, "filtered" if filtered out, "unrouted" when no destination is set (nothing
+        is sent), "failed" if delivery failed
     """
 
-    if not is_initialized:
-        logger.error("Apprise services not yet initialized")
-        return "failed"
-
-    # Check if alert should be filtered
-    should_filter, _reason = should_filter_alert(alert)
-
-    if should_filter:
-        logger.info("Alert filtered")
-        return "filtered"
+    if project_id is not None:
+        if filters is None:
+            try:
+                filters = await project_filters(project_id)
+            except Exception as e:
+                logger.warning("Could not read the project's alert filters", error=type(e).__name__)
+                return "failed"
+        should_filter, reason = should_filter_alert(alert, filters)
+        if should_filter:
+            logger.info("Alert filtered", reason=reason)
+            return "filtered"
 
     # Prepare the alert parameters. Title and body carry collected data (file names, projects), which
     # must not ping people in Slack/Discord.
@@ -444,39 +305,30 @@ async def send_alert_with_retries(alert: Alert, *, project_id: object = None) ->
 
     # Our own "View ... in Nemesis" links are kept; any other markup in the body is defused
     body = neutralize_mentions(alert.body, trusted_link_prefix=nemesis_url)
-    kwargs = {"body": body, "title": title, "notify_type": apprise.NotifyType.WARNING}
-
-    if alert.tag:
-        kwargs["tag"] = alert.tag
-    else:
-        kwargs["tag"] = "default"
 
     # Acquire semaphore to limit concurrent alerts
     async with alert_semaphore:
-        url = None
-        authority = None
-        if project_id is not None:
-            try:
-                url = await read_alert_destination(project_id)
-            except Exception as e:
-                # Not sent to the deployment's channels instead: the project chose where its alerts go
-                logger.warning("Could not read the project's alert destination", error=type(e).__name__)
-                return "failed"
-            if url is not None:
-                authority = destination_authority(url, get_project_alert_policy())
-                if authority is None:
-                    logger.warning("Project alert destination is unavailable", project_id=str(project_id))
-                    return "failed"
+        try:
+            destination = await alert_destination(alert, project_id)
+        except Exception as e:
+            # Not sent elsewhere instead: whoever set the destination chose where these alerts go
+            logger.warning("Could not read the alert destination", error=type(e).__name__)
+            return "failed"
+        if destination is None:
+            logger.info("No alert destination is set (Settings > Alerts): the alert is not sent")
+            return "unrouted"
+        url, policy = destination
+        authority = destination_authority(url, policy)
+        if authority is None:
+            logger.warning(
+                "Alert destination is unavailable", project_id=None if project_id is None else str(project_id)
+            )
+            return "failed"
 
         retry_count = 0
         while retry_count < MAX_ALERT_RETRIES:
             try:
-                if url is None:
-                    success = await apobj.async_notify(**kwargs)
-                else:
-                    assert authority is not None
-                    success = await deliver_project_alert(url, authority, title, body or "")
-                if success:
+                if await deliver_project_alert(url, authority, title, body or ""):
                     logger.info("Alert sent successfully")
                     return "sent"
 
@@ -504,8 +356,6 @@ async def handle_alert(event: CloudEvent[Alert]):
         if not alert.title:
             alert.title = "Nemesis Alert"
 
-        await wait_for_settings()
-
         # Process the alert through our rate-limited handler
         result = await send_alert_with_retries(alert)
 
@@ -526,7 +376,6 @@ async def handle_finding_alert(event: CloudEvent[FindingAlert]):
         if not await alerts_on(finding.project_id):
             logger.debug("Alerts are off for the finding's project", finding_id=finding.finding_id)
             return {}
-        await wait_for_settings()
         if await left_to_llm_triage(finding):
             logger.debug("Leaving finding to LLM triage", finding_id=finding.finding_id, category=str(finding.category))
             return {}
@@ -551,7 +400,6 @@ async def handle_finding_triage_cancelled(event: CloudEvent[FindingTriageCancell
     its project's alerts are off."""
     finding_id = event.data.finding_id
     try:
-        await wait_for_settings()
         finding, why = await load_untriaged_finding(finding_id)
     except Exception:
         logger.exception(message="Could not read a finding whose triage was cancelled", finding_id=finding_id)
@@ -573,34 +421,6 @@ async def handle_finding_triage_cancelled(event: CloudEvent[FindingTriageCancell
 dapr_app.subscribe(pubsub=ALERTING_PUBSUB, topic=ALERTING_NEW_ALERT_TOPIC)(handle_alert)
 dapr_app.subscribe(pubsub=ALERTING_PUBSUB, topic=ALERTING_FINDING_ALERT_TOPIC)(handle_finding_alert)
 dapr_app.subscribe(pubsub=ALERTING_PUBSUB, topic=ALERTING_TRIAGE_CANCELLED_TOPIC)(handle_finding_triage_cancelled)
-
-
-@app.get("/apprise-info")
-async def get_apprise_info():
-    """Get information about configured Apprise URLs, specifically Slack channels."""
-    apprise_urls = load_settings(AppriseSettings).apprise_urls
-
-    if not apprise_urls:
-        return {"channels": []}
-
-    channels = []
-
-    for apprise_url in apprise_urls.split(","):
-        url, tag = process_apprise_url(apprise_url)
-
-        # Only process Slack URLs for this status as we can pull the channel (if possible)
-        if url.startswith("slack://"):
-            # Extract channel name from Slack URL format: slack://TOKEN@WORKSPACE/#channel
-            channel_match = re.search(r"#([^?]+)", url)
-            if channel_match:
-                channel_name = channel_match.group(1)
-
-                if tag and tag != "default":
-                    channels.append({"name": channel_name, "type": "tagged", "tag": tag})
-                else:
-                    channels.append({"name": channel_name, "type": "main"})
-
-    return {"channels": channels}
 
 
 @app.api_route("/healthz", methods=["GET", "HEAD"])

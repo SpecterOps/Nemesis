@@ -616,10 +616,9 @@ ocr = false
 ocr_languages = "eng"
 
 [alerts]
-# Apprise URLs (https://github.com/caronc/apprise/wiki#notification-services; add "?tag=feedback" to route user
-# feedback to one). Also allow the hosts they call in [egress] alerting.
-apprise_urls = []
-# Providers project managers may configure, and named HTTPS servers for self-hosted providers.
+# Where alerts go is set in the web UI (Settings > Alerts, and a project's Tools tab); allow the hosts each destination
+# calls in [egress] alerting. Providers project managers may configure (the deployment's own destination may use
+# any), and named HTTPS servers for self-hosted providers, e.g. { matrix = { work = "https://matrix.example.org" } }.
 project_providers = []
 project_servers = {}
 # The web UI warns while free space on a SeaweedFS data disk is below this percentage (read from the metrics URL).
@@ -699,7 +698,7 @@ pdb_cache_mb = 4096             # the PDB cache (0: no cache)
 # allows nothing. Private and cloud-metadata addresses are always refused.
 [egress]
 llm = []                                 # LiteLLM's model providers, e.g. ["bedrock-runtime.us-east-1.amazonaws.com"]
-alerting = []                            # the hosts the Apprise URLs call, e.g. ["hooks.slack.com"]
+alerting = []                            # the hosts alert destinations call, e.g. ["hooks.slack.com"]
 titus = []                               # secret validation (only with enable_validation), e.g. ["api.github.com"]
 # Symbol stores: Microsoft's store and the Azure blob shards it redirects downloads to. Remove this key to allow
 # exactly the enabled [symbols] stores' hosts (and Microsoft's shards) instead.

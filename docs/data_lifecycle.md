@@ -108,7 +108,7 @@ tab, `project:ManageTools`), and the project still holds its data:
 | Switch | Sends | Checked by |
 |--------|-------|------------|
 | AI assistants (`assistants`) | File content, findings and questions to the configured LLM provider (via LiteLLM) | web-api and agents for every request; the automated triage loop for each finding |
-| Alert notifications (`alerts`) | Finding names, categories and file paths to the alert channels (Apprise) | alerting, before each alert |
+| Alert notifications (`alerts`) | Finding names, categories and file paths to the alert destinations (the deployment's or the project's) | alerting, before each alert |
 | Secret validation (`secret_validation`) | Secrets found in files, to the services they belong to (the validation APIs), when titus-scanner's `ENABLE_VALIDATION` is on too | file-enrichment, per file, in the message to titus-scanner |
 | Connectors (`mcp_connectors`) | The chatbot's questions and what it read, to the outside MCP servers users connected | web-api and agents, per chat: all projects the chat reads must allow it |
 

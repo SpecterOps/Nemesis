@@ -50,12 +50,6 @@ def _event(finding_id: int = 42) -> CloudEvent[FindingTriageCancelled]:
     )
 
 
-def _loaded():
-    event = asyncio.Event()
-    event.set()
-    return event
-
-
 # --- reading the finding ---
 
 
@@ -141,7 +135,6 @@ class TestHandleFindingTriageCancelled:
         self.read = AsyncMock(return_value=row())
         monkeypatch.setattr(alerting_main, "send_alert_with_retries", self.send)
         monkeypatch.setattr(alerting_main, "nemesis_url", URL)
-        monkeypatch.setattr(alerting_main, "settings_loaded", _loaded())
         monkeypatch.setattr(alerting_main, "released_findings", finding_alerts.ReleasedFindings())
         monkeypatch.setattr(finding_alerts, "untriaged_finding", self.read)
 

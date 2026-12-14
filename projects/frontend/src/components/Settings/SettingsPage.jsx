@@ -89,7 +89,7 @@ export const SECTIONS = [
   // Read by those who manage roles, and by those who give them in a project
   { group: 'Projects & Access', id: 'roles', title: 'Roles', keywords: 'permissions operator lead viewer manager admin', show: (user, { canSystem }) => canSystem('roles:Manage') || inSomeProject(user, 'project:ManageMembers'), Component: RolesTab },
   { group: 'System', id: 'tools', title: 'Tools', keywords: 'tools workspaces switch enable disable assistants', show: (_, { canSystem }) => canSystem('tools:ManageGlobal'), Component: ToolsTab },
-  { group: 'System', id: 'alerts', title: 'Alerts', keywords: 'severity notifications apprise channels', show: (_, { canSystem }) => canSystem('settings:Manage') || canSystem('system:Read'), Component: AlertsSection },
+  { group: 'System', id: 'alerts', title: 'Alerts', keywords: 'severity notifications destinations slack discord feedback', show: (_, { canSystem }) => canSystem('settings:Manage') || canSystem('system:Read'), Component: AlertsSection },
   { group: 'System', id: 'agents', title: 'Agents', keywords: 'llm prompts ai spend cost definitions runs pause budget', show: (_, { canAny, canSystem }, features) => features.llm && (canAny('assistants:RunAnalysis', 'assistants:RunTriage') || canSystem('settings:Manage') || canSystem('system:Read')), Component: AgentsSection },
   { group: 'System', id: 'connectors', title: 'Connectors', keywords: 'mcp servers oauth chatbot', show: (_, { canSystem }, features) => features.llm && canSystem('settings:Manage'), Component: ConnectorsTab },
   { group: 'System', id: 'symbol-stores', title: 'Symbol stores', keywords: 'pdb symbols decompile symsrv', show: (_, { canSystem }) => canSystem('settings:Manage'), Component: SymbolStoresSection },

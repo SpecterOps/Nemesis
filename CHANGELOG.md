@@ -69,6 +69,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Each service has its own S3 identity in the bundled SeaweedFS, allowed only what it does on the bucket; SeaweedFS serves only S3 and metrics on the network ([docs](docs/network.md#object-store-identities))
 - External integrations, switched like tools: alert notifications, secret validation and connectors (all off in new projects); each sends a project's data out only while on for the deployment and in the project ([docs](docs/data_lifecycle.md#what-leaves-nemesis))
 - A project's finding alerts can go to its own destination, write-only, through the providers and servers the deployment allows (`PROJECT_ALERT_PROVIDERS`, `PROJECT_ALERT_SERVERS`) ([docs](docs/alerting.md#project-alert-destinations))
+- Each project chooses which findings it alerts on (minimum severity, categories, file path patterns, LLM triage values) in its **Tools** tab, beside where its alerts go, with `project:ManageTools` ([docs](docs/alerting.md#alerting-configuration))
+- Where the deployment's finding alerts and file feedback go is set under **Settings > Alerts**, write-only, with any supported provider; the destination forms say what to enter in each field, with examples, and Slack legacy incoming webhooks can pick their channel ([docs](docs/alerting.md#enabling-alerting))
 - Holders of `system:Read` see a banner when a project's data deletion keeps failing or is a day overdue (`GET /system/project-expunges`)
 - [Data Lifecycle](docs/data_lifecycle.md) docs: what is deleted, when and from where, what logs may hold, backups, and what leaves Nemesis
 - MCP server at `/api/mcp` for outside AI clients, under the caller's grants, permissions and tool switches: read tools over files, content, findings and extracted browser data; `read_file` also reads raw bytes (`hex`, `base64`, `strings`) and zip members (`MCP_MAX_ZIP_BYTES`); DPAPI key counts, a decompilers reference topic and three prompts ([docs](docs/mcp.md))
@@ -163,6 +165,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `name` on file downloads (`GET /files/{object_id}?name=`): the client names the saved file, so no file name travels in a URL
 - `filename` of workflows: the column, and the field in `/workflows/status` and `/workflows/failed`; a workflow is identified by its id and object id
 - `POST /system/yara/reload` and the Yara page's **Reload Yara Engine** button: saved rules apply on their own
+- The deployment-wide alert settings (the **Settings > Alerts** filters, its on/off switch, and the `alert_settings` GraphQL table); each project now has its own alert filters
+- `APPRISE_URLS` (`apprise_urls` under `[alerts]` in `nemesis.toml`, Helm `alerting.env.appriseUrls`) and `GET /system/apprise-info`; set the deployment's alert destinations under **Settings > Alerts** instead. Without one, no alerts are sent (they went to a test endpoint)
 - The LLM .NET assembly analysis agent: `POST /agents/dotnet_analysis`, its button in the file viewer, and the `DOTNET_ANALYSIS_RUN_REQUEST_LIMIT` and `DOTNET_ANALYSIS_RUN_TOKENS_LIMIT` settings (`dotnet_analysis_run_request_limit` and `dotnet_analysis_run_tokens_limit` under `[llm]` in `nemesis.toml`, Helm `llm.agents.env.dotnetAnalysisRun*`); remove them from existing configs. Results already stored stay viewable. The decompiler and deserialization analysis are unchanged
 
 ### Fixed

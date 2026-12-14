@@ -786,7 +786,8 @@ alerting:
     appId: alerting
     config: alerting-config
   env:
-    appriseUrls: ""
+    # Providers project managers may configure (the deployment's own destination, set under Settings > Alerts, may use
+    # any), and named HTTPS servers for self-hosted providers, e.g. {"matrix": {"work": "https://matrix.example.org"}}
     projectProviders: []
     projectServers: {}
   resources:
@@ -867,7 +868,7 @@ egressProxy:
     # LiteLLM's model providers, e.g. "api.openai.com,api.anthropic.com,*.openai.azure.com" or, for the default
     # Bedrock model, "bedrock-runtime.us-east-1.amazonaws.com"
     llm: ""
-    # Apprise's notification services (alerting.env.appriseUrls), e.g. "hooks.slack.com,discord.com"
+    # The hosts the alert destinations call (docs/alerting.md), e.g. "hooks.slack.com,discord.com"
     alerting: ""
     # Titus secret validation calls many services' APIs; the titus user exists only with
     # titusScanner.env.enableValidation "true"

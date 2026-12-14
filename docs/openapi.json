@@ -1283,6 +1283,169 @@
         }
       }
     },
+    "/system/alert-destination-options": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "The alert providers the deployment's alerts may go to",
+        "description": "Every provider, each with its configuration methods, their fields and, for a self-hosted provider, its approved servers (PROJECT_ALERT_SERVERS; one without any is left out). Needs settings:Manage.",
+        "operationId": "deployment_alert_destination_options_system_alert_destination_options_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array",
+                  "title": "Response Deployment Alert Destination Options System Alert Destination Options Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/system/alert-destinations": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Where the deployment's alerts go",
+        "description": "For finding alerts (`alerts`: those of projects without a destination of their own) and file feedback (`feedback`: without one it goes with the alerts), the provider of the destination, or null when none is set (no alert of that kind is sent). Destinations are write-only: only the provider is shown. Needs settings:Manage or system:Read.",
+        "operationId": "list_deployment_alert_destinations_system_alert_destinations_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/DeploymentAlertDestinationResponse"
+                  },
+                  "type": "array",
+                  "title": "Response List Deployment Alert Destinations System Alert Destinations Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/system/alert-destinations/{purpose}": {
+      "put": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Send the deployment's alerts to a destination",
+        "description": "`alerts` or `feedback`. Any provider may be used; allow the host it calls in the alerting egress allowlist. The destination is write-only: it is never shown again, only its provider. Needs settings:Manage.",
+        "operationId": "set_deployment_alert_destination_system_alert_destinations__purpose__put",
+        "parameters": [
+          {
+            "name": "purpose",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "alerts",
+                "feedback"
+              ],
+              "type": "string",
+              "title": "Purpose"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DestinationInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DeploymentAlertDestinationResponse"
+                  },
+                  "title": "Response Set Deployment Alert Destination System Alert Destinations  Purpose  Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Remove a destination of the deployment's alerts",
+        "description": "Without an `alerts` destination no finding alert of a project without its own is sent; without a `feedback` one, feedback goes with the alerts. Needs settings:Manage.",
+        "operationId": "clear_deployment_alert_destination_system_alert_destinations__purpose__delete",
+        "parameters": [
+          {
+            "name": "purpose",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "alerts",
+                "feedback"
+              ],
+              "type": "string",
+              "title": "Purpose"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DeploymentAlertDestinationResponse"
+                  },
+                  "title": "Response Clear Deployment Alert Destination System Alert Destinations  Purpose  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/system/project-expunges": {
       "get": {
         "tags": [
@@ -1578,7 +1741,7 @@
           "projects"
         ],
         "summary": "Send a project's finding alerts to its own destination",
-        "description": "Instead of the deployment's alert channels, while alert notifications are on in the project. The destination is write-only: it is never shown again, only whether one is set. Needs project:ManageTools.",
+        "description": "Instead of the deployment's alert destination, while alert notifications are on in the project. The destination is write-only: it is never shown again, only whether one is set. Needs project:ManageTools.",
         "operationId": "set_alert_destination_projects__project_id__alert_destination_put",
         "parameters": [
           {
@@ -1629,7 +1792,7 @@
         "tags": [
           "projects"
         ],
-        "summary": "Send a project's finding alerts to the deployment's channels again",
+        "summary": "Send a project's finding alerts to the deployment's destination again",
         "operationId": "clear_alert_destination_projects__project_id__alert_destination_delete",
         "parameters": [
           {
@@ -1650,6 +1813,102 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ProjectResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/projects/{project_id}/alert-filters": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Which of a project's findings are alerted on",
+        "description": "Its minimum severity, categories and file paths to alert on or not, and (with LLM triage) the triage values that alert; the defaults until they are saved. Whether alerts go out at all is the project's Alert notifications switch.",
+        "operationId": "get_alert_filters_projects__project_id__alert_filters_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertFilters"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Choose which of a project's findings are alerted on",
+        "description": "Replaces all of them (422 for a regular expression that doesn't compile). Needs project:ManageTools.",
+        "operationId": "set_alert_filters_projects__project_id__alert_filters_put",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlertFilters"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertFilters"
                 }
               }
             }
@@ -4925,26 +5184,6 @@
         }
       }
     },
-    "/system/apprise-info": {
-      "get": {
-        "tags": [
-          "system"
-        ],
-        "summary": "Get Apprise alert information",
-        "description": "Get information about configured alert channels (currently Slack only)",
-        "operationId": "get_apprise_info_system_apprise_info_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          }
-        }
-      }
-    },
     "/agents": {
       "get": {
         "tags": [
@@ -7468,6 +7707,79 @@
         ],
         "title": "ActiveWorkflowDetail"
       },
+      "AlertFilters": {
+        "properties": {
+          "minimum_severity": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 0.0,
+            "title": "Minimum Severity",
+            "description": "Alert only on findings at least this severe (0-10)",
+            "default": 4
+          },
+          "category_included": {
+            "items": {
+              "type": "string",
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Category Included",
+            "description": "Alert only on these categories; empty: every category"
+          },
+          "category_excluded": {
+            "items": {
+              "type": "string",
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Category Excluded",
+            "description": "Never alert on these categories"
+          },
+          "file_path_included_regex": {
+            "items": {
+              "type": "string",
+              "maxLength": 1000,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "File Path Included Regex",
+            "description": "Alert only on files whose path one of these regular expressions matches; empty: every path"
+          },
+          "file_path_excluded_regex": {
+            "items": {
+              "type": "string",
+              "maxLength": 1000,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "File Path Excluded Regex",
+            "description": "Never alert on files whose path one of these regular expressions matches"
+          },
+          "llm_triage_values_to_alert": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "true_positive",
+                "needs_review",
+                "false_positive"
+              ]
+            },
+            "type": "array",
+            "title": "Llm Triage Values To Alert",
+            "description": "With LLM triage: alert only on findings it decided are one of these"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "AlertFilters",
+        "description": "A project's alert filters; a project that never saved any has these defaults."
+      },
       "AuthConfigResponse": {
         "properties": {
           "local_login": {
@@ -9165,6 +9477,50 @@
           "decompilers"
         ],
         "title": "DecompilersResponse"
+      },
+      "DeploymentAlertDestinationResponse": {
+        "properties": {
+          "purpose": {
+            "type": "string",
+            "enum": [
+              "alerts",
+              "feedback"
+            ],
+            "title": "Purpose",
+            "description": "alerts: finding alerts of projects without a destination of their own; feedback: file feedback"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider",
+            "description": "The provider of the destination; null when none is set"
+          },
+          "provider_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Label",
+            "description": "The provider's name, for display"
+          }
+        },
+        "type": "object",
+        "required": [
+          "purpose",
+          "provider",
+          "provider_label"
+        ],
+        "title": "DeploymentAlertDestinationResponse"
       },
       "DestinationInput": {
         "properties": {

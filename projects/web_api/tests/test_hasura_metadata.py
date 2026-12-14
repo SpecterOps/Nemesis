@@ -65,10 +65,6 @@ TABLES: dict[str, tuple[str, dict[str, Permission | tuple[Permission, ...] | Non
         "global",
         {"select": (P.ASSISTANTS_CHAT, P.SETTINGS_MANAGE), "insert": P.SETTINGS_MANAGE, "update": P.SETTINGS_MANAGE},
     ),
-    "public.alert_settings": (
-        "global",
-        {"select": P.SETTINGS_MANAGE, "insert": P.SETTINGS_MANAGE, "update": P.SETTINGS_MANAGE},
-    ),
     "public.projects": ("projects", {"select": None}),
     "public.symbol_stores": (
         "global",

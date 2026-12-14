@@ -246,17 +246,15 @@ Clicking the "Light Mode" or "Dark Mode" menu button in the bottom left will tog
 
 ## Alerting
 
-If Slack alerting is enabled (i.e., if the `APPRISE_URLS` ENV variable is set), alerts on "interesting" files (e.g., parsed credentials, Nosey Parker hits, DPAPI data discovery, etc.) will be pushed to the configured Slack webhook/channel with **Nemesis** as the bot user. These messages will contain the alert name, alert category, any additional details, a sanitized file path and a link to the [file details](#file-details) and finding details in the dashboard:
+Once a destination is set under **Settings > Alerts > Alert destinations** (Slack, Discord, Pushover, Matrix, Telegram and more), alerts on "interesting" files (e.g., parsed credentials, Nosey Parker hits, DPAPI data discovery, etc.) will be pushed to it. These messages will contain the alert name, alert category, any additional details, a sanitized file path and a link to the [file details](#file-details) and finding details in the dashboard:
 
 ![Nemesis Slack Alerting](images/nemesis-finding-slack-alert.png)
 
-See the [Apprise Wiki](https://github.com/caronc/apprise/wiki) for the string format needed for each alerting service.
-
 Alerts are sent only for projects whose **Alert notifications** switch is on (the project's **Tools** tab, off in new projects); see [Data Lifecycle](data_lifecycle.md#what-leaves-nemesis).
 
-Alerts leave through the [egress proxy](network.md#the-egress-proxy): for each service in `APPRISE_URLS`, add its host to `EGRESS_PROXY_ALERTING_ALLOW` (e.g. `hooks.slack.com`), then restart Nemesis. Email (SMTP) alerts can't go through the proxy.
+Alerts leave through the [egress proxy](network.md#the-egress-proxy): for each destination's provider, add its host to `EGRESS_PROXY_ALERTING_ALLOW` (e.g. `hooks.slack.com`), then restart Nemesis.
 
-There are more details on alert configuration, filtering, and user feedback on the [Alerting](./alerting.md) page.
+There are more details on alert destinations, filtering, and user feedback on the [Alerting](./alerting.md) page.
 
 ## Submitting Files via the API
 

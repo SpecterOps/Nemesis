@@ -11,18 +11,26 @@ from collections.abc import Callable
 from typing import Annotated
 from uuid import UUID
 
+from common.alert_filters import AlertFilters
 from common.auth.deps import require, require_any, require_in_project
 from common.auth.permissions import Permission
 from common.auth.principal import Principal
 from common.auth.roles import PROJECT, SYSTEM
-from common.project_alerts import DestinationInput, build_destination, get_project_alert_policy
+from common.project_alerts import (
+    DestinationInput,
+    Policy,
+    build_destination,
+    get_deployment_alert_policy,
+    get_project_alert_policy,
+)
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from web_api.auth import grants, groups, projects
+from web_api.auth import deployment_alerts, grants, groups, projects
 from web_api.auth.deps import CurrentPrincipal
 from web_api.auth.models import (
     CreateGrantRequest,
     CreateGroupRequest,
     CreateProjectRequest,
+    DeploymentAlertDestinationResponse,
     ExpungeProblemResponse,
     ExpungeProjectRequest,
     GrantEventResponse,
@@ -125,12 +133,75 @@ def alert_destination_options() -> list[dict]:
     return get_project_alert_policy().catalog()
 
 
-def _apprise_url(destination: DestinationInput) -> str:
-    """The Apprise URL for DESTINATION, built only from an allowed provider's template; 422 otherwise."""
+def _apprise_url(destination: DestinationInput, policy: Policy | None = None) -> str:
+    """The Apprise URL for DESTINATION, built only from the template of a provider POLICY (default: the projects')
+    allows; 422 otherwise."""
     try:
-        return build_destination(destination, get_project_alert_policy())
+        return build_destination(destination, policy or get_project_alert_policy())
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from None
+
+
+_DEPLOYMENT_ALERTS = [Depends(require(Permission.SETTINGS_MANAGE))]
+
+
+@router.get(
+    "/system/alert-destination-options",
+    tags=["system"],
+    summary="The alert providers the deployment's alerts may go to",
+    description="Every provider, each with its configuration methods, their fields and, for a self-hosted provider, "
+    "its approved servers (PROJECT_ALERT_SERVERS; one without any is left out). Needs settings:Manage.",
+    dependencies=_DEPLOYMENT_ALERTS,
+)
+def deployment_alert_destination_options() -> list[dict]:
+    return get_deployment_alert_policy().catalog()
+
+
+@router.get(
+    "/system/alert-destinations",
+    tags=["system"],
+    summary="Where the deployment's alerts go",
+    description="For finding alerts (`alerts`: those of projects without a destination of their own) and file "
+    "feedback (`feedback`: without one it goes with the alerts), the provider of the destination, or null when none is "
+    "set (no alert of that kind is sent). Destinations are write-only: only the provider is shown. Needs "
+    "settings:Manage or system:Read.",
+    response_model=list[DeploymentAlertDestinationResponse],
+    dependencies=[Depends(require_any(Permission.SETTINGS_MANAGE, Permission.SYSTEM_READ))],
+)
+def list_deployment_alert_destinations() -> list[dict]:
+    with get_db_pool().connection() as conn:
+        return deployment_alerts.list_destinations(conn)
+
+
+@router.put(
+    "/system/alert-destinations/{purpose}",
+    tags=["system"],
+    summary="Send the deployment's alerts to a destination",
+    description="`alerts` or `feedback`. Any provider may be used; allow the host it calls in the alerting egress "
+    "allowlist. The destination is write-only: it is never shown again, only its provider. Needs settings:Manage.",
+    response_model=list[DeploymentAlertDestinationResponse],
+    dependencies=_DEPLOYMENT_ALERTS,
+)
+def set_deployment_alert_destination(
+    purpose: deployment_alerts.Purpose, body: DestinationInput, principal: CurrentPrincipal
+) -> list[dict]:
+    url = _apprise_url(body, get_deployment_alert_policy())
+    with get_db_pool().connection() as conn:
+        return deployment_alerts.set_destination(conn, principal, purpose, body.provider, url)
+
+
+@router.delete(
+    "/system/alert-destinations/{purpose}",
+    tags=["system"],
+    summary="Remove a destination of the deployment's alerts",
+    description="Without an `alerts` destination no finding alert of a project without its own is sent; without a "
+    "`feedback` one, feedback goes with the alerts. Needs settings:Manage.",
+    response_model=list[DeploymentAlertDestinationResponse],
+    dependencies=_DEPLOYMENT_ALERTS,
+)
+def clear_deployment_alert_destination(purpose: deployment_alerts.Purpose, principal: CurrentPrincipal) -> list[dict]:
+    with get_db_pool().connection() as conn:
+        return deployment_alerts.set_destination(conn, principal, purpose, None, None)
 
 
 @router.get(
@@ -265,7 +336,7 @@ def set_project_tool(project_id: UUID, tool: str, body: SetToolRequest, principa
     "/projects/{project_id}/alert-destination",
     tags=["projects"],
     summary="Send a project's finding alerts to its own destination",
-    description="Instead of the deployment's alert channels, while alert notifications are on in the project. The "
+    description="Instead of the deployment's alert destination, while alert notifications are on in the project. The "
     "destination is write-only: it is never shown again, only whether one is set. Needs project:ManageTools.",
     response_model=ProjectResponse,
     dependencies=_TOOLS,
@@ -279,13 +350,41 @@ def set_alert_destination(project_id: UUID, body: DestinationInput, principal: C
 @router.delete(
     "/projects/{project_id}/alert-destination",
     tags=["projects"],
-    summary="Send a project's finding alerts to the deployment's channels again",
+    summary="Send a project's finding alerts to the deployment's destination again",
     response_model=ProjectResponse,
     dependencies=_TOOLS,
 )
 def clear_alert_destination(project_id: UUID, principal: CurrentPrincipal) -> dict:
     with get_db_pool().connection() as conn:
         return projects.set_alert_destination(conn, principal, project_id, None)
+
+
+@router.get(
+    "/projects/{project_id}/alert-filters",
+    tags=["projects"],
+    summary="Which of a project's findings are alerted on",
+    description="Its minimum severity, categories and file paths to alert on or not, and (with LLM triage) the triage "
+    "values that alert; the defaults until they are saved. Whether alerts go out at all is the project's Alert "
+    "notifications switch.",
+    response_model=AlertFilters,
+    dependencies=_VIEW,
+)
+def get_alert_filters(project_id: UUID, principal: CurrentPrincipal) -> AlertFilters:
+    with get_db_pool().connection() as conn:
+        return projects.get_alert_filters(conn, principal, project_id)
+
+
+@router.put(
+    "/projects/{project_id}/alert-filters",
+    tags=["projects"],
+    summary="Choose which of a project's findings are alerted on",
+    description="Replaces all of them (422 for a regular expression that doesn't compile). Needs project:ManageTools.",
+    response_model=AlertFilters,
+    dependencies=_TOOLS,
+)
+def set_alert_filters(project_id: UUID, body: AlertFilters, principal: CurrentPrincipal) -> AlertFilters:
+    with get_db_pool().connection() as conn:
+        return projects.set_alert_filters(conn, principal, project_id, body)
 
 
 # --- a project's grants --------------------------------------------------------------------------------------

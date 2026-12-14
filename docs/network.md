@@ -38,10 +38,10 @@ sidecar refuses every other caller's certificate:
 | web-api | file-enrichment, document-conversion, titus-scanner, dotnet-service, decompiler-service, agents: only the project key route (`/internal/object-keys`); housekeeping: only `/internal/projects/expunge` |
 | file-enrichment, decompiler-service | web-api; housekeeping: only `/internal/projects/expunge` |
 | document-conversion | housekeeping: only `/internal/projects/expunge` |
-| alerting, housekeeping | web-api |
+| housekeeping | web-api |
 | agents | web-api, alerting; housekeeping: only `/internal/projects/expunge` |
 | gotenberg | web-api, file-enrichment, document-conversion |
-| titus-scanner, dotnet-service | no app |
+| alerting, titus-scanner, dotnet-service | no app |
 
 (`infra/dapr/configuration/`; Helm builds its configurations and the sidecars' NetworkPolicies from one list,
 `nemesis.daprInvokeCallers`.) The workflow access policy (`infra/dapr/components/workflow_access.yaml`;
@@ -87,7 +87,7 @@ Seven roles may use the proxy. Each client logs in as its own role:
 | Role | Used by | Allowed by default |
 |------|---------|--------------------|
 | `llm` | LiteLLM (model providers) | nothing |
-| `alerting` | alerting (Apprise notifications) | nothing |
+| `alerting` | alerting (alert destinations) | nothing |
 | `titus` | Titus secret validation (only with `ENABLE_VALIDATION=true`) | nothing |
 | `symbols` | decompiler-service (PDBs from symbol stores) | `msdl.microsoft.com` and its Azure blob download shards, exactly those that exist (a regex: `vsblobprodscussu1shard1`-`24`, `vsblobprodscussu5shard1`-`90`); Microsoft's public store is enabled by default. With `nemesis start` and `[symbols]` stores: their hosts |
 | `sso` | web-api (the single sign-on provider: its metadata, signing keys and token endpoint; only with `OIDC_ISSUER_URL` set) | nothing |
@@ -126,8 +126,7 @@ Nothing reaches a new destination until its host is on the right list. When you:
 | Change | Also update (`.env` or `nemesis.toml`'s `[egress]` / Helm values) | Example |
 |---|---|---|
 | Add or switch an LLM provider or region (LiteLLM config or UI) | `EGRESS_PROXY_LLM_ALLOW` / `egressProxy.allow.llm` | `api.openai.com`, `bedrock-runtime.us-west-2.amazonaws.com` |
-| Add or change an `APPRISE_URLS` entry | `EGRESS_PROXY_ALERTING_ALLOW` / `egressProxy.allow.alerting` | `hooks.slack.com` |
-| Enable a [project alert provider](alerting.md#examples-for-supported-providers) | `EGRESS_PROXY_ALERTING_ALLOW` / `egressProxy.allow.alerting` | `hooks.slack.com,discord.com` |
+| Set the deployment's [alert destinations](alerting.md#enabling-alerting) (Settings > Alerts) or enable a [project alert provider](alerting.md#examples-for-supported-providers) | `EGRESS_PROXY_ALERTING_ALLOW` / `egressProxy.allow.alerting` | `hooks.slack.com,discord.com` |
 | Turn on Titus secret validation (`ENABLE_VALIDATION=true`) | `EGRESS_PROXY_TITUS_ALLOW` / `egressProxy.allow.titus` | `api.github.com,slack.com` |
 | Enable or add a symbol store (Settings page, `SYMBOL_STORES` or `[symbols]`) | `EGRESS_PROXY_SYMBOLS_ALLOW` / `egressProxy.allow.symbols` | `symbols.corp.example` plus any host it redirects downloads to |
 | Turn on single sign-on or change its provider (`OIDC_ISSUER_URL` or `[sso]`) | `EGRESS_PROXY_SSO_ALLOW` / `egressProxy.allow.sso` | `login.microsoftonline.com` |
@@ -175,9 +174,9 @@ Things to know:
 
 - LiteLLM stays unhealthy (and the agents wait for it) until its provider's host is allowed. The default model needs
   `bedrock-runtime.us-east-1.amazonaws.com`.
-- Nemesis doesn't derive the lists from the LiteLLM models or `APPRISE_URLS`: add each host yourself.
-- Common Apprise hosts: Slack `hooks.slack.com` (bot tokens: `slack.com`), Discord `discord.com`, Teams
-  `*.webhook.office.com`, Telegram `api.telegram.org`; self-hosted services: their host name.
+- Nemesis doesn't derive the lists from the LiteLLM models or the alert destinations: add each host yourself.
+- Alert provider hosts: Slack `hooks.slack.com` (OAuth tokens: `slack.com`), Discord `discord.com`, Telegram
+  `api.telegram.org` ([all of them](alerting.md#examples-for-supported-providers)); self-hosted services: their host name.
 - Email alerts (`mailto://`, SMTP) don't work: SMTP can't go through an HTTP proxy.
 
 ### Seeing what was blocked

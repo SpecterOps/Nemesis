@@ -390,6 +390,13 @@ def get_project_alert_policy() -> Policy:
     return Policy(parse_providers(settings.project_alert_providers), parse_servers(settings.project_alert_servers))
 
 
+@lru_cache(maxsize=1)
+def get_deployment_alert_policy() -> Policy:
+    """Where the deployment's own alerts may go (Settings > Alerts): every provider, a self-hosted one at the servers
+    PROJECT_ALERT_SERVERS names."""
+    return Policy(tuple(PROVIDERS), get_project_alert_policy().servers)
+
+
 class DestinationInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     provider: str
@@ -414,10 +421,10 @@ def render(template: str, values: dict[str, str], server: str) -> str:
 def build_destination(destination: DestinationInput, policy: Policy) -> str:
     provider = destination.provider
     if provider not in policy.providers:
-        raise ValueError("Project alert provider is disabled or unsupported")
+        raise ValueError("This alert provider is disabled or unsupported")
     mode = MODES[provider].get(destination.mode)
     if mode is None:
-        raise ValueError("Invalid project alert mode")
+        raise ValueError("Invalid configuration method for this alert provider")
     if provider in SERVER_PROVIDERS:
         server = policy.servers.get(provider, {}).get(destination.server or "")
         if not server:

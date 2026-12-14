@@ -14,7 +14,8 @@ import ToolSections from './ToolSections';
 /**
  * The tools of a project, switched on and off here with project:ManageTools (MANAGE). A tool is usable only while it
  * is on in the project and for the deployment; off, its data is hidden from everyone in the project (it is kept).
- * Each is a card, and where its finding alerts go a card after them, which can switch Alert notifications too.
+ * Each is a card; after them its Alerts card: where its finding alerts go (which can switch Alert notifications too),
+ * and while they are on, which of its findings are alerted on.
  * @param {{ project: import('@/utils/projectLifecycle').Project, manage: boolean, onChanged: () => Promise<void> }} props
  */
 const ProjectTools = ({ project, manage, onChanged }) => {

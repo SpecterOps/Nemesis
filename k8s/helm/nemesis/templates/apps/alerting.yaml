@@ -49,8 +49,6 @@ spec:
               value: {{ join "," .Values.alerting.env.projectProviders | quote }}
             - name: PROJECT_ALERT_SERVERS
               value: {{ .Values.alerting.env.projectServers | toJson | quote }}
-            - name: APPRISE_URLS
-              value: {{ .Values.alerting.env.appriseUrls | quote }}
             # Notifications go out through the egress proxy (role alerting: egressProxy.allow.alerting)
             {{- include "nemesis.egressProxyEnv" (dict "context" . "role" "alerting") | nindent 12 }}
             # The database, as nemesis_alerting: only the alerting schema's functions (alerting/database.py)

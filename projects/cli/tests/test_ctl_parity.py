@@ -425,7 +425,9 @@ def test_both_keep_a_set_credential(tmp_path, stub_path):
         assert (tmp_path / impl / ".env").stat().st_mode & 0o777 == 0o600
 
 
-@pytest.mark.parametrize("name", ["LOG_LEVEL", "NEMESIS_USER", "APPRISE_URLS", "POSTGRES_HOST", "TIKA_USE_OCR"])
+@pytest.mark.parametrize(
+    "name", ["LOG_LEVEL", "NEMESIS_USER", "PROJECT_ALERT_PROVIDERS", "POSTGRES_HOST", "TIKA_USE_OCR"]
+)
 def test_a_setting_missing_from_dotenv_stops_the_script_not_the_cli(tmp_path, stub_path, name):
     """No hidden defaults: a setting env.example lists but .env lacks stops the script before any docker call; the
     CLI takes every setting from nemesis.toml (whose defaults list them all), not .env."""

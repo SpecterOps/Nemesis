@@ -86,7 +86,7 @@ _PROJECT_DATA = (
 )
 
 # What stays of a project: its row, the record of its deletion, who had access (grants and their history), its
-# tool switches and where its finding alerts go
+# tool switches, where its finding alerts go and which findings are alerted on
 _SHELL = (
     "projects",
     "project_expunge_runs",
@@ -94,6 +94,7 @@ _SHELL = (
     "auth.grant_events",
     "auth.project_tools",
     "auth.project_alert_destinations",
+    "auth.project_alert_settings",
 )
 
 _GLOBAL = (
@@ -105,7 +106,7 @@ _GLOBAL = (
     "agent_definitions",
     "agent_spend",
     "agent_global_pause",
-    "alert_settings",
+    "auth.deployment_alert_destinations",
     "symbol_stores",
     # Dapr's own tables. dapr_state holds workflow state, which does contain project data: it is declared as a store
     # (STORES, workflow state), found by the project's ID in its keys.

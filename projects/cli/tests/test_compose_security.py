@@ -141,7 +141,7 @@ INVOKE_CALLERS = {
     "titus-scanner": set(),
     "dotnet-service": set(),
     "decompiler-service": {"web-api", "housekeeping"},
-    "alerting": {"web-api"},
+    "alerting": set(),
     "housekeeping": {"web-api"},
     "gotenberg": {"web-api", "file-enrichment", "document-conversion"},
     "agents": {"web-api", "alerting", "housekeeping"},
@@ -390,7 +390,7 @@ def test_every_required_setting_has_a_value_in_env_example():
     assert {"LOG_LEVEL", "ENRICHMENT_MAX_PARALLEL_WORKFLOWS", "DOCUMENTCONVERSION_MAX_PARALLEL_WORKFLOWS"} <= set(
         required
     )
-    assert required["APPRISE_URLS"] is False  # may be empty
+    assert required["PROJECT_ALERT_PROVIDERS"] is False  # may be empty
 
 
 def test_the_chatbot_reads_as_its_caller_through_nemesis_api_not_a_role_of_its_own():

@@ -740,25 +740,6 @@ CREATE TABLE IF NOT EXISTS agent_prompts (
 
 
 -----------------------
--- Alert Settings
------------------------
-CREATE TABLE IF NOT EXISTS alert_settings (
-    id INTEGER PRIMARY KEY DEFAULT 1,
-    alerting_enabled BOOLEAN NOT NULL DEFAULT true,
-    minimum_severity INTEGER NOT NULL DEFAULT 4 CHECK (minimum_severity >= 0 AND minimum_severity <= 10),
-    category_excluded TEXT[] DEFAULT '{}',
-    category_included TEXT[] DEFAULT '{}',
-    file_path_excluded_regex TEXT[] DEFAULT '{}',
-    file_path_included_regex TEXT[] DEFAULT '{}',
-    llm_triage_values_to_alert TEXT[] DEFAULT '{"true_positive"}',
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT single_row_check CHECK (id = 1)
-);
-INSERT INTO alert_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
-
-
------------------------
 -- Symbol stores (PDB symbol servers, SYMSRV layout) the decompiler service queries, one row each, lowest
 -- priority first. Seeded by name from SYMBOL_STORES at decompiler service start; edited on the Settings page.
 -- auth_secret is write-only for the UI (not selectable by the operator role, see Hasura metadata).
@@ -972,11 +953,6 @@ CREATE OR REPLACE TRIGGER update_agent_prompts_updated_at
 
 CREATE OR REPLACE TRIGGER update_agent_definitions_updated_at
     BEFORE UPDATE ON agent_definitions
-    FOR EACH ROW
-    EXECUTE FUNCTION update_updated_at_column();
-
-CREATE OR REPLACE TRIGGER update_alert_settings_updated_at
-    BEFORE UPDATE ON alert_settings
     FOR EACH ROW
     EXECUTE FUNCTION update_updated_at_column();
 
@@ -1841,7 +1817,7 @@ CREATE TABLE IF NOT EXISTS auth.project_tools (
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (project_id, tool)
 );
--- Where a project's finding alerts go instead of the deployment's channels: an Apprise URL built by web-api from an
+-- Where a project's finding alerts go instead of the deployment's destination: an Apprise URL built by web-api from an
 -- allowed provider (common.project_alerts). Write-only: it holds the provider's credentials, so no API role reads
 -- it; web-api writes it and the alerting service reads it, both as the owner.
 CREATE TABLE IF NOT EXISTS auth.project_alert_destinations (
@@ -1859,6 +1835,30 @@ END $$;
 DROP TRIGGER IF EXISTS drop_alert_destination ON projects;
 CREATE TRIGGER drop_alert_destination AFTER UPDATE OF state ON projects
     FOR EACH ROW WHEN (NEW.state <> 'active') EXECUTE FUNCTION auth.drop_alert_destination();
+-- Which of a project's findings are alerted on (its Tools tab; common.alert_filters.AlertFilters): no row, the
+-- defaults. web-api writes it and the alerting service reads it, both as the owner.
+CREATE TABLE IF NOT EXISTS auth.project_alert_settings (
+    project_id UUID NOT NULL PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    minimum_severity INTEGER NOT NULL DEFAULT 4 CHECK (minimum_severity BETWEEN 0 AND 10),
+    category_included TEXT[] NOT NULL DEFAULT '{}',
+    category_excluded TEXT[] NOT NULL DEFAULT '{}',
+    file_path_included_regex TEXT[] NOT NULL DEFAULT '{}',
+    file_path_excluded_regex TEXT[] NOT NULL DEFAULT '{}',
+    llm_triage_values_to_alert TEXT[] NOT NULL DEFAULT '{true_positive}'
+        CHECK (llm_triage_values_to_alert <@ ARRAY['true_positive', 'needs_review', 'false_positive']),
+    updated_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+-- Where the deployment's alerts go (Settings > Alerts): 'alerts' takes the finding alerts of projects without a
+-- destination of their own, 'feedback' the file feedback (without one, feedback goes with the alerts). An Apprise URL
+-- built by web-api like a project's, and write-only like it: no API role reads it; PROVIDER is shown.
+CREATE TABLE IF NOT EXISTS auth.deployment_alert_destinations (
+    purpose TEXT NOT NULL PRIMARY KEY CHECK (purpose IN ('alerts', 'feedback')),
+    provider TEXT NOT NULL CHECK (length(provider) BETWEEN 1 AND 32),
+    apprise_url TEXT NOT NULL CHECK (length(apprise_url) BETWEEN 1 AND 8192),
+    updated_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 
 -- Row filters compare a table's project with the caller's projects
 CREATE INDEX IF NOT EXISTS idx_files_project ON files (project_id);
@@ -2274,20 +2274,26 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
     SELECT pr.name FROM projects pr WHERE pr.id = p AND alerting.alerts_on(p)
 $$;
 
--- The Apprise URL project P's finding alerts go to instead of the deployment's channels; NULL when it has none
+-- The Apprise URL project P's finding alerts go to instead of the deployment's destination; NULL when it has none
 CREATE OR REPLACE FUNCTION alerting.alert_destination(p uuid) RETURNS text
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
     SELECT d.apprise_url FROM auth.project_alert_destinations d WHERE d.project_id = p
 $$;
 
--- The alert settings (the Settings page's filters)
-CREATE OR REPLACE FUNCTION alerting.alert_settings()
-RETURNS TABLE (alerting_enabled boolean, minimum_severity integer, category_excluded text[], category_included text[],
+-- The Apprise URL the deployment's alerts of PURPOSE ('alerts' or 'feedback') go to; NULL when none is set
+CREATE OR REPLACE FUNCTION alerting.deployment_destination(purpose text) RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+    SELECT d.apprise_url FROM auth.deployment_alert_destinations d WHERE d.purpose = deployment_destination.purpose
+$$;
+
+-- Which of project P's findings are alerted on (its Tools tab); no row when it keeps the defaults
+CREATE OR REPLACE FUNCTION alerting.alert_settings(p uuid)
+RETURNS TABLE (minimum_severity integer, category_excluded text[], category_included text[],
                file_path_excluded_regex text[], file_path_included_regex text[], llm_triage_values_to_alert text[])
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
-    SELECT s.alerting_enabled, s.minimum_severity, s.category_excluded, s.category_included,
-           s.file_path_excluded_regex, s.file_path_included_regex, s.llm_triage_values_to_alert
-    FROM alert_settings s WHERE s.id = 1
+    SELECT s.minimum_severity, s.category_excluded, s.category_included, s.file_path_excluded_regex,
+           s.file_path_included_regex, s.llm_triage_values_to_alert
+    FROM auth.project_alert_settings s WHERE s.project_id = p
 $$;
 
 -- File feedback not alerted on yet, oldest first, at most MAX_ROWS

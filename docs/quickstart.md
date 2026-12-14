@@ -45,11 +45,11 @@ Some Nemesis enrichments allow for (or require) configuration. See the [enrichme
 
 **NOTE:** Nemesis keeps files in its bundled SeaweedFS by default. To use an external S3-compatible store instead (AWS S3, MinIO, Ceph, R2, ...), set `STORAGE_BACKEND="s3"`, its `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET` (which must already exist) and its keys (`S3_ACCESS_KEY`, `S3_SECRET_KEY`) in `.env`, on a fresh deployment. See the "Object storage" section of `env.example`. The store must support SSE-C (keys supplied by the client: Nemesis encrypts each project's files with its own key); AWS S3 accepts them only over HTTPS.
 
-**NOTE:** `NEMESIS_URL` is used to construct the appropriate absolute hyperlinks for findings and Apprise alerts. It does not affect the hosting of Nemesis itself. If using a hostname, a FQDN is preferred.
+**NOTE:** `NEMESIS_URL` is used to construct the appropriate absolute hyperlinks for findings and alerts. It does not affect the hosting of Nemesis itself. If using a hostname, a FQDN is preferred.
 
-**NOTE:** for `APPRISE_URLs` to route user feedback to a specific channel use `?tag=feedback` as shown in the example .env file. Otherwise stock alerts will go to the first URL listed. See the [Alerting](./usage_guide.md#alerting) section of the Usage Guide for more information.
+**NOTE:** where alerts go (Slack, Discord, ...) is set after the start, under **Settings > Alerts** in the web interface. See [Alerting](./alerting.md#enabling-alerting).
 
-**NOTE:** Nemesis reaches the internet only through its [egress proxy](network.md#the-egress-proxy), which allows nothing for alerts or LLM providers by default. When you set `APPRISE_URLS`, add each notification service's host to `EGRESS_PROXY_ALERTING_ALLOW` (e.g. `hooks.slack.com`); with `--llm`, add your model provider's host to `EGRESS_PROXY_LLM_ALLOW` (the default Bedrock model needs `bedrock-runtime.us-east-1.amazonaws.com`). See [what to update when you change something that reaches the internet](network.md#when-you-change-something-that-reaches-the-internet).
+**NOTE:** Nemesis reaches the internet only through its [egress proxy](network.md#the-egress-proxy), which allows nothing for alerts or LLM providers by default. For alerts, add the host of each destination's provider to `EGRESS_PROXY_ALERTING_ALLOW` (e.g. `hooks.slack.com`); with `--llm`, add your model provider's host to `EGRESS_PROXY_LLM_ALLOW` (the default Bedrock model needs `bedrock-runtime.us-east-1.amazonaws.com`). See [what to update when you change something that reaches the internet](network.md#when-you-change-something-that-reaches-the-internet).
 
 **NOTE:** On the first start, `nemesis-ctl.sh` creates a self-signed TLS certificate for this deployment in `./infra/traefik/certs/` (no certificate ships with Nemesis). To use your own, put it there as `server.crt` and `server.key` before launching Nemesis; it is never replaced.
 

@@ -4,22 +4,23 @@ A microservice for the Nemesis platform that handles alert notifications through
 
 ## Purpose
 
-This service processes alert events from the Nemesis platform and delivers notifications to configured external services like Slack, Discord, email, webhooks, and other notification platforms supported by Apprise.
+This service processes alert events from the Nemesis platform and delivers notifications to the destinations set in the web interface: the deployment's (Settings > Alerts: finding alerts and file feedback) and each project's own. Supported providers: Slack, Discord, Pushover, Matrix, Mattermost, Signal, Telegram, Gotify and WhatsApp (`libs/common/common/project_alerts.py`).
 
 ## Features
 
-- Multi-channel notification support via Apprise
+- Notifications via Apprise, each in a one-shot worker that may reach only its destination's host, through the egress proxy
 - Rate limiting with configurable concurrent alert processing
 - Automatic retry logic with exponential backoff
 - File feedback and LLM triage results read from the database every few seconds
-- Support for tagged notifications to specific channels
-- Health monitoring and test endpoints
+- File feedback to its own destination, or with the finding alerts
+- Health monitoring endpoint
 
 ## Configuration
 
 The service is configured using environment variables:
 
-- `APPRISE_URLS`: Comma-separated list of Apprise notification URLs with optional tags
+- `PROJECT_ALERT_PROVIDERS`, `PROJECT_ALERT_SERVERS`: the providers projects may use, and the named servers of
+  self-hosted providers (for the deployment's destinations too)
 - `MAX_CONCURRENT_ALERTS`: Maximum number of concurrent alert processing (default: 10)
 - `MAX_ALERT_RETRIES`: Number of retry attempts for failed alerts (default: 5)
 - `RETRY_DELAY_SECONDS`: Delay between retry attempts (default: 30)
@@ -31,8 +32,9 @@ The service is configured using environment variables:
 
 The service holds no Dapr secret, no Hasura admin secret and not the database owner's password. It logs in as
 `nemesis_alerting`, a role granted no table: it may only call the functions of the `alerting` schema
-(`infra/postgres/01-schema.sql`, "THE ALERTING SERVICE"), which hand it what an alert says (the alert settings, file
-feedback, LLM triage results, a project's name and alert destination) of the projects whose alerts are on.
+(`infra/postgres/01-schema.sql`, "THE ALERTING SERVICE"), which hand it what an alert says (a project's alert filters, file
+feedback, LLM triage results, a project's name and alert destination, the deployment's alert destinations) of the
+projects whose alerts are on.
 
 ## Alert Sources
 
@@ -44,14 +46,3 @@ feedback, LLM triage results, a project's name and alert destination) of the pro
 ## Endpoints
 
 - `GET /healthz`: Health check endpoint for Docker healthcheck
-- `POST /test/alert`: Test endpoint for sending sample alerts
-
-## Notification Channels
-
-Supports all Apprise-compatible services including:
-- Slack
-- Discord
-- Microsoft Teams
-- Email (SMTP)
-- Webhooks
-- And many more...
