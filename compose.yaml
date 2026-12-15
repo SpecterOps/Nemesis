@@ -1169,6 +1169,7 @@ services:
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set}
       S3_SECRET_KEY: ${S3_SECRET_KEY:?S3_SECRET_KEY must be set}
       S3_BUCKET: ${S3_BUCKET:?S3_BUCKET must be set}
+      SEAWEEDFS_BUCKET_RETRY_INTERVAL: "0.5"
     volumes:
       - seaweedfs_data:/data
       - ./infra/seaweedfs/entrypoint.sh:/entrypoint.sh:ro
@@ -1182,6 +1183,8 @@ services:
     healthcheck:
       # Healthy once S3 answers and the entrypoint has created the bucket
       test: ["CMD-SHELL", "test -f /tmp/bucket-ready && wget -q --spider http://127.0.0.1:8333/status"]
+      start_period: 30s
+      start_interval: 1s
       interval: 30s
       timeout: 20s
       retries: 3

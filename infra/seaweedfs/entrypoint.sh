@@ -63,7 +63,7 @@ rm -f /tmp/bucket-ready
 (
   until weed_shell s3.bucket.list | awk -v bucket="$S3_BUCKET" '$1 == bucket { found = 1 } END { exit !found }'; do
     weed_shell "s3.bucket.create -name $S3_BUCKET" >/dev/null || true
-    sleep 2
+    sleep "${SEAWEEDFS_BUCKET_RETRY_INTERVAL:-2}"
   done
   touch /tmp/bucket-ready
   echo "Bucket $S3_BUCKET is ready"

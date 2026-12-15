@@ -673,6 +673,16 @@ def test_the_bundled_store_is_behind_its_profile():
 
 
 @pytest.mark.skipif(DOCKER is None, reason="docker unavailable")
+def test_the_bundled_store_probes_faster_during_startup(tmp_path):
+    service = _resolved(tmp_path, "-f", "compose.yaml")["services"]["seaweedfs"]
+    assert service["environment"]["SEAWEEDFS_BUCKET_RETRY_INTERVAL"] == "0.5"
+    healthcheck = service["healthcheck"]
+    assert healthcheck["start_period"] == "30s"
+    assert healthcheck["start_interval"] == "1s"
+    assert healthcheck["interval"] == "30s"
+
+
+@pytest.mark.skipif(DOCKER is None, reason="docker unavailable")
 def test_an_external_store_runs_no_seaweedfs(tmp_path):
     """STORAGE_BACKEND=s3: the start scripts leave the seaweedfs profile off; compose still resolves (the
     dependencies on seaweedfs are optional)."""
