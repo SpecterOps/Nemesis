@@ -706,6 +706,50 @@ def test_the_manageability_check_reads_every_grant_not_revoked_or_ended():
     assert "g.group_id IN (SELECT m.group_id FROM auth.group_members m WHERE m.user_id = u.id)" in reached
 
 
+def test_accounts_say_what_the_caller_may_do_with_them():
+    """manageable judges every grant not revoked or ended (as _manageable); a token needs a service account no agent
+    acts as, within the caller's system permissions now and their project access."""
+    caller = make_principal(Permission.USERS_MANAGE, Permission.TOKENS_MANAGE, Permission.FILES_LIST, projects=(ALPHA,))
+    svc_ok, svc_beyond, agent, scheduled = (UUID(int=n) for n in (1, 2, 3, 4))
+    rows = [
+        user_row(),  # a person within the caller's permissions
+        user_row(user_id=svc_ok, username="ci", kind="service"),
+        user_row(user_id=svc_beyond, username="sync", kind="service"),
+        user_row(user_id=agent, username="Triage-Agent", kind="service"),
+        user_row(user_id=scheduled, username="eve", reached=("tokens:Manage", "system:Reset")),
+    ]
+    users = [service._user_row(row) for row in rows]
+    conn, pool = conn_for(
+        [
+            [("triage-agent",)],
+            [(svc_ok, ALPHA, "files:List"), (svc_beyond, ALPHA, "files:Upload")],
+        ]
+    )
+    result = {u["username"]: u for u in service.accounts_for(conn, caller, users)}
+    assert {name: u["manageable"] for name, u in result.items()} == {
+        "bob": True, "ci": True, "sync": True, "Triage-Agent": True, "eve": False,
+    }  # fmt: skip
+    assert {name: u["agent_account"] for name, u in result.items()} == {
+        "bob": False, "ci": False, "sync": False, "Triage-Agent": True, "eve": False,
+    }  # fmt: skip
+    assert {name: u["token_creatable"] for name, u in result.items()} == {
+        "bob": False, "ci": True, "sync": False, "Triage-Agent": False, "eve": False,
+    }  # fmt: skip
+    assert pool.executed[1][1] == ([svc_ok, svc_beyond, agent],)
+    # A service account holding a system permission the caller doesn't hold now takes no token from them
+    beyond = service._user_row(user_row(user_id=svc_ok, username="ci", kind="service", permissions=("system:Reset",)))
+    conn, _pool = conn_for([[], []])
+    (only,) = service.accounts_for(conn, caller, [beyond])
+    assert only["token_creatable"] is False and only["manageable"] is False
+
+
+def test_accounts_without_service_accounts_read_no_project_access():
+    conn, pool = conn_for([[]])
+    (bob,) = service.accounts_for(conn, ADMIN, [service._user_row(user_row())])
+    assert bob["manageable"] is True and bob["token_creatable"] is False
+    assert len(pool.executed) == 1
+
+
 def test_an_account_within_the_callers_permissions_is_theirs_to_manage():
     caller = make_principal(Permission.USERS_MANAGE, Permission.TOKENS_MANAGE)
     conn, _pool = conn_for([[user_row(reached=("tokens:Manage",))], [], [], [], [], []])

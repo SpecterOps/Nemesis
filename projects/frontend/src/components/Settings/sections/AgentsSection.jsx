@@ -7,6 +7,7 @@ import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useUser } from '@/contexts/UserContext';
 import { apiFetch, apiJson } from '@/utils/api';
 import { reportFailure } from '@/utils/failure';
+import { operationsLink } from '@/utils/operations';
 
 import { AgentDefinitionCard, DefinitionEditor } from '../AgentDefinitions';
 import { NEW_AGENT_TEXT, pauseBanner } from '../agentSettings.js';
@@ -23,11 +24,10 @@ import { NEW_AGENT_TEXT, pauseBanner } from '../agentSettings.js';
 const CHATBOT = 'chatbot';
 
 /**
- * The chatbot's system prompt, with an editor for those who may change settings. (The other agents' prompts are
+ * The chatbot's system prompt and its editor, for those who may change settings. (The other agents' prompts are
  * part of their definitions, edited above.)
- * @param {{ editable: boolean }} props
  */
-const ChatbotPromptCard = ({ editable }) => {
+const ChatbotPromptCard = () => {
   const [editing, setEditing] = useState(false);
   const [prompt, setPrompt] = useState('');
   const [saving, setSaving] = useState(false);
@@ -141,9 +141,7 @@ const ChatbotPromptCard = ({ editable }) => {
           <h4 className="text-sm font-semibold text-gray-900 dark:text-gray-100">Chatbot prompt</h4>
           <p className="text-xs text-gray-500 dark:text-gray-400">The system prompt of the chatbot</p>
         </div>
-        {editable && (
-          <Button size="sm" kind="primary" disabled={editing || loading || saving} onClick={() => void edit()}>Edit</Button>
-        )}
+        <Button size="sm" kind="primary" disabled={editing || loading || saving} onClick={() => void edit()}>Edit</Button>
       </div>
       {error && <ErrorNotice message={error.message} details={error.details} onDismiss={() => setError(null)} />}
       {editing && (
@@ -224,13 +222,16 @@ export const GlobalPauseControl = ({ pause, canManage, onChanged }) => {
 };
 
 // The AI agents: their definitions and status (listed for those who can run them in the active project or manage the
-// settings), edited with settings:Manage, the global pause, and what the LLM has cost (system:Read)
+// settings), edited with settings:Manage, the global pause, the chatbot's prompt (settings:Manage), and what the LLM
+// has cost (system:Read), with links to the LLM tools (system:Operate)
 const AgentsSection = () => {
   const { canAny, canSystem } = useUser();
   const canManage = canSystem('settings:Manage');
   const canRun = canAny('assistants:RunAnalysis', 'assistants:RunTriage');
   const canListAgents = canManage || canRun;
   const canReadSystem = canSystem('system:Read');
+  // The LiteLLM and Phoenix links open tools behind the operations proxy
+  const canOperate = canSystem('system:Operate');
 
   const [views, setViews] = useState(/** @type {DefinitionView[]} */ ([]));
   const [loading, setLoading] = useState(canListAgents);
@@ -375,9 +376,11 @@ const AgentsSection = () => {
         )}
       </Panel>
 
-      <Panel icon={Bot} title="Chatbot" description="The chatbot's prompt is edited here; the agents' prompts are part of their definitions above">
-        <ChatbotPromptCard editable={canManage} />
-      </Panel>
+      {canManage && (
+        <Panel icon={Bot} title="Chatbot" description="The chatbot's prompt is edited here; the agents' prompts are part of their definitions above">
+          <ChatbotPromptCard />
+        </Panel>
+      )}
 
       {canReadSystem && (
         <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm border border-gray-200 dark:border-gray-700 p-4">
@@ -425,29 +428,33 @@ const AgentsSection = () => {
                 </div>
               </div>
 
-              {/* Detailed tracking links */}
-              <div className="mt-4 pt-4 border-t border-gray-200 dark:border-gray-700">
-                <div className="text-sm text-gray-600 dark:text-gray-400 text-center">
-                  For detailed tracking, visit{' '}
-                  <a
-                    href="/llm/"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 underline"
-                  >
-                    LiteLLM Dashboard
-                  </a>
-                  {' '}or{' '}
-                  <a
-                    href="/phoenix/"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 underline"
-                  >
-                    Phoenix Tracing
-                  </a>
+              {/* Detailed tracking: the LLM tools are behind the operations proxy (system:Operate) */}
+              {canOperate && (
+                <div className="mt-4 pt-4 border-t border-gray-200 dark:border-gray-700">
+                  <div className="text-sm text-gray-600 dark:text-gray-400 text-center">
+                    For detailed tracking, visit{' '}
+                    {/* eslint-disable-next-line react/jsx-no-target-blank -- same-origin link: the referrer is wanted (operationsLink) */}
+                    <a
+                      href={operationsLink('/llm/sso/key/generate')}
+                      target="_blank"
+                      rel="noopener"
+                      className="text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 underline"
+                    >
+                      LiteLLM Dashboard
+                    </a>
+                    {' '}or{' '}
+                    {/* eslint-disable-next-line react/jsx-no-target-blank -- same-origin link: the referrer is wanted (operationsLink) */}
+                    <a
+                      href={operationsLink('/phoenix/')}
+                      target="_blank"
+                      rel="noopener"
+                      className="text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 underline"
+                    >
+                      Phoenix Tracing
+                    </a>
+                  </div>
                 </div>
-              </div>
+              )}
             </>
           ) : spendError ? (
             <ErrorNotice message={spendError.message} details={spendError.details} />

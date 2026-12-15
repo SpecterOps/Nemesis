@@ -12,7 +12,7 @@ import ToolSections from './ToolSections';
 /** @typedef {import('./access').WorkspaceInfo} WorkspaceInfo */
 
 /**
- * The tools of a project, switched on and off here with project:ManageTools (MANAGE). A tool is usable only while it
+ * The tools of a project, switched on and off here with project:ManageTools (MANAGE; without it, each says On or Off). A tool is usable only while it
  * is on in the project and for the deployment; off, its data is hidden from everyone in the project (it is kept).
  * Each is a card; after them its Alerts card: where its finding alerts go (which can switch Alert notifications too),
  * and while they are on, which of its findings are alerted on.
@@ -46,7 +46,7 @@ const ProjectTools = ({ project, manage, onChanged }) => {
       <Panel id="project-tools" title="Tools" icon={Wrench} description="What can be used in the project, and what may send its data outside Nemesis.">
         {failure && <ErrorNotice message={failure.message} details={failure.details} />}
         <ToolSections
-          workspaces={sections} disabled={!manage || action.busy}
+          workspaces={sections} readOnly={!manage} disabled={action.busy}
           checked={(t) => switches.get(t.name)?.enabled ?? false} onToggle={(t, on) => void set(t, on)}
         />
         <p className="text-xs text-gray-500 dark:text-gray-400">

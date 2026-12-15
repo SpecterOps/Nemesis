@@ -27,6 +27,7 @@ vi.mock('@/contexts/UserContext', () => ({
     ],
     projectId: me.active,
     setProjectId,
+    userId: 'u-me',
   }),
 }));
 
@@ -399,7 +400,11 @@ describe('a project\'s details', () => {
     serve([project({ permissions: ['project:View'] })], undefined, { '/api/projects/id-alpha/tools': tools, '/api/workspaces': CATALOGUE });
     render(<ProjectsTab />);
     await openDetails();
-    assert.equal(/** @type {HTMLInputElement} */ (await screen.findByRole('checkbox', { name: /Files/ })).disabled, true);
+    // Each tool says whether it is on, with no switch, greyed or not
+    const section = await screen.findByRole('region', { name: 'File Triage' });
+    await within(section).findByText('Files');
+    within(section).getByText('On');
+    assert.equal(within(section).queryByRole('checkbox'), null);
   });
 });
 
@@ -538,6 +543,18 @@ describe('creating a project', () => {
     await screen.findByRole('option', { name: 'Lee (lee)' });
     const paths = vi.mocked(apiJson).mock.calls.map(([path]) => path);
     assert.ok(!paths.includes('/api/users'));
+  });
+
+  it('leaves the user out of the first Lead choices: the server refuses naming oneself', async () => {
+    const people = [
+      { id: 'u1', username: 'lee', display_name: 'Lee', kind: 'user', roles: ['Operator'], disabled: false },
+      { id: 'u-me', username: 'me', display_name: 'Me', kind: 'user', roles: ['Project manager'], disabled: false },
+    ];
+    serve([], undefined, { '/api/people': people });
+    render(<ProjectsTab />);
+    await addProject();
+    await screen.findByRole('option', { name: 'Lee (lee)' });
+    assert.equal(screen.queryByRole('option', { name: 'Me (me)' }), null);
   });
 
   it('says the project was created, and who must give access when the creator has none', async () => {
@@ -766,6 +783,41 @@ describe('changing the dates', () => {
     });
     assert.equal(over(), null);
     await waitFor(() => assert.equal(reloadProjects.mock.calls.length, 1));
+  });
+
+  it('changes the description', async () => {
+    serve([project()]);
+    const form = await open();
+    assert.equal(/** @type {HTMLInputElement} */ (within(form).getByLabelText('Description')).value, 'First');
+    fill('Description', ' Client network ', form);
+    await save(form);
+    await waitFor(() => assert.equal(sent.length, 1));
+    assert.deepEqual(sent[0].body, { description: 'Client network' });
+  });
+
+  it("refuses, without project:DeleteData, dates that delete the data sooner, and saves later ones", async () => {
+    me.system = [];
+    serve([project({ permissions: ['project:View', 'project:ManageDates'] })]);
+    const form = await open();
+    fill('End date', day(20), form);
+    await save(form);
+    within(form).getByText(/These dates delete the project's data sooner, which needs project:DeleteData/);
+    fill('End date', day(30), form);
+    fill(RAW, '10', form);
+    await save(form);
+    within(form).getByText(/delete the project's data sooner/);
+    // Not even through the confirmation for dates already past
+    fill('End date', day(-2), form);
+    fill(RAW, '0', form);
+    await save(form);
+    assert.equal(over(), null);
+    assert.equal(sent.length, 0);
+    fill('End date', day(40), form);
+    fill(RAW, '', form);
+    fill(RAW, String(project().raw_retention_days), form);
+    await save(form);
+    await waitFor(() => assert.equal(sent.length, 1));
+    assert.deepEqual(sent[0].body, { ends_at: endOfDay(day(40)) });
   });
 
   it('is locked until Edit, then saved once something changed or put back with Cancel', async () => {

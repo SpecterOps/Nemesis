@@ -101,9 +101,40 @@ export const useAlertFilters = (projectId, enabled) => {
 /** @typedef {ReturnType<typeof useAlertFilters>} AlertFilterState */
 
 /**
+ * The saved filters as text, for those who may not change them.
+ * @param {{ draft: Draft, llm: boolean }} props
+ */
+const FilterValues = ({ draft, llm }) => {
+  /** @param {string[]} values @param {string} none @param {string} [separator] */
+  const list = (values, none, separator = ', ') => (values.length ? values.join(separator) : none);
+  const triage = TRIAGE_VALUES.filter(({ value }) => draft.llm_triage_values_to_alert.includes(value)).map(({ label }) => label);
+  /** @type {[string, string, boolean?][]} a term, its value, and whether the value is code */
+  const rows = [
+    ['Minimum severity', draft.minimum_severity],
+    ...(llm ? [/** @type {[string, string]} */ (['LLM triage values to alert on', list(triage, 'None')])] : []),
+    ['Included categories', list(categories(draft.category_included), 'Every category')],
+    ['Excluded categories', list(categories(draft.category_excluded), 'None')],
+    // One per line, as they are typed
+    ['Included file paths', list(patterns(draft.file_path_included_regex), 'Every path', '\n'), true],
+    ['Excluded file paths', list(patterns(draft.file_path_excluded_regex), 'None', '\n'), true],
+  ];
+  return (
+    <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
+      {rows.map(([term, value, code]) => (
+        <div key={term} className="contents">
+          <dt className="text-gray-500 dark:text-gray-400">{term}</dt>
+          <dd className={`text-gray-900 dark:text-gray-100 break-words whitespace-pre-line ${code ? 'font-mono' : ''}`}>{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+};
+
+/**
  * Which of a project's findings are alerted on: its minimum severity, the categories and file paths to alert on or
  * not, and (with LLM triage) the triage values that alert. The lower part of the project's Alerts card
- * (AlertDestination), there while its alerts are on; that card's Save stores them. Changed only when EDITABLE.
+ * (AlertDestination), there while its alerts are on; that card's Save stores them. Fields only when EDITABLE; the
+ * values as text otherwise.
  * @param {{ filters: AlertFilterState, editable: boolean }} props
  */
 const AlertFilters = ({ filters, editable }) => {
@@ -111,7 +142,7 @@ const AlertFilters = ({ filters, editable }) => {
   const { draft, edit, loadError } = filters;
   /** @param {keyof Draft} name */
   const field = (name) => ({
-    id: `alert-filters-${name}`, name: `alert_filter_${name}`, disabled: !editable, spellCheck: false,
+    id: `alert-filters-${name}`, name: `alert_filter_${name}`, spellCheck: false,
     value: /** @type {string} */ (draft?.[name] ?? ''),
     /** @param {{ target: { value: string } }} e */
     onChange: (e) => edit({ [name]: e.target.value }),
@@ -132,7 +163,8 @@ const AlertFilters = ({ filters, editable }) => {
       </div>
       <div className="space-y-4">
         {loadError && <ErrorNotice message={loadError.message} details={loadError.details} />}
-        {draft && (
+        {draft && !editable && <FilterValues draft={draft} llm={Boolean(features.llm)} />}
+        {draft && editable && (
           <>
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
@@ -149,7 +181,7 @@ const AlertFilters = ({ filters, editable }) => {
                     {TRIAGE_VALUES.map(({ value, label: text }) => (
                       <label key={value} className="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
                         <input
-                          type="checkbox" disabled={!editable} className="h-4 w-4 rounded border-gray-300 text-blue-600"
+                          type="checkbox" className="h-4 w-4 rounded border-gray-300 text-blue-600"
                           checked={draft.llm_triage_values_to_alert.includes(value)}
                           onChange={(e) => edit({
                             llm_triage_values_to_alert: e.target.checked

@@ -151,8 +151,48 @@ describe('who may change things', () => {
     for (const name of ['Edit', 'Resume', 'Reset to default', 'Delete', 'New agent', 'Pause all agents', 'Turn the pause switch off']) {
       assert.equal(screen.queryByRole('button', { name }), null, name);
     }
-    // The chatbot's prompt can't be edited either
-    assert.equal(screen.queryByRole('button', { name: 'Edit' }), null);
+    // Nor is the chatbot's prompt: its panel isn't shown at all
+    assert.equal(screen.queryByRole('heading', { name: 'Chatbot' }), null);
+    assert.equal(screen.queryByText('Chatbot prompt'), null);
+  });
+
+  it("shows the chatbot's prompt to holders of settings:Manage", async () => {
+    serve();
+    renderSection();
+    await screen.findByText('Chatbot prompt');
+  });
+});
+
+describe('the LLM usage', () => {
+  /** Serve the spend too. */
+  const serveSpend = () => {
+    vi.mocked(apiJson).mockImplementation(async (path) => {
+      if (path === '/api/agents/spend-data') return { total_spend: 1.5, total_tokens: 10, total_prompt_tokens: 6, total_completion_tokens: 4, total_requests: 2 };
+      if (path === '/api/agents/definitions') return { definitions: [], recent_window_hours: 24 };
+      if (path === '/api/agents/pause') return NOT_PAUSED;
+      throw new Error(`unexpected ${path}`);
+    });
+  };
+
+  it('links the LLM tools through the operations page for holders of system:Operate', async () => {
+    permissions.add('system:Read');
+    permissions.add('system:Operate');
+    serveSpend();
+    renderSection();
+    const litellm = await screen.findByRole('link', { name: 'LiteLLM Dashboard' });
+    assert.equal(litellm.getAttribute('href'), `/operations?next=${encodeURIComponent('/llm/sso/key/generate')}`);
+    const phoenix = screen.getByRole('link', { name: 'Phoenix Tracing' });
+    assert.equal(phoenix.getAttribute('href'), `/operations?next=${encodeURIComponent('/phoenix/')}`);
+  });
+
+  it('shows the usage without the tool links to holders of system:Read alone', async () => {
+    permissions.add('system:Read');
+    serveSpend();
+    renderSection();
+    await screen.findByText('Total Spend');
+    assert.equal(screen.queryByRole('link', { name: 'LiteLLM Dashboard' }), null);
+    assert.equal(screen.queryByRole('link', { name: 'Phoenix Tracing' }), null);
+    assert.equal(screen.queryByText(/For detailed tracking/), null);
   });
 });
 

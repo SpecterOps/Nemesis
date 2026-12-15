@@ -62,6 +62,9 @@ def svc(monkeypatch):
     """The service layer and the pool, replaced: these tests are about the routes."""
     service = MagicMock()
     service.has_access_beyond.return_value = False
+    service.accounts_for.side_effect = lambda _conn, _principal, users: [
+        {**u, "manageable": True, "agent_account": False, "token_creatable": u["kind"] == "service"} for u in users
+    ]
     monkeypatch.setattr(routes, "service", service)
     monkeypatch.setattr(routes, "get_db_pool", MagicMock())
     return service
@@ -224,6 +227,18 @@ def test_an_api_token_can_still_list_and_revoke_its_owners_tokens(test_client, s
 
 
 # --- users, roles, tokens ------------------------------------------------------------------------------------
+
+
+def test_users_are_listed_with_what_the_caller_may_do_with_them(test_client, svc):
+    svc.list_users.return_value = [user(), user(kind="service")]
+    with signed_in_as(ADMIN):
+        response = test_client.get("/users")
+    assert response.status_code == 200
+    assert [(u["manageable"], u["agent_account"], u["token_creatable"]) for u in response.json()] == [
+        (True, False, False),
+        (True, False, True),
+    ]
+    assert svc.accounts_for.call_args.args[1] is ADMIN
 
 
 def test_update_user_passes_only_what_was_sent(test_client, svc):

@@ -23,6 +23,7 @@ from web_api.auth.access_routes import router as access_router
 from web_api.auth.deps import CurrentPrincipal, authenticator
 from web_api.auth.models import (
     AccountProjectResponse,
+    AccountResponse,
     AuthConfigResponse,
     ChangePasswordRequest,
     CliAuthorizeRequest,
@@ -46,7 +47,6 @@ from web_api.auth.models import (
     TokenResponse,
     UpdateRoleRequest,
     UpdateUserRequest,
-    UserResponse,
 )
 from web_api.auth.provider import configured_provider
 from web_api.db import get_db_pool
@@ -576,10 +576,10 @@ def delete_role(role_id: UUID, principal: CurrentPrincipal) -> Response:
 # --- users ---------------------------------------------------------------------------------------------------
 
 
-@router.get("/users", tags=["auth"], summary="List users", response_model=list[UserResponse], dependencies=_USERS)
-def list_users() -> list[dict]:
+@router.get("/users", tags=["auth"], summary="List users", response_model=list[AccountResponse], dependencies=_USERS)
+def list_users(principal: CurrentPrincipal) -> list[dict]:
     with get_db_pool().connection() as conn:
-        return service.list_users(conn)
+        return service.accounts_for(conn, principal, service.list_users(conn))
 
 
 @router.post(
@@ -595,7 +595,7 @@ def list_users() -> list[dict]:
 def create_user(body: CreateUserRequest, principal: CurrentPrincipal) -> dict:
     _interactive(principal)
     with get_db_pool().connection() as conn:
-        return service.create_user(
+        created = service.create_user(
             conn,
             principal,
             username=body.username,
@@ -605,10 +605,11 @@ def create_user(body: CreateUserRequest, principal: CurrentPrincipal) -> dict:
             role=body.role,
             sso_issuer=_sso_issuer() if body.sso else None,
         )
+        return service.accounts_for(conn, principal, [created])[0]
 
 
 @router.patch(
-    "/users/{user_id}", tags=["auth"], summary="Change a user", response_model=UserResponse, dependencies=_USERS
+    "/users/{user_id}", tags=["auth"], summary="Change a user", response_model=AccountResponse, dependencies=_USERS
 )
 def update_user(user_id: UUID, body: UpdateUserRequest, principal: CurrentPrincipal) -> dict:
     _interactive(principal)
@@ -621,7 +622,7 @@ def update_user(user_id: UUID, body: UpdateUserRequest, principal: CurrentPrinci
     if changes.pop("sso", None):
         changes["sso_issuer"] = _sso_issuer()
     with get_db_pool().connection() as conn:
-        return service.update_user(conn, principal, user_id, changes)
+        return service.accounts_for(conn, principal, [service.update_user(conn, principal, user_id, changes)])[0]
 
 
 @router.post(

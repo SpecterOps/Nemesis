@@ -293,8 +293,8 @@ def test_the_columns_that_show_roles_read_grants_in_force_and_ignore_project_rol
 
 # --- groups whose grants give system permissions -------------------------------------------------------------
 
-GROUP = (GID, "admins", "", None, 1, NOW)
-FOLLOWING = (GID, "admins", "", "idp-admins", 1, NOW)
+GROUP = (GID, "admins", "", None, 1, NOW, ["system:Reset", "users:Manage"])
+FOLLOWING = (GID, "admins", "", "idp-admins", 1, NOW, ["system:Reset"])
 GROUPS = make_principal(Permission.GROUPS_MANAGE)
 
 
@@ -315,8 +315,8 @@ def test_a_group_whose_grants_give_more_than_the_caller_holds_is_not_theirs_to_c
     assert e.value.status_code == 403 and "system:Reset" in e.value.detail
     assert len(pool.executed) == 2  # nothing written
     guard = sql_of(pool)[1]
-    assert "g.group_id = %s AND g.role_kind = 'system' AND g.revoked_at IS NULL" in guard
-    assert "(g.ends_at IS NULL OR now() < g.ends_at)" in guard and "starts_at" not in guard  # scheduled ones count
+    assert "sg.group_id = %s AND sg.role_kind = 'system' AND sg.revoked_at IS NULL" in guard
+    assert "(sg.ends_at IS NULL OR now() < sg.ends_at)" in guard and "starts_at" not in guard  # scheduled ones count
 
 
 def test_a_group_with_only_project_grants_is_managed_with_groups_manage_alone():
@@ -345,7 +345,15 @@ def test_which_provider_group_a_group_follows_is_guarded_like_its_members():
 def test_renaming_a_group_needs_no_more_than_groups_manage():
     conn, pool = conn_for([[FOLLOWING], [], [], [FOLLOWING]])
     groups.update_group(conn, GROUPS, GID, {"name": "admins", "oidc_group": "idp-admins"})
-    assert not [sql for sql in sql_of(pool) if "role_permissions" in sql]
+    assert not [sql for sql in sql_of(pool) if sql.startswith("SELECT DISTINCT rp.permission")]  # no guard
+
+
+def test_a_group_lists_the_system_permissions_its_grants_give_scheduled_ones_too():
+    conn, pool = conn_for([[GROUP]])
+    (group,) = groups.list_groups(conn)
+    assert group["permissions"] == ["system:Reset", "users:Manage"]
+    listed = sql_of(pool)[0]
+    assert "sg.group_id = g.id AND sg.role_kind = 'system'" in listed and "starts_at" not in listed
 
 
 def test_a_groups_members_show_their_system_roles():

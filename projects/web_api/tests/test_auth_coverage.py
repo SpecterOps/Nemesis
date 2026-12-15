@@ -188,11 +188,15 @@ ANY_OF = {
         Permission.PROJECT_MANAGE_MEMBERS,
         Permission.PROJECTS_MANAGE_GLOBAL_ACCESS,
         Permission.PROJECTS_CREATE,
+        Permission.USERS_MANAGE,
+        Permission.GROUPS_MANAGE,
     ),
     ("GET", "/people/groups"): (
         Permission.PROJECT_MANAGE_MEMBERS,
         Permission.PROJECTS_MANAGE_GLOBAL_ACCESS,
         Permission.PROJECTS_CREATE,
+        Permission.USERS_MANAGE,
+        Permission.GROUPS_MANAGE,
     ),
     # The alert providers a project may use (no project data): for project creators and tool managers
     ("GET", "/projects/alert-destination-options"): (Permission.PROJECTS_CREATE, Permission.PROJECT_MANAGE_TOOLS),

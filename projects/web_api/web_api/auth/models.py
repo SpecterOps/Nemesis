@@ -130,7 +130,21 @@ class CreateUserRequest(_Strict):
     )
 
 
-class CreatedUserResponse(UserResponse):
+class AccountResponse(UserResponse):
+    """An account, with what you may do with it."""
+
+    manageable: bool = Field(
+        description="Whether you may change, disable, delete it or reset its password: you hold every system "
+        "permission its system-role grants give or will give (its own and its groups', scheduled ones too)"
+    )
+    agent_account: bool = Field(description="The service account an agent acts as: it takes no API token")
+    token_creatable: bool = Field(
+        description="Whether you may create an API token for it: a service account no agent acts as, whose system "
+        "permissions and project access are within yours"
+    )
+
+
+class CreatedUserResponse(AccountResponse):
     password: str | None = Field(
         description="A person's local account: the password generated for it, shown this once for the administrator "
         "to hand over (its user chooses their own at their first sign-in). null for single sign-on and service "
@@ -471,6 +485,13 @@ class SetToolRequest(_Strict):
 class GroupResponse(GroupSummary):
     members: int
     created_at: datetime
+    permissions: list[str] = Field(
+        description="The system permissions its system-role grants give or will give (not revoked or ended)"
+    )
+    manageable: bool = Field(
+        description="Whether you may change its members and the identity provider group it follows, and delete it: "
+        "you hold every one of those permissions"
+    )
 
 
 class CreateGroupRequest(_Strict):

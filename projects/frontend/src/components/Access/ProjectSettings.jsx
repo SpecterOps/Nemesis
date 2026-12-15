@@ -1,5 +1,5 @@
-// A project's name, dates and data: renaming it, the start and end dates and retention period, and deleting the data
-// now.
+// A project's name, description, dates and data: renaming and describing it, the start and end dates and retention
+// period, and deleting the data now.
 import { AlertTriangle, Pencil } from 'lucide-react';
 import { useState } from 'react';
 
@@ -106,14 +106,23 @@ export const projectNameProblem = (name) => {
   return '';
 };
 
+/** Why dates that bring the data's deletion forward can't be saved by someone without project:DeleteData. */
+export const SOONER_DELETION_PROBLEM =
+  "These dates delete the project's data sooner, which needs project:DeleteData: keep the data until the same day or later, or ask someone who may delete it.";
+
 /**
- * A project's name, start and end dates and retention period as a form (project:ManageDates), its fields locked
- * until Edit: Save sends what changed, Cancel puts them back. Dates that leave its data due for deletion already are only saved after the user types the
- * project's current name. The end date stays where it is when the start moves.
- * @param {{ project: Project, onSaved: () => Promise<void> }} props
+ * A project's name, description, start and end dates and retention period as a form (project:ManageDates), its
+ * fields locked until Edit: Save sends what changed, Cancel puts them back. Dates that leave its data due for deletion
+ * already are only saved after the user types the project's current name. Without DELETEDATA (project:DeleteData),
+ * dates that bring the data's deletion forward are refused here, as the server refuses them. The end date stays where
+ * it is when the start moves.
+ * @param {{ project: Project, deleteData: boolean, onSaved: () => Promise<void> }} props
  */
-const LifetimeForm = ({ project, onSaved }) => {
-  const saved = { name: project.name, startDate: toDateInput(project.starts_at), endDate: toDateInput(project.ends_at), raw: String(project.raw_retention_days) };
+const LifetimeForm = ({ project, deleteData, onSaved }) => {
+  const saved = {
+    name: project.name, description: project.description ?? '', startDate: toDateInput(project.starts_at),
+    endDate: toDateInput(project.ends_at), raw: String(project.raw_retention_days),
+  };
   const [fields, setFields] = useState(saved);
   const [editing, setEditing] = useState(false);
   const [problem, setProblem] = useState('');
@@ -161,6 +170,8 @@ const LifetimeForm = ({ project, onSaved }) => {
     /** @type {Record<string, unknown>} */
     const body = {};
     if (newName !== project.name) body.name = newName;
+    const description = fields.description.trim();
+    if (description !== (project.description ?? '')) body.description = description;
     // The stored dates keep their time of day unless another day is chosen
     if (fields.startDate !== saved.startDate) body.starts_at = startsAt;
     const dayChanged = fields.endDate !== saved.endDate;
@@ -169,6 +180,11 @@ const LifetimeForm = ({ project, onSaved }) => {
     if (Object.keys(body).length === 0) return setEditing(false);
 
     const deletion = dataDeletionDate(dayChanged ? endsAt : project.ends_at, raw);
+    const movesDeletion = 'ends_at' in body || 'raw_retention_days' in body;
+    const current = dataDeletionDate(project.ends_at, project.raw_retention_days);
+    if (movesDeletion && !deleteData && deletion && current && deletion.getTime() < current.getTime()) {
+      return setProblem(SOONER_DELETION_PROBLEM);
+    }
     if (deletion && deletion.getTime() <= Date.now()) return setUnconfirmed(body);
     return void send(body);
   };
@@ -200,6 +216,16 @@ const LifetimeForm = ({ project, onSaved }) => {
             className={inputClass} required maxLength={255} disabled={!editing}
           />
         </div>
+        <div className="flex-[2] min-w-48">
+          <label htmlFor="edit-project-description" className={labelClass}>Description</label>
+          <input
+            id="edit-project-description" value={fields.description}
+            onChange={(e) => setFields({ ...fields, description: e.target.value })}
+            className={inputClass} maxLength={2000} disabled={!editing}
+          />
+        </div>
+      </div>
+      <div className="flex flex-wrap items-end gap-3">
         <LifetimeFields
           ids="edit-project" startDate={fields.startDate} endDate={fields.endDate} raw={fields.raw} disabled={!editing}
           onChange={(field, value) => setFields((current) => ({ ...current, [field]: value }))}
@@ -265,8 +291,8 @@ const ProjectSettings = ({ project, onSaved }) => {
     <div className="space-y-3">
       {manageDates ? (
         <LifetimeForm
-          key={`${project.name}|${project.starts_at}|${project.ends_at}|${project.raw_retention_days}`}
-          project={project} onSaved={onSaved}
+          key={`${project.name}|${project.description}|${project.starts_at}|${project.ends_at}|${project.raw_retention_days}`}
+          project={project} deleteData={deleteData} onSaved={onSaved}
         />
       ) : (
         <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">

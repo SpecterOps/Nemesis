@@ -11,6 +11,10 @@ import UsersTab from './UsersTab';
 vi.mock('@/utils/api', async (importOriginal) => ({ ...(await importOriginal()), apiJson: vi.fn() }));
 const auth = vi.hoisted(() => ({ config: /** @type {{ sso: boolean, sso_name: string } | null} */ (null) }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'me' }, config: auth.config }) }));
+const me = vi.hoisted(() => ({ system: /** @type {string[]} */ (['users:Manage']) }));
+vi.mock('@/contexts/UserContext', () => ({
+  useUser: () => ({ canSystem: (/** @type {string[]} */ ...names) => names.every((n) => me.system.includes(n)) }),
+}));
 
 const ROLES = [
   { id: 'r1', name: 'Admin', kind: 'system', description: 'Runs the deployment', permissions: [] },
@@ -20,6 +24,7 @@ const ROLES = [
 
 beforeEach(() => {
   auth.config = null;
+  me.system = ['users:Manage'];
   vi.mocked(apiJson).mockReset();
   vi.mocked(apiJson).mockImplementation(async (path) => (path === '/api/roles' ? ROLES : []));
 });
@@ -99,7 +104,7 @@ describe('UsersTab', () => {
   });
 
   it('resets a password after asking, and shows the generated one', async () => {
-    const lee = { id: 'u1', username: 'lee', display_name: 'Lee', email: null, kind: 'user', roles: ['Operator'], disabled: false, has_password: true, sso: false, sso_pending: false, locked: false, last_login_at: null, password_must_change: false };
+    const lee = { id: 'u1', username: 'lee', display_name: 'Lee', email: null, kind: 'user', roles: ['Operator'], disabled: false, has_password: true, sso: false, sso_pending: false, locked: false, last_login_at: null, password_must_change: false, manageable: true };
     const kim = { ...lee, id: 'u2', username: 'kim', password_must_change: true };
     vi.mocked(apiJson).mockImplementation(async (path, options) =>
       options?.method === 'POST' ? { password: 'vwxyz-abcde-fghjk-mnpqr' } : path === '/api/roles' ? ROLES : path === '/api/users' ? [lee, kim] : [],
@@ -135,7 +140,7 @@ describe('UsersTab', () => {
 
   it('moves a local account to single sign-on after asking', async () => {
     auth.config = { sso: true, sso_name: 'Okta' };
-    const lee = { id: 'u1', username: 'lee', display_name: 'Lee', email: 'lee@example.test', kind: 'user', roles: ['Operator'], disabled: false, has_password: true, sso: false, sso_pending: false, locked: false, last_login_at: null };
+    const lee = { id: 'u1', username: 'lee', display_name: 'Lee', email: 'lee@example.test', kind: 'user', roles: ['Operator'], disabled: false, has_password: true, sso: false, sso_pending: false, locked: false, last_login_at: null, manageable: true };
     const noMail = { ...lee, id: 'u2', username: 'kim', email: null };
     const linked = { ...lee, id: 'u3', username: 'ann', has_password: false, sso: true };
     vi.mocked(apiJson).mockImplementation(async (path) => (path === '/api/roles' ? ROLES : path === '/api/users' ? [lee, noMail, linked] : []));
@@ -170,6 +175,62 @@ describe('UsersTab', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Add account' }));
     assert.equal(screen.queryByLabelText('Signs in with'), null);
     screen.getByText(/Nemesis generates the account's password/);
+  });
+
+  it("offers no change of an account whose system permissions exceed the user's", async () => {
+    const base = { display_name: '', email: 'x@example.test', kind: 'user', roles: [], disabled: false, has_password: true, sso: false, sso_pending: false, locked: false, last_login_at: null };
+    const accounts = [
+      { ...base, id: 'u1', username: 'lee', manageable: true },
+      { ...base, id: 'u2', username: 'root', manageable: false },
+    ];
+    auth.config = { sso: true, sso_name: 'Okta' };
+    vi.mocked(apiJson).mockImplementation(async (path) => (path === '/api/roles' ? ROLES : path === '/api/users' ? accounts : []));
+    render(<UsersTab />);
+    const row = async (/** @type {string} */ name) => within(/** @type {HTMLElement} */ ((await screen.findByText(name)).closest('tr')));
+    const lee = await row('lee');
+    for (const name of ['Reset password', 'Use Okta', 'Disable', 'Delete']) lee.getByRole('button', { name });
+    const root = await row('root');
+    assert.equal(root.queryByRole('button'), null);
+  });
+
+  it('offers a new account only the system roles whose permissions the user holds', async () => {
+    const roles = [
+      { id: 'r1', name: 'Admin', kind: 'system', description: 'Runs the deployment', permissions: ['users:Manage', 'system:Reset'] },
+      { id: 'r2', name: 'Operator', kind: 'system', description: 'Signs in', permissions: ['tokens:Manage'] },
+    ];
+    me.system = ['users:Manage', 'tokens:Manage'];
+    vi.mocked(apiJson).mockImplementation(async (path) => (path === '/api/roles' ? roles : []));
+    render(<UsersTab />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Add account' }));
+    const group = within(screen.getByRole('group', { name: 'System role' }));
+    await group.findByRole('radio', { name: /^Operator/ });
+    assert.equal(group.queryByRole('radio', { name: /^Admin/ }), null);
+  });
+
+  it("offers a service account's token form and Revoke only where the server allows them", async () => {
+    const base = { display_name: '', email: null, kind: 'service', roles: [], disabled: false, has_password: false, sso: false, locked: false, last_login_at: null, manageable: true };
+    const token = { id: 't1', name: 'old', project_ids: null, project_names: null, created_at: '2026-01-01T00:00:00Z', expires_at: null, last_used_at: null, revoked_at: null };
+    const accounts = [
+      { ...base, id: 's1', username: 'triage-agent', permissions: [], agent_account: true, token_creatable: false },
+      { ...base, id: 's2', username: 'sync', permissions: ['system:Reset'], agent_account: false, token_creatable: false, manageable: false },
+    ];
+    vi.mocked(apiJson).mockImplementation(async (path) => (
+      path === '/api/roles' ? ROLES : path === '/api/users' ? accounts : String(path).endsWith('/tokens') ? [token] : []));
+    render(<UsersTab />);
+    const [agentTokens] = await screen.findAllByRole('button', { name: 'Tokens' });
+    await userEvent.click(agentTokens);
+    await screen.findByText(/An agent acts as this account: it takes no API tokens/);
+    assert.equal(screen.queryByRole('button', { name: 'Create token' }), null);
+    // Its tokens (from before) can still be revoked
+    await screen.findByText('old');
+    screen.getByRole('button', { name: 'Revoke' });
+    await userEvent.click(screen.getAllByRole('button', { name: 'Tokens' })[1]);
+    await screen.findByText(/more access than yours/);
+    assert.equal(screen.queryByRole('button', { name: 'Create token' }), null);
+    await screen.findByText('old');
+    assert.equal(screen.queryByRole('button', { name: 'Revoke' }), null);
+    // The projects a token could be limited to aren't asked for
+    assert.ok(!vi.mocked(apiJson).mock.calls.some(([path]) => String(path).endsWith('/projects')));
   });
 
   it('closes the dialog on Cancel', async () => {

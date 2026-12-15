@@ -41,10 +41,12 @@
  *   disabled: boolean }} Person
  */
 /**
- * A group (GET /api/groups; GET /api/people/groups lists them without the counts). With `oidc_group` its members
- * follow that identity provider group at each single sign-on, and aren't edited by hand.
+ * A group (GET /api/groups; GET /api/people/groups lists them without the counts, permissions and `manageable`). With
+ * `oidc_group` its members follow that identity provider group at each single sign-on, and aren't edited by hand.
+ * `permissions`: the system permissions its system-role grants give or will give; `manageable`: whether the user
+ * holds them all, as changing its members, its SSO group or deleting it needs.
  * @typedef {{ id: string, name: string, description: string, oidc_group: string | null, members?: number,
- *   created_at?: string }} Group
+ *   created_at?: string, permissions?: string[], manageable?: boolean }} Group
  */
 /**
  * A tool as GET /api/workspaces lists it. `enabled`: switched on for the deployment.
@@ -113,6 +115,14 @@ export const subjectLabel = (subject) => {
  */
 export const grantableSystemRoles = (roles, canSystem) =>
   roles.filter((r) => r.kind === 'system' && canSystem(...r.permissions));
+
+/**
+ * Whether the user may change their own access in a project where they hold PERMISSIONS (their project and tool
+ * permissions there, from GET /api/auth/me): only with a tool permission, since managing a project's people (or
+ * naming its first Lead) must not be a way to give oneself its data. The server refuses the rest.
+ * @param {Iterable<string>} permissions
+ */
+export const mayChangeOwnAccess = (permissions) => [...permissions].some((p) => !p.startsWith('project:'));
 
 /**
  * A person as a choice in a list.

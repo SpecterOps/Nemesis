@@ -39,6 +39,7 @@ export const defaultTools = (workspaces) =>
  * @param {{ onCreated: (project: Project) => Promise<void>, onClose: () => void }} props
  */
 const NewProject = ({ onCreated, onClose }) => {
+  const { userId } = useUser();
   // A project starts today unless another day is chosen, and ends a month after its start unless another day is
   // chosen after the start
   const [draft, setDraft] = useState(() => {
@@ -125,7 +126,9 @@ const NewProject = ({ onCreated, onClose }) => {
               <label htmlFor="project-lead" className={labelClass}>First Lead (optional)</label>
               <select id="project-lead" value={draft.lead} onChange={(e) => setDraft({ ...draft, lead: e.target.value })} className={inputClass}>
                 <option value="">No one yet</option>
-                {/** @type {Person[]} */ (people.rows).filter((p) => !p.disabled).map((p) => (
+                {/* Not the user: naming oneself the Lead is refused unless global access grants already give them the
+                    new project's data, which can't be told before it exists */}
+                {/** @type {Person[]} */ (people.rows).filter((p) => !p.disabled && p.id !== userId).map((p) => (
                   <option key={p.id} value={p.id}>{personLabel(p)}</option>
                 ))}
               </select>

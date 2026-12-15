@@ -13,11 +13,12 @@ import GrantHistory, { HISTORY_PAGE } from './GrantHistory';
 import GrantsPanel, { GRANTS_PAGE } from './GrantsPanel';
 
 vi.mock('@/utils/api', async (importOriginal) => ({ ...(await importOriginal()), apiJson: vi.fn() }));
-const me = vi.hoisted(() => ({ system: /** @type {string[]} */ ([]), managesMembers: true }));
+const me = vi.hoisted(() => ({ system: /** @type {string[]} */ ([]), managesMembers: true, tools: /** @type {string[]} */ ([]), userId: 'u-me' }));
 vi.mock('@/contexts/UserContext', () => ({
   useUser: () => ({
     canSystem: (/** @type {string[]} */ ...names) => names.every((n) => me.system.includes(n)),
-    projects: [{ id: 'id-alpha', name: 'alpha', permissions: me.managesMembers ? ['project:ManageMembers'] : [] }],
+    projects: [{ id: 'id-alpha', name: 'alpha', permissions: [...(me.managesMembers ? ['project:ManageMembers'] : []), ...me.tools] }],
+    userId: me.userId,
   }),
 }));
 
@@ -78,6 +79,8 @@ const serve = (gets) => {
 beforeEach(() => {
   me.system = [];
   me.managesMembers = true;
+  me.tools = [];
+  me.userId = 'u-me';
   vi.mocked(apiJson).mockReset();
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
@@ -150,13 +153,46 @@ describe("a project's grants", () => {
     // Access given in every project is counted, and listed on request
     assert.equal(screen.queryByText('admin'), null);
     screen.getByText((_, el) => el?.tagName === 'P' && el.textContent === '1 more grant allows project access through global project access permissions.');
-    assert.equal(screen.getByRole('link', { name: 'global project access' }).getAttribute('href'), '/settings/global-access/project');
+    // Linked only for those who manage the global access grants
+    assert.equal(screen.queryByRole('link', { name: 'global project access' }), null);
     await userEvent.click(screen.getByRole('checkbox', { name: 'Show global project access (1)' }));
     const admin = await rowOf('admin');
     within(admin).getByText('Global');
     within(admin).getByText('Keeps access');
     // Managed with the global access grants
     assert.equal(within(admin).queryByRole('button', { name: /Change|Revoke/ }), null);
+  });
+
+  it('links the global access grants for those who manage them', async () => {
+    me.system = ['projects:ManageGlobalAccess'];
+    serve({ '/api/projects/id-alpha/grants': [grant({ id: 'g3', project_id: null, project_name: null, is_global: true })] });
+    render(<GrantsPanel project={ALPHA} manage />);
+    const link = await screen.findByRole('link', { name: 'global project access' });
+    assert.equal(link.getAttribute('href'), '/settings/global-access/project');
+  });
+
+  it("offers no change of the user's own grant, nor them in the picker, without a tool permission in the project", async () => {
+    // The server refuses: managing a project's people is no way to give oneself its data. Revoking stays.
+    me.userId = 'u1';
+    serve({ '/api/projects/id-alpha/grants': [grant(), grant({ id: 'g2', subject: { kind: 'user', id: 'u2', name: 'kim', display_name: '' } })], '/api/roles': ROLES, '/api/people': PEOPLE, '/api/people/groups': GROUPS });
+    const { unmount } = render(<GrantsPanel project={ALPHA} manage />);
+    const own = await rowOf('Lee (lee)');
+    assert.equal(within(own).queryByRole('button', { name: 'Edit the grant of Lee (lee)' }), null);
+    within(own).getByRole('button', { name: 'Revoke the grant of Lee (lee)' });
+    within(await rowOf('kim')).getByRole('button', { name: 'Edit the grant of kim' });
+    await userEvent.click(screen.getByRole('button', { name: 'Grant access' }));
+    let dialog = within(screen.getByRole('dialog'));
+    assert.equal(dialog.queryByRole('checkbox', { name: 'Lee (lee)' }), null);
+    dialog.getByRole('checkbox', { name: 'kim (kim)' });
+    unmount();
+
+    // With a tool permission there, they may
+    me.tools = ['files:List'];
+    render(<GrantsPanel project={ALPHA} manage />);
+    await screen.findByRole('button', { name: 'Edit the grant of Lee (lee)' });
+    await userEvent.click(screen.getByRole('button', { name: 'Grant access' }));
+    dialog = within(screen.getByRole('dialog'));
+    await dialog.findByRole('checkbox', { name: 'Lee (lee)' });
   });
 
   it('explains the retention column on hover or focus', async () => {

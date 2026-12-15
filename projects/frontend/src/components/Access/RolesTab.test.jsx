@@ -293,6 +293,7 @@ describe('RolesTab', () => {
     { tab: 'Project', kind: 'project', allowed: 'files:List', excluded: 'tokens:Manage' },
     { tab: 'System', kind: 'system', allowed: 'tokens:Manage', excluded: 'files:List' },
   ])('adds a $kind role with permissions for the active tab', async ({ tab, kind, allowed, excluded }) => {
+    me.system = ['roles:Manage', 'tokens:Manage'];
     serve(ALL);
     render(<RolesTab />);
     await roleRow('Lead');
@@ -307,6 +308,38 @@ describe('RolesTab', () => {
     await userEvent.click(dialog.getByRole('button', { name: 'Create' }));
     await waitFor(() => assert.equal(sent.length, 1));
     assert.deepEqual(sent[0], { path: '/api/roles', method: 'POST', body: { name: 'Auditor', kind, description: '', permissions: [allowed] } });
+  });
+
+  it('offers a new system role only the system permissions the user holds', async () => {
+    me.system = ['roles:Manage', 'tokens:Manage'];
+    serve(ALL);
+    render(<RolesTab />);
+    await roleRow('Lead');
+    await userEvent.click(screen.getByRole('tab', { name: 'System' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Add system role' }));
+    const dialog = within(screen.getByRole('dialog'));
+    dialog.getByRole('checkbox', { name: 'tokens:Manage' });
+    assert.equal(dialog.queryByRole('checkbox', { name: 'users:Manage' }), null);
+  });
+
+  it("lets a system role be edited or deleted only by someone holding all of its permissions", async () => {
+    const roles = [...ROLES, role({ id: 'auditors', name: 'Auditors', kind: 'system', permissions: ['users:Manage', 'tokens:Manage'] })];
+    me.system = ['roles:Manage', 'tokens:Manage'];
+    serve({ ...ALL, '/api/roles': roles });
+    const { unmount } = render(<RolesTab />);
+    await userEvent.click(screen.getByRole('tab', { name: 'System' }));
+    let dialog = await openRole('Auditors', 'View');
+    assert.equal(dialog.queryByRole('button', { name: 'Save' }), null);
+    assert.equal(dialog.queryByRole('button', { name: 'Delete' }), null);
+    assert.equal(dialog.getByRole('checkbox', { name: 'users:Manage' }).getAttribute('aria-disabled'), 'true');
+    unmount();
+
+    me.system = ['roles:Manage', 'tokens:Manage', 'users:Manage'];
+    render(<RolesTab />);
+    await userEvent.click(screen.getByRole('tab', { name: 'System' }));
+    dialog = await openRole('Auditors', 'Edit');
+    dialog.getByRole('button', { name: 'Delete' });
+    dialog.getByRole('checkbox', { name: 'users:Manage' });
   });
 
   it('keeps the dialog open with the reason when saving fails', async () => {
@@ -354,7 +387,7 @@ describe('UsersTab', () => {
   it("offers a service account's tokens the projects that account reaches", async () => {
     serve({
       '/api/roles': ROLES,
-      '/api/users': [{ id: 's1', username: 'ci', display_name: '', email: null, kind: 'service', roles: [], disabled: false, has_password: false, sso: false, locked: false, last_login_at: null }],
+      '/api/users': [{ id: 's1', username: 'ci', display_name: '', email: null, kind: 'service', roles: [], disabled: false, has_password: false, sso: false, locked: false, last_login_at: null, permissions: [], manageable: true, agent_account: false, token_creatable: true }],
       '/api/users/s1/projects': [{ id: 'id-gamma', name: 'gamma', permissions: ['files:Upload'] }],
       '/api/users/s1/tokens': [{
         id: 't1', name: 'old', project_ids: ['id-delta'], project_names: ['delta'], created_at: '2026-01-01T00:00:00Z',

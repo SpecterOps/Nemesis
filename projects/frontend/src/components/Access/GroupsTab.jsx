@@ -23,14 +23,16 @@ import {
 const groupPath = (id) => `/api/groups/${encodeURIComponent(id)}`;
 
 /**
- * The accounts that can be added to a group: from the accounts (users:Manage) or the people grants can be given to
- * (project:ManageMembers somewhere). Null when the user can list neither.
+ * The accounts that can be added to a group: from the accounts (users:Manage, with their email addresses) or the
+ * people grants can be given to (groups:Manage, or project:ManageMembers somewhere). Null when the user can list
+ * neither.
  * @param {(...names: string[]) => boolean} canSystem
  * @param {import('@/utils/permissions').MyProject[]} projects
  */
-const accountsPath = (canSystem, projects) =>
+export const accountsPath = (canSystem, projects) =>
   canSystem('users:Manage') ? '/api/users'
-    : projects.some((p) => p.permissions.includes('project:ManageMembers')) ? '/api/people' : null;
+    : canSystem('groups:Manage') || projects.some((p) => p.permissions.includes('project:ManageMembers')) ? '/api/people'
+      : null;
 
 /** @param {number} n */
 const membersText = (n) => `${n} ${n === 1 ? 'member' : 'members'}`;
@@ -42,11 +44,13 @@ const useSsoHelp = () => (useAuth().config?.sso ? ` ${SSO_HELP}` : '');
 
 /**
  * A group's name, SSO group and description, as fields. IDS keeps two forms' labels apart. The SSO group can only be
- * set when single sign-on is set up (one already set can still be emptied).
+ * set when single sign-on is set up (one already set can still be emptied). Without SSOFIELD there is no SSO group
+ * field: the user may not change which provider group it follows.
  * @param {{ ids: string, value: { name: string, description: string, oidc_group: string },
- *   onChange: (value: { name: string, description: string, oidc_group: string }) => void, disabled?: boolean }} props
+ *   onChange: (value: { name: string, description: string, oidc_group: string }) => void, disabled?: boolean,
+ *   ssoField?: boolean }} props
  */
-const GroupFields = ({ ids, value, onChange, disabled = false }) => {
+const GroupFields = ({ ids, value, onChange, disabled = false, ssoField = true }) => {
   const { config } = useAuth();
   const sso = Boolean(config?.sso);
   const ssoName = (sso && config?.sso_name) || 'your identity provider';
@@ -59,28 +63,30 @@ const GroupFields = ({ ids, value, onChange, disabled = false }) => {
           maxLength={255} required disabled={disabled} placeholder="e.g. Red team"
         />
       </div>
-      <div>
-        <div className="flex items-center gap-1 mb-1">
-          <label htmlFor={`${ids}-oidc`} className="text-sm font-medium text-gray-700 dark:text-gray-300">SSO group (optional)</label>
-          <Tooltip
-            content={(
-              <span className="block p-2 max-w-xs font-normal">
-                {`Ties this group to a group in ${ssoName}. Its members are then whoever is in that group, updated each time they sign in. Leave it empty to choose the members by hand.`}
-                {!sso && " Needs single sign-on, which isn't set up."}
-              </span>
-            )}
-          >
-            <button type="button" aria-label="About the SSO group" className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200">
-              <Info className="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
-          </Tooltip>
+      {ssoField && (
+        <div>
+          <div className="flex items-center gap-1 mb-1">
+            <label htmlFor={`${ids}-oidc`} className="text-sm font-medium text-gray-700 dark:text-gray-300">SSO group (optional)</label>
+            <Tooltip
+              content={(
+                <span className="block p-2 max-w-xs font-normal">
+                  {`Ties this group to a group in ${ssoName}. Its members are then whoever is in that group, updated each time they sign in. Leave it empty to choose the members by hand.`}
+                  {!sso && " Needs single sign-on, which isn't set up."}
+                </span>
+              )}
+            >
+              <button type="button" aria-label="About the SSO group" className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200">
+                <Info className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </Tooltip>
+          </div>
+          <input
+            id={`${ids}-oidc`} value={value.oidc_group} onChange={(e) => onChange({ ...value, oidc_group: e.target.value })}
+            className={inputClass} maxLength={255} disabled={disabled || (!sso && !value.oidc_group)}
+            placeholder={sso ? `Group name in ${ssoName}, e.g. nemesis-operators` : "Single sign-on isn't set up"}
+          />
         </div>
-        <input
-          id={`${ids}-oidc`} value={value.oidc_group} onChange={(e) => onChange({ ...value, oidc_group: e.target.value })}
-          className={inputClass} maxLength={255} disabled={disabled || (!sso && !value.oidc_group)}
-          placeholder={sso ? `Group name in ${ssoName}, e.g. nemesis-operators` : "Single sign-on isn't set up"}
-        />
-      </div>
+      )}
       <div className="sm:col-span-2">
         <label htmlFor={`${ids}-description`} className={labelClass}>Description</label>
         <input
@@ -134,7 +140,8 @@ const NewGroup = ({ onCreated, onClose }) => {
 
 /**
  * A group's details, read-only until Edit; Save sends what changed. Emptying the SSO group stops the group following
- * the identity provider: its members are then kept by hand.
+ * the identity provider: its members are then kept by hand. The SSO group is a field only when the group is the
+ * user's to manage (it decides the members).
  * @param {{ group: Group, onSaved: () => Promise<void> }} props
  */
 const GroupDetails = ({ group, onSaved }) => {
@@ -166,7 +173,7 @@ const GroupDetails = ({ group, onSaved }) => {
 
   return (
     <form onSubmit={(e) => void save(e)} aria-label="Group details" className="space-y-4">
-      <GroupFields ids="group" value={value} onChange={setValue} disabled={!editing} />
+      <GroupFields ids="group" value={value} onChange={setValue} disabled={!editing} ssoField={group.manageable === true} />
       {action.error && <ErrorNotice message={action.error.message} details={action.error.details} />}
       <div className="flex justify-end gap-2">
         {editing ? (
@@ -230,7 +237,9 @@ const GroupMembers = ({ group, onChange }) => {
   const { canSystem, projects } = useUser();
   const members = useRows(`${groupPath(group.id)}/members`, `Couldn't load the members of ${group.name}`);
   const synced = group.oidc_group !== null;
-  const accounts = useRows(synced ? null : accountsPath(canSystem, projects), "Couldn't load the accounts");
+  // Members are added and removed by hand, and only by someone holding every permission the group's system roles give
+  const editable = !synced && group.manageable === true;
+  const accounts = useRows(editable ? accountsPath(canSystem, projects) : null, "Couldn't load the accounts");
   const [picking, setPicking] = useState(false);
   const action = useAction();
   const confirm = useConfirm();
@@ -276,7 +285,7 @@ const GroupMembers = ({ group, onChange }) => {
       <SearchBox
         label={`Search the members of ${group.name}`} placeholder="Search by username, name or email…"
         query={search.query} onChange={search.setQuery} shown={search.shown.length} total={rows.length}
-        action={!synced && accounts.rows.length > 0 && (
+        action={editable && accounts.rows.length > 0 && (
           <Button kind="primary" icon={UserPlus} disabled={action.busy} onClick={() => setPicking(true)}>Add members</Button>
         )}
       />
@@ -308,7 +317,7 @@ const GroupMembers = ({ group, onChange }) => {
                   {/* Held now, directly or through any group */}
                   <td className={cellClass}>{m.roles?.length ? m.roles.join(', ') : '—'}</td>
                   <td className={`${cellClass} text-right`}>
-                    {!synced && (
+                    {editable && (
                       <Button size="sm" kind="subtleDanger" disabled={action.busy} onClick={() => void remove(m)} aria-label={`Remove ${m.username}`}>
                         Remove
                       </Button>
@@ -359,14 +368,16 @@ const GroupPage = ({ group, onChanged, onDeleted, back }) => {
       <Panel id="group-members" icon={UserPlus} title="Members" description="A grant given to the group reaches each of them.">
         <GroupMembers key={group.oidc_group ?? ''} group={group} onChange={onChanged} />
       </Panel>
-      <section aria-label="Delete group" className="rounded-lg border border-red-300 dark:border-red-800 p-6 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4">
-        <div className="min-w-0 flex-1">
-          <h3 className="text-lg font-semibold text-red-700 dark:text-red-400">Delete group</h3>
-          <p className="text-sm text-gray-600 dark:text-gray-400">Its grants go with it. The access history is kept.</p>
-          {action.error && <ErrorNotice message={action.error.message} details={action.error.details} />}
-        </div>
-        <Button kind="danger" className="ml-auto shrink-0" disabled={action.busy} onClick={() => void remove()}>Delete group</Button>
-      </section>
+      {group.manageable === true && (
+        <section aria-label="Delete group" className="rounded-lg border border-red-300 dark:border-red-800 p-6 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4">
+          <div className="min-w-0 flex-1">
+            <h3 className="text-lg font-semibold text-red-700 dark:text-red-400">Delete group</h3>
+            <p className="text-sm text-gray-600 dark:text-gray-400">Its grants go with it. The access history is kept.</p>
+            {action.error && <ErrorNotice message={action.error.message} details={action.error.details} />}
+          </div>
+          <Button kind="danger" className="ml-auto shrink-0" disabled={action.busy} onClick={() => void remove()}>Delete group</Button>
+        </section>
+      )}
     </div>
   );
 };

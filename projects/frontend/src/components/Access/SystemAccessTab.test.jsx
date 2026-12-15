@@ -13,11 +13,12 @@ import { HISTORY_PAGE } from './GrantHistory';
 import SystemAccessTab from './SystemAccessTab';
 
 vi.mock('@/utils/api', async (importOriginal) => ({ ...(await importOriginal()), apiJson: vi.fn() }));
-const me = vi.hoisted(() => ({ system: /** @type {string[]} */ ([]) }));
+const me = vi.hoisted(() => ({ system: /** @type {string[]} */ ([]), userId: 'u-me' }));
 vi.mock('@/contexts/UserContext', () => ({
   useUser: () => ({
     canSystem: (/** @type {string[]} */ ...names) => names.every((n) => me.system.includes(n)),
     projects: [],
+    userId: me.userId,
   }),
 }));
 
@@ -86,6 +87,7 @@ const refusal = (message, status) => Object.assign(new Error(message), { status 
 
 beforeEach(() => {
   me.system = ['users:Manage', 'tokens:Manage'];
+  me.userId = 'u-me';
   vi.mocked(apiJson).mockReset();
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
@@ -328,6 +330,32 @@ describe('the system role grants', () => {
     within(row).getByText('Granted');
     within(row).getByText(/– no end$/);
     assert.equal(within(row).queryByText(/in retention/), null);
+  });
+
+  it("offers nothing to change on the user's own grants, and leaves them out of the picker", async () => {
+    // The server refuses (409) any change to the user's own system roles
+    me.userId = 'u1';
+    serve({ ...BASE, '/api/system-access': [grant(), grant({ id: 'sg2', subject: { kind: 'user', id: 'u2', name: 'kim', display_name: '' } })] });
+    render(<SystemAccessTab />);
+    const own = await rowOf('Lee (lee)');
+    assert.equal(within(own).queryByRole('button', { name: /Edit|Revoke/ }), null);
+    within(await rowOf('kim')).getByRole('button', { name: 'Edit the grant of kim' });
+    const dialog = await openGive();
+    assert.equal(dialog.queryByRole('checkbox', { name: 'Lee (lee)' }), null);
+    dialog.getByRole('checkbox', { name: 'kim (kim)' });
+  });
+
+  it('offers nothing to change on a grant of a role whose permissions the user lacks', async () => {
+    serve({ ...BASE, '/api/system-access': [grant({ role: { id: 'r-admin', name: 'Admin' } })] });
+    render(<SystemAccessTab />);
+    const row = await rowOf('Lee (lee)');
+    // Once the roles are loaded, still nothing to do
+    await waitFor(() => assert.ok(vi.mocked(apiJson).mock.calls.some(([path]) => path === '/api/roles')));
+    assert.equal(within(row).queryByRole('button', { name: /Edit|Revoke/ }), null);
+    me.system = ['users:Manage', 'roles:Manage', 'tokens:Manage'];
+    serve({ ...BASE, '/api/system-access': [grant({ role: { id: 'r-admin', name: 'Admin' } })] });
+    render(<SystemAccessTab />);
+    await screen.findByRole('button', { name: 'Revoke the grant of Lee (lee)' });
   });
 
   it('says why the history could not be loaded', async () => {

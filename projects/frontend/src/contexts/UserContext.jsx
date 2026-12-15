@@ -11,6 +11,7 @@ import { holdsAll, holdsAny, projectPermissions } from '@/utils/permissions';
 /**
  * @typedef {object} UserContextValue
  * @property {string} username
+ * @property {string} userId the account's id
  * @property {string} projectId the active project's id ('' for none)
  * @property {string} projectName the active project's name, to show ('' for none)
  * @property {string} storedProjectId the chosen project's id, even when out of reach (see projectPrompt)
@@ -123,6 +124,7 @@ export const UserProvider = ({ children }) => {
     const lost = remembered?.id === storedProjectId ? remembered : null;
     return {
       username,
+      userId,
       projectId,
       projectName: activeProject?.name ?? '',
       // The chosen project, even when out of reach (see projectPrompt)
