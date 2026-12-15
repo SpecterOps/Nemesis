@@ -37,9 +37,10 @@
 /**
  * A run in full, with what the caller may do with it now (the server's word): `can_cancel` (it is queued or running
  * and they hold its agent's run permission in its project) and `can_rerun` (a re-run would start: the agent's run
- * permission and its writes' permissions in the run's project, and the agent neither disabled nor paused).
+ * permission and its writes' permissions in the run's project, and the agent neither disabled nor paused), and
+ * `rerun_waits`: why the agent's state stops a re-run they may otherwise start (disabled, paused), else null.
  * @typedef {AgentRunSummary & { input: unknown, output: unknown, usage: RunUsage | null, tool_calls: unknown[] | null,
- *   definition_snapshot: unknown, can_cancel: boolean, can_rerun: boolean }} AgentRunDetail
+ *   definition_snapshot: unknown, can_cancel: boolean, can_rerun: boolean, rerun_waits?: string | null }} AgentRunDetail
  */
 
 /** @typedef {{ runs: AgentRunSummary[], limit: number, offset: number, has_more: boolean }} AgentRunPage */

@@ -41,7 +41,7 @@ import { NO_RUNS, agentButtonLabel, agentRunStatus, offersAgentRun, startAgentRu
 import AssistantsWarning from '@/components/shared/AssistantsWarning';
 import { useFileAgentRuns } from './useFileAgentRuns';
 import { useAgentDefinitions } from '@/hooks/useAgentDefinitions';
-import { definitionOf, mayStartNow } from '@/utils/agentAccess';
+import { definitionOf, mayStart, startWaits } from '@/utils/agentAccess';
 import { transformDisplayType } from './transformDisplay';
 import { EncodingSelect } from './StatusBar';
 import { searchReturnPath } from '@/utils/searchState';
@@ -279,10 +279,27 @@ const FileViewer = () => {
   const canRunAgents = isLiteLLMAvailable && can('assistants:RunAnalysis');
   const { runs: fileRuns, refresh: refreshFileRuns } = useFileAgentRuns(objectId, canRunAgents);
   // Each action also needs what its agent needs in the file's project (its run permission, the permissions its writes
-  // need, files:View) and the agent enabled and not paused, from its definition (utils/agentAccess)
+  // need, files:View), from its definition (utils/agentAccess); while the agent is disabled or paused it is shown
+  // disabled, with the reason
   const { views: agentViews } = useAgentDefinitions(canRunAgents);
   /** @param {import('./agentRuns').AgentName} agent */
-  const mayStartAgent = (agent) => canRunAgents && mayStartNow(definitionOf(agentViews, agent), can);
+  const mayStartAgent = (agent) => canRunAgents && mayStart(definitionOf(agentViews, agent), can);
+  /** @param {import('./agentRuns').AgentName} agent */
+  const agentWaits = (agent) => startWaits(definitionOf(agentViews, agent));
+  /**
+   * The state of an action's button: busy while its run starts, or waiting (with the reason) on its agent
+   * @param {import('./agentRuns').AgentName} agent
+   */
+  const agentButtonState = (agent) => {
+    const running = runs[agent].state === 'running';
+    const waits = agentWaits(agent);
+    return {
+      disabled: running || waits !== null,
+      'aria-busy': running,
+      title: waits ?? undefined,
+      className: `bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 ${waits ? 'disabled:cursor-not-allowed' : 'disabled:cursor-wait'} text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium`,
+    };
+  };
   /** @param {import('./agentRuns').AgentName} agent */
   const runOf = (agent) => agentRunStatus(agentRuns[agent], fileRuns, agent, isDismissed);
   // Dismissing a failure: the page's own refusal goes; one read from a run stays hidden for this session
@@ -1557,9 +1574,7 @@ const FileViewer = () => {
                 <button
                   type="button"
                   onClick={() => void handleSummarization()}
-                  disabled={runs['text-summarizer'].state === 'running'}
-                  aria-busy={runs['text-summarizer'].state === 'running'}
-                  className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 disabled:cursor-wait text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
+                  {...agentButtonState('text-summarizer')}
                 >
                   {agentButtonLabel(runs['text-summarizer'], 'Summarize Document Text (via LLM)')}
                 </button>
@@ -1568,9 +1583,7 @@ const FileViewer = () => {
                 <button
                   type="button"
                   onClick={() => void handleCredentialAnalysis()}
-                  disabled={runs['credential-analyzer'].state === 'running'}
-                  aria-busy={runs['credential-analyzer'].state === 'running'}
-                  className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 disabled:cursor-wait text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
+                  {...agentButtonState('credential-analyzer')}
                 >
                   {agentButtonLabel(runs['credential-analyzer'], 'Extract Credentials (via LLM)')}
                 </button>
@@ -1579,9 +1592,7 @@ const FileViewer = () => {
                 <button
                   type="button"
                   onClick={handleTranslation}
-                  disabled={runs.translator.state === 'running'}
-                  aria-busy={runs.translator.state === 'running'}
-                  className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 disabled:cursor-wait text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
+                  {...agentButtonState('translator')}
                 >
                   {agentButtonLabel(runs.translator, 'Translate Document (via LLM)')}
                 </button>

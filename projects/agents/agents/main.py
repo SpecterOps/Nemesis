@@ -694,7 +694,8 @@ async def list_agent_runs(
 
 @app.get("/agent-runs/{run_id}")
 async def get_agent_run(run_id: UUID, principal: Principal = RunsAgents):
-    """One run in full, with what the caller may do with it now (control.run_actions): `can_cancel` and `can_rerun`.
+    """One run in full, with what the caller may do with it now (control.run_actions): `can_cancel`, `can_rerun` and
+    `rerun_waits`.
     404 when there is none or the caller may not see it (the same answer)."""
     async with _connect() as conn:
         row = await runs.get_run(conn, principal, run_id)

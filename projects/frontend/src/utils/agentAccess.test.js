@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'vitest';
 
-import { definitionOf, mayStartNow, missingStartPermissions, startPermissions } from './agentAccess.js';
+import { definitionOf, mayStart, mayStartNow, missingStartPermissions, startPermissions, startWaits } from './agentAccess.js';
 
 /** @param {Record<string, unknown>} [definition] @param {Record<string, unknown>} [more] */
 const view = (definition = {}, more = {}) => ({
@@ -55,5 +55,25 @@ describe('mayStartNow', () => {
     assert.equal(mayStartNow(definitionOf([view()], 'other'), all), false);
     assert.equal(mayStartNow(definitionOf(null, 'a'), all), false);
     assert.equal(mayStartNow(definitionOf([view()], 'a'), all), true);
+  });
+});
+
+describe('mayStart and startWaits', () => {
+  const all = () => true;
+  const paused = { status: { enabled: true, paused_reason: 'budget spent', global_pause: null, runnable: false, dispatch: null } };
+
+  it('permits a disabled or paused agent, saying why it waits', () => {
+    assert.equal(mayStart(view({ enabled: false }), all), true);
+    assert.equal(startWaits(view({ enabled: false })), 'A is disabled');
+    assert.equal(mayStart(view({}, paused), all), true);
+    assert.equal(startWaits(view({}, paused)), 'A is paused: budget spent');
+    assert.equal(startWaits(view()), null);
+    assert.equal(startWaits(undefined), null);
+  });
+
+  it('refuses a missing permission or an invalid definition', () => {
+    assert.equal(mayStart(view(), holding(['assistants:RunAnalysis', 'files:View'])), false);
+    assert.equal(mayStart(view({}, { effective: null }), all), false);
+    assert.equal(mayStart(undefined, all), false);
   });
 });

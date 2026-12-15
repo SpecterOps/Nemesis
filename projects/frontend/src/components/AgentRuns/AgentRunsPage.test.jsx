@@ -253,6 +253,15 @@ describe('a run', () => {
     assert.equal(screen.queryByRole('button', { name: 'Run again' }), null);
   });
 
+  it('shows run again disabled, with the reason, while the agent is paused', async () => {
+    const reason = 'text-summarizer is paused: budget spent';
+    vi.mocked(apiJson).mockResolvedValue(detail({ can_rerun: false, rerun_waits: reason }));
+    renderAt(`/agent-runs/${RUN_ID}`);
+    const again = /** @type {HTMLButtonElement} */ (await screen.findByRole('button', { name: 'Run again' }));
+    assert.equal(again.disabled, true);
+    assert.equal(again.title, reason);
+  });
+
   it('shows the file and finding as text to those who may not open the lists', async () => {
     permissions = new Set();
     vi.mocked(apiJson).mockResolvedValue(detail({ finding_id: 42 }));

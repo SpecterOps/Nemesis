@@ -265,12 +265,14 @@ describe('deciding one action', () => {
     assert.equal(within(other).queryByRole('checkbox'), null);
   });
 
-  it('offers only Reject for an action the server can not run now (write tools off)', async () => {
+  it('shows Approve disabled, saying why, for an action the server can not run now (write tools off)', async () => {
     serve(pageOf([action({ can_approve: false })]));
     renderPage();
     const row = await screen.findByTestId('action-5');
-    within(row).getByRole('button', { name: 'Reject action 5' });
-    assert.equal(within(row).queryByRole('button', { name: 'Approve action 5' }), null);
+    assert.equal(/** @type {HTMLButtonElement} */ (within(row).getByRole('button', { name: 'Reject action 5' })).disabled, false);
+    const approve = /** @type {HTMLButtonElement} */ (within(row).getByRole('button', { name: 'Approve action 5' }));
+    assert.equal(approve.disabled, true);
+    assert.match(approve.title, /MCP_ENABLE_WRITE_TOOLS is off/);
     within(row).getByRole('checkbox', { name: 'Select action 5' });
   });
 
@@ -384,13 +386,15 @@ describe('deciding many', () => {
     await waitFor(() => assert.equal(listCalls().length, 2));
   });
 
-  it('offers Approve selected only when a selected one can be approved, and approves only those', async () => {
+  it('enables Approve selected only when a selected one can be approved, and approves only those', async () => {
     serve(pageOf([action({ id: 2, can_approve: false }), action({ id: 1 })]), () => action({ id: 1, status: 'executed' }));
     const user = userEvent.setup();
     renderPage();
     await user.click(await screen.findByRole('checkbox', { name: 'Select action 2' }));
     screen.getByText('1 selected');
-    assert.equal(screen.queryByRole('button', { name: 'Approve selected' }), null);
+    const approveSelected = /** @type {HTMLButtonElement} */ (screen.getByRole('button', { name: 'Approve selected' }));
+    assert.equal(approveSelected.disabled, true);
+    assert.match(approveSelected.title, /can only be rejected/);
     screen.getByRole('button', { name: 'Reject selected' });
     await user.click(screen.getByRole('checkbox', { name: 'Select action 1' }));
     await user.click(screen.getByRole('button', { name: 'Approve selected' }));

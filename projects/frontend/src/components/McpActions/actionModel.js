@@ -46,6 +46,10 @@
 
 /** @typedef {{ actions: McpAction[], total: number, nextBefore: number | null }} McpActionPage */
 
+/** Why a decidable action can't be approved (can_decide without can_approve): this server doesn't run its tool now */
+export const APPROVE_WAITS =
+  "This deployment doesn't run MCP write tools now (MCP_ENABLE_WRITE_TOOLS is off), so the action can only be rejected.";
+
 /**
  * @typedef {object} BulkOutcome
  * @property {number} id

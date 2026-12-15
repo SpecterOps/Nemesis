@@ -38,18 +38,34 @@ export function startPermissions(view) {
 export const missingStartPermissions = (view, can) => startPermissions(view).filter((permission) => !can(permission));
 
 /**
- * Whether the user may start VIEW's agent now: they hold every permission it needs and it takes runs (enabled, not
- * paused, its definition valid; the global pause only makes runs wait, so it doesn't count).
+ * Whether the user may start VIEW's agent, as far as permissions go: its definition is valid (else what its writes
+ * need is unknown, and it starts nothing) and they hold every permission it needs. It may still wait (startWaits).
  * @param {DefinitionView | undefined} view
  * @param {(...names: string[]) => boolean} can
  */
-export const mayStartNow = (view, can) =>
-  view !== undefined
-  && view.effective !== null
-  && view.status.enabled !== false
-  && view.definition.enabled !== false
-  && !(view.status.paused_reason ?? view.definition.paused_reason)
-  && missingStartPermissions(view, can).length === 0;
+export const mayStart = (view, can) =>
+  view !== undefined && view.effective !== null && missingStartPermissions(view, can).length === 0;
+
+/**
+ * Why VIEW's agent takes no runs now (disabled, or paused), for a control shown disabled with the reason; null when
+ * it takes them (the global pause only makes runs wait, so it doesn't count).
+ * @param {DefinitionView | undefined} view
+ * @returns {string | null}
+ */
+export const startWaits = (view) => {
+  if (view === undefined) return null;
+  const name = view.definition.display_name || view.definition.name;
+  if (view.status.enabled === false || view.definition.enabled === false) return `${name} is disabled`;
+  const paused = view.status.paused_reason ?? view.definition.paused_reason;
+  return paused ? `${name} is paused: ${paused}` : null;
+};
+
+/**
+ * Whether the user may start VIEW's agent now: mayStart, and it takes runs (startWaits).
+ * @param {DefinitionView | undefined} view
+ * @param {(...names: string[]) => boolean} can
+ */
+export const mayStartNow = (view, can) => mayStart(view, can) && startWaits(view) === null;
 
 /**
  * The definition of the agent NAME, if loaded.

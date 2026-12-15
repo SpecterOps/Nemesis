@@ -903,6 +903,8 @@ async def test_rerun_needs_sight_and_is_refused_up_front_like_a_start(world):
         assert client.post(f"/agent-runs/{in_a}/rerun").status_code == 403
     await world.conn.execute("UPDATE agent_definitions SET enabled = FALSE WHERE name = 'credential-analyzer'")
     with as_caller(who(world.alice, "alice")) as client:
-        assert client.get(f"/agent-runs/{in_a}").json()["can_rerun"] is False  # while it is disabled
+        detail = client.get(f"/agent-runs/{in_a}").json()
+        assert detail["can_rerun"] is False  # while it is disabled, saying so
+        assert detail["rerun_waits"].endswith("is disabled")
         assert client.post(f"/agent-runs/{in_a}/rerun").status_code == 409
     assert await run_count(world.conn) == 2

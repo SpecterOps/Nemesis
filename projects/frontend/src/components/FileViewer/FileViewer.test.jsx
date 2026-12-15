@@ -229,7 +229,7 @@ describe('the LLM action buttons', () => {
     assert.equal(screen.queryByRole('button', { name: /via LLM/ }), null);
   });
 
-  it('offers no action while its agent is disabled or paused, or when the agents can\'t be read', async () => {
+  it('shows an action disabled, with the reason, while its agent is disabled or paused; none when the agents can\'t be read', async () => {
     serve(fileRecord(), new TextEncoder().encode('hello world'));
     serveAgents({
       list: [],
@@ -240,9 +240,14 @@ describe('the LLM action buttons', () => {
       ],
     });
     const view = renderFile();
-    await screen.findByRole('button', { name: 'Translate Document (via LLM)' });
-    assert.equal(screen.queryByRole('button', { name: SUMMARIZE }), null);
-    assert.equal(screen.queryByRole('button', { name: 'Extract Credentials (via LLM)' }), null);
+    const translate = await screen.findByRole('button', { name: 'Translate Document (via LLM)' });
+    assert.equal(/** @type {HTMLButtonElement} */ (translate).disabled, false);
+    const summarize = /** @type {HTMLButtonElement} */ (screen.getByRole('button', { name: SUMMARIZE }));
+    assert.equal(summarize.disabled, true);
+    assert.equal(summarize.title, 'text-summarizer is disabled');
+    const extract = /** @type {HTMLButtonElement} */ (screen.getByRole('button', { name: 'Extract Credentials (via LLM)' }));
+    assert.equal(extract.disabled, true);
+    assert.equal(extract.title, 'credential-analyzer is paused: budget spent');
     view.unmount();
 
     // Without the definitions nothing is offered

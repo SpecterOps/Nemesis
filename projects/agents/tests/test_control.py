@@ -149,20 +149,41 @@ def _run_row(status: str = "queued", project_id: UUID | None = ALPHA, recorded: 
 def test_run_actions_offer_what_the_cancel_and_rerun_routes_allow():
     summarizer = SEEDS["text-summarizer"]  # assistants:RunAnalysis, writes a transform
     able = principal(RUN, ADD_TRANSFORM)
-    assert control.run_actions(_run_row(), summarizer, able) == {"can_cancel": True, "can_rerun": True}
+    assert control.run_actions(_run_row(), summarizer, able) == {
+        "can_cancel": True,
+        "can_rerun": True,
+        "rerun_waits": None,
+    }
     assert control.run_actions(_run_row("running"), summarizer, able)["can_cancel"] is True
     # Ended: nothing to cancel, still re-runnable
-    assert control.run_actions(_run_row("failed"), summarizer, able) == {"can_cancel": False, "can_rerun": True}
+    assert control.run_actions(_run_row("failed"), summarizer, able) == {
+        "can_cancel": False,
+        "can_rerun": True,
+        "rerun_waits": None,
+    }
     # Without what its writes need: cancelled, not re-run
-    assert control.run_actions(_run_row(), summarizer, principal(RUN)) == {"can_cancel": True, "can_rerun": False}
+    assert control.run_actions(_run_row(), summarizer, principal(RUN)) == {
+        "can_cancel": True,
+        "can_rerun": False,
+        "rerun_waits": None,
+    }
     # Seen with the other run permission: neither
     assert control.run_actions(_run_row(), summarizer, principal(TRIAGE, ADD_TRANSFORM)) == {
         "can_cancel": False,
         "can_rerun": False,
+        "rerun_waits": None,
     }
     # The permissions held in another project than the run's
-    assert control.run_actions(_run_row(project_id=BETA), summarizer, able) == {"can_cancel": False, "can_rerun": False}
-    assert control.run_actions(_run_row(project_id=None), summarizer, able) == {"can_cancel": False, "can_rerun": False}
+    assert control.run_actions(_run_row(project_id=BETA), summarizer, able) == {
+        "can_cancel": False,
+        "can_rerun": False,
+        "rerun_waits": None,
+    }
+    assert control.run_actions(_run_row(project_id=None), summarizer, able) == {
+        "can_cancel": False,
+        "can_rerun": False,
+        "rerun_waits": None,
+    }
 
 
 def test_run_actions_follow_the_agents_state_and_its_current_definition():
@@ -170,13 +191,28 @@ def test_run_actions_follow_the_agents_state_and_its_current_definition():
     able = principal(RUN, ADD_TRANSFORM)
     disabled = summarizer.model_copy(update={"enabled": False})
     paused = summarizer.model_copy(update={"paused_reason": "budget spent"})
-    assert control.run_actions(_run_row(), disabled, able) == {"can_cancel": True, "can_rerun": False}
+    # Disabled or paused: not re-run, and why, for who may start it
+    assert control.run_actions(_run_row(), disabled, able) == {
+        "can_cancel": True,
+        "can_rerun": False,
+        "rerun_waits": f"{summarizer.display_name} is disabled",
+    }
     assert control.run_actions(_run_row(), paused, able)["can_rerun"] is False
+    assert (
+        control.run_actions(_run_row(), paused, able)["rerun_waits"]
+        == f"{summarizer.display_name} is paused: budget spent"
+    )
+    # Who may not start it hears nothing of its state
+    assert control.run_actions(_run_row(), paused, principal(RUN))["rerun_waits"] is None
     # The definition now needs another permission than the run recorded: the definition's counts
     triage_now = summarizer.model_copy(update={"run_permission": TRIAGE.value})
-    assert control.run_actions(_run_row(), triage_now, able) == {"can_cancel": False, "can_rerun": False}
+    assert control.run_actions(_run_row(), triage_now, able) == {
+        "can_cancel": False,
+        "can_rerun": False,
+        "rerun_waits": None,
+    }
     # The agent gone (or no longer valid): cancelled with the recorded permission, never re-run
-    assert control.run_actions(_run_row(), None, able) == {"can_cancel": True, "can_rerun": False}
+    assert control.run_actions(_run_row(), None, able) == {"can_cancel": True, "can_rerun": False, "rerun_waits": None}
     assert control.run_actions(_run_row(recorded="agents:Run"), None, able)["can_cancel"] is False
 
 

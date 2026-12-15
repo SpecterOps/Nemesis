@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-// The AI risk assessment is offered only while the AI assistants are known to be on: hidden, saying where to switch
-// them on, while they are off, and hidden when the project's tools can't be read.
+// The AI risk assessment is offered while the AI assistants are known to be on: disabled, saying where to switch them
+// on, while they are off, and hidden when the project's tools can't be read.
 import assert from 'node:assert/strict';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -64,18 +64,21 @@ describe('the AI risk assessment', () => {
     assert.equal(button().disabled, false);
   });
 
-  it('is hidden, saying where to switch them on, while they are off in the project', async () => {
+  it('is disabled, saying where to switch them on, while they are off in the project', async () => {
     serve(assistants(false));
     renderPage();
-    await screen.findByText(/switched off for this project\. They are switched on in the project's Tools tab/);
-    noButton();
+    const reason = await screen.findByText(/switched off for this project\. They are switched on in the project's Tools tab/);
+    assert.equal(button().disabled, true);
+    assert.equal(button().title, reason.textContent);
+    assert.equal(button().getAttribute('aria-describedby'), reason.id);
   });
 
-  it('is hidden while they are off for the whole deployment', async () => {
+  it('is disabled while they are off for the whole deployment', async () => {
     serve(assistants(true, false));
     renderPage();
-    await screen.findByText(/switched off for the whole deployment\. They are switched on in Settings › Tools/);
-    noButton();
+    const reason = await screen.findByText(/switched off for the whole deployment\. They are switched on in Settings › Tools/);
+    assert.equal(button().disabled, true);
+    assert.equal(button().title, reason.textContent);
   });
 
   it("is hidden when the project's tools can't be read", async () => {

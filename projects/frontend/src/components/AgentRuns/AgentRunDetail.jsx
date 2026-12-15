@@ -144,8 +144,17 @@ const RunView = ({ runId }) => {
             {isActive(run) && run.can_cancel && (
               <Button size="sm" kind="danger" icon={Ban} disabled={busy} onClick={() => void cancel()}>Cancel run</Button>
             )}
-            {run.can_rerun && (
-              <Button size="sm" icon={RotateCcw} disabled={busy} onClick={() => void rerun()}>Run again</Button>
+            {/* Offered to who may start it; while the agent is disabled or paused, shown disabled with the reason */}
+            {(run.can_rerun || run.rerun_waits) && (
+              <Button
+                size="sm"
+                icon={RotateCcw}
+                disabled={busy || !run.can_rerun}
+                title={run.can_rerun ? undefined : run.rerun_waits ?? undefined}
+                onClick={() => void rerun()}
+              >
+                Run again
+              </Button>
             )}
           </span>
         }

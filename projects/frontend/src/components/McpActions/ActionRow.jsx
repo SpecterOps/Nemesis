@@ -7,7 +7,7 @@ import { Link } from 'react-router-dom';
 import { Button } from '@/components/Access/shared';
 import { useUser } from '@/contexts/UserContext';
 
-import { EXPIRED_DETAILS, actionLinks, blockText, callerText, detailsExpired, formatTime, oneLine, statusOf, valueText } from './actionModel.js';
+import { APPROVE_WAITS, EXPIRED_DETAILS, actionLinks, blockText, callerText, detailsExpired, formatTime, oneLine, statusOf, valueText } from './actionModel.js';
 
 /** @typedef {import('./actionModel.js').McpAction} McpAction */
 
@@ -116,7 +116,8 @@ const Touches = ({ args }) => {
 
 /**
  * CANDECIDE: whether the signed-in user can approve or reject it (mcp:ApproveActions, and the server's `can_decide`);
- * Approve shows only when they may also approve it (the server's `can_approve`: the server runs its tool now).
+ * Approve is enabled only when they may also approve it (the server's `can_approve`: the server runs its tool now), and
+ * otherwise disabled, saying why.
  * @param {{ action: McpAction, canDecide: boolean, selected: boolean, onSelect: (id: number, selected: boolean) => void,
  *   onDecide: (action: McpAction, approve: boolean) => void, busy: boolean }} props
  */
@@ -189,11 +190,17 @@ const ActionRow = ({ action, canDecide, selected, onSelect, onDecide, busy }) =>
 
         {canDecide && (
           <div className="flex shrink-0 gap-2">
-            {action.can_approve && (
-              <Button size="sm" kind="primary" icon={Check} disabled={busy} onClick={() => onDecide(action, true)} aria-label={`Approve action ${action.id}`}>
-                Approve
-              </Button>
-            )}
+            <Button
+              size="sm"
+              kind="primary"
+              icon={Check}
+              disabled={busy || !action.can_approve}
+              title={action.can_approve ? undefined : APPROVE_WAITS}
+              onClick={() => onDecide(action, true)}
+              aria-label={`Approve action ${action.id}`}
+            >
+              Approve
+            </Button>
             <Button size="sm" kind="danger" icon={X} disabled={busy} onClick={() => onDecide(action, false)} aria-label={`Reject action ${action.id}`}>
               Reject
             </Button>

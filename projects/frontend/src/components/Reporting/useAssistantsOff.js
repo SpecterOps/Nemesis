@@ -1,4 +1,4 @@
-// Whether the AI assistants are on for the active project, so the AI risk assessment is offered only then (the server
+// Whether the AI assistants are on for the active project, so the AI risk assessment is enabled only then (the server
 // refuses it with 409 assistants_off), and why not when they are off.
 import { useEffect, useState } from 'react';
 
@@ -25,7 +25,8 @@ export const assistantsOffReason = (tools) => {
 /**
  * Whether the AI assistants are known to be on in the active project (`on`), and if known to be off, why
  * (`offReason`). Both stay false/null while CHECK is false, until the project's tools are read, and when they can't
- * be read (GET /api/projects/{id}/tools takes project:View): the AI risk assessment shows only when known to be on.
+ * be read (GET /api/projects/{id}/tools takes project:View): the AI risk assessment shows, disabled with the reason,
+ * while they are known to be off, and not at all while that is unknown.
  * @param {boolean} check
  * @returns {{ on: boolean, offReason: string | null }}
  */

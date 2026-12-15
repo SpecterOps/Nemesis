@@ -4,7 +4,7 @@ import { apiFetch, apiJson, isAssistantsOff, readError } from '@/utils/api';
 import { reportFailure } from '@/utils/failure';
 import { useAssistantsOff } from './useAssistantsOff';
 import ErrorNotice from '@/components/shared/ErrorNotice';
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
@@ -108,6 +108,7 @@ const SourceReportPage = () => {
   const canGenerate = can('reports:Generate');
   // The assessment is offered only while the assistants are known to be on (the project's tools are readable)
   const { on: assistantsOn, offReason: assistantsOff } = useAssistantsOff(features.llm && canGenerate);
+  const assistantsOffId = useId();
   const [llmReport, setLlmReport] = useState(/** @type {LlmSynthesis | null} */ (null));
   const [llmLoading, setLlmLoading] = useState(false);
   const [llmError, setLlmError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
@@ -269,11 +270,14 @@ const SourceReportPage = () => {
           {/* Batches of an agent over this source's files or findings (each hides itself without the LLM services, a permission to run agents or an active project) */}
           <RunAgentButton inputKind="object_id" initial={{ filter: { source: sourceName } }} label="Run agent on files..." />
           <RunAgentButton inputKind="finding_id" initial={{ filter: { source: sourceName } }} label="Run agent on findings..." />
-          {/* The risk assessment needs the LLM services (--llm) and the AI assistants known to be on in the project */}
-          {features.llm && canGenerate && assistantsOn && (
+          {/* The risk assessment needs the LLM services (--llm) and the AI assistants on in the project: while they are
+              known to be off it is shown disabled, saying why */}
+          {features.llm && canGenerate && (assistantsOn || assistantsOff) && (
             <button
               onClick={() => void handleGenerateAIReport()}
-              disabled={llmLoading}
+              disabled={llmLoading || !assistantsOn}
+              title={assistantsOff ?? undefined}
+              aria-describedby={assistantsOff ? assistantsOffId : undefined}
               className="px-4 py-2 bg-purple-600 hover:bg-purple-700 disabled:bg-gray-400 text-white rounded-lg flex items-center space-x-2 transition-colors"
             >
               {llmLoading ? (
@@ -504,7 +508,7 @@ const SourceReportPage = () => {
 
       {/* AI Risk Assessment Section */}
       {assistantsOff && (
-        <p className="text-sm text-gray-600 dark:text-gray-400">{assistantsOff}</p>
+        <p id={assistantsOffId} className="text-sm text-gray-600 dark:text-gray-400">{assistantsOff}</p>
       )}
       {llmError && (
         <ErrorNotice message={llmError.message} details={llmError.details} />
