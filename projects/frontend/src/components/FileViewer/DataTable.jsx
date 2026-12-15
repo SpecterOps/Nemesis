@@ -469,7 +469,9 @@ const DataTable = ({
     manualFiltering: isManual,
     globalFilterFn: (row, id, value) => matchesFilter(row.original[Number(id)], parseFilter(value)),
     getColumnCanGlobalFilter: () => true,
-    enableSortingRemoval: true,
+    // A header click cycles ascending, descending, unsorted; with a default sort it only flips the direction ("no sort"
+    // would show the rows unordered, or in the server's order with no arrow), and Reset returns to the default
+    enableSortingRemoval: defaultSorting.length === 0,
     sortDescFirst: false,
   });
 

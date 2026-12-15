@@ -64,6 +64,12 @@ describe('Reset sort & filters', () => {
     assert.equal(size().getAttribute('aria-sort'), 'descending');
     assert.equal(screen.queryByRole('button', { name: 'Reset sort & filters' }), null);
 
+    // Clicking the default column flips its direction rather than leaving the rows unsorted
+    await user.click(screen.getByRole('button', { name: 'Size' }));
+    assert.equal(size().getAttribute('aria-sort'), 'ascending');
+    await user.click(screen.getByRole('button', { name: 'Size' }));
+    assert.equal(size().getAttribute('aria-sort'), 'descending');
+
     await user.type(screen.getByPlaceholderText('Search all columns'), 'x');
     screen.getByRole('button', { name: 'Reset sort & filters' });
   });
