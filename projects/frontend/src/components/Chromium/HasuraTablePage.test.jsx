@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
-// A column's link (the originating file) shows only for who holds what it needs; others see the value as text.
+// A column's link (the originating file) shows only for who holds what it needs; others see the value as text. The
+// page's default sort is nothing to reset.
 import assert from 'node:assert/strict';
 import { cleanup, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, it, vi } from 'vitest';
 
@@ -38,5 +40,31 @@ describe('the Object ID column', () => {
     renderTable();
     screen.getByText(OBJECT_ID);
     assert.equal(screen.queryByRole('link', { name: OBJECT_ID }), null);
+  });
+});
+
+describe('Reset sort & filters', () => {
+  const COLUMNS = [{ field: 'name', label: 'Name' }, { field: 'size', label: 'Size', type: /** @type {const} */ ('int') }];
+
+  it('shows only once the sort or filters differ from the default, and returns to the default sort', async () => {
+    me.held = [];
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <HasuraTablePage table="t" columns={COLUMNS} defaultSort={{ field: 'size', desc: true }} label="Rows" emptyMessage="None" />
+      </MemoryRouter>,
+    );
+    const size = () => /** @type {HTMLElement} */ (screen.getByRole('columnheader', { name: /^Size/ }));
+    assert.equal(size().getAttribute('aria-sort'), 'descending');
+    assert.equal(screen.queryByRole('button', { name: 'Reset sort & filters' }), null);
+
+    await user.click(screen.getByRole('button', { name: 'Name' }));
+    assert.equal(size().getAttribute('aria-sort'), 'none');
+    await user.click(screen.getByRole('button', { name: 'Reset sort & filters' }));
+    assert.equal(size().getAttribute('aria-sort'), 'descending');
+    assert.equal(screen.queryByRole('button', { name: 'Reset sort & filters' }), null);
+
+    await user.type(screen.getByPlaceholderText('Search all columns'), 'x');
+    screen.getByRole('button', { name: 'Reset sort & filters' });
   });
 });

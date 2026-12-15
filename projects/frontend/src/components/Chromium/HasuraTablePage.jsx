@@ -6,7 +6,7 @@ import { Download } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
-  buildHasuraOrderBy, buildHasuraWhere, cellValue, paramsFromQuery, queryFromParams, unmatchableFilters,
+  buildHasuraOrderBy, buildHasuraWhere, cellValue, defaultSorting, paramsFromQuery, queryFromParams, unmatchableFilters,
 } from './hasuraTableQuery';
 import { exportHasuraTableToCsv, summarizeHasuraColumn, useHasuraTable } from './useHasuraTable';
 
@@ -53,6 +53,7 @@ const HasuraTablePage = ({ table, columns, defaultSort, keyField = 'id', label, 
   const [searchParams, setSearchParams] = useSearchParams();
   const { can } = useUser();
   const [initialQuery] = useState(() => queryFromParams(searchParams, columns, defaultSort));
+  const baseSorting = useMemo(() => defaultSorting(columns, defaultSort), [columns, defaultSort]);
   const [query, setQuery] = useState(/** @type {TableQuery} */ (initialQuery));
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
@@ -191,6 +192,7 @@ const HasuraTablePage = ({ table, columns, defaultSort, keyField = 'id', label, 
         manual={manual}
         pagination={pagination}
         initialQuery={initialQuery}
+        defaultSorting={baseSorting}
         initialWidths={initialWidths}
         defaultHidden={defaultHidden}
         renderCell={renderCell}

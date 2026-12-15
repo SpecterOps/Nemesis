@@ -88,6 +88,12 @@ const ResizeHandle = ({ column, width, onResize, onFit }) => {
   );
 };
 
+/** No sort chosen: the rows' own order */
+const NO_SORTING = /** @type {SortRule[]} */ ([]);
+
+/** @param {SortRule[]} a @param {SortRule[]} b */
+const sameSorting = (a, b) => a.length === b.length && a.every((r, i) => r.id === b[i].id && r.desc === b[i].desc);
+
 /** @typedef {(value: unknown, colIndex: number, row: unknown[]) => import('react').ReactNode} CellRenderer */
 
 /**
@@ -347,6 +353,8 @@ const CellTooltip = ({ tip }) => {
  *
  * Optional extras (for server-paged owners such as the Chromium/DPAPI tables):
  * - `initialQuery`: sorting/search/filters to start with (e.g. from the page URL); read on mount only.
+ * - `defaultSorting`: the order the rows come in when the user has chosen none (manual mode: the server's default).
+ *   "Reset sort & filters" shows only once the sort differs from it or a search or filter is set, and returns to it.
  * - `initialWidths`: starting width per column index (undefined entries are sized from the content).
  * - `renderCell(value, colIndex, row)`: what a cell shows (a link, a badge); return undefined for the default.
  *   Copying, the hover tooltip, filters and summaries still use the cell's value.
@@ -358,14 +366,15 @@ const CellTooltip = ({ tip }) => {
  *   manual?: {totalRows: number, loading?: boolean,
  *     onQueryChange: (q: TableQuery) => void,
  *     summarize: (colIndex: number, q: TableQuery) => Promise<ColumnSummary>},
- *   initialQuery?: Partial<TableQuery>, initialWidths?: Array<number | undefined>, renderCell?: CellRenderer,
+ *   initialQuery?: Partial<TableQuery>, defaultSorting?: SortRule[], initialWidths?: Array<number | undefined>,
+ *   renderCell?: CellRenderer,
  *   pagination?: {page: number, pageSize: number, onPageChange: (page: number) => void,
  *     pageSizes?: number[], onPageSizeChange?: (size: number) => void}}} props
  */
 const DataTable = ({
   columns, rows, emptyMessage = 'No data available', stickyHeader = false, uppercaseHeaders = true,
   label = 'Query results', toolbar = true, note, className = '', toolbarExtra = null, manual,
-  defaultHidden, rowClassName, onRowClick, initialQuery, initialWidths, renderCell, pagination,
+  defaultHidden, rowClassName, onRowClick, initialQuery, defaultSorting = NO_SORTING, initialWidths, renderCell, pagination,
 }) => {
   // Row ids are indexes into `rows` (TanStack's default); owners map them back to their own records
   const initialVisibility = () => Object.fromEntries((defaultHidden ?? []).map(i => [String(i), false]));
@@ -676,10 +685,10 @@ const DataTable = ({
               </div>
             )}
           </div>
-          {(filtered || sorting.length > 0) && (
+          {(filtered || !sameSorting(sorting, defaultSorting)) && (
             <button
               type="button"
-              onClick={() => { setGlobalFilter(''); setColumnFilters([]); setSorting([]); }}
+              onClick={() => { setGlobalFilter(''); setColumnFilters([]); setSorting(defaultSorting); }}
               className="text-xs text-blue-600 dark:text-blue-400 hover:underline"
             >
               Reset sort &amp; filters

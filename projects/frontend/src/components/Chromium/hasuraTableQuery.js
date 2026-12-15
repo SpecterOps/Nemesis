@@ -260,6 +260,17 @@ export const buildHasuraOrderBy = (columns, sorting, defaultSort, keyField = 'id
 const fromLegacyPattern = (value) => value.replace(/^\*+|\*+$/g, '');
 
 /**
+ * The page's default sort as the table's sort rules (none if its field isn't a column).
+ * @param {QueryColumn[]} columns
+ * @param {{field: string, desc: boolean}} defaultSort
+ * @returns {SortRule[]}
+ */
+export const defaultSorting = (columns, defaultSort) => {
+  const i = columns.findIndex(c => c.field === defaultSort.field);
+  return i >= 0 ? [{ id: String(i), desc: defaultSort.desc }] : [];
+};
+
+/**
  * The table query a page URL describes: `q` (search), one parameter per column filter (named by urlParam or
  * field) and `sort_column`/`sort_direction` (comma-separated for several sort columns). Unknown sort columns
  * fall back to `defaultSort`.
@@ -283,10 +294,7 @@ export const queryFromParams = (params, columns, defaultSort) => {
     const i = columns.findIndex(c => c.field === field);
     if (i >= 0 && !sorting.some(s => s.id === String(i))) sorting.push({ id: String(i), desc: (dirs[n] ?? dirs[0]) === 'desc' });
   });
-  if (!sorting.length) {
-    const i = columns.findIndex(c => c.field === defaultSort.field);
-    if (i >= 0) sorting.push({ id: String(i), desc: defaultSort.desc });
-  }
+  if (!sorting.length) sorting.push(...defaultSorting(columns, defaultSort));
   return { sorting, globalFilter: params.get('q') ?? '', columnFilters };
 };
 
