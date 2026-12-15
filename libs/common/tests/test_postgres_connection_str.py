@@ -55,3 +55,43 @@ def test_missing_secret_is_reported():
     client.get_secret.side_effect = RuntimeError("store down")
     with pytest.raises(ValueError, match="Failed to fetch POSTGRES_USER"):
         db.get_postgres_connection_str(client)
+
+
+# --- a service's own role (get_role_connection_str) ---
+
+
+def _role_secrets(password="R0le pw@:/"):
+    secrets = _secrets()
+    del secrets["POSTGRES_USER"], secrets["POSTGRES_PASSWORD"]
+    return {**secrets, "SVC_DB_PASSWORD": password}
+
+
+def test_a_role_logs_in_with_its_own_password_at_the_same_database():
+    url = db.get_role_connection_str("nemesis_svc", "SVC_DB_PASSWORD", _client(_role_secrets()))
+    parsed = conninfo_to_dict(url)
+    assert (parsed["user"], parsed["password"]) == ("nemesis_svc", "R0le pw@:/")
+    assert (parsed["host"], parsed["port"], parsed["dbname"], parsed["sslmode"]) == (
+        "pgbouncer",
+        "5432",
+        "enrichment",
+        "disable",
+    )
+
+
+def test_a_role_never_reads_the_owners_login():
+    client = _client(_role_secrets())
+    db.get_role_connection_str("nemesis_svc", "SVC_DB_PASSWORD", client)
+    asked = {call.kwargs["key"] for call in client.get_secret.call_args_list}
+    assert asked == {"SVC_DB_PASSWORD", "POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_DB", "POSTGRES_PARAMETERS"}
+
+
+def test_a_role_without_a_password_is_refused():
+    with pytest.raises(ValueError, match="SVC_DB_PASSWORD is empty: nemesis_svc can't log in"):
+        db.get_role_connection_str("nemesis_svc", "SVC_DB_PASSWORD", _client(_role_secrets(password="")))
+
+
+def test_a_missing_role_password_secret_is_reported():
+    secrets = _role_secrets()
+    del secrets["SVC_DB_PASSWORD"]
+    with pytest.raises(ValueError, match="Failed to fetch SVC_DB_PASSWORD"):
+        db.get_role_connection_str("nemesis_svc", "SVC_DB_PASSWORD", _client(secrets))

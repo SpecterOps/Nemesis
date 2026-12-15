@@ -23,7 +23,7 @@ def started(monkeypatch):
     monkeypatch.setattr(agents_main, "build_runtime", built)
     monkeypatch.setattr(agents_main, "get_litellm_token", AsyncMock(return_value=None))
     monkeypatch.setattr(agents_main, "get_storage", MagicMock(return_value="storage"))
-    monkeypatch.setattr(agents_main, "get_postgres_connection_str", lambda: "postgresql://agents-test")
+    monkeypatch.setattr(agents_main, "agents_connection_str", lambda: "postgresql://agents-test")
     monkeypatch.setattr(agents_main.PromptManager, "initialize", MagicMock())
     monkeypatch.setattr(agents_main.ModelManager, "setup_tracing", MagicMock())
     monkeypatch.setattr(

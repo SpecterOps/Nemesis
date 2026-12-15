@@ -74,7 +74,7 @@ secrets = find(full, "Secret", "nemesis-secrets")["stringData"]
 for default in ("Qwerty12345", "pass456", "admin123"):
     check(f"no {default} anywhere in the rendered chart", default not in text)
 GENERATED = ("POSTGRES_PASSWORD", "RABBITMQ_PASSWORD", "S3_SECRET_KEY", "NEMESIS_API_DB_PASSWORD",
-             "NEMESIS_ALERTING_DB_PASSWORD", "NEMESIS_SECRETS_KEY", "RABBITMQ_UI_TOKEN_KEY")
+             "NEMESIS_ALERTING_DB_PASSWORD", "NEMESIS_AGENTS_DB_PASSWORD", "NEMESIS_SECRETS_KEY", "RABBITMQ_UI_TOKEN_KEY")
 for name in GENERATED:
     check(f"{name} is generated (48 random characters)", len(secrets[name]) == 48 and secrets[name].isalnum())
 check("generated credentials differ from each other", len({secrets[n] for n in GENERATED}) == len(GENERATED))
@@ -96,6 +96,8 @@ check("each render without an installed release generates new values", full2["PO
 dapr_file = json.loads(find(full, "Secret", "nemesis-dapr-secrets")["stringData"]["secrets.json"])
 check("Dapr secrets file has the same Postgres password", dapr_file["POSTGRES_PASSWORD"] == secrets["POSTGRES_PASSWORD"])
 check("Dapr secrets file has the same RabbitMQ password", dapr_file["RABBITMQ_PASSWORD"] == secrets["RABBITMQ_PASSWORD"])
+check("Dapr secrets file has nemesis_agents' password (agents reads it through Dapr)",
+      dapr_file["NEMESIS_AGENTS_DB_PASSWORD"] == secrets["NEMESIS_AGENTS_DB_PASSWORD"])
 check("Dapr secrets file drops what no app reads through Dapr (the S3 keys are in each app's environment)",
       not {"NEMESIS_API_DB_PASSWORD", "NEMESIS_ALERTING_DB_PASSWORD", "S3_ACCESS_KEY", "S3_SECRET_KEY"} & set(dapr_file)
       and not any(k.startswith("S3_") for k in dapr_file))
@@ -120,6 +122,7 @@ def from_secret(env, name, secret="nemesis-secrets", key=None):
 pg_env = env_of(full, "Deployment", "postgres", "postgres")
 check("postgres gets NEMESIS_API_DB_PASSWORD from the secret", from_secret(pg_env, "NEMESIS_API_DB_PASSWORD"))
 check("postgres gets NEMESIS_ALERTING_DB_PASSWORD from the secret", from_secret(pg_env, "NEMESIS_ALERTING_DB_PASSWORD"))
+check("postgres gets NEMESIS_AGENTS_DB_PASSWORD from the secret", from_secret(pg_env, "NEMESIS_AGENTS_DB_PASSWORD"))
 alerting_env = env_of(full, "Deployment", "alerting", "alerting")
 check("alerting gets NEMESIS_ALERTING_DB_PASSWORD from the secret, and not the owner's credentials",
       from_secret(alerting_env, "NEMESIS_ALERTING_DB_PASSWORD")
@@ -127,6 +130,10 @@ check("alerting gets NEMESIS_ALERTING_DB_PASSWORD from the secret, and not the o
 agents_env = env_of(full, "Deployment", "agents", "agents")
 check("agents (the chatbot's data tools) gets NEMESIS_API_DB_PASSWORD from the secret (not a literal)",
       from_secret(agents_env, "NEMESIS_API_DB_PASSWORD"))
+check("agents has no POSTGRES_* login in its environment (it logs in as nemesis_agents, through Dapr)",
+      not {"POSTGRES_USER", "POSTGRES_PASSWORD", "NEMESIS_AGENTS_DB_PASSWORD"} & set(agents_env))
+pgbouncer = annotations(find(full, "Deployment", "pgbouncer"))
+check("pgbouncer restarts when nemesis_agents' password changes (auth_query)", "checksum/agents" in pgbouncer)
 init = find(full, "ConfigMap", "postgres-init")["data"]
 check("postgres init sets nemesis_api's password from the environment",
       init["04-api-password.sh"] == (repo / "infra/postgres/04-api-password.sh").read_text().rstrip("\n"))
@@ -151,7 +158,8 @@ ALLOWED = {
     "document-conversion": PG,
     "housekeeping": PG | {"RABBITMQ_USER", "RABBITMQ_PASSWORD"},
     "alerting": set(),  # it logs in to the database as nemesis_alerting, with its own password
-    "agents": PG | {"LITELLM_ADMIN_KEY"},
+    # nemesis_agents' password; the owner's login only for LiteLLM's database (GET /agents/spend-data)
+    "agents": PG | {"NEMESIS_AGENTS_DB_PASSWORD", "LITELLM_ADMIN_KEY"},
     "titus-scanner": set(),
     "dotnet-service": set(),
     "decompiler-service": PG,

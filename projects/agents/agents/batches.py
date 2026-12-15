@@ -26,7 +26,7 @@
 - **Worst-case spend** (`model_price`): the items times the agent's per-run token limit, priced from LiteLLM's
   `/model/info` when its admin key is configured; otherwise the price is unknown, with the reason.
 
-Connections are the database owner's, in autocommit mode, as everywhere in this service.
+Connections are nemesis_agents' (agents/database.py), in autocommit mode, as everywhere in this service.
 """
 
 import json

@@ -223,11 +223,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Every API route requires a signed-in user and a permission; Hasura no longer serves unauthenticated requests
 - Project access is enforced in the database (row-level security) for the API and by the same rule in Hasura
 - The alerting service logs in to the database as `nemesis_alerting` (`NEMESIS_ALERTING_DB_PASSWORD`, generated), which may only read what an alert says, of projects whose alerts are on; it no longer holds the Hasura admin secret or the database owner's password
+- The agents service logs in to the database as `nemesis_agents` (`NEMESIS_AGENTS_DB_PASSWORD`, generated; Helm `credentials.agentsDbPassword`), which writes only the agents' own tables: an agent changes Nemesis data only through the MCP tools, as its run's principal. The one other write, a failed triage run's `not_triaged` entry, and the start-up revocation of the agents' accounts' API tokens go through two database functions that do only that ([docs](docs/agents.md#database-access))
 - No service holds the Hasura admin secret any more: only Hasura has it; LLM triage reads and writes the database directly
 - Stored files are encrypted with a key per project (S3 SSE-C), kept wrapped by `NEMESIS_SECRETS_KEY` and destroyed when the project's data is deleted; an external object store must support SSE-C
 - Internal routes of agents, file-enrichment, document-conversion, decompiler-service and housekeeping (`/trigger-cleanup`) require each service's own sidecar token: `AGENTS_APP_API_TOKEN`, `FILE_ENRICHMENT_APP_API_TOKEN`, `DOCUMENT_CONVERSION_APP_API_TOKEN`, `DECOMPILER_APP_API_TOKEN`, `HOUSEKEEPING_APP_API_TOKEN` (generated; Helm `credentials.<service>AppApiToken`)
 - Dead-lettered queue messages are dropped after 7 days
-- The accounts agents act as take no API tokens: creating one for `triage-agent` or for any account an agent definition names as its `service_account` is refused (409), a definition can't name an account that has active tokens (409), and the agents service revokes such tokens at every start, logging each by token id ([docs](docs/authentication.md#the-agents-service-account))
+- The accounts agents act as take no API tokens: creating one for `triage-agent` or for any account an agent definition names as its `service_account` is refused (409), a definition can't name an account that has active tokens (409), and the agents service revokes such tokens of service accounts at every start, logging each by token id ([docs](docs/authentication.md#the-agents-service-account))
 - Other audit and Dependabot fixes
 
 ### Development

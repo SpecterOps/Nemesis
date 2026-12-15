@@ -7,8 +7,8 @@
 - `effective_write_policy` applies the untrusted-read rule (plan §9) with common.agent_policy, the function web-api's
   MCP server applies to the agent's tool calls, so the editor shows what web-api enforces.
 - `effective_limits` and `effective_budget` fill what a definition leaves out from the settings (RuntimeSettings).
-- The storage functions read and write the table with the database owner's connection, as the rest of the service
-  does. They expect an autocommit connection; each write runs in its own transaction (a savepoint inside the
+- The storage functions read and write the table with nemesis_agents' connection (agents/database.py), as the rest
+  of the service does. They expect an autocommit connection; each write runs in its own transaction (a savepoint inside the
   caller's).
 - Built-in definitions are seeded from `builtin/*.yaml` (`load_seed_files`, `seed_builtins`): a built-in row nobody
   has edited takes the current seed on start, an edited one is kept, and `reset_to_default` restores the seed.
@@ -32,7 +32,7 @@ from agents import hooks
 from agents.settings import BUDGET_DURATION_PATTERN, RuntimeSettings
 from common import agent_policy
 from common.agent_policy import MCP_SERVERS, NEMESIS_SERVER, WritePolicy
-from common.auth.agent_accounts import ACTIVE_TOKEN, AGENT_ACCOUNT_NAMES, AGENT_ACCOUNTS_LOCK, BUILTIN_AGENT_ACCOUNT
+from common.auth.agent_accounts import ACTIVE_TOKEN, AGENT_ACCOUNTS_LOCK
 from common.auth.permissions import Permission, tool_of
 from jsonschema import SchemaError
 from jsonschema.validators import Draft202012Validator
@@ -527,11 +527,9 @@ _ACTIVE_TOKENS: LiteralString = (
     "SELECT count(*) FROM auth.api_tokens t JOIN auth.users u ON u.id = t.user_id "  # noqa: S608  (literal parts)
     "WHERE lower(u.username) = lower(%s) AND " + ACTIVE_TOKEN
 )
-_REVOKE_AGENT_ACCOUNT_TOKENS: LiteralString = (
-    "UPDATE auth.api_tokens t SET revoked_at = now() FROM auth.users u "  # noqa: S608  (literal parts)
-    "WHERE u.id = t.user_id AND " + ACTIVE_TOKEN + " AND lower(u.username) IN (" + AGENT_ACCOUNT_NAMES + ") "
-    "RETURNING u.username, t.id"
-)
+# The schema's function (nemesis_agents may update no API token itself): the same accounts as AGENT_ACCOUNT_NAMES,
+# service accounts only
+_REVOKE_AGENT_ACCOUNT_TOKENS: LiteralString = "SELECT username, token_id FROM agents.revoke_agent_account_tokens()"
 
 
 async def _refuse_account_with_tokens(cur: Any, service_account: str | None) -> None:
@@ -550,11 +548,12 @@ async def _refuse_account_with_tokens(cur: Any, service_account: str | None) -> 
 
 
 async def revoke_agent_account_tokens(conn: AsyncConnection) -> list[tuple[str, UUID]]:
-    """Revoke the active API tokens of every agent's service account (every account a definition names, and
-    triage-agent), as a revocation in the web interface does (revoked_at). Returns (username, token id) for each."""
+    """Revoke the active API tokens of every agent's service account (every service account a definition names, and
+    triage-agent), as a revocation in the web interface does (revoked_at), through the schema's
+    agents.revoke_agent_account_tokens(). Returns (username, token id) for each."""
     async with conn.transaction():
         await conn.execute(AGENT_ACCOUNTS_LOCK)
-        cur = await conn.execute(_REVOKE_AGENT_ACCOUNT_TOKENS, {"agent_account": BUILTIN_AGENT_ACCOUNT})
+        cur = await conn.execute(_REVOKE_AGENT_ACCOUNT_TOKENS)
         return [(row[0], row[1]) for row in await cur.fetchall()]
 
 

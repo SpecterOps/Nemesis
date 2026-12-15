@@ -550,6 +550,9 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     error TEXT,
     usage JSONB NOT NULL DEFAULT '{}',  -- requests, input and output tokens, tool calls, cost
     tool_calls JSONB NOT NULL DEFAULT '[]',  -- in order, every attempt's: tool, masked arguments, ids touched, result size, action_id, attempt
+    -- The not_triaged findings_triage_history entry agents.record_triage_failure wrote for this failed triage run
+    -- (NULL: none), so it writes one per run. A record, not a foreign key: the entry goes with its finding
+    triage_failure_id BIGINT,
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     started_at TIMESTAMP WITH TIME ZONE,
     finished_at TIMESTAMP WITH TIME ZONE,
@@ -2420,8 +2423,9 @@ ALTER TABLE mcp_actions ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON mcp_actions FROM PUBLIC, nemesis_api, nemesis_alerting;
 REVOKE ALL ON SEQUENCE mcp_actions_id_seq FROM PUBLIC, nemesis_api, nemesis_alerting;
 
--- The agents' tables (AGENTS, above) the same way: the runtime and housekeeping use them as the owner. They hold model
--- input and output of every project, so the API's role may not read them.
+-- The agents' tables (AGENTS, above) the same way: web-api and housekeeping use them as the owner, the agents service
+-- as nemesis_agents (below, its own policies). They hold model input and output of every project, so the API's role
+-- may not read them.
 ALTER TABLE agent_definitions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE agent_runs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE agent_batches ENABLE ROW LEVEL SECURITY;
@@ -2430,3 +2434,148 @@ ALTER TABLE agent_global_pause ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON agent_definitions, agent_runs, agent_batches, agent_spend, agent_global_pause
     FROM PUBLIC, nemesis_api, nemesis_alerting;
 REVOKE ALL ON SEQUENCE agent_spend_id_seq FROM PUBLIC, nemesis_api, nemesis_alerting;
+
+
+-----------------------
+-- THE AGENTS SERVICE
+-----------------------
+-- The agents service (the agent runtime: its dispatcher, run queue, input builders and control routes) logs in as
+-- nemesis_agents. It changes Nemesis data only through web-api's MCP tools, as each run's principal: the role writes
+-- the agents' own tables and nothing else, but for two functions below that each do one narrow thing.
+--   - The agents' tables: everything.
+--   - What the dispatcher, the input builders, the access check before them, the triage consensus and the definitions'
+--     checks read: SELECT, and a policy that shows the role every row. It reads across projects on purpose: the runner
+--     checks the run's principal before a builder reads anything (plan §15 Q10, agents/run_access.py), and the
+--     dispatcher queues runs only where that check would pass. Policies on these tables, not BYPASSRLS: the role
+--     reads no other table's rows.
+--   - The auth schema: what authenticating its callers takes (web-api's delegated tokens for it; it accepts no other
+--     token), the project access of a run's principal, and minting a run's delegated token for web-api's MCP server
+--     (INSERT and DELETE on auth.delegated_tokens). Minting means it can act as any user: it stays as trusted as web-api.
+--     Of auth.users and auth.api_tokens, only the columns it reads (no password or token hash).
+-- The role has no password here (so it can't log in): 04-api-password.sh sets one from NEMESIS_AGENTS_DB_PASSWORD.
+-- libs/common/tests/test_schema_constraints.py and projects/agents/tests/test_agents_role_postgres.py check this.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'nemesis_agents') THEN
+        CREATE USER nemesis_agents;
+    END IF;
+END
+$$;
+GRANT CONNECT ON DATABASE enrichment TO nemesis_agents;
+GRANT USAGE ON SCHEMA auth TO nemesis_agents;
+
+-- The agents' own tables
+GRANT SELECT, INSERT, UPDATE, DELETE
+    ON agent_definitions, agent_runs, agent_batches, agent_spend, agent_global_pause, agent_prompts TO nemesis_agents;
+GRANT USAGE ON SEQUENCE agent_spend_id_seq TO nemesis_agents;
+DO $$
+DECLARE
+    t regclass;
+BEGIN
+    FOREACH t IN ARRAY ARRAY[
+        'agent_definitions', 'agent_runs', 'agent_batches', 'agent_spend', 'agent_global_pause'
+    ]::regclass[]
+    LOOP
+        EXECUTE format('DROP POLICY IF EXISTS agents_service ON %s', t);
+        EXECUTE format('CREATE POLICY agents_service ON %s FOR ALL TO nemesis_agents USING (true) WITH CHECK (true)', t);
+    END LOOP;
+END
+$$;
+
+-- What it reads of the rest. Of mcp_actions, whether a triage entry's action was an agent's (the consensus)
+GRANT SELECT ON projects, files_enriched, findings, findings_triage_history, transforms TO nemesis_agents;
+GRANT SELECT (id, agent_name) ON mcp_actions TO nemesis_agents;
+DO $$
+DECLARE
+    t regclass;
+BEGIN
+    FOREACH t IN ARRAY ARRAY[
+        'projects', 'files_enriched', 'findings', 'findings_triage_history', 'transforms', 'mcp_actions'
+    ]::regclass[]
+    LOOP
+        EXECUTE format('DROP POLICY IF EXISTS agents_service ON %s', t);
+        EXECUTE format('CREATE POLICY agents_service ON %s FOR SELECT TO nemesis_agents USING (true)', t);
+    END LOOP;
+END
+$$;
+
+-- The auth schema: resolving a delegated token (common.auth.store.resolve_token, load_project_permissions), a
+-- principal's access and the tool switches (run_access, the dispatcher), an agent's service account (definitions,
+-- D17), and minting a run's delegated token
+GRANT SELECT (id, username, kind, disabled, password_must_change) ON auth.users TO nemesis_agents;
+GRANT SELECT ON auth.roles, auth.effective_system_grants, auth.user_permissions, auth.project_access,
+    auth.tool_settings, auth.project_tools TO nemesis_agents;
+GRANT SELECT (id, user_id, expires_at, revoked_at) ON auth.api_tokens TO nemesis_agents;
+GRANT SELECT, INSERT, DELETE ON auth.delegated_tokens TO nemesis_agents;
+GRANT EXECUTE ON FUNCTION auth.current_projects(text) TO nemesis_agents;
+
+-- The two writes outside the agents' tables that are not MCP calls, each a function that does one thing
+CREATE SCHEMA IF NOT EXISTS agents;
+REVOKE ALL ON SCHEMA agents FROM PUBLIC;
+GRANT USAGE ON SCHEMA agents TO nemesis_agents;
+
+-- The finding-validator's failure handler (agents/builtin/hooks.py triage_failed): a `not_triaged` triage entry for
+-- the finding of RUN_ID, a triage run that ended failed (or refused for budget), so that alerting, which holds the
+-- finding's alert until its triage entry, sends it. It can't go through triage_finding: web-api takes a run's token
+-- only while the run is running, and the run often failed because it couldn't call tools. Written only when the run
+-- exists, its definition snapshot's output_handler is `triage`, it has a finding, and neither this function nor one
+-- of the run's MCP actions has written a triage entry of that finding yet; under the username the run's other
+-- entries take (a triggered run's: its service account, `triage-agent` when it names none; else whoever started it),
+-- automated, confidence 0, EXPLANATION cut to the column. Returns the entry's id, or NULL when nothing was written.
+CREATE OR REPLACE FUNCTION agents.record_triage_failure(run_id uuid, explanation text) RETURNS bigint
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+DECLARE
+    r record;
+    entry bigint;
+BEGIN
+    SELECT a.id, a.finding_id, a.started_by, a.definition_snapshot INTO r
+    FROM agent_runs a
+    WHERE a.id = record_triage_failure.run_id
+      AND a.status IN ('failed', 'budget_exceeded')
+      AND a.definition_snapshot->>'output_handler' = 'triage'
+      AND a.finding_id IS NOT NULL
+      AND a.triage_failure_id IS NULL
+    FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+    IF EXISTS (SELECT 1 FROM findings_triage_history h JOIN mcp_actions m ON m.id = h.action_id
+               WHERE h.finding_id = r.finding_id AND m.agent_run_id = r.id) THEN
+        RETURN NULL;
+    END IF;
+    INSERT INTO findings_triage_history
+        (finding_id, username, value, explanation, confidence, true_positive_context, automated)
+    VALUES (
+        r.finding_id,
+        CASE WHEN r.started_by = 'trigger'
+             THEN COALESCE(NULLIF(r.definition_snapshot->>'service_account', ''), 'triage-agent')
+             ELSE r.started_by END,
+        'not_triaged',
+        left(record_triage_failure.explanation, 5000),
+        0.0,
+        NULL,
+        TRUE)
+    RETURNING id INTO entry;
+    UPDATE agent_runs SET triage_failure_id = entry WHERE id = r.id;
+    RETURN entry;
+END
+$$;
+
+-- D17 (common.auth.agent_accounts), at the service's start: revoke the active API tokens of the agents' service
+-- accounts (triage-agent, and every service account a definition names), as a revocation in the web interface does.
+-- Only service accounts: no person's token. Returns (username, token id) for each. The caller takes
+-- AGENT_ACCOUNTS_LOCK first, in the same transaction.
+CREATE OR REPLACE FUNCTION agents.revoke_agent_account_tokens() RETURNS TABLE (username text, token_id uuid)
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+    UPDATE auth.api_tokens t SET revoked_at = now()
+    FROM auth.users u
+    WHERE u.id = t.user_id AND u.kind = 'service'
+      AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > now())
+      AND lower(u.username) IN (
+          SELECT 'triage-agent'
+          UNION SELECT lower(d.service_account) FROM agent_definitions d WHERE d.service_account IS NOT NULL)
+    RETURNING u.username::text, t.id
+$$;
+
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA agents FROM PUBLIC;
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA agents TO nemesis_agents;

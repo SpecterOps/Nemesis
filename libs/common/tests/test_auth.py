@@ -5,7 +5,7 @@ import threading
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from common.auth import roles
@@ -564,6 +564,53 @@ def test_authenticator_passes_its_audience(monkeypatch):
 
     assert TestClient(app).get("/x", headers={"Authorization": "Bearer nmd_abc"}).status_code == 401
     assert seen == ["agents"]
+
+
+def _kinds_app(monkeypatch, kinds, seen):
+    """An app whose Authenticator accepts KINDS of token; SEEN gets each token it looks up (every lookup finds it)."""
+    principal = Principal(
+        user_id=uuid4(), username="u", kind="user", roles=(), permissions=frozenset(), credential=TokenKind.DELEGATED,
+        credential_id="x",
+    )  # fmt: skip
+    monkeypatch.setattr(
+        "common.auth.deps.resolve_token", lambda conn, token, audience=None: seen.append(token) or principal
+    )
+    monkeypatch.setattr("common.auth.deps.load_project_permissions", lambda conn, p: p)
+
+    @contextmanager
+    def connection():
+        yield FakeConn()
+
+    app = FastAPI(dependencies=[Depends(Authenticator(connection, audience="agents", kinds=kinds))])
+
+    @app.get("/x", dependencies=[Depends(require())])
+    def x():
+        return {}
+
+    return TestClient(app)
+
+
+@pytest.mark.parametrize("token", ["nms_abc", "nem_abc", "nmc_abc", "nmr_abc"])
+def test_an_authenticator_limited_to_delegated_tokens_refuses_others_without_a_lookup(monkeypatch, token):
+    seen: list[str] = []
+    client = _kinds_app(monkeypatch, (TokenKind.DELEGATED,), seen)
+    assert client.get("/x", headers={"Authorization": f"Bearer {token}"}).status_code == 401
+    assert seen == []
+
+
+def test_an_authenticator_limited_to_delegated_tokens_takes_one(monkeypatch):
+    seen: list[str] = []
+    client = _kinds_app(monkeypatch, (TokenKind.DELEGATED,), seen)
+    assert client.get("/x", headers={"Authorization": "Bearer nmd_abc"}).status_code == 200
+    assert seen == ["nmd_abc"]
+
+
+def test_an_authenticator_without_kinds_takes_every_kind(monkeypatch):
+    seen: list[str] = []
+    client = _kinds_app(monkeypatch, None, seen)
+    for token in ("nms_abc", "nem_abc", "nmd_abc"):
+        assert client.get("/x", headers={"Authorization": f"Bearer {token}"}).status_code == 200
+    assert seen == ["nms_abc", "nem_abc", "nmd_abc"]
 
 
 # --- tokens from the identity provider ---------------------------------------------------------------------------

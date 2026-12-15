@@ -132,7 +132,7 @@ def test_the_tables_have_every_planned_column(db):
         "started_by", "principal_user_id", "token_project_ids", "project_id", "object_id", "finding_id", "input",
         "output",
         "status", "attempt", "max_attempts", "priority", "next_attempt_at", "locked_by", "locked_until", "error_kind",
-        "error", "usage", "tool_calls", "created_at", "started_at", "finished_at",
+        "error", "usage", "tool_calls", "triage_failure_id", "created_at", "started_at", "finished_at",
     }  # fmt: skip
     assert columns["agent_batches"] == {
         "id", "agent_name", "started_by", "principal_user_id", "token_project_ids", "project_id", "selection", "total",
@@ -366,13 +366,15 @@ def test_the_global_pause_switch_is_one_row(db):
     refused(db, CheckViolation, "INSERT INTO agent_global_pause (id, paused) VALUES (2, true)")
 
 
-def test_the_agent_tables_have_row_level_security_and_no_policy(db):
+def test_the_agent_tables_have_row_level_security_and_only_the_agents_service_policy(db):
+    """No policy for nemesis_api or nemesis_alerting (they see no row); the agents service's role has its own."""
     rows = db.execute(
-        "SELECT c.relname, c.relrowsecurity, (SELECT count(*) FROM pg_policy p WHERE p.polrelid = c.oid) "
+        "SELECT c.relname, c.relrowsecurity, "
+        "(SELECT array_agg(p.polname || ':' || p.polroles::regrole[]::text) FROM pg_policy p WHERE p.polrelid = c.oid) "
         "FROM pg_class c WHERE c.relname = ANY(%s) AND c.relnamespace = 'public'::regnamespace",
         (list(AGENT_TABLES),),
     ).fetchall()
-    assert sorted(rows) == sorted((t, True, 0) for t in AGENT_TABLES)
+    assert sorted(rows) == sorted((t, True, ["agents_service:{nemesis_agents}"]) for t in AGENT_TABLES)
 
 
 # --- the project role Agent: given to the agents' account in every project, once --------------------------------------

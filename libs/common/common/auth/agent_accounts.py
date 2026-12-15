@@ -6,10 +6,12 @@ act with that account's role in every project it reaches. So:
 
 - web-api refuses to create an API token for such an account (409);
 - the agents service refuses to save a definition naming an account that has active tokens (409);
-- at its start, the agents service revokes the active tokens of every such account.
+- at its start, the agents service revokes the active tokens of every such account that is a service account
+  (agents.revoke_agent_account_tokens() in infra/postgres/01-schema.sql: its role, nemesis_agents, may update no token
+  itself; the function names triage-agent as BUILTIN_AGENT_ACCOUNT does).
 
-The checks run as the database owner (web-api's account routes and the agents service already connect as it), under
-one advisory lock, so a token can't be created for an account while a definition naming it is being saved.
+The checks run under one advisory lock (web-api's as the database owner, the agents service's as nemesis_agents), so
+a token can't be created for an account while a definition naming it is being saved.
 """
 
 from typing import LiteralString

@@ -119,8 +119,9 @@ class NoHandlerTools(Exception):  # noqa: N818  (the runner ends the run as `too
 
 @dataclass
 class HookContext:
-    """What hooks reach: the database (the owner's connections, which row-level security doesn't filter, so the runner
-    has already checked the run's principal may see what the run is about), the storage client and the settings, and
+    """What hooks reach: the database (nemesis_agents' connections, which see every project's rows of what they read,
+    so the runner has already checked the run's principal may see what the run is about; they write only the agents'
+    tables: agents/database.py), the storage client and the settings, and
     for one attempt TOOLS, the MCP write tools its output handler writes with (None outside an attempt, and for a
     handler that writes nothing)."""
 

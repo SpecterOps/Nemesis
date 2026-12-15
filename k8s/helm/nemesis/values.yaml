@@ -48,6 +48,10 @@ credentials:
   # Password of nemesis_alerting, the Postgres role the alerting service logs in as (it reads only what an alert says,
   # of the projects whose alerts are on). Leave empty to generate one on install (kept across upgrades)
   alertingDbPassword: ""
+  # Password of nemesis_agents, the Postgres role the agents service (llm.enabled) logs in as (it writes only the
+  # agents' own tables: every other change an agent makes goes through web-api's MCP tools). Leave empty to generate
+  # one on install (kept across upgrades)
+  agentsDbPassword: ""
   # Key web-api encrypts the connectors' stored credentials with (tokens, client secrets). Leave empty to generate
   # one on install (kept across upgrades). Never change it once connectors are set up: their credentials become
   # unreadable and each one has to be connected again

@@ -25,53 +25,58 @@ DB_POOL_ACQUIRE_SECONDS = Histogram(
 )
 
 
-@lru_cache(maxsize=1)
-def get_postgres_connection_str(dapr_client: DaprClient | None = None) -> str:
-    """Get PostgreSQL connection string from Dapr secrets by building it from individual parameters."""
+# Where the database is (every service's, from the Dapr secret store); who logs in comes on top
+_LOCATION_SECRETS = ("POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_DB", "POSTGRES_PARAMETERS")
 
-    def fetch_secrets(client: DaprClient) -> dict:
-        """Fetch all required PostgreSQL secrets."""
+
+def _fetch_secrets(keys: tuple[str, ...], dapr_client: DaprClient | None) -> dict[str, str]:
+    """KEYS from the Dapr secret store (through DAPR_CLIENT, or a client of its own). ValueError naming the first that
+    can't be read."""
+
+    def fetch(client: DaprClient) -> dict[str, str]:
         secrets = {}
-        secret_keys = [
-            "POSTGRES_USER",
-            "POSTGRES_PASSWORD",
-            "POSTGRES_HOST",
-            "POSTGRES_PORT",
-            "POSTGRES_DB",
-            "POSTGRES_PARAMETERS",
-        ]
-
-        for key in secret_keys:
+        for key in keys:
             try:
                 secret = client.get_secret(store_name=_DAPR__DAPR_SECRET_STORE_NAME, key=key)
                 secrets[key] = secret.secret[key]
             except Exception as e:
                 raise ValueError(f"Failed to fetch {key} from Dapr secret store: {e}") from e
-
         return secrets
 
     if dapr_client:
-        secrets = fetch_secrets(dapr_client)
-    else:
-        with DaprClient() as client:
-            secrets = fetch_secrets(client)
+        return fetch(dapr_client)
+    with DaprClient() as client:
+        return fetch(client)
 
-    # Build the connection string from individual parameters
+
+def _connection_str(user: str, password: str, secrets: dict[str, str]) -> str:
     # Percent-encode user and password (@ : / ? # % and spaces); quote_plus would turn a space into "+",
     # which libpq reads as a literal plus
-    user = quote(secrets["POSTGRES_USER"], safe="")
-    password = quote(secrets["POSTGRES_PASSWORD"], safe="")
-    host = secrets["POSTGRES_HOST"]
-    port = secrets["POSTGRES_PORT"]
-    db = secrets["POSTGRES_DB"]
-    parameters = secrets["POSTGRES_PARAMETERS"]
-
-    output = f"postgresql://{user}:{password}@{host}:{port}/{db}?{parameters}"
-
+    output = (
+        f"postgresql://{quote(user, safe='')}:{quote(password, safe='')}@{secrets['POSTGRES_HOST']}:"
+        f"{secrets['POSTGRES_PORT']}/{secrets['POSTGRES_DB']}?{secrets['POSTGRES_PARAMETERS']}"
+    )
     if not output.startswith("postgresql://"):
         raise ValueError("Constructed POSTGRES connection string must start with 'postgresql://'")
-
     return output
+
+
+@lru_cache(maxsize=1)
+def get_postgres_connection_str(dapr_client: DaprClient | None = None) -> str:
+    """Get PostgreSQL connection string from Dapr secrets by building it from individual parameters (the database
+    owner's login: POSTGRES_USER and POSTGRES_PASSWORD)."""
+    secrets = _fetch_secrets(("POSTGRES_USER", "POSTGRES_PASSWORD", *_LOCATION_SECRETS), dapr_client)
+    return _connection_str(secrets["POSTGRES_USER"], secrets["POSTGRES_PASSWORD"], secrets)
+
+
+def get_role_connection_str(role: str, password_secret: str, dapr_client: DaprClient | None = None) -> str:
+    """The connection string of a service that logs in as a role of its own: ROLE, with the password in the Dapr
+    secret PASSWORD_SECRET, at the database the other POSTGRES_* secrets name (never the owner's login). ValueError
+    when a secret can't be read or the password is empty (the role then has none and can't log in)."""
+    secrets = _fetch_secrets((password_secret, *_LOCATION_SECRETS), dapr_client)
+    if not secrets[password_secret]:
+        raise ValueError(f"{password_secret} is empty: {role} can't log in to the database")
+    return _connection_str(role, secrets[password_secret], secrets)
 
 
 async def skip_session_reset(conn: asyncpg.Connection) -> None:

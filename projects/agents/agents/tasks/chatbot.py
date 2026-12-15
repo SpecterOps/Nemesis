@@ -9,13 +9,13 @@ from uuid import UUID
 import httpx
 import structlog
 from agents.base_agent import BaseAgent
+from agents.database import agents_connection_str
 from agents.logger import set_agent_metadata
 from agents.model_manager import ModelManager
 from agents.prompt_manager import PromptManager
 from agents.settings import ChatbotSettings, ConnectorSettings
 from agents.tasks.chatbot_tools import nemesis_data_toolset, scoped_connect
 from common.auth.principal import Principal
-from common.db import get_postgres_connection_str
 from common.settings import cached_settings, load_settings
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
@@ -116,7 +116,7 @@ class ChatbotAgent(BaseAgent):
 
     def __init__(self):
         super().__init__()
-        self.prompt_manager = PromptManager(get_postgres_connection_str())
+        self.prompt_manager = PromptManager(agents_connection_str())
         self.name = "chatbot"
         self.description = "Interactive chatbot for querying Nemesis data"
         self.agent_type = "llm_based"

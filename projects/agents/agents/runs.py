@@ -8,8 +8,8 @@
 - `list_runs` and `get_run` require the recorded run permission and read access to the run's file or finding
   in its project (within the caller's token limit and active project).
 
-Connections are the database owner's, in autocommit mode: each function runs its own transaction (a savepoint
-inside the caller's). Call create_run outside a transaction, so the worker it wakes can see the row.
+Connections are nemesis_agents' (agents/database.py), in autocommit mode: each function runs its own transaction (a
+savepoint inside the caller's). Call create_run outside a transaction, so the worker it wakes can see the row.
 """
 
 from collections.abc import Sequence

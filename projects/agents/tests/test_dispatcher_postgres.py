@@ -21,6 +21,7 @@ from pg_support import (
     definition,
     grant,
     needs_postgres,
+    owner,
     reset,
     revoke,
     set_tool,
@@ -287,7 +288,7 @@ async def test_nothing_starts_in_a_project_where_the_account_holds_nothing_until
     d = dispatcher()
     assert await d.dispatch_once() == {"validator": 1}
     assert [(r[0], r[1]) for r in await run_rows(conn)] == [(in_a, PROJECT_A)]
-    cur = await conn.execute("SELECT role_id FROM auth.grants WHERE user_id = %s", (svc,))
+    cur = await owner(conn).execute("SELECT role_id FROM auth.grants WHERE user_id = %s", (svc,))
     await grant(conn, svc, (await cur.fetchone())[0], PROJECT_B)
     assert await d.dispatch_once() == {"validator": 1}  # picked up once the account holds the role in project B
     assert [(r[0], r[1]) for r in await run_rows(conn)] == [(in_a, PROJECT_A), (in_b, PROJECT_B)]
@@ -323,12 +324,12 @@ async def test_a_grant_that_has_ended_or_not_started_starts_nothing(conn):
     role = await add_role(conn, "agent-svc-role", AGENT_ROLE)
     ended = await grant(conn, svc, role, PROJECT_A)
     later = await grant(conn, svc, role, PROJECT_B)
-    await conn.execute(
+    await owner(conn).execute(
         "UPDATE auth.grants SET starts_at = now() - interval '2 days', ends_at = now() - interval '1 day' "
         "WHERE id = %s",
         (ended,),
     )
-    await conn.execute("UPDATE auth.grants SET starts_at = now() + interval '1 day' WHERE id = %s", (later,))
+    await owner(conn).execute("UPDATE auth.grants SET starts_at = now() + interval '1 day' WHERE id = %s", (later,))
     await store_definition(conn, validator())
     await one_in_each(conn)
     d = dispatcher()
@@ -461,7 +462,7 @@ async def test_the_account_is_checked_again_each_pass(conn):
     await add_finding(conn, await add_file(conn, PROJECT_A))
     d = dispatcher()
     assert await d.dispatch_once() == {}
-    await conn.execute("UPDATE auth.users SET disabled = FALSE WHERE id = %s", (svc,))
+    await owner(conn).execute("UPDATE auth.users SET disabled = FALSE WHERE id = %s", (svc,))
     assert await d.dispatch_once() == {"validator": 1}
     assert d.dispatch_status("validator").can_dispatch
 
@@ -472,7 +473,7 @@ async def test_an_account_that_became_disabled_stops_dispatching(conn):
     d = dispatcher()
     await add_finding(conn, await add_file(conn, PROJECT_A))
     assert await d.dispatch_once() == {"validator": 1}
-    await conn.execute("UPDATE auth.users SET disabled = TRUE WHERE id = %s", (svc,))
+    await owner(conn).execute("UPDATE auth.users SET disabled = TRUE WHERE id = %s", (svc,))
     await add_finding(conn, await add_file(conn, PROJECT_A))
     assert await d.dispatch_once() == {}
     assert "disabled" in d.dispatch_status("validator").reason

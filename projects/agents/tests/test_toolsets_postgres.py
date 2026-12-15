@@ -10,7 +10,7 @@ from agents.run_access import RunRefused
 from agents.toolsets import RUN_TOKEN_MARGIN, mint_run_token
 from common.auth.store import resolve_token
 from common.auth.tokens import AGENTS_AUDIENCE, WEB_API_AUDIENCE, TokenKind, token_hash
-from pg_support import DSN, PROJECT_A, PROJECT_B, connect, definition, needs_postgres
+from pg_support import DSN, PROJECT_A, PROJECT_B, connect, definition, needs_postgres, owner
 from psycopg.types.json import Jsonb
 from runner_support import claimed
 
@@ -82,7 +82,7 @@ async def test_a_principal_disabled_after_the_mint_makes_the_token_useless(world
         run = await stored_run(conn, world.alice, PROJECT_A)
         token = await mint_run_token(conn, run, 60)
         assert resolve(token, WEB_API_AUDIENCE) is not None
-        await conn.execute("UPDATE auth.users SET disabled = TRUE WHERE id = %s", (world.alice,))
+        await owner(conn).execute("UPDATE auth.users SET disabled = TRUE WHERE id = %s", (world.alice,))
     assert resolve(token, WEB_API_AUDIENCE) is None
 
 

@@ -99,7 +99,7 @@ async def world(monkeypatch):
         finding_a, finding_b = await add_finding(conn, file_a), await add_finding(conn, file_b)
         cfg = settings()
         monkeypatch.setattr(agents_main, "_connect", connect)
-        monkeypatch.setattr(agents_main, "get_postgres_connection_str", lambda: DSN)
+        monkeypatch.setattr(agents_main, "agents_connection_str", lambda: DSN)
         monkeypatch.setattr(
             agents_main,
             "runtime",

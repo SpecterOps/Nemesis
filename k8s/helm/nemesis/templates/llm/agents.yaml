@@ -147,7 +147,8 @@ spec:
             - name: NEMESIS_MONITORING
               value: "disabled"
             {{- end }}
-            {{- include "nemesis.postgresEnv" . | nindent 12 }}
+            # No POSTGRES_* login: it logs in to the database as nemesis_agents, with the password its Dapr secret scope
+            # allows (NEMESIS_AGENTS_DB_PASSWORD; agents/database.py)
             {{- include "nemesis.s3Env" (dict "context" . "service" "agents") | nindent 12 }}
             {{- include "nemesis.rabbitmqEnv" . | nindent 12 }}
           volumeMounts:

@@ -16,10 +16,13 @@ ctx.tools, the tools common.agent_policy.HANDLER_TOOLS names for the handler, un
 - `report-synthesizer`: builder `report_data` (the report's figures as today's prompt); its output stays on the run.
 - `text-summarizer` uses the generic `transform` handler and `file_text` builder.
 
-Two writes are not MCP calls. The failure handler's `not_triaged` row is written directly (as the database owner):
-it runs once the run has ended, when web-api no longer accepts the run's token (only a `running` run's), and often
-because the run could not call tools (its agent paused, the assistants switched off); alerting waits for that row
-whatever happened. The cancel handler sends a pub/sub message to alerting, which is not a data write.
+Two writes are not MCP calls. The failure handler's `not_triaged` row is written by the schema's
+agents.record_triage_failure() (the agents service's role, nemesis_agents, may write no triage row itself): it runs
+once the run has ended, when web-api no longer accepts the run's token (only a `running` run's), and often because the
+run could not call tools (its agent paused, the assistants switched off); alerting waits for that row whatever
+happened. The function writes it only for a failed (or budget-refused) triage run with a finding, once, and not when
+one of the run's MCP actions already triaged the finding. The cancel handler sends a pub/sub message to alerting, which
+is not a data write.
 
 Which run outcomes write a triage row (`not_triaged` for the ones that would otherwise leave the finding untriaged):
 
@@ -31,7 +34,8 @@ Which run outcomes write a triage row (`not_triaged` for the ones that would oth
 | the file's other findings agree (skipped, no model call)   | the consensus decision, confidence 1.0               |
 |                                                            | (triage_finding)                                     |
 | failed for good (model, limit, tool, internal, a transient | `not_triaged`, "Validation error: <the error>"       |
-| error on its last attempt, budget refused, worker lost)    | (a direct write)                                     |
+| error on its last attempt, budget refused, worker lost)    | (agents.record_triage_failure), unless the run's MCP |
+|                                                            | actions already triaged the finding                  |
 | a transient error with an attempt left                     | none: the run is retried                             |
 | refused by the access check (the account lost the project) | none: it may not touch the finding                   |
 | cancelled (queued or running, by itself or with its batch) | none: alerting is told to send the finding's alert   |
@@ -110,13 +114,10 @@ _CONSENSUS: LiteralString = """
     ORDER BY h.finding_id, h.timestamp DESC, h.id DESC
 """
 
-# The failure handler's row only (triage_failed): every other triage row is written with triage_finding
-_INSERT_TRIAGE: LiteralString = """
-    INSERT INTO findings_triage_history
-        (finding_id, username, value, explanation, confidence, true_positive_context, automated)
-    VALUES (%s, %s, %s, %s, %s, %s, TRUE)
-    RETURNING id
-"""
+# The failure handler's row only (triage_failed): every other triage row is written with triage_finding. The schema's
+# function checks the run (failed, a triage run, its finding, no row from it yet) and writes the row as
+# triage_username() names it
+_RECORD_TRIAGE_FAILURE: LiteralString = "SELECT agents.record_triage_failure(%s, %s)"
 
 # triage_finding needs an explanation; a model that gave none (blank) is recorded with this
 NO_EXPLANATION = "(no explanation given)"
@@ -147,7 +148,8 @@ async def check_triage_consensus(conn: psycopg.AsyncConnection, object_id: UUID,
 
 def triage_username(run: "ClaimedRun") -> str:
     """Who the run's triage row is recorded under: the agent's service account for a triggered run (as today,
-    `triage-agent`), else the person who started it."""
+    `triage-agent`), else the person who started it. agents.record_triage_failure applies the same rule in SQL
+    (tests/test_agents_role_postgres.py keeps the two the same)."""
     if run.started_by == TRIGGER_USER:
         return run.definition.service_account or TRIAGE_AGENT_USERNAME
     return run.started_by
@@ -183,25 +185,24 @@ async def write_triage(
     return result
 
 
-async def write_failed_triage(ctx: HookContext, run: "ClaimedRun", explanation: str) -> int:
-    """The failure handler's `not_triaged` row, written directly (the module docstring says why). Returns its id."""
+async def write_failed_triage(ctx: HookContext, run: "ClaimedRun", explanation: str) -> int | None:
+    """The failure handler's `not_triaged` row, by agents.record_triage_failure (the module docstring says why), under
+    triage_username(run). Returns its id, or None when the function wrote none (the run is not a failed triage run, or
+    it already has its row)."""
     finding_id = run.finding_id
     if finding_id is None:
         raise InputError("The run has no finding (finding_id)")
-    params = (
-        finding_id,
-        triage_username(run),
-        TriageCategory.NOT_TRIAGED.value,
-        fit_triage_text(explanation, "explanation", finding_id),
-        0.0,
-        None,
-    )
     async with ctx.connect() as conn:
-        cur = await conn.execute(_INSERT_TRIAGE, params)
+        cur = await conn.execute(
+            _RECORD_TRIAGE_FAILURE, (run.id, fit_triage_text(explanation, "explanation", finding_id))
+        )
         row = await cur.fetchone()
-    assert row is not None
-    logger.debug("Wrote a not_triaged row for a failed run", finding_id=finding_id, run_id=run.id)
-    return row[0]
+    entry = row[0] if row is not None else None
+    if entry is None:
+        logger.info("No not_triaged row for the failed run: it has one, or isn't a failed triage run", run_id=run.id)
+    else:
+        logger.debug("Wrote a not_triaged row for a failed run", finding_id=finding_id, run_id=run.id)
+    return entry
 
 
 def _triage_record(run: "ClaimedRun", result: ToolResult, value: str, why: str) -> dict[str, Any]:
@@ -270,7 +271,8 @@ async def triage(run: "ClaimedRun", output: Any, ctx: HookContext) -> dict[str, 
 
 async def triage_failed(run: "ClaimedRun", outcome: "RunOutcome", ctx: HookContext) -> None:
     """A triage run that failed for good: a `not_triaged` row with the error, as the old workflow wrote when
-    validation failed. Written directly, not through triage_finding (the module docstring says why)."""
+    validation failed. Written by agents.record_triage_failure, not through triage_finding (the module docstring says
+    why)."""
     error = outcome.error or outcome.error_kind or outcome.status
     await write_failed_triage(ctx, run, f"Validation error: {error}")
 

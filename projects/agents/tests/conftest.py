@@ -9,13 +9,29 @@ import pytest
 import pytest_asyncio
 from agents import task_io
 from mcp_support import serve
-from pg_support import PROJECT_A, PROJECT_B, add_account, add_file, add_finding, add_user, connect, reset
+from pg_support import (
+    PROJECT_A,
+    PROJECT_B,
+    add_account,
+    add_file,
+    add_finding,
+    add_user,
+    connect,
+    reset,
+    set_role_password,
+)
 from runner_support import FakeWrites
+
+
+@pytest.fixture(scope="session", autouse=True)
+def agents_role_password():
+    """nemesis_agents can log in (the service under test connects as it: pg_support.py)."""
+    set_role_password()
 
 
 @dataclass
 class World:
-    conn: object
+    conn: object  # nemesis_agents', with the owner's as .owner (pg_support.connect)
     alice: UUID  # every tool permission in project A
     bob: UUID  # in A and B
     carol: UUID  # in every project (a global access grant)

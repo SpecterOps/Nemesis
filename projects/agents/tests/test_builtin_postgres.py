@@ -34,6 +34,7 @@ from pg_support import (
     close_project,
     connect,
     needs_postgres,
+    owner,
     settings,
 )
 from pydantic_ai.exceptions import ModelHTTPError, UsageLimitExceeded
@@ -259,14 +260,14 @@ async def test_a_finding_without_a_summary_is_not_triaged_without_a_model_call(w
 async def add_triage(conn, finding_id: int, value: str, *, automated=True, action_agent: str | None | bool = False):
     action_id = None
     if action_agent is not False:
-        cur = await conn.execute(
+        cur = await owner(conn).execute(
             "INSERT INTO mcp_actions (tool_name, arguments, summary, user_id, username, principal_kind, "
             "credential_kind, project_id, policy, status, agent_name) VALUES ('triage_finding', '{}', 's', %s, 'u', "
             "'user', 'api', %s, 'auto', 'executed', %s) RETURNING id",
             (uuid4(), PROJECT_A, action_agent),
         )
         action_id = (await cur.fetchone())[0]
-    await conn.execute(
+    await owner(conn).execute(
         "INSERT INTO findings_triage_history (finding_id, username, value, explanation, automated, action_id) "
         "VALUES (%s, 'agents-test-earlier', %s, 'e', %s, %s)",
         (finding_id, value, automated, action_id),

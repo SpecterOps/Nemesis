@@ -12,12 +12,15 @@ spec:
     configuration:
       format: "{appid}:50050"
   # The secrets API (what the app reads through its sidecar) is limited to these; components still
-  # resolve their own secretKeyRefs. Every other secret is refused.
+  # resolve their own secretKeyRefs. Every other secret is refused. The app logs in to the database as nemesis_agents
+  # (NEMESIS_AGENTS_DB_PASSWORD, at the POSTGRES_HOST/PORT/DB/PARAMETERS); POSTGRES_USER and POSTGRES_PASSWORD (the
+  # owner's) only for GET /agents/spend-data, which reads LiteLLM's own database.
   secrets:
     scopes:
       - storeName: nemesis-secret-store
         defaultAccess: deny
         allowedSecrets:
+          - NEMESIS_AGENTS_DB_PASSWORD
           - POSTGRES_USER
           - POSTGRES_PASSWORD
           - POSTGRES_HOST

@@ -4,7 +4,7 @@ from typing import Any
 
 import psycopg
 import structlog
-from common.db import get_postgres_connection_str
+from agents.database import agents_connection_str
 
 logger = structlog.get_logger(__name__)
 
@@ -27,7 +27,7 @@ class PromptManager:
         if cls._initialized:
             return
 
-        cls._postgres_connection_string = get_postgres_connection_str()
+        cls._postgres_connection_string = agents_connection_str()
         cls._initialized = True
 
     @classmethod

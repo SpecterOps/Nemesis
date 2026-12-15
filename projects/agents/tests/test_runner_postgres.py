@@ -25,6 +25,7 @@ from pg_support import (
     definition,
     grant,
     needs_postgres,
+    owner,
     revoke,
     set_tool,
     settings,
@@ -328,10 +329,12 @@ async def test_file_text_without_text_skips_the_run_without_a_call(world, monkey
 
 async def test_finding_summary_falls_back_to_raw_data_and_skips_a_finding_with_neither(world, reads):
     plain = await add_finding(world.conn, world.file_a, summary=None)
-    await world.conn.execute("UPDATE findings SET raw_data = '{}' WHERE finding_id = %s", (plain,))
+    await owner(world.conn).execute("UPDATE findings SET raw_data = '{}' WHERE finding_id = %s", (plain,))
     outcome = await runner_for(Model()).execute(finding_run(world.alice, project_id=PROJECT_A, finding_id=plain))
     assert (outcome.status, outcome.error) == (runs.SKIPPED, "No summary available")  # raw_data is {}: nothing
-    await world.conn.execute('UPDATE findings SET raw_data = \'{"match": "AKIA123"}\' WHERE finding_id = %s', (plain,))
+    await owner(world.conn).execute(
+        'UPDATE findings SET raw_data = \'{"match": "AKIA123"}\' WHERE finding_id = %s', (plain,)
+    )
     model = Model()
     outcome = await runner_for(model).execute(finding_run(world.alice, project_id=PROJECT_A, finding_id=plain))
     assert outcome.status == runs.SUCCEEDED and "AKIA123" in model.prompts()[0]

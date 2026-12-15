@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from nemesis_cli.ctl import daprpki, envfile
+from nemesis_cli.ctl import daprpki, envfile, registry
 
 REPO = Path(__file__).resolve().parents[3]
 COMPOSE = REPO / "compose.yaml"
@@ -31,7 +31,9 @@ ALLOWED_SECRETS = {
     "document-conversion": PG,
     "housekeeping": PG | {"RABBITMQ_USER", "RABBITMQ_PASSWORD"},
     "alerting": set(),  # it logs in to the database as nemesis_alerting, with its own password
-    "agents": PG | {"LITELLM_ADMIN_KEY"},
+    # It logs in to the database as nemesis_agents (NEMESIS_AGENTS_DB_PASSWORD); the owner's login only for LiteLLM's
+    # database (GET /agents/spend-data)
+    "agents": PG | {"NEMESIS_AGENTS_DB_PASSWORD", "LITELLM_ADMIN_KEY"},
     "titus-scanner": set(),
     "dotnet-service": set(),
     "decompiler-service": PG,
@@ -369,7 +371,8 @@ SECRETS = (
     "DAPR_API_TOKEN", *APP_TOKENS, "HASURA_ADMIN_SECRET", "LITELLM_ADMIN_PASSWORD", "LITELLM_SALT_KEY",
     "EGRESS_PROXY_LLM_PASSWORD", "EGRESS_PROXY_ALERTING_PASSWORD", "EGRESS_PROXY_TITUS_PASSWORD",
     "EGRESS_PROXY_SYMBOLS_PASSWORD", "EGRESS_PROXY_SSO_PASSWORD",
-    "EGRESS_PROXY_CONNECTORS_PASSWORD", "NEMESIS_API_DB_PASSWORD", "NEMESIS_SECRETS_KEY", "RABBITMQ_UI_TOKEN_KEY",
+    "EGRESS_PROXY_CONNECTORS_PASSWORD", "NEMESIS_API_DB_PASSWORD", "NEMESIS_ALERTING_DB_PASSWORD",
+    "NEMESIS_AGENTS_DB_PASSWORD", "NEMESIS_SECRETS_KEY", "RABBITMQ_UI_TOKEN_KEY",
 )  # fmt: skip
 
 
@@ -402,6 +405,25 @@ def test_the_chatbot_reads_as_its_caller_through_nemesis_api_not_a_role_of_its_o
     services = _services()
     assert _env(services["agents"])["NEMESIS_API_DB_PASSWORD"].startswith("${NEMESIS_API_DB_PASSWORD:?")
     assert "CHATBOT_DB_PASSWORD" not in _env(services["postgres"])
+
+
+def test_the_agents_service_logs_in_as_its_own_role():
+    """agents reads the password of nemesis_agents through its sidecar (the store reads the sidecar's environment),
+    and Postgres's init script sets it. The app's own environment has no POSTGRES_* login (PHOENIX_SQL_DATABASE_URL,
+    Phoenix's database, is the one owner login it still holds: docs/agents.md)."""
+    services = _services()
+    required = "${NEMESIS_AGENTS_DB_PASSWORD:?"
+    assert _env(services["agents-dapr"])["NEMESIS_AGENTS_DB_PASSWORD"].startswith(required)
+    assert _env(services["postgres"])["NEMESIS_AGENTS_DB_PASSWORD"].startswith(required)
+    app = _env(services["agents"])
+    assert not {"NEMESIS_AGENTS_DB_PASSWORD", "POSTGRES_PASSWORD", "POSTGRES_USER"} & set(app)
+    assert (
+        "NEMESIS_AGENTS_DB_PASSWORD" in registry.SECRETS
+        and "NEMESIS_AGENTS_DB_PASSWORD" not in registry.OPTIONAL_SECRETS
+    )
+    script = (REPO / "infra/postgres/04-api-password.sh").read_text()
+    assert 'set_role_password nemesis_agents "$NEMESIS_AGENTS_DB_PASSWORD"' in script
+    assert (REPO / "k8s/helm/nemesis/files/04-api-password.sh").read_text() == script
 
 
 def test_rabbitmq_ui_requires_the_operations_sign_in_then_its_own_login():

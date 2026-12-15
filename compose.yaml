@@ -1238,10 +1238,11 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB must be set}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER must be set}
-      # 04-api-password.sh sets the passwords of nemesis_api (web-api's project-limited role) and nemesis_alerting
-      # (the alerting service's) from them
+      # 04-api-password.sh sets the passwords of nemesis_api (web-api's project-limited role), nemesis_alerting
+      # (the alerting service's) and nemesis_agents (the agents service's) from them
       NEMESIS_API_DB_PASSWORD: ${NEMESIS_API_DB_PASSWORD:?NEMESIS_API_DB_PASSWORD must be set}
       NEMESIS_ALERTING_DB_PASSWORD: ${NEMESIS_ALERTING_DB_PASSWORD:?NEMESIS_ALERTING_DB_PASSWORD must be set}
+      NEMESIS_AGENTS_DB_PASSWORD: ${NEMESIS_AGENTS_DB_PASSWORD:?NEMESIS_AGENTS_DB_PASSWORD must be set}
     volumes:
       - ./infra/postgres:/docker-entrypoint-initdb.d:ro
       - postgres_data:/var/lib/postgresql
@@ -1807,6 +1808,9 @@ services:
       - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
       # Sent to agents with every call the sidecar makes to it; agents refuses its internal routes without it
       - APP_API_TOKEN=${AGENTS_APP_API_TOKEN:?AGENTS_APP_API_TOKEN must be set}
+      # agents logs in to the database as nemesis_agents with this password (agents/database.py; its Dapr secret scope
+      # allows it). The owner's login stays for the state store and GET /agents/spend-data (LiteLLM's database)
+      - NEMESIS_AGENTS_DB_PASSWORD=${NEMESIS_AGENTS_DB_PASSWORD:?NEMESIS_AGENTS_DB_PASSWORD must be set}
       - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       # Dapr state store: a URL with encoded credentials (its separate user/password fields are not escaped)

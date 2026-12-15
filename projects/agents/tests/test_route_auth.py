@@ -744,7 +744,7 @@ def test_the_chatbot_leaves_the_users_connectors_out_where_they_are_switched_off
 def test_connectors_are_off_unless_every_project_read_has_them_on(monkeypatch):
     connect = MagicMock()
     monkeypatch.setattr(agents_main.psycopg, "connect", connect)
-    monkeypatch.setattr(agents_main, "get_postgres_connection_str", lambda: "postgresql://x")
+    monkeypatch.setattr(agents_main, "agents_connection_str", lambda: "postgresql://x")
     off_in = MagicMock(return_value=[])
     monkeypatch.setattr(agents_main, "tool_off_in", off_in)
 

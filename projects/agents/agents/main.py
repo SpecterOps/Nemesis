@@ -18,6 +18,7 @@ import asyncpg
 import psycopg
 import structlog
 from agents import batches, control, definitions, expunge, hooks, limits, runs, wakeup
+from agents.database import agents_connection_str
 from agents.helpers import get_litellm_token
 from agents.keys import AgentKeys, DaprKeyStore, KeyMode, key_mode
 from agents.model_manager import ModelManager
@@ -31,7 +32,7 @@ from common.auth.access import tool_off_in
 from common.auth.deps import Authenticator, bind_caller, internal, public, require, require_any
 from common.auth.permissions import Permission
 from common.auth.principal import Principal
-from common.auth.tokens import AGENTS_AUDIENCE
+from common.auth.tokens import AGENTS_AUDIENCE, TokenKind
 from common.db import get_postgres_connection_str
 from common.env_hints import warn_unknown_env
 from common.helpers import as_uuid
@@ -130,7 +131,7 @@ async def lifespan(app: FastAPI):
 
         runtime = build_runtime(
             settings,
-            get_postgres_connection_str(),
+            agents_connection_str(),
             storage,
             keys,
             enforce_budget=keys.enforces_budget_locally,
@@ -156,8 +157,11 @@ async def lifespan(app: FastAPI):
 # Every route acts for a user: web-api sends, with each call, a short-lived token for the user whose request it is
 # carrying out (common.auth.store.mint_delegated_token). A call without one is refused, so reaching this service on
 # the internal network gives access to nothing; each route then checks that user's permissions and projects itself.
-# The pub/sub routes are @internal: only this service's Dapr sidecar (APP_API_TOKEN) may call them.
-authenticator = Authenticator(lambda: psycopg.connect(get_postgres_connection_str()), audience=AGENTS_AUDIENCE)
+# The pub/sub routes are @internal: only this service's Dapr sidecar (APP_API_TOKEN) may call them. It takes delegated
+# tokens only (no user's own token): nemesis_agents reads no other kind's table.
+authenticator = Authenticator(
+    lambda: psycopg.connect(agents_connection_str()), audience=AGENTS_AUDIENCE, kinds=(TokenKind.DELEGATED,)
+)
 
 app = FastAPI(lifespan=lifespan, dependencies=[Depends(authenticator), Depends(bind_caller)])
 dapr_app = DaprApp(app)
@@ -179,7 +183,7 @@ def _runtime() -> Runtime:
 
 
 def _connect():
-    return connect_with(get_postgres_connection_str())()
+    return connect_with(agents_connection_str())()
 
 
 async def _project_of(query: str, key: Any) -> UUID | None:
@@ -358,6 +362,8 @@ async def get_agents_metadata():
 async def get_llm_spend_data():
     """Get LiteLLM spend and token usage data."""
     try:
+        # LiteLLM's own database (not Nemesis data), as the database owner: the one connection of this service that is
+        # not nemesis_agents' (agents/database.py)
         postgres_connection_url = get_postgres_connection_str()
         # Modify connection URL to connect to litellm database instead of enrichment
         litellm_connection_string = postgres_connection_url.replace("/enrichment", "/litellm")
@@ -981,7 +987,7 @@ def _connectors_off(project_ids: list[UUID]) -> bool:
     if not project_ids:
         return True
     try:
-        with psycopg.connect(get_postgres_connection_str()) as conn:
+        with psycopg.connect(agents_connection_str()) as conn:
             return bool(tool_off_in(conn, CONNECTORS.name, project_ids))
     except Exception as e:
         logger.warning("Could not read the connectors switch: leaving connectors out", error=type(e).__name__)

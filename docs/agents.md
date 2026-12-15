@@ -398,8 +398,8 @@ A request LiteLLM refuses because a budget is spent is **never retried**, whatev
 so a token for that account would act with its grants wherever they reach, outside any agent. web-api refuses to
 create an API token for an account an agent definition names, or for `triage-agent` (409: create a separate service
 account for the tool instead), a definition can't be saved naming an account that has active tokens (409: revoke them
-under Settings > Accounts first), and every start of the agents service revokes the active tokens such accounts still
-have, logging each by its token id ([Authentication](authentication.md#the-agents-service-account)).
+under Settings > Accounts first), and every start of the agents service revokes the active tokens such service
+accounts still have, logging each by its token id ([Authentication](authentication.md#the-agents-service-account)).
 
 An enabled, unpaused agent with a `finding` trigger gets a run for each finding that matches the trigger's
 `categories`, `min_severity` and `untriaged_only` (never triaged), unless it has had a run for that finding before
@@ -475,6 +475,49 @@ The bundled LiteLLM can serve its `default` model from another LiteLLM gateway (
 
 In short: copy `infra/litellm/config.upstream.example.yml` to `infra/litellm/config.local.yml` (git ignores it), set `[llm] litellm_config`, `[llm] upstream_litellm_api_base` (with `/v1`) and `[secrets] upstream_litellm_api_key`, allow the host in `[egress] llm` (and its port in `[egress] ports`), put the model's prices in `model_info`, and start with `--llm`. The full guide, with how to verify it, a troubleshooting table, how to keep the URL and key out of git and what Kubernetes needs, is [Using Another LiteLLM as the Model Provider](llm_upstream.md).
 
+### Database access
+
+The agents service logs in to the database as its own role, `nemesis_agents`, never as the database owner. Its
+password, `NEMESIS_AGENTS_DB_PASSWORD`, is generated like the other secrets (`.env`, or `[secrets]
+nemesis_agents_db_password` in `nemesis.toml`; Helm `credentials.agentsDbPassword`), and Postgres sets it when its data
+volume is first created. The service reads it through its Dapr sidecar.
+
+What the role may do (`infra/postgres/01-schema.sql`, "THE AGENTS SERVICE"):
+
+- **The agents' own tables** (`agent_definitions`, `agent_runs`, `agent_batches`, `agent_spend`,
+  `agent_global_pause`, `agent_prompts`): everything.
+- **Read** what the dispatcher, the input builders, the access check before them and the triage consensus read:
+  projects, files (`files_enriched`), their `transforms`, findings and their triage history, and of the MCP actions
+  only whether an action was an agent's. It reads these in every project: a run's principal is checked before
+  anything is read for it (enabled, the AI assistants on in the run's project, holding what the agent needs there),
+  and the dispatcher queues runs only where that check would pass. Row-level security still applies to it: it has
+  read policies on these tables only, not `BYPASSRLS`.
+- **The `auth` schema:** what checking its callers' delegated tokens takes (it accepts no other kind of token), a run
+  principal's project access and the tool switches, the agents' service accounts, and minting each run's delegated
+  token for the MCP server. Not passwords or token hashes.
+- **Nothing else.** Every other change an agent makes to Nemesis data (triage, transforms, findings, tags) goes
+  through web-api's MCP tools, as the run's principal and under the agent's write policy. Two writes can't, and each
+  goes through a database function that does only that one thing:
+  - `agents.record_triage_failure`: the finding validator's `not_triaged` row when a triage run fails for good (the
+    run has ended, so web-api no longer takes its token). It writes the row only for a failed (or budget-refused)
+    triage run that has a finding, once per run, and not when the run's own `triage_finding` call already triaged
+    the finding; under the username the run's other rows take.
+  - `agents.revoke_agent_account_tokens`: at start, the agents' service accounts' API tokens (see
+    [Triggers](#triggers)).
+
+Minting a run's token means the service can act as any user, so it stays as trusted as web-api. What the role takes
+away is every way to change Nemesis data other than the MCP tools: a built-in agent's writes are bound by its
+definition's write policy and the approval queue.
+
+What the service still reaches outside its role: its Dapr state store (its LiteLLM keys, through the sidecar), the
+object store (reading file text for its builders), pub/sub (a cancelled triage run's message to alerting), and two
+databases that hold no Nemesis data with the database owner's login: LiteLLM's, read for the spend totals on the
+settings page (`GET /api/agents/spend-data`; the owner's login stays in the agents' Dapr secret scope for it), and
+Phoenix's, where the pricing sync writes model prices (`PHOENIX_SQL_DATABASE_URL`).
+
+An existing deployment's database was created before this role had a password: start from a fresh database (as with
+every Nemesis upgrade), or the agents service can't log in.
+
 ## Agent Details
 
 ### Finding Validator
@@ -497,7 +540,7 @@ Alerting holds a finding's alert until its LLM triage: every outcome either leav
 | the model triaged it                                                        | its decision, explanation, confidence (and context) |
 | the finding has no summary                                                  | `not_triaged`, "No summary available"               |
 | `TRIAGE_CONSENSUS_THRESHOLD` (3) of the file's other findings agree         | that decision, confidence 1.0, no model call        |
-| the run failed for good (bad output, a limit, configuration, a failed retry, budget spent, its worker lost, a handler tool not offered) | `not_triaged`, "Validation error: ..." (written by the agents service itself, not through MCP: the run has ended, so web-api no longer takes its token) |
+| the run failed for good (bad output, a limit, configuration, a failed retry, budget spent, its worker lost, a handler tool not offered) | `not_triaged`, "Validation error: ..." (not through MCP: the run has ended, so web-api no longer takes its token; written by a database function, once per run, and not when the run's own `triage_finding` call already triaged the finding: [database access](#database-access)) |
 | a transient failure with an attempt left                                    | none yet: the run is retried                        |
 | refused because `triage-agent` no longer holds what triage needs in the finding's project, or the AI assistants were switched off there | none |
 | cancelled by a person (queued or running, by itself or with its batch)      | none: the finding stays untriaged, and alerting sends its alert now as an untriaged finding, noting "LLM triage was cancelled" (unless another triage run of the finding is still queued or running, or it has been triaged since), once per finding |

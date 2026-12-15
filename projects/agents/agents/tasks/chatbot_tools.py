@@ -22,9 +22,9 @@ from uuid import UUID
 import psycopg
 import structlog
 import yaml
+from agents.database import agents_connection_str
 from common.auth.principal import Principal
 from common.auth.scoped import scoped_connection_str, set_caller
-from common.db import get_postgres_connection_str
 from common.helpers import jsonable
 from pydantic_ai import FunctionToolset, ModelRetry, Tool
 
@@ -119,7 +119,8 @@ def scoped_connect(password: str) -> Connect:
     """Connections as nemesis_api (one transaction each, committed or rolled back when the block ends)."""
     if not password:
         raise RuntimeError("NEMESIS_API_DB_PASSWORD is not set: the chatbot can't read data for its callers")
-    conninfo = scoped_connection_str(get_postgres_connection_str(), password)
+    # The agents service's own connection string with nemesis_api's login in its place: the same database
+    conninfo = scoped_connection_str(agents_connection_str(), password)
     return lambda: psycopg.connect(conninfo)
 
 
