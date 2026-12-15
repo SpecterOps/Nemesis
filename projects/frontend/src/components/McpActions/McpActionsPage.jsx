@@ -210,9 +210,8 @@ const McpActionsPage = () => {
         <Button size="sm" icon={RefreshCw} onClick={reload} disabled={loading}>Refresh</Button>
       </header>
       <p className="text-sm text-gray-600 dark:text-gray-400">
-        Writes that AI clients asked for through the MCP server. Some wait here until a person approves or rejects them.
-        The text below was written by a model that may have read planted instructions: read it as a claim, not as
-        fact.
+        Review changes AI assistants requested in Nemesis. Approve or reject pending requests, and verify
+        AI-generated descriptions before approving.
       </p>
 
       <form
