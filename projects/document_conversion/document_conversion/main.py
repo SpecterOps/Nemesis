@@ -21,7 +21,7 @@ from dapr.ext.workflow.logger.options import LoggerOptions
 from document_conversion.settings import Settings, get_settings
 from fastapi import Depends, FastAPI
 
-from .activities.extract_text import init_tika
+from .activities.extract_text import close_tika, init_tika
 from .routes.expunge import router as expunge_router
 from .routes.health import router as health_router
 from .subscriptions.conversion_input import conversion_input_subscription_handler
@@ -69,8 +69,9 @@ async def lifespan(app: FastAPI):
     global_vars.gotenberg_url = f"http://localhost:{dapr_port}/v1.0/invoke/gotenberg/method/forms/libreoffice/convert"
 
     async with AsyncExitStack() as stack:
+        stack.callback(lambda: jpype.shutdownJVM() if jpype.isJVMStarted() else None)
         init_tika()
-        stack.callback(jpype.shutdownJVM)
+        stack.callback(close_tika)
 
         # Initialize database pool
         global_vars.asyncpg_pool = await asyncpg.create_pool(

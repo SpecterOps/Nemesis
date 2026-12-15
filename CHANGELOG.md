@@ -122,7 +122,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Grafana Tempo replaces Jaeger for traces (72h, as before); Tempo has no UI or route: Grafana searches it
 - Grafana Alloy replaces Promtail, node-exporter and cAdvisor (same Prometheus jobs and dashboards); Traefik doesn't mount the Docker socket, Alloy in Compose does (read-only) only to name containers in their metrics
 - Workflow timeouts run on a Dapr job, once across replicas; Dapr's retention policy alone purges finished workflows
-- Dapr 1.19.3, Debian 13, Java 21, Node 24, Go 1.27, .NET 11, Tika 4.2.0, Titus v1.3.0, Traefik v3.8.0, Gotenberg 9.9.0 and other upgrades
+- Dapr 1.19.3, Debian 13, Java 21, Node 24, Go 1.27, .NET 11, Tika 4.3.0, Titus v1.3.0, Traefik v3.8.0, Gotenberg 9.9.0 and other upgrades
 - Workflow, database and UI performance work
 - Rendered markdown (finding summaries, file tabs, reports, chat) no longer loads images from other sites: they show as a placeholder with their alt text and URL
 - Triage written by an AI client through MCP is shown as "via MCP", linked to its action, with an MCP Triage filter on the findings page
@@ -225,6 +225,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The accounts agents act as take no API tokens: creating one for `triage-agent` or for any account an agent definition names as its `service_account` is refused (409), a definition can't name an account that has active tokens (409), and the agents service revokes such tokens at every start, logging each by token id ([docs](docs/authentication.md#the-agents-service-account))
 - Other audit and Dependabot fixes
 - Python parsers for collected XML use `defusedxml`, including Office encryption headers and nested Office XML. XML config files over 10 MB are skipped, as are oversized Office XML and PDF XMP during decoding. An oversized Office encryption descriptor leaves the encryption status indeterminate.
+- Tika parses text and runs OCR in forked JVMs with deadlines, heap limits and bounded scratch space. Document conversion can continue after a worker times out.
 
 ### Development
 

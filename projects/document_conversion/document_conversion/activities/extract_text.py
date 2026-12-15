@@ -49,22 +49,24 @@ async def extract_text(ctx: WorkflowActivityContext, file_input: dict) -> dict |
         async with storage.download(file_enriched.object_id, project_id=file_enriched.project_id) as temp_file:
             extracted_text: str | None = None
             try:
-                java_file = java.File(temp_file.name)
-                java_text = await asyncio.to_thread(tika_instance.parseToString, java_file)
-                extracted_text = str(java_text)
+                extracted_text = await asyncio.to_thread(parse_tika_file, temp_file.name)
 
             except Exception as e:
+                failure = f"extract_tika_text:{e}" if isinstance(e, TikaParseError) else "extract_tika_text"
                 logger.warning(
                     "Tika extraction failed",
                     object_id=file_enriched.object_id,
                     error=type(e).__name__,
+                    failure=failure,
                 )
                 # Record failure in database
                 await global_vars.tracking_service.update_enrichment_results(
                     instance_id=ctx.workflow_id,
-                    failure_list=["extract_tika_text"],
+                    failure_list=[failure],
                 )
 
+            # Tika pads its output with blank lines: whitespace alone is no text
+            extracted_text = extracted_text.strip() if extracted_text else None
             if not extracted_text:
                 logger.debug("Text extraction complete: no text extracted.")
                 return None
@@ -208,6 +210,11 @@ def can_extract_plaintext(mime_type: str) -> bool:
 
 
 TIKA_CLASSPATH = load_settings(TikaSettings).tika_classpath
+TIKA_SCRATCH_DIR = Path(load_settings(TikaSettings).tika_scratch_dir)
+TIKA_WORKERS = 2
+TIKA_TASK_TIMEOUT_MS = 300_000
+TIKA_PROGRESS_TIMEOUT_MS = 120_000
+TIKA_TEXT_LIMIT = 1_000_000
 _LANGUAGE_PLACEHOLDER = '"language": "eng"'
 # Tesseract's data for the OCR languages other than English (infra/docker/ocr_languages)
 OCR_LANGUAGES_DIR = Path("/ocr-languages")
@@ -218,22 +225,38 @@ def init_jvm():
     """Initialize Java Virtual Machine and load Java classes."""
     if not jpype.isJVMStarted():
         logger.info("Starting JVM")
-        jpype.startJVM(classpath=[TIKA_CLASSPATH])
+        jpype.startJVM(f"-Djava.io.tmpdir={TIKA_SCRATCH_DIR}", classpath=[TIKA_CLASSPATH])
         logger.info("JVM started successfully")
     else:
         logger.info("JVM already running")
 
-    java.Logger = jpype.JClass("java.util.logging.Logger")
-    java.Level = jpype.JClass("java.util.logging.Level")
-    java.TikaLoader = jpype.JClass("org.apache.tika.config.loader.TikaLoader")
-    java.Tika = jpype.JClass("org.apache.tika.Tika")
-    java.File = jpype.JClass("java.io.File")
+    java.ForkParser = jpype.JClass("org.apache.tika.pipes.fork.PipesForkParser")
+    java.ForkConfig = jpype.JClass("org.apache.tika.pipes.fork.PipesForkParserConfig")
+    java.ForkParserException = jpype.JClass("org.apache.tika.pipes.fork.PipesForkParserException")
+    java.TimeoutLimits = jpype.JClass("org.apache.tika.config.TimeoutLimits")
+    java.HandlerType = jpype.JClass("org.apache.tika.sax.BasicContentHandlerFactory$HANDLER_TYPE")
+    java.ParseMode = jpype.JClass("org.apache.tika.pipes.api.ParseMode")
     java.Paths = jpype.JClass("java.nio.file.Paths")
 
-    pdfbox_logger = java.Logger.getLogger("org.apache.pdfbox")
-    pdfbox_logger.setLevel(java.Level.SEVERE)
-
     logger.info("Java classes loaded and configured")
+
+
+class TikaParseError(RuntimeError):
+    """A Tika failure whose message contains only a worker status code."""
+
+
+def parse_tika_file(path: str) -> str:
+    parser = tika_instance
+    if parser is None:
+        raise RuntimeError("Tika is not initialized")
+    try:
+        result = parser.parse(java.Paths.get(path))
+    except java.ForkParserException as e:
+        raise TikaParseError(str(e.getStatus().name())) from None
+    if not result.isSuccess():
+        raise TikaParseError(str(result.getStatus().name()))
+    content = result.getContent()
+    return str(content) if content is not None else ""
 
 
 def ocr_languages_from_env() -> str:
@@ -283,16 +306,44 @@ def init_tika():
     use_ocr_languages(config_json, ocr_languages)
     init_jvm()
 
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as temp_config:
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".json", dir=TIKA_SCRATCH_DIR, delete=False) as temp_config:
         temp_config.write(config_json)
         temp_config_path = temp_config.name
 
     try:
-        loader = java.TikaLoader.load(java.Paths.get(temp_config_path))
-        tika_instance = java.Tika(loader.loadDetectors(), loader.loadAutoDetectParser())
+        config = java.ForkConfig()
+        config.setUserConfigPath(java.Paths.get(temp_config_path))
+        config.setNumClients(TIKA_WORKERS)
+        config.setHandlerType(java.HandlerType.TEXT)
+        config.setParseMode(java.ParseMode.CONCATENATE)
+        config.setWriteLimit(TIKA_TEXT_LIMIT)
+        config.setTimeoutLimits(java.TimeoutLimits(TIKA_TASK_TIMEOUT_MS, TIKA_PROGRESS_TIMEOUT_MS))
+        config.getPipesConfig().setSocketTimeoutMillis(TIKA_TASK_TIMEOUT_MS + 15_000)
+        for argument in (
+            "-Xmx768m",
+            "-XX:ActiveProcessorCount=1",
+            "-XX:+ExitOnOutOfMemoryError",
+            "-Djdk.xml.maxElementDepth=256",
+            f"-Djava.io.tmpdir={TIKA_SCRATCH_DIR}",
+        ):
+            config.addJvmArg(argument)
+        parser = java.ForkParser(config)
+        try:
+            parser.start()
+        except BaseException:
+            parser.close()
+            raise
+        tika_instance = parser
         logger.info("Tika initialized successfully", ocr_languages=ocr_languages)
-    except Exception as e:
+    except Exception:
         logger.exception("Failed to load Tika config", ocr_languages=ocr_languages)
-        raise e
+        raise
     finally:
         os.unlink(temp_config_path)
+
+
+def close_tika() -> None:
+    global tika_instance
+    parser, tika_instance = tika_instance, None
+    if parser is not None:
+        parser.close()
