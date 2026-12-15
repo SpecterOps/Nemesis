@@ -120,7 +120,9 @@ async def store_result(
                 )
             except Exception as e:
                 # The store's error is the one to report
-                logger.warning("Could not delete the uploaded transform files", object_id=object_id, error=str(e))
+                logger.warning(
+                    "Could not delete the uploaded transform files", object_id=object_id, error=type(e).__name__
+                )
         raise
 
     if replaced_files:

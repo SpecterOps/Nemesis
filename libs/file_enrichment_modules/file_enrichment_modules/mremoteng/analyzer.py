@@ -606,7 +606,7 @@ class MRemoteNGParser(EnrichmentModule):
             ]
             return enrichment_result
         except Exception:
-            logger.exception(message=f"Error analyzing mRemoteNG config for {file_enriched.file_name}")
+            logger.exception("Error analyzing mRemoteNG config", object_id=file_enriched.object_id)
             return None
 
     async def process(self, object_id: UUID, file_path: str | None = None) -> EnrichmentResult | None:
