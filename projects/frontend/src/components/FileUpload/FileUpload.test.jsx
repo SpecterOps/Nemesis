@@ -51,19 +51,17 @@ describe('FileUpload', () => {
     await screen.findByText(/1 file uploaded successfully/);
   });
 
-  it('is closed, and says why, for a project that has ended', () => {
+  it('shows no form, only why, for a project that has ended', () => {
     const input = renderUpload('retention');
-    assert.equal(input.disabled, true);
+    assert.equal(input, null);
     assert.equal(screen.getByRole('status').textContent, 'alpha has ended and takes no new data.');
-    const submit = /** @type {HTMLButtonElement} */ (screen.getByRole('button', { name: /^Upload/ }));
-    assert.equal(submit.disabled, true);
-    fireEvent.submit(/** @type {HTMLFormElement} */ (submit.closest('form')));
-    assert.equal(vi.mocked(apiFetch).mock.calls.length, 0);
+    assert.equal(screen.queryByRole('button', { name: /Upload|Browse/ }), null);
+    assert.equal(screen.queryByRole('textbox'), null);
   });
 
-  it('is closed for a project whose data is deleted', () => {
+  it('shows no form for a project whose data is deleted', () => {
     const input = renderUpload('raw_expunged');
-    assert.equal(input.disabled, true);
+    assert.equal(input, null);
     assert.equal(screen.getByRole('status').textContent, 'alpha is closed and takes no new data.');
   });
 
@@ -73,5 +71,6 @@ describe('FileUpload', () => {
     user.activeProject = undefined;
     render(<MemoryRouter><FileUpload /></MemoryRouter>);
     assert.equal(screen.getByRole('status').textContent, 'You have no project to upload to.');
+    assert.equal(screen.queryByRole('button', { name: /Browse/ }), null);
   });
 });

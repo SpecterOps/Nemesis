@@ -259,7 +259,8 @@ const FileViewer = () => {
   const canMarkViewed = can('files:MarkViewed');
   // Viewing the content (inline, with its transforms and previews) takes files:View; saving it to disk files:Download
   const canView = can('files:View');
-  const canDownload = can('files:Download');
+  // The download endpoint takes both files:View and files:Download
+  const canDownload = can('files:View', 'files:Download');
   const canRunEnrichment = can('files:RunEnrichment');
   const canListFindings = can('findings:List');
   // Container extraction request: idle → running → started, or error (the button comes back to retry)
@@ -1481,7 +1482,7 @@ const FileViewer = () => {
       {/* Keyboard shortcuts mean nothing on a phone */}
       <div className="hidden md:block rounded-lg bg-blue-50 dark:bg-blue-900/20 border dark:border-gray-700 p-1">
         <p className="text-sm text-blue-600 dark:text-blue-400">
-          Use ← to return to file list, ] and [ to switch to the next or previous view, and &apos;f&apos; to jump to findings (if present)
+          Use ← to return to file list, ] and [ to switch to the next or previous view{canListFindings ? <>, and &apos;f&apos; to jump to findings (if present)</> : null}
         </p>
       </div>
       <div className="flex justify-between items-center min-w-0">

@@ -1,5 +1,6 @@
 import DataTable from '@/components/FileViewer/DataTable';
 import ErrorNotice from '@/components/shared/ErrorNotice';
+import { useUser } from '@/contexts/UserContext';
 import { reportFailure } from '@/utils/failure';
 import { Download } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -15,11 +16,12 @@ const DEFAULT_PAGE_SIZE = 250;
 /**
  * @typedef {import('./hasuraTableQuery').QueryColumn & {
  *   width?: number, hidden?: boolean, mono?: boolean, placeholder?: string,
- *   link?: (value: string) => string,
+ *   link?: (value: string) => string, linkNeeds?: string[],
  * }} PageColumn
  * One column: `width` in px, `hidden` (off until shown from the Columns menu), `mono` (monospace text),
  * `placeholder` (muted text for an empty cell, e.g. "Not decrypted"; copies as empty), `link` (the cell links
- * to that route, e.g. the originating file). Booleans show as Yes/No badges.
+ * to that route, e.g. the originating file; with `linkNeeds`, only for a user holding those permissions, plain text
+ * otherwise). Booleans show as Yes/No badges.
  */
 /** @typedef {import('./hasuraTableQuery').TableQuery} TableQuery */
 
@@ -49,6 +51,7 @@ const YesNoBadge = ({ value }) => (
  */
 const HasuraTablePage = ({ table, columns, defaultSort, keyField = 'id', label, emptyMessage, csv, renderActions }) => {
   const [searchParams, setSearchParams] = useSearchParams();
+  const { can } = useUser();
   const [initialQuery] = useState(() => queryFromParams(searchParams, columns, defaultSort));
   const [query, setQuery] = useState(/** @type {TableQuery} */ (initialQuery));
   const [page, setPage] = useState(1);
@@ -86,7 +89,7 @@ const HasuraTablePage = ({ table, columns, defaultSort, keyField = 'id', label, 
     if (c.type === 'bool') return <YesNoBadge value={value} />;
     const empty = value === null || value === undefined || value === '';
     if (empty) return c.placeholder ? <span className="italic text-gray-400 dark:text-gray-500">{c.placeholder}</span> : undefined;
-    if (c.link) {
+    if (c.link && (!c.linkNeeds || can(...c.linkNeeds))) {
       return (
         <Link to={c.link(String(value))} className={`text-blue-600 dark:text-blue-400 hover:underline ${c.mono ? 'font-mono text-xs' : ''}`}>
           {String(value)}
@@ -94,7 +97,7 @@ const HasuraTablePage = ({ table, columns, defaultSort, keyField = 'id', label, 
       );
     }
     return c.mono ? <span className="font-mono text-xs">{String(value)}</span> : undefined;
-  }, [columns]);
+  }, [columns, can]);
 
   const onQueryChange = useCallback((/** @type {TableQuery} */ q) => { setQuery(q); setPage(1); }, []);
   const summarize = useCallback(

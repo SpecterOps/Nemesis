@@ -106,8 +106,8 @@ const SourceReportPage = () => {
   // AI assessments and PDFs are generated with reports:Generate
   const { can } = useUser();
   const canGenerate = can('reports:Generate');
-  // Known beforehand where the project's tools are readable; the request says so otherwise
-  const assistantsOff = useAssistantsOff(features.llm && canGenerate);
+  // The assessment is offered only while the assistants are known to be on (the project's tools are readable)
+  const { on: assistantsOn, offReason: assistantsOff } = useAssistantsOff(features.llm && canGenerate);
   const [llmReport, setLlmReport] = useState(/** @type {LlmSynthesis | null} */ (null));
   const [llmLoading, setLlmLoading] = useState(false);
   const [llmError, setLlmError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
@@ -269,13 +269,11 @@ const SourceReportPage = () => {
           {/* Batches of an agent over this source's files or findings (each hides itself without the LLM services, a permission to run agents or an active project) */}
           <RunAgentButton inputKind="object_id" initial={{ filter: { source: sourceName } }} label="Run agent on files..." />
           <RunAgentButton inputKind="finding_id" initial={{ filter: { source: sourceName } }} label="Run agent on findings..." />
-          {/* The risk assessment needs the LLM services (--llm) */}
-          {features.llm && canGenerate && (
+          {/* The risk assessment needs the LLM services (--llm) and the AI assistants known to be on in the project */}
+          {features.llm && canGenerate && assistantsOn && (
             <button
               onClick={() => void handleGenerateAIReport()}
-              disabled={llmLoading || assistantsOff !== null}
-              title={assistantsOff ?? undefined}
-              aria-describedby={assistantsOff ? 'assistants-off' : undefined}
+              disabled={llmLoading}
               className="px-4 py-2 bg-purple-600 hover:bg-purple-700 disabled:bg-gray-400 text-white rounded-lg flex items-center space-x-2 transition-colors"
             >
               {llmLoading ? (
@@ -506,7 +504,7 @@ const SourceReportPage = () => {
 
       {/* AI Risk Assessment Section */}
       {assistantsOff && (
-        <p id="assistants-off" className="text-sm text-gray-600 dark:text-gray-400">{assistantsOff}</p>
+        <p className="text-sm text-gray-600 dark:text-gray-400">{assistantsOff}</p>
       )}
       {llmError && (
         <ErrorNotice message={llmError.message} details={llmError.details} />

@@ -12,6 +12,7 @@ import {
   Check,
   Clock,
   Edit,
+  Eye,
   Filter, Info, PlusCircle,
   Save,
   Search,
@@ -595,17 +596,30 @@ const YaraRulesManager = () => {
                       className="hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
                     >
                       <td className="px-3 py-1.5">
-                        <button
-                          onClick={() => void toggleRuleEnabled(rule)}
-                          disabled={!manage}
-                          aria-label={rule.enabled ? 'Enabled' : 'Disabled'}
-                          className={`p-1 rounded-full disabled:cursor-default ${rule.enabled
-                            ? 'bg-green-100 dark:bg-green-900/20 text-green-600 dark:text-green-400'
-                            : 'bg-red-100 dark:bg-red-900/20 text-red-600 dark:text-red-400'
-                            } hover:opacity-80 transition-opacity`}
-                        >
-                          {rule.enabled ? <Check className="w-4 h-4" /> : <X className="w-4 h-4" />}
-                        </button>
+                        {/* Only yara:Manage turns a rule on or off; others see its state, not a control */}
+                        {manage ? (
+                          <button
+                            onClick={() => void toggleRuleEnabled(rule)}
+                            aria-label={rule.enabled ? 'Enabled' : 'Disabled'}
+                            className={`p-1 rounded-full ${rule.enabled
+                              ? 'bg-green-100 dark:bg-green-900/20 text-green-600 dark:text-green-400'
+                              : 'bg-red-100 dark:bg-red-900/20 text-red-600 dark:text-red-400'
+                              } hover:opacity-80 transition-opacity`}
+                          >
+                            {rule.enabled ? <Check className="w-4 h-4" /> : <X className="w-4 h-4" />}
+                          </button>
+                        ) : (
+                          <span
+                            role="img"
+                            aria-label={rule.enabled ? 'Enabled' : 'Disabled'}
+                            title={rule.enabled ? 'Enabled' : 'Disabled'}
+                            className={`inline-flex p-1 rounded-full ${rule.enabled
+                              ? 'bg-green-100 dark:bg-green-900/20 text-green-600 dark:text-green-400'
+                              : 'bg-red-100 dark:bg-red-900/20 text-red-600 dark:text-red-400'}`}
+                          >
+                            {rule.enabled ? <Check className="w-4 h-4" aria-hidden="true" /> : <X className="w-4 h-4" aria-hidden="true" />}
+                          </span>
+                        )}
                       </td>
                       <td className="px-3 py-1.5 text-sm text-gray-900 dark:text-gray-100">
                         <div className="flex items-center gap-2 min-w-0">
@@ -637,7 +651,9 @@ const YaraRulesManager = () => {
                             aria-label={manage ? 'Edit Rule' : 'View Rule'}
                             className="p-1 hover:bg-gray-100 dark:hover:bg-gray-700 rounded"
                           >
-                            <Edit className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                            {manage
+                              ? <Edit className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                              : <Eye className="w-4 h-4 text-blue-600 dark:text-blue-400" />}
                           </button>
                         </Tooltip>
                       </td>
@@ -692,12 +708,12 @@ const YaraRulesManager = () => {
         <div className="flex flex-col h-full">
           <div className="px-6 py-4 border-b dark:border-gray-700">
             <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100">
-              {isNewRule ? 'Create New Yara Rule' : 'Edit Yara Rule'}
+              {isNewRule ? 'Create New Yara Rule' : manage ? 'Edit Yara Rule' : 'Yara Rule'}
             </h3>
             <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
               {isNewRule
                 ? 'Create a new Yara rule. The rule name will be extracted from your rule definition.'
-                : `Editing rule: ${selectedRule?.name}`
+                : manage ? `Editing rule: ${selectedRule?.name}` : selectedRule?.name
               }
             </p>
           </div>

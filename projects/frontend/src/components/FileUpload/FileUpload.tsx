@@ -189,6 +189,8 @@ const FileUpload: React.FC = () => {
   // New files go to the active project; nothing can be uploaded once it has ended
   const projectId = useActiveProjectOpen() ? activeProjectId : '';
   const closed = projectId ? undefined : activeProject;
+  // With no project that takes data the form isn't shown at all, only why
+  const noProject = projectsLoaded && !projectId;
   const [fileStatuses, setFileStatuses] = useState<FileUploadStatus[]>([]);
   const [filePath, setFilePath] = useState('');
   const [source, setSource] = useState('');
@@ -576,190 +578,188 @@ const FileUpload: React.FC = () => {
           </p>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-6">
-          <div
-            onDragOver={handleDragOver}
-            onDragLeave={handleDragLeave}
-            onDrop={handleDrop}
-            className={`border-2 border-dashed rounded-lg p-8 text-center transition-colors ${
-              isDragging
-                ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20'
-                : 'border-gray-300 dark:border-gray-600'
-            }`}
-          >
-            <div className="flex justify-center space-x-4 mb-4">
-              <FileText className="w-12 h-12 text-gray-400 dark:text-gray-500" />
-              <FolderArchive className="w-12 h-12 text-gray-400 dark:text-gray-500" />
+        {/* Files go to the active project; say why nothing can be uploaded when it takes no data or there is none */}
+        {noProject ? (
+          <p role="status" className="text-sm text-amber-700 dark:text-amber-400">
+            {closed ? closedReason(closed) : 'You have no project to upload to.'}
+          </p>
+        ) : (
+          <form onSubmit={handleSubmit} className="space-y-6">
+            <div
+              onDragOver={handleDragOver}
+              onDragLeave={handleDragLeave}
+              onDrop={handleDrop}
+              className={`border-2 border-dashed rounded-lg p-8 text-center transition-colors ${
+                isDragging
+                  ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20'
+                  : 'border-gray-300 dark:border-gray-600'
+              }`}
+            >
+              <div className="flex justify-center space-x-4 mb-4">
+                <FileText className="w-12 h-12 text-gray-400 dark:text-gray-500" />
+                <FolderArchive className="w-12 h-12 text-gray-400 dark:text-gray-500" />
+              </div>
+              <div className="text-gray-600 dark:text-gray-400">
+                <p className="mb-3">Drag and drop files or folders here, or</p>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-2 px-6 py-3 rounded-md text-base font-medium bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <Upload className="w-5 h-5" aria-hidden="true" />
+                  Browse for files
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  onChange={handleFileSelect}
+                  className="hidden"
+                  aria-hidden="true"
+                  tabIndex={-1}
+                />
+                <div className="mt-3 text-xs text-gray-500 dark:text-gray-500">
+                  <p>• Files: Max 100MB each</p>
+                  <p>• Folders: Max 500MB uncompressed, 100MB compressed</p>
+                  <p>• Folders will be automatically compressed as ZIP containers</p>
+                </div>
+              </div>
             </div>
-            <div className="text-gray-600 dark:text-gray-400">
-              <p className="mb-3">Drag and drop files or folders here, or</p>
+
+            {fileStatuses.length > 0 && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">
+                    Selected Files ({fileStatuses.length})
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={clearAllFiles}
+                    className="text-sm text-gray-500 hover:text-red-500 dark:text-gray-400 dark:hover:text-red-400"
+                    disabled={isUploading}
+                  >
+                    Clear All
+                  </button>
+                </div>
+
+                <div className="space-y-2 max-h-60 overflow-y-auto">
+                  {fileStatuses.map((fileStatus, index) => (
+                    <FileListItem
+                      key={`${fileStatus.file.name}-${index}`}
+                      fileStatus={fileStatus}
+                      onRemove={() => removeFile(index)}
+                      canOpen={can('files:List')}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="grid gap-6">
+              <InputField
+                icon={FileText}
+                label="Originating Folder Path"
+                value={filePath}
+                onChange={(e) => setFilePath(e.target.value)}
+                placeholder="C:\Folder\ or /folder/"
+              />
+
+              <div>
+                <div className="flex items-center gap-2 mb-1">
+                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                    Source
+                  </label>
+                </div>
+                <div className="flex gap-2">
+                  <div className="relative">
+                    <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
+                      <MapPin className="h-5 w-5 text-gray-400" />
+                    </div>
+                    <select
+                      value={sourceType}
+                      onChange={(e) => setSourceType(e.target.value)}
+                      className="pl-10 pr-3 py-2 border rounded-md dark:bg-gray-800 dark:border-gray-600 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-500 appearance-none bg-white min-w-[120px]"
+                    >
+                      <option value="Host">Host</option>
+                      <option value="URL">URL</option>
+                      <option value="Other">Other</option>
+                    </select>
+                    <div className="absolute inset-y-0 right-0 pr-2 flex items-center pointer-events-none">
+                      <svg className="h-4 w-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 9l-7 7-7-7" />
+                      </svg>
+                    </div>
+                  </div>
+                  <div className="flex-1">
+                    <input
+                      type="text"
+                      value={source}
+                      onChange={(e) => setSource(e.target.value)}
+                      className="w-full px-3 py-2 border rounded-md dark:bg-gray-800 dark:border-gray-600 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      placeholder={sourceType === 'Host' ? 'Hostname/IP address' : sourceType === 'URL' ? 'https://example.com' : `${sourceType.toLowerCase()}://value`}
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {error && (
+              <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-lg flex items-center space-x-2">
+                <AlertTriangle className="w-5 h-5 text-red-500 dark:text-red-400" />
+                <span className="text-red-600 dark:text-red-400">{error}</span>
+              </div>
+            )}
+
+            {uploadDone ? (
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                disabled={projectsLoaded && !projectId}
-                className="inline-flex items-center gap-2 px-6 py-3 rounded-md text-base font-medium bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 disabled:cursor-not-allowed"
+                className="w-full py-2 px-4 rounded-md text-white font-medium transition-colors bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600"
               >
-                <Upload className="w-5 h-5" aria-hidden="true" />
-                Browse for files
+                Upload More Files
               </button>
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                disabled={projectsLoaded && !projectId}
-                onChange={handleFileSelect}
-                className="hidden"
-                aria-hidden="true"
-                tabIndex={-1}
-              />
-              <div className="mt-3 text-xs text-gray-500 dark:text-gray-500">
-                <p>• Files: Max 100MB each</p>
-                <p>• Folders: Max 500MB uncompressed, 100MB compressed</p>
-                <p>• Folders will be automatically compressed as ZIP containers</p>
-              </div>
-            </div>
-          </div>
-
-          {fileStatuses.length > 0 && (
-            <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">
-                  Selected Files ({fileStatuses.length})
-                </h3>
-                <button
-                  type="button"
-                  onClick={clearAllFiles}
-                  className="text-sm text-gray-500 hover:text-red-500 dark:text-gray-400 dark:hover:text-red-400"
-                  disabled={isUploading}
-                >
-                  Clear All
-                </button>
-              </div>
-
-              <div className="space-y-2 max-h-60 overflow-y-auto">
-                {fileStatuses.map((fileStatus, index) => (
-                  <FileListItem
-                    key={`${fileStatus.file.name}-${index}`}
-                    fileStatus={fileStatus}
-                    onRemove={() => removeFile(index)}
-                    canOpen={can('files:List')}
-                  />
-                ))}
-              </div>
-            </div>
-          )}
-
-          <div className="grid gap-6">
-            <InputField
-              icon={FileText}
-              label="Originating Folder Path"
-              value={filePath}
-              onChange={(e) => setFilePath(e.target.value)}
-              placeholder="C:\Folder\ or /folder/"
-            />
-
-            <div>
-              <div className="flex items-center gap-2 mb-1">
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                  Source
-                </label>
-              </div>
-              <div className="flex gap-2">
-                <div className="relative">
-                  <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-                    <MapPin className="h-5 w-5 text-gray-400" />
-                  </div>
-                  <select
-                    value={sourceType}
-                    onChange={(e) => setSourceType(e.target.value)}
-                    className="pl-10 pr-3 py-2 border rounded-md dark:bg-gray-800 dark:border-gray-600 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-500 appearance-none bg-white min-w-[120px]"
-                  >
-                    <option value="Host">Host</option>
-                    <option value="URL">URL</option>
-                    <option value="Other">Other</option>
-                  </select>
-                  <div className="absolute inset-y-0 right-0 pr-2 flex items-center pointer-events-none">
-                    <svg className="h-4 w-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 9l-7 7-7-7" />
-                    </svg>
-                  </div>
-                </div>
-                <div className="flex-1">
-                  <input
-                    type="text"
-                    value={source}
-                    onChange={(e) => setSource(e.target.value)}
-                    className="w-full px-3 py-2 border rounded-md dark:bg-gray-800 dark:border-gray-600 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    placeholder={sourceType === 'Host' ? 'Hostname/IP address' : sourceType === 'URL' ? 'https://example.com' : `${sourceType.toLowerCase()}://value`}
-                  />
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Files go to the active project; say why nothing can be uploaded when it takes no data or there is none */}
-          {projectsLoaded && !projectId && (
-            <p role="status" className="text-sm text-amber-700 dark:text-amber-400">
-              {closed ? closedReason(closed) : 'You have no project to upload to.'}
-            </p>
-          )}
-
-          {error && (
-            <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-lg flex items-center space-x-2">
-              <AlertTriangle className="w-5 h-5 text-red-500 dark:text-red-400" />
-              <span className="text-red-600 dark:text-red-400">{error}</span>
-            </div>
-          )}
-
-          {uploadDone ? (
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="w-full py-2 px-4 rounded-md text-white font-medium transition-colors bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600"
-            >
-              Upload More Files
-            </button>
-          ) : (
-            <button
-              type="submit"
-              disabled={isUploading || pendingFiles.length === 0 || !projectId}
-              className={`w-full py-2 px-4 rounded-md text-white font-medium transition-colors ${
-                isUploading || pendingFiles.length === 0 || !projectId
-                  ? 'bg-gray-400 dark:bg-gray-600 cursor-not-allowed'
-                  : 'bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600'
-              }`}
-            >
-              {isUploading ? (
-                <div className="flex items-center justify-center">
-                  <Loader2 className="w-5 h-5 animate-spin mr-2" />
-                  Uploading {pendingFiles.length} file{pendingFiles.length !== 1 ? 's' : ''}...
-                </div>
-              ) : (
-                `Upload ${pendingFiles.length} File${pendingFiles.length !== 1 ? 's' : ''}`
-              )}
-            </button>
-          )}
-
-          {successCount > 0 && (
-            <div className="p-4 bg-green-50 dark:bg-green-900/20 rounded-lg flex items-center space-x-2">
-              <svg
-                className="w-5 h-5 text-green-500 dark:text-green-400"
-                fill="none"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth="2"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
+            ) : (
+              <button
+                type="submit"
+                disabled={isUploading || pendingFiles.length === 0 || !projectId}
+                className={`w-full py-2 px-4 rounded-md text-white font-medium transition-colors ${
+                  isUploading || pendingFiles.length === 0 || !projectId
+                    ? 'bg-gray-400 dark:bg-gray-600 cursor-not-allowed'
+                    : 'bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600'
+                }`}
               >
-                <path d="M5 13l4 4L19 7" />
-              </svg>
-              <span className="text-green-800 dark:text-green-400">
-                {successCount} file{successCount > 1 ? 's' : ''} uploaded successfully!
-                {pendingFiles.length > 0 && ` ${pendingFiles.length} remaining...`}
-              </span>
-            </div>
-          )}
-        </form>
+                {isUploading ? (
+                  <div className="flex items-center justify-center">
+                    <Loader2 className="w-5 h-5 animate-spin mr-2" />
+                    Uploading {pendingFiles.length} file{pendingFiles.length !== 1 ? 's' : ''}...
+                  </div>
+                ) : (
+                  `Upload ${pendingFiles.length} File${pendingFiles.length !== 1 ? 's' : ''}`
+                )}
+              </button>
+            )}
+
+            {successCount > 0 && (
+              <div className="p-4 bg-green-50 dark:bg-green-900/20 rounded-lg flex items-center space-x-2">
+                <svg
+                  className="w-5 h-5 text-green-500 dark:text-green-400"
+                  fill="none"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth="2"
+                  viewBox="0 0 24 24"
+                  stroke="currentColor"
+                >
+                  <path d="M5 13l4 4L19 7" />
+                </svg>
+                <span className="text-green-800 dark:text-green-400">
+                  {successCount} file{successCount > 1 ? 's' : ''} uploaded successfully!
+                  {pendingFiles.length > 0 && ` ${pendingFiles.length} remaining...`}
+                </span>
+              </div>
+            )}
+          </form>
+        )}
       </div>
     </div>
   );

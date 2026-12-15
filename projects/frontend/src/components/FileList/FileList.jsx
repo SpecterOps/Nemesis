@@ -521,8 +521,7 @@ const FileList = () => {
         <div className="p-1 bg-blue-50 dark:bg-blue-900/20 border-b dark:border-gray-700 flex items-center gap-2">
           <p className="text-sm text-blue-600 dark:text-blue-400">
             Triage Mode Active(<a href="https://specterops.github.io/Nemesis/usage_guide/#file-triage-mode" target="_blank" rel="noopener noreferrer" className="underline hover:text-blue-700 dark:hover:text-blue-300">more info</a>) - Use ↑ ↓ ← → to navigate (PgUp/PgDn to jump). Space or Shift+↑↓ to select, Ctrl/Cmd+A to select all on the current page (press again to select all results).
-            &apos;v&apos; to mark{allSelected || selectedFiles.size > 0 ? ' selected files' : ''} as viewed,
-            or ESC to exit{' '}
+            {canMarkViewed ? <>&apos;v&apos; to mark{allSelected || selectedFiles.size > 0 ? ' selected files' : ''} as viewed, or ESC</> : 'ESC'} to exit{' '}
             {(allSelected || selectedFiles.size > 0) && (
               <span className="font-semibold">
                 {allSelected

@@ -13,11 +13,14 @@ const finding = {
   object_id: 'o1', files_enriched: null, finding_triage_histories: [{ value: 'true_positive', automated: false, explanation: null, confidence: null }],
 };
 
-/** @param {((findingId: number, value: string) => void) | null} onTriage @param {boolean} [canOpenFile] */
-const renderRow = (onTriage, canOpenFile = true) => render(
+/**
+ * @param {((findingId: number, value: string) => void) | null} onTriage @param {boolean} [canOpenFile]
+ * @param {typeof finding.finding_triage_histories} [triages]
+ */
+const renderRow = (onTriage, canOpenFile = true, triages = finding.finding_triage_histories) => render(
   <MemoryRouter>
     <TableRow
-      finding={finding} index={0} height={40} isTriageMode={false} isSelected={false} isChecked={false}
+      finding={{ ...finding, finding_triage_histories: triages }} index={0} height={40} isTriageMode={false} isSelected={false} isChecked={false}
       onRowClick={() => {}} onTriage={onTriage} canOpenFile={canOpenFile}
     />
   </MemoryRouter>,
@@ -37,7 +40,18 @@ describe('a finding row', () => {
     screen.getAllByText('Unknown path');
   });
 
-  it('links no file without files:View', () => {
+  it('shows only the current triage, named, without findings:Triage', () => {
+    renderRow(null);
+    assert.deepEqual(screen.getAllByRole('img').map((i) => i.getAttribute('aria-label')), ['True positive']);
+  });
+
+  it('shows no triage icons for an untriaged finding without findings:Triage', () => {
+    const { container } = renderRow(null, true, []);
+    assert.equal(screen.queryAllByRole('img').length, 0);
+    assert.equal(container.querySelectorAll('svg').length, 0);
+  });
+
+  it('links no file without files:List', () => {
     renderRow(null, false);
     assert.equal(screen.queryByRole('button', { name: /path/ }), null);
     assert.equal(screen.queryByText('Unknown path'), null);

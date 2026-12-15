@@ -5,6 +5,7 @@ import { ChevronDown, FileText, Filter, Loader2, Search } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { wildcardToLike } from '@/utils/likePattern';
+import { useUser } from '@/contexts/UserContext';
 import { hasSearchFilters, readSearchFilters, writeSearchParams } from '@/utils/searchState';
 
 // Bounds on what one search result renders, whatever the size of the matched chunk
@@ -26,6 +27,9 @@ const MAX_LISTED_LINE_NUMBERS = 20;
 const DocumentSearch = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  // A result's file page reads the file with files:List: without it the name is plain text
+  const { can } = useUser();
+  const canOpenFile = can('files:List');
   // The inputs update immediately; the URL and the search follow 300ms later
   const [searchQuery, setSearchQuery] = useState(() => searchParams.get('q') || '');
   const [filters, setFilters] = useState(() => readSearchFilters(searchParams));
@@ -444,17 +448,21 @@ const DocumentSearch = () => {
                 <FileText className="w-4 h-5 text-gray-400 dark:text-gray-500 mt-1" />
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2 mb-1">
-                    <h3 className="text-lg font-medium text-blue-600 dark:text-blue-400 min-w-0 break-all">
-                      <button
-                        type="button"
-                        onClick={() => void navigate(`/files/${result.object_id}`, {
-                          state: { from: 'search', returnTo: `/search${searchParams.toString() ? `?${searchParams}` : ''}` }
-                        })}
-                        className="text-left cursor-pointer hover:underline"
-                      >
-                        {result.file_name}
-                      </button>
-                    </h3>
+                    {canOpenFile ? (
+                      <h3 className="text-lg font-medium text-blue-600 dark:text-blue-400 min-w-0 break-all">
+                        <button
+                          type="button"
+                          onClick={() => void navigate(`/files/${result.object_id}`, {
+                            state: { from: 'search', returnTo: `/search${searchParams.toString() ? `?${searchParams}` : ''}` }
+                          })}
+                          className="text-left cursor-pointer hover:underline"
+                        >
+                          {result.file_name}
+                        </button>
+                      </h3>
+                    ) : (
+                      <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100 min-w-0 break-all">{result.file_name}</h3>
+                    )}
                     <span className="text-sm text-gray-500 dark:text-gray-400">
                       {result.file_type}
                     </span>

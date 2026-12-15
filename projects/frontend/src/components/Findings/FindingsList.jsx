@@ -77,8 +77,8 @@ const FindingsList = () => {
   const { username, can } = useUser();
   // Without findings:Triage the list is read only: no triage buttons, and the 1/2/3 keys do nothing
   const canTriage = can('findings:Triage');
-  // The finding's file opens with files:View: without it, no link to it and → doesn't go there
-  const canOpenFile = can('files:View');
+  // The file page reads the file with files:List: without it, no link to it and → doesn't go there
+  const canOpenFile = can('files:List');
 
   const { filters, sortColumn, sortDirection, page: urlPage } = readUrlState(searchParams);
   const selectedParam = searchParams.get('selected');

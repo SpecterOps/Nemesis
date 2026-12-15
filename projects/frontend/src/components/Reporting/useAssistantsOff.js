@@ -1,5 +1,5 @@
-// Whether the AI assistants are switched off for the active project, so the AI risk assessment can say so before it
-// is asked for (the server refuses it with 409 assistants_off).
+// Whether the AI assistants are on for the active project, so the AI risk assessment is offered only then (the server
+// refuses it with 409 assistants_off), and why not when they are off.
 import { useEffect, useState } from 'react';
 
 import { projectPath } from '@/components/Access/access';
@@ -23,26 +23,30 @@ export const assistantsOffReason = (tools) => {
 };
 
 /**
- * The reason the AI assistants are off in the active project, or null: when they are on, when CHECK is false, or
- * when the project's tools can't be read (the server then explains on the request itself).
+ * Whether the AI assistants are known to be on in the active project (`on`), and if known to be off, why
+ * (`offReason`). Both stay false/null while CHECK is false, until the project's tools are read, and when they can't
+ * be read (GET /api/projects/{id}/tools takes project:View): the AI risk assessment shows only when known to be on.
  * @param {boolean} check
+ * @returns {{ on: boolean, offReason: string | null }}
  */
 export const useAssistantsOff = (check) => {
   const { projectId } = useUser();
-  const [reason, setReason] = useState(/** @type {string | null} */ (null));
+  // What was read, and for which project (a switch of project reads again and forgets the last answer)
+  const [read, setRead] = useState(/** @type {{ projectId: string, reason: string | null } | null} */ (null));
   useEffect(() => {
     if (!check || !projectId) return undefined;
     let current = true;
     apiJson(`${projectPath(projectId)}/tools`)
       .then((/** @type {import('@/components/Access/access').ProjectTool[]} */ tools) => {
-        if (current) setReason(Array.isArray(tools) ? assistantsOffReason(tools) : null);
+        if (current && Array.isArray(tools)) setRead({ projectId, reason: assistantsOffReason(tools) });
       })
       .catch(() => {
-        // Not readable by this user: the request tells instead
+        // Not readable by this user: unknown, so the assessment isn't offered
       });
     return () => {
       current = false;
     };
   }, [check, projectId]);
-  return check && projectId ? reason : null;
+  if (!check || !projectId || read?.projectId !== projectId) return { on: false, offReason: null };
+  return { on: read.reason === null, offReason: read.reason };
 };

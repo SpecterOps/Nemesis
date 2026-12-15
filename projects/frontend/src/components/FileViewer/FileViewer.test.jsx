@@ -374,6 +374,25 @@ describe('what the user may do with the file', () => {
     ));
   });
 
+  it('offers no download with files:Download but not files:View (the download takes both)', async () => {
+    me.held = ['files:List', 'files:Download'];
+    serve(fileRecord(), new TextEncoder().encode('hello world'));
+    renderFile();
+    await screen.findByText(/doesn't include file content/);
+    assert.equal(screen.queryByRole('button', { name: 'Download' }), null);
+  });
+
+  it("mentions the 'f' key for findings only with findings:List", async () => {
+    serve(fileRecord(), new TextEncoder().encode('hello world'));
+    const { unmount } = renderFile();
+    await screen.findByText(/to jump to findings/);
+    unmount();
+    me.held = ['files:List', 'files:View'];
+    renderFile();
+    await screen.findByText(/switch to the next or previous view/);
+    assert.equal(screen.queryByText(/to jump to findings/), null);
+  });
+
   it('shows no content, and fetches none, without files:View', async () => {
     me.held = ['files:List'];
     serve(fileRecord(), new TextEncoder().encode('hello world'));

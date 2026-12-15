@@ -220,4 +220,19 @@ describe('YaraRulesManager', () => {
     await screen.findByText('rule_broken');
     assert.ok(within(row('rule_broken')).getByText("Doesn't compile"));
   });
+
+  it('shows read-only users the state and the rule, with no controls to change them', async () => {
+    me.manage = false;
+    db.rules = [rule({ name: 'rule_ok' }), rule({ name: 'rule_off', enabled: false })];
+    const user = userEvent.setup();
+    render(<YaraRulesManager />);
+    await screen.findByText('rule_ok');
+    assert.equal(within(row('rule_ok')).queryByRole('button', { name: 'Enabled' }), null);
+    assert.ok(within(row('rule_ok')).getByRole('img', { name: 'Enabled' }));
+    assert.ok(within(row('rule_off')).getByRole('img', { name: 'Disabled' }));
+    assert.equal(within(row('rule_ok')).queryByRole('button', { name: 'Edit Rule' }), null);
+    await user.click(within(row('rule_ok')).getByRole('button', { name: 'View Rule' }));
+    assert.ok(await screen.findByRole('heading', { name: 'Yara Rule' }));
+    assert.equal(screen.queryByText(/Editing rule/), null);
+  });
 });
