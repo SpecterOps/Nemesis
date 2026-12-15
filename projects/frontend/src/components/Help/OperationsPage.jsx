@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 
+import AccessDenied from '@/components/shared/AccessDenied';
 import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useAuth } from '@/contexts/AuthContext';
 import { apiFetch, readError } from '@/utils/api';
@@ -50,10 +51,9 @@ const OperationsPage = () => {
     };
   }, [next, allowed, automatic, open]);
 
-  let message = null;
-  if (!next) message = 'This link does not lead to one of the operations tools.';
-  else if (!allowed) message = 'Your role does not include the operations tools (system:Operate). Ask an administrator.';
-
+  if (next && !allowed) {
+    return <AccessDenied what="the operations tools" requirements={[{ permission: 'system:Operate', scope: 'system' }]} />;
+  }
   if (error) {
     return (
       <div className="max-w-2xl mx-auto">
@@ -61,11 +61,11 @@ const OperationsPage = () => {
       </div>
     );
   }
-  if (message || !next) {
+  if (!next) {
     return (
       <div className="max-w-2xl mx-auto">
         <p role="alert" className="m-2 rounded-md bg-amber-50 dark:bg-amber-900/30 p-3 text-sm text-amber-800 dark:text-amber-200">
-          {message}
+          This link does not lead to one of the operations tools.
         </p>
       </div>
     );

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'vitest';
 
 import { holdsAll, holdsAny } from './permissions.js';
-import { hasAnyAccess, PAGE_ACCESS, pageAllowed, refusalText } from './pageAccess.js';
+import { askText, hasAnyAccess, meetsAny, PAGE_ACCESS, pageAllowed, pageRequirements, scopeText } from './pageAccess.js';
 
 /**
  * The checks of a user holding PROJECT permissions in the active project (their only one) and SYSTEM ones through
@@ -74,9 +74,50 @@ describe('hasAnyAccess', () => {
   });
 });
 
-describe('refusalText', () => {
-  it('names the project only for a page of its data', () => {
-    assert.equal(refusalText('findings', true), "You don't have access to findings in this project. Ask its project manager.");
-    assert.equal(refusalText('YARA rules', false), "You don't have access to YARA rules.");
+describe('pageRequirements', () => {
+  it('lists the project permissions a page needs, any one of them enough', () => {
+    assert.deepEqual(pageRequirements('/mcp-actions'), [{ permission: 'mcp:ApproveActions', scope: 'project' }]);
+    assert.deepEqual(pageRequirements('/agent-runs').map((r) => r.permission), ['assistants:RunAnalysis', 'assistants:RunTriage']);
+    assert.deepEqual(pageRequirements('/settings'), []);
+  });
+});
+
+describe('meetsAny', () => {
+  /** @type {import('./pageAccess.js').Requirement[]} */
+  const globalAccess = [
+    { permission: 'projects:ManageGlobalAccess', scope: 'system' },
+    { permission: 'users:Manage', scope: 'system' },
+  ];
+
+  it('is met by any one requirement, each checked where it must be held', () => {
+    assert.equal(meetsAny(globalAccess, holding([], ['users:Manage'])), true);
+    assert.equal(meetsAny([{ permission: 'files:List', scope: 'project' }], holding(['files:List'])), true);
+    assert.equal(meetsAny([{ permission: 'project:ManageMembers', scope: 'some-project' }], holding(['project:ManageMembers'])), true);
+  });
+
+  it('is not met by the permission held in the wrong place', () => {
+    // An operator: project permissions, no system role
+    assert.equal(meetsAny(globalAccess, holding(['files:List', 'users:Manage'])), false);
+    assert.equal(meetsAny([{ permission: 'files:List', scope: 'project' }], holding([], ['files:List'])), false);
+  });
+
+  it('is met when nothing is required', () => {
+    assert.equal(meetsAny([], holding([])), true);
+  });
+});
+
+describe('scopeText', () => {
+  it('says where the permission must be held', () => {
+    assert.equal(scopeText('system'), 'through a system role');
+    assert.equal(scopeText('project'), 'in the active project');
+    assert.equal(scopeText('project', 'red-team'), 'in the project red-team');
+    assert.equal(scopeText('some-project', 'red-team'), 'in at least one project');
+  });
+});
+
+describe('askText', () => {
+  it('sends a system permission to an administrator, a project one to the project manager too', () => {
+    assert.match(askText([{ permission: 'users:Manage', scope: 'system' }]), /^Ask an administrator/);
+    assert.match(askText([{ permission: 'users:Manage', scope: 'system' }, { permission: 'project:ManageMembers', scope: 'some-project' }]), /project's manager/);
   });
 });

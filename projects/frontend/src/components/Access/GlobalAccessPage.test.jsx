@@ -2,7 +2,7 @@
 // Settings › Global access grants: a Project and a System tab, each to those who hold its permission, the address naming the
 // tab.
 import assert from 'node:assert/strict';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, it, vi } from 'vitest';
@@ -16,6 +16,7 @@ vi.mock('@/contexts/UserContext', () => ({
   useUser: () => ({
     canSystem: (/** @type {string[]} */ ...names) => names.every((n) => me.system.includes(n)),
     projects: [],
+    projectName: '',
   }),
 }));
 
@@ -59,7 +60,18 @@ describe('Global access grants', () => {
 
     unmount();
     me.system = ['projects:ManageGlobalAccess'];
-    renderAt('/settings/global-access/system');
+    renderAt('/settings/global-access');
     assert.deepEqual(screen.getAllByRole('tab').map((t) => t.textContent), ['Project']);
+  });
+
+  it('denies a tab the address names without its permission, naming the permission', () => {
+    me.system = ['projects:ManageGlobalAccess'];
+    renderAt('/settings/global-access/system');
+    const denied = screen.getByRole('alert');
+    within(denied).getByRole('heading', { name: 'Access denied' });
+    within(denied).getByText(/the System tab of Global access grants/);
+    assert.match(within(denied).getByRole('region', { name: 'Details' }).textContent ?? '', /users:Manage through a system role/);
+    assert.equal(screen.queryByRole('tab'), null);
+    assert.ok(!vi.mocked(apiJson).mock.calls.some(([path]) => String(path).startsWith('/api/system-access')));
   });
 });

@@ -14,8 +14,10 @@ import UsersTab from '@/components/Access/UsersTab';
 import GroupsTab from '@/components/Access/GroupsTab';
 import GlobalAccessPage from '@/components/Access/GlobalAccessPage';
 import ToolsTab from '@/components/Access/ToolsTab';
+import AccessDenied from '@/components/shared/AccessDenied';
 import { useCurrentUser } from '@/contexts/AuthContext';
 import { useUser } from '@/contexts/UserContext';
+import { meetsAny } from '@/utils/pageAccess';
 
 import AboutSection from './sections/AboutSection';
 import AgentsSection from './sections/AgentsSection';
@@ -62,41 +64,61 @@ const SymbolStoresSection = () => (
 
 /**
  * @typedef {{ group: string, id: string, title: string, keywords: string,
- *   show: (user: import('@/contexts/AuthContext').CurrentUser, checks: import('@/utils/pageAccess').Checks,
- *     features: import('@/utils/features').Features) => boolean,
+ *   requires?: import('@/utils/pageAccess').Requirement[],
+ *   show?: (user: import('@/contexts/AuthContext').CurrentUser, features: import('@/utils/features').Features) => boolean,
  *   Component: import('react').ComponentType }} Section
  */
 
-/**
- * Whether the user holds PERMISSION in at least one of their projects.
- * @param {import('@/contexts/AuthContext').CurrentUser} user
- * @param {string} permission
- */
-const inSomeProject = (user, permission) => user.projects.some((p) => p.permissions.includes(permission));
+/** @param {string} permission @returns {import('@/utils/pageAccess').Requirement} */
+const system = (permission) => ({ permission, scope: 'system' });
+/** @param {string} permission @returns {import('@/utils/pageAccess').Requirement} */
+const project = (permission) => ({ permission, scope: 'project' });
+/** @param {string} permission @returns {import('@/utils/pageAccess').Requirement} */
+const someProject = (permission) => ({ permission, scope: 'some-project' });
 
-// Every section, grouped as listed (within a group: the most used first, related ones together, deletion last); `show` decides from the user, their permissions (system ones, and `can` in the
-// active project) and the deployment's features (the chatbot, its connectors and the agents need the LLM services:
-// --llm), `keywords` help the search
+// Every section, grouped as listed (within a group: the most used first, related ones together, deletion last).
+// `requires` names the permissions that open it, any one enough (system ones, `project` ones in the active project);
+// without them, its address says access is denied and which permission it needs. `show` hides it for reasons that
+// aren't permissions: the user (an SSO account has no password) or the deployment's features (the chatbot, its
+// connectors and the agents need the LLM services: --llm). `keywords` help the search.
 /** @type {Section[]} */
 export const SECTIONS = [
-  { group: 'Your Account', id: 'profile', title: 'Profile', keywords: 'user username role sign out active project theme dark light preferences', show: () => true, Component: ProfileAndPreferences },
+  { group: 'Your Account', id: 'profile', title: 'Profile', keywords: 'user username role sign out active project theme dark light preferences', Component: ProfileAndPreferences },
   { group: 'Your Account', id: 'password', title: 'Password', keywords: 'change password', show: (user) => user.has_password, Component: PasswordSection },
-  { group: 'Your Account', id: 'tokens', title: 'API tokens', keywords: 'cli scripts token key', show: (_, { canSystem }) => canSystem('tokens:Manage'), Component: TokensSection },
-  { group: 'Your Account', id: 'connections', title: 'Connections', keywords: 'chatbot mcp connect oauth', show: (_, { canSystem }, features) => features.llm && canSystem('connectors:Manage'), Component: ConnectionsSection },
-  { group: 'Projects & Access', id: 'accounts', title: 'Accounts', keywords: 'users service accounts disable', show: (_, { canSystem }) => canSystem('users:Manage'), Component: UsersTab },
-  { group: 'Projects & Access', id: 'groups', title: 'Groups', keywords: 'groups members sso oidc identity provider', show: (_, { canSystem }) => canSystem('groups:Manage'), Component: GroupsTab },
-  { group: 'Projects & Access', id: 'projects', title: 'Projects', keywords: 'members grants access tools retention project', show: () => true, Component: ProjectsTab },
-  { group: 'Projects & Access', id: 'global-access', title: 'Global access grants', keywords: 'global access grants every project all projects system roles admin administrator permissions accounts groups', show: (_, { canSystem }) => canSystem('projects:ManageGlobalAccess') || canSystem('users:Manage'), Component: GlobalAccessPage },
+  { group: 'Your Account', id: 'tokens', title: 'API tokens', keywords: 'cli scripts token key', requires: [system('tokens:Manage')], Component: TokensSection },
+  { group: 'Your Account', id: 'connections', title: 'Connections', keywords: 'chatbot mcp connect oauth', requires: [system('connectors:Manage')], show: (_, features) => features.llm, Component: ConnectionsSection },
+  { group: 'Projects & Access', id: 'accounts', title: 'Accounts', keywords: 'users service accounts disable', requires: [system('users:Manage')], Component: UsersTab },
+  { group: 'Projects & Access', id: 'groups', title: 'Groups', keywords: 'groups members sso oidc identity provider', requires: [system('groups:Manage')], Component: GroupsTab },
+  { group: 'Projects & Access', id: 'projects', title: 'Projects', keywords: 'members grants access tools retention project', Component: ProjectsTab },
+  { group: 'Projects & Access', id: 'global-access', title: 'Global access grants', keywords: 'global access grants every project all projects system roles admin administrator permissions accounts groups', requires: [system('projects:ManageGlobalAccess'), system('users:Manage')], Component: GlobalAccessPage },
   // Read by those who manage roles, and by those who give them in a project
-  { group: 'Projects & Access', id: 'roles', title: 'Roles', keywords: 'permissions operator lead viewer manager admin', show: (user, { canSystem }) => canSystem('roles:Manage') || inSomeProject(user, 'project:ManageMembers'), Component: RolesTab },
-  { group: 'System', id: 'tools', title: 'Tools', keywords: 'tools workspaces switch enable disable assistants', show: (_, { canSystem }) => canSystem('tools:ManageGlobal'), Component: ToolsTab },
-  { group: 'System', id: 'alerts', title: 'Alerts', keywords: 'severity notifications destinations slack discord feedback', show: (_, { canSystem }) => canSystem('settings:Manage') || canSystem('system:Read'), Component: AlertsSection },
-  { group: 'System', id: 'agents', title: 'Agents', keywords: 'llm prompts ai spend cost definitions runs pause budget', show: (_, { canAny, canSystem }, features) => features.llm && (canAny('assistants:RunAnalysis', 'assistants:RunTriage') || canSystem('settings:Manage') || canSystem('system:Read')), Component: AgentsSection },
-  { group: 'System', id: 'connectors', title: 'Connectors', keywords: 'mcp servers oauth chatbot', show: (_, { canSystem }, features) => features.llm && canSystem('settings:Manage'), Component: ConnectorsTab },
-  { group: 'System', id: 'symbol-stores', title: 'Symbol stores', keywords: 'pdb symbols decompile symsrv', show: (_, { canSystem }) => canSystem('settings:Manage'), Component: SymbolStoresSection },
-  { group: 'System', id: 'data', title: 'Data deletion', keywords: 'delete cleanup wipe reset', show: (_, { canSystem }) => canSystem('system:Reset'), Component: DataSection },
-  { group: 'About', id: 'version', title: 'Version', keywords: 'build commit about', show: () => true, Component: AboutSection },
+  { group: 'Projects & Access', id: 'roles', title: 'Roles', keywords: 'permissions operator lead viewer manager admin', requires: [system('roles:Manage'), someProject('project:ManageMembers')], Component: RolesTab },
+  { group: 'System', id: 'tools', title: 'Tools', keywords: 'tools workspaces switch enable disable assistants', requires: [system('tools:ManageGlobal')], Component: ToolsTab },
+  { group: 'System', id: 'alerts', title: 'Alerts', keywords: 'severity notifications destinations slack discord feedback', requires: [system('settings:Manage'), system('system:Read')], Component: AlertsSection },
+  { group: 'System', id: 'agents', title: 'Agents', keywords: 'llm prompts ai spend cost definitions runs pause budget', requires: [project('assistants:RunAnalysis'), project('assistants:RunTriage'), system('settings:Manage'), system('system:Read')], show: (_, features) => features.llm, Component: AgentsSection },
+  { group: 'System', id: 'connectors', title: 'Connectors', keywords: 'mcp servers oauth chatbot', requires: [system('settings:Manage')], show: (_, features) => features.llm, Component: ConnectorsTab },
+  { group: 'System', id: 'symbol-stores', title: 'Symbol stores', keywords: 'pdb symbols decompile symsrv', requires: [system('settings:Manage')], Component: SymbolStoresSection },
+  { group: 'System', id: 'data', title: 'Data deletion', keywords: 'delete cleanup wipe reset', requires: [system('system:Reset')], Component: DataSection },
+  { group: 'About', id: 'version', title: 'Version', keywords: 'build commit about', Component: AboutSection },
 ];
+
+/**
+ * Whether SECTION exists for this user and deployment (its `show`), whatever their permissions.
+ * @param {Section} section
+ * @param {import('@/contexts/AuthContext').CurrentUser} user
+ * @param {import('@/utils/features').Features} features
+ */
+export const sectionExists = (section, user, features) => section.show?.(user, features) ?? true;
+
+/**
+ * Whether the user sees SECTION: it exists for them, and they hold a permission that opens it.
+ * @param {Section} section
+ * @param {import('@/contexts/AuthContext').CurrentUser} user
+ * @param {import('@/utils/pageAccess').Checks} checks
+ * @param {import('@/utils/features').Features} features
+ */
+export const sectionShown = (section, user, checks, features) =>
+  sectionExists(section, user, features) && meetsAny(section.requires ?? [], checks);
 
 /** @param {Section} section @param {string} query */
 export const matches = (section, query) => {
@@ -114,11 +136,13 @@ const SettingsPage = () => {
 
   const [features, featuresLoaded] = useFeatures();
   const visible = useMemo(
-    () => SECTIONS.filter((s) => s.show(user, { can, canAny, canInSomeProject, canSystem }, features)),
+    () => SECTIONS.filter((s) => sectionShown(s, user, { can, canAny, canInSomeProject, canSystem }, features)),
     [user, can, canAny, canInSomeProject, canSystem, features],
   );
   const listed = visible.filter((s) => matches(s, query));
-  const active = visible.find((s) => s.id === current);
+  // The section the address names: one the user sees, or one that exists but needs a permission they lack (denied)
+  const active = SECTIONS.find((s) => s.id === current && sectionExists(s, user, features));
+  const denied = active && !visible.includes(active);
 
   // Wait for the features before redirecting: a link to an LLM section (a connector sign-in returning) must not be lost
   if (!featuresLoaded) return null;
@@ -188,7 +212,7 @@ const SettingsPage = () => {
       </nav>
 
       <section aria-label={active.title} className="flex-1 min-w-0 space-y-6">
-        <active.Component />
+        {denied ? <AccessDenied what={active.title} requirements={active.requires ?? []} /> : <active.Component />}
       </section>
     </div>
   );

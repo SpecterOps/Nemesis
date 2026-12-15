@@ -29,12 +29,13 @@ import { Link, Navigate, Route, BrowserRouter as Router, Routes, useLocation, us
 // Providers
 import { AuthProvider, useAuth, useCurrentUser } from '@/contexts/AuthContext';
 import { importWithReload } from '@/utils/chunkReload';
-import { hasAnyAccess, pageAllowed, refusalText } from '@/utils/pageAccess';
+import { hasAnyAccess, pageAllowed, pageRequirements } from '@/utils/pageAccess';
 import { TriageModeProvider } from '@/contexts/TriageModeContext';
 import { UserProvider, useUser } from '@/contexts/UserContext';
 import { ThemeProvider } from './components/ThemeProvider';
 
 // Components
+import AccessDenied from '@/components/shared/AccessDenied';
 import ProjectGate from '@/components/shared/ProjectGate';
 import ExpungeProblemsBanner from '@/components/shared/ExpungeProblemsBanner';
 import ProjectLifecycleBanner from '@/components/shared/ProjectLifecycleBanner';
@@ -389,21 +390,13 @@ const LlmOnly = ({ children }) => {
   return features.llm ? children : <Navigate to="/" replace />;
 };
 
-/** @param {{ children: import('react').ReactNode }} props */
-const Refusal = ({ children }) => (
-  <div className="max-w-2xl mx-auto">
-    <p role="alert" className="m-2 rounded-md bg-amber-50 dark:bg-amber-900/30 p-3 text-sm text-amber-800 dark:text-amber-200">
-      {children}
-    </p>
-  </div>
-);
-
-// A page reached by its URL without the permission its menu entry needs: say so instead of failing to load
+// A page reached by its URL without the permission its menu entry needs: say so, and which permission it needs,
+// instead of failing to load
 /** @param {{ path: string, what: string, children: import('react').ReactNode }} props */
 const Needs = ({ path, what, children }) => {
   const checks = useUser();
   if (pageAllowed(path, checks)) return children;
-  return <Refusal>{refusalText(what, !projectFree(path) && !!checks.projectId)}</Refusal>;
+  return <AccessDenied what={what} requirements={pageRequirements(path)} />;
 };
 
 const NotFound = () => (
