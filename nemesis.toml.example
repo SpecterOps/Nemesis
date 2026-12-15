@@ -112,6 +112,11 @@ default_expiration_days = 100               # days finished agent runs about no 
 # A host folder whose containers (disk images, archives) are processed as they appear (docs/containers.md); the
 # default is an empty Docker volume.
 mounted_container_path = "empty-mounted-containers"
+# The two ways to submit a container, each turned off with false: dropping it into mounted_container_path, and
+# uploading it to the API's POST /containers (nemesis-cli --container). The web interface's Container Upload tab, which
+# tracks them, is shown while either is on.
+mounted_containers = true
+container_upload_api = true
 # PII detection in extracted text, and the confidence (0-1) a match needs (turning it on pulls the ~450 MB
 # pii-model image)
 enable_pii_detection = false

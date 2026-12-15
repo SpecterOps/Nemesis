@@ -5,6 +5,21 @@ Nemesis has the ability to process the files extracted/carved from various conta
 - When you want to process a large number of files without doubling the storage (storing .zip + extracted files)
 - When you want to process large "containers" like forensic disk images
 
+## Turning Container Uploads Off
+
+A container can be submitted two ways: dropped into the mounted folder, or uploaded to the API's `POST /containers` (what `nemesis-cli --container` does). Each has its own switch, on by default:
+
+| Way | `nemesis.toml` `[processing]` | `.env` | Helm |
+|-----|-------------------------------|--------|------|
+| Mounted folder | `mounted_containers` | `ENABLE_MOUNTED_CONTAINERS` | `mountedContainers.enabled` (off by default: the chart mounts no folder) |
+| API upload | `container_upload_api` | `ENABLE_CONTAINER_UPLOAD_API` | `webApi.env.enableContainerUploadApi` |
+
+- With the mounted folder off, the containers dropped into it are not processed (the folder is left alone).
+- With API uploads off, `POST /containers` (and so `nemesis-cli --container`) answers 404.
+- With both off, **File Upload** has no **Container Upload** tab, and a file's originating container is shown without a link to it.
+
+Uploading a .zip as a regular file, and **Extract/Process Container Contents** on its file page, still work.
+
 ## Submitting Containers
 
 ### "Regular" Containers

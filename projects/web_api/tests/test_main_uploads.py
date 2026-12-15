@@ -1,5 +1,6 @@
 """Tests for /files and /containers upload handling in web_api.main (#11, #166, #167, #172)."""
 
+import asyncio
 import json
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -465,3 +466,124 @@ def test_an_upload_is_refused_before_its_body_is_read(test_client, monkeypatch, 
         response = test_client.post(path, files=files)
     assert response.status_code == 403 and "files:Upload" in response.json()["detail"]
     assert parsed == []
+
+
+STATUS_PATH = "/containers/00000000-0000-0000-0000-0000000000c1/status"
+
+
+@pytest.fixture
+def switches(monkeypatch):
+    """Set the two container switches: switches(api=..., mounted=...)."""
+
+    def set_switches(*, api: bool, mounted: bool):
+        monkeypatch.setattr(main, "container_upload_api_enabled", lambda: api)
+        monkeypatch.setattr(main, "mounted_containers_enabled", lambda: mounted)
+
+    return set_switches
+
+
+class TestWithoutContainerUploadApi:
+    """ENABLE_CONTAINER_UPLOAD_API=false: POST /containers answers 404; the mounted folder's routes stay."""
+
+    @pytest.fixture(autouse=True)
+    def api_off(self, switches):
+        switches(api=False, mounted=True)
+
+    def test_a_container_submission_is_not_found(self, client, temp_container_dir, monkeypatch):
+        process = AsyncMock()
+        monkeypatch.setattr(main.container_processor, "process_container_from_path", process)
+        response = _post_container(client)
+        assert response.status_code == 404
+        assert "ENABLE_CONTAINER_UPLOAD_API" in response.json()["detail"]
+        process.assert_not_called()
+        assert list(temp_container_dir.iterdir()) == []
+
+    def test_the_body_is_not_read(self, test_client, monkeypatch):
+        from auth_helpers import make_principal, signed_in_as
+        from common.auth.permissions import Permission
+        from starlette.formparsers import MultiPartParser
+
+        parsed = []
+        monkeypatch.setattr(MultiPartParser, "parse", lambda self: parsed.append(self))
+        with signed_in_as(make_principal(Permission.FILES_UPLOAD)):
+            response = test_client.post("/containers", files={"file": ("big.bin", b"x" * 1024)})
+        assert response.status_code == 404 and "ENABLE_CONTAINER_UPLOAD_API" in response.json()["detail"]
+        assert parsed == []
+
+    def test_files_are_still_uploaded(self, client, upload_storage, submit_mock):
+        assert _post_file(client, _metadata()).status_code == 200
+
+    def test_the_mounted_folder_routes_stay(self, client, monkeypatch):
+        monkeypatch.setattr(
+            main, "get_monitor", lambda: type("M", (), {"get_status": lambda self: {"running": True}})()
+        )
+        assert client.get("/system/container-monitor/status").json() == {"running": True}
+
+
+class TestWithoutMountedContainers:
+    """ENABLE_MOUNTED_CONTAINERS=false: the container monitor's status answers 404; uploads to the API stay."""
+
+    @pytest.fixture(autouse=True)
+    def mounted_off(self, switches):
+        switches(api=True, mounted=False)
+
+    def test_the_monitor_status_is_not_found(self, client):
+        response = client.get("/system/container-monitor/status")
+        assert response.status_code == 404
+        assert "ENABLE_MOUNTED_CONTAINERS" in response.json()["detail"]
+
+    def test_a_container_is_still_submitted(self, client, temp_container_dir, monkeypatch):
+        process = AsyncMock(return_value={"estimated_files": 1, "estimated_size": 10})
+        monkeypatch.setattr(main.container_processor, "process_container_from_path", process)
+        assert _post_container(client).status_code == 200
+        process.assert_awaited_once()
+
+
+class TestWithoutEitherWay:
+    def test_a_container_status_is_not_found(self, client, switches):
+        switches(api=False, mounted=False)
+        response = client.get(STATUS_PATH)
+        assert response.status_code == 404
+        detail = response.json()["detail"]
+        assert "ENABLE_CONTAINER_UPLOAD_API" in detail and "ENABLE_MOUNTED_CONTAINERS" in detail
+
+    @pytest.mark.parametrize(("api", "mounted"), [(True, False), (False, True)])
+    def test_a_container_status_is_served_while_either_is_on(self, client, switches, monkeypatch, api, mounted):
+        switches(api=api, mounted=mounted)
+        status = {
+            "status": "extracting",
+            "workflows_total": 0,
+            "workflows_completed": 0,
+            "workflows_failed": 0,
+            "total_bytes_extracted": 0,
+            "total_bytes_processed": 0,
+            "processing_started_at": None,
+        }
+        monkeypatch.setattr(main.container_processor, "get_container_status", lambda cid: status)
+        response = client.get(STATUS_PATH)
+        assert response.status_code == 200 and response.json()["status"] == "extracting"
+
+
+class TestStartContainerMonitor:
+    def test_not_started_while_the_mounted_folder_is_off(self, monkeypatch):
+        start = AsyncMock()
+        monkeypatch.setattr(main, "start_monitor", start)
+        monkeypatch.setattr(main, "mounted_containers_enabled", lambda: False)
+        assert asyncio.run(main.start_container_monitor()) == (None, False)
+        start.assert_not_called()
+
+    def test_started_while_the_mounted_folder_is_on(self, monkeypatch, tmp_path):
+        start = AsyncMock()
+        monkeypatch.setattr(main, "start_monitor", start)
+        monkeypatch.setattr(main, "mounted_containers_enabled", lambda: True)
+        monkeypatch.setattr(main, "CONTAINER_MONITOR_LOCK", str(tmp_path / "lock"))
+        lock_file, started = asyncio.run(main.start_container_monitor())
+        assert started and lock_file is not None
+        lock_file.close()
+        start.assert_awaited_once()
+
+    def test_a_failed_start_is_logged_and_releases_the_lock(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(main, "start_monitor", AsyncMock(side_effect=RuntimeError("boom")))
+        monkeypatch.setattr(main, "mounted_containers_enabled", lambda: True)
+        monkeypatch.setattr(main, "CONTAINER_MONITOR_LOCK", str(tmp_path / "lock"))
+        assert asyncio.run(main.start_container_monitor()) == (None, False)

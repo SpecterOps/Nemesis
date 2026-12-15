@@ -144,6 +144,8 @@ logger = get_logger(__name__)
 VERSION = importlib.metadata.version("web_api")
 MOUNTED_CONTAINER_PATH = get_settings().mounted_container_path
 DAPR_PORT = get_settings().dapr_http_port
+# The one worker holding this file's lock runs the container monitor
+CONTAINER_MONITOR_LOCK = "/tmp/nemesis_container_monitor.lock"
 
 
 @asynccontextmanager
@@ -157,34 +159,7 @@ async def lifespan(app: FastAPI):
     await asyncio.to_thread(prepare_accounts)
     # In the background: an identity provider that answers slowly (or not at all) doesn't delay the start
     app.state.sso_check = asyncio.create_task(asyncio.to_thread(check_sso_at_startup))
-    lock_file = None
-    monitor_started = False
-
-    # Startup
-    try:
-        # Try to acquire exclusive lock for container monitoring
-        # This ensures only one worker process handles container monitoring
-        lock_path = "/tmp/nemesis_container_monitor.lock"
-        # At startup, before requests are served; held open (it carries the flock) until shutdown
-        lock_file = open(lock_path, "w")  # noqa: ASYNC230, SIM115
-        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-
-        # If we got here, we acquired the lock - start the monitor
-        await start_monitor()
-        monitor_started = True
-        logger.info("Container monitor started successfully (acquired lock)")
-
-    except OSError:
-        # Lock is held by another process
-        logger.info("Container monitor already running in another worker")
-        if lock_file:
-            lock_file.close()
-            lock_file = None
-    except Exception as e:
-        logger.exception(f"Error starting container monitor: {type(e).__name__}")
-        if lock_file:
-            lock_file.close()
-            lock_file = None
+    lock_file, monitor_started = await start_container_monitor()
 
     # The MCP endpoint serves requests while its session manager runs (once per server: see web_api/mcp/server.py);
     # with write tools on, overdue MCP actions are ended on a timer (web_api/mcp/expiry.py)
@@ -205,6 +180,34 @@ async def lifespan(app: FastAPI):
                 lock_file.close()
             except OSError:
                 pass
+
+
+async def start_container_monitor():
+    """Start the container monitor in the one worker that gets its lock, unless the mounted folder is off (it is then
+    left alone). Returns (lock file, started): the lock file is held open (it carries the flock) until shutdown."""
+    if not mounted_containers_enabled():
+        logger.info("The mounted folder is off (ENABLE_MOUNTED_CONTAINERS=false): the container monitor isn't started")
+        return None, False
+    lock_file = None
+    try:
+        # Try to acquire exclusive lock for container monitoring
+        # This ensures only one worker process handles container monitoring
+        # At startup, before requests are served; held open (it carries the flock) until shutdown
+        lock_file = open(CONTAINER_MONITOR_LOCK, "w")  # noqa: ASYNC230, SIM115
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        # If we got here, we acquired the lock - start the monitor
+        await start_monitor()
+        logger.info("Container monitor started successfully (acquired lock)")
+        return lock_file, True
+    except OSError:
+        # Lock is held by another process
+        logger.info("Container monitor already running in another worker")
+    except Exception as e:
+        logger.exception(f"Error starting container monitor: {type(e).__name__}")
+    if lock_file:
+        lock_file.close()
+    return None, False
 
 
 def prepare_accounts(attempts: int = 30) -> None:
@@ -281,6 +284,9 @@ async def authenticate_uploads_first(request: Request, call_next):
             return JSONResponse({"detail": e.detail}, status_code=e.status_code, headers=e.headers)
         if not principal.has(Permission.FILES_UPLOAD):
             return JSONResponse({"detail": f"Missing permission: {Permission.FILES_UPLOAD.value}"}, status_code=403)
+        # Refused before the body (a container of any size) is spooled, as the route's dependency would after
+        if request.url.path.endswith("/containers") and not container_upload_api_enabled():
+            return JSONResponse({"detail": CONTAINER_UPLOAD_API_DISABLED}, status_code=404)
     return await call_next(request)
 
 
@@ -334,6 +340,49 @@ LLM_DISABLED = "The LLM features are not enabled in this deployment (start Nemes
 def llm_enabled() -> bool:
     """Whether the LLM services are deployed (NEMESIS_LLM). Without them nothing here calls the agents service."""
     return get_settings().llm_enabled
+
+
+# The two ways to submit a container, each with its own switch
+CONTAINER_UPLOAD_API_DISABLED = (
+    "Container uploads to the API are not enabled in this deployment (ENABLE_CONTAINER_UPLOAD_API; Helm: "
+    "webApi.env.enableContainerUploadApi)"
+)
+MOUNTED_CONTAINERS_DISABLED = (
+    "The mounted container folder is not enabled in this deployment (ENABLE_MOUNTED_CONTAINERS; Helm: "
+    "mountedContainers.enabled)"
+)
+CONTAINERS_DISABLED = (
+    "Neither way to submit a container is enabled in this deployment (ENABLE_CONTAINER_UPLOAD_API, "
+    "ENABLE_MOUNTED_CONTAINERS)"
+)
+
+
+def container_upload_api_enabled() -> bool:
+    """Whether containers can be uploaded to POST /containers (ENABLE_CONTAINER_UPLOAD_API)."""
+    return get_settings().enable_container_upload_api
+
+
+def mounted_containers_enabled() -> bool:
+    """Whether the containers dropped into the mounted folder are processed (ENABLE_MOUNTED_CONTAINERS)."""
+    return get_settings().enable_mounted_containers
+
+
+def require_container_upload_api() -> None:
+    """Dependency of POST /containers: 404 while container uploads to the API are off."""
+    if not container_upload_api_enabled():
+        raise HTTPException(status_code=404, detail=CONTAINER_UPLOAD_API_DISABLED)
+
+
+def require_mounted_containers() -> None:
+    """Dependency of the container monitor's status: 404 while the mounted folder is off."""
+    if not mounted_containers_enabled():
+        raise HTTPException(status_code=404, detail=MOUNTED_CONTAINERS_DISABLED)
+
+
+def require_containers() -> None:
+    """Dependency of a container's status: 404 while neither way to submit one is on (it tracks both)."""
+    if not (container_upload_api_enabled() or mounted_containers_enabled()):
+        raise HTTPException(status_code=404, detail=CONTAINERS_DISABLED)
 
 
 def require_llm() -> None:
@@ -942,7 +991,7 @@ async def view_file_as_image(
 
 @app.post(
     "/containers",
-    dependencies=[Depends(require(Permission.FILES_UPLOAD))],
+    dependencies=[Depends(require(Permission.FILES_UPLOAD)), Depends(require_container_upload_api)],
     response_model=ContainerSubmissionResponse,
     tags=["files"],
     summary="Submit large container file for processing with optional filtering",
@@ -1102,7 +1151,7 @@ def _evict_stale_container_progress(max_age: timedelta = CONTAINER_PROGRESS_MAX_
 
 @app.get(
     "/containers/{container_id}/status",
-    dependencies=[Depends(require(Permission.FILES_LIST))],
+    dependencies=[Depends(require(Permission.FILES_LIST)), Depends(require_containers)],
     response_model=ContainerStatusResponse,
     tags=["files"],
     responses={404: {"model": ErrorResponse}, 500: {"model": ErrorResponse}},
@@ -2732,18 +2781,25 @@ async def chatbot_stream(
     tags=["system"],
     summary="Get the optional features",
     description="Which optional parts this deployment runs: monitoring (Grafana; --monitoring, Helm's monitoring.enabled) "
-    "and the LLM services (agents, chatbot, LiteLLM, Phoenix; --llm, Helm's llm.enabled). The web interface hides "
-    "what isn't there.",
+    "the LLM services (agents, chatbot, LiteLLM, Phoenix; --llm, Helm's llm.enabled) and the two ways to submit a "
+    "container: the mounted folder (ENABLE_MOUNTED_CONTAINERS, Helm's mountedContainers.enabled) and uploads to "
+    "POST /containers (ENABLE_CONTAINER_UPLOAD_API, Helm's webApi.env.enableContainerUploadApi). The web interface "
+    "hides what isn't there.",
 )
 @any_project
 async def get_features():
     settings = get_settings()
-    return {"monitoring": settings.monitoring_enabled, "llm": settings.llm_enabled}
+    return {
+        "monitoring": settings.monitoring_enabled,
+        "llm": settings.llm_enabled,
+        "mounted_containers": settings.enable_mounted_containers,
+        "container_upload_api": settings.enable_container_upload_api,
+    }
 
 
 @app.get(
     "/system/container-monitor/status",
-    dependencies=[Depends(require(Permission.SYSTEM_READ))],
+    dependencies=[Depends(require(Permission.SYSTEM_READ)), Depends(require_mounted_containers)],
     tags=["system"],
     summary="Container monitor status",
     description="Get the status of the container file monitor",

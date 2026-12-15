@@ -155,6 +155,11 @@ spec:
               value: {{ .Values.webApi.env.diskSpaceAlertThresholdPercent | quote }}
             - name: SEAWEEDFS_METRICS_URL
               value: {{ .Values.webApi.env.seaweedfsMetricsUrl | quote }}
+            - name: ENABLE_CONTAINER_UPLOAD_API
+              value: {{ .Values.webApi.env.enableContainerUploadApi | quote }}
+            # The mounted folder's containers are processed only where the chart mounts it
+            - name: ENABLE_MOUNTED_CONTAINERS
+              value: {{ .Values.mountedContainers.enabled | quote }}
             {{- include "nemesis.postgresEnv" . | nindent 12 }}
             {{- include "nemesis.s3Env" (dict "context" . "service" "web-api") | nindent 12 }}
             {{- include "nemesis.rabbitmqEnv" . | nindent 12 }}

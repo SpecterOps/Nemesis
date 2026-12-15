@@ -16,4 +16,7 @@ def test_settings_match_compose_and_helm():
             "CLEANUP_CONTAINERS_AFTER_PROCESSING": "rarely changed; set through a compose override",
             "NEMESIS_DEV_ACCOUNTS": "development only: compose.override.yaml sets it for `start dev --seed`",
         },
+        per_deployment={
+            "ENABLE_MOUNTED_CONTAINERS": "Helm's mountedContainers.enabled: the chart mounts no folder by default",
+        },
     )

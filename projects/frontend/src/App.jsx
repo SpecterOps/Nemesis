@@ -283,7 +283,7 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
     };
   }, [canReadFindings, projectId]);
 
-  const activeContainers = useActiveContainers();
+  const activeContainers = useActiveContainers(features.containerUploads);
 
   const toggleCollapse = () => {
     const newState = !storedCollapsed;
@@ -297,7 +297,7 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
   /** @type {NavEntry[]} */
   const navigationItems = [
     { id: 'files', label: 'Files', icon: FileText, path: '/files' },
-    // The upload form, and the container uploads beside it
+    // The upload form, and the container uploads beside it (when the deployment has them)
     { id: 'upload', label: 'File Upload', icon: Upload, path: '/upload', busy: activeContainers, busyLabel: activeContainersLabel(activeContainers) },
     { id: 'findings', label: `Findings - ${findingsCount} Untriaged`, icon: Siren, path: '/findings', count: findingsCount },
     { id: 'search', label: 'Document Search', icon: Search, path: '/search' },

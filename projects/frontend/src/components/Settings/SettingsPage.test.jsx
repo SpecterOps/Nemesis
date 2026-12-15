@@ -19,7 +19,7 @@ const shown = (system, project = [], { llm = true, managesMembers = false } = {}
     projects: [/** @type {any} any: only `permissions` is read */ ({ id: 'id-alpha', name: 'alpha', permissions: managesMembers ? ['project:ManageMembers'] : [] })],
   });
   const checks = { can: holdsAll(project), canAny: holdsAny(project), canInSomeProject: holdsAll(project), canSystem: holdsAll(system) };
-  return SECTIONS.filter((s) => s.show(user, checks, { llm, monitoring: false })).map((s) => s.id);
+  return SECTIONS.filter((s) => s.show(user, checks, { llm, monitoring: false, containerUploads: true })).map((s) => s.id);
 };
 
 describe('the Settings sections', () => {

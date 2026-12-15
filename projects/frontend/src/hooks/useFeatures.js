@@ -6,12 +6,12 @@ import { featureLoader, NO_FEATURES } from '@/utils/features';
 const loadFeatures = featureLoader(apiFetch);
 
 /**
- * The deployment's optional features ({monitoring, llm}), read once per page load. Until they are known (and if they
+ * The deployment's optional features ({monitoring, llm, containerUploads}), read once per page load. Until they are known (and if they
  * can't be read) everything optional counts as absent, so nothing that needs it shows up and then disappears.
- * @returns {[{monitoring: boolean, llm: boolean}, boolean]} [features, loaded]
+ * @returns {[import('@/utils/features').Features, boolean]} [features, loaded]
  */
 export const useFeatures = () => {
-  const [state, setState] = useState(/** @type {{features: {monitoring: boolean, llm: boolean}, loaded: boolean}} */ ({ features: NO_FEATURES, loaded: false }));
+  const [state, setState] = useState(/** @type {{features: import('@/utils/features').Features, loaded: boolean}} */ ({ features: NO_FEATURES, loaded: false }));
 
   useEffect(() => {
     let live = true;

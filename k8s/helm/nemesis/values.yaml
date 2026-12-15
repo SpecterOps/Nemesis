@@ -561,7 +561,7 @@ dapr:
 # Mounted Containers (large file processing)
 # ============================================
 mountedContainers:
-  enabled: false
+  enabled: false  # mount the folder, and process the containers dropped into it (ENABLE_MOUNTED_CONTAINERS)
   cleanupAfterProcessing: true  # delete source files after processing (false = move to completed/)
   storage:
     size: 100Gi        # formality — EFS is elastic
@@ -584,6 +584,9 @@ webApi:
     diskSpaceAlertThresholdPercent: "5"
     # The bundled SeaweedFS's Prometheus endpoint the banner reads (disabled for an external store)
     seaweedfsMetricsUrl: http://seaweedfs:9324/metrics
+    # Container uploads to the API's POST /containers (nemesis-cli --container; docs/containers.md): "false" turns them
+    # off. The mounted folder, the other way to submit a container, is mountedContainers.enabled
+    enableContainerUploadApi: "true"
     # Whether the MCP server has write tools, and the most characters one tool result holds (1000 or more)
     mcpEnableWriteTools: "false"
     mcpOutputCharBudget: "20000"
