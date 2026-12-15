@@ -5,6 +5,7 @@ test_definitions_postgres.py."""
 import pytest
 from agents import hooks
 from agents.definitions import (
+    FILE_TRIGGER_NEEDS_A_FILTER,
     AgentDefinition,
     DefinitionError,
     FindingTrigger,
@@ -70,7 +71,6 @@ def test_a_full_definition_round_trips_through_json():
         triggers=[
             {"type": "finding", "categories": ["credential"], "min_severity": 5},
             {"type": "manual"},
-            {"type": "action_decided"},
         ],
         limits={"max_requests": 5, "timeout_seconds": 90},
         budget={"max_budget": 2.5, "budget_duration": "7d"},
@@ -249,14 +249,82 @@ def test_refuses_a_bad_output_schema(schema):
     assert any("output_schema" in p for p in refused(base(output_schema=schema)))
 
 
-@pytest.mark.parametrize("trigger", [{"type": "finding"}, {"type": "file", "extensions": [".txt"]}])
-def test_refuses_a_finding_or_file_trigger_without_a_service_account(trigger):
-    assert any("needs a service_account" in p for p in refused(base(triggers=[trigger])))
-    assert parse_definition(base(triggers=[trigger], service_account="triage-agent"))
+@pytest.mark.parametrize(
+    ("trigger", "input_kind"),
+    [({"type": "finding"}, "finding_id"), ({"type": "file", "extensions": [".txt"]}, "object_id")],
+)
+def test_refuses_a_finding_or_file_trigger_without_a_service_account(trigger, input_kind):
+    assert any("needs a service_account" in p for p in refused(base(triggers=[trigger], input_kind=input_kind)))
+    assert parse_definition(base(triggers=[trigger], service_account="triage-agent", input_kind=input_kind))
 
 
-def test_manual_and_action_decided_triggers_need_no_service_account():
-    assert parse_definition(base(triggers=[{"type": "manual"}, {"type": "action_decided"}]))
+def test_a_manual_trigger_needs_no_service_account():
+    assert parse_definition(base(triggers=[{"type": "manual"}]))
+
+
+def test_the_action_decided_trigger_is_refused_as_not_built_yet():
+    """The model keeps the type (so a stored row that names it reads back with its problem), but nothing saves it."""
+    assert refused(base(triggers=[{"type": "action_decided"}])) == [
+        "the action_decided trigger is not built yet (see docs/agents.md#not-built-yet)"
+    ]
+
+
+FILE_AGENT = {"input_kind": "object_id", "service_account": "file-agent", "prompt_template": "{content}"}
+
+
+@pytest.mark.parametrize(
+    "trigger",
+    [
+        {"extensions": ["docx"]},
+        {"mime_types": ["application/pdf"]},
+        {"tags": ["keep"], "has_findings": True},
+        {"extensions": [".DOCX"], "mime_types": ["text/plain"], "tags": ["a"], "has_findings": False},
+    ],
+)
+def test_a_file_trigger_with_a_filter_is_saved(trigger):
+    defn = parse_definition(base(**FILE_AGENT, triggers=[{"type": "file", **trigger}]))
+    assert defn.triggers[0].type == "file"
+
+
+@pytest.mark.parametrize(
+    "trigger",
+    [{}, {"has_findings": True}, {"extensions": [], "mime_types": [], "tags": []}],
+)
+def test_a_file_trigger_needs_a_mime_type_extension_or_tag_filter(trigger):
+    problems = refused(base(**FILE_AGENT, triggers=[{"type": "file", **trigger}]))
+    assert problems == [FILE_TRIGGER_NEEDS_A_FILTER]
+
+
+def test_a_file_trigger_needs_object_id_input():
+    problems = refused(base(**{**FILE_AGENT, "input_kind": "text", "prompt_template": "{text}"},
+                            triggers=[{"type": "file", "extensions": ["docx"]}]))  # fmt: skip
+    assert problems == ["a file trigger starts runs on files: input_kind must be 'object_id'"]
+
+
+@pytest.mark.parametrize("values", [[""], ["x" * 256], ["a"] * 101, "docx"])
+def test_a_file_triggers_lists_are_bounded(values):
+    assert refused(base(**FILE_AGENT, triggers=[{"type": "file", "extensions": values}]))
+
+
+def test_a_test_runs_snapshot_makes_auto_approve_and_keeps_approve_and_deny():
+    from agents.definitions import for_test_run  # noqa: PLC0415
+
+    defn = parse_definition(
+        base(
+            input_kind="object_id",
+            input_builder="file_text",
+            output_handler="transform",
+            prompt_template="{content}",
+            toolsets=nemesis("search_files", "tag_file", "create_finding"),
+            write_policy={"tag_file": "auto", "create_finding": "deny", "add_transform": "approve"},
+            allow_auto_after_untrusted_read=True,
+        )
+    )
+    snapshot = for_test_run(defn)
+    held = {"tag_file": "approve", "create_finding": "deny", "add_transform": "approve"}  # only auto changes
+    assert {t: p.value for t, p in snapshot.write_policy.items()} == held
+    assert snapshot.allow_auto_after_untrusted_read is False and snapshot.toolsets == defn.toolsets
+    assert {t: p.value for t, p in effective_write_policy(snapshot).items()} == held
 
 
 def test_refuses_an_unknown_trigger_type_or_field():
@@ -292,7 +360,8 @@ def test_every_problem_is_listed_at_once():
     problems = refused(
         base(input_builder="mystery", toolsets=nemesis("tag_file"), triggers=[{"type": "file"}], prompt_template="{x}")
     )
-    assert len(problems) == 4
+    # the builder, tag_file's policy, and the file trigger's account, filter and input kind, and the placeholder
+    assert len(problems) == 6, problems
 
 
 # --- the untrusted-read rule (§9), as a table ---

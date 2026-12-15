@@ -217,16 +217,48 @@ async def add_user(
     return await add_account(conn, name, kind="user", projects=projects, everywhere=everywhere, permissions=permissions)
 
 
-async def add_file(conn: psycopg.AsyncConnection, project_id: UUID, path: str = "/data/a.txt") -> UUID:
+async def add_file(
+    conn: psycopg.AsyncConnection,
+    project_id: UUID,
+    path: str = "/data/a.txt",
+    *,
+    extension: str = ".txt",
+    mime_type: str = "text/plain",
+    tags: list[str] | None = None,
+) -> UUID:
     conn = owner(conn)
     object_id = uuid4()
     await conn.execute(
         "INSERT INTO files_enriched (object_id, agent_id, source, project_id, timestamp, path, file_name, "
-        "extension, size, magic_type, mime_type, is_plaintext, is_container, hashes) VALUES "
-        "(%s, 'agent', 'agents-test-src', %s, now(), %s, %s, '.txt', 1, 'text', 'text/plain', true, false, '{}')",
-        (object_id, project_id, path, path.rsplit("/", 1)[-1]),
+        "extension, size, magic_type, mime_type, is_plaintext, is_container, hashes, file_tags) VALUES "
+        "(%s, 'agent', 'agents-test-src', %s, now(), %s, %s, %s, 1, 'text', %s, true, false, '{}', %s)",
+        (object_id, project_id, path, path.rsplit("/", 1)[-1], extension, mime_type, tags or []),
     )
     return object_id
+
+
+async def add_workflow(
+    conn: psycopg.AsyncConnection,
+    object_id: UUID,
+    project_id: UUID,
+    *,
+    status: str = "COMPLETED",
+    ago: str = "1 hour",
+    runtime: float | None = 5,
+) -> None:
+    """An enrichment workflow of OBJECT_ID that started AGO and, COMPLETED, ran RUNTIME seconds."""
+    await owner(conn).execute(
+        "INSERT INTO workflows (wf_id, object_id, project_id, status, start_time, runtime_seconds) "
+        "VALUES (%s, %s, %s, %s, CURRENT_TIMESTAMP - %s::interval, %s)",
+        (uuid4().hex, object_id, project_id, status, ago, runtime),
+    )
+
+
+async def arrived(conn: psycopg.AsyncConnection, object_id: UUID, ago: str) -> None:
+    """OBJECT_ID's row in files_enriched was made AGO."""
+    await owner(conn).execute(
+        "UPDATE files_enriched SET created_at = CURRENT_TIMESTAMP - %s::interval WHERE object_id = %s", (ago, object_id)
+    )
 
 
 async def add_finding(

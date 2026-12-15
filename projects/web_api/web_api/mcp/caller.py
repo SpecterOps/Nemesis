@@ -18,7 +18,9 @@ For each request:
   the run's principal and its project limit exactly the run's project, and the AI assistants are on in that
   project), with the reason as `detail`. Read on every request through the owner's pool (the agent tables are closed
   to nemesis_api), so a run that ends, is cancelled or paused, or whose project switches the assistants off, stops
-  its token at the next call: tokens are never revoked;
+  its token at the next call: tokens are never revoked. A test run (trigger_type `test`, an editor's draft) is
+  checked against its own snapshot instead of the stored definition of its name (enabled and paused don't apply;
+  the global pause does), and its writes are the draft's policy with `auto` made `approve` (`deny` stays);
 - an active project (X-Nemesis-Project) the caller no longer reaches: 403 `project_access_ended`, as the REST API;
 - otherwise the principal is bound for the request (common.auth.deps.caller(), so web_api.db.user_db() works in
   tool handlers and their worker threads), stored on `request.state.principal`, and the request's Caller is
@@ -26,7 +28,8 @@ For each request:
   agent_runs (never from a header), and the agent's policy (Caller.agent_policy: its allowlist on this server, which
   includes the tools its output handler writes with, and the effective write policy of each write tool in it,
   common.agent_policy), read from its definition in the same query,
-  so an edit to the definition applies from the run's next request.
+  so an edit to the definition applies from the run's next request (a test run's comes from its snapshot, no write
+  `auto`, so no stored definition can let it write without a person's approval).
 """
 
 import asyncio
@@ -38,7 +41,7 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
-from common.agent_policy import NO_TOOLS, AgentPolicy, agent_policy
+from common.agent_policy import NO_TOOLS, TEST_TRIGGER, AgentPolicy, agent_policy, policy_of_test_run
 from common.auth.access import switched_on_sync
 from common.auth.deps import PROJECT_ACCESS_ENDED, bound_caller
 from common.auth.principal import Principal
@@ -138,12 +141,14 @@ class AgentRun:
 # schema), so this runs on the owner's pool, as the token lookup does. The global pause's other half, the agents
 # service's AGENTS_PAUSED setting, is not visible here: while it is set no run is claimed, so no run is `running` to
 # ask for one. The policy is the definition's as it is now, not the run's snapshot: an edit (a tool taken out, a
-# write set to approve) applies from the run's next request
+# write set to approve) applies from the run's next request. A test run (trigger_type `test`) is the exception: its
+# policy is its snapshot's, the editor's draft, no write `auto` (check_agent_run)
 _AGENT_RUN_SQL = """
     SELECT r.agent_name, r.status, r.principal_user_id, r.project_id,
            d.name IS NOT NULL, COALESCE(d.enabled, FALSE), d.paused_reason,
            COALESCE((SELECT g.paused FROM agent_global_pause g WHERE g.id = 1), FALSE),
-           d.toolsets, d.write_policy, d.input_builder, d.allow_auto_after_untrusted_read, d.output_handler
+           d.toolsets, d.write_policy, d.input_builder, d.allow_auto_after_untrusted_read, d.output_handler,
+           r.trigger_type, CASE WHEN r.trigger_type = 'test' THEN r.definition_snapshot END
     FROM agent_runs r
     LEFT JOIN agent_definitions d ON d.name = r.agent_name
     WHERE r.id = %s
@@ -161,7 +166,13 @@ def check_agent_run(conn: Any, principal: Principal) -> AgentRun:
     The run it returns carries the agent's policy on this server (common.agent_policy.agent_policy over the
     definition's toolsets, write_policy, input_builder, allow_auto_after_untrusted_read and output_handler: the tools
     its output handler writes with are allowed for its token, though the agents service never offers them to the
-    model)."""
+    model).
+
+    A test run (trigger_type `test`: an editor's draft, which may have no stored definition, or a stored one of the
+    same name that says something else) is checked against its own snapshot instead: the stored definition's
+    existence, enabled and pause don't apply (the global pause does), and its policy is the snapshot's allowlist and
+    handler tools with the snapshot's write policy, `auto` made `approve` and `deny` (or none) kept
+    (common.agent_policy.policy_of_test_run), whatever the stored definition says."""
     if principal.credential is not TokenKind.DELEGATED or principal.agent_run_id is None:
         raise AgentRunRefused(DELEGATED_WITHOUT_RUN)
     with conn.cursor() as cur:
@@ -183,15 +194,19 @@ def check_agent_run(conn: Any, principal: Principal) -> AgentRun:
         input_builder,
         allow_auto,
         output_handler,
+        trigger_type,
+        test_snapshot,
     ) = row
+    test_run = trigger_type == TEST_TRIGGER
     if status != "running":
         raise AgentRunRefused(AGENT_RUN_NOT_RUNNING)
-    if not defined:
-        raise AgentRunRefused(AGENT_NOT_FOUND)
-    if not enabled:
-        raise AgentRunRefused(AGENT_DISABLED)
-    if paused_reason is not None:
-        raise AgentRunRefused(AGENT_PAUSED)
+    if not test_run:
+        if not defined:
+            raise AgentRunRefused(AGENT_NOT_FOUND)
+        if not enabled:
+            raise AgentRunRefused(AGENT_DISABLED)
+        if paused_reason is not None:
+            raise AgentRunRefused(AGENT_PAUSED)
     if globally_paused:
         raise AgentRunRefused(AGENTS_PAUSED)
     if principal.user_id != principal_user_id:
@@ -200,6 +215,8 @@ def check_agent_run(conn: Any, principal: Principal) -> AgentRun:
         raise AgentRunRefused(AGENT_RUN_PROJECT_MISMATCH)
     if not switched_on_sync(conn, ASSISTANTS.name, project_id):
         raise AgentRunRefused(ASSISTANTS_SWITCHED_OFF)
+    if test_run:
+        return AgentRun(id=principal.agent_run_id, agent_name=agent_name, policy=policy_of_test_run(test_snapshot))
     policy = agent_policy(
         toolsets=toolsets,
         write_policy=write_policy,

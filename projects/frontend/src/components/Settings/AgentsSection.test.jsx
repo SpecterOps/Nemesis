@@ -165,6 +165,7 @@ describe('the editor', () => {
 
     const card = await screen.findByRole('article', { name: 'Text summarizer' });
     await user.click(within(card).getByRole('button', { name: 'Edit' }));
+    await user.click(within(card).getByRole('tab', { name: 'JSON' }));
     const box = within(card).getByLabelText('Definition (JSON)');
     // The server's fields aren't in the editor
     assert.equal(JSON.parse(/** @type {HTMLTextAreaElement} */ (box).value).builtin, undefined);
@@ -199,6 +200,7 @@ describe('the editor', () => {
 
     const card = await screen.findByRole('article', { name: 'Text summarizer' });
     await user.click(within(card).getByRole('button', { name: 'Edit' }));
+    await user.click(within(card).getByRole('tab', { name: 'JSON' }));
     const box = within(card).getByLabelText('Definition (JSON)');
     await user.clear(box);
     await user.type(box, 'not json');

@@ -45,6 +45,7 @@ from uuid import UUID
 import structlog
 from agents import task_io
 from agents.settings import RuntimeSettings
+from common.agent_policy import TEST_TRIGGER
 from common.auth.permissions import Permission
 from psycopg.rows import dict_row
 
@@ -192,6 +193,7 @@ class CancelledRun:
     project_id: UUID
     finding_id: int | None = None
     object_id: UUID | None = None
+    trigger_type: str | None = None  # `test`: an editor's draft, whose cancel hands nothing back
 
     @classmethod
     def from_row(cls, row: dict[str, Any]) -> "CancelledRun":
@@ -205,6 +207,7 @@ class CancelledRun:
             project_id=row["project_id"],
             finding_id=row.get("finding_id"),
             object_id=row.get("object_id"),
+            trigger_type=row.get("trigger_type"),
         )
 
 
@@ -212,8 +215,11 @@ async def on_cancelled(
     cancelled: Iterable[CancelledRun], connect: Callable[[], "AbstractAsyncContextManager[AsyncConnection]"]
 ) -> None:
     """Run the cancel handler of each CANCELLED run's output handler, if it has one, once the cancel is committed. A
-    failure is logged: the runs are cancelled whatever their handlers do."""
+    failure is logged: the runs are cancelled whatever their handlers do. A test run's (an editor's draft: it held no
+    alert, and its writes wait for a person) is not run."""
     for run in cancelled:
+        if run.trigger_type == TEST_TRIGGER:
+            continue
         handler = CANCEL_HANDLERS.get(run.output_handler)
         if handler is None:
             continue

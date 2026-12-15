@@ -342,8 +342,75 @@ def run_row(**overrides):
         "input_builder": "none",
         "allow_auto_after_untrusted_read": False,
         "output_handler": "none",
+        "trigger_type": "manual",
+        "test_snapshot": None,  # the run's snapshot, read only for a test run
     }
     return tuple({**row, **overrides}.values())
+
+
+# A test run's draft: a stored definition of the same name may say anything (here: everything auto, or none at all)
+DRAFT = {
+    "toolsets": [{"server": "nemesis", "tools": ["search_files", "tag_file", "create_finding", "triage_finding"]}],
+    "write_policy": {"tag_file": "auto", "create_finding": "deny", "triage_finding": "approve"},
+    "input_builder": "none",
+    "allow_auto_after_untrusted_read": True,
+    "output_handler": "transform",
+}
+
+
+def draft_run_row(**overrides):
+    return run_row(trigger_type="test", test_snapshot=DRAFT, **overrides)
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        {},  # the stored definition says other tools, all auto
+        {"write_policy": {"tag_file": "auto", "create_finding": "auto", "triage_finding": "auto"}},
+        {"defined": False, "enabled": False, "toolsets": None, "write_policy": None},  # no stored definition
+        {"enabled": False},  # stored, disabled
+        {"paused_reason": "circuit breaker"},  # stored, paused
+    ],
+)
+def test_a_test_run_is_checked_against_its_snapshot_with_no_write_auto(stored):
+    found = check_agent_run(Conn(draft_run_row(**stored)), RUN_TOKEN)
+    # the draft's allowlist and its handler's tools (transform: add_transform), never the stored definition's
+    assert found.policy.tools == {"search_files", "tag_file", "create_finding", "triage_finding", "add_transform"}
+    # auto becomes approve, approve stays, deny and no policy stay deny
+    assert dict(found.policy.write_policy) == {
+        "tag_file": WritePolicy.APPROVE,
+        "create_finding": WritePolicy.DENY,
+        "triage_finding": WritePolicy.APPROVE,
+        "add_transform": WritePolicy.DENY,
+    }
+    assert not found.policy.allows("read_file")
+
+
+def test_a_test_runs_snapshot_never_widens_to_the_stored_definitions_tools():
+    stored = {"toolsets": [{"server": "nemesis", "tools": ["read_file", "start_decompile"]}]}
+    found = check_agent_run(Conn(draft_run_row(**stored)), RUN_TOKEN)
+    assert not found.policy.allows("start_decompile") and not found.policy.allows("read_file")
+
+
+@pytest.mark.parametrize(
+    ("row", "assistants", "reason"),
+    [
+        (draft_run_row(globally_paused=True), True, "agents_paused"),
+        (draft_run_row(status="queued"), True, "agent_run_not_running"),
+        (draft_run_row(principal_user_id=UUID(int=5)), True, "agent_run_principal_mismatch"),
+        (draft_run_row(project_id=UUID(int=6)), True, "agent_run_project_mismatch"),
+        (draft_run_row(), False, "assistants_switched_off"),
+    ],
+)
+def test_a_test_run_is_still_refused_by_the_global_pause_and_the_runs_own_checks(row, assistants, reason):
+    with pytest.raises(AgentRunRefused) as refused:
+        check_agent_run(Conn(row, assistants), RUN_TOKEN)
+    assert refused.value.reason == reason
+
+
+def test_a_test_runs_snapshot_that_is_not_a_definition_gives_no_tools():
+    found = check_agent_run(Conn(run_row(trigger_type="test", test_snapshot=None)), RUN_TOKEN)
+    assert found.policy.tools == frozenset()
 
 
 def test_check_agent_run_accepts_a_running_run_of_the_tokens_user_and_project():

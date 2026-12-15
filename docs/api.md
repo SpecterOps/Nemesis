@@ -265,6 +265,30 @@ Body `{"input": {...}, "wait_seconds": optional, at most 60}`. The input is what
 
 ---
 
+### `POST /agents/test-runs`
+
+Test-run a draft agent definition
+
+Body `{"definition": {...}, "input": {...}, "project": optional project id, "wait_seconds": optional, at most 60}`. Runs the draft (saved or not; it is not saved) once, as the caller, as the agent would run except that no write runs without approval (the draft's `auto` writes become `approve`; `deny` stays): an agent run with trigger_type `test` under the draft's name. 422 lists every problem of a draft that couldn't be saved (`problems`), or a bad input; 403 when the caller lacks, in the run's project, the draft's run_permission or a permission its writes need, or the AI assistants are off there; 409 while every agent is paused. Needs settings:Manage.
+
+**Request Body:** JSON object
+
+**Returns:** 201 on success
+
+---
+
+### `POST /agents/file-trigger-preview`
+
+Preview a file trigger
+
+Body `{"trigger": {"mime_types": [...], "extensions": [...], "tags": [...], "has_findings": null}, "agent": optional name}`. How many files the trigger would have matched in the last 24 hours and 7 days (files that arrived then and finished their enrichment), in the projects the request reaches where the caller holds files:View (the active project when one is selected, else every project of theirs). 422 for a trigger without a mime_types, extensions or tags filter. Needs settings:Manage.
+
+**Request Body:** JSON object
+
+**Returns:** 200 on success
+
+---
+
 
 ## Auth
 

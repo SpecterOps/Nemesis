@@ -19,6 +19,8 @@ token. Both import it from here, so they can't disagree.
 - AgentPolicy: one definition's allowlist on one server (its toolsets and its output handler's tools) and the
   effective policy of each write tool in it, built from the definition's columns as stored (agent_policy), so a row
   that no longer parses still yields a policy that allows nothing it doesn't name.
+- Test runs (TEST_TRIGGER): an editor's draft run once with its write policy, `auto` made `approve` and `deny` kept
+  (require_approval, policy_of_test_run): web-api takes a test run's policy from the run's snapshot, never from the stored definition.
 """
 
 from collections.abc import Iterable, Mapping
@@ -175,6 +177,55 @@ class AgentPolicy:
 
 # An agent run whose definition gave nothing: no tools
 NO_TOOLS = AgentPolicy()
+
+# The trigger_type of a test run: an editor's draft definition run once, acting as the editor, as the agent would run
+# except that no write runs without a person's approval: `auto` becomes `approve`, `deny` stays (policy_of_test_run). Its agent_runs row carries the draft (with the forced policies) as its
+# snapshot, and web-api reads the run's policy from that snapshot instead of the stored definition of the same name
+TEST_TRIGGER = "test"
+
+
+def _held(policy: WritePolicy) -> WritePolicy:
+    return WritePolicy.APPROVE if policy is WritePolicy.AUTO else policy
+
+
+def require_approval(policy: AgentPolicy) -> AgentPolicy:
+    """POLICY with every `auto` write tool set to `approve`; `approve` and `deny` stay: a test run's writes all wait
+    for a person, and a denied tool is refused as for the agent itself. Its allowlist and read tools are kept."""
+    return AgentPolicy(
+        tools=policy.tools,
+        write_policy={tool: _held(p) for tool, p in policy.write_policy.items()},
+        receives_untrusted_content=policy.receives_untrusted_content,
+    )
+
+
+def policy_of_test_run(snapshot: Any) -> AgentPolicy:
+    """The policy of a test run on the `nemesis` server, from its definition snapshot (the draft as stored on the run):
+    the draft's allowlist and its output handler's tools, with the draft's write policy (after the untrusted-read rule,
+    the override off) and every `auto` among them `approve`; `deny`, or no policy, stays `deny`. Anything not shaped
+    like a definition allows nothing."""
+    if not isinstance(snapshot, Mapping):
+        return NO_TOOLS
+    policy = agent_policy(
+        toolsets=snapshot.get("toolsets"),
+        write_policy=snapshot.get("write_policy"),
+        input_builder=snapshot.get("input_builder"),
+        allow_auto_after_untrusted_read=False,
+        output_handler=snapshot.get("output_handler"),
+    )
+    return require_approval(policy)
+
+
+def held_write_policy(
+    *, tools: Iterable[tuple[str, str]], write_policy: Mapping[str, Any] | None
+) -> dict[str, WritePolicy]:
+    """What a test run's snapshot stores for each write tool among TOOLS ((server, tool) pairs), by name: WRITE_POLICY's,
+    `approve` instead of `auto`, `deny` when it has none or one this doesn't know."""
+    requested = write_policy if isinstance(write_policy, Mapping) else {}
+    return {
+        tool: _held(_policy(requested.get(tool)))
+        for server, tool in sorted(set(tools))
+        if tool_kind(server, tool) == "W"
+    }
 
 
 def agent_policy(

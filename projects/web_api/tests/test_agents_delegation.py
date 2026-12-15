@@ -280,6 +280,12 @@ EDITOR = (Permission.ASSISTANTS_RUN_ANALYSIS, Permission.SETTINGS_MANAGE)
         ("GET", "/agents/pause", "/agents/pause", None),
         ("PUT", "/agents/pause", "/agents/pause", {"paused": True, "reason": "outage"}),
         ("POST", "/agents/translator/runs", "/agents/translator/runs", {"input": {"object_id": OID}}),
+        (
+            "POST",
+            "/agents/test-runs",
+            "/agents/test-runs",
+            {"definition": {"name": "notes"}, "input": {"object_id": OID}},
+        ),
         ("GET", f"/agent-runs/{RUN}", f"/agent-runs/{RUN}", None),
         ("POST", f"/agent-runs/{RUN}/cancel", f"/agent-runs/{RUN}/cancel", None),
         ("POST", f"/agent-runs/{RUN}/rerun", f"/agent-runs/{RUN}/rerun", None),
@@ -310,6 +316,28 @@ def test_each_control_route_goes_out_as_the_caller_with_the_active_project(
     assert token_kind(token) is TokenKind.DELEGATED
     # The token is limited to the active project too, so the agents service reaches no other with it
     assert stored_token(pool) == (token_hash(token), who.user_id, "agents", [ALPHA])
+
+
+def test_the_file_trigger_preview_goes_out_as_the_caller_within_the_requests_reach(as_user, pool, upstream):
+    """The editor's preview counts files in the projects the request reaches: with an active project, that one (the
+    token is limited to it, as for every call to the agents service)."""
+    who = make_principal(*EDITOR, projects=(ALPHA,), active_project_id=ALPHA)
+    upstream.return_value = answer(200, {"last_24h": 1, "last_7d": 2})
+    body = {"trigger": {"extensions": ["docx"]}}
+    with signed_in_as(who):
+        response = as_user.post("/agents/file-trigger-preview", json=body)
+    assert response.status_code == 200 and response.json() == {"last_24h": 1, "last_7d": 2}
+    call = upstream.call_args
+    assert call.args == ("POST", f"{main.AGENTS_APP_URL}/agents/file-trigger-preview")
+    assert call.kwargs["json_body"] == body
+    assert call.kwargs["headers"]["X-Nemesis-Project"] == str(ALPHA)
+    assert stored_token(pool)[3] == [ALPHA]
+
+
+def test_a_test_run_may_wait_for_its_run(as_user, pool, upstream):
+    with signed_in_as(make_principal(Permission.SETTINGS_MANAGE, active_project_id=ALPHA, projects=(ALPHA,))):
+        as_user.post("/agents/test-runs", json={"definition": {}, "wait_seconds": 60})
+    assert upstream.call_args.kwargs["timeout"] == main.AGENT_START_TIMEOUT > 60
 
 
 def test_a_start_may_wait_for_its_run(as_user, pool, upstream):
@@ -407,6 +435,8 @@ def test_a_name_that_is_not_an_agents_never_reaches_the_agents_service(as_user, 
         ("PUT", "/agents/definitions/translator", Permission.ASSISTANTS_RUN_ANALYSIS),
         ("PUT", "/agents/pause", Permission.ASSISTANTS_RUN_ANALYSIS),
         ("POST", "/agents/translator/runs", Permission.SETTINGS_MANAGE),
+        ("POST", "/agents/test-runs", Permission.ASSISTANTS_RUN_ANALYSIS),
+        ("POST", "/agents/file-trigger-preview", Permission.ASSISTANTS_RUN_ANALYSIS),
         ("GET", "/agent-runs", Permission.SETTINGS_MANAGE),
         ("POST", "/agents/translator/batches", Permission.SETTINGS_MANAGE),
         ("GET", "/agent-batches", Permission.SETTINGS_MANAGE),

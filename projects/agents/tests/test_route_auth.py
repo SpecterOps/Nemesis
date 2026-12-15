@@ -124,6 +124,8 @@ def test_routes_declare_the_expected_permissions():
         ("POST", "/agents/definitions/{name}/reset"): (Permission.SETTINGS_MANAGE,),
         ("POST", "/agents/definitions/{name}/resume"): (Permission.SETTINGS_MANAGE,),
         ("PUT", "/agents/pause"): (Permission.SETTINGS_MANAGE,),
+        ("POST", "/agents/test-runs"): (Permission.SETTINGS_MANAGE,),
+        ("POST", "/agents/file-trigger-preview"): (Permission.SETTINGS_MANAGE,),
     }
 
 

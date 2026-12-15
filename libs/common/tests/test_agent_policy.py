@@ -15,7 +15,10 @@ from common.agent_policy import (
     allowed_tools,
     effective_write_policy,
     handler_tools,
+    held_write_policy,
+    policy_of_test_run,
     receives_untrusted_content,
+    require_approval,
     tool_kind,
 )
 
@@ -270,3 +273,69 @@ def test_run_agent_is_a_write_and_returns_content_so_an_agent_with_it_reads_untr
     assert effective_write_policy(
         tools=tools, write_policy=wanted, input_builder="none", allow_auto_after_untrusted_read=True
     ) == dict.fromkeys(wanted, WritePolicy.AUTO)
+
+
+# --- test runs: no write auto ------------------------------------------------------------------------------------
+
+
+def test_require_approval_turns_auto_into_approve_and_keeps_approve_deny_and_the_allowlist():
+    base = policy(
+        ("search_files", "tag_file", "create_finding", "triage_finding"),
+        write_policy={"tag_file": "auto", "create_finding": "approve", "triage_finding": "deny"},
+    )
+    held = require_approval(base)
+    assert held.tools == base.tools
+    assert dict(held.write_policy) == {
+        "tag_file": WritePolicy.APPROVE,
+        "create_finding": WritePolicy.APPROVE,
+        "triage_finding": WritePolicy.DENY,
+    }
+
+
+def test_a_test_runs_policy_comes_from_its_snapshot_with_its_handlers_tools_held_too():
+    snapshot = {
+        "toolsets": nemesis("search_files", "tag_file", "create_finding", "triage_finding"),
+        "write_policy": {"tag_file": "auto", "add_transform": "auto", "create_finding": "approve"},
+        "input_builder": "none",
+        "allow_auto_after_untrusted_read": True,
+        "output_handler": "transform",
+    }
+    found = policy_of_test_run(snapshot)
+    assert found.tools == {"search_files", "tag_file", "create_finding", "triage_finding", "add_transform"}
+    assert dict(found.write_policy) == {
+        "tag_file": WritePolicy.APPROVE,
+        "add_transform": WritePolicy.APPROVE,
+        "create_finding": WritePolicy.APPROVE,
+        "triage_finding": WritePolicy.DENY,  # no policy: deny, as for the agent itself
+    }
+
+
+@pytest.mark.parametrize("snapshot", [None, [], "x", 3])
+def test_a_test_run_without_a_snapshot_shaped_like_a_definition_gets_nothing(snapshot):
+    assert policy_of_test_run(snapshot) is NO_TOOLS
+
+
+def test_a_test_runs_snapshot_cannot_add_tools_outside_the_catalog():
+    found = policy_of_test_run({"toolsets": nemesis("search_files", "drop_everything"), "write_policy": {}})
+    assert found.tools == {"search_files"}
+
+
+def test_held_write_policy_names_only_write_tools_and_never_auto():
+    tools = {
+        (NEMESIS_SERVER, "search_files"),
+        (NEMESIS_SERVER, "tag_file"),
+        (NEMESIS_SERVER, "create_finding"),
+        (NEMESIS_SERVER, "triage_finding"),
+        ("other", "add_transform"),
+    }
+    policies = {"tag_file": "auto", "create_finding": "deny", "triage_finding": "approve", "search_files": "auto"}
+    assert held_write_policy(tools=tools, write_policy=policies) == {
+        "tag_file": WritePolicy.APPROVE,
+        "create_finding": WritePolicy.DENY,
+        "triage_finding": WritePolicy.APPROVE,
+    }
+    assert held_write_policy(tools=tools, write_policy=None) == {
+        "tag_file": WritePolicy.DENY,
+        "create_finding": WritePolicy.DENY,
+        "triage_finding": WritePolicy.DENY,
+    }

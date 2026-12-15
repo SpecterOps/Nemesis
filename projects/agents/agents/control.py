@@ -34,7 +34,7 @@ MAX_WAIT_SECONDS = 60
 WAIT_POLL_SECONDS = 0.5
 
 # What an editor sends is the definition; these are kept by the database and the runtime, never taken from it
-_SERVER_KEPT = ("builtin", "paused_reason", "created_at", "updated_at", "updated_by")
+_SERVER_KEPT = ("builtin", "paused_reason", "file_trigger_since", "created_at", "updated_at", "updated_by")
 
 # Fields a run list leaves out (the run's detail has them): they can be large
 _LIST_OMITS = ("definition_snapshot", "input", "output", "tool_calls")
@@ -242,9 +242,9 @@ _RECENT: LiteralString = """
     SELECT agent_name,
            count(*) FILTER (WHERE status = 'queued') AS queued,
            count(*) FILTER (WHERE status = 'running') AS running,
-           count(*) FILTER (WHERE status IN ('succeeded', 'failed', 'skipped', 'budget_exceeded')
+           count(*) FILTER (WHERE status IN ('succeeded', 'failed', 'skipped', 'budget_exceeded') AND trigger_type <> 'test'
                               AND finished_at > CURRENT_TIMESTAMP - make_interval(hours => %(hours)s)) AS ended,
-           count(*) FILTER (WHERE status IN ('failed', 'budget_exceeded')
+           count(*) FILTER (WHERE status IN ('failed', 'budget_exceeded') AND trigger_type <> 'test'
                               AND finished_at > CURRENT_TIMESTAMP - make_interval(hours => %(hours)s)) AS failed
     FROM agent_runs
     WHERE agent_name = ANY(%(names)s)
@@ -254,8 +254,9 @@ _RECENT: LiteralString = """
 
 
 async def run_counts(conn: AsyncConnection, names: list[str]) -> dict[str, dict[str, Any]]:
-    """Per agent: its queued and running runs now, and its runs that ended in the last RECENT_WINDOW_HOURS (not
-    counting cancelled ones) with how many of them failed (failed or budget_exceeded) and the share that did."""
+    """Per agent: its queued and running runs now (test runs too), and its runs that ended in the last
+    RECENT_WINDOW_HOURS (not counting cancelled ones or test runs of a draft) with how many of them failed (failed or
+    budget_exceeded) and the share that did."""
     cur = await conn.execute(_RECENT, {"names": names, "hours": RECENT_WINDOW_HOURS})
     found = {row[0]: row[1:] for row in await cur.fetchall()}
     result = {}

@@ -16,6 +16,8 @@ from pg_support import (
     add_file,
     add_finding,
     add_role,
+    add_workflow,
+    arrived,
     close_project,
     connect,
     definition,
@@ -596,3 +598,219 @@ async def test_a_run_that_ends_wakes_the_dispatcher_so_the_next_one_follows(conn
         assert await wait_for_runs(conn, 2)
     finally:
         await d.stop()
+
+
+# --- the file trigger ---
+
+
+def file_agent(name="filer", trigger=None, **fields):
+    """A definition with a file trigger (docx by default), run by the service account."""
+    fields.setdefault("run_permission", TRIAGE)  # what the Agent role holds
+    return definition(
+        name,
+        service_account=ACCOUNT,
+        input_kind="object_id",
+        input_builder="file_text",
+        prompt_template="{content}",
+        triggers=[{"type": "file", **(trigger if trigger is not None else {"extensions": ["docx"]})}],
+        **fields,
+    )
+
+
+async def docx(conn, project_id=PROJECT_A, *, done=True, ended="1 minute", **kw):
+    """A .docx file that arrived now, its enrichment COMPLETED ENDED ago (DONE), else still RUNNING."""
+    kw.setdefault("extension", ".docx")
+    object_id = await add_file(conn, project_id, "/data/x.docx", **kw)
+    if done:
+        await add_workflow(conn, object_id, project_id, ago=ended, runtime=0)
+    else:
+        await add_workflow(conn, object_id, project_id, status="RUNNING", ago="10 seconds", runtime=None)
+    return object_id
+
+
+async def file_runs(conn, agent="filer"):
+    cur = await conn.execute(
+        "SELECT object_id, project_id, status, trigger_type, trigger_key, priority, started_by, principal_user_id, "
+        "input FROM agent_runs WHERE agent_name = %s AND trigger_type = 'file' ORDER BY created_at",
+        (agent,),
+    )
+    return await cur.fetchall()
+
+
+async def test_a_matching_enriched_file_gets_one_run_as_the_service_account(conn):
+    svc = await account(conn)
+    await store_definition(conn, file_agent())
+    object_id = await docx(conn)
+    d = dispatcher()
+    assert await d.dispatch_once() == {"filer": 1}, d.dispatch_status("filer")
+    assert await file_runs(conn) == [
+        (object_id, PROJECT_A, "queued", "file", f"file:{object_id}", 1, "trigger", svc, {"object_id": str(object_id)})
+    ]
+    # dedupe: a second pass, and a second dispatcher, add nothing
+    assert await dispatcher().dispatch_once() == {}
+    assert len(await file_runs(conn)) == 1
+
+
+async def test_the_file_trigger_waits_for_the_enrichment_to_finish_and_settle(conn):
+    await account(conn)
+    await store_definition(conn, file_agent())
+    running = await docx(conn, done=False)
+    just_done = await docx(conn, ended="1 second")
+    no_workflow = await add_file(conn, PROJECT_A, "/data/y.docx", extension=".docx")
+    failed = await add_file(conn, PROJECT_A, "/data/z.docx", extension=".docx")
+    await add_workflow(conn, failed, PROJECT_A, status="FAILED", runtime=None)
+    assert await dispatcher().dispatch_once() == {}
+    # the running one completes (a second workflow, as document conversion's, still counts)
+    await conn.owner.execute(
+        "UPDATE workflows SET status = 'COMPLETED', runtime_seconds = 0, "
+        "start_time = CURRENT_TIMESTAMP - interval '1 minute' WHERE object_id = ANY(%s)",
+        ([running, just_done],),
+    )
+    assert await dispatcher().dispatch_once() == {"filer": 2}
+    assert {r[0] for r in await file_runs(conn)} == {running, just_done}
+    assert no_workflow and failed  # never matched
+
+
+@pytest.mark.parametrize(
+    ("trigger", "file_kw", "matches"),
+    [
+        ({"extensions": [".DOCX"]}, {}, True),  # the dot and the case don't matter
+        ({"extensions": ["pdf"]}, {}, False),
+        ({"mime_types": ["Application/PDF"]}, {"mime_type": "application/pdf"}, True),
+        ({"mime_types": ["application/pdf"]}, {}, False),
+        ({"tags": ["keep", "maybe"]}, {"tags": ["maybe"]}, True),  # any of them
+        ({"tags": ["keep"]}, {"tags": ["other"]}, False),
+        ({"extensions": ["docx"], "mime_types": ["text/plain"]}, {}, True),  # each list given must match
+        ({"extensions": ["docx"], "mime_types": ["application/pdf"]}, {}, False),
+    ],
+)
+async def test_the_file_triggers_filters(conn, trigger, file_kw, matches):
+    await account(conn)
+    await store_definition(conn, file_agent(trigger=trigger))
+    await docx(conn, **file_kw)
+    assert await dispatcher().dispatch_once() == ({"filer": 1} if matches else {})
+
+
+async def test_has_findings_counts_no_finding_of_the_agent_itself(conn):
+    await account(conn)
+    await store_definition(conn, file_agent(trigger={"extensions": ["docx"], "has_findings": True}))
+    own = await docx(conn)
+    await add_finding(conn, own, origin_name="agent:filer")
+    other = await docx(conn)
+    await add_finding(conn, other, origin_name="agent:someone-else")
+    assert await dispatcher().dispatch_once() == {"filer": 1}
+    assert [r[0] for r in await file_runs(conn)] == [other]
+
+
+async def test_has_findings_false_takes_files_without_findings(conn):
+    await account(conn)
+    await store_definition(conn, file_agent(trigger={"extensions": ["docx"], "has_findings": False}))
+    clean = await docx(conn)
+    await add_finding(conn, await docx(conn))
+    assert await dispatcher().dispatch_once() == {"filer": 1}
+    assert [r[0] for r in await file_runs(conn)] == [clean]
+
+
+async def test_no_backlog_files_from_before_the_trigger_take_no_run(conn):
+    await account(conn)
+    before = await docx(conn)
+    await arrived(conn, before, "1 minute")
+    await store_definition(conn, file_agent())
+    after = await docx(conn)
+    assert await dispatcher().dispatch_once() == {"filer": 1}
+    assert [r[0] for r in await file_runs(conn)] == [after]
+
+
+async def test_changing_the_filters_or_enabling_the_agent_again_starts_from_then(conn):
+    await account(conn)
+    await store_definition(conn, file_agent())
+    cur = await conn.execute("SELECT file_trigger_since FROM agent_definitions WHERE name = 'filer'")
+    first = (await cur.fetchone())[0]
+    # an edit that keeps the trigger keeps its start; one that changes it restarts it
+    await conn.execute("UPDATE agent_definitions SET description = 'x' WHERE name = 'filer'")
+    cur = await conn.execute("SELECT file_trigger_since FROM agent_definitions WHERE name = 'filer'")
+    assert (await cur.fetchone())[0] == first
+    await conn.execute(
+        """UPDATE agent_definitions SET triggers = '[{"type": "file", "extensions": ["pdf"]}]' WHERE name = 'filer'"""
+    )
+    cur = await conn.execute("SELECT file_trigger_since FROM agent_definitions WHERE name = 'filer'")
+    second = (await cur.fetchone())[0]
+    assert second > first
+    await conn.execute("UPDATE agent_definitions SET enabled = FALSE WHERE name = 'filer'")
+    cur = await conn.execute("SELECT file_trigger_since FROM agent_definitions WHERE name = 'filer'")
+    assert (await cur.fetchone())[0] == second  # disabling keeps it
+    await conn.execute("UPDATE agent_definitions SET enabled = TRUE WHERE name = 'filer'")
+    cur = await conn.execute("SELECT file_trigger_since FROM agent_definitions WHERE name = 'filer'")
+    assert (await cur.fetchone())[0] > second  # enabling again: files of the disabled time are not caught up
+    # no file trigger: no start time
+    await conn.execute("""UPDATE agent_definitions SET triggers = '[{"type": "manual"}]' WHERE name = 'filer'""")
+    cur = await conn.execute("SELECT file_trigger_since FROM agent_definitions WHERE name = 'filer'")
+    assert (await cur.fetchone())[0] is None
+
+
+@pytest.mark.parametrize(
+    ("status", "trigger_type", "triggered"),
+    [("succeeded", "manual", False), ("failed", "batch", False), ("succeeded", "test", True)],
+)
+async def test_a_file_the_agent_has_run_on_is_skipped_but_a_test_run_does_not_count(
+    conn, status, trigger_type, triggered
+):
+    await account(conn)
+    await store_definition(conn, file_agent())
+    object_id = await docx(conn)
+    await conn.execute(
+        "INSERT INTO agent_runs (agent_name, definition_snapshot, trigger_type, started_by, principal_user_id, "
+        "project_id, object_id, status) VALUES ('filer', '{}', %s, 'someone', gen_random_uuid(), %s, %s, %s)",
+        (trigger_type, PROJECT_A, object_id, status),
+    )
+    assert await dispatcher().dispatch_once() == ({"filer": 1} if triggered else {})
+
+
+async def test_a_test_run_does_not_keep_a_finding_from_its_trigger(conn):
+    _, _, file_a = await setup(conn)
+    finding = await add_finding(conn, file_a)
+    await add_run(conn, "validator", finding, status="succeeded", trigger_type="test")
+    assert await dispatcher().dispatch_once() == {"validator": 1}
+
+
+async def test_the_file_trigger_needs_files_view_where_the_file_is(conn):
+    await account(conn, permissions=AGENT_ROLE - {"files:View"})
+    await store_definition(conn, file_agent())
+    await docx(conn)
+    d = dispatcher()
+    assert await d.dispatch_once() == {}
+    status = d.dispatch_status("filer")
+    assert status.can_dispatch is False and "files:View" in status.reason
+
+
+async def test_the_file_trigger_starts_only_in_projects_the_account_reaches_with_assistants_on(conn):
+    await account(conn, projects=(PROJECT_A,))
+    await store_definition(conn, file_agent())
+    in_a, in_b = await docx(conn, PROJECT_A), await docx(conn, PROJECT_B)
+    assert await dispatcher().dispatch_once() == {"filer": 1}
+    await set_tool(conn, PROJECT_A, "assistants", False)
+    later = await docx(conn, PROJECT_A)
+    assert await dispatcher().dispatch_once() == {}
+    assert [r[0] for r in await file_runs(conn)] == [in_a]
+    assert in_b and later
+
+
+async def test_the_file_trigger_honours_the_concurrency_and_hourly_caps(conn):
+    await account(conn)
+    await store_definition(conn, file_agent(limits={"max_concurrent_runs": 2, "max_runs_per_hour": 3}))
+    for _ in range(5):
+        await docx(conn)
+    assert await dispatcher().dispatch_once() == {"filer": 2}
+    await conn.execute("UPDATE agent_runs SET status = 'succeeded', finished_at = CURRENT_TIMESTAMP")
+    assert await dispatcher().dispatch_once() == {"filer": 1}  # the hour allows one more
+    await conn.execute("UPDATE agent_runs SET status = 'succeeded', finished_at = CURRENT_TIMESTAMP")
+    assert await dispatcher().dispatch_once() == {}
+
+
+async def test_a_disabled_agent_or_the_global_pause_starts_no_file_run(conn):
+    await account(conn)
+    await store_definition(conn, file_agent())
+    await docx(conn)
+    assert await dispatcher(agents_paused=True).dispatch_once() == {}
+    await conn.execute("UPDATE agent_definitions SET enabled = FALSE")
+    assert await dispatcher().dispatch_once() == {}

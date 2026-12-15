@@ -10,7 +10,9 @@ Each pass:
    `next_attempt_at` has passed and that have attempts left, of enabled, unpaused agents under their
    `max_concurrent_runs` (and, in single-key mode, their budget), within AGENTS_MAX_CONCURRENT_RUNS across every
    replica, by priority then age, FOR UPDATE SKIP LOCKED; and sets them running, spends an attempt, and takes the
-   lease. Nothing is claimed while the global pause is on: the AGENTS_PAUSED setting, or the switch every replica
+   lease. A test run (an editor's draft, trigger_type `test`) is not held by the stored definition of its name
+   (enabled, paused, max_concurrent_runs): only by the global pause, the global cap and, in single-key mode, the
+   ledger spend under its name against the draft's budget. Nothing is claimed while the global pause is on: the AGENTS_PAUSED setting, or the switch every replica
    shares (agent_global_pause, read in the claim's own statement).
 
 Each claimed run is an asyncio task calling the injected `execute(run)` (the runner, step 3b), which returns a
@@ -54,6 +56,9 @@ _BUDGET_INTERVAL: LiteralString = """make_interval(secs =>
     * CASE right(COALESCE(d.budget ->> 'budget_duration', %(default_duration)s), 1)
         WHEN 's' THEN 1 WHEN 'm' THEN 60 WHEN 'h' THEN 3600 ELSE 86400 END)"""
 
+# The same for a test run `q`'s draft (its snapshot's budget)
+_TEST_BUDGET_INTERVAL: LiteralString = _BUDGET_INTERVAL.replace("d.budget", "q.definition_snapshot -> 'budget'")
+
 _CLAIM: LiteralString = (
     """
     WITH running AS (
@@ -77,7 +82,21 @@ _CLAIM: LiteralString = (
                row_number() OVER (PARTITION BY q.agent_name ORDER BY q.priority, q.created_at, q.id) AS rn
         FROM agent_runs q JOIN eligible e ON e.name = q.agent_name
         WHERE q.status = 'queued' AND q.next_attempt_at <= CURRENT_TIMESTAMP AND q.attempt < q.max_attempts
-          AND e.free > 0
+          AND e.free > 0 AND q.trigger_type <> 'test'
+        UNION ALL
+        -- A test run (an editor's draft, which may have no stored definition): not held by the stored definition of
+        -- its name (disabled, paused, its concurrency); by the global pause, the global cap and its budget
+        SELECT q.id, q.priority, q.created_at, 1, 1
+        FROM agent_runs q
+        WHERE q.trigger_type = 'test' AND q.status = 'queued' AND q.next_attempt_at <= CURRENT_TIMESTAMP
+          AND q.attempt < q.max_attempts
+          AND NOT EXISTS (SELECT 1 FROM agent_global_pause g WHERE g.paused)
+          AND (NOT %(enforce_budget)s OR COALESCE((
+                SELECT sum(s.cost) FROM agent_spend s
+                WHERE s.agent_name = q.agent_name AND s.created_at > CURRENT_TIMESTAMP - """
+    + _TEST_BUDGET_INTERVAL
+    + """
+              ), 0) < COALESCE((q.definition_snapshot -> 'budget' ->> 'max_budget')::numeric, %(default_budget)s))
     ),
     picked AS (
         SELECT id, priority, created_at FROM ranked WHERE rn <= free
@@ -478,8 +497,10 @@ class Worker:
             if outcome.status == runs.BUDGET_EXCEEDED:
                 if await limits.pause(conn, run.agent_name, "Budget spent: LiteLLM refused a request"):
                     logger.warning("Agent paused: LiteLLM refused it for budget", agent=run.agent_name)
-            elif outcome.status == runs.FAILED and await limits.trip_breaker_if_failing(
-                conn, run.agent_name, self.settings.agent_breaker_threshold
+            elif (
+                outcome.status == runs.FAILED
+                and run.trigger_type != runs.TEST  # a draft failing says nothing of the stored agent
+                and await limits.trip_breaker_if_failing(conn, run.agent_name, self.settings.agent_breaker_threshold)
             ):
                 logger.warning("Agent paused by its breaker", agent=run.agent_name)
             return True

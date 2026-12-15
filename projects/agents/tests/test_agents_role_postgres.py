@@ -68,6 +68,8 @@ READABLE = [
     "SELECT count(*) FROM findings_triage_history",
     "SELECT count(*) FROM transforms",
     "SELECT id, agent_name FROM mcp_actions",
+    # the file trigger: when a file's enrichment finished
+    "SELECT object_id, status, start_time, runtime_seconds FROM workflows",
     "SELECT id, username, kind, disabled, password_must_change FROM auth.users",
     "SELECT count(*) FROM auth.roles",
     "SELECT count(*) FROM auth.effective_system_grants",
@@ -110,6 +112,8 @@ async def test_it_sees_every_projects_rows_where_it_reads(world):
 UNREADABLE = [
     "SELECT arguments FROM mcp_actions",
     "SELECT summary FROM mcp_actions",
+    "SELECT enrichments_success FROM workflows",
+    "SELECT wf_id FROM workflows",
     "SELECT password_hash FROM auth.users",
     "SELECT email FROM auth.users",
     "SELECT token_sha256 FROM auth.api_tokens",
@@ -168,6 +172,7 @@ NOT_WRITABLE = [
     "plaintext_content",
     "projects",
     "mcp_actions",
+    "workflows",
     "project_keys",
     "auth.users",
     "auth.grants",

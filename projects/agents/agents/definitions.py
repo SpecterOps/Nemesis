@@ -109,16 +109,30 @@ class FindingTrigger(_Strict):
     untriaged_only: bool = True
 
 
+_FilterValue = Annotated[str, Field(min_length=1, max_length=255)]
+_FilterValues = Annotated[list[_FilterValue], Field(max_length=100)]
+
+
 class FileTrigger(_Strict):
+    """Runs on files whose enrichment finished (the dispatcher). A list matches any of its values, the lists given
+    must all match; at least one of mime_types, extensions and tags is required (file_trigger_problems)."""
+
     type: Literal["file"] = "file"
-    mime_types: list[str] = Field(default_factory=list)  # empty: any
-    extensions: list[str] = Field(default_factory=list)
-    tags: list[str] = Field(default_factory=list)
-    has_findings: bool | None = None  # None: either
+    mime_types: _FilterValues = Field(default_factory=list)  # any case; empty: any
+    extensions: _FilterValues = Field(default_factory=list)  # with or without the dot, any case
+    tags: _FilterValues = Field(default_factory=list)  # a file with any of them
+    has_findings: bool | None = None  # None: either (findings the agent made itself don't count)
 
 
 class ActionDecidedTrigger(_Strict):
+    """Follow-up runs when a person decides one of the agent's queued writes: designed, not built (docs/agents.md, "Not
+    built yet"). The type stays so the design does, but no definition with it can be saved."""
+
     type: Literal["action_decided"] = "action_decided"
+
+
+NOT_BUILT_TRIGGERS = frozenset({"action_decided"})
+NOT_BUILT_DOCS = "docs/agents.md#not-built-yet"
 
 
 Trigger = Annotated[
@@ -209,7 +223,10 @@ class AgentDefinition(_Strict):
     triggers: list[Trigger] = Field(default_factory=list)
     limits: Limits = Field(default_factory=Limits)
     budget: Budget = Field(default_factory=Budget)
-    # Kept by the database, never taken from an editor
+    # Kept by the database, never taken from an editor. file_trigger_since: when the `file` trigger was added, its
+    # filters last changed or the agent was last enabled (the schema's trigger keeps it): files that arrived before
+    # take no runs of it
+    file_trigger_since: datetime | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
     updated_by: str | None = None
@@ -329,6 +346,13 @@ def definition_problems(defn: AgentDefinition) -> list[str]:
     needing = sorted(SERVICE_ACCOUNT_TRIGGERS & set(trigger_types))
     if needing and not defn.service_account:
         problems.append(f"a {' or '.join(needing)} trigger needs a service_account to act as")
+    for trigger_type in sorted(NOT_BUILT_TRIGGERS & set(trigger_types)):
+        problems.append(f"the {trigger_type} trigger is not built yet (see {NOT_BUILT_DOCS})")
+    for trigger in defn.triggers:
+        if isinstance(trigger, FileTrigger):
+            problems.extend(file_trigger_problems(trigger))
+            if defn.input_kind is not InputKind.OBJECT_ID:
+                problems.append("a file trigger starts runs on files: input_kind must be 'object_id'")
 
     unknown = placeholders(defn.prompt_template) - PLACEHOLDERS[defn.input_kind]
     if unknown:
@@ -338,6 +362,20 @@ def definition_problems(defn: AgentDefinition) -> list[str]:
             f"{defn.input_kind.value!r} doesn't fill (it fills {allowed})"
         )
     return problems
+
+
+FILE_TRIGGER_NEEDS_A_FILTER = (
+    "a file trigger needs at least one filter: mime_types, extensions or tags (has_findings alone matches too many "
+    "files)"
+)
+
+
+def file_trigger_problems(trigger: FileTrigger) -> list[str]:
+    """Why TRIGGER can't be saved: it must name at least one filter of mime_types, extensions or tags (has_findings
+    alone would match nearly every file)."""
+    if not (trigger.mime_types or trigger.extensions or trigger.tags):
+        return [FILE_TRIGGER_NEEDS_A_FILTER]
+    return []
 
 
 def _schema_problems(schema: dict[str, Any]) -> list[str]:
@@ -371,6 +409,25 @@ def effective_write_policy(defn: AgentDefinition) -> dict[str, WritePolicy]:
         write_policy=defn.write_policy,
         input_builder=defn.input_builder,
         allow_auto_after_untrusted_read=defn.allow_auto_after_untrusted_read,
+    )
+
+
+def for_test_run(defn: AgentDefinition) -> AgentDefinition:
+    """DEFN (an editor's draft, checked) as a test run's snapshot: as the agent would run, except that no write runs
+    without a person's approval. Each write tool of its allowlist and of its output handler keeps DEFN's policy, `auto`
+    becoming `approve` (`deny`, or none, stays `deny`: not offered, refused); the untrusted-read override off (moot:
+    nothing is `auto`), and no pause. web-api applies the same rule to a test run's calls
+    (common.agent_policy.policy_of_test_run) from this snapshot, never from a stored definition of the same name."""
+    held = agent_policy.held_write_policy(
+        tools=defn.allowed_tools() | defn.handler_tools(), write_policy=defn.write_policy
+    )
+    return parse_definition(
+        {
+            **defn.model_dump(),
+            "write_policy": {tool: policy.value for tool, policy in held.items()},
+            "allow_auto_after_untrusted_read": False,
+            "paused_reason": None,
+        }
     )
 
 
@@ -482,7 +539,9 @@ _EDITABLE = [c for c in _COLUMNS if c not in _KEPT_ON_WRITE]
 _SET_PARAMS = sql.SQL(", ").join(sql.SQL("{} = {}").format(sql.Identifier(c), sql.Placeholder(c)) for c in _EDITABLE)
 _SET_EXCLUDED = sql.SQL(", ").join(sql.SQL("{0} = EXCLUDED.{0}").format(sql.Identifier(c)) for c in _EDITABLE)
 
-_SELECT = sql.SQL("SELECT {}, created_at, updated_at, updated_by FROM agent_definitions").format(_COLS)
+_SELECT = sql.SQL("SELECT {}, file_trigger_since, created_at, updated_at, updated_by FROM agent_definitions").format(
+    _COLS
+)
 _INSERT = sql.SQL("INSERT INTO agent_definitions ({}, updated_by) VALUES ({}, %(updated_by)s)").format(_COLS, _PARAMS)
 _UPDATE = sql.SQL(
     "UPDATE agent_definitions SET {}, updated_at = CURRENT_TIMESTAMP, updated_by = %(updated_by)s "

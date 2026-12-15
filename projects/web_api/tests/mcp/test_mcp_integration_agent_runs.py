@@ -111,12 +111,21 @@ class Runs:
             ),
         )
 
-    def run(self, user: str = "a", project=None, status: str = "running") -> uuid.UUID:
+    def run(
+        self,
+        user: str = "a",
+        project=None,
+        status: str = "running",
+        trigger_type: str = "manual",
+        snapshot: dict | None = None,
+        agent: str | None = None,
+    ) -> uuid.UUID:
+        """A run of the agent (or of AGENT: a test run's draft may have no stored definition), with SNAPSHOT."""
         project_id = project or self.pg.world.a.id
         ((run_id,),) = sql(
             "INSERT INTO agent_runs (agent_name, definition_snapshot, trigger_type, started_by, principal_user_id, "
-            "project_id, status) VALUES (%s, %s, 'manual', 'mcpit', %s, %s, %s) RETURNING id",
-            (self.agent, Jsonb({}), self.pg.world.users[user], project_id, status),
+            "project_id, status) VALUES (%s, %s, %s, 'mcpit', %s, %s, %s) RETURNING id",
+            (agent or self.agent, Jsonb(snapshot or {}), trigger_type, self.pg.world.users[user], project_id, status),
         )
         return run_id
 
@@ -154,7 +163,8 @@ class Runs:
     def teardown(self):
         # the agent's actions stay (a triage entry may point at one) and go with the world's projects; each test's agent
         # has a name of its own
-        sql("DELETE FROM agent_runs WHERE agent_name = %s", (self.agent,))  # their tokens go with them
+        # their tokens go with them; a test run's draft may carry a name of its own (the agent's, with a suffix)
+        sql("DELETE FROM agent_runs WHERE agent_name LIKE %s", (self.agent + "%",))
         sql("DELETE FROM agent_definitions WHERE name = %s", (self.agent,))
         sql("DELETE FROM agent_global_pause")
         sql(
@@ -849,3 +859,90 @@ def test_get_overview_says_write_tools_only_for_an_agent_with_some(writes, runs)
     runs.define(("get_overview", "tag_file"), {"tag_file": "auto"})
     text, error = answer(post(writes, runs.token(run_id), call("get_overview")))
     assert not error and "write_tools: yes" in text, text
+
+
+# --- test runs: the editor's draft, no write runs without approval ----------------------------------------------
+
+
+def draft(tools, write_policy, output_handler="none"):
+    """A test run's snapshot: the draft as the agents service stores it (it already has no auto there; these tests give
+    auto too to show web_api doesn't rely on that)."""
+    return {
+        "toolsets": [{"server": "nemesis", "tools": list(tools)}],
+        "write_policy": write_policy,
+        "input_builder": "none",
+        "allow_auto_after_untrusted_read": True,
+        "output_handler": output_handler,
+    }
+
+
+def test_a_test_run_writes_nothing_without_approval_even_where_the_stored_agent_is_auto(writes, runs, pg):
+    runs.define(("tag_file",), {"tag_file": "auto"})  # the stored definition would tag at once
+    run_id = runs.run(trigger_type="test", snapshot=draft(("tag_file",), {"tag_file": "auto"}))
+    tag = f"mcpit-test-run-{pg.world.tag}"
+    oid = pg.world.a.oid("notes")
+    text, error = answer(post(writes, runs.token(run_id), call("tag_file", {"object_id": oid, "add": [tag]})))
+    assert not error and json.loads(text)["status"] == "pending_approval", text
+    assert tag not in (sql("SELECT file_tags FROM files_enriched WHERE object_id = %s", (oid,))[0][0] or [])
+    (row,) = actions_of(runs.agent)
+    assert (row["status"], row["policy"], row["agent_run_id"]) == ("pending", "approve", run_id)
+
+
+def test_a_test_runs_denied_write_is_refused_as_for_the_agent_itself(writes, runs, pg):
+    """deny stays deny: not offered, and a call is refused (recorded denied) exactly as for the saved agent, even when
+    the stored definition of the same name says auto."""
+    runs.define(("search_files", "tag_file"), {"tag_file": "auto"})
+    run_id = runs.run(trigger_type="test", snapshot=draft(("search_files", "tag_file"), {"tag_file": "deny"}))
+    token = runs.token(run_id)
+    assert "tag_file" not in tool_names(post(writes, token, rpc("tools/list")))
+    oid = pg.world.a.oid("notes")
+    tag = f"mcpit-denied-{pg.world.tag}"
+    text, error = answer(post(writes, token, call("tag_file", {"object_id": oid, "add": [tag]})))
+    assert error and "does not allow tag_file" in text, text
+    assert [r["status"] for r in actions_of(runs.agent)] == ["denied"]
+    assert tag not in (sql("SELECT file_tags FROM files_enriched WHERE object_id = %s", (oid,))[0][0] or [])
+
+
+def test_a_test_runs_write_without_a_policy_is_denied(writes, runs, pg):
+    run_id = runs.run(trigger_type="test", snapshot=draft(("search_files", "tag_file"), {}))
+    assert "tag_file" not in tool_names(post(writes, runs.token(run_id), rpc("tools/list")))
+
+
+def test_a_test_runs_approve_stays_approve(writes, runs, pg):
+    runs.define(("triage_finding",), {"triage_finding": "auto"})
+    run_id = runs.run(trigger_type="test", snapshot=draft(("triage_finding",), {"triage_finding": "approve"}))
+    fid = pg.world.a.findings["vuln"]
+    before = sql("SELECT count(*) FROM findings_triage_history WHERE finding_id = %s", (fid,))[0][0]
+    arguments = {"finding_ids": [fid], "value": "needs_review", "explanation": "test run"}
+    text, error = answer(post(writes, runs.token(run_id), call("triage_finding", arguments)))
+    assert not error and json.loads(text)["status"] == "pending_approval", text
+    (row,) = actions_of(runs.agent)
+    assert (row["status"], row["policy"], row["agent_run_id"]) == ("pending", "approve", run_id)
+    assert sql("SELECT count(*) FROM findings_triage_history WHERE finding_id = %s", (fid,))[0][0] == before
+
+
+def test_a_test_run_may_use_only_its_drafts_allowlist(writes, runs, pg):
+    # the stored definition allows triage_finding (auto); the draft does not
+    runs.define(("search_files", "triage_finding"), {"triage_finding": "auto"})
+    run_id = runs.run(trigger_type="test", snapshot=draft(("search_files",), {}))
+    token = runs.token(run_id)
+    names = tool_names(post(writes, token, rpc("tools/list")))
+    assert "search_files" in names and "triage_finding" not in names
+    fid = pg.world.a.findings["vuln"]
+    arguments = {"finding_ids": [fid], "value": "needs_review", "explanation": "x"}
+    text, error = answer(post(writes, token, call("triage_finding", arguments)))
+    assert error and text == "Unknown tool: triage_finding"
+    assert actions_of(runs.agent) == []
+
+
+def test_a_test_run_is_not_held_by_its_stored_definitions_enabled_or_pause_but_by_the_global_pause(client, runs, pg):
+    runs.set_agent(enabled=False, paused_reason="breaker")
+    run_id = runs.run(trigger_type="test", snapshot=draft(("search_files",), {}))
+    token = runs.token(run_id)
+    assert post(client, token, rpc("tools/list")).status_code == 200
+    # an unsaved draft: no stored definition of its name
+    unsaved = runs.run(trigger_type="test", snapshot=draft(("search_files",), {}), agent=runs.agent + "-draft")
+    assert post(client, runs.token(unsaved), rpc("tools/list")).status_code == 200
+    sql("INSERT INTO agent_global_pause (id, paused, reason) VALUES (1, TRUE, 'outage')")
+    response = post(client, token, rpc("tools/list"))
+    assert response.status_code == 403 and response.json()["detail"] == "agents_paused"

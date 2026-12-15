@@ -71,6 +71,8 @@ ANY_PROJECT = {
     ("POST", "/agents/definitions/{name}/resume"),
     ("GET", "/agents/pause"),
     ("PUT", "/agents/pause"),
+    # the agent editor's preview counts files in every project where the caller holds files:View
+    ("POST", "/agents/file-trigger-preview"),
     ("POST", "/system/cleanup"),
     ("GET", "/system/health"),
     ("GET", "/system/upload-health"),
@@ -247,6 +249,9 @@ def test_data_wiping_and_account_routes_need_their_own_permissions():
         ("POST", "/agents/definitions/{name}/reset"),
         ("POST", "/agents/definitions/{name}/resume"),
         ("PUT", "/agents/pause"),
+        # the agent editor's test run (the agents service also checks what a start of the draft needs) and preview
+        ("POST", "/agents/test-runs"),
+        ("POST", "/agents/file-trigger-preview"),
     ):
         assert declared[write] == {Permission.SETTINGS_MANAGE}, write
     for write in (("PUT", "/system/alert-destinations/{purpose}"), ("DELETE", "/system/alert-destinations/{purpose}")):

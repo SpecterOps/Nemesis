@@ -39,11 +39,20 @@ The agents have three screens in the web interface. All of them need the LLM ser
 - its spend against its budget, or why the spend could not be read;
 - the write policy in effect (after the untrusted-read rule) and the permissions its writes need, read-only.
 
-With `settings:Manage` each card has **Edit**, an editor holding the definition as JSON (prompts, model, limits, budget, triggers, input and output): saving lists every problem the service found (a 422) and keeps what you typed. Naming or changing the `service_account` that triggered runs act as also needs `users:Manage`; the page shows the service's refusal. **Resume** clears a pause, **Reset to default** returns a built-in agent to its seed (which it follows again at every start), and **Delete** removes a UI-defined one (built-in agents can't be deleted: disable them). **New agent** starts a UI-defined one, which may use only the generic hooks.
+With `settings:Manage` each card has **Edit**, a form editor for the definition (**New agent** opens the same form):
+
+- **Agent, input and output, prompts**: name (new agents only), display name, description, model (empty: the deployment's default), input kind, input builder, output handler, system prompt and prompt template. Under the template the form lists the placeholders the chosen input kind fills and warns about any other. A UI-defined agent may pick only the generic hooks.
+- **Tools**: the tools of each MCP server, each marked R (reads) or W (writes), and the ones that return text taken from files marked "file content". Each write tool, and each tool the chosen output handler writes with, has a write policy (`auto`, `approve` or `deny`), and the form shows the effective policy next to it, e.g. `auto → approve (reads file content)`: an agent that receives file content keeps `auto` only for `tag_file` and `add_transform`. "Allow auto writes after reading file content" turns that rule off and asks you to confirm: it lets the agent write without approval after reading file content, so prompt injection in a file could make it write. The form computes the effective policy of unsaved edits with the same rule web-api applies; for an unchanged definition it shows the service's own answer.
+- **Triggers and service account**: add or remove a manual, finding or file trigger, each with its fields. A finding or file trigger needs a service account. A file trigger also needs at least one of mime types, extensions or tags and the input kind `object_id`, and shows "Would have matched N files in the last 7 days (M in the last 24 h), in this project" (nothing when the preview can't be had); each list holds at most 100 entries of 1 to 255 characters. The `action_decided` trigger is not built and not offered.
+- **Limits, budget and output schema**: the numbers, empty for the deployment's defaults, and the output schema as JSON (checked as you type).
+- **JSON** tab: every field of the definition as text, for the ones the form doesn't show (`temperature`, `max_output_tokens`, `chunking`, `run_permission`); switching between the tabs keeps everything.
+- **Test run**: enter a file object id (or the finding id, source or text the input kind takes) and the run starts once, as you, from the draft as it is in the editor, saved or not. Every write it makes waits for approval (`auto` becomes `approve`; a denied tool stays denied). The result links to the run on the agent runs page.
+
+Saving lists every problem the service found (a 422), under the field it names or at the top, and keeps what you entered. Naming or changing the `service_account` that triggered runs act as also needs `users:Manage`; the page shows the service's refusal. **Resume** clears a pause, **Reset to default** returns a built-in agent to its seed (which it follows again at every start), and **Delete** removes a UI-defined one (built-in agents can't be deleted: disable them). **New agent** starts a UI-defined one, which may use only the generic hooks.
 
 The global pause switch is on this page too. While every agent is paused a banner says which source paused them: the `AGENTS_PAUSED` setting, the switch (with who turned it on, when and why), or both. Only `settings:Manage` can turn the switch on or off, and turning it off doesn't lift the setting: while `AGENTS_PAUSED` is set the agents stay paused, and the banner says so.
 
-The page also has the LLM usage statistics for all LLM usage across Nemesis (with `system:Read`), and the chatbot's system prompt, which is still kept apart from the definitions: **Edit**, change it and **Save** (`settings:Manage`). The other agents' prompts are part of their definitions and are edited in the definition's JSON (`system_prompt`, `prompt_template`).
+The page also has the LLM usage statistics for all LLM usage across Nemesis (with `system:Read`), and the chatbot's system prompt, which is still kept apart from the definitions: **Edit**, change it and **Save** (`settings:Manage`). The other agents' prompts are part of their definitions and are edited in the definition's form (`system_prompt`, `prompt_template`).
 
 ![Nemesis Agents Configuration](./images/nemesis_agents_configuration.png)
 
@@ -108,6 +117,8 @@ tool is switched on there. In the table, "runs agents" is `assistants:RunAnalysi
 | `POST /agents/definitions/{name}/resume` | `settings:Manage` | Clear the agent's pause (after `AGENT_BREAKER_THRESHOLD` failed runs in a row, or a spent budget); its count of failed runs starts again from here |
 | `GET /agents/pause` / `PUT /agents/pause` (`{"paused": true, "reason": "..."}`) | runs agents, or `settings:Manage` / `settings:Manage` | The global pause switch, shared by every replica of the agents service |
 | `POST /agents/{name}/runs` | runs agents; in the run's project, the agent's `run_permission` and the permissions its writes need | Start a run as the caller (below) |
+| `POST /agents/test-runs` | `settings:Manage`; in the run's project, what a start of the draft needs | Run an editor's draft once, unsaved, with no write running without approval ([Test runs](#test-runs)) |
+| `POST /agents/file-trigger-preview` | `settings:Manage` | How many files a file trigger would have matched in the last 24 hours and 7 days ([Triggers](#triggers)) |
 | `GET /agent-runs` (filters `agent`, `status`, `object_id`, `finding_id`, `batch_id`; `limit`, `offset`), `GET /agent-runs/{id}` | runs agents | The runs the caller may see (below); the list leaves out each run's snapshot, input, output and tool calls, which its detail has |
 | `POST /agent-runs/{id}/cancel`, `POST /agent-runs/{id}/rerun` | runs agents, sight of the run, and the agent's `run_permission` in the run's project (a re-run also the permissions its writes need) | Cancel a queued or running run (409 once it ended), or start it again as a new run with the same input, file, finding and project, acting as the person re-running it |
 | `POST /agents/{name}/batches` (`dry_run` for the preview) | runs agents; in the batch's project, the agent's `run_permission`, the permissions its writes need, and `files:View` or `findings:View` | Run the agent on every file or finding of the project that a selection matches ([Batches](#batches)) |
@@ -169,6 +180,41 @@ none).
 **Resuming a paused agent.** An agent the breaker or a spent budget paused stays paused, with the reason shown, until
 someone with `settings:Manage` resumes it. Resuming a spent agent before its budget period has turned over pauses it
 again at its next run.
+
+#### Test runs
+
+`POST /agents/test-runs` runs a draft definition once, as the person editing it, without saving it. The body is
+`{"definition": {...}, "input": {...}, "project": "<project id>", "wait_seconds": ...}`: the definition as the editor
+would save it, the input its `input_kind` takes (as for a start), and optionally the project to work in (for a file or
+finding input it must be that item's project, else 422; without it, the working project as for a start).
+
+- **Checked as a save, refused as a start.** The draft must pass every check saving it would (422 with every
+  `problem`; a draft named like a built-in agent is checked as that built-in). The caller needs `settings:Manage`,
+  and in the run's project what a start of the draft needs: its `run_permission`, the permissions its output
+  handler's writes need (403), `files:View` or `findings:View` for the item (404), and the AI assistants switched on
+  (403). The global pause refuses it (409).
+- **As the agent would run, but no write runs without a person.** Each write tool in the draft's allowlist and each
+  tool its output handler writes with keeps the draft's policy, except that `auto` becomes `approve`: `approve` stays,
+  and `deny` (or no policy) stays `deny`, so the tool is not offered and a call to it is refused, as for the saved
+  agent. Its writes appear in the approval queue as the agent's, under the draft's name and the test run's id. Tools outside the draft's allowlist are refused
+  as for any run. web-api takes a test run's tools and policy from the draft stored on the run, never from a saved
+  definition of the same name.
+- **Uploads fail.** An upload (`add_transform` with `upload`) needs `auto`, so a test run can't make one: a
+  transform output longer than the MCP server's inline limit (16,000 characters) fails the run as `tool`; its output
+  stays on the run.
+- **An ordinary run otherwise.** It is an `agent_runs` row with `trigger_type` `test`, `started_by` the caller, the
+  draft (with those policies) as its snapshot, one attempt, the draft's limits, at a person's priority, and appears in
+  the runs list like any other run. It runs under the draft's name, saved or not: the saved definition of that name
+  being disabled, paused or at its `max_concurrent_runs` does not hold it; the global pause, `AGENTS_MAX_CONCURRENT_RUNS`
+  and, with one LiteLLM key, the draft's budget against the spend recorded under that name do.
+- **It counts toward nothing of the saved agent but its spend.** A test run doesn't keep a trigger from starting a
+  run on the same file or finding, takes none of `max_runs_per_hour`, never trips the breaker, is not counted in the
+  agents page's failure rate, is not "already done" for a batch, and its failure or cancel runs no handler (a failed
+  test run of the finding validator writes no `not_triaged` row, a cancelled one hands back no alert). Its spend is
+  recorded under the draft's name and counts toward the saved agent's budget; with per-agent LiteLLM keys it uses that
+  agent's key, and sets the key's budget to the draft's while it runs (the saved agent's next run sets it back; an
+  unsaved draft gets a key of its own name), and a budget refusal pauses the saved agent of that name as any run's
+  would. It can be cancelled, by its snapshot's `run_permission`, but not re-run (409: start a new test run).
 
 ### Agents starting agents
 
@@ -439,7 +485,7 @@ accounts still have, logging each by its token id ([Authentication](authenticati
 
 An enabled, unpaused agent with a `finding` trigger gets a run for each finding that matches the trigger's
 `categories`, `min_severity` and `untriaged_only` (never triaged), unless it has had a run for that finding before
-(of any kind, a manual, rerun or batch run too, and whatever became of it: a failed or cancelled run stays so until a
+(of any kind, a manual, rerun or batch run too, but not a [test run](#test-runs), and whatever became of it: a failed or cancelled run stays so until a
 person re-runs it) or created the finding itself. Each run
 is queued at trigger priority, acts as the definition's service account, and works in the finding's project.
 
@@ -461,6 +507,36 @@ whose service account does not exist, is disabled, is not a service account, or 
 project where the AI assistants are on starts nothing, and the agents page says why (as it does for a disabled or
 paused agent and the global pause).
 
+An enabled, unpaused agent with a `file` trigger gets a run for each file that matches the trigger, as its service
+account, in the file's project, at trigger priority, with `{"object_id": ...}` as input (`trigger_key`
+`file:<object_id>`):
+
+- **Filters:** `mime_types` (any case), `extensions` (with or without the dot, any case) and `tags` (any of them):
+  every list given must match. `has_findings` (`true` or `false`; unset: either) asks whether the file has findings,
+  not counting the agent's own.
+- **Guardrails, on save (422):** at least one of `mime_types`, `extensions` and `tags` (`has_findings` alone would
+  match nearly every file), a `service_account`, and `input_kind` `object_id`.
+- **After the enrichment.** A file is considered once its enrichment has finished: a workflow of it completed, none
+  is scheduled or running, and the last ended at least 30 seconds ago (document conversion records its own workflow
+  shortly after enrichment). A file whose enrichment failed or timed out gets no run.
+- **No backlog.** Only files that arrived after the trigger was added, its filters last changed or the agent was last
+  enabled again (the definition's `file_trigger_since`, kept by the database) get runs; files from before, or from
+  while the agent was disabled, are not caught up. Run a [batch](#batches) for those. A paused agent (breaker,
+  budget, the global pause) catches up when resumed.
+- **Once per file**, as for findings: no run if the agent has had any run on the file before (a manual, rerun or
+  batch run too; test runs don't count). An agent's own outputs don't start it: its transforms and findings are not
+  files, and `has_findings` ignores its own findings. A tag it adds can't be told from a person's, so an agent that
+  tags files should not filter on that tag.
+- **Where:** as for findings, only projects where the AI assistants are on and the service account holds the agent's
+  `run_permission`, the permissions its writes need and `files:View`. The `max_concurrent_runs` and
+  `max_runs_per_hour` limits apply, oldest files first.
+
+`POST /agents/file-trigger-preview` (`{"trigger": {"extensions": ["docx"], ...}, "agent": "<name>"}`;
+`settings:Manage`) answers how many files the trigger would have matched (`last_24h`, `last_7d`, `projects`): files
+that arrived in that window and finished their enrichment, in the projects the request reaches where the caller holds
+`files:View` (from the web interface, the active project). The runs act as the service account, which may reach other
+projects. `agent`, when given, leaves out that agent's findings for `has_findings`.
+
 **Projects that end.** A project that is closed takes no new run or batch. When a project's data is deleted, its
 queued and running runs and its running batches are cancelled first (no alert is handed back for a cancelled triage),
 and its runs and batches are deleted with the rest of its data ([Housekeeping](housekeeping.md)).
@@ -473,6 +549,8 @@ was down are picked up when it returns.
 ### Not built yet
 
 Two pieces of the agents design are left for later. Notes for whoever builds them:
+
+A definition listing the `action_decided` trigger can't be saved (422: "not built yet"), nor test-run.
 
 - **Follow-up runs after a decision (`action_decided` trigger).** A write an agent queues for approval runs when a
   person approves it, but the agent never learns the outcome, so an agent can't do multi-step work with an approval
@@ -542,8 +620,9 @@ What the role may do (`infra/postgres/01-schema.sql`, "THE AGENTS SERVICE"):
 - **The agents' own tables** (`agent_definitions`, `agent_runs`, `agent_batches`, `agent_spend`,
   `agent_global_pause`, `agent_prompts`): everything.
 - **Read** what the dispatcher, the input builders, the access check before them and the triage consensus read:
-  projects, files (`files_enriched`), their `transforms`, findings and their triage history, and of the MCP actions
-  only whether an action was an agent's. It reads these in every project: a run's principal is checked before
+  projects, files (`files_enriched`), their `transforms`, findings and their triage history, of the MCP actions
+  only whether an action was an agent's, and of the enrichment `workflows` only a file's id, status, start and run
+  time (when its enrichment finished, for the file trigger). It reads these in every project: a run's principal is checked before
   anything is read for it (enabled, the AI assistants on in the run's project, holding what the agent needs there),
   and the dispatcher queues runs only where that check would pass. Row-level security still applies to it: it has
   read policies on these tables only, not `BYPASSRLS`.

@@ -7,6 +7,7 @@ The Dapr pub/sub subscriptions only wake the dispatcher: a lost event delays a r
 """
 
 import asyncio
+import re
 import time
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -17,7 +18,7 @@ from uuid import UUID
 import asyncpg
 import psycopg
 import structlog
-from agents import batches, control, definitions, expunge, hooks, limits, runs, wakeup
+from agents import batches, control, definitions, dispatcher, expunge, hooks, limits, runs, wakeup
 from agents.database import agents_connection_str
 from agents.helpers import get_litellm_token
 from agents.keys import AgentKeys, DaprKeyStore, KeyMode, key_mode
@@ -28,8 +29,8 @@ from agents.runtime import Runtime, build_runtime
 from agents.settings import LlmSettings, PhoenixSettings, RuntimeSettings, Settings, TaskSettings, get_settings
 from agents.task_io import get_storage
 from agents.worker import connect_with
-from common.auth.access import tool_off_in
-from common.auth.deps import Authenticator, bind_caller, internal, public, require, require_any
+from common.auth.access import switched_on_psycopg, tool_off_in
+from common.auth.deps import Authenticator, any_project, bind_caller, internal, public, require, require_any
 from common.auth.permissions import Permission
 from common.auth.principal import Principal
 from common.auth.tokens import AGENTS_AUDIENCE, TokenKind
@@ -38,11 +39,11 @@ from common.env_hints import warn_unknown_env
 from common.helpers import as_uuid
 from common.queues import ALERTING_FINDING_ALERT_TOPIC, MCP_ACTION_DECIDED_TOPIC, WORKFLOW_MONITOR_COMPLETED_TOPIC
 from common.settings import load_settings
-from common.workspaces import CONNECTORS
+from common.workspaces import ASSISTANTS, CONNECTORS
 from dapr.ext.fastapi import DaprApp
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .logger import configure_logging
 
@@ -740,6 +741,149 @@ async def start_agent_run(name: str, request: StartRunRequest, http: Request, pr
     return {"run_id": str(run_id), "status": runs.QUEUED, "done": False}
 
 
+# --- test runs and the file trigger's preview (the agent editor, settings:Manage) ---
+
+
+class DraftRunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    definition: dict[str, Any]  # the draft, as the editor would save it (saved or not)
+    input: dict[str, Any] = Field(default_factory=dict)  # what its input_kind takes, as for a start
+    # The project to work in when the input names no file or finding (default: the working project); with a file or
+    # finding, it must be that item's project
+    project: UUID | None = None
+    wait_seconds: float | None = Field(default=None, ge=0, le=control.MAX_WAIT_SECONDS)
+
+
+async def _draft(body: dict[str, Any]) -> definitions.AgentDefinition | JSONResponse:
+    """BODY (an editor's draft) checked as saving it would be: as a built-in one when the stored row of its name is
+    built in, else as a UI-defined one. The 422 answer with every problem otherwise."""
+    name = body.get("name")
+    builtin = False
+    if isinstance(name, str) and re.fullmatch(definitions.NAME_PATTERN, name):
+        async with _connect() as conn:
+            stored = await definitions.load_row(conn, name)
+        builtin = bool(stored and stored["builtin"])
+    try:
+        return control.editor_definition(body, builtin=builtin)
+    except definitions.DefinitionError as e:
+        return _problems(e)
+
+
+async def _test_run_target(
+    defn: definitions.AgentDefinition, raw: Any, project: UUID | None, principal: Principal
+) -> tuple[control.RunInput, UUID]:
+    """_run_target for a test run: PROJECT, when given, is the project to work in (404 unless the caller reaches it)
+    and must be the project of the file or finding the input names (422)."""
+    if project is not None and not principal.reaches(project):
+        raise HTTPException(status_code=404, detail=f"Project {project} not found")
+    if project is None:
+        return await _run_target(defn, raw, principal)
+    try:
+        run_input = control.parse_run_input(defn, raw, _max_text_bytes())
+    except control.RunInputError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    if run_input.object_id is None and run_input.finding_id is None:
+        return run_input, project
+    run_input, item_project = await _run_target(defn, raw, principal)
+    if item_project != project:
+        raise HTTPException(status_code=422, detail="The input's file or finding is in another project than `project`")
+    return run_input, project
+
+
+@app.post("/agents/test-runs", status_code=201)
+async def start_test_run(request: DraftRunRequest, principal: Principal = ManagesSettings):
+    """Run an editor's draft definition once (saved or not; it is not saved), acting as the caller, as the agent
+    would run except that no write runs without a person's approval: each write tool of its allowlist and of its output
+    handler keeps the draft's policy, `auto` becoming `approve` (`deny` stays: not offered, refused).
+    The run is an ordinary agent_runs row: trigger_type `test`, the draft (with those policies) as its snapshot, under
+    the draft's name, one attempt, the draft's limits. It counts toward no trigger's dedupe, no hourly allowance and
+    no breaker; its spend is recorded under the draft's name.
+
+    Needs settings:Manage, and in the run's project what a start of the draft needs: its run_permission and the
+    permissions its output handler's writes need (403, naming them), the AI assistants switched on (403), and
+    files:View or findings:View to open the file or finding the input names (404 otherwise, as for a start). 422 with
+    every problem for a draft that couldn't be saved, or for an input its input_kind doesn't take; 409 while every
+    agent is paused. With wait_seconds (at most 60), the answer waits for the run to end and carries its output."""
+    draft = await _draft(request.definition)
+    if isinstance(draft, JSONResponse):
+        return draft
+    run_input, project_id = await _test_run_target(draft, request.input, request.project, principal)
+    refusal = control.run_refusal(draft, principal, project_id)
+    if refusal is not None:
+        raise HTTPException(status_code=403, detail=refusal)
+    rt = _runtime()
+    async with _connect() as conn:
+        if not await switched_on_psycopg(conn, ASSISTANTS.name, project_id):
+            raise HTTPException(status_code=403, detail="The AI assistants are switched off in the project")
+        paused = (await limits.global_pause(conn, rt.settings)).describe()
+        if paused is not None:
+            raise HTTPException(status_code=409, detail=paused)
+        snapshot = definitions.for_test_run(draft)
+        created = await runs.create_run(
+            conn,
+            snapshot,
+            rt.settings,
+            started_by=principal.username,
+            principal_user_id=principal.user_id,
+            token_project_ids=principal.token_project_ids,
+            project_id=project_id,
+            input=run_input.input,
+            object_id=run_input.object_id,
+            finding_id=run_input.finding_id,
+            trigger_type=runs.TEST,
+            priority=runs.PRIORITY_PERSON,
+            max_attempts=1,
+        )
+    logger.info("Agent test run queued", agent=draft.name, run_id=created.run_id, user_id=principal.user_id)
+    answer: dict[str, Any] = {
+        "run_id": str(created.run_id),
+        "status": runs.QUEUED,
+        "done": False,
+        "agent_name": draft.name,
+        "trigger_type": runs.TEST,
+        "project_id": str(project_id),
+        "write_policy": dict(snapshot.write_policy),
+    }
+    if request.wait_seconds:
+        answer.update(await _wait_for(created.run_id, principal, request.wait_seconds))
+    return answer
+
+
+class FileTriggerPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    trigger: dict[str, Any]  # a file trigger: mime_types, extensions, tags, has_findings (type optional)
+    agent: str | None = Field(default=None, max_length=64)  # the agent's name: its own findings don't count
+
+
+@app.post("/agents/file-trigger-preview")
+@any_project
+async def file_trigger_preview(request: FileTriggerPreviewRequest, principal: Principal = ManagesSettings):
+    """How many files a file trigger would have matched: those that arrived in the last 24 hours and 7 days and whose
+    enrichment has finished, in every project the request reaches where the caller holds files:View (web-api's token
+    for the call is limited to the caller's active project when one is selected; none is required). The trigger's runs act as its service account, so the projects it reaches can
+    differ. 422 with every problem for a trigger that couldn't be saved (at least one of mime_types, extensions and
+    tags)."""
+    try:
+        trigger = definitions.FileTrigger.model_validate({"type": "file", **request.trigger})
+    except ValidationError as e:
+        problems = [f"trigger.{'.'.join(str(p) for p in err['loc'])}: {err['msg']}" for err in e.errors()]
+        return _problems(definitions.DefinitionError(problems))
+    problems = definitions.file_trigger_problems(trigger)
+    if problems:
+        return _problems(definitions.DefinitionError(problems))
+    projects = list(principal.projects_with(Permission.FILES_VIEW))
+    async with _connect() as conn:
+        last_day, last_week = await dispatcher.preview_file_trigger(conn, trigger, projects, request.agent)
+    return {
+        "last_24h": last_day,
+        "last_7d": last_week,
+        "projects": len(projects),
+        "trigger": trigger.model_dump(mode="json"),
+    }
+
+
 @app.get("/agents/available")
 async def list_available_agents(principal: Principal = RunsAgents):
     """The enabled agents a run can be started of (web-api's `agents` reference topic for run_agent): each one's name,
@@ -823,7 +967,8 @@ async def cancel_agent_run(run_id: UUID, principal: Principal = RunsAgents):
     409 when it has already ended."""
     async with _connect() as conn:
         row = await _seen_run(conn, run_id, principal)
-        defn = await definitions.load(conn, row["agent_name"])
+        # A test run's agent is its draft (its snapshot), not the stored definition of the same name
+        defn = None if row["trigger_type"] == runs.TEST else await definitions.load(conn, row["agent_name"])
         permission = defn.run_permission if defn else row["definition_snapshot"].get("run_permission")
         if not control.may_cancel(principal, row["project_id"], permission):
             raise HTTPException(
@@ -843,9 +988,13 @@ async def rerun_agent_run(run_id: UUID, principal: Principal = RunsAgents):
     """Start a run the caller can see again, as a new run with the same input, file, finding and project, acting as the
     caller (the re-runner) with the agent's current definition. Checked as a start: the agent's run_permission and the
     permissions its writes need (403), not disabled or paused (409). 404 when the run can't be seen or its agent is
-    gone."""
+    gone; 409 for a test run (it ran an editor's draft)."""
     async with _connect() as conn:
         row = await _seen_run(conn, run_id, principal)
+    if row["trigger_type"] == runs.TEST:
+        raise HTTPException(
+            status_code=409, detail="A test run is not re-run: start a new test run from the agent's editor"
+        )
     defn = await _definition(row["agent_name"])
     _check_start(defn, principal, row["project_id"])
     async with _connect() as conn:
@@ -853,6 +1002,8 @@ async def rerun_agent_run(run_id: UUID, principal: Principal = RunsAgents):
             created = await runs.rerun(conn, run_id, principal, _runtime().settings)
         except definitions.DefinitionNotFound as e:
             raise HTTPException(status_code=404, detail=f"No agent named {row['agent_name']}") from e
+        except runs.NotRerunnable as e:
+            raise HTTPException(status_code=409, detail=str(e)) from e
     if created is None:
         raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
     logger.info("Agent run re-run", run_id=created.run_id, rerun_of=run_id, agent=defn.name, user_id=principal.user_id)

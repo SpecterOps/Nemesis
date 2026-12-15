@@ -491,6 +491,10 @@ CREATE TABLE IF NOT EXISTS agent_definitions (
     limits JSONB NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(limits) = 'object'),
     -- {max_budget, budget_duration}; what is left out takes the runtime's defaults
     budget JSONB NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(budget) = 'object'),
+    -- When the definition's `file` trigger was added, its filters last changed or the agent was last enabled (NULL:
+    -- no file trigger). Only files that arrived since take runs of it: no backlog. Kept by the
+    -- agent_definitions_file_trigger_since trigger below, never written by the runtime
+    file_trigger_since TIMESTAMP WITH TIME ZONE,
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_by VARCHAR(255)  -- the last editor's username; NULL: never edited (reset to default clears it)
@@ -961,6 +965,36 @@ CREATE OR REPLACE TRIGGER update_agent_definitions_updated_at
     BEFORE UPDATE ON agent_definitions
     FOR EACH ROW
     EXECUTE FUNCTION update_updated_at_column();
+
+-- agent_definitions.file_trigger_since: now when a `file` trigger is added, its filters change (the trigger's JSON
+-- differs) or the agent is enabled again; NULL without one; otherwise kept. Whatever a write puts there is replaced,
+-- so the dispatcher's "no backlog" rule can't be moved back by an edit
+CREATE OR REPLACE FUNCTION agent_definitions_file_trigger_since() RETURNS TRIGGER AS $$
+DECLARE
+    new_trigger jsonb := jsonb_path_query_first(NEW.triggers, '$[*] ? (@.type == "file")');
+    old_trigger jsonb;
+BEGIN
+    IF new_trigger IS NULL THEN
+        NEW.file_trigger_since := NULL;
+        RETURN NEW;
+    END IF;
+    IF TG_OP = 'UPDATE' THEN
+        old_trigger := jsonb_path_query_first(OLD.triggers, '$[*] ? (@.type == "file")');
+        IF old_trigger IS NOT DISTINCT FROM new_trigger AND OLD.file_trigger_since IS NOT NULL
+           AND (OLD.enabled OR NOT NEW.enabled) THEN
+            NEW.file_trigger_since := OLD.file_trigger_since;
+            RETURN NEW;
+        END IF;
+    END IF;
+    NEW.file_trigger_since := CURRENT_TIMESTAMP;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE TRIGGER agent_definitions_file_trigger_since
+    BEFORE INSERT OR UPDATE ON agent_definitions
+    FOR EACH ROW
+    EXECUTE FUNCTION agent_definitions_file_trigger_since();
 
 CREATE OR REPLACE TRIGGER update_symbol_stores_updated_at
     BEFORE UPDATE ON symbol_stores
@@ -2366,7 +2400,8 @@ END
 $$;
 
 -- Claims the alert held for finding FID's LLM triage when it is still owed (its triage run was cancelled) and returns
--- the finding: it has never been triaged, no triage run of it is queued or running, its project's alerts may go out,
+-- the finding: it has never been triaged, no triage run of it is queued or running (an editor's test run doesn't
+-- count: it triages nothing without a person's approval), its project's alerts may go out,
 -- its category is not one of EXCLUDED_CATEGORIES (those LLM triage never takes: they were alerted at once), and the
 -- released alert has not been claimed yet (findings.triage_release_alerted_at). Each finding is claimed once, by one
 -- caller: the row is locked by the UPDATE and a concurrent caller finds the column set. No row otherwise, and nothing
@@ -2387,7 +2422,8 @@ BEGIN
               AND NOT (f.category::text = ANY (COALESCE(excluded_categories, '{}'::text[])))
               AND NOT EXISTS (SELECT 1 FROM findings_triage_history h WHERE h.finding_id = f.finding_id)
               AND NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r.finding_id = f.finding_id
-                              AND r.status IN ('queued', 'running') AND r.definition_snapshot->>'output_handler' = 'triage')
+                              AND r.status IN ('queued', 'running') AND r.definition_snapshot->>'output_handler' = 'triage'
+                              AND r.trigger_type <> 'test')
               AND alerting.alerts_on(f.project_id)
             RETURNING f.finding_id, f.finding_name, f.category, f.severity, f.origin_name, f.raw_data, f.object_id,
                       f.file_path, f.project_id)
@@ -2485,12 +2521,14 @@ $$;
 -- What it reads of the rest. Of mcp_actions, whether a triage entry's action was an agent's (the consensus)
 GRANT SELECT ON projects, files_enriched, findings, findings_triage_history, transforms TO nemesis_agents;
 GRANT SELECT (id, agent_name) ON mcp_actions TO nemesis_agents;
+-- Of the enrichment workflows, whether a file's enrichment has finished and when (the dispatcher's `file` trigger)
+GRANT SELECT (object_id, status, start_time, runtime_seconds) ON workflows TO nemesis_agents;
 DO $$
 DECLARE
     t regclass;
 BEGIN
     FOREACH t IN ARRAY ARRAY[
-        'projects', 'files_enriched', 'findings', 'findings_triage_history', 'transforms', 'mcp_actions'
+        'projects', 'files_enriched', 'findings', 'findings_triage_history', 'transforms', 'mcp_actions', 'workflows'
     ]::regclass[]
     LOOP
         EXECUTE format('DROP POLICY IF EXISTS agents_service ON %s', t);
@@ -2518,7 +2556,8 @@ GRANT USAGE ON SCHEMA agents TO nemesis_agents;
 -- the finding of RUN_ID, a triage run that ended failed (or refused for budget), so that alerting, which holds the
 -- finding's alert until its triage entry, sends it. It can't go through triage_finding: web-api takes a run's token
 -- only while the run is running, and the run often failed because it couldn't call tools. Written only when the run
--- exists, its definition snapshot's output_handler is `triage`, it has a finding, and neither this function nor one
+-- exists, is not a test run (an editor's draft: it writes nothing without a person's approval), its definition
+-- snapshot's output_handler is `triage`, it has a finding, and neither this function nor one
 -- of the run's MCP actions has written a triage entry of that finding yet; under the username the run's other
 -- entries take (a triggered run's: its service account, `triage-agent` when it names none; else whoever started it),
 -- automated, confidence 0, EXPLANATION cut to the column. Returns the entry's id, or NULL when nothing was written.
@@ -2533,6 +2572,7 @@ BEGIN
     WHERE a.id = record_triage_failure.run_id
       AND a.status IN ('failed', 'budget_exceeded')
       AND a.definition_snapshot->>'output_handler' = 'triage'
+      AND a.trigger_type <> 'test'
       AND a.finding_id IS NOT NULL
       AND a.triage_failure_id IS NULL
     FOR UPDATE;

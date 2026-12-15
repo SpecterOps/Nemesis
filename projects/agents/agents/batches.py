@@ -13,7 +13,7 @@
   that the starter may run the agent and open its items there (files:View or findings:View); the selection is one
   query over that project's items only. Explicit ids outside it, or that don't exist, are left out and only counted
   (`not_visible`).
-- **Preview and create** count with the same statement: items with a `succeeded` run of this agent are skipped
+- **Preview and create** count with the same statement: items with a `succeeded` run of this agent (not a test run) are skipped
   unless `rerun`. Create refuses above AGENT_MAX_BATCH_SIZE (BatchTooLarge) and with nothing to run (NothingToRun),
   and otherwise writes the batch and its runs in one transaction: `trigger_type` batch, `trigger_key`
   `batch:<batch id>:<item id>` (unique per agent by the schema's index, so an item appears once in a batch), batch
@@ -165,7 +165,8 @@ _FILES: LiteralString = """
       AND (%(has_findings)s::boolean IS NULL OR (e.findings_total > 0) = %(has_findings)s)
 """
 _FILE_DONE: LiteralString = """EXISTS (
-    SELECT 1 FROM agent_runs d WHERE d.agent_name = %(agent)s AND d.object_id = e.object_id AND d.status = 'succeeded')"""
+    SELECT 1 FROM agent_runs d WHERE d.agent_name = %(agent)s AND d.object_id = e.object_id AND d.status = 'succeeded'
+      AND d.trigger_type <> 'test')"""
 
 _FINDINGS: LiteralString = (
     """
@@ -178,7 +179,8 @@ _FINDINGS: LiteralString = (
     + FINDING_FILTER
 )
 _FINDING_DONE: LiteralString = """EXISTS (
-    SELECT 1 FROM agent_runs d WHERE d.agent_name = %(agent)s AND d.finding_id = f.finding_id AND d.status = 'succeeded')"""
+    SELECT 1 FROM agent_runs d WHERE d.agent_name = %(agent)s AND d.finding_id = f.finding_id AND d.status = 'succeeded'
+      AND d.trigger_type <> 'test')"""
 
 _COUNT_FILES: LiteralString = (
     "SELECT count(*), count(*) FILTER (WHERE done) FROM (SELECT "  # noqa: S608  # LiteralString parts

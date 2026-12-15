@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Settings > Agents: a form editor for agent definitions (tools with read/write marks and the effective write policy, triggers with file trigger checks and a match preview, limits, output schema) with the JSON as an advanced tab, and a test run of the draft that runs no write without approval
+- Agent test runs: `POST /agents/test-runs` runs a draft definition once, unsaved, as the editor (`settings:Manage` plus what a start of the draft needs), as the agent would run except that no write runs without approval (`auto` becomes `approve`, `deny` stays); a test run (`trigger_type` `test`) counts toward no trigger dedupe, hourly cap, breaker or failure rate, and its spend counts under the agent's name ([docs](docs/agents.md#test-runs))
+- Agents' `file` trigger: one run per file that matches its `mime_types`, `extensions` or `tags` (one is required) and `has_findings`, after the file's enrichment finished, as the service account, only for files that arrived since the trigger was added, changed or the agent enabled again (new nullable column `agent_definitions.file_trigger_since`); `POST /agents/file-trigger-preview` counts what it would have matched in the last 24 hours and 7 days ([docs](docs/agents.md#triggers))
 - MCP Actions page shows the agent run's tool calls ("What the agent did") in the details of an action an agent queued
 - CLI is a pip package, `specterops-nemesis` (Python 3.13+), with one `nemesis` command
 - `nemesis start/stop/clean/status/logs` replace `tools/nemesis-ctl.sh`, with `--wait` and CPU-sized file-enrichment replicas
@@ -94,6 +97,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Agent definitions with the `action_decided` trigger are refused on save (422, "not built yet"); the trigger never started runs ([docs](docs/agents.md#not-built-yet))
 - The Dashboard is every user's landing page: it always shows the active project's phase and dates, and each other part (files, findings, workflows, queues) only with its permission, and the MCP Actions entry in the navigation counts the actions waiting; `GET /api/reports/dashboard-stats` answers with `files:List` or `findings:List`
 - The default token limit of one agent run is 300,000 (`AGENT_MAX_TOTAL_TOKENS`, was 1,000,000); set it in `[llm] agent_max_total_tokens` or per agent with `limits.max_total_tokens`
 - The web interface explains errors in plain words, with the underlying error under **Details**, and logs them to the browser console; web-api logs failed AI and decompiler requests. A failed download, AI action or decompilation can be dismissed

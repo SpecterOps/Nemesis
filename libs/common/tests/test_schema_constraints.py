@@ -310,6 +310,7 @@ def test_the_agents_role_is_granted_only_its_tables_its_reads_and_its_functions(
         "USAGE ON SEQUENCE agent_spend_id_seq",
         "SELECT ON projects, files_enriched, findings, findings_triage_history, transforms",
         "SELECT (id, agent_name) ON mcp_actions",
+        "SELECT (object_id, status, start_time, runtime_seconds) ON workflows",
         "SELECT (id, username, kind, disabled, password_must_change) ON auth.users",
         (
             "SELECT ON auth.roles, auth.effective_system_grants, auth.user_permissions, auth.project_access, "

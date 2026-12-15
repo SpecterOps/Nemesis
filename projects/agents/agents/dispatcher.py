@@ -1,16 +1,16 @@
 """The dispatcher (plan §7): triggers -> queued runs. Postgres state is the source of truth; pub/sub events and a 30 second
 timer only decide when to look.
 
-`dispatch_once()` makes one pass. For each enabled, unpaused definition with a `finding` trigger, one SQL statement
+`dispatch_once()` makes one pass. For each enabled, unpaused definition with a `finding` or `file` trigger, one SQL statement
 selects the findings that match the trigger and have no run of this agent yet, and a run is queued for each (priority
 1, `started_by = 'trigger'`, acting as the definition's service account, in the finding's project):
 
 - the trigger's `categories`, `min_severity` and `untriaged_only` (never triaged: no `triage_id` and no triage history
   entry, the rule of the Hasura subscription it replaces), oldest finding first;
 - no `agent_runs` row of this agent for the finding (its `finding_id`: a run of any trigger type, a manual, rerun or
-  batch run too) and none with `trigger_key = 'finding:<id>'`, whatever became of it (layer 4 of §6: a failed or
-  cancelled run stays so until a person re-runs it); the unique index on the trigger key backs this when two replicas
-  pass at once;
+  batch run too, but not a test run of an editor's draft) and none with `trigger_key = 'finding:<id>'`, whatever
+  became of it (layer 4 of §6: a failed or cancelled run stays so until a person re-runs it); the unique index on the
+  trigger key backs this when two replicas pass at once;
 - not a finding this agent created (`origin_name = 'agent:<name>'`);
 - only findings in projects where the run would pass its access check (run_access): the AI assistants are switched
   on for the deployment and in the project, and the service account holds there, now, the definition's
@@ -21,6 +21,21 @@ selects the findings that match the trigger and have no run of this agent yet, a
   its hourly allowance under `max_runs_per_hour` (limits.hourly_allowance). A run that ends wakes the dispatcher, so
   the next ones follow at once.
 
+For a definition with a `file` trigger, likewise one run per file (`trigger_key = 'file:<object_id>'`, input
+`{"object_id": ...}`, priority 1, as the service account, in the file's project), for each file that:
+
+- matches the trigger's `mime_types` (any case), `extensions` (with or without the dot, any case) and `tags` (any of
+  them), each list given, and `has_findings` (findings this agent made itself don't count);
+- arrived (`files_enriched.created_at`) at or after the definition's `file_trigger_since`, which the schema sets when
+  the trigger is added, its filters change or the agent is enabled again: no backlog;
+- has finished its enrichment: a workflow `COMPLETED`, none scheduled or running, the last one ended at least
+  FILE_SETTLE_SECONDS ago (a file whose enrichment failed or timed out takes no run);
+- has no run of this agent yet (its `object_id`, of any trigger type but `test`, or the trigger key);
+- is in a project where the run would pass its access check, as above with files:View for findings:View.
+
+An agent's own outputs can't start it: its transforms and findings are not files, and has_findings skips its own
+findings.
+
 An agent whose service account is missing, disabled or not a service account starts nothing; so does a
 disabled or paused agent and the global pause (the AGENTS_PAUSED setting or the switch, read at each pass). `dispatch_status(name)` says why, for the agents page (step 4).
 
@@ -28,7 +43,8 @@ Wake-ups: `Dispatcher.wake()` runs a pass now (thread-safe); the loop also passe
 the pub/sub topics (`on_finding_alert`, `on_workflow_completed`, `on_mcp_action_decided`, `on_run_request`) only call
 `wake()`: a lost event delays a run and never loses it. main.py registers them with Dapr.
 
-Only the `manual` and `finding` triggers are handled here; `file` and `action_decided` come with their phases.
+The `manual`, `finding` and `file` triggers are handled here; `action_decided` is not built yet (no definition with it
+can be saved: definitions.NOT_BUILT_TRIGGERS).
 """
 
 import asyncio
@@ -39,7 +55,7 @@ from uuid import UUID
 
 import structlog
 from agents import limits, runs, wakeup
-from agents.definitions import AgentDefinition, DefinitionError, FindingTrigger, effective_limits, load
+from agents.definitions import AgentDefinition, DefinitionError, FileTrigger, FindingTrigger, effective_limits, load
 from agents.run_access import required_permissions
 from agents.settings import RuntimeSettings
 from agents.worker import Connect
@@ -98,13 +114,76 @@ _MATCHING_FINDINGS: LiteralString = (
       AND f.origin_name <> 'agent:' || %(agent)s
       AND NOT EXISTS (
           SELECT 1 FROM agent_runs r
-          WHERE r.agent_name = %(agent)s
+          WHERE r.agent_name = %(agent)s AND r.trigger_type <> 'test'
             AND (r.finding_id = f.finding_id OR r.trigger_key = 'finding:' || f.finding_id)
       )
     ORDER BY f.finding_id
     LIMIT %(limit)s
 """
 )
+
+# A file's enrichment counts as finished once none of its workflows is scheduled or running and one completed, at
+# least this long ago: document conversion registers its own workflow shortly after the enrichment workflow ends, and
+# the file's text comes from it
+FILE_SETTLE_SECONDS = 30
+
+# What a file trigger's `mime_types`, `extensions`, `tags` and `has_findings` mean, for the file `e` (batches.py selects
+# files with the same words). has_findings counts no finding the agent %(agent)s made itself (NULL: any finding)
+FILE_FILTER: LiteralString = """
+      (cardinality(%(extensions)s::text[]) = 0 OR lower(ltrim(e.extension, '.')) = ANY (%(extensions)s::text[]))
+      AND (cardinality(%(mime_types)s::text[]) = 0 OR lower(e.mime_type) = ANY (%(mime_types)s::text[]))
+      AND (cardinality(%(tags)s::text[]) = 0 OR e.file_tags && %(tags)s::text[])
+      AND (%(has_findings)s::boolean IS NULL OR EXISTS (
+          SELECT 1 FROM findings hf
+          WHERE hf.object_id = e.object_id AND (%(agent)s::text IS NULL OR hf.origin_name <> 'agent:' || %(agent)s)
+      ) = %(has_findings)s)
+"""
+
+# When the file `e`'s enrichment finished (NULL: not yet, or it failed or timed out): the end of its last completed
+# workflow while none is scheduled or running
+ENRICHED_AT: LiteralString = """(
+      SELECT CASE WHEN bool_or(w.status IN ('SCHEDULED', 'RUNNING')) THEN NULL
+                  ELSE max(w.start_time + make_interval(secs => COALESCE(w.runtime_seconds, 0)))
+                           FILTER (WHERE w.status = 'COMPLETED') END
+      FROM workflows w WHERE w.object_id = e.object_id)"""
+
+# The files a file trigger matches that have no run yet; the caller limits them. Only files that arrived
+# (files_enriched.created_at) since the trigger was added, changed or the agent enabled (%(since)s): no backlog
+_MATCHING_FILES: LiteralString = (
+    """
+    SELECT e.object_id, e.project_id
+    FROM files_enriched e
+    WHERE e.project_id IN ("""  # noqa: S608  # LiteralString parts; values are parameters
+    + _ACCOUNT_PROJECTS
+    + """)
+      AND e.created_at >= %(since)s
+      AND """
+    + FILE_FILTER
+    + """
+      AND """
+    + ENRICHED_AT
+    + """ <= CURRENT_TIMESTAMP - make_interval(secs => %(settle)s)
+      AND NOT EXISTS (
+          SELECT 1 FROM agent_runs r
+          WHERE r.agent_name = %(agent)s AND r.trigger_type <> 'test'
+            AND (r.object_id = e.object_id OR r.trigger_key = 'file:' || e.object_id::text)
+      )
+    ORDER BY e.created_at, e.object_id
+    LIMIT %(limit)s
+"""
+)
+
+
+def file_filter_params(trigger: FileTrigger, agent: str | None) -> dict[str, Any]:
+    """FILE_FILTER's parameters for TRIGGER, its values normalized as batches.py does (any case, with or without the
+    dot), and the agent whose own findings has_findings doesn't count (None: none)."""
+    return {
+        "extensions": sorted({x.lower().lstrip(".") for x in trigger.extensions}),
+        "mime_types": sorted({x.lower() for x in trigger.mime_types}),
+        "tags": sorted(set(trigger.tags)),
+        "has_findings": trigger.has_findings,
+        "agent": agent,
+    }
 
 
 @dataclass
@@ -239,7 +318,7 @@ class Dispatcher:
                     self._record(name, False, f"The definition is not valid: {e}")
                     seen.add(name)
                     continue
-                if defn is None or not any(isinstance(t, FindingTrigger) for t in defn.triggers):
+                if defn is None or not any(isinstance(t, FindingTrigger | FileTrigger) for t in defn.triggers):
                     continue
                 seen.add(name)
                 count = await self._dispatch_agent(conn, defn, paused)
@@ -271,27 +350,91 @@ class Dispatcher:
             self._record(defn.name, False, problem)
             return 0
 
-        needed = [p.value for p in required_permissions(defn, on_finding=True)]
-        cur = await conn.execute(
-            "SELECT EXISTS (" + _ACCOUNT_PROJECTS + ")",  # noqa: S608  # LiteralString parts; values are parameters
-            {"account": account_id, "needed": needed, "assistants": ASSISTANTS.name},
-        )
-        row = await cur.fetchone()
-        if not (row and row[0]):
-            self._record(
-                defn.name,
-                False,
-                f"The service account {defn.service_account!r} holds {', '.join(needed)} together in no project "
-                "where the AI assistants are switched on",
+        created, usable, problems = 0, 0, []
+        for trigger in defn.triggers:
+            if not isinstance(trigger, FindingTrigger | FileTrigger):
+                continue
+            on_file = isinstance(trigger, FileTrigger)
+            needed = [p.value for p in required_permissions(defn, on_finding=not on_file, on_file=on_file)]
+            cur = await conn.execute(
+                "SELECT EXISTS (" + _ACCOUNT_PROJECTS + ")",  # noqa: S608  # LiteralString parts; values are parameters
+                {"account": account_id, "needed": needed, "assistants": ASSISTANTS.name},
             )
+            row = await cur.fetchone()
+            if not (row and row[0]):
+                problems.append(
+                    f"The service account {defn.service_account!r} holds {', '.join(needed)} together in no project "
+                    "where the AI assistants are switched on"
+                )
+                continue
+            if isinstance(trigger, FileTrigger):
+                if defn.file_trigger_since is None:  # the schema's trigger sets it with the file trigger
+                    problems.append("The file trigger has no start time yet (file_trigger_since): save the agent")
+                    continue
+                usable += 1
+                created += await self._dispatch_files(conn, defn, trigger, account_id, needed)
+            else:
+                usable += 1
+                created += await self._dispatch_findings(
+                    conn, defn, trigger, account_id, defn.service_account or "", needed
+                )
+        if not usable:
+            self._record(defn.name, False, "; ".join(dict.fromkeys(problems)))
             return 0
+        self._record(defn.name, True, "; ".join(dict.fromkeys(problems)) or None, created)
+        return created
 
+    async def _room(self, conn: AsyncConnection, defn: AgentDefinition, trigger_type: str) -> int:
+        """How many runs DEFN's TRIGGER_TYPE trigger may queue now: its free slots under max_concurrent_runs (queued and
+        running runs count) and its hourly allowance."""
+        cur = await conn.execute(_SLOTS, (defn.name,))
+        row = await cur.fetchone()
+        room = effective_limits(defn, self.settings).max_concurrent_runs - (row[0] if row else 0)
+        allowance = await limits.hourly_allowance(conn, defn, self.settings, trigger_type)
+        return max(0, room if allowance is None else min(room, allowance))
+
+    async def _dispatch_files(
+        self,
+        conn: AsyncConnection,
+        defn: AgentDefinition,
+        trigger: FileTrigger,
+        account_id: UUID,
+        needed: list[str],
+    ) -> int:
+        room = await self._room(conn, defn, "file")
+        if room == 0:
+            return 0
+        params = {
+            "account": account_id,
+            "needed": needed,
+            "assistants": ASSISTANTS.name,
+            **file_filter_params(trigger, defn.name),
+            "since": defn.file_trigger_since,
+            "settle": FILE_SETTLE_SECONDS,
+            "limit": room,
+        }
+        async with conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute(_MATCHING_FILES, params)
+            files = await cur.fetchall()
         created = 0
-        for trigger in (t for t in defn.triggers if isinstance(t, FindingTrigger)):
-            created += await self._dispatch_findings(
-                conn, defn, trigger, account_id, defn.service_account or "", needed
+        for file in files:
+            result = await runs.create_run(
+                conn,
+                defn,
+                self.settings,
+                started_by=TRIGGER_USER,
+                principal_user_id=account_id,
+                token_project_ids=None,
+                project_id=file["project_id"],
+                input={"object_id": str(file["object_id"])},
+                object_id=file["object_id"],
+                trigger_type="file",
+                trigger_key=f"file:{file['object_id']}",
+                priority=runs.PRIORITY_TRIGGER,
             )
-        self._record(defn.name, True, None, created)
+            created += result.created
+        if created:
+            logger.info("Queued agent runs for files", agent=defn.name, runs=created, account_id=account_id)
         return created
 
     async def _dispatch_findings(
@@ -303,11 +446,7 @@ class Dispatcher:
         username: str,
         needed: list[str],
     ) -> int:
-        cur = await conn.execute(_SLOTS, (defn.name,))
-        row = await cur.fetchone()
-        room = effective_limits(defn, self.settings).max_concurrent_runs - (row[0] if row else 0)
-        allowance = await limits.hourly_allowance(conn, defn, self.settings, "finding")
-        room = max(0, room if allowance is None else min(room, allowance))
+        room = await self._room(conn, defn, "finding")
         if room == 0:
             return 0
         params = {
@@ -343,3 +482,44 @@ class Dispatcher:
         if created:
             logger.info("Queued agent runs for findings", agent=defn.name, runs=created, account_id=account_id)
         return created
+
+
+# --- the editor's preview of a file trigger ---
+
+PREVIEW_DAYS = 7
+PREVIEW_HOURS = 24
+
+_PREVIEW_FILES: LiteralString = (
+    """
+    SELECT count(*) FILTER (WHERE e.created_at > CURRENT_TIMESTAMP - make_interval(hours => %(hours)s)),
+           count(*)
+    FROM files_enriched e
+    WHERE e.project_id = ANY (%(projects)s::uuid[])
+      AND e.created_at > CURRENT_TIMESTAMP - make_interval(days => %(days)s)
+      AND """  # noqa: S608  # LiteralString parts; values are parameters
+    + FILE_FILTER
+    + """
+      AND """
+    + ENRICHED_AT
+    + """ IS NOT NULL
+"""
+)
+
+
+async def preview_file_trigger(
+    conn: AsyncConnection, trigger: FileTrigger, project_ids: list[UUID], agent: str | None = None
+) -> tuple[int, int]:
+    """How many files of PROJECT_IDS TRIGGER would have matched: (in the last PREVIEW_HOURS, in the last PREVIEW_DAYS),
+    counting the files that arrived then and whose enrichment has finished (the trigger's own rule, without the
+    settling delay and without dedupe). AGENT: whose own findings has_findings leaves out (None: none)."""
+    if not project_ids:
+        return 0, 0
+    params = {
+        **file_filter_params(trigger, agent),
+        "projects": project_ids,
+        "hours": PREVIEW_HOURS,
+        "days": PREVIEW_DAYS,
+    }
+    cur = await conn.execute(_PREVIEW_FILES, params)
+    row = await cur.fetchone()
+    return (row[0], row[1]) if row else (0, 0)

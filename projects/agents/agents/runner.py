@@ -250,8 +250,14 @@ class Runner:
     async def on_final(self, run: ClaimedRun, outcome: RunOutcome) -> None:
         """The worker's hook once RUN has ended for good: a failed (or budget-refused) run of an agent whose output
         handler has a failure handler (hooks.FAILURE_HANDLERS) gets it, unless the access check refused the run (its
-        principal may not touch what the run is about). A failure here is logged; the run's end is already written."""
-        if outcome.status not in (runs.FAILED, runs.BUDGET_EXCEEDED) or outcome.refused:
+        principal may not touch what the run is about) or the run is a test run (an editor's draft writes nothing
+        without a person's approval, and a failure handler writes directly). A failure here is logged; the run's end
+        is already written."""
+        if (
+            outcome.status not in (runs.FAILED, runs.BUDGET_EXCEEDED)
+            or outcome.refused
+            or run.trigger_type == runs.TEST
+        ):
             return
         handler = hooks.FAILURE_HANDLERS.get(run.definition.output_handler)
         if handler is None:

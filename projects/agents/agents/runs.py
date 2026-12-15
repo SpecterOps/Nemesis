@@ -21,6 +21,7 @@ from uuid import UUID
 from agents import wakeup
 from agents.definitions import AgentDefinition, DefinitionNotFound, effective_limits, load
 from agents.settings import RuntimeSettings
+from common.agent_policy import TEST_TRIGGER
 from common.auth.principal import Principal
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
@@ -45,6 +46,15 @@ _PRIORITY = {"manual": PRIORITY_PERSON, "batch": PRIORITY_BATCH}
 
 class DepthExceeded(ValueError):
     """A run this deep can't launch another (AGENT_MAX_DEPTH)."""
+
+
+class NotRerunnable(ValueError):
+    """A test run is not re-run: it ran an editor's draft, which a re-run (with the stored definition) is not (409)."""
+
+
+# An editor's draft run once with no write running without approval (`auto` made `approve`, `deny` kept) (common.agent_policy.TEST_TRIGGER, main.py's
+# /agents/test-runs): it counts toward no trigger's dedupe, no hourly allowance and no breaker
+TEST = TEST_TRIGGER
 
 
 @dataclass(frozen=True)
@@ -89,10 +99,12 @@ async def create_run(
     parent_run_id: UUID | None = None,
     depth: int = 0,
     batch_id: UUID | None = None,
+    max_attempts: int | None = None,
 ) -> CreatedRun:
     """Queue a run of DEFN acting as PRINCIPAL_USER_ID within TOKEN_PROJECT_IDS (STARTED_BY: `trigger` or the
-    starter's username), in project PROJECT_ID. It keeps DEFN as it is now and the attempt limit DEFN's limits give. A TRIGGER_KEY already
-    used for this agent creates nothing and returns that run (created False). Wakes this process's worker."""
+    starter's username), in project PROJECT_ID. It keeps DEFN as it is now and the attempt limit DEFN's limits give
+    (or MAX_ATTEMPTS: a test run's 1). A TRIGGER_KEY already used for this agent creates nothing and returns that run
+    (created False). Wakes this process's worker."""
     if depth > settings.agent_max_depth:
         raise DepthExceeded(
             f"A run at depth {depth - 1} can't launch another (AGENT_MAX_DEPTH {settings.agent_max_depth})"
@@ -112,7 +124,7 @@ async def create_run(
         "object_id": object_id,
         "finding_id": finding_id,
         "input": Jsonb(input),
-        "max_attempts": effective_limits(defn, settings).max_attempts,
+        "max_attempts": max_attempts if max_attempts is not None else effective_limits(defn, settings).max_attempts,
         "priority": default_priority(trigger_type) if priority is None else priority,
     }
     async with conn.transaction():
@@ -420,10 +432,12 @@ async def rerun(
 ) -> CreatedRun | None:
     """Start RUN_ID again as a new manual run with the same input, file, finding and project, acting as PRINCIPAL
     (the person re-running it) with the agent's current definition. None when PRINCIPAL may not see the run;
-    DefinitionNotFound when its agent is gone."""
+    DefinitionNotFound when its agent is gone; NotRerunnable for a test run."""
     original = await get_run(conn, principal, run_id)
     if original is None:
         return None
+    if original["trigger_type"] == TEST:
+        raise NotRerunnable("A test run is not re-run: start a new test run from the agent's editor")
     defn = await load(conn, original["agent_name"])
     if defn is None:
         raise DefinitionNotFound(original["agent_name"])
