@@ -39,8 +39,8 @@ const ProjectGate = () => {
         <>
           <h1 id="project-gate-title" className="font-semibold text-gray-900 dark:text-white">Choose a project to work in</h1>
           <p className="text-sm text-gray-600 dark:text-gray-400">
-            Nemesis shows the chosen project&apos;s data, and what you submit goes to it. You can change it on the
-            Dashboard or in Settings.
+            You do not have an active project configured and therefore cannot see any data. Activate a project from
+            the list below.
           </p>
           <ul className="divide-y divide-gray-200 dark:divide-gray-700 rounded-md border border-gray-200 dark:border-gray-700">
             {choices.map((p) => (
