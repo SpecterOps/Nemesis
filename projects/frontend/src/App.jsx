@@ -322,7 +322,7 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
   return (
     // Scrolls as a whole on short windows so the lower items stay reachable
     <aside
-      className={`${isCollapsed ? 'w-14' : 'w-48'} sidebar-scrollbar bg-white dark:bg-dark-secondary border-r dark:border-gray-700 h-full min-h-0 flex flex-col overflow-y-auto overflow-x-hidden overscroll-contain transition-all duration-300 ease-in-out z-[60] relative`}
+      className={`${isCollapsed ? 'w-14' : 'w-48'} bg-white dark:bg-dark-secondary border-r dark:border-gray-700 h-full min-h-0 flex flex-col overflow-y-auto overflow-x-hidden overscroll-contain transition-all duration-300 ease-in-out z-[60] relative`}
     >
       {/* Logo Section */}
       <div className={`${isCollapsed ? 'px-2 py-4 flex-col gap-2' : 'p-4 justify-between'} shrink-0 border-b dark:border-gray-700 flex items-center`}>

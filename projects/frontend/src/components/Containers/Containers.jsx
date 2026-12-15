@@ -831,8 +831,7 @@ const Containers = () => {
       <div className="relative">
         <div
           ref={scrollContainerRef}
-          className="flex overflow-x-auto space-x-0 pb-4 scrollbar-thin scrollbar-thumb-gray-300 dark:scrollbar-thumb-gray-600 scrollbar-track-transparent"
-          style={{ scrollbarWidth: 'thin' }}
+          className="flex overflow-x-auto space-x-0 pb-4"
         >
           {isLoading && containers.length === 0 ? (
             <div className="flex justify-center items-center w-full py-8">

@@ -3,6 +3,7 @@ import { apiFetch, httpError } from '@/utils/api';
 import { reportFailure } from '@/utils/failure';
 import ErrorNotice from '@/components/shared/ErrorNotice';
 import '@/utils/monacoSetup';
+import { EDITOR_SCROLLBAR, editorTheme } from '@/utils/editorTheme';
 import { useTheme } from '@/components/ThemeProvider';
 import { useUser } from '@/contexts/UserContext';
 import Editor from "@monaco-editor/react";
@@ -748,7 +749,7 @@ const YaraRulesManager = () => {
               <Editor
                 height="100%"
                 language="yara"
-                theme={isDark ? "vs-dark" : "light"}
+                theme={editorTheme(isDark)}
                 value={editedContent}
                 onChange={(value) => setEditedContent(value ?? '')}
                 options={{
@@ -756,7 +757,8 @@ const YaraRulesManager = () => {
                   minimap: { enabled: true },
                   scrollBeyondLastLine: false,
                   fontSize: 14,
-                  wordWrap: 'on'
+                  wordWrap: 'on',
+                  scrollbar: EDITOR_SCROLLBAR
                 }}
               />
             </div>

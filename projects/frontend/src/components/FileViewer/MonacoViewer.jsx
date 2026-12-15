@@ -1,4 +1,5 @@
 import '@/utils/monacoSetup';
+import { EDITOR_SCROLLBAR, editorTheme } from '@/utils/editorTheme';
 import { useTheme } from '@/components/ThemeProvider';
 import Editor from "@monaco-editor/react";
 import { useEffect, useRef, useState } from 'react';
@@ -89,7 +90,7 @@ const MonacoContentViewer = ({
           height="100%"
           language={effectiveLanguage}
           value={content}
-          theme={isDark ? "vs-dark" : "light"}
+          theme={editorTheme(isDark)}
           loading={<LoadingComponent />}
           options={{
             readOnly: true,
@@ -99,12 +100,10 @@ const MonacoContentViewer = ({
             lineNumbers: 'on',
             folding: true,
             fontSize: 14,
+            scrollbar: EDITOR_SCROLLBAR,
             ...(isDark && {
               backgroundColor: { regular: '#1a1a1a' },
-              lineHighlightBackground: '#2a2a2a',
-              scrollbarSliderBackground: '#404040',
-              scrollbarSliderHoverBackground: '#505050',
-              scrollbarSliderActiveBackground: '#606060'
+              lineHighlightBackground: '#2a2a2a'
             })
           }}
           onMount={(editor) => {

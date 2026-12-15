@@ -28,13 +28,18 @@ body {
   background-color: #2d2d2d; /* dark-secondary: the row's normal background */
 }
 
-/* Thin scrollbar for the sidebar when it scrolls on short windows */
-.sidebar-scrollbar {
-  scrollbar-width: thin;
-  scrollbar-color: rgb(156 163 175 / 0.6) transparent;
+/* One scrollbar everywhere: thin, a grey thumb on a clear track. Set on every element, so anything that scrolls gets
+   it; don't style scrollbars anywhere else (scrollbars.test.js checks). The Monaco editors draw their own, in the same
+   colours (utils/editorTheme.js, kept in step with these). */
+:root {
+  --scrollbar-thumb: rgb(156 163 175 / 0.6);
 }
-.dark .sidebar-scrollbar {
-  scrollbar-color: rgb(75 85 99 / 0.8) transparent;
+.dark {
+  --scrollbar-thumb: rgb(75 85 99 / 0.8);
+}
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
 /* Dark mode: the browser draws date fields' calendar icon and picker light-on-dark too */

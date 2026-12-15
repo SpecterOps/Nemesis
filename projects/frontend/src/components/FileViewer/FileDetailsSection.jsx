@@ -1,5 +1,6 @@
 import { apiFetch } from '@/utils/api';
 import '@/utils/monacoSetup';
+import { EDITOR_SCROLLBAR, editorTheme } from '@/utils/editorTheme';
 import ErrorNotice from '@/components/shared/ErrorNotice';
 import Tooltip from '@/components/shared/Tooltip';
 import { reportFailure } from '@/utils/failure';
@@ -707,7 +708,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
                         language="markdown"
                         value={editorValue}
                         onMount={handleEditorDidMount}
-                        theme={isDark ? "vs-dark" : "light"}
+                        theme={editorTheme(isDark)}
                         options={{
                           minimap: { enabled: false },
                           scrollBeyondLastLine: false,
@@ -718,6 +719,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
                           overviewRulerBorder: false,
                           padding: { top: 4, bottom: 4 },
                           scrollbar: {
+                            ...EDITOR_SCROLLBAR,
                             vertical: 'auto',
                             horizontal: 'hidden'
                           },

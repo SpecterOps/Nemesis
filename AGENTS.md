@@ -248,6 +248,7 @@ Repo-local skills live under `.claude/skills/`.
 - Follow root Ruff config: 4-space indentation, 120-char line length, double quotes, and sorted imports.
 - Naming: Python modules/functions `snake_case`, classes `PascalCase`, constants `UPPER_SNAKE_CASE`.
 - In frontend code, keep component filenames `PascalCase` under `projects/frontend/src/components`.
+- Scrollbars all look like the navigation's: `index.css` styles every one, and Monaco editors take `theme={editorTheme(isDark)}` and `EDITOR_SCROLLBAR` (`src/utils/editorTheme.js`). Don't style a scrollbar anywhere else; `src/scrollbars.test.js` checks.
 
 ## Commit Guidelines
 - Match existing commit style: short, imperative subjects like `fix docs`, `bump deps`, `linting, lint+test scripts`; optional issue/PR refs (for example `(#100)`).
