@@ -18,6 +18,7 @@ from pydantic import TypeAdapter, ValidationError
 with patch("common.storage.StorageS3", MagicMock()):
     import file_enrichment.global_vars as global_vars
     import file_enrichment.subscriptions.external_results as external
+    import file_enrichment.transforms_store as transforms_store
 
 FIXTURES = Path(__file__).parent / "fixtures" / "external_results"
 OBJECT_ID = UUID("8c4ad9b5-3c1a-4c55-9f5e-1f8f2a6e0c11")
@@ -182,7 +183,7 @@ def env(monkeypatch):
     monkeypatch.setattr(global_vars, "get_dapr_client", lambda: dapr)
     alerts = AsyncMock()
     monkeypatch.setattr(external, "publish_alerts_for_findings", alerts)
-    monkeypatch.setattr(external, "delete_unused_transform_files", AsyncMock())
+    monkeypatch.setattr(transforms_store, "delete_unused_transform_files", AsyncMock())
     parent = SimpleNamespace(
         object_id=OBJECT_ID,
         agent_id="agent",

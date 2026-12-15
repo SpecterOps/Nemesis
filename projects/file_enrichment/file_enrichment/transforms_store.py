@@ -8,6 +8,7 @@ the old files are deleted once nothing refers to them. That rule lives in common
 web-api's MCP add_transform.
 """
 
+import asyncio
 from uuid import UUID
 
 import asyncpg
@@ -21,6 +22,7 @@ __all__ = [
     "file_project_id",
     "replace_module_transforms",
     "store_enrichment_result",
+    "store_result",
 ]
 
 logger = get_logger(__name__)
@@ -77,3 +79,52 @@ async def store_enrichment_result(
             ),
         )
     return replaced_files
+
+
+async def store_result(
+    pool: asyncpg.Pool,
+    storage,
+    object_id: UUID,
+    module_name: str,
+    result: EnrichmentResult,
+    *,
+    delete_uploads_on_failure: bool,
+    project_id: UUID | None = None,
+) -> None:
+    """Store a module's result in one transaction, then delete the transform files it replaced.
+
+    Args:
+        delete_uploads_on_failure: If the store fails, delete the transform files uploaded for this result: no row
+            refers to them, so expiration would never find them, and they can hold recovered secrets. Only for a
+            caller that will not store the same result again (a redelivered result needs its files).
+        project_id: The file's project, which its transform files are stored under. Looked up when a file has to be
+            deleted and the caller did not pass it.
+    """
+    try:
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                replaced_files = await store_enrichment_result(conn, object_id, module_name, result)
+    except (Exception, asyncio.CancelledError):
+        uploaded = [transform.object_id for transform in result.transforms or []]
+        if delete_uploads_on_failure and uploaded:
+            logger.warning(
+                "Result was not stored: deleting its uploaded transform files",
+                object_id=object_id,
+                module_name=module_name,
+                transform_count=len(uploaded),
+            )
+            try:
+                # After the rollback: a file that an earlier, committed result still refers to is kept
+                await delete_unused_transform_files(
+                    pool, storage, uploaded, project_id or await file_project_id(pool, object_id)
+                )
+            except Exception as e:
+                # The store's error is the one to report
+                logger.warning("Could not delete the uploaded transform files", object_id=object_id, error=str(e))
+        raise
+
+    if replaced_files:
+        # Outside the transaction: the rows are committed, so a failed delete only leaves a file behind
+        await delete_unused_transform_files(
+            pool, storage, replaced_files, project_id or await file_project_id(pool, object_id)
+        )
