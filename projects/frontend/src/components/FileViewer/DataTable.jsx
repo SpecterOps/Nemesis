@@ -42,7 +42,7 @@ const CLIENT_FEATURES = tableFeatures({
 const MANUAL_FEATURES = tableFeatures(baseFeatures);
 
 /**
- * Drag handle on a header's right edge. Drag to resize, double-click to fit the content,
+ * Drag handle on a header's right edge, drawn as the divider between headers. Drag to resize, double-click to fit the content,
  * ←/→ (Shift for bigger steps) when focused.
  * @param {{column: string, width: number, onResize: (w: number) => void, onFit: () => void}} props
  */
@@ -53,7 +53,11 @@ const ResizeHandle = ({ column, width, onResize, onFit }) => {
       type="button"
       aria-label={`Resize column ${column}`}
       title="Drag to resize, double-click to fit"
-      className="absolute right-0 top-0 h-full w-2 cursor-col-resize touch-none select-none border-r-2 border-transparent hover:border-blue-400 focus-visible:border-blue-500 focus:outline-none"
+      // A thin divider between headers (after:), shown on every column but the last, blue while hovered or focused
+      className="absolute right-0 top-0 h-full w-2 cursor-col-resize touch-none select-none focus:outline-none
+        after:absolute after:right-0 after:top-1.5 after:bottom-1.5 after:w-px after:bg-gray-300 dark:after:bg-gray-500
+        [th:last-child>&]:after:hidden hover:after:inset-y-0 hover:after:w-0.5 hover:after:bg-blue-400 hover:after:!block
+        focus-visible:after:inset-y-0 focus-visible:after:w-0.5 focus-visible:after:bg-blue-500 focus-visible:after:!block"
       onPointerDown={(e) => {
         if (e.button !== 0) return;
         e.preventDefault();
