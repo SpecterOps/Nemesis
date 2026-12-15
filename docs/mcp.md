@@ -82,6 +82,8 @@ Nemesis's own agents (the [agent runtime](agents.md#the-agent-runtime)) call thi
 
 **R** tools only read. **W** tools change something. Tools and options marked **Planned** do not exist yet.
 
+The tools' design is checked by running realistic analyst tasks against a seeded Nemesis as agents: see [`tools/mcp_evals`](https://github.com/SpecterOps/Nemesis/blob/main/tools/mcp_evals/README.md). Re-run it before a change that adds, merges or renames a tool or changes a description.
+
 ### Read tools
 
 | Tool | What it does | Permission | Status |
