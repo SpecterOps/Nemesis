@@ -470,6 +470,25 @@ Postgres is the source of truth: new findings, runs that ended, and Dapr events 
 seconds regardless, so a lost event delays a run and never loses it, and findings that arrived while the agents service
 was down are picked up when it returns.
 
+### Not built yet
+
+Two pieces of the agents design are left for later. Notes for whoever builds them:
+
+- **Follow-up runs after a decision (`action_decided` trigger).** A write an agent queues for approval runs when a
+  person approves it, but the agent never learns the outcome, so an agent can't do multi-step work with an approval
+  in the middle ("confirm the finding, then tag the file and summarise"). The design: an agent whose definition lists
+  the trigger gets a new run when one of its queued actions is decided (approved or rejected), acting as the original
+  run's principal in the same project, with the original run's output plus the action's status, result or rejection
+  note as input (read with `get_action`), `parent_run_id` set and `depth` one more, so `AGENT_MAX_DEPTH` bounds the
+  chain. The event already exists (`mcp_action_decided`); the dispatcher doesn't act on it. No built-in agent needs
+  it: their writes run at once.
+- **Long investigations.** A run's whole history goes to the model on every request, so a long tool-calling run
+  eventually overflows the model's context (large documents are not affected: they are chunked). The design: a
+  history processor that replaces old tool results with a one-line stub ("result of read_file(...) trimmed; call it
+  again if needed") and keeps the last few; and a source-level investigation agent as the reference example, shipped
+  disabled, that picks up from a previous run on the same source by reading that run's output as untrusted input
+  (Nemesis has no notes attached to a source; adding them to MCP is the alternative).
+
 ### LiteLLM keys
 
 `AGENT_LITELLM_KEY_MODE` chooses how the agents authenticate to LiteLLM:
