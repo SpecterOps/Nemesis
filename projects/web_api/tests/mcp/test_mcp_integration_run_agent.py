@@ -471,6 +471,31 @@ def test_an_agent_runs_child_names_it_as_the_parent_through_its_token(agent_rout
     assert parent == run_id
 
 
+def test_an_agent_run_never_waits_for_its_child(agent_route, runs, pg):
+    """A waiting parent holds its run slot, so with the slots full its child stays queued until the wait ends: an
+    agent run's call ignores wait_seconds and returns the run_id at once, without polling the run (the outside
+    client's wait with the same arguments: the next test)."""
+    SERVICE.finishes = True  # a start that waits would see its run end
+    runs.define(("run_agent",), {"run_agent": "auto"}, allow_auto=True)
+    text, error = agent_call(agent_route, runs.token(runs.run()), {**args(pg), "wait_seconds": 40})
+    assert not error, text
+    (start,) = SERVICE.starts()
+    assert "wait_seconds" not in start.body and start.timeout == run_agent_tool.CALL_TIMEOUT_SECONDS
+    assert [c for c in SERVICE.calls if c.method == "GET" and c.path.startswith("/agent-runs/")] == []
+    found = json.loads(mcp_pg.Out(text, False).data)
+    assert found["done"] is False and found["status"] == "queued" and "output" not in found
+
+
+def test_an_outside_client_still_waits_40_seconds(pg, monkeypatch):
+    monkeypatch.setattr(policy, "_external_write_policy", lambda: "auto")
+    SERVICE.finishes = True
+    out = pg.call("a", "run_agent", **args(pg, wait_seconds=40))
+    assert not out.error, out.text
+    (start,) = SERVICE.starts()
+    assert start.body["wait_seconds"] == 40 and start.timeout == 40 + run_agent_tool.CALL_TIMEOUT_SECONDS
+    assert json.loads(out.data)["done"] is True
+
+
 def test_an_agents_run_agent_is_approve_after_the_untrusted_read_rule_and_approval_keeps_the_parent(
     agent_route, runs, pg
 ):

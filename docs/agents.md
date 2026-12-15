@@ -199,9 +199,11 @@ starting agents at all.
   service can't read the actions' arguments). Otherwise the header is ignored and the parent must be running. Nothing
   else is relaxed. Nothing yet starts a follow-up run of the parent when its write is
   decided; that comes with the `action_decided` trigger.
-- A run waits at most 45 seconds for its child's output (`wait_seconds`; web-api ends every request after 60).
-  Otherwise it gets the child's `run_id`, and `get_action` reports the child's status, usage, output or error and the
-  writes it made.
+- A run never waits for its child: `run_agent` ignores `wait_seconds` for an agent run's call and returns the
+  child's `run_id` at once. A waiting run would hold its run slot, and with the slots full (`AGENT_MAX_CONCURRENT_RUNS`,
+  `AGENTS_MAX_CONCURRENT_RUNS`) its child would stay queued until the wait ran out. The agent follows up with
+  `get_action`, which reports the child's status, usage, output or error and the writes it made; list `get_action` in
+  its `toolsets` with `run_agent`. (Outside MCP clients may still wait up to 45 seconds.)
 
 ### Batches
 

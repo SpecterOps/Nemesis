@@ -91,6 +91,17 @@ def test_perform_waits_as_asked_and_an_approved_action_never_waits(monkeypatch, 
     assert sent[1] == {"project_id": ALPHA_PROJECT_ID, "agent_run_id": run_by, "approved_action": 7}
 
 
+def test_perform_for_an_agent_run_never_waits(monkeypatch, sent):
+    """A waiting parent holds its run slot, which its child may need: an agent run's wait_seconds is ignored."""
+    requests = answering(monkeypatch, httpx.Response(201, json={"run_id": str(uuid.uuid4()), "status": "queued"}))
+    run_by = uuid.uuid4()
+    arguments = {"agent": "translator", "input": {"text": "hola"}, "wait_seconds": 40}
+    done = asyncio.run(agents.perform(_execution(agent_run_id=run_by), arguments))
+    assert "wait_seconds" not in requests[0]["body"] and requests[0]["timeout"] == agents.CALL_TIMEOUT_SECONDS
+    assert done.result["done"] is False and "output" not in done.result
+    assert sent[0] == {"project_id": ALPHA_PROJECT_ID, "agent_run_id": run_by, "approved_action": None}
+
+
 def test_perform_without_a_run_id_in_the_answer_fails(monkeypatch, sent):
     answering(monkeypatch, httpx.Response(201, json={"status": "queued"}))
     with pytest.raises(ToolError, match="did not say which run"):
@@ -129,5 +140,7 @@ def test_its_annotations_and_description(monkeypatch):
         "openWorldHint": True,
     }
     assert "get_reference(topic='agents')" in tool["description"] and "pending_approval" in tool["description"]
+    assert "An agent run's call never waits" in tool["description"]
+    assert "agent run's call, which never waits" in tool["inputSchema"]["properties"]["wait_seconds"]["description"]
     assert set(tool["inputSchema"]["properties"]) == {"agent", "input", "wait_seconds"}
     assert tool["inputSchema"]["properties"]["wait_seconds"]["maximum"] == agents.MAX_WAIT_SECONDS == 45
