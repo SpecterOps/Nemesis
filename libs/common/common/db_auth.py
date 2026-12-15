@@ -65,6 +65,13 @@ def rds_iam_enabled() -> bool:
     return cached_settings(PostgresAuthSettings).postgres_auth == RDS_IAM
 
 
+def dapr_state_table() -> str:
+    """The table Dapr's state store keeps workflow state in, as the owner role must name it. In `rds-iam` mode Dapr
+    logs in as nemesis_dapr and its tables are in that role's schema (the Helm chart's statestore component and
+    common.db_bootstrap); otherwise they are in `public`."""
+    return "dapr.dapr_state" if rds_iam_enabled() else "dapr_state"
+
+
 def rds_iam_settings() -> RdsIamSettings:
     return load_settings(RdsIamSettings)
 

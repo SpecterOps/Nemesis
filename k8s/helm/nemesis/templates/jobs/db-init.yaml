@@ -82,12 +82,8 @@ spec:
           env:
             - name: BOOTSTRAP_SQL_DIR
               value: /etc/nemesis/db-init
-            - name: BOOTSTRAP_AUTH
-              value: {{ $rds.bootstrap.auth | quote }}
             - name: BOOTSTRAP_USER
               value: {{ $rds.bootstrap.user | quote }}
-            - name: BOOTSTRAP_SECRET_ARN
-              value: {{ $rds.bootstrap.secretArn | default "" | quote }}
             # The databases LiteLLM and Phoenix keep their data in
             - name: BOOTSTRAP_LLM_DATABASES
               value: {{ ternary "true" "false" .Values.llm.enabled | quote }}

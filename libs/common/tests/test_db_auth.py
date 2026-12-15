@@ -67,6 +67,14 @@ def test_password_is_the_default(monkeypatch):
     assert db_auth.async_password("postgresql://nemesis:pw@postgres/enrichment") is None
 
 
+def test_the_dapr_state_table_follows_the_mode(monkeypatch):
+    assert db_auth.dapr_state_table() == "dapr_state"
+
+
+def test_on_rds_the_dapr_state_table_is_in_daprs_schema(rds):
+    assert db_auth.dapr_state_table() == "dapr.dapr_state"
+
+
 def test_an_unknown_mode_is_refused(monkeypatch):
     monkeypatch.setenv("POSTGRES_AUTH", "kerberos")
     with pytest.raises(SettingsError, match="POSTGRES_AUTH"):

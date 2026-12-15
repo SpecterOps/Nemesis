@@ -81,20 +81,12 @@ Parameters:
     Type: String
     Default: nemesis_admin
     AllowedPattern: "^[a-z][a-z0-9_]{0,62}$"
-    Description: The master user, which only the bootstrap Job (db-init) uses
-  DbMasterAuth:
-    Type: String
-    Default: iam
-    AllowedValues: [iam, secretsmanager]
     Description: >-
-      How the master user logs in: "iam" (IAM database authentication, no password exists) or "secretsmanager" (a
-      password RDS generates and rotates in Secrets Manager; adds a Secrets Manager interface endpoint). Set the Helm
-      value postgres.rds.bootstrap.auth to match.
+      The master user, which only the bootstrap Job (db-init) uses. It logs in with IAM database authentication; no
+      password exists
 
 Conditions:
   CreateSts: !Equals [!Ref CreateStsEndpoint, "true"]
-  MasterIam: !Equals [!Ref DbMasterAuth, iam]
-  MasterSecret: !Equals [!Ref DbMasterAuth, secretsmanager]
   MultiAz: !Equals [!Ref DbMultiAz, "true"]
 
 Resources:
@@ -204,8 +196,7 @@ Resources:
       DBInstanceClass: !Ref DbInstanceClass
       DBName: enrichment
       MasterUsername: !Ref DbMasterUsername
-      MasterUserAuthenticationType: !If [MasterIam, iam-db-auth, !Ref AWS::NoValue]
-      ManageMasterUserPassword: !If [MasterSecret, true, !Ref AWS::NoValue]
+      MasterUserAuthenticationType: iam-db-auth
       EnableIAMDatabaseAuthentication: true
       AllocatedStorage: !Ref DbAllocatedStorage
       MaxAllocatedStorage: !Ref DbMaxAllocatedStorage
@@ -252,18 +243,6 @@ Resources:
       VpcId: !Ref VpcId
       VpcEndpointType: Interface
       ServiceName: !Sub "com.amazonaws.${AWS::Region}.sts"
-      PrivateDnsEnabled: true
-      SubnetIds: !Ref PrivateSubnetIds
-      SecurityGroupIds:
-        - !Ref EndpointSecurityGroup
-
-  SecretsManagerEndpoint:
-    Type: AWS::EC2::VPCEndpoint
-    Condition: MasterSecret
-    Properties:
-      VpcId: !Ref VpcId
-      VpcEndpointType: Interface
-      ServiceName: !Sub "com.amazonaws.${AWS::Region}.secretsmanager"
       PrivateDnsEnabled: true
       SubnetIds: !Ref PrivateSubnetIds
       SecurityGroupIds:
@@ -729,14 +708,9 @@ Resources:
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
-              - !If
-                - MasterIam
-                - Effect: Allow
-                  Action: rds-db:connect
-                  Resource: !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/${DbMasterUsername}"
-                - Effect: Allow
-                  Action: secretsmanager:GetSecretValue
-                  Resource: !GetAtt Database.MasterUserSecret.SecretArn
+              - Effect: Allow
+                Action: rds-db:connect
+                Resource: !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/${DbMasterUsername}"
 
 Outputs:
   Region:
@@ -751,17 +725,9 @@ Outputs:
     Value: !GetAtt Database.DbiResourceId
   DatabaseMasterUsername:
     Value: !Ref DbMasterUsername
-  DatabaseMasterAuth:
-    Value: !Ref DbMasterAuth
-  DatabaseMasterSecretArn:
-    Condition: MasterSecret
-    Value: !GetAtt Database.MasterUserSecret.SecretArn
   StsEndpointId:
     Condition: CreateSts
     Value: !Ref StsEndpoint
-  SecretsManagerEndpointId:
-    Condition: MasterSecret
-    Value: !Ref SecretsManagerEndpoint
   WebApiRoleArn:
     Value: !GetAtt WebApiRole.Arn
   FileEnrichmentRoleArn:

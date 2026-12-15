@@ -11,7 +11,6 @@ set: postgresql://master:pw@host:port/postgres of a non-superuser that stands in
 (rds_superuser may create pg_stat_statements; a plain role can't, so the template has it already.)
 """
 
-import json
 import os
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -27,14 +26,12 @@ SQL_DIR = REPO / "infra/postgres"
 @pytest.fixture
 def env(monkeypatch):
     monkeypatch.setenv("BOOTSTRAP_SQL_DIR", str(SQL_DIR))
-    monkeypatch.setenv("BOOTSTRAP_AUTH", "iam")
     monkeypatch.setenv("BOOTSTRAP_USER", "nemesis_master")
     monkeypatch.setenv("POSTGRES_HOST", "nemesis.abc123.eu-west-1.rds.amazonaws.com")
     monkeypatch.setenv("POSTGRES_PORT", "5432")
     monkeypatch.setenv("POSTGRES_DB", "enrichment")
     monkeypatch.setenv("POSTGRES_PARAMETERS", "sslmode=verify-full&sslrootcert=/etc/nemesis/rds-ca/bundle.pem")
     monkeypatch.delenv("BOOTSTRAP_LLM_DATABASES", raising=False)
-    monkeypatch.delenv("BOOTSTRAP_SECRET_ARN", raising=False)
 
 
 def settings() -> boot.BootstrapSettings:
@@ -78,9 +75,9 @@ def test_missing_sql_files_are_named(tmp_path):
 
 def test_settings(env, monkeypatch):
     s = settings()
-    assert (s.bootstrap_auth, s.bootstrap_llm_databases, s.postgres_port) == ("iam", False, 5432)
-    monkeypatch.setenv("BOOTSTRAP_AUTH", "password")
-    with pytest.raises(SettingsError, match="BOOTSTRAP_AUTH"):
+    assert (s.bootstrap_user, s.bootstrap_llm_databases, s.postgres_port) == ("nemesis_master", False, 5432)
+    monkeypatch.setenv("POSTGRES_PORT", "0")
+    with pytest.raises(SettingsError, match="POSTGRES_PORT"):
         settings()
 
 
@@ -95,37 +92,6 @@ def test_iam_login_makes_a_token_per_connection(env, monkeypatch):
 def test_iam_login_needs_the_user(env, monkeypatch):
     monkeypatch.delenv("BOOTSTRAP_USER")
     with pytest.raises(boot.BootstrapError, match="BOOTSTRAP_USER"):
-        boot.master_login(settings())
-
-
-def test_secretsmanager_login_reads_the_managed_secret(env, monkeypatch):
-    monkeypatch.setenv("BOOTSTRAP_AUTH", "secretsmanager")
-    monkeypatch.setenv("BOOTSTRAP_SECRET_ARN", "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rds!db-1")
-    client = MagicMock()
-    client.get_secret_value.return_value = {"SecretString": json.dumps({"username": "postgres", "password": "p@ss"})}
-    monkeypatch.setattr(boot, "aws_client", lambda service, purpose: client if service == "secretsmanager" else None)
-    user, password = boot.master_login(settings())
-    assert (user, password()) == ("postgres", "p@ss")
-    client.get_secret_value.assert_called_once_with(
-        SecretId="arn:aws:secretsmanager:eu-west-1:123456789012:secret:rds!db-1"
-    )
-
-
-@pytest.mark.parametrize("secret", ["not json", json.dumps({"username": "postgres"}), json.dumps(["x"])])
-def test_a_bad_secret_is_refused_without_quoting_it(env, monkeypatch, secret):
-    monkeypatch.setenv("BOOTSTRAP_AUTH", "secretsmanager")
-    monkeypatch.setenv("BOOTSTRAP_SECRET_ARN", "arn:aws:secretsmanager:eu-west-1:1:secret:x")
-    client = MagicMock()
-    client.get_secret_value.return_value = {"SecretString": secret}
-    monkeypatch.setattr(boot, "aws_client", lambda *_: client)
-    with pytest.raises(boot.BootstrapError, match="no username and password") as caught:
-        boot.master_login(settings())
-    assert secret not in str(caught.value)
-
-
-def test_secretsmanager_login_needs_the_arn(env, monkeypatch):
-    monkeypatch.setenv("BOOTSTRAP_AUTH", "secretsmanager")
-    with pytest.raises(boot.BootstrapError, match="BOOTSTRAP_SECRET_ARN"):
         boot.master_login(settings())
 
 
@@ -217,6 +183,14 @@ def test_the_bootstrap_converges_on_a_real_server(env, monkeypatch):
         assert conn.execute("SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = 'dapr'").fetchone() == (
             "nemesis_dapr",
         )
+        # Project expunge: the owner reads and deletes Dapr's real state rows, and the unused public copies are gone
+        assert conn.execute(
+            "SELECT has_table_privilege('nemesis', 'dapr.dapr_state', 'SELECT'), "
+            "has_table_privilege('nemesis', 'dapr.dapr_state', 'DELETE'), "
+            "has_table_privilege('nemesis', 'dapr.dapr_state', 'INSERT'), "
+            "has_table_privilege('nemesis', 'dapr.dapr_metadata', 'SELECT'), "
+            "to_regclass('public.dapr_state') IS NULL, to_regclass('public.dapr_metadata') IS NULL"
+        ).fetchone() == (True, True, False, False, True, True)
         assert conn.execute("SELECT step FROM nemesis_bootstrap.steps ORDER BY step").fetchall() == [
             ("01-schema",),
             ("02-seed",),

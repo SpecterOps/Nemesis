@@ -418,18 +418,8 @@ once, by templates/secrets.yaml.
 {{- if or (not (regexMatch "^[0-9]+$" $refresh)) (lt (atoi $refresh) 30) (gt (atoi $refresh) 840) -}}
 {{- fail (printf "postgres.rds.tokenRefreshSeconds must be 30 to 840 (tokens last 15 minutes), got %q" $refresh) -}}
 {{- end -}}
-{{- $boot := toString $rds.bootstrap.auth -}}
-{{- if not (has $boot (list "iam" "secretsmanager")) -}}
-{{- fail (printf "postgres.rds.bootstrap.auth must be iam or secretsmanager, got %q" $boot) -}}
-{{- end -}}
 {{- if not $rds.bootstrap.user -}}
 {{- fail "postgres.rds.bootstrap.user (the instance's master user) is required for postgres.mode=rds" -}}
-{{- end -}}
-{{- if and (eq $boot "secretsmanager") (not $rds.bootstrap.secretArn) -}}
-{{- fail "postgres.rds.bootstrap.secretArn (the RDS-managed master secret) is required for postgres.rds.bootstrap.auth=secretsmanager" -}}
-{{- end -}}
-{{- if and (eq $boot "secretsmanager") .Values.networkPolicies.enabled (not .Values.aws.secretsManagerEndpointCidrs) -}}
-{{- fail "aws.secretsManagerEndpointCidrs (the Secrets Manager VPC endpoint's addresses) is required for postgres.rds.bootstrap.auth=secretsmanager with networkPolicies.enabled" -}}
 {{- end -}}
 {{- end -}}
 {{- end }}

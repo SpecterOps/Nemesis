@@ -270,7 +270,8 @@ helm upgrade nemesis ./k8s/helm/nemesis --namespace nemesis --reuse-values \
 ```
 
 The policies need a CNI that enforces them: k3s/k3d (built-in kube-router) does by default; on EKS enable
-network policy in the VPC CNI add-on (`enableNetworkPolicy: "true"`), otherwise they are silently ignored.
+network policy in the VPC CNI add-on (`enableNetworkPolicy: "true"`; `setup-cluster-eks.sh` does, and verifies it),
+otherwise they are silently ignored.
 
 Every pod except Prometheus (which discovers pods through a namespaced Role) and the internal DNS resolver (below)
 runs with `automountServiceAccountToken: false`, and each Dapr app has its own ServiceAccount with no RBAC. Dapr

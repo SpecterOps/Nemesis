@@ -10,7 +10,9 @@ leaving every object owned by `nemesis` (a plain role, not a superuser):
   with IAM tokens only; none has a password);
 - database POSTGRES_DB (enrichment), and phoenix and litellm when BOOTSTRAP_LLM_DATABASES=true, owned by nemesis;
 - extensions pg_trgm and pg_stat_statements (created by the master user: the owner may not create the latter);
-- schema `dapr`, owned by nemesis_dapr and its only schema (search_path), with the Dapr state tables;
+- schema `dapr`, owned by nemesis_dapr and its only schema (search_path), with the Dapr state tables. nemesis may
+  read and delete the state rows there (housekeeping's project expunge), nothing else; the unused copies 01-schema.sql
+  makes in `public` are dropped, so a query that names the wrong table fails instead of finding nothing;
 - 01-schema.sql and 02-seed.sql from BOOTSTRAP_SQL_DIR, run as nemesis. Their CREATE DATABASE statements (phoenix,
   litellm) are taken out: the step above makes those databases, and only when asked.
 
@@ -19,21 +21,21 @@ step checks what exists before acting, and the schema and seed each run in one t
 in the step table (nemesis_bootstrap.steps, the master user's, in the application database). A rerun after any failure finishes the job. Exit 0 only when a final query
 finds the schema in place.
 
-Settings: BOOTSTRAP_SQL_DIR, BOOTSTRAP_AUTH (iam: an IAM token for BOOTSTRAP_USER; secretsmanager: the username and
-password of the RDS-managed secret BOOTSTRAP_SECRET_ARN), BOOTSTRAP_USER, BOOTSTRAP_LLM_DATABASES, POSTGRES_HOST,
-POSTGRES_PORT, POSTGRES_DB, POSTGRES_PARAMETERS and AWS_REGION. No password, token or secret is logged.
+The master user logs in with an IAM token, like every other role: the bootstrap makes it a member of nemesis, which
+has rds_iam, and RDS then refuses that user's password.
+
+Settings: BOOTSTRAP_SQL_DIR, BOOTSTRAP_USER (the master user), BOOTSTRAP_LLM_DATABASES, POSTGRES_HOST, POSTGRES_PORT,
+POSTGRES_DB, POSTGRES_PARAMETERS and AWS_REGION. No token is logged.
 """
 
-import json
 import re
 import sys
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any
 
 import psycopg
-from common.aws_auth import aws_client
 from common.db_auth import new_rds_auth_token, safe_error_text
 from common.logger import get_logger
 from common.settings import ServiceSettings, load_settings
@@ -89,9 +91,7 @@ _CHECK_COUNT = 4
 
 class BootstrapSettings(ServiceSettings):
     bootstrap_sql_dir: str
-    bootstrap_auth: Literal["iam", "secretsmanager"]
     bootstrap_user: str = ""
-    bootstrap_secret_arn: str = ""
     bootstrap_llm_databases: bool = False
     postgres_host: str
     postgres_port: Annotated[int, Field(gt=0, lt=65536)] = 5432
@@ -109,29 +109,11 @@ class BootstrapError(RuntimeError):
 
 
 def master_login(settings: BootstrapSettings) -> tuple[str, Callable[[], str]]:
-    """(user, a function giving a password for a new connection)."""
-    if settings.bootstrap_auth == "iam":
-        user = settings.bootstrap_user.strip()
-        if not user:
-            raise BootstrapError("BOOTSTRAP_USER (the RDS master user) must be set with BOOTSTRAP_AUTH=iam")
-        return user, lambda: new_rds_auth_token(settings.postgres_host, settings.postgres_port, user)
-    arn = settings.bootstrap_secret_arn.strip()
-    if not arn:
-        raise BootstrapError("BOOTSTRAP_SECRET_ARN must be set with BOOTSTRAP_AUTH=secretsmanager")
-    secret = _read_secret(arn)
-    return secret["username"], lambda: secret["password"]
-
-
-def _read_secret(arn: str) -> dict[str, str]:
-    response = aws_client("secretsmanager", "BOOTSTRAP_AUTH=secretsmanager").get_secret_value(SecretId=arn)
-    try:
-        value = json.loads(response["SecretString"])
-        username, password = value["username"], value["password"]
-    except (KeyError, TypeError, ValueError):
-        raise BootstrapError("The master user secret has no username and password") from None
-    if not isinstance(username, str) or not isinstance(password, str) or not username or not password:
-        raise BootstrapError("The master user secret has no username and password")
-    return {"username": username, "password": password}
+    """(user, a function giving an IAM token for a new connection)."""
+    user = settings.bootstrap_user.strip()
+    if not user:
+        raise BootstrapError("BOOTSTRAP_USER (the RDS master user) must be set")
+    return user, lambda: new_rds_auth_token(settings.postgres_host, settings.postgres_port, user)
 
 
 Connect = Callable[..., Any]  # (dbname, autocommit) -> a psycopg connection
@@ -211,7 +193,8 @@ def ensure_extensions(conn: psycopg.Connection) -> None:
 
 
 def ensure_dapr_schema(conn: psycopg.Connection, db: str) -> None:
-    """nemesis_dapr's own schema with the state tables, the only one on its search_path. Idempotent."""
+    """nemesis_dapr's own schema with the state tables, the only one on its search_path; nemesis may read and delete
+    the state rows (project expunge). Idempotent."""
     role, schema = sql.Identifier(DAPR_ROLE), sql.Identifier(DAPR_SCHEMA)
     conn.execute(sql.SQL("GRANT {} TO CURRENT_USER").format(role))
     conn.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {} AUTHORIZATION {}").format(schema, role))
@@ -220,9 +203,22 @@ def ensure_dapr_schema(conn: psycopg.Connection, db: str) -> None:
     conn.execute(sql.SQL("SET LOCAL ROLE {}").format(role))
     conn.execute(sql.SQL("SET LOCAL search_path = {}").format(schema))
     conn.execute(_DAPR_TABLES)
+    owner = sql.Identifier(OWNER)
+    conn.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(schema, owner))
+    conn.execute(sql.SQL("GRANT SELECT, DELETE ON {} TO {}").format(sql.Identifier(DAPR_SCHEMA, "dapr_state"), owner))
     conn.execute("RESET ROLE")
     conn.execute(sql.SQL("ALTER ROLE {} IN DATABASE {} SET search_path = {}").format(role, sql.Identifier(db), schema))
     conn.execute(sql.SQL("REVOKE {} FROM CURRENT_USER").format(role))
+    conn.commit()
+
+
+def drop_public_dapr_tables(conn: psycopg.Connection) -> None:
+    """01-schema.sql makes the state tables in `public` for the bundled database. Here Dapr uses the ones in its own
+    schema, so the empty copies go: an unqualified query then fails rather than passing over the real rows."""
+    with conn.transaction():
+        conn.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(OWNER)))
+        conn.execute("DROP TABLE IF EXISTS public.dapr_state, public.dapr_metadata")
+        conn.execute("RESET ROLE")
     conn.commit()
 
 
@@ -314,6 +310,7 @@ def bootstrap(settings: BootstrapSettings, connect: Connect, master: str) -> boo
                 ensure_step_table(conn)
                 run_as_owner_once(conn, "01-schema", schema)
                 run_as_owner_once(conn, "02-seed", seed)
+                drop_public_dapr_tables(conn)
                 ok = verify(conn)
     if ok:
         logger.info("The database is ready", database=settings.postgres_db)

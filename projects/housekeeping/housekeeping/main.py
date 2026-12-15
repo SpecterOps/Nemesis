@@ -12,6 +12,7 @@ from apscheduler.triggers.cron import CronTrigger
 from common.auth.deps import require_sidecar
 from common.data_registry import STORES, StoreKind, project_tables
 from common.db import create_pool, get_postgres_connection_str
+from common.db_auth import dapr_state_table
 from common.env_hints import warn_unknown_env
 from common.logger import get_logger
 from common.project_expunge import (
@@ -238,7 +239,8 @@ async def dapr_state_rows(project_id: UUID) -> bool:
     async with pool.acquire() as conn:
         return bool(
             await conn.fetchval(
-                "SELECT EXISTS (SELECT 1 FROM dapr_state WHERE key LIKE $1)", _dapr_state_pattern(project_id)
+                f"SELECT EXISTS (SELECT 1 FROM {dapr_state_table()} WHERE key LIKE $1)",  # noqa: S608 (a constant)
+                _dapr_state_pattern(project_id),
             )
         )
 
@@ -250,7 +252,10 @@ async def step_cancel_workflows(project_id: UUID) -> None:
     # Backstop: whatever state the workflows' owners left behind
     pool = await get_db_pool()
     async with pool.acquire() as conn:
-        await conn.execute("DELETE FROM dapr_state WHERE key LIKE $1", _dapr_state_pattern(project_id))
+        await conn.execute(
+            f"DELETE FROM {dapr_state_table()} WHERE key LIKE $1",  # noqa: S608 (a constant)
+            _dapr_state_pattern(project_id),
+        )
 
 
 # --- queues ---

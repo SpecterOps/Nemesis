@@ -251,6 +251,20 @@ async def test_cancelling_workflows_asks_every_service_then_clears_the_dapr_stat
 
 
 @pytest.mark.asyncio
+async def test_on_rds_the_state_is_cleared_and_checked_in_daprs_own_schema(conn, settings, monkeypatch):
+    # Dapr writes to dapr.dapr_state there; an unqualified name would be another (or no) table
+    monkeypatch.setattr(hk, "dapr_state_table", lambda: "dapr.dapr_state")
+    Services(monkeypatch)
+    await hk.step_cancel_workflows(PROJECT_ID)
+    assert conn.sql("DELETE FROM dapr.dapr_state WHERE")
+    assert not conn.sql("DELETE FROM dapr_state")
+    conn.fetchval_results = {"FROM dapr.dapr_state WHERE": True}
+    assert await hk.dapr_state_rows(PROJECT_ID)
+    conn.fetchval_results = {"FROM dapr_state": True}
+    assert not await hk.dapr_state_rows(PROJECT_ID)
+
+
+@pytest.mark.asyncio
 async def test_workflows_left_keep_the_step_open(conn, settings, monkeypatch):
     Services(monkeypatch, {"file-enrichment": ExpungeResult(workflows=2)})
     with pytest.raises(hk.WorkflowsRemain):

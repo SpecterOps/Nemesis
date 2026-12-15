@@ -357,8 +357,8 @@ spec:
 {{- if $rds }}
 ---
 # The schema bootstrap Job (postgres.mode "rds"): the cluster DNS (it runs before the internal resolver exists), its IAM
-# role's credentials (STS), the Secrets Manager endpoint when it reads the master secret, and the RDS instance; nothing
-# else
+# role's credentials (STS) and the RDS instance; nothing else. A hook like the Job, created before it (by weight): as
+# an ordinary object of the release it would not exist yet when the Job first runs
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -366,6 +366,8 @@ metadata:
   namespace: {{ $ns }}
   labels:
     {{- include "nemesis.labels" $ | nindent 4 }}
+  annotations:
+    {{- include "nemesis.dbInitHookAnnotations" (dict "weight" "-10") | nindent 4 }}
 spec:
   podSelector:
     matchLabels:
@@ -391,16 +393,6 @@ spec:
       ports:
         - protocol: TCP
           port: 443
-    {{- if eq (toString $v.postgres.rds.bootstrap.auth) "secretsmanager" }}
-    - to:
-        {{- range $v.aws.secretsManagerEndpointCidrs }}
-        - ipBlock:
-            cidr: {{ . }}
-        {{- end }}
-      ports:
-        - protocol: TCP
-          port: 443
-    {{- end }}
     - to:
         {{- range $v.postgres.rds.cidrs }}
         - ipBlock:

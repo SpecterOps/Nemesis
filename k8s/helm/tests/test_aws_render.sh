@@ -96,10 +96,6 @@ render "$TMP/eks-all.yaml" "${EKS[@]}" "${LLM[@]}" "${MON[@]}"
 # Each mode alone
 render "$TMP/s3-only.yaml" -f "$TMP/fixed.yaml" -f "$TMP/aws.yaml" -f "$TMP/s3iam.yaml" "${LLM[@]}" "${MON[@]}"
 render "$TMP/rds-only.yaml" -f "$TMP/fixed.yaml" -f "$TMP/aws.yaml" -f "$TMP/rds.yaml" "${LLM[@]}" "${MON[@]}"
-# The bootstrap reading the master secret from Secrets Manager
-render "$TMP/eks-sm.yaml" "${EKS[@]}" --set postgres.rds.bootstrap.auth=secretsmanager \
-  --set postgres.rds.bootstrap.secretArn=arn:aws:secretsmanager:us-east-1:123456789012:secret:rds-master \
-  --set-json 'aws.secretsManagerEndpointCidrs=["10.0.3.10/32"]'
 # Without network policies or the internal resolver, their values are not needed
 render "$TMP/eks-open.yaml" "${EKS[@]}" "${LLM[@]}" --set networkPolicies.enabled=false --set internalDns.enabled=false \
   --set-json 'aws.stsEndpointCidrs=[]' --set-json 'postgres.rds.cidrs=[]' --set-json 'internalDns.upstreamServers=[]'
@@ -123,11 +119,8 @@ fail_render bad-upstream "${EKS[@]}" --set-json 'internalDns.upstreamServers=["d
 fail_render no-host "${EKS[@]}" --set postgres.rds.host=
 fail_render no-ca "${EKS[@]}" --set postgres.rds.caBundle=
 fail_render no-cidrs "${EKS[@]}" --set-json 'postgres.rds.cidrs=[]'
-fail_render bad-bootstrap "${EKS[@]}" --set postgres.rds.bootstrap.auth=password
+fail_render no-bootstrap-user "${EKS[@]}" --set postgres.rds.bootstrap.user=
 fail_render bad-refresh "${EKS[@]}" --set-string postgres.rds.tokenRefreshSeconds=900
-fail_render no-secret-arn "${EKS[@]}" --set postgres.rds.bootstrap.auth=secretsmanager
-fail_render no-sm-cidrs "${EKS[@]}" --set postgres.rds.bootstrap.auth=secretsmanager \
-  --set postgres.rds.bootstrap.secretArn=arn:aws:secretsmanager:us-east-1:123456789012:secret:rds-master
 
 python3 - "$TMP" <<'EOF'
 import json
@@ -403,10 +396,19 @@ for name, llm, mon in (("eks-base", False, False), ("eks-llm", True, False), ("e
               for k, n in (("ServiceAccount", "db-init"), ("ConfigMap", "postgres-init"), ("ConfigMap", "db-init-rds-ca"))))
     check(f"{name}: db-init runs the bootstrap with the master user's IAM token",
           pod_spec(job)["containers"][0]["command"] == ["python", "-m", "common.db_bootstrap"]
-          and (e.get("BOOTSTRAP_AUTH"), e.get("BOOTSTRAP_USER"), e.get("BOOTSTRAP_LLM_DATABASES"), e.get("POSTGRES_HOST"),
+          and (e.get("BOOTSTRAP_USER"), e.get("BOOTSTRAP_LLM_DATABASES"), e.get("POSTGRES_HOST"),
                e.get("POSTGRES_PARAMETERS"), e.get("AWS_REGION"))
-          == ("iam", "nemesis_admin", "true" if llm else "false", RDS, PARAMS, REGION)
-          and e.get("BOOTSTRAP_SQL_DIR") == "/etc/nemesis/db-init")
+          == ("nemesis_admin", "true" if llm else "false", RDS, PARAMS, REGION)
+          and e.get("BOOTSTRAP_SQL_DIR") == "/etc/nemesis/db-init"
+          and not {"BOOTSTRAP_AUTH", "BOOTSTRAP_SECRET_ARN"} & set(e))
+    # The Job's first run is before the release's ordinary objects exist: its egress policy must be a hook too,
+    # created before it
+    policy = find(objs, "NetworkPolicy", "restrict-egress-db-init")
+    if policy is not None:
+        pann = policy["metadata"].get("annotations", {})
+        check(f"{name}: db-init's egress policy exists before the Job runs",
+              pann.get("helm.sh/hook") == "pre-install,pre-upgrade"
+              and int(pann.get("helm.sh/hook-weight", "0")) < int(ann.get("helm.sh/hook-weight", "0")))
 
     # Network: only STS and RDS, only for their clients
     if True:
@@ -449,12 +451,7 @@ check("rds only: static S3 keys stay",
       env(rds, "web-api").get("S3_ACCESS_KEY") == "secret:S3_ACCESS_KEY_WEB_API" and "S3_AUTH" not in env(rds, "web-api"))
 check("rds only: every database client has its role",
       sorted(role_annotations(rds)) == sorted(BASE_ROLES + LLM_ROLES))
-sm = docs("eks-sm.yaml")
-e = env(sm, "db-init")
-check("secretsmanager: db-init reads the master secret, and only it reaches Secrets Manager",
-      (e["BOOTSTRAP_AUTH"], e["BOOTSTRAP_SECRET_ARN"])
-      == ("secretsmanager", "arn:aws:secretsmanager:us-east-1:123456789012:secret:rds-master")
-      and {r for r in egress_cidrs(sm) if r[1] == "10.0.3.10/32"} == {("restrict-egress-db-init", "10.0.3.10/32", ("443",))})
+check("eks: db-init has an egress policy", find(docs("eks-base.yaml"), "NetworkPolicy", "restrict-egress-db-init") is not None)
 open_ = docs("eks-open.yaml")
 check("no policies or resolver: renders without CIDRs or upstream servers",
       find(open_, "Job", "db-init") is not None and find(open_, "ConfigMap", "nemesis-dns") is None)
@@ -473,10 +470,8 @@ check("fail: an upstream resolver that is not an address", failed("bad-upstream"
 check("fail: no RDS host", failed("no-host", "postgres.rds.host"))
 check("fail: no RDS CA bundle", failed("no-ca", "postgres.rds.caBundle"))
 check("fail: no RDS CIDRs", failed("no-cidrs", "postgres.rds.cidrs"))
-check("fail: unknown bootstrap auth", failed("bad-bootstrap", "postgres.rds.bootstrap.auth must be iam or secretsmanager"))
+check("fail: no master user", failed("no-bootstrap-user", "postgres.rds.bootstrap.user"))
 check("fail: token refresh beyond the token's life", failed("bad-refresh", "postgres.rds.tokenRefreshSeconds must be 30 to 840"))
-check("fail: secretsmanager without its secret", failed("no-secret-arn", "postgres.rds.bootstrap.secretArn"))
-check("fail: secretsmanager without its endpoint", failed("no-sm-cidrs", "aws.secretsManagerEndpointCidrs"))
 
 if failures:
     print(f"{failures} check(s) failed")

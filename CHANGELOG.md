@@ -88,7 +88,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - UI for agent batches ([docs](docs/agents.md#batches)): **Run agent on...** from the picked rows of the Files and Findings lists and from a source's report previews a batch (counts, worst-case tokens and price) before starting it, and a batch page (reached from Agent Runs) shows progress, failures and cancel
 - The bundled LiteLLM can chain to another LiteLLM: `[llm] litellm_config`, `upstream_litellm_api_base` and the `upstream_litellm_api_key` secret (`LITELLM_CONFIG_FILE`, `UPSTREAM_LITELLM_API_BASE`, `UPSTREAM_LITELLM_API_KEY`), with `infra/litellm/config.upstream.example.yml` as the model list to copy ([docs](docs/agents.md#chaining-to-another-litellm))
 - Each way to submit a container can be turned off: the mounted folder with `[processing] mounted_containers` (`ENABLE_MOUNTED_CONTAINERS`; Helm `mountedContainers.enabled`), uploads to `POST /containers` with `[processing] container_upload_api` (`ENABLE_CONTAINER_UPLOAD_API`; Helm `webApi.env.enableContainerUploadApi`); with both off the Container Upload tab is hidden ([docs](docs/containers.md#turning-container-uploads-off))
-- Helm on EKS: Amazon S3 and RDS for PostgreSQL without static AWS secrets, each service with its own IAM role (IRSA) and RDS IAM authentication (`storage.s3.auth: iam`, `postgres.mode: rds`, `aws.*`); `setup-cluster-eks.sh --managed-data` creates the bucket, database, STS endpoint and roles (CloudFormation) and writes their values; a full teardown keeps the data ([docs](docs/eks.md#optional-aws-managed-services))
+- Helm on EKS: Amazon S3 and RDS for PostgreSQL without static AWS secrets, each service with its own IAM role (IRSA) and RDS IAM authentication (`storage.s3.auth: iam`, `postgres.mode: rds`, `aws.*`); `setup-cluster-eks.sh --managed-data` creates the bucket, database, STS endpoint and roles (CloudFormation) and writes their values; a full teardown keeps the data, and `deploy.sh install` refuses an upgrade that removes a volume claim without `--allow-volume-removal` ([docs](docs/eks.md#optional-aws-managed-services))
 
 ### Changed
 
@@ -208,6 +208,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- `setup-cluster-eks.sh` turns on NetworkPolicy enforcement in the VPC CNI add-on and verifies it; the chart's network policies were ignored on the clusters it created
 - No default credentials: secrets are generated on first start; requests are rate-limited
 - Per-deployment self-signed TLS certificate; TLS 1.2 forward-secret AEAD ciphers only
 - Dapr sidecars need the API token; apps read only their own secrets

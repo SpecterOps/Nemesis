@@ -162,9 +162,6 @@ aws:
   # The STS interface VPC endpoint's addresses (e.g. ["10.0.12.34/32", "10.0.45.67/32"]): the pods that assume a role
   # may reach them on 443 (networkPolicies). Required with networkPolicies.enabled
   stsEndpointCidrs: []
-  # The Secrets Manager interface VPC endpoint's addresses: the bootstrap Job may reach them on 443. Required only with
-  # postgres.rds.bootstrap.auth "secretsmanager" and networkPolicies.enabled
-  secretsManagerEndpointCidrs: []
   # The IAM role each ServiceAccount assumes (annotation eks.amazonaws.com/role-arn), by workload. Each needs a trust
   # policy for system:serviceaccount:<namespace>:<name> on the cluster's OIDC provider. Required for the workloads the
   # mode uses: the S3 clients with storage.s3.auth "iam", the database clients with postgres.mode "rds"
@@ -419,13 +416,9 @@ postgres:
     # The schema bootstrap Job (db-init), a Helm pre-install/pre-upgrade hook: creates the roles (nemesis,
     # nemesis_api, nemesis_alerting, nemesis_dapr), the databases and the schema, idempotently
     bootstrap:
-      # How it logs in as the master user: "iam" (the instance's master user authenticates with IAM) or
-      # "secretsmanager" (it reads the RDS-managed master secret, secretArn, from Secrets Manager; that needs a
-      # Secrets Manager endpoint the Job can reach)
-      auth: iam
-      # The instance's master user name
+      # The instance's master user, which must authenticate with IAM (no password): the bootstrap makes it a member
+      # of nemesis, which has rds_iam, and RDS then refuses that user's password
       user: nemesis_admin
-      secretArn: ""
     # The image the bootstrap Job and Hasura's token writer run (python -m common.db_bootstrap and
     # python -m common.rds_token_writer): a first-party Python image with libs/common
     image:

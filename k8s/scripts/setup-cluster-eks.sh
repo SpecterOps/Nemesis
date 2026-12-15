@@ -24,7 +24,6 @@ DB_INSTANCE_CLASS="${DB_INSTANCE_CLASS:-db.m7g.large}"
 DB_ALLOCATED_STORAGE="${DB_ALLOCATED_STORAGE:-200}"
 DB_MULTI_AZ="${DB_MULTI_AZ:-false}"
 DB_MAX_CONNECTIONS="${DB_MAX_CONNECTIONS:-1000}"
-DB_MASTER_AUTH="${DB_MASTER_AUTH:-iam}"                   # iam | secretsmanager
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -100,6 +99,46 @@ create_cluster() {
         --managed
 
     log "EKS cluster created"
+}
+
+# The chart's NetworkPolicies do nothing unless the VPC CNI enforces them, and it does not by default
+enable_network_policies() {
+    log "Enabling NetworkPolicy enforcement in the VPC CNI..."
+    local config='{"enableNetworkPolicy":"true"}'
+    if aws eks describe-addon --cluster-name "$CLUSTER_NAME" --addon-name vpc-cni --region "$AWS_REGION" &>/dev/null; then
+        local current
+        current=$(aws eks describe-addon --cluster-name "$CLUSTER_NAME" --addon-name vpc-cni --region "$AWS_REGION" \
+            --query 'addon.configurationValues' --output text)
+        if [[ "$current" == *'"enableNetworkPolicy":"true"'* || "$current" == *'"enableNetworkPolicy": "true"'* ]]; then
+            warn "VPC CNI addon already enforces NetworkPolicies, skipping"
+        else
+            if [[ -n "$current" && "$current" != "None" ]]; then
+                error "The VPC CNI addon has its own configuration: ${current}"
+                error "Add \"enableNetworkPolicy\": \"true\" to it (aws eks update-addon), then rerun."
+                exit 1
+            fi
+            aws eks update-addon --cluster-name "$CLUSTER_NAME" --addon-name vpc-cni --region "$AWS_REGION" \
+                --configuration-values "$config" --resolve-conflicts PRESERVE >/dev/null
+        fi
+    else
+        # A self-managed VPC CNI (older eksctl): the managed addon takes it over
+        aws eks create-addon --cluster-name "$CLUSTER_NAME" --addon-name vpc-cni --region "$AWS_REGION" \
+            --configuration-values "$config" --resolve-conflicts OVERWRITE >/dev/null
+    fi
+    aws eks wait addon-active --cluster-name "$CLUSTER_NAME" --addon-name vpc-cni --region "$AWS_REGION"
+    kubectl rollout status daemonset/aws-node -n kube-system --timeout=300s
+
+    # Verify rather than trust the setting: the node agent must run with enforcement on, and its CRD must exist
+    local agent_args
+    agent_args=$(kubectl get daemonset aws-node -n kube-system \
+        -o jsonpath='{.spec.template.spec.containers[?(@.name=="aws-eks-nodeagent")].args}')
+    if [[ "$agent_args" != *"enable-network-policy=true"* ]] \
+        || ! kubectl get crd policyendpoints.networking.k8s.aws &>/dev/null; then
+        error "The VPC CNI is not enforcing NetworkPolicies (node agent args: ${agent_args:-none})."
+        error "Nemesis's network policies would be ignored; fix the vpc-cni addon before deploying."
+        exit 1
+    fi
+    log "NetworkPolicy enforcement is on"
 }
 
 install_ebs_csi_driver() {
@@ -614,7 +653,7 @@ usage() {
     echo "                  k8s/helm/nemesis/values-eks-managed-data.yaml. Rerunnable: it updates the stack."
     echo ""
     echo "Environment (with --managed-data): MANAGED_DATA_STACK, MANAGED_DATA_BUCKET, MANAGED_DATA_SUBNET_IDS,"
-    echo "  DB_INSTANCE_CLASS, DB_ALLOCATED_STORAGE, DB_MULTI_AZ, DB_MAX_CONNECTIONS, DB_MASTER_AUTH (iam|secretsmanager)"
+    echo "  DB_INSTANCE_CLASS, DB_ALLOCATED_STORAGE, DB_MULTI_AZ, DB_MAX_CONNECTIONS"
 }
 
 # The private IPv4 addresses of an interface VPC endpoint, as a YAML flow list of /32 CIDRs
@@ -655,10 +694,6 @@ deploy_managed_data() {
     local template="${K8S_DIR}/aws/managed-data.cfn.yaml"
     local values_file="${K8S_DIR}/helm/nemesis/values-eks-managed-data.yaml"
 
-    if [[ "$DB_MASTER_AUTH" != "iam" && "$DB_MASTER_AUTH" != "secretsmanager" ]]; then
-        error "DB_MASTER_AUTH must be iam or secretsmanager, got '${DB_MASTER_AUTH}'"
-        exit 1
-    fi
     if ! command -v curl &>/dev/null; then
         error "Missing required tool for --managed-data: curl"
         exit 1
@@ -715,7 +750,7 @@ deploy_managed_data() {
     log "  VPC:      ${vpc_id} (cluster security group ${cluster_sg})"
     log "  Subnets:  ${subnets[*]}"
     log "  Bucket:   ${bucket}"
-    log "  Database: ${DB_INSTANCE_CLASS}, ${DB_ALLOCATED_STORAGE} GiB, multi-AZ ${DB_MULTI_AZ}, master auth ${DB_MASTER_AUTH}"
+    log "  Database: ${DB_INSTANCE_CLASS}, ${DB_ALLOCATED_STORAGE} GiB, multi-AZ ${DB_MULTI_AZ}"
     warn "Creating the database takes 10-20 minutes..."
 
     aws cloudformation deploy \
@@ -737,18 +772,14 @@ deploy_managed_data() {
             "DbInstanceClass=${DB_INSTANCE_CLASS}" \
             "DbAllocatedStorage=${DB_ALLOCATED_STORAGE}" \
             "DbMultiAz=${DB_MULTI_AZ}" \
-            "DbMaxConnections=${DB_MAX_CONNECTIONS}" \
-            "DbMasterAuth=${DB_MASTER_AUTH}"
+            "DbMaxConnections=${DB_MAX_CONNECTIONS}"
     log "Stack '${MANAGED_DATA_STACK}' is up to date"
 
     # --- What the chart needs: addresses the network policies allow, the resolver, the CA bundle ---
-    local sts_endpoint sts_cidrs sm_cidrs="[]" db_cidrs resolver ca_bundle
+    local sts_endpoint sts_cidrs db_cidrs resolver ca_bundle
     sts_endpoint=$(stack_output StsEndpointId)
     sts_endpoint="${sts_endpoint:-$existing_sts}"
     sts_cidrs=$(endpoint_cidrs "$sts_endpoint")
-    if [[ "$DB_MASTER_AUTH" == "secretsmanager" ]]; then
-        sm_cidrs=$(endpoint_cidrs "$(stack_output SecretsManagerEndpointId)")
-    fi
     # The database may move within its subnets (failover, maintenance)
     db_cidrs=$(yaml_list "$(aws ec2 describe-subnets --region "$AWS_REGION" --subnet-ids "${subnets[@]}" \
         --query 'Subnets[].CidrBlock' --output text)")
@@ -767,11 +798,6 @@ deploy_managed_data() {
     local ca_bundle_indented
     ca_bundle_indented=$(while IFS= read -r line; do echo "      ${line}"; done <<< "$ca_bundle")
 
-    local secret_arn=""
-    if [[ "$DB_MASTER_AUTH" == "secretsmanager" ]]; then
-        secret_arn=$(stack_output DatabaseMasterSecretArn)
-    fi
-
     cat > "$values_file" <<EOF
 # Managed data services (stack ${MANAGED_DATA_STACK}): S3 and RDS with IAM roles, no static AWS secrets.
 # Generated by setup-cluster-eks.sh --managed-data on $(date -u +"%Y-%m-%d %H:%M:%S UTC"); rerun it to refresh.
@@ -781,7 +807,6 @@ deploy_managed_data() {
 aws:
   region: "${AWS_REGION}"
   stsEndpointCidrs: ${sts_cidrs}
-  secretsManagerEndpointCidrs: ${sm_cidrs}
   roleArns:
     web-api: "$(stack_output WebApiRoleArn)"
     file-enrichment: "$(stack_output FileEnrichmentRoleArn)"
@@ -812,9 +837,7 @@ postgres:
     port: "$(stack_output DatabasePort)"
     cidrs: ${db_cidrs}
     bootstrap:
-      auth: ${DB_MASTER_AUTH}
       user: "$(stack_output DatabaseMasterUsername)"
-      secretArn: "${secret_arn}"
     caBundle: |
 ${ca_bundle_indented}
 
@@ -958,6 +981,7 @@ main() {
 
     check_prerequisites
     create_cluster
+    enable_network_policies
     install_ebs_csi_driver
     install_efs_csi_driver
     install_traefik

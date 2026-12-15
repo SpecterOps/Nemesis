@@ -280,6 +280,9 @@ gets its own IAM role through [IAM roles for service accounts](https://docs.aws.
 (IRSA), reads and writes S3 with it, and logs in to RDS with short-lived
 [IAM authentication tokens](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.IAMDBAuth.html).
 This is Kubernetes-only (Docker Compose keeps the bundled services). Nothing is migrated: switch on a fresh install.
+On an existing release the switch removes the bundled PostgreSQL and SeaweedFS volume claims, and with the `gp3`
+class's `Delete` reclaim policy their data, so `deploy.sh install` refuses an upgrade that removes a volume claim
+unless it is given `--allow-volume-removal`.
 
 ### S3 and RDS with IAM roles (`--managed-data`)
 
@@ -313,8 +316,7 @@ endpoint's addresses, the VPC resolver and the RDS certificate bundle. The stack
 Settings (environment variables): `MANAGED_DATA_STACK`, `MANAGED_DATA_BUCKET` (default
 `<cluster>-files-<account>-<region>`), `MANAGED_DATA_SUBNET_IDS` (default: the subnets tagged
 `kubernetes.io/role/internal-elb`), `DB_INSTANCE_CLASS` (`db.m7g.large`), `DB_ALLOCATED_STORAGE` (200 GiB),
-`DB_MULTI_AZ` (`false`), `DB_MAX_CONNECTIONS` (1000), `DB_MASTER_AUTH` (`iam`, or `secretsmanager` for an RDS-managed
-master password, which also adds a Secrets Manager endpoint).
+`DB_MULTI_AZ` (`false`), `DB_MAX_CONNECTIONS` (1000).
 
 #### What the chart does then
 
@@ -323,13 +325,18 @@ With `storage.s3.auth: iam` and `postgres.mode: rds` (both set by the overlay):
 - SeaweedFS, PostgreSQL, PgBouncer and postgres-exporter aren't deployed. No Secret holds an S3 key or a database
   password; the Dapr state store logs in with IAM as `nemesis_dapr` (its tables in the schema `dapr`).
 - `db-init`, a Job run before every install and upgrade (a Helm hook), creates the roles, the databases and the schema,
-  idempotently, as the master user. The services are only created once it succeeded, so none starts against a
-  database without its schema.
+  idempotently, as the master user, which logs in with IAM like every other role (it has no password). The services
+  are only created once it succeeded, so none starts against a database without its schema. Its egress policy is a
+  hook too, so it is in place before the Job's first run.
+- Housekeeping's project expunge deletes and checks workflow state in `dapr.dapr_state`, the table Dapr writes to in
+  this mode; the bootstrap lets `nemesis` read and delete its rows, and drops the unused copies in `public`.
 - Hasura reads its connection URL, with a fresh token, from a file a sidecar rewrites every 10 minutes (Hasura's
   dynamic secrets); LiteLLM and Phoenix use their own IAM token support.
 - The internal resolver forwards exactly two names to the VPC resolver: the regional STS endpoint and the database's
   endpoint. The network policies let the pods with a role reach the STS endpoint's addresses on 443, and the
   database's clients its subnets on 5432; nothing else is opened. See [Network](network.md).
+  `setup-cluster-eks.sh` turns on NetworkPolicy enforcement in the VPC CNI add-on (`enableNetworkPolicy`) and stops
+  if the node agent is not enforcing; without it the policies are ignored.
 
 The values, for a stack of your own: `aws.region`, `aws.stsEndpointCidrs`, `aws.roleArns.<service>`,
 `storage.s3.{auth,endpoint,region,bucket}`, `postgres.mode`, `postgres.rds.{host,port,cidrs,caBundle,bootstrap}`,
@@ -347,7 +354,7 @@ the chart.
 
 - **Operators**: sign in through [IAM Identity Center](https://docs.aws.amazon.com/singlesignon/latest/userguide/what-is.html)
   (`aws configure sso`, then `aws sso login`) with a permission set holding the permissions above plus
-  `rds:*`, `s3:*`, `secretsmanager:*` (for `DB_MASTER_AUTH=secretsmanager`) and `iam:ListOpenIDConnectProviders`,
+  `rds:*`, `s3:*` and `iam:ListOpenIDConnectProviders`,
   instead of an IAM user's access key.
 - **CI**: assume a role through the CI provider's OIDC identity (for example GitHub Actions'
   `aws-actions/configure-aws-credentials` with `role-to-assume`), with a trust policy scoped to the repository and
