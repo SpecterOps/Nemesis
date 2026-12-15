@@ -208,7 +208,7 @@ describe('the list', () => {
     render(<ProjectsTab />);
     const alpha = /** @type {HTMLElement} */ ((await screen.findByText('alpha')).closest('li'));
     await userEvent.hover(within(alpha).getByText('Open'));
-    await screen.findByText('The project takes new data until its end date.');
+    await screen.findByText('This project is open: you can add files and other data to it until its end date.');
     within(alpha).getByText(`Ends ${formatDay(at(30))} · Data to be deleted ${formatDay(at(120))} · Your access ends ${formatDay(at(30))}`);
     const old = /** @type {HTMLElement} */ (screen.getByText('old').closest('li'));
     within(old).getByText('Ended, in retention');

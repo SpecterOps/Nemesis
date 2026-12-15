@@ -50,8 +50,8 @@ export const phaseLabel = (phase) => PHASE_LABELS[phase] ?? phase;
 
 /** @type {Record<string, string>} */
 const PHASE_HINTS = {
-  active: 'The project takes new data until its end date.',
-  retention: 'The project has ended: it takes no new data, and its data is kept until its deletion date.',
+  active: 'This project is open: you can add files and other data to it until its end date.',
+  retention: "This project has ended: you can still look at its data, but can't add any. Its data is kept until its deletion date.",
   expunging_raw: "The project's data is being permanently deleted.",
   raw_expunged: "The project's data has been permanently deleted. Anonymized records are kept a while longer.",
   expunging_retained: "The project's remaining anonymized records are being deleted.",
