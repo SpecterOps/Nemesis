@@ -12,6 +12,7 @@ from auth_helpers import signed_in_as
 from common.auth.oidc import OidcError
 from common.auth.tokens import token_hash
 from psycopg.errors import UniqueViolation
+from structlog.testing import capture_logs
 from web_api.auth import routes, sso
 
 UID = UUID("00000000-0000-0000-0000-0000000000bb")
@@ -20,6 +21,7 @@ ISSUER = "https://idp.example.test/realms/dev"
 NEMESIS = "https://nemesis.example.test/"
 REDIRECT = "https://nemesis.example.test/api/auth/oidc/callback"
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
+FOLLOWED_GROUPS = sso.followed_groups  # the real one: a fixture stands in for it in every test
 
 
 def config(**overrides) -> sso.SsoConfig:
@@ -51,6 +53,14 @@ def synced(monkeypatch):
     calls = []
     monkeypatch.setattr(sso, "sync_oidc_groups", lambda cur, user_id, groups: calls.append((user_id, groups)))
     return calls
+
+
+@pytest.fixture(autouse=True)
+def followed(monkeypatch):
+    """The provider groups that Nemesis groups follow: none unless a test adds some."""
+    groups = set()
+    monkeypatch.setattr(sso, "followed_groups", lambda cur: groups)
+    return groups
 
 
 class Db:
@@ -98,6 +108,10 @@ class Db:
 
     def fetchone(self):
         return self.current.pop(0) if self.current else None
+
+    def fetchall(self):
+        rows, self.current = self.current, []
+        return rows
 
     def statements(self, start):
         return [(sql, params) for sql, params in self.executed if sql.startswith(start)]
@@ -413,6 +427,92 @@ def test_each_sign_in_sets_the_groups_that_follow_the_identity_provider(synced):
     db = Db([(UID, False)])
     assert sso.resolve_user(db, ISSUER, claims(groups=["red-team", "blue"]), config()) == UID
     assert synced == [(UID, ["red-team", "blue"])]
+
+
+def test_a_sign_in_without_the_groups_claim_leaves_the_users_groups_as_they_are(synced):
+    db = Db([(UID, False)])
+    assert sso.resolve_user(db, ISSUER, claims(), config()) == UID
+    assert synced == []
+
+
+def test_a_first_sign_in_without_the_groups_claim_joins_no_groups(synced):
+    db = Db([], [(UID,)])
+    assert sso.resolve_user(db, ISSUER, claims(), config()) == UID
+    assert synced == []
+
+
+def test_an_empty_groups_claim_leaves_every_group_that_follows_the_identity_provider(synced):
+    db = Db([(UID, False)])
+    assert sso.resolve_user(db, ISSUER, claims(groups=[]), config()) == UID
+    assert synced == [(UID, [])]
+
+
+def test_a_groups_claim_of_the_wrong_type_counts_as_listing_no_groups(synced):
+    db = Db([(UID, False)])
+    assert sso.resolve_user(db, ISSUER, claims(groups={"admins": True}), config()) == UID
+    assert synced == [(UID, [])]
+
+
+def logged(event):
+    return lambda logs: [entry for entry in logs if entry["event"].startswith(event)]
+
+
+unmatched_logs = logged("Single sign-on groups that no Nemesis group follows")
+no_claim_logs = logged("The ID token has no groups claim")
+
+
+def test_a_sign_in_logs_the_provider_groups_no_nemesis_group_follows(followed):
+    followed.add("red-team")
+    with capture_logs() as logs:
+        sso.resolve_user(Db([(UID, False)]), ISSUER, claims(groups=["red-team", "b81c-id", "3f2a-id"]), config())
+    (entry,) = unmatched_logs(logs)
+    assert entry["log_level"] == "info" and entry["user_id"] == str(UID) and entry["groups_claim"] == "groups"
+    assert entry["unmatched"] == ["3f2a-id", "b81c-id"] and entry["count"] == 2
+
+
+def test_a_first_sign_in_logs_the_unfollowed_groups_too():
+    with capture_logs() as logs:
+        sso.resolve_user(Db([], [(UID,)]), ISSUER, claims(groups=["admins"]), config())
+    (entry,) = unmatched_logs(logs)
+    assert entry["unmatched"] == ["admins"]
+
+
+def test_the_logged_unfollowed_groups_are_capped_but_counted():
+    groups = [f"group-{i:03}" for i in range(sso.MAX_LOGGED_GROUPS + 5)]
+    with capture_logs() as logs:
+        sso.resolve_user(Db([(UID, False)]), ISSUER, claims(groups=groups), config())
+    (entry,) = unmatched_logs(logs)
+    assert entry["unmatched"] == groups[: sso.MAX_LOGGED_GROUPS] and entry["count"] == len(groups)
+
+
+@pytest.mark.parametrize("groups", [["red-team"], []])
+def test_nothing_is_logged_when_every_provider_group_is_followed(followed, groups):
+    followed.add("red-team")
+    with capture_logs() as logs:
+        sso.resolve_user(Db([(UID, False)]), ISSUER, claims(groups=groups), config())
+    assert not unmatched_logs(logs) and not no_claim_logs(logs)
+
+
+def test_a_token_without_the_groups_claim_is_warned_about_when_groups_follow_the_provider(followed):
+    followed.add("red-team")
+    with capture_logs() as logs:
+        sso.resolve_user(Db([(UID, False)]), ISSUER, claims(), config(groups_claim="roles"))
+    (entry,) = no_claim_logs(logs)
+    assert entry["log_level"] == "warning" and entry["groups_claim"] == "roles" and entry["user_id"] == str(UID)
+    assert not unmatched_logs(logs)
+
+
+def test_a_token_without_the_groups_claim_is_not_warned_about_when_no_group_follows_the_provider():
+    with capture_logs() as logs:
+        sso.resolve_user(Db([(UID, False)]), ISSUER, claims(), config())
+    assert not no_claim_logs(logs) and not unmatched_logs(logs)
+
+
+def test_followed_groups_reads_the_groups_that_follow_the_provider():
+    db = Db([("red-team",), ("3f2a-id",)])
+    assert FOLLOWED_GROUPS(db) == {"red-team", "3f2a-id"}
+    ((sql, _),) = db.executed
+    assert sql == "SELECT oidc_group FROM auth.groups WHERE oidc_group IS NOT NULL"
 
 
 # --- complete and redeem -------------------------------------------------------------------------------------

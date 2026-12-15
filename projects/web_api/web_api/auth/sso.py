@@ -15,9 +15,9 @@ provider, takes it, once: from then on it is tied by issuer and subject like any
 matched by address, so one that someone can already sign in to can't be taken this way.
 
 Each sign-in also brings the user's membership of the groups that follow the provider's groups (auth.groups
-oidc_group) in line with the groups the token lists: the grants those groups hold, system roles included, are how the
-provider's groups decide what a user may do. A user created at their first sign-in also gets a grant of
-OIDC_DEFAULT_ROLE, when it is set.
+oidc_group) in line with the groups the token lists (a token without the groups claim leaves them as they are): the
+grants those groups hold, system roles included, are how the provider's groups decide what a user may do. A user
+created at their first sign-in also gets a grant of OIDC_DEFAULT_ROLE, when it is set.
 """
 
 import secrets
@@ -249,6 +249,42 @@ def _take_pending(cur: Any, issuer: str, subject: str, claims: dict[str, Any]) -
     return user_id
 
 
+MAX_LOGGED_GROUPS = 50  # of a sign-in's provider groups that no Nemesis group follows, in the log
+
+
+def followed_groups(cur: Any) -> set[str]:
+    """The provider groups that Nemesis groups follow (auth.groups oidc_group)."""
+    cur.execute("SELECT oidc_group FROM auth.groups WHERE oidc_group IS NOT NULL")
+    return {row[0] for row in cur.fetchall()}
+
+
+def _apply_groups(cur: Any, user_id: UUID, claims: dict[str, Any], groups: list[str], claim: str) -> None:
+    """Bring USER_ID's membership of the groups that follow the provider's in line with the token's GROUPS, and log
+    what an administrator setting up oidc_group needs to see: the provider groups no Nemesis group follows, with
+    their exact values (Entra ID sends group ids, not names), and a token without the groups claim, which leaves the
+    memberships as they are and is almost always a missing scope or provider setting."""
+    if claim not in claims:
+        if followed_groups(cur):
+            logger.warning(
+                "The ID token has no groups claim, so the user's groups were left as they are: check OIDC_SCOPES "
+                "and the provider's claim settings",
+                user_id=str(user_id),
+                groups_claim=claim,
+            )
+        return
+    sync_oidc_groups(cur, user_id, groups)
+    if groups:
+        unmatched = sorted(set(groups) - followed_groups(cur))
+        if unmatched:
+            logger.info(
+                "Single sign-on groups that no Nemesis group follows",
+                user_id=str(user_id),
+                groups_claim=claim,
+                count=len(unmatched),
+                unmatched=unmatched[:MAX_LOGGED_GROUPS],
+            )
+
+
 def resolve_user(conn: Any, issuer: str, claims: dict[str, Any], config: SsoConfig) -> UUID:
     """The user an accepted ID token stands for, created on their first sign-in and updated from the token."""
     subject = claims["sub"]
@@ -273,13 +309,13 @@ def resolve_user(conn: Any, issuer: str, claims: dict[str, Any], config: SsoConf
             user_id, created = _create_user(cur, issuer, subject, claims)
             if created and default_role is not None:
                 _give_default_role(cur, user_id, default_role)
-            sync_oidc_groups(cur, user_id, groups)
+            _apply_groups(cur, user_id, claims, groups, config.groups_claim)
             logger.info("Created a user at their first single sign-on", user_id=str(user_id))
             return user_id
         user_id, disabled = row
         if disabled:
             raise SsoDenied("not_allowed", f"User {user_id} is disabled")
-        sync_oidc_groups(cur, user_id, groups)
+        _apply_groups(cur, user_id, claims, groups, config.groups_claim)
         return user_id
 
 
