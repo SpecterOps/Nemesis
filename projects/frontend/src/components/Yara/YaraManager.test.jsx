@@ -93,29 +93,19 @@ describe('YaraRulesManager', () => {
     assert.ok(screen.getByText("Scans this project's files and raises a finding for each rule that matches."));
   });
 
-  it('names the on/off column Enabled and explains it on hover and focus', async () => {
-    const user = userEvent.setup();
+  it('names the on/off column Enabled and explains it, and how to switch a rule', async () => {
     render(<YaraRulesManager />);
     await screen.findByText('rule_ok');
-    const header = screen.getByRole('columnheader', { name: 'Enabled' });
-    assert.equal(screen.queryByRole('columnheader', { name: 'Status' }), null);
-    const label = within(header).getByRole('button', { name: 'Enabled' });
-    await user.hover(label);
-    assert.match(screen.getByRole('tooltip').textContent ?? '', /An enabled rule scans every new file in this project\. Click/);
-    await user.unhover(label);
-    assert.equal(screen.queryByRole('tooltip'), null);
-    await user.tab();
-    while (document.activeElement !== label) await user.tab();
-    assert.ok(screen.getByRole('tooltip'));
+    screen.getByRole('columnheader', { name: /^Enabled/ });
+    assert.equal(screen.queryByRole('columnheader', { name: /^Status/ }), null);
+    screen.getByText(/^An enabled rule scans every new file in this project\. Click a rule's check or X/);
   });
 
   it('leaves out how to switch a rule for those who only read the rules', async () => {
     me.manage = false;
-    const user = userEvent.setup();
     render(<YaraRulesManager />);
     await screen.findByText('rule_ok');
-    await user.hover(within(screen.getByRole('columnheader', { name: 'Enabled' })).getByText('Enabled'));
-    assert.equal(screen.getByRole('tooltip').textContent, 'An enabled rule scans every new file in this project.');
+    screen.getByText("An enabled rule scans every new file in this project. A rule's name opens it.");
   });
 
   it('marks only the rules that do not compile', async () => {
@@ -130,7 +120,7 @@ describe('YaraRulesManager', () => {
     const user = userEvent.setup();
     render(<YaraRulesManager />);
     await screen.findByText('rule_broken');
-    await user.click(within(row('rule_broken')).getByRole('button', { name: 'Edit Rule' }));
+    await user.click(screen.getByRole('button', { name: 'rule_broken' }));
     const notice = await screen.findByRole('alert');
     assert.match(notice.textContent ?? '', /doesn't compile, so it isn't in use/);
     await user.click(within(notice).getByRole('button', { name: 'Details' }));
@@ -183,16 +173,17 @@ describe('YaraRulesManager', () => {
     const user = userEvent.setup();
     render(<YaraRulesManager />);
     await screen.findByText('rule_ok');
-    await user.selectOptions(screen.getByRole('combobox'), 'failing');
+    await user.click(screen.getByRole('button', { name: 'Filters' }));
+    await user.type(screen.getByRole('searchbox', { name: 'Filter Compiles' }), 'No');
     assert.ok(screen.getByText('rule_broken'));
-    assert.equal(screen.queryByText('rule_ok'), null);
+    await waitFor(() => assert.equal(screen.queryByText('rule_ok'), null));
   });
 
   it('reads and changes the rules of the active project only', async () => {
     const user = userEvent.setup();
     render(<YaraRulesManager />);
     await screen.findByText('rule_broken');
-    await user.click(within(row('rule_broken')).getByRole('button', { name: 'Edit Rule' }));
+    await user.click(screen.getByRole('button', { name: 'rule_broken' }));
     await user.click(within(row('rule_ok')).getByRole('button', { name: 'Enabled' }));
     // The list, the rule's text and the change each name the project
     assert.deepEqual(db.variables.map((v) => v?.projectId), ['project-1', 'project-1', 'project-1']);
@@ -230,8 +221,8 @@ describe('YaraRulesManager', () => {
     assert.equal(within(row('rule_ok')).queryByRole('button', { name: 'Enabled' }), null);
     assert.ok(within(row('rule_ok')).getByRole('img', { name: 'Enabled' }));
     assert.ok(within(row('rule_off')).getByRole('img', { name: 'Disabled' }));
-    assert.equal(within(row('rule_ok')).queryByRole('button', { name: 'Edit Rule' }), null);
-    await user.click(within(row('rule_ok')).getByRole('button', { name: 'View Rule' }));
+    assert.equal(screen.getByRole('button', { name: 'rule_ok' }).title, 'View rule');
+    await user.click(screen.getByRole('button', { name: 'rule_ok' }));
     assert.ok(await screen.findByRole('heading', { name: 'Yara Rule' }));
     assert.equal(screen.queryByText(/Editing rule/), null);
   });

@@ -453,7 +453,9 @@ describe('the access history', () => {
     await screen.findByText('user1000');
     screen.getByText(`${HISTORY_PAGE} shown`);
     // However many pages are loaded, the table scrolls in a box of its own
-    assert.match(/** @type {HTMLElement} */ (screen.getByRole('table').parentElement).className, /max-h-\S+.*overflow-auto|overflow-auto.*max-h-/);
+    const region = screen.getByRole('region', { name: 'Access history' });
+    assert.match(region.className, /overflow-auto/);
+    assert.match(/** @type {HTMLElement} */ (region.parentElement).className, /max-h-/);
     await userEvent.click(screen.getByRole('button', { name: 'Load older' }));
     await screen.findByText('user3');
     // A short page is the last

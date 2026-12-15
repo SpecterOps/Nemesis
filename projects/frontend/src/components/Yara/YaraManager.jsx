@@ -5,49 +5,12 @@ import ErrorNotice from '@/components/shared/ErrorNotice';
 import '@/utils/monacoSetup';
 import { EDITOR_SCROLLBAR, editorTheme } from '@/utils/editorTheme';
 import { useTheme } from '@/components/ThemeProvider';
+import { formatTimestamp } from '@/components/Chromium/hasuraTableQuery';
+import DataTable from '@/components/FileViewer/DataTable';
 import { useUser } from '@/contexts/UserContext';
 import Editor from "@monaco-editor/react";
-import {
-  AlertCircle,
-  AlertTriangle,
-  Check,
-  Clock,
-  Edit,
-  Eye,
-  Filter, Info, PlusCircle,
-  Save,
-  Search,
-  X
-} from 'lucide-react';
+import { AlertCircle, AlertTriangle, Check, PlusCircle, Save, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-
-/**
- * Shown on hover, and on keyboard focus of what it wraps. `wide`: a sentence, wrapped and starting at the left edge
- * (for the first column, where a centred tooltip would run off the table).
- * @param {{ children: import('react').ReactNode, content: import('react').ReactNode, position?: 'top' | 'bottom',
- *   wide?: boolean }} props
- */
-const Tooltip = ({ children, content, position = 'top', wide = false }) => {
-  const [isVisible, setIsVisible] = useState(false);
-  const placement = wide ? 'left-0 w-72 whitespace-normal font-normal normal-case' : 'whitespace-nowrap left-1/2 transform -translate-x-1/2';
-  const vertical = position === 'bottom' ? 'top-full mt-2' : (wide ? 'bottom-full mb-2' : '-top-8');
-  return (
-    <div className="relative inline-block"
-      onMouseEnter={() => setIsVisible(true)}
-      onMouseLeave={() => setIsVisible(false)}
-      onFocus={() => setIsVisible(true)}
-      onBlur={() => setIsVisible(false)}>
-      {children}
-      {isVisible && (
-        <div role="tooltip" className={`absolute z-10 px-2 py-1 text-sm text-white bg-gray-900 rounded-md ${placement} ${vertical}`}>
-          {content}
-          <div className={`absolute ${wide ? 'left-3' : 'left-1/2 transform -translate-x-1/2'} w-2 h-2 bg-gray-900 rotate-45 ${position === 'bottom' ? '-top-1' : '-bottom-1'
-            }`}></div>
-        </div>
-      )}
-    </div>
-  );
-};
 
 // Editor modal: closes on Escape, the X button or a click outside it. With unsaved edits those ask
 // first (an inline "discard?" bar), so a stray click or keypress can't throw work away.
@@ -121,7 +84,14 @@ const Modal = ({ isOpen, onClose, isDirty = false, children }) => {
   );
 };
 
-const RULES_PAGE_SIZE = 100;
+/** The rules table's columns (each row's values in this order: see `rows`) */
+const RULE_COLUMNS = ['Enabled', 'Name', 'Compiles', 'Source', 'Created (UTC)', 'Updated (UTC)'];
+// Name and Source are sized from the rules themselves
+const RULE_WIDTHS = [100, undefined, 110, undefined, 180, 180];
+const COL = { enabled: 0, name: 1, compiles: 2 };
+// Newest first
+const DEFAULT_SORTING = [{ id: '4', desc: true }];
+const INITIAL_QUERY = { sorting: DEFAULT_SORTING };
 
 // File enrichment picks up saved rules within a few seconds (each worker checks for changes, YARA_RULESET_CHECK_SECONDS)
 // and then records whether each rule compiles: after a save the list is fetched again a few times to show that
@@ -182,13 +152,6 @@ const YaraRulesManager = () => {
   const [error, setError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
   const [operationError, setOperationError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
 
-  // Filter states
-  const [nameFilter, setNameFilter] = useState('');
-  const [sourceFilter, setSourceFilter] = useState('');
-  const [enabledFilter, setEnabledFilter] = useState('all');
-  const [sortNewest, setSortNewest] = useState(true);
-  const [page, setPage] = useState(0);
-
   // Editor states
   // The rule open in the editor, with its body; null when creating a rule or with the editor closed
   const [selectedRule, setSelectedRule] = useState(/** @type {(YaraRule & { content: string }) | null} */ (null));
@@ -235,29 +198,15 @@ const YaraRulesManager = () => {
 
   const refreshStatusSoon = () => setRefreshesLeft(STATUS_REFRESH_COUNT);
 
-  // Filter and sort rules
-  const filteredRules = useMemo(() => {
-    return rules
-      .filter(rule => {
-        if (nameFilter && !rule.name.toLowerCase().includes(nameFilter.toLowerCase())) return false;
-        if (sourceFilter && !(rule.source ?? '').toLowerCase().includes(sourceFilter.toLowerCase())) return false;
-        if (enabledFilter === 'enabled' && !rule.enabled) return false;
-        if (enabledFilter === 'disabled' && rule.enabled) return false;
-        if (enabledFilter === 'failing' && !rule.compile_error) return false;
-        return true;
-      })
-      .sort((a, b) => {
-        const dateA = new Date(a.created_at).getTime();
-        const dateB = new Date(b.created_at).getTime();
-        return sortNewest ? dateB - dateA : dateA - dateB;
-      });
-  }, [rules, nameFilter, sourceFilter, enabledFilter, sortNewest]);
-
-  // Only one page of rules is rendered (thousands of rows with tooltips are slow to mount).
-  // The filter/sort handlers below reset to the first page.
-  const pageCount = Math.max(1, Math.ceil(filteredRules.length / RULES_PAGE_SIZE));
-  const currentPage = Math.min(page, pageCount - 1);
-  const pageRules = filteredRules.slice(currentPage * RULES_PAGE_SIZE, (currentPage + 1) * RULES_PAGE_SIZE);
+  // The rules as table rows; a row's id is its index here, which `rules` shares
+  const rows = useMemo(() => rules.map((rule) => [
+    rule.enabled ? 'Yes' : 'No',
+    rule.name,
+    rule.compile_error ? 'No' : 'Yes',
+    rule.source ?? null,
+    formatTimestamp(rule.created_at),
+    formatTimestamp(rule.updated_at),
+  ]), [rules]);
 
   // Load a rule's body on demand and open it in the editor
   /** @param {YaraRule} rule */
@@ -453,6 +402,59 @@ const YaraRulesManager = () => {
     }
   };
 
+  /** @type {import('@/components/FileViewer/DataTable').CellRenderer} */
+  const renderCell = (value, col, row) => {
+    const rule = rules.find((r) => r.name === row[COL.name]);
+    if (!rule) return undefined;
+    const stateClass = rule.enabled
+      ? 'bg-green-100 dark:bg-green-900/20 text-green-600 dark:text-green-400'
+      : 'bg-red-100 dark:bg-red-900/20 text-red-600 dark:text-red-400';
+    const icon = rule.enabled ? <Check className="w-4 h-4" aria-hidden="true" /> : <X className="w-4 h-4" aria-hidden="true" />;
+    switch (col) {
+      case COL.enabled:
+        // Only yara:Manage turns a rule on or off; others see its state, not a control
+        return manage ? (
+          <button
+            type="button"
+            onClick={() => void toggleRuleEnabled(rule)}
+            aria-label={rule.enabled ? 'Enabled' : 'Disabled'}
+            title={rule.enabled ? 'Enabled: click to turn off' : 'Disabled: click to turn on'}
+            className={`inline-flex p-1 rounded-full ${stateClass} hover:opacity-80 transition-opacity`}
+          >
+            {icon}
+          </button>
+        ) : (
+          <span role="img" aria-label={rule.enabled ? 'Enabled' : 'Disabled'} title={rule.enabled ? 'Enabled' : 'Disabled'}
+            className={`inline-flex p-1 rounded-full ${stateClass}`}>
+            {icon}
+          </span>
+        );
+      case COL.name:
+        return (
+          <button
+            type="button"
+            onClick={() => void openRuleEditor(rule)}
+            title={manage ? 'Edit rule' : 'View rule'}
+            className="max-w-full truncate text-left text-blue-600 dark:text-blue-400 hover:underline"
+          >
+            {rule.name}
+          </button>
+        );
+      case COL.compiles:
+        return rule.compile_error ? (
+          <span
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300"
+            title={rule.compile_error}
+          >
+            <AlertCircle className="w-3 h-3" aria-hidden="true" />
+            Doesn&apos;t compile
+          </span>
+        ) : undefined;
+      default:
+        return undefined;
+    }
+  };
+
   if (error) {
     return (
       <ErrorNotice message={error.message} details={error.details} />
@@ -494,204 +496,30 @@ const YaraRulesManager = () => {
 
         </div>
 
-        <div className="p-6">
-          {/* Filters */}
-          <div className="flex flex-wrap gap-4 items-center mb-6">
-            <div className="flex items-center space-x-2">
-              <Search className="w-5 h-5 text-gray-500 dark:text-gray-400" />
-              <input
-                type="text"
-                placeholder="Filter by name"
-                className="border dark:border-gray-700 dark:bg-dark-secondary dark:text-gray-100 rounded p-2"
-                value={nameFilter}
-                onChange={(e) => {
-                  setNameFilter(e.target.value);
-                  setPage(0);
-                }}
-              />
-            </div>
-
-            <div className="flex items-center space-x-2">
-              <Search className="w-5 h-5 text-gray-500 dark:text-gray-400" />
-              <input
-                type="text"
-                placeholder="Filter by source"
-                className="border dark:border-gray-700 dark:bg-dark-secondary dark:text-gray-100 rounded p-2"
-                value={sourceFilter}
-                onChange={(e) => {
-                  setSourceFilter(e.target.value);
-                  setPage(0);
-                }}
-              />
-            </div>
-
-            <div className="flex items-center space-x-2">
-              <Filter className="w-5 h-5 text-gray-500 dark:text-gray-400" />
-              <select
-                className="border dark:border-gray-700 dark:bg-dark-secondary dark:text-gray-300 rounded p-2"
-                value={enabledFilter}
-                onChange={(e) => {
-                  setEnabledFilter(e.target.value);
-                  setPage(0);
-                }}
-              >
-                <option value="all">All Rules</option>
-                <option value="enabled">Enabled Only</option>
-                <option value="disabled">Disabled Only</option>
-                <option value="failing">Not Compiling</option>
-              </select>
-            </div>
-
-            <Tooltip content={sortNewest ? "Showing newest first" : "Showing oldest first"}>
-              <button
-                className="flex items-center space-x-2 px-3 py-2 border dark:border-gray-700 rounded hover:bg-gray-100 dark:hover:bg-gray-700"
-                onClick={() => {
-                  setSortNewest(!sortNewest);
-                  setPage(0);
-                }}
-              >
-                <Clock className="w-5 h-5 text-gray-500 dark:text-gray-400" />
-                <span className="text-sm text-gray-700 dark:text-gray-300">
-                  {sortNewest ? "Newest First" : "Oldest First"}
-                </span>
-              </button>
-            </Tooltip>
+        <p className="px-6 py-2 text-xs text-gray-500 dark:text-gray-400 border-b dark:border-gray-700">
+          {manage
+            ? "An enabled rule scans every new file in this project. Click a rule's check or X to turn it on or off; its name opens it."
+            : 'An enabled rule scans every new file in this project. A rule\'s name opens it.'}
+        </p>
+        {loading ? (
+          <div className="flex justify-center py-6">
+            <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600 dark:border-blue-400"></div>
           </div>
-
-          {/* Rules Table */}
-          <div className="overflow-x-auto relative w-full">
-            <table className="min-w-full table-fixed">
-              <thead>
-                <tr className="bg-gray-50 dark:bg-gray-800">
-                  <th className="w-24 px-3 py-2 text-left text-xs font-medium text-gray-500 dark:text-gray-400">
-                    <Tooltip position="bottom" wide content={manage
-                      ? "An enabled rule scans every new file in this project. Click a rule's check or X to turn it on or off."
-                      : 'An enabled rule scans every new file in this project.'}>
-                      {/* Focusable, so the explanation opens from the keyboard too */}
-                      <button type="button" className="inline-flex items-center gap-1 cursor-help rounded font-medium focus:outline-none focus:ring-2 focus:ring-blue-500">
-                        Enabled
-                        <Info className="w-3 h-3" aria-hidden="true" />
-                      </button>
-                    </Tooltip>
-                  </th>
-                  <th className="px-3 py-2 text-left text-xs font-medium text-gray-500 dark:text-gray-400">Name</th>
-                  <th className="px-3 py-2 text-left text-xs font-medium text-gray-500 dark:text-gray-400">Source</th>
-                  <th className="w-36 px-3 py-2 text-left text-xs font-medium text-gray-500 dark:text-gray-400">Created</th>
-                  <th className="w-36 px-3 py-2 text-left text-xs font-medium text-gray-500 dark:text-gray-400">Updated</th>
-                  <th className="w-16 px-3 py-2 text-left text-xs font-medium text-gray-500 dark:text-gray-400">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
-                {loading ? (
-                  <tr>
-                    <td colSpan={6} className="px-6 py-4 text-center">
-                      <div className="flex justify-center">
-                        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600 dark:border-blue-400"></div>
-                      </div>
-                    </td>
-                  </tr>
-                ) : (
-                  pageRules.map((rule) => (
-                    <tr
-                      key={rule.name}
-                      className="hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
-                    >
-                      <td className="px-3 py-1.5">
-                        {/* Only yara:Manage turns a rule on or off; others see its state, not a control */}
-                        {manage ? (
-                          <button
-                            onClick={() => void toggleRuleEnabled(rule)}
-                            aria-label={rule.enabled ? 'Enabled' : 'Disabled'}
-                            className={`p-1 rounded-full ${rule.enabled
-                              ? 'bg-green-100 dark:bg-green-900/20 text-green-600 dark:text-green-400'
-                              : 'bg-red-100 dark:bg-red-900/20 text-red-600 dark:text-red-400'
-                              } hover:opacity-80 transition-opacity`}
-                          >
-                            {rule.enabled ? <Check className="w-4 h-4" /> : <X className="w-4 h-4" />}
-                          </button>
-                        ) : (
-                          <span
-                            role="img"
-                            aria-label={rule.enabled ? 'Enabled' : 'Disabled'}
-                            title={rule.enabled ? 'Enabled' : 'Disabled'}
-                            className={`inline-flex p-1 rounded-full ${rule.enabled
-                              ? 'bg-green-100 dark:bg-green-900/20 text-green-600 dark:text-green-400'
-                              : 'bg-red-100 dark:bg-red-900/20 text-red-600 dark:text-red-400'}`}
-                          >
-                            {rule.enabled ? <Check className="w-4 h-4" aria-hidden="true" /> : <X className="w-4 h-4" aria-hidden="true" />}
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-3 py-1.5 text-sm text-gray-900 dark:text-gray-100">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="truncate">{rule.name}</span>
-                          {rule.compile_error && (
-                            <span
-                              className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300"
-                              title={rule.compile_error}
-                            >
-                              <AlertCircle className="w-3 h-3" aria-hidden="true" />
-                              Doesn&apos;t compile
-                            </span>
-                          )}
-                        </div>
-                      </td>
-                      <td className="px-3 py-1.5 text-sm text-gray-600 dark:text-gray-400 truncate">
-                        {rule.source}
-                      </td>
-                      <td className="px-3 py-1.5 text-sm text-gray-600 dark:text-gray-400 whitespace-nowrap">
-                        {new Date(rule.created_at).toLocaleString()}
-                      </td>
-                      <td className="px-3 py-1.5 text-sm text-gray-600 dark:text-gray-400 whitespace-nowrap">
-                        {new Date(rule.updated_at).toLocaleString()}
-                      </td>
-                      <td className="px-3 py-1.5">
-                        <Tooltip content={manage ? 'Edit Rule' : 'View Rule'}>
-                          <button
-                            onClick={() => void openRuleEditor(rule)}
-                            aria-label={manage ? 'Edit Rule' : 'View Rule'}
-                            className="p-1 hover:bg-gray-100 dark:hover:bg-gray-700 rounded"
-                          >
-                            {manage
-                              ? <Edit className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-                              : <Eye className="w-4 h-4 text-blue-600 dark:text-blue-400" />}
-                          </button>
-                        </Tooltip>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          {!loading && filteredRules.length > RULES_PAGE_SIZE && (
-            <div className="flex items-center justify-between px-3 py-3 text-sm text-gray-600 dark:text-gray-400">
-              <span>
-                {(currentPage * RULES_PAGE_SIZE + 1).toLocaleString()}-
-                {Math.min((currentPage + 1) * RULES_PAGE_SIZE, filteredRules.length).toLocaleString()} of{' '}
-                {filteredRules.length.toLocaleString()} rules
-              </span>
-              <div className="flex items-center space-x-2">
-                <button
-                  onClick={() => setPage(currentPage - 1)}
-                  disabled={currentPage === 0}
-                  className="px-3 py-1 rounded-md border dark:border-gray-700 disabled:opacity-40 hover:bg-gray-100 dark:hover:bg-gray-700"
-                >
-                  Previous
-                </button>
-                <span>Page {currentPage + 1} of {pageCount}</span>
-                <button
-                  onClick={() => setPage(currentPage + 1)}
-                  disabled={currentPage >= pageCount - 1}
-                  className="px-3 py-1 rounded-md border dark:border-gray-700 disabled:opacity-40 hover:bg-gray-100 dark:hover:bg-gray-700"
-                >
-                  Next
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
+        ) : (
+          <DataTable
+            className="max-h-[70vh]"
+            columns={RULE_COLUMNS}
+            rows={rows}
+            label="Yara rules"
+            initialQuery={INITIAL_QUERY}
+            defaultSorting={DEFAULT_SORTING}
+            initialWidths={RULE_WIDTHS}
+            renderCell={renderCell}
+            emptyMessage="No Yara rules"
+            stickyHeader
+            uppercaseHeaders={false}
+          />
+        )}
       </div>
 
       {/* Editor Modal */}
