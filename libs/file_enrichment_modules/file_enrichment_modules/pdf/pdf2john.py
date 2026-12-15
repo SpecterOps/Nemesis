@@ -26,6 +26,7 @@ import re
 import sys
 
 from defusedxml import minidom
+from file_enrichment_modules.xml_limits import MAX_XML_FILE_BYTES
 
 PY3 = sys.version_info[0] == 3
 
@@ -180,10 +181,15 @@ class PdfParser:
         return self.get_xmp_values(xmp_metadata_object)
 
     def get_xmp_values(self, xmp_metadata_object):
-        xmp_metadata_object = xmp_metadata_object.partition(b"stream")[2]
-        xmp_metadata_object = xmp_metadata_object.partition(b"endstream")[0]
+        start = xmp_metadata_object.find(b"stream")
+        if start < 0:
+            return ""
+        start += len(b"stream")
+        end = xmp_metadata_object.find(b"endstream", start, start + MAX_XML_FILE_BYTES + len(b"endstream"))
+        if end < 0 and len(xmp_metadata_object) - start > MAX_XML_FILE_BYTES:
+            return ""
         try:
-            xml_metadata = minidom.parseString(xmp_metadata_object)
+            xml_metadata = minidom.parseString(xmp_metadata_object[start : end if end >= 0 else None])
         except Exception:
             return ""
         values = []

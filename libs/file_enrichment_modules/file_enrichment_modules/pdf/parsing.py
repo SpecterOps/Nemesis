@@ -14,6 +14,7 @@ import fitz  # PyMuPDF
 from common.logger import get_logger
 from defusedxml import DefusedXmlException
 from file_enrichment_modules.pdf.pdf2john import PdfParser
+from file_enrichment_modules.xml_limits import MAX_XML_FILE_BYTES
 
 logger = get_logger(__name__)
 
@@ -274,7 +275,9 @@ def _xmp_declares_pdf_a(xmp: str) -> bool:
     part_tag = PDFA_ID_NAMESPACE + "part"
     try:
         root = SafeET.fromstring(xmp.strip().encode("utf-8"))
-    except (ET.ParseError, DefusedXmlException):
+    except DefusedXmlException:
+        return False
+    except ET.ParseError:
         # Malformed XMP: fall back to a textual check for the usual prefix
         return re.search(r"pdfaid:part\s*(?:=\s*[\"']\s*\d|>\s*\d)", xmp) is not None
     for elem in root.iter():
@@ -286,25 +289,56 @@ def _xmp_declares_pdf_a(xmp: str) -> bool:
     return False
 
 
-def _detect_pdf_a(doc: fitz.Document) -> bool:
-    """Detect if PDF is PDF/A compliant.
-
-    Args:
-        doc: PyMuPDF document object
-
-    Returns:
-        True if PDF/A compliant, False otherwise
-    """
-    # PDF/A conformance is declared by pdfaid:part in the XMP stream that the document catalog's /Metadata points
-    # to (as an attribute or as an element), not at any fixed object number.
+def _read_xmp(doc: fitz.Document) -> str | None:
+    """Read at most the XMP byte limit plus one from the catalog's decoded metadata stream."""
     try:
-        xmp = doc.get_xml_metadata()
-        if xmp:
-            return _xmp_declares_pdf_a(xmp)
+        xref = doc.xref_xml_metadata()
+        if not xref:
+            return None
+
+        # Only allow the unfiltered stream and the ordinary streaming Flate decoder.
+        # Other filters can decode a whole image or allocate a predictor row before returning any bytes.
+        if (
+            doc.xref_get_key(xref, "Filter")
+            not in {
+                ("null", "null"),
+                ("name", "/FlateDecode"),
+                ("array", "[/FlateDecode]"),
+            }
+            or doc.xref_get_key(xref, "DecodeParms")[0] != "null"
+        ):
+            logger.debug("Skipping XMP with unsupported PDF stream filters")
+            return None
+
+        native_pdf = fitz.mupdf.pdf_document_from_fz_document(doc.this)
+        stream = fitz.mupdf.pdf_open_stream_number(native_pdf, xref)
+        content = bytearray()
+        buffer = bytearray(min(64 * 1024, MAX_XML_FILE_BYTES + 1))
+        data = fitz.mupdf.python_mutable_buffer_data(buffer)
+        while len(content) <= MAX_XML_FILE_BYTES:
+            size = min(len(buffer), MAX_XML_FILE_BYTES + 1 - len(content))
+            count = stream.fz_read(data, size)
+            content.extend(memoryview(buffer)[:count])
+            if count < size:
+                return content.decode(errors="replace").split("\0", 1)[0] or None
+        logger.warning("XMP metadata is over the size limit; not parsed", limit=MAX_XML_FILE_BYTES)
+        return None
+    except Exception as e:
+        logger.debug(f"Error reading XMP metadata: {type(e).__name__}")
+        return None
+
+
+def _detect_pdf_a(xmp: str | None) -> bool:
+    """Whether the XMP packet declares PDF/A conformance.
+
+    Conformance is declared by pdfaid:part in the XMP stream that the document catalog's /Metadata points to (as an
+    attribute or as an element), not at any fixed object number.
+    """
+    try:
+        return bool(xmp) and _xmp_declares_pdf_a(xmp)
     except Exception as e:
         logger.debug(f"Error detecting PDF/A: {type(e).__name__}")
-
-    return False
+        return False
 
 
 def _detect_table_of_contents(doc: fitz.Document) -> bool:
@@ -326,23 +360,13 @@ def _detect_table_of_contents(doc: fitz.Document) -> bool:
     return False
 
 
-def _extract_xmp_metadata(doc: fitz.Document) -> dict[str, Any] | None:
-    """Extract and parse XMP metadata to structured format.
-
-    Args:
-        doc: PyMuPDF document object
-
-    Returns:
-        Parsed XMP summary dictionary or None if extraction fails
-    """
+def _extract_xmp_metadata(xmp: str | None) -> dict[str, Any] | None:
+    """The XMP packet parsed to a structured summary, or None when there is none or it cannot be parsed."""
     try:
-        xmp_meta = doc.get_xml_metadata()
-        if xmp_meta:
-            return parse_xmp_to_structured_data(xmp_meta)
+        return parse_xmp_to_structured_data(xmp) if xmp else None
     except Exception as e:
         logger.debug(f"Error extracting XMP metadata: {type(e).__name__}")
-
-    return None
+        return None
 
 
 def _count_images(doc: fitz.Document) -> int:
@@ -790,11 +814,12 @@ def parse_pdf_file(file_path: str) -> dict[str, Any]:
 
             # Detect various PDF features (only for unencrypted PDFs)
             parsed_data["has_forms"] = doc.is_form_pdf > 0
-            parsed_data["is_pdf_a"] = _detect_pdf_a(doc)
+            xmp = _read_xmp(doc)
+            parsed_data["is_pdf_a"] = _detect_pdf_a(xmp)
             parsed_data["has_table_of_contents"] = _detect_table_of_contents(doc)
 
             # Extract XMP metadata (only for unencrypted PDFs)
-            parsed_data["xmp_summary"] = _extract_xmp_metadata(doc)
+            parsed_data["xmp_summary"] = _extract_xmp_metadata(xmp)
 
             # Count images (only for unencrypted PDFs)
             parsed_data["total_images"] = _count_images(doc)
