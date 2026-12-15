@@ -2,7 +2,7 @@
 import { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 
-const WIDTHS = { md: 'w-96', lg: 'w-[44rem] max-w-full', xl: 'w-[72rem] max-w-full' };
+const WIDTHS = { md: 'w-96', wide: 'w-[34rem] max-w-full', lg: 'w-[44rem] max-w-full', xl: 'w-[72rem] max-w-full' };
 
 // The open dialogs, the one on top last: Escape closes that one only (a confirmation over a form, not both)
 /** @type {object[]} */

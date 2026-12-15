@@ -22,12 +22,13 @@ import AgentsSection from './sections/AgentsSection';
 import AlertsSection from './sections/AlertsSection';
 import DataSection from './sections/DataSection';
 import PreferencesSection from './sections/PreferencesSection';
-import { PasswordSection, ProfileSection } from './sections/ProfileSection';
+import { ActiveProjectSection, PasswordSection, ProfileSection } from './sections/ProfileSection';
 import SymbolStoresEditor from './SymbolStoresEditor';
 
 const ProfileAndPreferences = () => (
   <>
     <ProfileSection />
+    <ActiveProjectSection />
     <PreferencesSection />
   </>
 );

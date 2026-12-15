@@ -1,9 +1,9 @@
-import { Lock, LogOut, User } from 'lucide-react';
+import { FolderOpen, Lock, LogOut, User } from 'lucide-react';
 import { useState } from 'react';
 
 import { Button, inputClass, labelClass, Panel, successClass, useAction } from '@/components/Access/shared';
 import ErrorNotice from '@/components/shared/ErrorNotice';
-import { ActiveProjectSelect } from '@/components/shared/ProjectSelect';
+import { ActiveProjectCard } from '@/components/shared/ProjectSelect';
 import { useAuth, useCurrentUser } from '@/contexts/AuthContext';
 import { apiJson } from '@/utils/api';
 
@@ -69,16 +69,17 @@ export const ProfileSection = () => {
         <dt className="text-gray-500 dark:text-gray-400">System roles</dt><dd>{user.roles.length ? user.roles.join(', ') : 'None'}</dd>
         <dt className="text-gray-500 dark:text-gray-400">Signs in with</dt>
         <dd>{[user.has_password && 'password', user.sso && 'single sign-on'].filter(Boolean).join(', ')}</dd>
-        <dt className="text-gray-500 dark:text-gray-400 self-center">
-          <label htmlFor="profile-active-project">Active project</label>
-        </dt>
-        <dd>
-          <ActiveProjectSelect id="profile-active-project" className={`${inputClass} max-w-xs`} />
-        </dd>
       </dl>
     </Panel>
   );
 };
+
+// The project the pages show and new data goes to
+export const ActiveProjectSection = () => (
+  <Panel icon={FolderOpen} title="Active project" description="What every page shows, and where new data goes.">
+    <ActiveProjectCard id="profile-active-project" />
+  </Panel>
+);
 
 export const PasswordSection = () => (
   <Panel title="Password" icon={Lock} description="Changing it signs out your other sessions."><ChangePassword /></Panel>
