@@ -50,7 +50,6 @@ Every role is an explicit list of permissions; nothing is given by rule.
 | `projects:ViewAll` | See every project's description, dates, phase, members, tools and access history, read-only, without access to its data |
 | `tools:ManageGlobal` | Switch a tool on or off for the whole deployment |
 | `settings:Manage` | The deployment's alert destinations, agent prompts (and the list of agents), symbol stores, and setting up [connectors](#connectors) |
-| `yara:Manage` | List, add, change and delete YARA rules |
 | `system:Read` | Queues, workflows, storage and service status, AI spend |
 | `system:Operate` | Open the [operations tools](#the-operations-tools); run bulk enrichments over every project |
 | `system:Reset` | Delete all data |
@@ -79,8 +78,9 @@ Tools are grouped in workspaces. The **File Triage** workspace has these tools a
 | Reports (`reports`) | `reports:View` (read), `reports:Generate` |
 | AI assistants (`assistants`) | `assistants:Chat` (read), `assistants:RunAnalysis`, `assistants:RunTriage` |
 | MCP server (`mcp`) | `mcp:ApproveActions` |
+| YARA rules (`yara`) | `yara:View` (read), `yara:Manage` |
 
-What each permission shows in the database: `files:List` the files, their workflows, listings, links, feedback and view history; `files:View` their content in the file viewer, enrichments, transforms and text content (and document search); `files:Download` saving a file out of Nemesis (`GET /api/files/{object_id}?download=true`; reading content without it needs only `files:View`); `findings:List` findings and their triage history; `credentials:ViewChromium` browser logins, cookies, history, downloads and keys; `credentials:ViewDpapi` DPAPI key material. `GET /api/workspaces` lists the workspaces, tools and permissions; `GET /api/permissions` the whole catalogue.
+What each permission shows in the database: `files:List` the files, their workflows, listings, links, feedback and view history; `files:View` their content in the file viewer, enrichments, transforms and text content (and document search); `files:Download` saving a file out of Nemesis (`GET /api/files/{object_id}?download=true`; reading content without it needs only `files:View`); `findings:List` findings and their triage history; `credentials:ViewChromium` browser logins, cookies, history, downloads and keys; `credentials:ViewDpapi` DPAPI key material; `yara:View` the project's [YARA rules](yara.md) and whether they compile (`yara:Manage` adds, changes, enables and disables them). `GET /api/workspaces` lists the workspaces, tools and permissions; `GET /api/permissions` the whole catalogue.
 
 The [MCP server](mcp.md) uses the same permissions: its read tools those of the data they read, its write tools those of the matching action (`findings:Triage`, `files:Tag`, `findings:Create`, `files:AddTransform`, `files:RunEnrichment`, `credentials:SubmitDpapi`). `findings:Create` and `files:AddTransform` are used only by the MCP server's write tools. `mcp:ApproveActions` allows approving or rejecting other users' queued [MCP writes](mcp.md#write-tools-and-approval) in the project (deciding your own needs only the tool's permission).
 
@@ -95,7 +95,7 @@ Five names cover the usual jobs, and **Agent** is for the automated agents. Most
 | **Operator** | People who work with a project's data | `tokens:Manage`, `connectors:Manage` | `project:View` and every tool permission, approving MCP actions (`mcp:ApproveActions`) included |
 | **Manager** | Personnel managers: who is on each project and its dates, without its data | `projects:ViewAll`, `tokens:Manage`, `connectors:Manage` | `project:View`, `project:ManageMembers`, `project:ManageDates` |
 | **Pm** | Project managers: create and run projects, without their data | `projects:Create`, `projects:ViewAll`, `tokens:Manage`, `connectors:Manage` | `project:View`, `project:ManageMembers`, `project:ManageDates` |
-| **Support** | Keep Nemesis running, without sensitive or destructive actions | `system:Read`, `settings:Manage`, `yara:Manage`, `projects:ViewAll`, `tokens:Manage`, `connectors:Manage` | `project:View`, `project:ManageTools`, `project:ManageDates` and the read permissions; its grants keep access through the project's retention by default |
+| **Support** | Keep Nemesis running, without sensitive or destructive actions | `system:Read`, `settings:Manage`, `projects:ViewAll`, `tokens:Manage`, `connectors:Manage` | `project:View`, `project:ManageTools`, `project:ManageDates` and the read permissions; its grants keep access through the project's retention by default |
 | **Admin** | Full access, sensitive and destructive actions included | Every system permission | (none: an Admin who works with data is granted **Lead**) |
 | **Lead** | Everything in one project | (none) | Every project and tool permission, deleting the data (`project:DeleteData`) included |
 | **Agent** | The automated agents' service account, `triage-agent` (see [Agents](#agents)) | (none) | `files:List`, `files:View`, `findings:List`, `findings:View`, `findings:Triage`, `findings:Create`, `files:Tag`, `files:AddTransform`, `assistants:RunTriage` |
@@ -151,7 +151,7 @@ A tool is usable in a project only while it is switched on at both levels, and o
 1. **For the deployment** (`tools:ManageGlobal`, **Settings > Tools**). Off, its data is hidden from everyone.
 2. **In the project** (`project:ManageTools`, the project's **Tools** page). Off, its data is hidden from everyone in that project. A new project has every tool on, except tools that send data out of Nemesis (the AI assistants), which start off.
 
-Switching a tool off hides its data through every API at once; the data is kept and processing goes on. Nothing of a project is sent to the language model unless the AI assistants are on, for the deployment and in the project: automatic finding triage runs only there, and AI report synthesis (`reports:Generate`) is refused with `409 assistants_off` when they are off in a project the report reads.
+Switching a tool off hides its data through every API at once; the data is kept and processing goes on, except for YARA rules: while that tool is off in a project, none of its rules runs on its files. Nothing of a project is sent to the language model unless the AI assistants are on, for the deployment and in the project: automatic finding triage runs only there, and AI report synthesis (`reports:Generate`) is refused with `409 assistants_off` when they are off in a project the report reads.
 
 The same two switches govern the **external integrations**, listed after the tools: alert notifications (`alerts`), secret validation against outside services (`secret_validation`) and the chatbot's connectors to outside MCP servers (`mcp_connectors`). They hold no permissions of their own, start off in every new project, and send nothing of a project out unless they are on for the deployment and in the project. What each sends, and where it is checked, is in [Data Lifecycle](data_lifecycle.md#what-leaves-nemesis).
 
@@ -371,4 +371,4 @@ The tools still have their own logins where they have one (Hasura's admin secret
 - **Bulk enrichment runs** (`system:Operate`) and **deleting all data** (`system:Reset`).
 - **Password resets**: a holder of `users:Manage` can reset the password of an account whose system roles are within theirs and sign in with the generated one, and so act as someone who has grants in projects they don't reach (after choosing a new password for it). The reset ends the account's sessions, CLI sign-ins and API tokens, so the person notices.
 - **Connector tool results**, which come from another system.
-- **Global settings**: YARA rules, agent prompts, the deployment's alert destinations and symbol stores apply to all projects and are guarded by their permissions only.
+- **Global settings**: agent prompts, the deployment's alert destinations and symbol stores apply to all projects and are guarded by their permissions only.

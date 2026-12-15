@@ -634,53 +634,53 @@
 - table:
     name: yara_rules
     schema: public
+  object_relationships:
+  - name: project
+    using:
+      manual_configuration:
+        remote_table:
+          name: projects
+          schema: public
+        column_mapping:
+          project_id: id
+  array_relationships:
+  - name: project_access
+    using:
+      manual_configuration:
+        remote_table:
+          name: project_access
+          schema: auth
+        column_mapping:
+          project_id: project_id
   select_permissions:
   - role: user
     permission:
       columns: '*'
-      # Those who read files' analysis, and those who manage the rules
       filter:
-        _or:
-        - _exists:
-            _table:
-              name: project_access
-              schema: auth
-            _where:
-              _and:
-              - user_id:
-                  _eq: X-Hasura-User-Id
-              - permission:
-                  _eq: files:View
-        - _exists:
-            _table:
-              name: user_permissions
-              schema: auth
-            _where:
-              _and:
-              - user_id:
-                  _eq: X-Hasura-User-Id
-              - permission:
-                  _eq: yara:Manage
+        project_access:
+          user_id:
+            _eq: X-Hasura-User-Id
+          permission:
+            _eq: yara:View
+        project_id:
+          _in: X-Hasura-Projects
       allow_aggregations: true
   insert_permissions:
   - role: user
     permission:
       check:
-        _exists:
-          _table:
-            name: user_permissions
-            schema: auth
-          _where:
-            _and:
-            - user_id:
-                _eq: X-Hasura-User-Id
-            - permission:
-                _eq: yara:Manage
+        project_access:
+          user_id:
+            _eq: X-Hasura-User-Id
+          permission:
+            _eq: yara:Manage
+        project_id:
+          _in: X-Hasura-Projects
       columns:
-      - alert_enabled
       - content
       - enabled
       - name
+      - project_id
       - source
   update_permissions:
   - role: user
@@ -690,16 +690,13 @@
       - enabled
       - updated_at
       filter: &id005
-        _exists:
-          _table:
-            name: user_permissions
-            schema: auth
-          _where:
-            _and:
-            - user_id:
-                _eq: X-Hasura-User-Id
-            - permission:
-                _eq: yara:Manage
+        project_access:
+          user_id:
+            _eq: X-Hasura-User-Id
+          permission:
+            _eq: yara:Manage
+        project_id:
+          _in: X-Hasura-Projects
       check: *id005
 - table:
     name: agent_prompts

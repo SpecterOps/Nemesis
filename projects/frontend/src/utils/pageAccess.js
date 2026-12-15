@@ -23,8 +23,8 @@ export const PAGE_ACCESS = {
   '/file-browser': ({ can }) => can('files:List'),
   // Each tab of the page needs its own (ChromiumDpapi)
   '/chrome-dpapi': ({ canAny }) => canAny('credentials:ViewChromium', 'credentials:ViewDpapi', 'credentials:SubmitDpapi'),
-  // The rules are the deployment's, not a project's: read with files:View in some project, or by who manages them
-  '/yara-rules': ({ canInSomeProject, canSystem }) => canSystem('yara:Manage') || canInSomeProject('files:View'),
+  // The project's YARA rules
+  '/yara-rules': ({ can }) => can('yara:View'),
   '/reporting': ({ can }) => can('reports:View'),
   '/chatbot': ({ can }) => can('assistants:Chat'),
   // The agents' runs and batches in the project: for those who may start one
@@ -48,7 +48,7 @@ export const hasAnyAccess = (user) => user.permissions.length > 0 || (user.proje
 
 /**
  * What a page says to a user without access to WHAT: of the active project when the page shows a project's data
- * (IN_PROJECT), else in general (the YARA rules are the deployment's, and there may be no active project).
+ * (IN_PROJECT), else in general (there may be no active project).
  * @param {string} what
  * @param {boolean} inProject
  */

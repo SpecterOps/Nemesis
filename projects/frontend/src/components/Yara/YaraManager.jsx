@@ -12,26 +12,34 @@ import {
   Check,
   Clock,
   Edit,
-  Filter, PlusCircle,
+  Filter, Info, PlusCircle,
   Save,
   Search,
   X
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-/** @param {{ children: import('react').ReactNode, content: import('react').ReactNode, position?: 'top' | 'bottom' }} props */
-const Tooltip = ({ children, content, position = 'top' }) => {
+/**
+ * Shown on hover, and on keyboard focus of what it wraps. `wide`: a sentence, wrapped and starting at the left edge
+ * (for the first column, where a centred tooltip would run off the table).
+ * @param {{ children: import('react').ReactNode, content: import('react').ReactNode, position?: 'top' | 'bottom',
+ *   wide?: boolean }} props
+ */
+const Tooltip = ({ children, content, position = 'top', wide = false }) => {
   const [isVisible, setIsVisible] = useState(false);
+  const placement = wide ? 'left-0 w-72 whitespace-normal font-normal normal-case' : 'whitespace-nowrap left-1/2 transform -translate-x-1/2';
+  const vertical = position === 'bottom' ? 'top-full mt-2' : (wide ? 'bottom-full mb-2' : '-top-8');
   return (
     <div className="relative inline-block"
       onMouseEnter={() => setIsVisible(true)}
-      onMouseLeave={() => setIsVisible(false)}>
+      onMouseLeave={() => setIsVisible(false)}
+      onFocus={() => setIsVisible(true)}
+      onBlur={() => setIsVisible(false)}>
       {children}
       {isVisible && (
-        <div className={`absolute z-10 px-2 py-1 text-sm text-white bg-gray-900 rounded-md whitespace-nowrap left-1/2 transform -translate-x-1/2 ${position === 'bottom' ? 'top-full mt-2' : '-top-8'
-          }`}>
+        <div role="tooltip" className={`absolute z-10 px-2 py-1 text-sm text-white bg-gray-900 rounded-md ${placement} ${vertical}`}>
           {content}
-          <div className={`absolute left-1/2 transform -translate-x-1/2 w-2 h-2 bg-gray-900 rotate-45 ${position === 'bottom' ? '-top-1' : '-bottom-1'
+          <div className={`absolute ${wide ? 'left-3' : 'left-1/2 transform -translate-x-1/2'} w-2 h-2 bg-gray-900 rotate-45 ${position === 'bottom' ? '-top-1' : '-bottom-1'
             }`}></div>
         </div>
       )}
@@ -119,34 +127,38 @@ const STATUS_REFRESH_INTERVAL_MS = 3000;
 const STATUS_REFRESH_COUNT = 5;
 
 /**
- * A yara_rules row as the list query returns it (the rule body is loaded on demand). compile_error is set by file
- * enrichment when the rule doesn't compile (null: it compiles, is disabled, or hasn't been checked yet)
- * @typedef {{ name: string, source: string | null, enabled: boolean, alert_enabled: boolean,
+ * A yara_rules row of the active project as the list query returns it (the rule body is loaded on demand).
+ * compile_error is set by file enrichment when the rule doesn't compile (null: it compiles, is disabled, or hasn't
+ * been checked yet)
+ * @typedef {{ name: string, source: string | null, enabled: boolean,
  *   compile_error: string | null, created_at: string, updated_at: string }} YaraRule
  */
 
 const RULES_QUERY = `
-  query YaraQuery {
-    yara_rules {
+  query YaraQuery($projectId: uuid!) {
+    yara_rules(where: { project_id: { _eq: $projectId } }) {
       created_at
       source
       updated_at
       enabled
       name
-      alert_enabled
       compile_error
     }
   }
 `;
 
-/** @returns {Promise<YaraRule[]>} */
-async function fetchRules() {
+/**
+ * The active project's rules
+ * @param {string} projectId
+ * @returns {Promise<YaraRule[]>}
+ */
+async function fetchRules(projectId) {
   const response = await apiFetch('/hasura/v1/graphql', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ query: RULES_QUERY })
+    body: JSON.stringify({ query: RULES_QUERY, variables: { projectId } })
   });
   if (!response.ok) {
     throw await httpError(response);
@@ -160,9 +172,9 @@ async function fetchRules() {
 
 const YaraRulesManager = () => {
   const { isDark } = useTheme();
-  const { username, canSystem } = useUser();
-  // Anyone who can read files reads the rules; adding and changing them takes yara:Manage
-  const manage = canSystem('yara:Manage');
+  // The rules are the active project's: reading them takes yara:View there, adding and changing them yara:Manage
+  const { username, can, projectId } = useUser();
+  const manage = can('yara:Manage');
   const [rules, setRules] = useState(/** @type {YaraRule[]} */ ([]));
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
@@ -194,32 +206,30 @@ const YaraRulesManager = () => {
 
   useEffect(() => {
     let cancelled = false;
-    void fetchRules()
+    void fetchRules(projectId)
       .then(
         (list) => { if (!cancelled) setRules(list); },
         (err) => { if (!cancelled) setError(reportFailure(err, "Couldn't load the Yara rules")); },
       )
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, []);
+  }, [projectId]);
 
   // After a save: fetch the list again a few times, so whether the saved rule compiles shows without a page reload.
-  // A refresh that fails keeps the list shown (the next one may succeed).
+  // A refresh that fails keeps the list shown (the next one may succeed). The count goes down once a fetch is done:
+  // counting down first re-ran this effect, whose cleanup then threw away the list the fetch brought back.
   useEffect(() => {
     if (refreshesLeft <= 0) return undefined;
-    let cancelled = false;
     const timer = setTimeout(() => {
-      setRefreshesLeft((left) => left - 1);
-      void fetchRules().then(
-        (list) => { if (!cancelled) setRules(list); },
-        (err) => { reportFailure(err, "Couldn't refresh the Yara rules"); },
-      );
+      void fetchRules(projectId)
+        .then(
+          (list) => { setRules(list); },
+          (err) => { reportFailure(err, "Couldn't refresh the Yara rules"); },
+        )
+        .finally(() => { setRefreshesLeft((left) => left - 1); });
     }, STATUS_REFRESH_INTERVAL_MS);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [refreshesLeft]);
+    return () => { clearTimeout(timer); };
+  }, [refreshesLeft, projectId]);
 
   const refreshStatusSoon = () => setRefreshesLeft(STATUS_REFRESH_COUNT);
 
@@ -258,11 +268,11 @@ const YaraRulesManager = () => {
         },
         body: JSON.stringify({
           query: `
-            query GetYaraRuleContent($name: String!) {
-              yara_rules_by_pk(name: $name) { content }
+            query GetYaraRuleContent($projectId: uuid!, $name: String!) {
+              yara_rules_by_pk(project_id: $projectId, name: $name) { content }
             }
           `,
-          variables: { name: rule.name }
+          variables: { projectId, name: rule.name }
         })
       });
       if (!response.ok) throw await httpError(response);
@@ -284,9 +294,9 @@ const YaraRulesManager = () => {
     try {
       const mutation = {
         query: `
-          mutation UpdateRule($name: String!, $content: String!) {
+          mutation UpdateRule($projectId: uuid!, $name: String!, $content: String!) {
             update_yara_rules(
-              where: { name: { _eq: $name }},
+              where: { project_id: { _eq: $projectId }, name: { _eq: $name } },
               _set: { content: $content, updated_at: "now()" }
             ) {
               affected_rows
@@ -294,6 +304,7 @@ const YaraRulesManager = () => {
           }
         `,
         variables: {
+          projectId,
           name: rule.name,
           content: newContent
         }
@@ -350,7 +361,6 @@ const YaraRulesManager = () => {
               content
               source
               enabled
-              alert_enabled
               compile_error
               created_at
               updated_at
@@ -359,11 +369,11 @@ const YaraRulesManager = () => {
         `,
         variables: {
           rule: {
+            project_id: projectId,
             name: ruleName,
             content: editedContent,
             source: newRuleSource,
             enabled: true,
-            alert_enabled: true,
           }
         }
       };
@@ -402,9 +412,9 @@ const YaraRulesManager = () => {
     try {
       const mutation = {
         query: `
-          mutation ToggleRule($name: String!, $enabled: Boolean!) {
+          mutation ToggleRule($projectId: uuid!, $name: String!, $enabled: Boolean!) {
             update_yara_rules(
-              where: { name: { _eq: $name }},
+              where: { project_id: { _eq: $projectId }, name: { _eq: $name } },
               _set: { enabled: $enabled }
             ) {
               affected_rows
@@ -412,6 +422,7 @@ const YaraRulesManager = () => {
           }
         `,
         variables: {
+          projectId,
           name: rule.name,
           enabled: !rule.enabled
         }
@@ -453,11 +464,9 @@ const YaraRulesManager = () => {
           <div className="flex justify-between items-center">
             <div>
               <h2 className="text-2xl font-bold text-gray-900 dark:text-gray-100">Yara Rules</h2>
-              {manage && (
-                <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-                  Saved changes are in use within a few seconds.
-                </p>
-              )}
+              <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                Scans this project&apos;s files and raises a finding for each rule that matches.
+              </p>
             </div>
             {manage && <div className="flex space-x-2">
               <button
@@ -552,7 +561,17 @@ const YaraRulesManager = () => {
             <table className="min-w-full table-fixed">
               <thead>
                 <tr className="bg-gray-50 dark:bg-gray-800">
-                  <th className="w-16 px-3 py-2 text-left text-xs font-medium text-gray-500 dark:text-gray-400">Status</th>
+                  <th className="w-24 px-3 py-2 text-left text-xs font-medium text-gray-500 dark:text-gray-400">
+                    <Tooltip position="bottom" wide content={manage
+                      ? "An enabled rule scans every new file in this project. Click a rule's check or X to turn it on or off."
+                      : 'An enabled rule scans every new file in this project.'}>
+                      {/* Focusable, so the explanation opens from the keyboard too */}
+                      <button type="button" className="inline-flex items-center gap-1 cursor-help rounded font-medium focus:outline-none focus:ring-2 focus:ring-blue-500">
+                        Enabled
+                        <Info className="w-3 h-3" aria-hidden="true" />
+                      </button>
+                    </Tooltip>
+                  </th>
                   <th className="px-3 py-2 text-left text-xs font-medium text-gray-500 dark:text-gray-400">Name</th>
                   <th className="px-3 py-2 text-left text-xs font-medium text-gray-500 dark:text-gray-400">Source</th>
                   <th className="w-36 px-3 py-2 text-left text-xs font-medium text-gray-500 dark:text-gray-400">Created</th>

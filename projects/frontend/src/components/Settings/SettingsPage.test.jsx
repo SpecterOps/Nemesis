@@ -30,7 +30,7 @@ describe('the Settings sections', () => {
   it('shows the access and system sections to those who hold their permissions', () => {
     const admin = [
       'users:Manage', 'groups:Manage', 'roles:Manage', 'projects:ManageGlobalAccess', 'projects:Create',
-      'tools:ManageGlobal', 'settings:Manage', 'yara:Manage', 'system:Read', 'system:Operate', 'system:Reset',
+      'tools:ManageGlobal', 'settings:Manage', 'system:Read', 'system:Operate', 'system:Reset',
       'tokens:Manage', 'connectors:Manage',
     ];
     assert.deepEqual(shown(admin), [

@@ -45,7 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Search boxes on the settings lists: projects, accounts, groups and their members, roles and their holders, access grants, API tokens
 - Each group has a page under Settings › Groups (`/settings/groups/<group id>`) for its details and members; members are listed with their email
 - Groups, optionally following identity provider groups at sign-in
-- Tools switched on or off for the deployment and per project (File Triage: files, findings, credentials, reports, AI assistants); the AI assistants start off in new projects
+- Tools switched on or off for the deployment and per project (File Triage: files, findings, credentials, reports, AI assistants, YARA rules); the AI assistants start off in new projects
 - File content needs `files:View`; saving a file (`download=true`) also `files:Download`
 - AI report synthesis is refused (`409 assistants_off`) while the AI assistants are off in a project the report reads
 - A file's findings count shows in GraphQL only to those who may list the project's findings
@@ -96,7 +96,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - UI: the logo opens the dashboard (no Dashboard link); Files leads the sidebar; Containers is now **Container Upload**, a tab of **File Upload**, which shows a badge while containers are being processed
 - The low-storage warning stays hidden when storage can't be checked
 - File Upload: uploaded files link to their page; files added after an upload start a new list (**Upload More Files**)
-- Saved Yara rule changes are in use within seconds on every file-enrichment worker, Kubernetes included, and a restarted worker catches up (`YARA_RULESET_CHECK_SECONDS`, default 5)
+- BREAKING: Yara rules belong to each project and run only on its files, not while its `yara` tool is off; `yara:View` and `yara:Manage` are tool permissions (Lead, Operator; Support views), no longer a system permission; the mounted rule files seed each new project; `yara_rules.alert_enabled` is gone ([docs](docs/yara.md))
+- Saved Yara rule changes are in use for the project's next scan on every file-enrichment worker, and whether they compile shows within `YARA_RULESET_CHECK_SECONDS` (default 5)
 - Smaller service images (up to 350 MB less): locked `uv sync` installs, no pip, pytest or Rust; .NET runtime only
 - OCR languages are a runtime setting: English is built in, others come from the `ocr-languages` image (pulled only for them); no rebuild
 - PII detection's spaCy model is a separate `pii-model` image, pulled only with PII detection on (file-enrichment is ~350 MB smaller)

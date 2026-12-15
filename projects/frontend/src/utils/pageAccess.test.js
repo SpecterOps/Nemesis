@@ -22,23 +22,26 @@ describe('pageAllowed', () => {
     assert.deepEqual(pages(holding([], ['users:Manage', 'system:Read'])), []);
   });
 
-  it('shows the YARA rules to who manages them, or views files in some project', () => {
-    assert.deepEqual(pages(holding([], ['yara:Manage'])), ['/yara-rules']);
-    const elsewhere = { ...holding([]), canInSomeProject: holdsAll(['files:View']) };
-    assert.deepEqual(pages(elsewhere), ['/yara-rules']);
+  it('shows the YARA rules to who views them in the active project', () => {
+    assert.deepEqual(pages(holding(['yara:View'])), ['/yara-rules']);
+    // Reading files is not enough, nor viewing the rules in another project
+    assert.equal(pageAllowed('/yara-rules', holding(['files:View'])), false);
+    const elsewhere = { ...holding([]), canInSomeProject: holdsAll(['yara:View']) };
+    assert.equal(pageAllowed('/yara-rules', elsewhere), false);
   });
 
   it('shows every page to a Lead', () => {
     const lead = [
       'files:List', 'files:View', 'files:Download', 'files:Upload', 'findings:List', 'findings:View', 'credentials:ViewDpapi',
       'credentials:ViewChromium', 'reports:View', 'assistants:Chat', 'assistants:RunAnalysis', 'mcp:ApproveActions',
+      'yara:View',
     ];
     assert.deepEqual(pages(holding(lead)), Object.keys(PAGE_ACCESS));
   });
 
   it('shows a files viewer no upload page, no findings and no credentials', () => {
     assert.deepEqual(pages(holding(['files:List', 'files:View', 'files:Download'])), [
-      '/files', '/search', '/file-browser', '/yara-rules',
+      '/files', '/search', '/file-browser',
     ]);
   });
 

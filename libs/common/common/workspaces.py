@@ -99,7 +99,17 @@ MCP = Tool(
     frozenset(),
 )
 
-FILE_TRIAGE = Workspace("file_triage", "File Triage", (FILES, FINDINGS, CREDENTIALS, REPORTS, ASSISTANTS, MCP))
+# The project's own YARA rules. While it is off, none of them runs on the project's files (the enrichment modules'
+# built-in YARA checks, which recognise file types, still do).
+YARA = Tool(
+    "yara",
+    "YARA rules",
+    "The project's YARA rules, which raise findings when they match its files; while off, none of them runs",
+    (Permission.YARA_VIEW, Permission.YARA_MANAGE),
+    frozenset({Permission.YARA_VIEW}),
+)
+
+FILE_TRIAGE = Workspace("file_triage", "File Triage", (FILES, FINDINGS, CREDENTIALS, REPORTS, ASSISTANTS, MCP, YARA))
 
 WORKSPACES: tuple[Workspace, ...] = (FILE_TRIAGE,)
 

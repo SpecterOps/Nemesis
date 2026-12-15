@@ -421,8 +421,7 @@ const FileViewerRoute = () => {
 
 // Pages that don't show project data: usable without an active project (a manager creates the first project in
 // Settings, and anyone can change their account)
-// The YARA rules are the deployment's, so they need no project either
-const PROJECT_FREE = ['/settings', '/help', '/operations', '/account', '/access', '/cli-login', '/yara-rules'];
+const PROJECT_FREE = ['/settings', '/help', '/operations', '/account', '/access', '/cli-login'];
 /** @param {string} path */
 const projectFree = (path) => PROJECT_FREE.some((p) => path === p || path.startsWith(`${p}/`));
 

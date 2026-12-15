@@ -53,7 +53,7 @@ The first three settings below can be set in `nemesis.toml` (`[processing] enric
 |---|---|---|
 | `ENRICHMENT_MODULE_TIMEOUT_SECONDS` | `180` | Time limit for one module's `process` call. Keep it below `MAX_WORKFLOW_EXECUTION_TIME` (300). |
 | `ENRICHMENT_MODULE_WORKERS` | `8` | Module calls that run at the same time in one file-enrichment container. |
-| `YARA_RULESET_CHECK_SECONDS` | `5` | How often each file-enrichment worker checks whether the YARA rules changed; a saved rule is in use within about this long. |
+| `YARA_RULESET_CHECK_SECONDS` | `5` | How often each file-enrichment worker checks for projects whose YARA rules changed, to record whether they compile; a saved rule's compile status shows within about this long (scans use the saved rule at once). |
 | `ENRICHMENT_MODULE_SHOULD_PROCESS_TIMEOUT_SECONDS` | `30` | Time limit for one module's `should_process` check. |
 | `ENRICHMENT_MODULE_MAX_STUCK_WORKERS` | `16` | Timed-out module calls still running at which new calls fail and `/healthz` reports unhealthy. |
 | `ENRICHMENT_MODULE_DB_POOL_MAX_SIZE` | `3` | Database connections per worker thread. |

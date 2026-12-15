@@ -17,7 +17,7 @@ This service delivers a comprehensive dashboard for security analysts to upload,
 
 ### Security Analysis
 - **Findings dashboard**: Centralized view of security findings with triage capabilities
-- **YARA rule management**: Create, edit, and manage YARA rules for malware detection
+- **YARA rule management**: Create, edit, and manage each project's YARA rules
 - **Titus integration**: View secret scanning results and potential credential exposures
 - **Alert system**: Real-time notifications for critical security findings
 

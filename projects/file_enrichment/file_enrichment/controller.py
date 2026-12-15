@@ -137,7 +137,7 @@ async def lifespan(app: FastAPI):
         global_vars.workflow_manager = wf_manager
 
         try:
-            # Reload the YARA rules when they change (each worker process checks on its own)
+            # Record whether changed YARA rules compile (each worker process checks on its own)
             rule_manager = yara_rule_manager(global_vars.global_module_map)
             yara_ruleset_task = (
                 asyncio.create_task(watch_yara_ruleset(rule_manager, get_settings().yara_ruleset_check_seconds))
