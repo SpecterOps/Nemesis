@@ -126,16 +126,20 @@ rule Detect_Windows_Unattend_XML {
     def _parse_unattend_xml(self, xml_content: str) -> list[dict]:
         """Parse the unattend.xml content and extract credentials."""
         credentials = []
+        seen: set[tuple[str, str, str, str]] = set()
         ns = NS
 
         def add(source: str, username: str, password: str | None, domain: str = "") -> None:
             if not password:
                 return
+            key = (source, username, password, domain)
+            if key in seen:
+                return
+            seen.add(key)
             entry = {"username": username, "password": password, "source": source}
             if domain:
                 entry["domain"] = domain
-            if entry not in credentials:
-                credentials.append(entry)
+            credentials.append(entry)
 
         try:
             root = SafeET.fromstring(xml_content)
