@@ -46,6 +46,10 @@ const renderAt = (path) => render(
 );
 
 beforeEach(() => {
+  // A wide screen: the category list beside the section
+  window.matchMedia = /** @type {typeof window.matchMedia} */ (/** @type {unknown} */ (() => ({
+    matches: true, addEventListener() {}, removeEventListener() {},
+  })));
   me.system = [];
   me.project = ['files:List', 'findings:List'];
   me.llm = true;

@@ -1,7 +1,7 @@
 import { useFeatures } from '@/hooks/useFeatures';
-import { Binary, KeyRound, Plug, Search, Terminal } from 'lucide-react';
+import { Binary, ChevronLeft, ChevronRight, KeyRound, Plug, Search, Terminal } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { Navigate, useNavigate, useParams } from 'react-router-dom';
+import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
 
 import CliLogins from '@/components/Access/CliLogins';
 import Connections from '@/components/Access/Connections';
@@ -16,6 +16,7 @@ import GlobalAccessPage from '@/components/Access/GlobalAccessPage';
 import ToolsTab from '@/components/Access/ToolsTab';
 import AccessDenied from '@/components/shared/AccessDenied';
 import { useCurrentUser } from '@/contexts/AuthContext';
+import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useUser } from '@/contexts/UserContext';
 import { meetsAny } from '@/utils/pageAccess';
 
@@ -126,13 +127,18 @@ export const matches = (section, query) => {
   return !q || `${section.group} ${section.title} ${section.keywords}`.toLowerCase().includes(q);
 };
 
-// One page for all settings: a category list on the left, the chosen section on the right
+// Wide enough for the category list beside a section (Tailwind's lg breakpoint)
+export const WIDE_QUERY = '(min-width: 1024px)';
+
+// One page for all settings. Wide screens: the category list on the left, the chosen section on the right.
+// Narrow ones: /settings is the list alone, and a section fills the page with a link back to the list.
 const SettingsPage = () => {
   const { section: current } = useParams();
   const navigate = useNavigate();
   const { can, canAny, canInSomeProject, canSystem } = useUser();
   const user = useCurrentUser();
   const [query, setQuery] = useState('');
+  const wide = useMediaQuery(WIDE_QUERY);
 
   const [features, featuresLoaded] = useFeatures();
   const visible = useMemo(
@@ -146,15 +152,21 @@ const SettingsPage = () => {
 
   // Wait for the features before redirecting: a link to an LLM section (a connector sign-in returning) must not be lost
   if (!featuresLoaded) return null;
-  if (!active) return <Navigate to={`/settings/${visible[0].id}`} replace />;
+  // No section named: the list on a narrow screen, the first section on a wide one. An unknown one: start again.
+  if (current ? !active : wide) return <Navigate to={wide ? `/settings/${visible[0].id}` : '/settings'} replace />;
 
   const groups = [...new Set(listed.map((s) => s.group))];
   /** @param {string} id */
-  const go = (id) => navigate(`/settings/${id}`);
+  const go = (id) => {
+    void navigate(`/settings/${id}`);
+    // On a narrow screen the section replaces the list: start it at its top, not where the list was scrolled to
+    if (!wide) window.scrollTo(0, 0);
+  };
 
   return (
     <div className="max-w-7xl mx-auto px-4 py-6 lg:flex lg:gap-6">
-      <nav aria-label="Settings" className="lg:w-56 shrink-0 mb-4 lg:mb-0">
+      {(wide || !active) && <nav aria-label="Settings" className="lg:w-56 shrink-0">
+        {!wide && <h1 className="mb-3 text-xl font-semibold text-gray-900 dark:text-gray-100">Settings</h1>}
         <div className="relative mb-3">
           <Search className="w-4 h-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400" aria-hidden="true" />
           <input
@@ -162,7 +174,7 @@ const SettingsPage = () => {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && listed.length > 0) void go(listed[0].id);
+              if (e.key === 'Enter' && listed.length > 0) go(listed[0].id);
             }}
             placeholder="Search settings"
             aria-label="Search settings"
@@ -170,22 +182,7 @@ const SettingsPage = () => {
           />
         </div>
 
-        {/* Narrow screens: a dropdown instead of the list */}
-        <select
-          aria-label="Settings section"
-          value={active.id}
-          onChange={(e) => void go(e.target.value)}
-          className={`${inputClass} lg:hidden`}
-        >
-          {groups.map((group) => (
-            <optgroup key={group} label={group}>
-              {listed.filter((s) => s.group === group).map((s) => <option key={s.id} value={s.id}>{s.title}</option>)}
-            </optgroup>
-          ))}
-          {!listed.includes(active) && <option value={active.id}>{active.title}</option>}
-        </select>
-
-        <div className="hidden lg:block space-y-4">
+        <div className="space-y-4">
           {groups.map((group) => (
             <div key={group}>
               <h2 className="px-3 mb-1 text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">{group}</h2>
@@ -194,13 +191,14 @@ const SettingsPage = () => {
                   <li key={s.id}>
                     <button
                       type="button"
-                      onClick={() => void go(s.id)}
-                      aria-current={s.id === active.id ? 'page' : undefined}
-                      className={`w-full text-left px-3 py-1.5 rounded-md text-sm transition-colors ${s.id === active.id
+                      onClick={() => go(s.id)}
+                      aria-current={s.id === active?.id ? 'page' : undefined}
+                      className={`w-full flex items-center justify-between text-left px-3 rounded-md transition-colors ${wide ? 'py-1.5 text-sm' : 'py-2.5 text-base'} ${s.id === active?.id
                         ? 'bg-blue-100 dark:bg-blue-600/30 text-blue-700 dark:text-blue-300 font-medium'
                         : 'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'}`}
                     >
                       {s.title}
+                      {!wide && <ChevronRight className="w-4 h-4 text-gray-400" aria-hidden="true" />}
                     </button>
                   </li>
                 ))}
@@ -209,11 +207,24 @@ const SettingsPage = () => {
           ))}
           {listed.length === 0 && <p className="px-3 text-sm text-gray-500 dark:text-gray-400">No settings match.</p>}
         </div>
-      </nav>
+      </nav>}
 
-      <section aria-label={active.title} className="flex-1 min-w-0 space-y-6">
-        {denied ? <AccessDenied what={active.title} requirements={active.requires ?? []} /> : <active.Component />}
-      </section>
+      {active && (
+        <div className="flex-1 min-w-0">
+          {!wide && (
+            <Link
+              to="/settings"
+              className="mb-4 inline-flex items-center gap-1 text-sm text-blue-600 dark:text-blue-400 hover:underline"
+            >
+              <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+              Settings
+            </Link>
+          )}
+          <section aria-label={active.title} className="space-y-6">
+            {denied ? <AccessDenied what={active.title} requirements={active.requires ?? []} /> : <active.Component />}
+          </section>
+        </div>
+      )}
     </div>
   );
 };
