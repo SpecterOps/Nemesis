@@ -365,3 +365,53 @@ export function decisionProblem(status) {
       return "The decision couldn't be made.";
   }
 }
+
+// --- the agent run behind an action ---------------------------------------------------------------------------------
+
+/**
+ * @typedef {object} RunCall one of the run's tool calls (what the agent, or its output handler, did)
+ * @property {string} tool
+ * @property {string} status
+ * @property {number | null} attempt
+ * @property {number | null} actionId the MCP action the call queued, if it queued one
+ * @property {boolean} byHandler made by the agent's output handler, not the model
+ * @property {string | null} error
+ * @property {unknown} arguments the call's arguments (secret-looking values are masked by the agents service)
+ */
+
+/**
+ * @typedef {object} AgentRun
+ * @property {string} agentName
+ * @property {string} status
+ * @property {RunCall[]} calls in order; records with no tool (a handler's summary of itself) are left out
+ * @property {number} skipped how many such records were left out
+ */
+
+/**
+ * The parts of a run (GET /api/agent-runs/{id}) the approval page shows, or null if it isn't shaped like a run.
+ * @param {unknown} raw
+ * @returns {AgentRun | null}
+ */
+export function parseRun(raw) {
+  if (!isRecord(raw)) return null;
+  const records = Array.isArray(raw.tool_calls) ? raw.tool_calls : [];
+  /** @type {RunCall[]} */
+  const calls = [];
+  let skipped = 0;
+  for (const rec of records) {
+    if (!isRecord(rec) || typeof rec.tool !== 'string' || rec.tool === '') {
+      skipped += 1;
+      continue;
+    }
+    calls.push({
+      tool: rec.tool,
+      status: str(rec.status),
+      attempt: Number.isSafeInteger(rec.attempt) ? /** @type {number} */ (rec.attempt) : null,
+      actionId: Number.isSafeInteger(rec.action_id) ? /** @type {number} */ (rec.action_id) : null,
+      byHandler: rec.by === 'handler',
+      error: strOrNull(rec.error),
+      arguments: rec.arguments,
+    });
+  }
+  return { agentName: str(raw.agent_name), status: str(raw.status), calls, skipped };
+}

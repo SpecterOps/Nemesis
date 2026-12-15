@@ -1,14 +1,16 @@
 // One MCP action in the approval list. Every text in it came from an AI model or a person: it is shown as plain text
 // (actionModel.js), and links come only from ids that pass a strict check.
 import { Check, ChevronDown, ChevronRight, X } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import { Button } from '@/components/Access/shared';
 
 import { EXPIRED_DETAILS, actionLinks, blockText, callerText, detailsExpired, formatTime, oneLine, statusOf, valueText } from './actionModel.js';
+import { getRun } from './mcpActionsApi.js';
 
 /** @typedef {import('./actionModel.js').McpAction} McpAction */
+/** @typedef {import('./actionModel.js').AgentRun} AgentRun */
 
 const TONES = {
   waiting: 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200',
@@ -25,14 +27,14 @@ const preClass =
 /**
  * Text that may be very long (an argument can be 16,000 characters): its start, with a button to show all of it, in a
  * box that scrolls instead of growing past the page.
- * @param {{ text: string, label: string }} props
+ * @param {{ text: string, label: string, limit?: number }} props
  */
-export const LongText = ({ text, label }) => {
+export const LongText = ({ text, label, limit = SHORT }) => {
   const [all, setAll] = useState(false);
-  const long = text.length > SHORT;
+  const long = text.length > limit;
   return (
     <div>
-      <pre className={preClass}>{long && !all ? `${text.slice(0, SHORT)}…` : text}</pre>
+      <pre className={preClass}>{long && !all ? `${text.slice(0, limit)}…` : text}</pre>
       {long && (
         <button
           type="button"
@@ -42,6 +44,83 @@ export const LongText = ({ text, label }) => {
         >
           {all ? 'Show less' : `Show all ${text.length.toLocaleString()} characters`}
         </button>
+      )}
+    </div>
+  );
+};
+
+const CALL_LIMIT = 2000;
+
+/**
+ * What the agent did before this action was asked for, read from its run when the details are opened. The run's
+ * texts (arguments, errors) are model-written: shown as plain text only. A run the user may not see, or that is gone,
+ * is a note, never an error that stops a decision.
+ * @param {{ action: McpAction }} props
+ */
+export const AgentRunCalls = ({ action }) => {
+  const runId = action.agent_run_id ?? '';
+  const [state, setState] = useState(/** @type {{ run: AgentRun | null } | { note: string } | null} */ (null));
+  useEffect(() => {
+    const controller = new AbortController();
+    getRun(runId, { signal: controller.signal }).then(
+      (run) => setState(run ? { run } : { note: "The run's tool calls aren't available." }),
+      (error) => {
+        if (controller.signal.aborted) return;
+        const code = /** @type {{ status?: number }} */ (error).status;
+        if (code === 404) setState({ note: "The run was deleted, or its tool calls aren't visible to you." });
+        else if (code === 403) setState({ note: "The run's tool calls aren't visible to you." });
+        else setState({ note: "The run's tool calls could not be loaded." });
+      },
+    );
+    return () => controller.abort();
+  }, [runId]);
+
+  return (
+    <div data-testid="agent-run-calls">
+      <h4 className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">What the agent did</h4>
+      {state === null && <p className="text-sm text-gray-500 dark:text-gray-400">Loading the run…</p>}
+      {state !== null && 'note' in state && (
+        <p className="text-sm text-gray-600 dark:text-gray-300" data-testid="agent-run-note">{state.note}</p>
+      )}
+      {state !== null && 'run' in state && state.run && (
+        <div className="space-y-2">
+          <p className="text-sm text-gray-900 dark:text-gray-100">
+            Agent <bdi>{oneLine(state.run.agentName || action.agent_name, 80)}</bdi>, run status{' '}
+            <bdi>{oneLine(state.run.status, 30)}</bdi>
+          </p>
+          {state.run.calls.length === 0 && <p className="text-sm text-gray-500 dark:text-gray-400">No tool calls recorded.</p>}
+          <ol className="space-y-2">
+            {state.run.calls.map((call, i) => {
+              const current = call.actionId === action.id;
+              const argsText = call.arguments === undefined ? '' : valueText(call.arguments);
+              return (
+                <li
+                  // eslint-disable-next-line react/no-array-index-key -- calls are ordered and have no id
+                  key={i}
+                  data-testid="run-call"
+                  data-current={current ? 'true' : undefined}
+                  className={`rounded border p-2 space-y-1 ${current ? 'border-amber-400 bg-amber-50 dark:border-amber-500 dark:bg-amber-900/20' : 'border-gray-200 dark:border-gray-700'}`}
+                >
+                  <p className="flex flex-wrap items-center gap-2 text-xs text-gray-700 dark:text-gray-200">
+                    <span className="font-mono">{oneLine(call.tool, 64)}</span>
+                    <span>{oneLine(call.status, 30)}</span>
+                    {call.attempt !== null && <span>attempt {call.attempt}</span>}
+                    {call.byHandler && <span className="px-1.5 rounded bg-gray-100 dark:bg-gray-700">by the output handler</span>}
+                    {call.actionId !== null && <span>action #{call.actionId}</span>}
+                    {current && <span className="font-medium text-amber-800 dark:text-amber-200">this action</span>}
+                  </p>
+                  {call.error && <p className="text-xs text-red-700 dark:text-red-300 break-words">Error: <bdi>{oneLine(call.error, 300)}</bdi></p>}
+                  {argsText && <LongText text={argsText} label={`the arguments of ${oneLine(call.tool, 64)}`} limit={CALL_LIMIT} />}
+                </li>
+              );
+            })}
+          </ol>
+          {state.run.skipped > 0 && (
+            <p className="text-xs text-gray-500 dark:text-gray-400">
+              {state.run.skipped} record{state.run.skipped === 1 ? '' : 's'} without a tool (the handler&apos;s own summary) not shown.
+            </p>
+          )}
+        </div>
       )}
     </div>
   );
@@ -200,6 +279,7 @@ const ActionRow = ({ action, canDecide, selected, onSelect, onDecide, busy }) =>
               </div>
             </>
           )}
+          {action.agent_run_id && <AgentRunCalls action={action} />}
           <dl className="grid gap-3 sm:grid-cols-2">
             <Field term="Policy">{oneLine(action.policy, 20)}</Field>
             {action.token_project_ids && (

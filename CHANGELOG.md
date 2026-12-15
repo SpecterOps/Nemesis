@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- MCP Actions page shows the agent run's tool calls ("What the agent did") in the details of an action an agent queued
 - CLI is a pip package, `specterops-nemesis` (Python 3.13+), with one `nemesis` command
 - `nemesis start/stop/clean/status/logs` replace `tools/nemesis-ctl.sh`, with `--wait` and CPU-sized file-enrichment replicas
 - `start`, `stop` and `clean` (CLI and `nemesis-ctl.sh`) take service names to act on only those and their Dapr sidecars, e.g. `start prod --build frontend`

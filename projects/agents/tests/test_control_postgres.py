@@ -833,6 +833,7 @@ async def test_who_sees_which_runs(world):
         bad_status = client.get("/agent-runs", params={"status": "nope"})
     assert detail.status_code == 200 and detail.json()["definition_snapshot"]["name"] == "text-summarizer"
     assert detail.json()["project_id"] == str(PROJECT_A)
+    assert isinstance(detail.json()["tool_calls"], list)  # the approval page lists them
     assert "definition_snapshot" not in listed and "output" not in listed and "input" not in listed
     assert hidden.status_code == 404 and bad_status.status_code == 422
     with as_caller(triager) as client:
