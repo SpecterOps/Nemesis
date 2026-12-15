@@ -383,7 +383,7 @@ const DataTable = ({
   const tipCell = useRef(/** @type {Element | null} */ (null));
   const scrollRef = useRef(/** @type {HTMLDivElement | null} */ (null));
 
-  const headerExtra = 40; // sort and summary icons
+  const headerExtra = 48; // the sort icon, the summarize button (there while hidden) and the gaps and padding around them
   const autoWidths = useMemo(() => initialColumnWidths(columns, rows, headerExtra), [columns]); // eslint-disable-line react-hooks/exhaustive-deps -- sized once per column set, from the first rows
 
   // New columns (another table or query): start over
@@ -415,7 +415,10 @@ const DataTable = ({
     header: name,
     // Empty cells read as undefined so they sort last in both directions (sortUndefined)
     accessorFn: (/** @type {unknown[]} */ row) => (row[i] === null || row[i] === '' ? undefined : row[i]),
-    size: initialWidths?.[i] ?? autoWidths[i],
+    // A width the page sets is never narrower than the header needs, so headers aren't cut off before rows widen them
+    size: initialWidths?.[i] !== undefined
+      ? Math.max(initialWidths[i] ?? 0, fitColumnWidth(name, [], i, MAX_COLUMN_WIDTH, headerExtra))
+      : autoWidths[i],
     minSize: MIN_COLUMN_WIDTH,
     maxSize: MAX_COLUMN_WIDTH,
     sortUndefined: /** @type {'last'} */ ('last'),
