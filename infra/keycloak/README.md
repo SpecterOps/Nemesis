@@ -149,8 +149,9 @@ curl -ks -H "Authorization: Bearer $TOKEN" https://localhost:7443/api/auth/me
 
 The answer names `dev-operator` with their system roles and permissions: who the token is comes from the provider.
 The realm puts the `groups` claim in access tokens too, so the user's membership of groups that follow the provider's
-is brought in line with it on every request, exactly as at sign-in (a token without it changes no membership).
-Roles and projects come from Nemesis. The same header works on the other `/api` routes and on
+is brought in line with it on every request, exactly as at sign-in. Keycloak leaves the claim out for a user in no
+group, and a token without it lists no groups: a user removed from their last group leaves every Nemesis group that
+follows one. Roles and projects come from Nemesis. The same header works on the other `/api` routes and on
 `/hasura/v1/graphql`.
 
 What must be refused, each with HTTP 401:

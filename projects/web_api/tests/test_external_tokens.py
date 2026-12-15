@@ -52,9 +52,9 @@ def test_a_verified_access_token_names_its_subject(idp):
     assert identity.expires_at == datetime.fromtimestamp(1_900_000_000, UTC)
 
 
-def test_a_token_without_the_groups_claim_leaves_the_users_groups_as_they_are(idp):
-    """Many providers leave the groups out of access tokens: that is not "in no group"."""
-    assert provider.external_identity(JWT).groups is None
+def test_a_token_without_the_groups_claim_lists_no_groups(idp):
+    """Providers leave the claim out for a user in no group: one removed from their last group leaves ours too."""
+    assert provider.external_identity(JWT).groups == ()
 
 
 def use(monkeypatch, **overrides):

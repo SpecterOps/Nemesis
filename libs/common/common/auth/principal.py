@@ -92,13 +92,12 @@ class Principal:
 class ExternalIdentity:
     """Who an identity provider's access token says is calling, once the token has been verified.
 
-    `groups` are the groups the token lists (OIDC_GROUPS_CLAIM), None when the token doesn't carry the claim: the
-    user's membership of the groups that follow the provider's is brought in line with them as a sign-in would, and
-    left as the last sign-in set it without them.
+    `groups` are the groups the token lists (OIDC_GROUPS_CLAIM; none when the token doesn't carry the claim): the
+    user's membership of the groups that follow the provider's is brought in line with them as a sign-in would.
     """
 
     issuer: str
     subject: str
     token_sha256: str
     expires_at: datetime
-    groups: tuple[str, ...] | None = None
+    groups: tuple[str, ...] = ()

@@ -15,9 +15,9 @@ provider, takes it, once: from then on it is tied by issuer and subject like any
 matched by address, so one that someone can already sign in to can't be taken this way.
 
 Each sign-in also brings the user's membership of the groups that follow the provider's groups (auth.groups
-oidc_group) in line with the groups the token lists (a token without the groups claim leaves them as they are): the
-grants those groups hold, system roles included, are how the provider's groups decide what a user may do. A user
-created at their first sign-in also gets a grant of OIDC_DEFAULT_ROLE, when it is set.
+oidc_group) in line with the groups the token lists (none without the groups claim, which providers leave out for
+a user in no group): the grants those groups hold, system roles included, are how the provider's groups decide what
+a user may do. A user created at their first sign-in also gets a grant of OIDC_DEFAULT_ROLE, when it is set.
 """
 
 import secrets
@@ -259,20 +259,26 @@ def followed_groups(cur: Any) -> set[str]:
 
 
 def _apply_groups(cur: Any, user_id: UUID, claims: dict[str, Any], groups: list[str], claim: str) -> None:
-    """Bring USER_ID's membership of the groups that follow the provider's in line with the token's GROUPS, and log
-    what an administrator setting up oidc_group needs to see: the provider groups no Nemesis group follows, with
-    their exact values (Entra ID sends group ids, not names), and a token without the groups claim, which leaves the
-    memberships as they are and is almost always a missing scope or provider setting."""
-    if claim not in claims:
-        if followed_groups(cur):
-            logger.warning(
-                "The ID token has no groups claim, so the user's groups were left as they are: check OIDC_SCOPES "
-                "and the provider's claim settings",
-                user_id=str(user_id),
-                groups_claim=claim,
-            )
-        return
-    sync_oidc_groups(cur, user_id, groups)
+    """Bring USER_ID's membership of the groups that follow the provider's in line with the token's GROUPS (none
+    without the claim: providers leave it out for a user in no group), and log what an administrator needs to see:
+    the groups the user was taken out of, a warning when the token had no groups claim (a missing scope or provider
+    setting takes everyone out of their groups), and the provider groups no Nemesis group follows, with their exact
+    values for oidc_group (Entra ID sends group ids, not names)."""
+    left = sync_oidc_groups(cur, user_id, groups)
+    if left:
+        has_claim = claim in claims
+        (logger.info if has_claim else logger.warning)(
+            "Single sign-on took the user out of groups that follow the provider"
+            + (
+                ""
+                if has_claim
+                else ": the ID token has no groups claim (check OIDC_SCOPES and the provider's claim "
+                "settings if the user is still in their provider groups)"
+            ),
+            user_id=str(user_id),
+            groups_claim=claim,
+            groups=left,
+        )
     if groups:
         unmatched = sorted(set(groups) - followed_groups(cur))
         if unmatched:

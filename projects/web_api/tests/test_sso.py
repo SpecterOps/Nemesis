@@ -48,10 +48,21 @@ class Duplicate(UniqueViolation):
 
 
 @pytest.fixture(autouse=True)
-def synced(monkeypatch):
+def left():
+    """The names of the groups the next sync takes the user out of: none unless a test adds some."""
+    return []
+
+
+@pytest.fixture(autouse=True)
+def synced(monkeypatch, left):
     """The groups each sign-in set the user's identity-provider groups to: (user_id, groups)."""
     calls = []
-    monkeypatch.setattr(sso, "sync_oidc_groups", lambda cur, user_id, groups: calls.append((user_id, groups)))
+
+    def sync(cur, user_id, groups):
+        calls.append((user_id, groups))
+        return list(left)
+
+    monkeypatch.setattr(sso, "sync_oidc_groups", sync)
     return calls
 
 
@@ -429,16 +440,17 @@ def test_each_sign_in_sets_the_groups_that_follow_the_identity_provider(synced):
     assert synced == [(UID, ["red-team", "blue"])]
 
 
-def test_a_sign_in_without_the_groups_claim_leaves_the_users_groups_as_they_are(synced):
+def test_a_sign_in_without_the_groups_claim_counts_as_listing_no_groups(synced):
+    """Providers leave the claim out for a user in no group: one removed from their last group leaves ours too."""
     db = Db([(UID, False)])
     assert sso.resolve_user(db, ISSUER, claims(), config()) == UID
-    assert synced == []
+    assert synced == [(UID, [])]
 
 
 def test_a_first_sign_in_without_the_groups_claim_joins_no_groups(synced):
     db = Db([], [(UID,)])
     assert sso.resolve_user(db, ISSUER, claims(), config()) == UID
-    assert synced == []
+    assert synced == [(UID, [])]
 
 
 def test_an_empty_groups_claim_leaves_every_group_that_follows_the_identity_provider(synced):
@@ -458,7 +470,7 @@ def logged(event):
 
 
 unmatched_logs = logged("Single sign-on groups that no Nemesis group follows")
-no_claim_logs = logged("The ID token has no groups claim")
+left_logs = logged("Single sign-on took the user out of groups that follow the provider")
 
 
 def test_a_sign_in_logs_the_provider_groups_no_nemesis_group_follows(followed):
@@ -490,22 +502,34 @@ def test_nothing_is_logged_when_every_provider_group_is_followed(followed, group
     followed.add("red-team")
     with capture_logs() as logs:
         sso.resolve_user(Db([(UID, False)]), ISSUER, claims(groups=groups), config())
-    assert not unmatched_logs(logs) and not no_claim_logs(logs)
+    assert not unmatched_logs(logs) and not left_logs(logs)
 
 
-def test_a_token_without_the_groups_claim_is_warned_about_when_groups_follow_the_provider(followed):
-    followed.add("red-team")
+def test_leaving_groups_is_logged_with_their_names(left):
+    left.extend(["Admins", "Managers"])
+    with capture_logs() as logs:
+        sso.resolve_user(Db([(UID, False)]), ISSUER, claims(groups=["other"]), config())
+    (entry,) = left_logs(logs)
+    assert entry["log_level"] == "info" and entry["event"].endswith("follow the provider")
+    assert entry["groups"] == ["Admins", "Managers"] and entry["user_id"] == str(UID)
+
+
+def test_leaving_groups_without_the_groups_claim_is_a_warning_naming_the_settings(left):
+    left.append("Admins")
     with capture_logs() as logs:
         sso.resolve_user(Db([(UID, False)]), ISSUER, claims(), config(groups_claim="roles"))
-    (entry,) = no_claim_logs(logs)
-    assert entry["log_level"] == "warning" and entry["groups_claim"] == "roles" and entry["user_id"] == str(UID)
+    (entry,) = left_logs(logs)
+    assert entry["log_level"] == "warning" and "no groups claim" in entry["event"] and "OIDC_SCOPES" in entry["event"]
+    assert entry["groups"] == ["Admins"] and entry["groups_claim"] == "roles"
     assert not unmatched_logs(logs)
 
 
-def test_a_token_without_the_groups_claim_is_not_warned_about_when_no_group_follows_the_provider():
+@pytest.mark.parametrize("token", [claims(), claims(groups=[]), claims(groups=["red-team"])])
+def test_nothing_is_logged_about_leaving_when_no_group_was_left(followed, token):
+    followed.add("red-team")
     with capture_logs() as logs:
-        sso.resolve_user(Db([(UID, False)]), ISSUER, claims(), config())
-    assert not no_claim_logs(logs) and not unmatched_logs(logs)
+        sso.resolve_user(Db([(UID, False)]), ISSUER, token, config())
+    assert not left_logs(logs)
 
 
 def test_followed_groups_reads_the_groups_that_follow_the_provider():
