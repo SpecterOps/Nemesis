@@ -257,6 +257,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Commit and push hooks refuse an added line that looks like an API key (`sk-...`) or holds a string of a local denylist kept inside `.git`; `tools/check-secret-denylist.sh --history` scans every commit
 - XML parsing rules for contributors ([.agents/xml-parsing.md](.agents/xml-parsing.md)); `msoffcrypto-tool` 6.1.2
 - Helm render tests for the EKS IAM and RDS modes (`k8s/helm/tests/test_aws_render.sh`)
+- cfn-lint runs on the CloudFormation templates in `k8s/aws` as a pre-commit hook and in CI
 
 ## [2.2.3]
 
