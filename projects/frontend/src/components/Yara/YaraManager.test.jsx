@@ -168,7 +168,7 @@ describe('YaraRulesManager', () => {
     // From now on the list takes a second to come back, as over the network
     const answer = vi.mocked(apiFetch).getMockImplementation();
     vi.mocked(apiFetch).mockImplementation(async (url, init) => {
-      if (String(init?.body).includes('YaraQuery')) await new Promise((r) => { setTimeout(r, 1000); });
+      if (typeof init?.body === 'string' && init.body.includes('YaraQuery')) await new Promise((r) => { setTimeout(r, 1000); });
       return /** @type {NonNullable<typeof answer>} */ (answer)(url, init);
     });
     await user.click(within(row('rule_ok')).getByRole('button', { name: 'Enabled' }));
