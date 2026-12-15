@@ -139,6 +139,36 @@ def test_without_the_password_the_tools_cannot_connect():
         chatbot_tools.scoped_connect("")
 
 
+def test_with_rds_iam_the_tools_connect_as_nemesis_api_with_a_token(monkeypatch):
+    import common.db as common_db
+    import common.db_auth as db_auth
+    import psycopg
+    from common.settings import cached_settings
+
+    cached_settings.cache_clear()
+    common_db.get_postgres_connection_str.cache_clear()
+    db_auth.clear_token_cache()
+    for name, value in {
+        "POSTGRES_AUTH": "rds-iam",
+        "POSTGRES_HOST": "rds.example",
+        "POSTGRES_DB": "enrichment",
+    }.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("POSTGRES_USER", "nemesis")
+    monkeypatch.setattr(db_auth, "new_rds_auth_token", lambda host, port, user: f"token-for-{user}")
+    opened = []
+    monkeypatch.setattr(psycopg, "connect", lambda conninfo, **kw: opened.append((conninfo, kw)))
+    try:
+        chatbot_tools.scoped_connect("")()  # no NEMESIS_API_DB_PASSWORD in this mode
+        assert opened == [
+            ("postgresql://nemesis_api@rds.example:5432/enrichment", {"password": "token-for-nemesis_api"})
+        ]
+    finally:
+        cached_settings.cache_clear()
+        common_db.get_postgres_connection_str.cache_clear()
+        db_auth.clear_token_cache()
+
+
 def test_the_model_never_sees_the_active_project_and_the_tool_reads_as_the_caller(monkeypatch):
     seen = {}
 

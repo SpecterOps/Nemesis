@@ -25,6 +25,7 @@ for arg in "$@"; do
             echo ""
             echo "Options:"
             echo "  --keep-cluster  Only remove Nemesis and Helm releases, keep EKS cluster running"
+            echo "                  (the managed data stack, if any, is always kept: see docs/eks.md)"
             echo "  --yes, -y       Skip confirmation prompt"
             exit 0
             ;;
@@ -54,6 +55,17 @@ if [[ "$SKIP_CONFIRM" != "true" ]]; then
 fi
 
 echo ""
+
+# The managed data services (setup-cluster-eks.sh --managed-data) live in the cluster's VPC: deleting the cluster would
+# fail on them, and their data is never removed by a teardown. Stop before anything is deleted
+MANAGED_DATA_STACK="${MANAGED_DATA_STACK:-${CLUSTER_NAME}-managed-data}"
+if [[ "$KEEP_CLUSTER" != "true" ]] \
+        && aws cloudformation describe-stacks --stack-name "$MANAGED_DATA_STACK" --region "$AWS_REGION" &>/dev/null; then
+    error "The managed data stack '${MANAGED_DATA_STACK}' (S3 bucket, RDS database, IAM roles) still exists."
+    error "Its data is kept on purpose. Remove it first with the data-removal procedure in docs/eks.md,"
+    error "or run with --keep-cluster to remove only the Helm releases."
+    exit 1
+fi
 
 # Uninstall Nemesis Helm release
 if helm status nemesis -n "$NAMESPACE" &>/dev/null; then

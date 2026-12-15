@@ -55,7 +55,11 @@ spec:
         dapr.io/enabled: "false"
     spec:
       {{- include "nemesis.podDns" $ | nindent 6 }}
+      {{- if include "nemesis.awsMode" . }}
+      serviceAccountName: litellm
+      {{- end }}
       automountServiceAccountToken: false
+      {{- with include "nemesis.awsPodSecurityContext" (dict "context" $ "name" "litellm") }}{{ . | nindent 6 }}{{- end }}
       containers:
         - name: litellm
           image: "{{ .Values.llm.litellm.image.repository }}:{{ .Values.llm.litellm.image.tag }}"
@@ -67,18 +71,46 @@ spec:
             - containerPort: 4000
               name: http
           env:
+            {{- if include "nemesis.rds" . }}
+            # RDS: LiteLLM mints an IAM token from its pod's role for each connection URL it builds (IAM_TOKEN_DB_AUTH);
+            # no DATABASE_URL, no password. It verifies the server against the RDS CAs
+            - name: IAM_TOKEN_DB_AUTH
+              value: "True"
+            - name: DATABASE_HOST
+              value: {{ .Values.postgres.rds.host | quote }}
+            - name: DATABASE_PORT
+              value: {{ .Values.postgres.rds.port | quote }}
+            - name: DATABASE_USER
+              value: {{ .Values.credentials.postgres.user | quote }}
+            - name: DATABASE_NAME
+              value: "litellm"
+            - name: DATABASE_SSLMODE
+              value: "verify-full"
+            - name: DATABASE_SSLROOTCERT
+              value: {{ printf "%s/bundle.pem" (include "nemesis.rdsCaDir" .) | quote }}
+            {{- include "nemesis.awsEnv" . | nindent 12 }}
+            {{- else }}
             - name: DATABASE_URL
               value: {{ include "nemesis.postgresUrl" (dict "context" . "host" "postgres" "database" "litellm") | quote }}
+            {{- end }}
             - name: STORE_MODEL_IN_DB
               value: {{ .Values.llm.litellm.env.storeModelInDb | quote }}
+            {{- /* RDS: set only when given; an empty AWS_ACCESS_KEY_ID would make LiteLLM sign its database tokens with empty keys instead of the pod's role */}}
+            {{- $rds := include "nemesis.rds" . }}
+            {{- if or (not $rds) .Values.llm.litellm.env.awsAccessKeyId }}
             - name: AWS_ACCESS_KEY_ID
               value: {{ .Values.llm.litellm.env.awsAccessKeyId | quote }}
+            {{- end }}
+            {{- if or (not $rds) .Values.llm.litellm.env.awsSecretAccessKey }}
             - name: AWS_SECRET_ACCESS_KEY
               value: {{ .Values.llm.litellm.env.awsSecretAccessKey | quote }}
+            {{- end }}
             - name: AWS_REGION_NAME
               value: {{ .Values.llm.litellm.env.awsRegionName | quote }}
+            {{- if or (not $rds) .Values.llm.litellm.env.awsSessionToken }}
             - name: AWS_SESSION_TOKEN
               value: {{ .Values.llm.litellm.env.awsSessionToken | quote }}
+            {{- end }}
             - name: UPSTREAM_LITELLM_API_BASE
               value: {{ .Values.llm.litellm.env.upstreamLitellmApiBase | quote }}
             - name: UPSTREAM_LITELLM_API_KEY
@@ -117,6 +149,7 @@ spec:
             - name: config
               mountPath: /app/config.yml
               subPath: config.yml
+            {{- with include "nemesis.rdsCaVolumeMount" . }}{{ . | nindent 12 }}{{- end }}
           readinessProbe:
             httpGet:
               path: /health/liveliness
@@ -135,6 +168,7 @@ spec:
         - name: config
           configMap:
             name: litellm-config
+        {{- with include "nemesis.rdsCaVolume" . }}{{ . | nindent 8 }}{{- end }}
 ---
 apiVersion: v1
 kind: Service

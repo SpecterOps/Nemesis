@@ -1,0 +1,139 @@
+{{- /*
+postgres.mode "rds": the schema bootstrap. A Helm pre-install/pre-upgrade hook, so it runs before every install and
+upgrade and the release's workloads are created only once it succeeded: no service starts against a database without
+its schema. It logs in as the instance's master user (postgres.rds.bootstrap) with its own IAM role (aws.roleArns.db-init,
+which no other ServiceAccount may assume) and runs python -m common.db_bootstrap: the roles (nemesis, nemesis_api,
+nemesis_alerting, nemesis_dapr, each granted rds_iam), the databases (litellm and phoenix too with llm.enabled), the
+extensions and then 01-schema.sql and 02-seed.sql (the postgres-init ConfigMap) as nemesis. It is idempotent: a rerun,
+or one after an interrupted run, converges.
+Its pod resolves names through the cluster DNS, not the internal resolver: on a first install that doesn't exist yet
+(its NetworkPolicy, restrict-egress-db-init, allows DNS, STS and the database only).
+*/ -}}
+{{- if include "nemesis.rds" . }}
+{{- $rds := .Values.postgres.rds }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: db-init
+  namespace: {{ include "nemesis.namespace" . }}
+  labels:
+    {{- include "nemesis.labels" . | nindent 4 }}
+  annotations:
+    {{- include "nemesis.dbInitHookAnnotations" (dict "weight" "-10") | nindent 4 }}
+    eks.amazonaws.com/role-arn: {{ index .Values.aws.roleArns "db-init" | quote }}
+    eks.amazonaws.com/sts-regional-endpoints: "true"
+automountServiceAccountToken: false
+---
+# The RDS certificate authorities, for the Job (the rds-ca ConfigMap is created after the hooks)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: db-init-rds-ca
+  namespace: {{ include "nemesis.namespace" . }}
+  labels:
+    {{- include "nemesis.labels" . | nindent 4 }}
+  annotations:
+    {{- include "nemesis.dbInitHookAnnotations" (dict "weight" "-10") | nindent 4 }}
+data:
+  bundle.pem: |
+    {{- $rds.caBundle | trim | nindent 4 }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: db-init
+  namespace: {{ include "nemesis.namespace" . }}
+  labels:
+    {{- include "nemesis.labels" . | nindent 4 }}
+    {{- include "nemesis.selectorLabels" (dict "name" "db-init" "context" .) | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "0"
+    # Kept after it ran (its logs), replaced by the next run
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: 4
+  activeDeadlineSeconds: 900
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        {{- include "nemesis.selectorLabels" (dict "name" "db-init" "context" .) | nindent 8 }}
+      annotations:
+        dapr.io/enabled: "false"
+    spec:
+      serviceAccountName: db-init
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        # The group that may read the projected web identity token
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: db-init
+          image: {{ include "nemesis.image" (dict "image" $rds.image "context" .) }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          command: ["python", "-m", "common.db_bootstrap"]
+          env:
+            - name: BOOTSTRAP_SQL_DIR
+              value: /etc/nemesis/db-init
+            - name: BOOTSTRAP_AUTH
+              value: {{ $rds.bootstrap.auth | quote }}
+            - name: BOOTSTRAP_USER
+              value: {{ $rds.bootstrap.user | quote }}
+            - name: BOOTSTRAP_SECRET_ARN
+              value: {{ $rds.bootstrap.secretArn | default "" | quote }}
+            # The databases LiteLLM and Phoenix keep their data in
+            - name: BOOTSTRAP_LLM_DATABASES
+              value: {{ ternary "true" "false" .Values.llm.enabled | quote }}
+            - name: POSTGRES_HOST
+              value: {{ $rds.host | quote }}
+            - name: POSTGRES_PORT
+              value: {{ $rds.port | quote }}
+            - name: POSTGRES_DB
+              value: {{ .Values.postgres.database | quote }}
+            - name: POSTGRES_PARAMETERS
+              value: {{ include "nemesis.rdsParameters" . | quote }}
+            {{- include "nemesis.awsEnv" . | nindent 12 }}
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: sql
+              mountPath: /etc/nemesis/db-init
+              readOnly: true
+            - name: rds-ca
+              mountPath: {{ include "nemesis.rdsCaDir" . }}
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+      volumes:
+        - name: sql
+          configMap:
+            name: postgres-init
+            items:
+              - key: 01-schema.sql
+                path: 01-schema.sql
+              - key: 02-seed.sql
+                path: 02-seed.sql
+        - name: rds-ca
+          configMap:
+            name: db-init-rds-ca
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+{{- end }}

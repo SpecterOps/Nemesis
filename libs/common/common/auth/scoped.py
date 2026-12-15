@@ -77,11 +77,15 @@ class ScopedPool:
             yield conn
 
 
-def scoped_connection_str(owner_connection_str: str, password: str) -> str:
-    """OWNER_CONNECTION_STR (postgresql://user:password@host...) with nemesis_api and its password in place of the
-    owner's: the same server, database and parameters."""
+def scoped_connection_str(owner_connection_str: str, password: str | None) -> str:
+    """OWNER_CONNECTION_STR (postgresql://user[:password]@host...) with nemesis_api in place of the owner: the same
+    server, database and parameters. With PASSWORD, nemesis_api's password replaces the owner's; without one (RDS IAM
+    authentication, common.db_auth) only the user changes, and connecting adds a token for nemesis_api."""
     scheme, sep, rest = owner_connection_str.partition("://")
     _, at, location = rest.rpartition("@")
     if not sep or not at:
-        raise ValueError("Expected a postgresql://user:password@host connection string")
-    return f"{scheme}://{quote(SCOPED_ROLE, safe='')}:{quote(password, safe='')}@{location}"
+        raise ValueError("Expected a postgresql://user[:password]@host connection string")
+    user = quote(SCOPED_ROLE, safe="")
+    if password is None:
+        return f"{scheme}://{user}@{location}"
+    return f"{scheme}://{user}:{quote(password, safe='')}@{location}"

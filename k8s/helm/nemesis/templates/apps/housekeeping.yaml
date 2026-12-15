@@ -16,9 +16,10 @@ spec:
       labels:
         {{- include "nemesis.selectorLabels" (dict "name" "housekeeping" "context" .) | nindent 8 }}
       annotations:
-        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.housekeeping.dapr.appId "appPort" "8000" "config" .Values.housekeeping.dapr.config "sidecarImage" .Values.dapr.sidecarImage "appTokenSecret" "nemesis-housekeeping-app-token") | nindent 8 }}
+        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.housekeeping.dapr.appId "appPort" "8000" "config" .Values.housekeeping.dapr.config "sidecarImage" .Values.dapr.sidecarImage "rdsCa" (include "nemesis.rds" .) "appTokenSecret" "nemesis-housekeeping-app-token") | nindent 8 }}
     spec:
       {{- include "nemesis.podDns" $ | nindent 6 }}
+      {{- with include "nemesis.awsPodSecurityContext" (dict "context" $ "name" "housekeeping") }}{{ . | nindent 6 }}{{- end }}
       serviceAccountName: housekeeping
       automountServiceAccountToken: false
       initContainers:
@@ -54,5 +55,10 @@ spec:
             {{- include "nemesis.s3Env" (dict "context" . "service" "housekeeping") | nindent 12 }}
           resources:
             {{- toYaml .Values.housekeeping.resources | nindent 12 }}
+          {{- with include "nemesis.rdsCaVolumeMount" . }}
+          volumeMounts:
+            {{- . | nindent 12 }}
+          {{- end }}
       volumes:
         {{- include "nemesis.daprSecretsVolume" . | nindent 8 }}
+        {{- with include "nemesis.rdsCaVolume" . }}{{ . | nindent 8 }}{{- end }}

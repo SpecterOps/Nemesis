@@ -254,6 +254,45 @@ def test_user_db_needs_the_scoped_roles_password(monkeypatch):
         db.user_db()
 
 
+def test_with_rds_iam_both_pools_log_in_with_tokens_and_no_password(monkeypatch):
+    """POSTGRES_AUTH=rds-iam: the owner and nemesis_api pools are passwordless; each new connection gets a token for
+    its own user (common.db_auth), and NEMESIS_API_DB_PASSWORD isn't needed."""
+    import common.db as common_db
+    import common.db_auth as db_auth
+    from common.settings import cached_settings
+
+    cached_settings.cache_clear()
+    common_db.get_postgres_connection_str.cache_clear()
+    db_auth.clear_token_cache()
+    for name, value in {
+        "POSTGRES_AUTH": "rds-iam",
+        "POSTGRES_HOST": "rds.example",
+        "POSTGRES_DB": "enrichment",
+        "POSTGRES_USER": "nemesis",
+        "POSTGRES_PARAMETERS": "sslmode=verify-full",
+    }.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(db_auth, "new_rds_auth_token", lambda host, port, user: f"token-for-{user}")
+    pools = []
+    monkeypatch.setattr(db, "ConnectionPool", lambda conninfo, **kw: pools.append((conninfo, kw)) or object())
+    monkeypatch.setattr(db, "_db_pool", None)
+    monkeypatch.setattr(db, "_scoped_pool", None)
+    monkeypatch.setattr(db, "caller", lambda: OPERATOR_USER)
+    monkeypatch.setattr(db, "get_settings", lambda: pytest.fail("no password is read"))
+    try:
+        db.get_db_pool()
+        db.user_db()
+        (owner, owner_kw), (scoped, scoped_kw) = pools
+        assert owner == "postgresql://nemesis@rds.example:5432/enrichment?sslmode=verify-full"
+        assert scoped == "postgresql://nemesis_api@rds.example:5432/enrichment?sslmode=verify-full"
+        assert owner_kw["kwargs"]() == {"password": "token-for-nemesis"}
+        assert scoped_kw["kwargs"]() == {"password": "token-for-nemesis_api"}
+    finally:
+        cached_settings.cache_clear()
+        common_db.get_postgres_connection_str.cache_clear()
+        db_auth.clear_token_cache()
+
+
 def test_the_callers_identity_reaches_the_worker_thread_of_its_own_request_only(test_client, monkeypatch):
     """Handlers query from worker threads: each must see its own request's caller."""
     seen = []

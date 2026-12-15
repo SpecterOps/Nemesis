@@ -16,10 +16,9 @@ from typing import IO, Any
 from urllib.parse import urlparse
 from uuid import UUID
 
-import psycopg
 import pytsk3
 from common.data_issues import DataIssueKind, log_data_issue
-from common.db import get_postgres_connection_str
+from common.db import connect, get_postgres_connection_str
 from common.file_details import tsk_meta_details, zip_member_details
 from common.helpers import get_drive_from_path
 from common.logger import get_logger
@@ -1044,7 +1043,7 @@ class LargeContainerProcessor:
             )
             original_filename = original_filename[:ORIGINAL_FILENAME_MAX_LENGTH]
         try:
-            with psycopg.connect(self.postgres_connection_string) as conn:
+            with connect(self.postgres_connection_string) as conn:
                 with conn.cursor() as cur:
                     cur.execute(
                         """
@@ -1084,7 +1083,7 @@ class LargeContainerProcessor:
             status: New status value
         """
         try:
-            with psycopg.connect(self.postgres_connection_string) as conn:
+            with connect(self.postgres_connection_string) as conn:
                 with conn.cursor() as cur:
                     cur.execute(
                         """
@@ -1103,7 +1102,7 @@ class LargeContainerProcessor:
     def mark_container_failed(self, container_id: UUID, error_message: str) -> None:
         """Mark a container as failed and record the error message (best-effort)."""
         try:
-            with psycopg.connect(self.postgres_connection_string) as conn:
+            with connect(self.postgres_connection_string) as conn:
                 with conn.cursor() as cur:
                     cur.execute(
                         """
@@ -1120,7 +1119,7 @@ class LargeContainerProcessor:
     def record_container_error_message(self, container_id: UUID, error_message: str) -> None:
         """Record an error message for a container without changing its status (best-effort)."""
         try:
-            with psycopg.connect(self.postgres_connection_string) as conn:
+            with connect(self.postgres_connection_string) as conn:
                 with conn.cursor() as cur:
                     cur.execute(
                         "UPDATE container_processing SET error_message = %s WHERE container_id = %s",
@@ -1149,7 +1148,7 @@ class LargeContainerProcessor:
                 status=ContainerStatus.EXTRACTED,
             )
 
-            with psycopg.connect(self.postgres_connection_string) as conn:
+            with connect(self.postgres_connection_string) as conn:
                 with conn.cursor() as cur:
                     cur.execute(
                         """
@@ -1178,7 +1177,7 @@ class LargeContainerProcessor:
                 )
             else:
                 # Verify the update by reading it back
-                with psycopg.connect(self.postgres_connection_string) as conn:
+                with connect(self.postgres_connection_string) as conn:
                     with conn.cursor() as cur:
                         cur.execute(
                             """
@@ -1213,7 +1212,7 @@ class LargeContainerProcessor:
     ) -> bool:
         """Update workflow completion progress and return True if all workflows are complete"""
         try:
-            with psycopg.connect(self.postgres_connection_string) as conn:
+            with connect(self.postgres_connection_string) as conn:
                 with conn.cursor() as cur:
                     # Update counters and bytes processed (only for completed workflows)
                     if increment_completed:
@@ -1282,7 +1281,7 @@ class LargeContainerProcessor:
     def get_container_status(self, container_id: UUID) -> dict[str, Any] | None:
         """Get container status from database"""
         try:
-            with psycopg.connect(self.postgres_connection_string) as conn:
+            with connect(self.postgres_connection_string) as conn:
                 with conn.cursor() as cur:
                     cur.execute(
                         """

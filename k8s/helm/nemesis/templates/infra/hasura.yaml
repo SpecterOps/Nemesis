@@ -1,3 +1,18 @@
+{{- /*
+postgres.mode "rds": Hasura logs in with IAM tokens through its dynamic secrets (CE, 2.35+). Its token writer
+(python -m common.rds_token_writer, an init container once and then a sidecar) rewrites a postgresql:// URL with a fresh
+token in a memory-backed volume every postgres.rds.tokenRefreshSeconds; Hasura reads it for each new connection: the
+source through dynamic_from_file in databases.yaml, the metadata database through dynamic-from-file://.
+*/ -}}
+{{- $rds := include "nemesis.rds" . }}
+{{- $dbUrlDir := "/var/run/nemesis/hasura-db" }}
+{{- $dbUrlFile := printf "%s/database-url" $dbUrlDir }}
+{{- $databases := .Files.Get "files/databases.yaml" }}
+{{- if $rds }}
+{{- $source := "from_env: HASURA_GRAPHQL_DATABASE_URL" }}
+{{- if not (contains $source $databases) }}{{ fail (printf "files/databases.yaml: no %q to replace for postgres.mode=rds" $source) }}{{ end }}
+{{- $databases = replace $source (printf "dynamic_from_file: %s" $dbUrlFile) $databases }}
+{{- end }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -8,7 +23,7 @@ metadata:
     {{- include "nemesis.labels" . | nindent 4 }}
 data:
   databases.yaml: |
-{{ .Files.Get "files/databases.yaml" | indent 4 }}
+{{ $databases | indent 4 }}
   functions.yaml: |
 {{ .Files.Get "files/functions.yaml" | indent 4 }}
   tables.yaml: |
@@ -35,17 +50,42 @@ spec:
         {{- include "nemesis.selectorLabels" (dict "name" "hasura" "context" .) | nindent 8 }}
       annotations:
         dapr.io/enabled: "false"
-        checksum/hasura-metadata: {{ printf "%s%s%s%s" (.Files.Get "files/databases.yaml") (.Files.Get "files/functions.yaml") (.Files.Get "files/tables.yaml") (.Files.Get "files/version.yaml") | sha256sum }}
+        checksum/hasura-metadata: {{ printf "%s%s%s%s" $databases (.Files.Get "files/functions.yaml") (.Files.Get "files/tables.yaml") (.Files.Get "files/version.yaml") | sha256sum }}
     spec:
       {{- include "nemesis.podDns" $ | nindent 6 }}
+      {{- if $rds }}
+      serviceAccountName: hasura
+      {{- end }}
       automountServiceAccountToken: false
+      {{- with include "nemesis.awsPodSecurityContext" (dict "context" $ "name" "hasura") }}{{ . | nindent 6 }}{{- end }}
+      {{- if $rds }}
+      initContainers:
+        # The first URL, before Hasura starts
+        {{- include "nemesis.rdsTokenWriter" (dict "context" . "name" "rds-token-init" "once" true "dir" $dbUrlDir "file" $dbUrlFile) | nindent 8 }}
+      {{- end }}
       containers:
         - name: hasura
           image: "{{ .Values.hasura.image.repository }}:{{ .Values.hasura.image.tag }}"
+          {{- if $rds }}
+          # The image's entrypoint applies the metadata through a temporary server that it gives
+          # HASURA_GRAPHQL_DATABASE_URL=$HASURA_GRAPHQL_MIGRATIONS_DATABASE_URL, which takes no dynamic secret: hand
+          # it the URL the init container wrote (its token outlives that server). The server it then starts gets
+          # neither, and reads the file
+          command: ["/bin/sh", "-c"]
+          args:
+            - export HASURA_GRAPHQL_MIGRATIONS_DATABASE_URL="$(cat {{ $dbUrlFile }})" && exec docker-entrypoint.sh "$HGE_BINARY" serve
+          {{- end }}
           ports:
             - containerPort: 8080
               name: http
           env:
+            {{- if $rds }}
+            # The source's URL comes from databases.yaml (dynamic_from_file); the metadata database's from the same file
+            - name: HASURA_GRAPHQL_METADATA_DATABASE_URL
+              value: {{ printf "dynamic-from-file://%s" $dbUrlFile | quote }}
+            - name: HASURA_GRAPHQL_DYNAMIC_SECRETS_ALLOWED_PATH_PREFIX
+              value: {{ printf "%s/" $dbUrlDir | quote }}
+            {{- else }}
             # Built in the Secret with URL-encoded credentials ($(VAR) expansion here could not encode them)
             - name: HASURA_GRAPHQL_DATABASE_URL
               valueFrom:
@@ -57,6 +97,7 @@ spec:
                 secretKeyRef:
                   name: nemesis-secrets
                   key: HASURA_DATABASE_URL
+            {{- end }}
             # No console: it needs the admin secret, which also works on the public GraphQL endpoint and never expires,
             # so only Hasura holds it: no service uses it
             - name: HASURA_GRAPHQL_ENABLE_CONSOLE
@@ -93,6 +134,12 @@ spec:
           volumeMounts:
             - name: metadata
               mountPath: /hasura-metadata
+            {{- if $rds }}
+            - name: database-url
+              mountPath: {{ $dbUrlDir }}
+              readOnly: true
+            {{- include "nemesis.rdsCaVolumeMount" . | nindent 12 }}
+            {{- end }}
           readinessProbe:
             httpGet:
               path: /healthz
@@ -107,10 +154,22 @@ spec:
             periodSeconds: 15
           resources:
             {{- toYaml .Values.hasura.resources | nindent 12 }}
+        {{- if $rds }}
+        # Rewrites the URL file before its token expires
+        {{- include "nemesis.rdsTokenWriter" (dict "context" . "name" "rds-token-writer" "once" false "dir" $dbUrlDir "file" $dbUrlFile) | nindent 8 }}
+        {{- end }}
       volumes:
         - name: metadata
           configMap:
             name: hasura-metadata
+        {{- if $rds }}
+        # The URL with its token: in memory, only this pod
+        - name: database-url
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        {{- include "nemesis.rdsCaVolume" . | nindent 8 }}
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service

@@ -18,9 +18,10 @@ spec:
       labels:
         {{- include "nemesis.selectorLabels" (dict "name" "agents" "context" .) | nindent 8 }}
       annotations:
-        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.llm.agents.dapr.appId "appPort" (toString .Values.llm.agents.appPort) "config" .Values.llm.agents.dapr.config "sidecarImage" .Values.dapr.sidecarImage "appTokenSecret" "nemesis-agents-app-token") | nindent 8 }}
+        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.llm.agents.dapr.appId "appPort" (toString .Values.llm.agents.appPort) "config" .Values.llm.agents.dapr.config "sidecarImage" .Values.dapr.sidecarImage "rdsCa" (include "nemesis.rds" .) "appTokenSecret" "nemesis-agents-app-token") | nindent 8 }}
     spec:
       {{- include "nemesis.podDns" $ | nindent 6 }}
+      {{- with include "nemesis.awsPodSecurityContext" (dict "context" $ "name" "agents") }}{{ . | nindent 6 }}{{- end }}
       serviceAccountName: agents
       automountServiceAccountToken: false
       containers:
@@ -118,18 +119,26 @@ spec:
                   name: nemesis-egress-proxy
                   key: connectors-url
             {{- end }}
+            {{- if not (include "nemesis.rds" .) }}
             # Of nemesis_api: the chatbot's data tools read as the asking user (only that user's data)
             - name: NEMESIS_API_DB_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: nemesis-secrets
                   key: NEMESIS_API_DB_PASSWORD
+            {{- end }}
             - name: PHOENIX_ENABLED
               value: {{ .Values.llm.agents.env.phoenixEnabled | quote }}
             - name: PHOENIX_ENDPOINT
               value: "http://phoenix:6006/v1/traces"
+            {{- if include "nemesis.rds" . }}
+            # Phoenix's database on RDS, without a password: the service adds an IAM token
+            - name: PHOENIX_SQL_DATABASE_URL
+              value: {{ include "nemesis.rdsUrl" (dict "context" . "database" "phoenix") | quote }}
+            {{- else }}
             - name: PHOENIX_SQL_DATABASE_URL
               value: {{ include "nemesis.postgresUrl" (dict "context" . "host" "postgres" "database" "phoenix") | quote }}
+            {{- end }}
             {{- if .Values.monitoring.enabled }}
             - name: NEMESIS_MONITORING
               value: "enabled"
@@ -146,6 +155,7 @@ spec:
             {{- include "nemesis.rabbitmqEnv" . | nindent 12 }}
           volumeMounts:
             {{- include "nemesis.daprSecretsVolumeMount" . | nindent 12 }}
+            {{- with include "nemesis.rdsCaVolumeMount" . }}{{ . | nindent 12 }}{{- end }}
           readinessProbe:
             httpGet:
               path: /healthz
@@ -162,6 +172,7 @@ spec:
             {{- toYaml .Values.llm.agents.resources | nindent 12 }}
       volumes:
         {{- include "nemesis.daprSecretsVolume" . | nindent 8 }}
+        {{- with include "nemesis.rdsCaVolume" . }}{{ . | nindent 8 }}{{- end }}
 ---
 apiVersion: v1
 kind: Service

@@ -101,14 +101,16 @@ func TestDownload_SmallObjectIsDownloaded(t *testing.T) {
 
 func TestNew_RejectsEndpointsWithoutAScheme(t *testing.T) {
 	for _, endpoint := range []string{"seaweedfs:8333", "ftp://host", "https://host/bucket", ""} {
-		if _, err := New(Options{Endpoint: endpoint, Bucket: "files"}); err == nil {
+		if _, err := New(Options{Endpoint: endpoint, AccessKey: "a", SecretKey: "b", Bucket: "files"}); err == nil {
 			t.Errorf("New(%q) succeeded, want an error", endpoint)
 		}
 	}
-	if _, err := New(Options{Endpoint: "https://s3.us-east-1.amazonaws.com", Bucket: "files", Region: "us-east-1"}); err != nil {
+	if _, err := New(Options{Endpoint: "https://s3.us-east-1.amazonaws.com", AccessKey: "a", SecretKey: "b", Bucket: "files",
+		Region: "us-east-1"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := New(Options{Endpoint: "http://s3.example", Bucket: "files", ProxyURL: "socks5://p:1"}); err == nil {
+	if _, err := New(Options{Endpoint: "http://s3.example", AccessKey: "a", SecretKey: "b", Bucket: "files",
+		ProxyURL: "socks5://p:1"}); err == nil {
 		t.Fatal("a non-http proxy URL was accepted")
 	}
 }

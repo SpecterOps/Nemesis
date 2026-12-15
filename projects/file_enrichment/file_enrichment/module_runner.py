@@ -398,7 +398,8 @@ async def _wait_until(
 
 
 def _pool_factory_like(main_pool: asyncpg.Pool, max_size: int) -> Callable[[], Awaitable[asyncpg.Pool]]:
-    """A factory for small pools with the main pool's connection settings (created on the calling loop)."""
+    """A factory for small pools with the main pool's connection settings (created on the calling loop). With RDS IAM
+    authentication those hold common.db's password callable, not a token: every new connection still gets a fresh one."""
     connect_args = main_pool._connect_args
     connect_kwargs = main_pool._connect_kwargs
 

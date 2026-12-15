@@ -9,6 +9,23 @@ spec:
   type: state.postgresql
   version: v2
   metadata:
+    {{- if include "nemesis.rds" . }}
+    # RDS (postgres.mode "rds"): the sidecar logs in as nemesis_dapr with IAM tokens it mints (and renews) from its
+    # pod's IAM role; the connection string has no password. nemesis_dapr owns only the dapr schema, where its tables
+    # live (the db-init Job creates the role and the schema)
+    - name: useAWSIAM
+      value: "true"
+    - name: region
+      value: {{ .Values.aws.region | quote }}
+    - name: connectionString
+      value: {{ printf "host=%s port=%s user=nemesis_dapr dbname=%s sslmode=verify-full sslrootcert=%s/bundle.pem" .Values.postgres.rds.host (toString .Values.postgres.rds.port) .Values.postgres.database (include "nemesis.rdsCaDir" .) | quote }}
+    - name: actorStateStore
+      value: "true"
+    - name: tablePrefix
+      value: "dapr.dapr_"
+    - name: metadataTableName
+      value: "dapr.dapr_metadata"
+    {{- else }}
     # One URL with URL-encoded credentials. Dapr builds a key=value string from separate
     # host/user/password fields without escaping, so a password with a space or quote breaks it.
     - name: connectionString
@@ -21,6 +38,7 @@ spec:
       value: "dapr_"
     - name: metadataTableName
       value: "dapr_metadata"
+    {{- end }}
     # pgx defaults to max(4, NumCPU) connections; each workflow turn is one transaction
     - name: maxConns
       value: "20"

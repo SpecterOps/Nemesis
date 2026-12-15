@@ -488,7 +488,7 @@ def test_create_container_record_truncates_long_filename():
     proc = LargeContainerProcessor.__new__(LargeContainerProcessor)
     proc.postgres_connection_string = "postgresql://unused"
     conn, cursor = _patched_connect()
-    with patch("web_api.large_containers.psycopg.connect", return_value=conn):
+    with patch("web_api.large_containers.connect", return_value=conn):
         proc.create_container_record(CID, "zip", {"filename": "f" * 300 + ".zip", "agent_id": "a"}, 1, 1)
     params = cursor.execute.call_args.args[1]
     assert params[2] == "f" * 255
@@ -498,7 +498,7 @@ def test_create_container_record_uses_path_basename_when_no_filename():
     proc = LargeContainerProcessor.__new__(LargeContainerProcessor)
     proc.postgres_connection_string = "postgresql://unused"
     conn, cursor = _patched_connect()
-    with patch("web_api.large_containers.psycopg.connect", return_value=conn):
+    with patch("web_api.large_containers.connect", return_value=conn):
         proc.create_container_record(CID, "zip", {"path": "/C:/loot/x.zip"}, 1, 1)
     assert cursor.execute.call_args.args[1][2] == "x.zip"
 
@@ -507,7 +507,7 @@ def test_create_container_record_db_error_raises():
     proc = LargeContainerProcessor.__new__(LargeContainerProcessor)
     proc.postgres_connection_string = "postgresql://unused"
     with (
-        patch("web_api.large_containers.psycopg.connect", side_effect=RuntimeError("db down")),
+        patch("web_api.large_containers.connect", side_effect=RuntimeError("db down")),
         pytest.raises(RuntimeError),
     ):
         proc.create_container_record(CID, "zip", {"filename": "x.zip"}, 1, 1)
@@ -517,12 +517,12 @@ def test_mark_container_failed_sets_status_and_swallows_db_errors():
     proc = LargeContainerProcessor.__new__(LargeContainerProcessor)
     proc.postgres_connection_string = "postgresql://unused"
     conn, cursor = _patched_connect()
-    with patch("web_api.large_containers.psycopg.connect", return_value=conn):
+    with patch("web_api.large_containers.connect", return_value=conn):
         proc.mark_container_failed(CID, "boom")
     params = cursor.execute.call_args.args[1]
     assert params[0] == ContainerStatus.FAILED and params[1] == "boom" and params[3] == CID
 
-    with patch("web_api.large_containers.psycopg.connect", side_effect=RuntimeError("db down")):
+    with patch("web_api.large_containers.connect", side_effect=RuntimeError("db down")):
         proc.mark_container_failed(CID, "boom")  # does not raise
 
 

@@ -28,6 +28,11 @@ control plane (dapr-system) and are never dialed by it. The sidecar API ports (3
 {{- if $llm }}{{ $pgDirect = concat $pgDirect (list "litellm" "phoenix" "agents") }}{{ end }}
 {{- if $mon }}{{ $pgDirect = append $pgDirect "postgres-exporter" }}{{ end }}
 {{- $prom := ternary (list "prometheus") (list) $mon }}
+{{- $rds := include "nemesis.rds" . }}
+{{- /* IAM roles (nemesis.awsWorkloads): their pods reach the STS endpoint, and with RDS the database clients reach it */ -}}
+{{- $awsPods := include "nemesis.awsWorkloads" . | fromJsonArray }}
+{{- /* With RDS every workload with a role is a database client (the apps' Dapr sidecars load the state store) */ -}}
+{{- $dbClients := ternary $awsPods (list) (not (not $rds)) }}
 {{- /* Dapr service invocation: callee -> callers (each app also reaches its own replicas for workflow actors) */ -}}
 {{- $invoke := include "nemesis.daprInvokeCallers" . | fromJson }}
 
@@ -42,11 +47,15 @@ control plane (dapr-system) and are never dialed by it. The sidecar API ports (3
     (dict "from" $amqpClients "keda" true "ports" (list 5672))
     (dict "traefik" true "from" (list "web-api" "housekeeping") "ports" (list 15672))
     (dict "from" $prom "ports" (list 15692))))
+}}
+{{- /* The bundled PostgreSQL and PgBouncer (not with RDS, which is outside the cluster: see the egress rules) */ -}}
+{{- if not $rds }}
+{{- $matrix = concat $matrix (list
   (dict "name" "pgbouncer" "rules" (list
     (dict "from" (append $stateApps "hasura") "ports" (list $v.pgbouncer.port))))
   (dict "name" "postgres" "rules" (list
-    (dict "from" $pgDirect "ports" (list 5432))))
-}}
+    (dict "from" $pgDirect "ports" (list 5432))))) }}
+{{- end }}
 {{- /* The bundled object store: its clients; an external store is reached through the
 egress proxy's storage listener instead (below) */ -}}
 {{- if $bundledStore }}
@@ -83,8 +92,10 @@ connectors); agents: the chatbot's calls to connectors (role connectors) */ -}}
   (dict "name" "otel-collector" "rules" (list
     (dict "from" $daprApps "ports" (list 4317))
     (dict "from" $prom "ports" (list 8888))))
-  (dict "name" "alloy" "rules" (list (dict "from" $prom "ports" (list 12345))))
-  (dict "name" "postgres-exporter" "rules" (list (dict "from" $prom "ports" (list 9187))))) }}
+  (dict "name" "alloy" "rules" (list (dict "from" $prom "ports" (list 12345))))) }}
+{{- if not $rds }}
+{{- $matrix = append $matrix (dict "name" "postgres-exporter" "rules" (list (dict "from" $prom "ports" (list 9187)))) }}
+{{- end }}
 {{- end }}
 {{- /* Dapr sidecars: internal gRPC from callers and own replicas, metrics from Prometheus */ -}}
 {{- range $app := $daprApps }}
@@ -258,6 +269,28 @@ spec:
             cidr: {{ . }}
         {{- end }}
     {{- end }}
+    {{- if has $app $awsPods }}
+    # Its IAM role's credentials: the STS VPC endpoint
+    - to:
+        {{- range $v.aws.stsEndpointCidrs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: 443
+    {{- end }}
+    {{- if has $app $dbClients }}
+    # The RDS instance (its DB subnet group)
+    - to:
+        {{- range $v.postgres.rds.cidrs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ int $v.postgres.rds.port }}
+    {{- end }}
     {{- with index $np.egress.extraRules $key }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
@@ -321,6 +354,62 @@ spec:
     {{- end }}
 {{- end }}
 {{- end }}
+{{- if $rds }}
+---
+# The schema bootstrap Job (postgres.mode "rds"): the cluster DNS (it runs before the internal resolver exists), its IAM
+# role's credentials (STS), the Secrets Manager endpoint when it reads the master secret, and the RDS instance; nothing
+# else
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: restrict-egress-db-init
+  namespace: {{ $ns }}
+  labels:
+    {{- include "nemesis.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "nemesis.selectorLabels" (dict "name" "db-init" "context" $) | nindent 6 }}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            {{- toYaml $np.dns.namespaceSelector | nindent 12 }}
+          podSelector:
+            {{- toYaml $np.dns.podSelector | nindent 12 }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        {{- range $v.aws.stsEndpointCidrs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: 443
+    {{- if eq (toString $v.postgres.rds.bootstrap.auth) "secretsmanager" }}
+    - to:
+        {{- range $v.aws.secretsManagerEndpointCidrs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: 443
+    {{- end }}
+    - to:
+        {{- range $v.postgres.rds.cidrs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ int $v.postgres.rds.port }}
+{{- end }}
 {{- if $v.internalDns.enabled }}
 {{- /*
 Internal DNS resolver (templates/infra/internal-dns.yaml): reachable from every pod in the namespace on its DNS port;
@@ -329,6 +418,7 @@ other pod but the egress proxy and the resolver may reach anything except port 5
 the egress proxy (and the cluster's own components) query kube-dns. Port ranges (endPort) need Kubernetes 1.25+.
 */ -}}
 {{- $restricted := list "egress-proxy" "nemesis-dns" }}
+{{- if $rds }}{{ $restricted = append $restricted "db-init" }}{{ end }}
 {{- if $np.egress.restrict }}
 {{- $restricted = concat $restricted (list "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "gotenberg") }}
 {{- if $v.egressProxy.enabled }}
@@ -371,6 +461,19 @@ spec:
         - protocol: TCP
           port: {{ int . }}
         {{- end }}
+    {{- if include "nemesis.awsMode" $ }}
+    # The upstream resolvers, for the forwarded names only (the STS endpoint, the RDS instance)
+    - to:
+        {{- range $v.internalDns.upstreamServers }}
+        - ipBlock:
+            cidr: {{ . }}/32
+        {{- end }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- end }}
 ---
 # Pods whose egress is otherwise open: any destination on any port but 53, and DNS only to the internal resolver
 apiVersion: networking.k8s.io/v1

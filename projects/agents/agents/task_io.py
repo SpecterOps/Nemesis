@@ -7,10 +7,11 @@ from contextlib import contextmanager
 from typing import Any, LiteralString
 from uuid import UUID
 
-import psycopg
 import structlog
 from agents.errors import TransientError
 from agents.settings import TaskSettings
+from common.db import aconnect as pg_aconnect
+from common.db import connect as pg_connect
 from common.helpers import jsonb_dumps
 from common.models import Transform
 from common.settings import load_settings
@@ -53,7 +54,7 @@ async def read_text_content(storage: StorageS3, conninfo: str, object_id: UUID) 
     be read) its extracted_text transform. "" when it has neither, or the file is gone: there is no text, and the run
     is skipped. TextUnavailable when the database or storage fails: that is not "no text", and the run is retried."""
     try:
-        async with await psycopg.AsyncConnection.connect(conninfo) as conn:
+        async with await pg_aconnect(conninfo) as conn:
             cur = await conn.execute(_TEXT_SOURCES, (object_id,))
             row = await cur.fetchone()
     except Exception as e:
@@ -89,18 +90,18 @@ def transform_module_name(agent: str, transform_type: str, variant: str | None =
 
 @contextmanager
 def _connect(conninfo: str) -> Generator[Any]:
-    with psycopg.connect(conninfo) as conn:
+    with pg_connect(conninfo) as conn:
         yield conn
 
 
 def _replace(conninfo: str, object_id: UUID, module_name: str, transform: Transform) -> list[UUID]:
-    with psycopg.connect(conninfo) as conn, conn.transaction():
+    with pg_connect(conninfo) as conn, conn.transaction():
         return replace_module_transforms_psycopg(conn, object_id, module_name, [transform])
 
 
 async def file_project_id(conninfo: str, object_id: UUID) -> UUID:
     """The project ID of the enriched file OBJECT_ID (where its derived objects are stored). LookupError if none."""
-    async with await psycopg.AsyncConnection.connect(conninfo) as conn:
+    async with await pg_aconnect(conninfo) as conn:
         cur = await conn.execute("SELECT project_id FROM files_enriched WHERE object_id = %s", (object_id,))
         row = await cur.fetchone()
     if row is None:
@@ -130,7 +131,7 @@ async def store_markdown_transform(
     project_id = await file_project_id(conninfo, object_id)
     transform_id = await storage.upload(text.encode("utf-8"), project_id=project_id)
     if module_name is None:
-        async with await psycopg.AsyncConnection.connect(conninfo) as conn:
+        async with await pg_aconnect(conninfo) as conn:
             await conn.execute(
                 INSERT_TRANSFORM,
                 (

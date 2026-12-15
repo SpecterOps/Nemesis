@@ -11,7 +11,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from common.auth.deps import require_sidecar
 from common.data_registry import STORES, StoreKind, project_tables
-from common.db import get_postgres_connection_str
+from common.db import create_pool, get_postgres_connection_str
 from common.env_hints import warn_unknown_env
 from common.logger import get_logger
 from common.project_expunge import (
@@ -763,7 +763,7 @@ async def lifespan(app: FastAPI):
         logger.info("Initializing Housekeeping Service")
 
         # Initialize database connection pool
-        db_pool = await asyncpg.create_pool(
+        db_pool = await create_pool(
             get_postgres_connection_str(),
             min_size=2,
             max_size=10,

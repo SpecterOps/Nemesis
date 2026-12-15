@@ -18,9 +18,10 @@ spec:
       labels:
         {{- include "nemesis.selectorLabels" (dict "name" "document-conversion" "context" .) | nindent 8 }}
       annotations:
-        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.documentConversion.dapr.appId "appPort" (toString .Values.documentConversion.port) "config" .Values.documentConversion.dapr.config "sidecarImage" .Values.dapr.sidecarImage "appTokenSecret" "nemesis-document-conversion-app-token" "maxRequestSizeMB" "1024") | nindent 8 }}
+        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.documentConversion.dapr.appId "appPort" (toString .Values.documentConversion.port) "config" .Values.documentConversion.dapr.config "sidecarImage" .Values.dapr.sidecarImage "rdsCa" (include "nemesis.rds" .) "appTokenSecret" "nemesis-document-conversion-app-token" "maxRequestSizeMB" "1024") | nindent 8 }}
     spec:
       {{- include "nemesis.podDns" $ | nindent 6 }}
+      {{- with include "nemesis.awsPodSecurityContext" (dict "context" $ "name" "document-conversion") }}{{ . | nindent 6 }}{{- end }}
       serviceAccountName: document-conversion
       automountServiceAccountToken: false
       {{- /* OCR in a language other than English: its data comes from the ocr-languages image (infra/docker/ocr_languages) */}}
@@ -100,6 +101,7 @@ spec:
               mountPath: /ocr-languages
               readOnly: true
             {{- end }}
+            {{- with include "nemesis.rdsCaVolumeMount" . }}{{ . | nindent 12 }}{{- end }}
           readinessProbe:
             httpGet:
               path: /healthz
@@ -128,6 +130,7 @@ spec:
             sizeLimit: 1Gi
         {{- end }}
         {{- include "nemesis.daprSecretsVolume" . | nindent 8 }}
+        {{- with include "nemesis.rdsCaVolume" . }}{{ . | nindent 8 }}{{- end }}
 ---
 apiVersion: v1
 kind: Service

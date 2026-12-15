@@ -80,6 +80,10 @@ No identity may do more than these (the store creates its bucket itself, through
 environment and no others; no Dapr sidecar holds S3 keys. With an external store (`STORAGE_BACKEND=s3`) every service
 uses the store's own keys: give Nemesis keys limited to its bucket.
 
+On EKS with `storage.s3.auth: iam` (Kubernetes only) there are no keys at all: each service's ServiceAccount assumes
+its own IAM role, allowed the same actions on the bucket's objects plus `s3:ListBucket` (without it a missing object
+answers 403, not 404), and nothing else (`k8s/aws/managed-data.cfn.yaml`; see [EKS](eks.md#optional-aws-managed-services)).
+
 ## The egress proxy
 
 Seven roles may use the proxy. Each client logs in as its own role:
@@ -92,7 +96,7 @@ Seven roles may use the proxy. Each client logs in as its own role:
 | `symbols` | decompiler-service (PDBs from symbol stores) | `msdl.microsoft.com` and its Azure blob download shards, exactly those that exist (a regex: `vsblobprodscussu1shard1`-`24`, `vsblobprodscussu5shard1`-`90`); Microsoft's public store is enabled by default. With `nemesis start` and `[symbols]` stores: their hosts |
 | `sso` | web-api (the single sign-on provider: its metadata, signing keys and token endpoint; only with `OIDC_ISSUER_URL` set) | nothing |
 | `connectors` | web-api (a connector's OAuth requests: its metadata, client registration and token endpoint) and agents (the chatbot's calls to the connectors' MCP servers) | nothing |
-| `storage` | every service that reads or writes files, for an external object store (`STORAGE_BACKEND=s3`; not used with the bundled SeaweedFS) | the host and port of `S3_ENDPOINT` |
+| `storage` | every service that reads or writes files, for an external object store (`STORAGE_BACKEND=s3`; not used with the bundled SeaweedFS) | the host and port of `S3_ENDPOINT`; for an Amazon S3 endpoint also the bucket's virtual host (`<bucket>.s3.<region>.amazonaws.com`) |
 
 The proxy always refuses:
 
@@ -222,6 +226,24 @@ egressProxy:
 ```
 
 `egressProxy.enabled: false` removes the proxy and lets its former clients reach the internet directly.
+
+### AWS IAM roles and RDS (EKS)
+
+With `storage.s3.auth: iam` or `postgres.mode: rds` ([EKS](eks.md#optional-aws-managed-services)) the pods that assume
+an IAM role get their credentials from STS, and the database's clients reach RDS, both inside the VPC and both
+narrowly:
+
+- **DNS**: the internal resolver forwards exactly two names to the VPC resolver (`internalDns.upstreamServers`): the
+  regional STS endpoint (`sts.<region>.amazonaws.com`, which the STS interface endpoint's private DNS answers) and the
+  database's endpoint (`postgres.rds.host`). Every other external name is still refused.
+- **NetworkPolicies**: the pods with a role may reach the STS endpoint's addresses (`aws.stsEndpointCidrs`) on 443;
+  the database's clients (the services and their Dapr sidecars, Hasura, LiteLLM, Phoenix and the `db-init` Job) may
+  reach the database's subnets (`postgres.rds.cidrs`) on its port. The Dapr-only services (titus-scanner,
+  dotnet-service) reach the database for their sidecar's state store. Nothing broader is opened.
+- **Proxy**: `NO_PROXY` adds the STS endpoint, so a service with `HTTPS_PROXY` (alerting, LiteLLM) gets its credentials
+  directly. S3 still goes through the `storage` role.
+- **TLS**: the database requires TLS (`rds.force_ssl`) and every client verifies its certificate against the RDS
+  bundle (`sslmode=verify-full`).
 
 ## How it works
 

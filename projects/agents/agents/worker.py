@@ -31,11 +31,11 @@ from dataclasses import dataclass, field
 from typing import Any, LiteralString
 from uuid import UUID
 
-import psycopg
 import structlog
 from agents import limits, runs, wakeup
 from agents.definitions import AgentDefinition
 from agents.settings import RuntimeSettings
+from common.db import aconnect as pg_aconnect
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 
@@ -185,7 +185,7 @@ def connect_with(conninfo: str) -> Connect:
 
     @asynccontextmanager
     async def connect():
-        async with await psycopg.AsyncConnection.connect(conninfo, autocommit=True) as conn:
+        async with await pg_aconnect(conninfo, autocommit=True) as conn:
             yield conn
 
     return connect

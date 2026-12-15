@@ -5,6 +5,12 @@ metadata:
   namespace: {{ include "nemesis.namespace" . }}
   labels:
     {{- include "nemesis.labels" . | nindent 4 }}
+  {{- if include "nemesis.rds" . }}
+  # postgres.mode "rds": only the db-init hook Job reads it (templates/jobs/db-init.yaml), so it is a hook too: hooks
+  # run before the release's other objects exist
+  annotations:
+    {{- include "nemesis.dbInitHookAnnotations" (dict "weight" "-10") | nindent 4 }}
+  {{- end }}
 data:
   01-schema.sql: |-
 {{ .Files.Get "files/01-schema.sql" | indent 4 }}

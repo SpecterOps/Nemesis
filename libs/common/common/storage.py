@@ -17,11 +17,13 @@ import certifi
 from common.settings import StorageSettings, load_settings
 from fastapi import UploadFile
 from minio import Minio
+from minio.credentials import Provider, StaticProvider
 from minio.deleteobjects import DeleteObject
 from minio.error import S3Error
 from minio.sse import SseCustomerKey
 from urllib3 import PoolManager, ProxyManager, Retry, Timeout, make_headers
 
+from .aws_auth import WebIdentityS3Credentials
 from .helpers import require_uuid
 from .logger import get_logger
 from .object_keys import DaprKeyring, NoObjectKeyError, ObjectKeyring
@@ -99,6 +101,17 @@ def s3_http_client(settings: StorageSettings) -> PoolManager:
     return ProxyManager(f"http://{proxy.hostname}:{proxy.port or 80}", proxy_headers=headers, **options)
 
 
+def s3_credentials(settings: StorageSettings) -> Provider:
+    """The credentials S3 requests are signed with. S3_AUTH=static: the service's own keys (S3_ACCESS_KEY,
+    S3_SECRET_KEY). S3_AUTH=iam: the pod's IAM role (web identity, refreshed while the process runs; fetched from STS
+    directly, not through S3_PROXY_URL). Either fails here, at startup, when what it needs is missing."""
+    if settings.s3_auth == "iam":
+        return WebIdentityS3Credentials("S3_AUTH=iam")
+    if not settings.s3_access_key or not settings.s3_secret_key:
+        raise RuntimeError("S3_ACCESS_KEY and S3_SECRET_KEY must be set (this service's object store keys)")
+    return StaticProvider(settings.s3_access_key, settings.s3_secret_key)
+
+
 # Blocking S3 calls run here, not on the default executor: long transfers would otherwise take the threads that
 # asyncio.to_thread callers everywhere else in the process rely on. Sized to the S3 client's connection pool.
 _STORAGE_EXECUTOR = ThreadPoolExecutor(max_workers=S3_POOL_SIZE, thread_name_prefix="storage")
@@ -126,17 +139,14 @@ class StorageS3:
         minio_client: Minio | None = None,
         keyring: ObjectKeyring | None = None,
     ) -> None:
-        """Uses the service's own S3 keys (S3_ACCESS_KEY, S3_SECRET_KEY), unless a ready `minio_client` is given.
+        """Signs with s3_credentials() (S3_AUTH), unless a ready `minio_client` is given.
         Downloads go to the project's scratch directory (common.scratch) unless `data_download_dir` is given."""
         settings = load_settings(StorageSettings)
 
         if minio_client is None:
-            if not settings.s3_access_key or not settings.s3_secret_key:
-                raise RuntimeError("S3_ACCESS_KEY and S3_SECRET_KEY must be set (this service's object store keys)")
             minio_client = Minio(
                 settings.s3_host,
-                access_key=settings.s3_access_key,
-                secret_key=settings.s3_secret_key,
+                credentials=s3_credentials(settings),
                 secure=settings.s3_secure,
                 region=settings.s3_region,
                 http_client=s3_http_client(settings),

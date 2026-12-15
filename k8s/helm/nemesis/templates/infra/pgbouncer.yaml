@@ -1,3 +1,5 @@
+{{- /* The bundled PostgreSQL (postgres.mode "bundled"); not deployed for RDS */ -}}
+{{- if not (include "nemesis.rds" .) -}}
 ---
 # CloudNativePG's pgbouncer image has no entrypoint script: it runs pgbouncer with the mounted
 # pgbouncer.ini. Only the Postgres admin account is in userlist.txt; other roles (e.g.
@@ -136,3 +138,4 @@ spec:
     - port: 5432
       targetPort: pgbouncer
       name: pgbouncer
+{{ end }}

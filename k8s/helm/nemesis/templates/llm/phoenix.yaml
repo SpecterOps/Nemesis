@@ -40,7 +40,11 @@ spec:
         dapr.io/enabled: "false"
     spec:
       {{- include "nemesis.podDns" $ | nindent 6 }}
+      {{- if include "nemesis.awsMode" . }}
+      serviceAccountName: phoenix
+      {{- end }}
       automountServiceAccountToken: false
+      {{- with include "nemesis.awsPodSecurityContext" (dict "context" $ "name" "phoenix") }}{{ . | nindent 6 }}{{- end }}
       containers:
         - name: phoenix
           image: "{{ .Values.llm.phoenix.image.repository }}:{{ .Values.llm.phoenix.image.tag }}"
@@ -57,13 +61,26 @@ spec:
               value: "/phoenix"
             - name: PHOENIX_ENABLE_AUTH
               value: "false"
+            {{- if include "nemesis.rds" . }}
+            # RDS: Phoenix mints an IAM token from its pod's role for each new connection; the URL has no password and
+            # verifies the server against the RDS CAs (sslmode=verify-full)
+            - name: PHOENIX_POSTGRES_USE_AWS_IAM_AUTH
+              value: "true"
+            - name: PHOENIX_SQL_DATABASE_URL
+              value: {{ include "nemesis.rdsUrl" (dict "context" . "database" "phoenix") | quote }}
+            - name: AWS_DEFAULT_REGION
+              value: {{ .Values.aws.region | quote }}
+            {{- include "nemesis.awsEnv" . | nindent 12 }}
+            {{- else }}
             - name: PHOENIX_SQL_DATABASE_URL
               value: {{ include "nemesis.postgresUrl" (dict "context" . "host" "postgres" "database" "phoenix") | quote }}
+            {{- end }}
             - name: PHOENIX_DEFAULT_RETENTION_POLICY_DAYS
               value: {{ .Values.llm.phoenix.env.retentionPolicyDays | quote }}
           volumeMounts:
             - name: data
               mountPath: /data
+            {{- with include "nemesis.rdsCaVolumeMount" . }}{{ . | nindent 12 }}{{- end }}
           readinessProbe:
             httpGet:
               path: /healthz
@@ -82,6 +99,7 @@ spec:
         - name: data
           persistentVolumeClaim:
             claimName: phoenix-data
+        {{- with include "nemesis.rdsCaVolume" . }}{{ . | nindent 8 }}{{- end }}
 ---
 apiVersion: v1
 kind: Service

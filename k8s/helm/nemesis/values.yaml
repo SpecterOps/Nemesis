@@ -151,6 +151,40 @@ nemesis:
   defaultExpirationDays: "100"
 
 # ============================================
+# AWS (EKS only): IAM roles instead of keys and passwords (docs/eks.md)
+# ============================================
+# Used when storage.s3.auth is "iam" or postgres.mode is "rds": each workload's ServiceAccount maps to its own IAM role
+# through IAM roles for service accounts (IRSA), and the pods sign their S3 requests and RDS logins with that role's
+# temporary credentials. setup-cluster-eks.sh --managed-data provisions the roles and writes these values.
+aws:
+  # The region of the bucket, the database and the STS endpoint, e.g. "us-east-1"
+  region: ""
+  # The STS interface VPC endpoint's addresses (e.g. ["10.0.12.34/32", "10.0.45.67/32"]): the pods that assume a role
+  # may reach them on 443 (networkPolicies). Required with networkPolicies.enabled
+  stsEndpointCidrs: []
+  # The Secrets Manager interface VPC endpoint's addresses: the bootstrap Job may reach them on 443. Required only with
+  # postgres.rds.bootstrap.auth "secretsmanager" and networkPolicies.enabled
+  secretsManagerEndpointCidrs: []
+  # The IAM role each ServiceAccount assumes (annotation eks.amazonaws.com/role-arn), by workload. Each needs a trust
+  # policy for system:serviceaccount:<namespace>:<name> on the cluster's OIDC provider. Required for the workloads the
+  # mode uses: the S3 clients with storage.s3.auth "iam", the database clients with postgres.mode "rds"
+  roleArns:
+    web-api: ""
+    file-enrichment: ""
+    document-conversion: ""
+    titus-scanner: ""
+    dotnet-service: ""
+    decompiler-service: ""
+    housekeeping: ""
+    alerting: ""
+    agents: ""
+    hasura: ""
+    litellm: ""
+    phoenix: ""
+    # The schema bootstrap Job (postgres.mode "rds"): the only role that may log in as the database's master user
+    db-init: ""
+
+# ============================================
 # Monitoring Stack
 # ============================================
 monitoring:
@@ -367,6 +401,40 @@ llm:
 # PostgreSQL
 # ============================================
 postgres:
+  # "bundled": the PostgreSQL below, behind PgBouncer. "rds" (EKS only): an Amazon RDS for PostgreSQL instance, which
+  # every client logs in to with short-lived IAM tokens (no passwords; aws.roleArns). Neither PostgreSQL, PgBouncer nor
+  # postgres-exporter is deployed then, and a Job (db-init) creates the roles and the schema before the services
+  # start. Nothing is migrated between them: switch on a fresh install
+  mode: bundled
+  rds:
+    # The instance's endpoint and port
+    host: ""
+    port: "5432"
+    # The DB subnet group's CIDRs (the instance's address may move within them on failover): the database clients may
+    # reach them on the port above (networkPolicies). Required with networkPolicies.enabled
+    cidrs: []
+    # The RDS certificate authorities (PEM) the clients verify the server with (sslmode=verify-full), e.g. the
+    # region's bundle from https://truststore.pki.rds.amazonaws.com/<region>/<region>-bundle.pem
+    caBundle: ""
+    # The schema bootstrap Job (db-init), a Helm pre-install/pre-upgrade hook: creates the roles (nemesis,
+    # nemesis_api, nemesis_alerting, nemesis_dapr), the databases and the schema, idempotently
+    bootstrap:
+      # How it logs in as the master user: "iam" (the instance's master user authenticates with IAM) or
+      # "secretsmanager" (it reads the RDS-managed master secret, secretArn, from Secrets Manager; that needs a
+      # Secrets Manager endpoint the Job can reach)
+      auth: iam
+      # The instance's master user name
+      user: nemesis_admin
+      secretArn: ""
+    # The image the bootstrap Job and Hasura's token writer run (python -m common.db_bootstrap and
+    # python -m common.rds_token_writer): a first-party Python image with libs/common
+    image:
+      registry: ""
+      repository: housekeeping
+      tag: latest
+    # Hasura reads its database URL, with a fresh IAM token, from a file its token writer rewrites this often: 30 to
+    # 840 seconds (tokens last 15 minutes)
+    tokenRefreshSeconds: "600"
   image:
     repository: postgres
     tag: "18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328"
@@ -457,6 +525,9 @@ storage:
     region: us-east-1
     # The bucket for Nemesis's files: the bundled store creates it; on an external store it must already exist
     bucket: files
+    # backend "s3": how the services authenticate. "static": the keys in credentials.s3. "iam" (Amazon S3 on EKS): each
+    # service's IAM role (aws.roleArns), no keys anywhere
+    auth: static
 
 # The bundled object store (storage.backend "seaweedfs")
 seaweedfs:
@@ -890,7 +961,8 @@ egressProxy:
     # no connector is reachable
     connectors: ""
     # An external object store (storage.backend "s3"): exact host names or IPv4 addresses only (default: the endpoint's
-    # host)
+    # host; for an Amazon S3 endpoint, s3.<region>.amazonaws.com, also the bucket's virtual host,
+    # <bucket>.s3.<region>.amazonaws.com, which the clients address)
     storage: ""
   # Never reached by the proxy's NetworkPolicy (the proxy refuses these resolved addresses itself as well)
   blockedCidrs:
@@ -936,6 +1008,10 @@ internalDns:
   # Other namespaces whose names it answers: the Dapr control plane (sentry, operator, placement, scheduler) that the
   # sidecars dial
   namespaces: [dapr-system]
+  # With storage.s3.auth "iam" or postgres.mode "rds", it also forwards exactly two names upstream, to these resolvers
+  # (e.g. the VPC's resolver, its CIDR's base address + 2): sts.<aws.region>.amazonaws.com and postgres.rds.host.
+  # Required then
+  upstreamServers: []
   # Its route to the Kubernetes API server (the kubernetes plugin watches Services, EndpointSlices and Namespaces):
   # narrow the CIDRs to the API server's addresses where they are known
   apiServer:

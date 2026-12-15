@@ -1,10 +1,25 @@
+"""Connections to Nemesis's database for its own services.
+
+How they log in is POSTGRES_AUTH (common.db_auth): with a password from Dapr's secret store (the default), or with
+RDS IAM tokens. Open connections through the helpers here, never with the driver directly, so both work:
+
+    psycopg:      connect(conninfo), await aconnect(conninfo), ConnectionPool(conninfo, kwargs=pool_kwargs(conninfo))
+    asyncpg:      await create_pool(dsn, ...), await asyncpg_connect(dsn), await create_connection_pool(dapr_client)
+
+In `rds-iam` mode a connection string names no password and each new connection gets a token for its user.
+"""
+
 import asyncio
 import time
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from functools import lru_cache
+from typing import Any
 from urllib.parse import quote
 
 import asyncpg
+import psycopg
+from common.db_auth import async_password, password_kwargs, rds_iam_enabled, rds_iam_url
 from common.settings import DbPoolSettings, load_settings
 from dapr.aio.clients import DaprClient as AsyncDaprClient
 from dapr.clients import DaprClient
@@ -27,7 +42,10 @@ DB_POOL_ACQUIRE_SECONDS = Histogram(
 
 @lru_cache(maxsize=1)
 def get_postgres_connection_str(dapr_client: DaprClient | None = None) -> str:
-    """Get PostgreSQL connection string from Dapr secrets by building it from individual parameters."""
+    """The database owner's connection string: built from Dapr's secret store, or in `rds-iam` mode from the
+    environment, without a password (connect with the helpers below)."""
+    if rds_iam_enabled():
+        return rds_iam_url()
 
     def fetch_secrets(client: DaprClient) -> dict:
         """Fetch all required PostgreSQL secrets."""
@@ -87,7 +105,52 @@ async def skip_session_reset(conn: asyncpg.Connection) -> None:
     """
 
 
+# --- connecting ---
+
+
+def connect(conninfo: str, **kwargs: Any) -> psycopg.Connection[Any]:
+    """psycopg.connect, logged in as CONNINFO's user (in `rds-iam` mode with a token)."""
+    kwargs.update(password_kwargs(conninfo))
+    return psycopg.connect(conninfo, **kwargs)
+
+
+async def aconnect(conninfo: str, **kwargs: Any) -> psycopg.AsyncConnection[Any]:
+    """psycopg.AsyncConnection.connect, logged in as CONNINFO's user (in `rds-iam` mode with a token)."""
+    if rds_iam_enabled():
+        kwargs.update(await asyncio.to_thread(password_kwargs, conninfo))
+    return await psycopg.AsyncConnection.connect(conninfo, **kwargs)
+
+
+def pool_kwargs(conninfo: str, **kwargs: Any) -> Callable[[], dict[str, Any]]:
+    """`kwargs=` for a psycopg_pool pool of CONNINFO: called for every new connection, so in `rds-iam` mode each
+    gets a current token. KWARGS are passed on to every connection."""
+    return lambda: {**kwargs, **password_kwargs(conninfo)}
+
+
+async def create_pool(dsn: str, **kwargs: Any) -> asyncpg.Pool:
+    """asyncpg.create_pool for DSN (a postgresql:// URL); in `rds-iam` mode every new connection gets a token."""
+    password = async_password(dsn)
+    if password is not None:
+        kwargs["password"] = password
+    return await asyncpg.create_pool(dsn, **kwargs)
+
+
+async def asyncpg_connect(dsn: str, **kwargs: Any) -> asyncpg.Connection:
+    """asyncpg.connect for DSN (a postgresql:// URL), with a token in `rds-iam` mode."""
+    password = async_password(dsn)
+    if password is not None:
+        kwargs["password"] = password
+    return await asyncpg.connect(dsn, **kwargs)
+
+
 async def create_connection_pool(dapr_client: AsyncDaprClient):
+    """The owner's asyncpg pool (DB_POOL_MIN_SIZE / DB_POOL_MAX_SIZE connections)."""
+    pool_settings = load_settings(DbPoolSettings)  # DB_POOL_MIN_SIZE, DB_POOL_MAX_SIZE
+    max_size, min_size = pool_settings.db_pool_max_size, pool_settings.db_pool_min_size
+    if rds_iam_enabled():
+        # The URL carries POSTGRES_PARAMETERS (sslmode, sslrootcert), which asyncpg applies
+        return await create_pool(rds_iam_url(), min_size=min_size, max_size=max_size, reset=skip_session_reset)
+
     _DAPR_SECRET_STORE_NAME = "nemesis-secret-store"
     postgres_user = (await dapr_client.get_secret(store_name=_DAPR_SECRET_STORE_NAME, key="POSTGRES_USER")).secret[
         "POSTGRES_USER"
@@ -104,9 +167,6 @@ async def create_connection_pool(dapr_client: AsyncDaprClient):
     postgres_db = (await dapr_client.get_secret(store_name=_DAPR_SECRET_STORE_NAME, key="POSTGRES_DB")).secret[
         "POSTGRES_DB"
     ]
-
-    pool_settings = load_settings(DbPoolSettings)  # DB_POOL_MIN_SIZE, DB_POOL_MAX_SIZE
-    max_size, min_size = pool_settings.db_pool_max_size, pool_settings.db_pool_min_size
 
     return await asyncpg.create_pool(
         host=postgres_host,

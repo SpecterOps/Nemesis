@@ -34,11 +34,18 @@ type Config struct {
 	CustomRulesDir     string
 
 	// S3-compatible storage configuration
-	S3Endpoint  string
-	S3Bucket    string
+	S3Endpoint string
+	S3Bucket   string
+	// S3Auth is how the service signs S3 requests: S3AuthStatic (S3_ACCESS_KEY / S3_SECRET_KEY) or S3AuthIAM
+	// (an IAM role assumed with the pod's web identity token: EKS IRSA)
+	S3Auth      string
 	S3AccessKey string
 	S3SecretKey string
 	S3Region    string
+	// Set by EKS for IRSA; read only when S3Auth is S3AuthIAM. AWSRegion picks the regional STS endpoint.
+	AWSWebIdentityTokenFile string
+	AWSRoleARN              string
+	AWSRegion               string
 	// Set by the start scripts for an external store (the egress proxy's storage listener); empty for SeaweedFS
 	S3ProxyURL string
 
@@ -60,36 +67,70 @@ type Config struct {
 // where values are not set.
 func Load() *Config {
 	return &Config{
-		PubsubName:             getEnv("PUBSUB_NAME", "titus"),
-		InputTopic:             getEnv("INPUT_TOPIC", "titus_input"),
-		OutputTopic:            getEnv("OUTPUT_TOPIC", "titus_output"),
-		MaxConcurrentFiles:     getEnvInt("MAX_CONCURRENT_FILES", 2),
-		MaxFileSizeMB:          getEnvInt("MAX_FILE_SIZE_MB", 200),
-		MaxMatchesPerFile:      getEnvInt("MAX_MATCHES_PER_FILE", 500),
-		ExtractArchives:        getEnvBool("EXTRACT_ARCHIVES", false),
-		ExtractMaxTotalSizeMB:  getEnvInt("EXTRACT_MAX_TOTAL_SIZE_MB", 1000),
-		ExtractMaxFileSizeMB:   getEnvInt("EXTRACT_MAX_FILE_SIZE_MB", 10),
-		ExtractMaxDepth:        getEnvInt("EXTRACT_MAX_DEPTH", 5),
-		SnippetLength:          getEnvInt("SNIPPET_LENGTH", 512),
-		EnableValidation:       getEnvBool("ENABLE_VALIDATION", false),
-		ValidationWorkers:      getEnvInt("VALIDATION_WORKERS", 4),
-		ValidationProxyURL:     getEnv("VALIDATION_PROXY_URL", ""),
-		ValidationNoProxy:      getEnv("VALIDATION_NO_PROXY", ""),
-		DisabledRules:          getEnvStringSlice("DISABLED_RULES"),
-		CustomRulesDir:         getEnv("CUSTOM_RULES_DIR", "/opt/titus"),
-		BulkMaxMessages:        max(1, getEnvInt("BULK_MAX_MESSAGES", 10)),
-		BulkMaxAwaitDurationMs: max(1, getEnvInt("BULK_MAX_AWAIT_DURATION_MS", 1000)),
-		S3Endpoint:             getEnv("S3_ENDPOINT", "http://seaweedfs:8333"),
-		S3Bucket:               getEnv("S3_BUCKET", "files"),
-		S3AccessKey:            getEnv("S3_ACCESS_KEY", ""),
-		S3SecretKey:            getEnv("S3_SECRET_KEY", ""),
-		S3Region:               getEnv("S3_REGION", "us-east-1"),
-		S3ProxyURL:             getEnv("S3_PROXY_URL", ""),
-		AppPort:                getEnv("APP_PORT", "8080"),
-		LogLevel:               getEnv("LOG_LEVEL", "info"),
-		DaprHTTPPort:           getEnv("DAPR_HTTP_PORT", "3500"),
-		DaprAPIToken:           getEnv("DAPR_API_TOKEN", ""),
+		PubsubName:              getEnv("PUBSUB_NAME", "titus"),
+		InputTopic:              getEnv("INPUT_TOPIC", "titus_input"),
+		OutputTopic:             getEnv("OUTPUT_TOPIC", "titus_output"),
+		MaxConcurrentFiles:      getEnvInt("MAX_CONCURRENT_FILES", 2),
+		MaxFileSizeMB:           getEnvInt("MAX_FILE_SIZE_MB", 200),
+		MaxMatchesPerFile:       getEnvInt("MAX_MATCHES_PER_FILE", 500),
+		ExtractArchives:         getEnvBool("EXTRACT_ARCHIVES", false),
+		ExtractMaxTotalSizeMB:   getEnvInt("EXTRACT_MAX_TOTAL_SIZE_MB", 1000),
+		ExtractMaxFileSizeMB:    getEnvInt("EXTRACT_MAX_FILE_SIZE_MB", 10),
+		ExtractMaxDepth:         getEnvInt("EXTRACT_MAX_DEPTH", 5),
+		SnippetLength:           getEnvInt("SNIPPET_LENGTH", 512),
+		EnableValidation:        getEnvBool("ENABLE_VALIDATION", false),
+		ValidationWorkers:       getEnvInt("VALIDATION_WORKERS", 4),
+		ValidationProxyURL:      getEnv("VALIDATION_PROXY_URL", ""),
+		ValidationNoProxy:       getEnv("VALIDATION_NO_PROXY", ""),
+		DisabledRules:           getEnvStringSlice("DISABLED_RULES"),
+		CustomRulesDir:          getEnv("CUSTOM_RULES_DIR", "/opt/titus"),
+		BulkMaxMessages:         max(1, getEnvInt("BULK_MAX_MESSAGES", 10)),
+		BulkMaxAwaitDurationMs:  max(1, getEnvInt("BULK_MAX_AWAIT_DURATION_MS", 1000)),
+		S3Endpoint:              getEnv("S3_ENDPOINT", "http://seaweedfs:8333"),
+		S3Bucket:                getEnv("S3_BUCKET", "files"),
+		S3Auth:                  getEnv("S3_AUTH", S3AuthStatic),
+		S3AccessKey:             getEnv("S3_ACCESS_KEY", ""),
+		S3SecretKey:             getEnv("S3_SECRET_KEY", ""),
+		S3Region:                getEnv("S3_REGION", "us-east-1"),
+		S3ProxyURL:              getEnv("S3_PROXY_URL", ""),
+		AWSWebIdentityTokenFile: getEnv("AWS_WEB_IDENTITY_TOKEN_FILE", ""),
+		AWSRoleARN:              getEnv("AWS_ROLE_ARN", ""),
+		AWSRegion:               getEnv("AWS_REGION", ""),
+		AppPort:                 getEnv("APP_PORT", "8080"),
+		LogLevel:                getEnv("LOG_LEVEL", "info"),
+		DaprHTTPPort:            getEnv("DAPR_HTTP_PORT", "3500"),
+		DaprAPIToken:            getEnv("DAPR_API_TOKEN", ""),
 	}
+}
+
+// S3_AUTH values
+const (
+	S3AuthStatic = "static"
+	S3AuthIAM    = "iam"
+)
+
+// Validate reports the first setting the service cannot start with. Its message names the environment variable and
+// never holds a value, so it is safe to log.
+func (c *Config) Validate() error {
+	switch c.S3Auth {
+	case S3AuthStatic:
+		if c.S3AccessKey == "" || c.S3SecretKey == "" {
+			return errors.New("S3_AUTH=static needs S3_ACCESS_KEY and S3_SECRET_KEY")
+		}
+	case S3AuthIAM:
+		for _, v := range []struct{ name, value string }{
+			{"AWS_WEB_IDENTITY_TOKEN_FILE", c.AWSWebIdentityTokenFile},
+			{"AWS_ROLE_ARN", c.AWSRoleARN},
+			{"AWS_REGION", c.AWSRegion},
+		} {
+			if v.value == "" {
+				return errors.New("S3_AUTH=iam needs " + v.name + " (set for the pod by its IAM role for service accounts)")
+			}
+		}
+	default:
+		return errors.New("S3_AUTH must be static or iam")
+	}
+	return nil
 }
 
 // getEnv returns the value of the environment variable named by key,

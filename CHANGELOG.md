@@ -88,6 +88,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - UI for agent batches ([docs](docs/agents.md#batches)): **Run agent on...** from the picked rows of the Files and Findings lists and from a source's report previews a batch (counts, worst-case tokens and price) before starting it, and a batch page (reached from Agent Runs) shows progress, failures and cancel
 - The bundled LiteLLM can chain to another LiteLLM: `[llm] litellm_config`, `upstream_litellm_api_base` and the `upstream_litellm_api_key` secret (`LITELLM_CONFIG_FILE`, `UPSTREAM_LITELLM_API_BASE`, `UPSTREAM_LITELLM_API_KEY`), with `infra/litellm/config.upstream.example.yml` as the model list to copy ([docs](docs/agents.md#chaining-to-another-litellm))
 - Each way to submit a container can be turned off: the mounted folder with `[processing] mounted_containers` (`ENABLE_MOUNTED_CONTAINERS`; Helm `mountedContainers.enabled`), uploads to `POST /containers` with `[processing] container_upload_api` (`ENABLE_CONTAINER_UPLOAD_API`; Helm `webApi.env.enableContainerUploadApi`); with both off the Container Upload tab is hidden ([docs](docs/containers.md#turning-container-uploads-off))
+- Helm on EKS: Amazon S3 and RDS for PostgreSQL without static AWS secrets, each service with its own IAM role (IRSA) and RDS IAM authentication (`storage.s3.auth: iam`, `postgres.mode: rds`, `aws.*`); `setup-cluster-eks.sh --managed-data` creates the bucket, database, STS endpoint and roles (CloudFormation) and writes their values; a full teardown keeps the data ([docs](docs/eks.md#optional-aws-managed-services))
 
 ### Changed
 
@@ -254,6 +255,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Documentation: a guide to using another LiteLLM as the model provider ([docs](docs/llm_upstream.md)), with `infra/litellm/README.md`
 - Commit and push hooks refuse an added line that looks like an API key (`sk-...`) or holds a string of a local denylist kept inside `.git`; `tools/check-secret-denylist.sh --history` scans every commit
 - XML parsing rules for contributors ([.agents/xml-parsing.md](.agents/xml-parsing.md)); `msoffcrypto-tool` 6.1.2
+- Helm render tests for the EKS IAM and RDS modes (`k8s/helm/tests/test_aws_render.sh`)
 
 ## [2.2.3]
 

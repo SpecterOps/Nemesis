@@ -2,11 +2,11 @@
 
 import os
 
-import asyncpg
 import httpx
 import structlog
 from agents.litellm_startup import litellm_auth_headers
 from agents.settings import LlmSettings, PhoenixSettings
+from common.db import asyncpg_connect
 from common.settings import load_settings
 from dapr.aio.clients import DaprClient
 
@@ -94,7 +94,8 @@ async def insert_phoenix_model_pricing(database_url: str, model_name: str, prici
     conn = None
     try:
         # Connect to Phoenix database
-        conn = await asyncpg.connect(database_url)
+        # With RDS IAM authentication the URL names no password: the token is made for the user it names
+        conn = await asyncpg_connect(database_url)
 
         # Start a transaction
         async with conn.transaction():

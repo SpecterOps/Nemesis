@@ -176,7 +176,7 @@ Options:
 | Secrets | `.env` file + `secretstores.local.env` | K8s Secrets (env and a mounted `secrets.json`) + `secretstores.local.file`; no pod reads the Kubernetes API for secrets |
 | Reverse proxy | Traefik container with file-provider routes (infra/traefik/config/routes.yml) | Traefik with IngressRoute CRDs |
 | Autoscaling | Manual `docker compose up --scale` | KEDA ScaledObjects on RabbitMQ queue depth |
-| Connection pooling | Per-service pools only | PgBouncer (transaction mode) between services and PostgreSQL |
+| Connection pooling | Per-service pools only | PgBouncer (transaction mode) between services and PostgreSQL; per-pod pools only with RDS (`postgres.mode: rds`) |
 | Service discovery | Docker DNS | K8s Service DNS |
 
 ### What the Setup Scripts Install
@@ -235,6 +235,9 @@ PgBouncer sits between all services (including Dapr sidecars) and PostgreSQL, mu
 
 All services connect to `pgbouncer:5432` instead of `postgres:5432`. The `postgres` service remains unchanged and is only accessed by PgBouncer directly.
 
+With `postgres.mode: rds` (EKS, [AWS Managed Services](eks.md#optional-aws-managed-services)) neither PostgreSQL nor
+PgBouncer is deployed: the services and their sidecars connect straight to RDS with IAM tokens, each with its own pool.
+
 ### Network Policies and Service Accounts
 
 `templates/security/networkpolicies.yaml` denies all ingress in the namespace and then allows only the
@@ -284,8 +287,11 @@ NetworkPolicies say about direct connections. The chart therefore runs its own r
 
 - A CoreDNS (`coredns/coredns`, pinned) whose Corefile answers only cluster names, with the `kubernetes` plugin:
   Services of the release namespace and of `internalDns.namespaces` (default `dapr-system`, whose sentry, operator
-  and scheduler the Dapr sidecars dial) and reverse lookups. There is no `forward`: every other name gets `REFUSED`
-  at once (and is logged by the resolver, so a pod trying to resolve the internet shows up in its log).
+  and scheduler the Dapr sidecars dial) and reverse lookups. There is no general `forward`: every other name gets
+  `REFUSED` at once (and is logged by the resolver, so a pod trying to resolve the internet shows up in its log).
+  The one exception is EKS with IAM roles or RDS (`storage.s3.auth: iam`, `postgres.mode: rds`): exactly the
+  regional STS name and the database's endpoint are forwarded to `internalDns.upstreamServers` (the VPC resolver),
+  which the resolver may then reach on port 53 ([Network](network.md#aws-iam-roles-and-rds-eks)).
 - Every Nemesis pod except the egress proxy uses it: `dnsPolicy: None` with a `dnsConfig` naming its Service
   address, the search domains `<namespace>.svc.cluster.local svc.cluster.local cluster.local` and `ndots:5` (the
   Dapr sidecars share their pod's DNS, so they resolve `dapr-sentry.dapr-system.svc.cluster.local` and the others
@@ -293,7 +299,9 @@ NetworkPolicies say about direct connections. The chart therefore runs its own r
 - With `networkPolicies.enabled`, the restricted pods may send DNS only to the resolver pods, and every other pod may
   reach anything except port 53 and DNS only through the resolver; so only the egress proxy (and the cluster's own
   components) query kube-dns. The resolver itself reaches only the Kubernetes API server
-  (`internalDns.apiServer.cidrs`/`ports`, default any address on 443 and 6443; narrow it to your API server).
+  (`internalDns.apiServer.cidrs`/`ports`, default any address on 443 and 6443; narrow it to your API server), and
+  its upstream servers, if any. The `db-init` Job of `postgres.mode: rds` runs before the resolver exists on a first
+  install, so it uses the cluster DNS, with a policy of its own (DNS, the STS endpoint and the database only).
 - RBAC: the `kubernetes` plugin lists and watches Services, EndpointSlices and Namespaces cluster-wide even when
   `namespaces` limits the names it answers (it builds its caches with `NamespaceAll`), so a namespaced Role can't
   serve it. Its ServiceAccount gets a ClusterRole with `list`/`watch` on exactly those three resources (no Secrets,

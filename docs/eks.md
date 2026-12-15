@@ -39,6 +39,10 @@ Dapr and KEDA are installed automatically via Helm by the setup script.
 
 You need an AWS account with an IAM user that has programmatic access.
 
+!!! tip
+    For anything beyond a trial, sign in through IAM Identity Center instead of an IAM user's access key, and let CI
+    assume a role through OIDC: see [AWS access without long-lived keys](#aws-access-without-long-lived-keys).
+
 **1. Create an IAM user (or use an existing one)**
 
 In the [IAM Console](https://console.aws.amazon.com/iam/), create a user with programmatic access. Attach the policy below.
@@ -270,37 +274,124 @@ Then redeploy: `./k8s/scripts/deploy.sh install --values k8s/helm/nemesis/values
 
 ## Optional: AWS Managed Services
 
-By default, all infrastructure (PostgreSQL, RabbitMQ, SeaweedFS) runs in-cluster as pods. For production workloads, you can swap these for AWS managed services.
+By default, all infrastructure (PostgreSQL, RabbitMQ, SeaweedFS) runs in-cluster as pods. On EKS, the file store and
+the database can instead be Amazon S3 and Amazon RDS for PostgreSQL, without a single static AWS secret: every service
+gets its own IAM role through [IAM roles for service accounts](https://docs.aws.amazon.com/eks/latest/userguide/iam-roles-for-service-accounts.html)
+(IRSA), reads and writes S3 with it, and logs in to RDS with short-lived
+[IAM authentication tokens](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.IAMDBAuth.html).
+This is Kubernetes-only (Docker Compose keeps the bundled services). Nothing is migrated: switch on a fresh install.
 
-### PostgreSQL to Amazon RDS
+### S3 and RDS with IAM roles (`--managed-data`)
 
-Create an RDS PostgreSQL instance and update your Helm values to point at it. You'll need to disable the in-cluster PostgreSQL and update connection settings:
+```bash
+# 1. Cluster plus the managed data services (CloudFormation stack <cluster>-managed-data)
+./k8s/scripts/setup-cluster-eks.sh --managed-data
 
-```yaml
-# In a custom values file (e.g., values-eks-rds.yaml)
-postgres:
-  # Disable the in-cluster PostgreSQL deployment
-  # (requires adding an `enabled` toggle to the Helm template — not yet supported)
-  external:
-    host: "your-rds-instance.abc123.us-east-1.rds.amazonaws.com"
-    port: "5432"
-    database: "enrichment"
+# 2. Deploy with both overlays
+./k8s/scripts/deploy.sh install --values k8s/helm/nemesis/values-eks.yaml \
+  --values k8s/helm/nemesis/values-eks-managed-data.yaml
 ```
 
-!!! warning
-    The Helm chart does not currently support external database configuration out of the box. You would need to modify the `_helpers.tpl` connection string template and disable the in-cluster PostgreSQL StatefulSet. This is an advanced modification.
+`--managed-data` deploys [`k8s/aws/managed-data.cfn.yaml`](https://github.com/SpecterOps/Nemesis/blob/main/k8s/aws/managed-data.cfn.yaml)
+into the cluster's VPC (rerun it to update the stack) and writes `values-eks-managed-data.yaml` from the stack's
+outputs. That file holds no secret: role ARNs, the bucket, the region, the database's host, port and subnets, the STS
+endpoint's addresses, the VPC resolver and the RDS certificate bundle. The stack creates:
+
+- **The bucket**: public access blocked, TLS only, no versioning, incomplete multipart uploads removed after a day.
+  Nemesis encrypts every file with its own key (SSE-C), which new buckets block by default since April 2026: the
+  bucket allows it explicitly.
+- **The database**: RDS for PostgreSQL in the private subnets, encrypted, IAM authentication, automated backups,
+  deletion protection, reachable on 5432 from the cluster security group only. Its parameter group carries the bundled
+  PostgreSQL's settings (`pg_stat_statements`, terse error logging without failing statements, TCP keepalives) and
+  `rds.force_ssl`; every client verifies the server's certificate (`sslmode=verify-full`).
+- **An STS interface endpoint** with private DNS (reused if the VPC has one), so pods get credentials inside the VPC.
+- **One IAM role per ServiceAccount**, trusting only `system:serviceaccount:nemesis:<name>`: S3 actions as the
+  bundled store's per-service identities (titus-scanner only reads; housekeeping only lists and deletes), and
+  `rds-db:connect` only for the database users the service logs in as. A separate role, which only the `db-init`
+  ServiceAccount may assume, logs in as the master user.
+
+Settings (environment variables): `MANAGED_DATA_STACK`, `MANAGED_DATA_BUCKET` (default
+`<cluster>-files-<account>-<region>`), `MANAGED_DATA_SUBNET_IDS` (default: the subnets tagged
+`kubernetes.io/role/internal-elb`), `DB_INSTANCE_CLASS` (`db.m7g.large`), `DB_ALLOCATED_STORAGE` (200 GiB),
+`DB_MULTI_AZ` (`false`), `DB_MAX_CONNECTIONS` (1000), `DB_MASTER_AUTH` (`iam`, or `secretsmanager` for an RDS-managed
+master password, which also adds a Secrets Manager endpoint).
+
+#### What the chart does then
+
+With `storage.s3.auth: iam` and `postgres.mode: rds` (both set by the overlay):
+
+- SeaweedFS, PostgreSQL, PgBouncer and postgres-exporter aren't deployed. No Secret holds an S3 key or a database
+  password; the Dapr state store logs in with IAM as `nemesis_dapr` (its tables in the schema `dapr`).
+- `db-init`, a Job run before every install and upgrade (a Helm hook), creates the roles, the databases and the schema,
+  idempotently, as the master user. The services are only created once it succeeded, so none starts against a
+  database without its schema.
+- Hasura reads its connection URL, with a fresh token, from a file a sidecar rewrites every 10 minutes (Hasura's
+  dynamic secrets); LiteLLM and Phoenix use their own IAM token support.
+- The internal resolver forwards exactly two names to the VPC resolver: the regional STS endpoint and the database's
+  endpoint. The network policies let the pods with a role reach the STS endpoint's addresses on 443, and the
+  database's clients its subnets on 5432; nothing else is opened. See [Network](network.md).
+
+The values, for a stack of your own: `aws.region`, `aws.stsEndpointCidrs`, `aws.roleArns.<service>`,
+`storage.s3.{auth,endpoint,region,bucket}`, `postgres.mode`, `postgres.rds.{host,port,cidrs,caBundle,bootstrap}`,
+`internalDns.upstreamServers` (see `values.yaml`). A missing one fails the render with its name.
+
+#### Connection limits
+
+There is no pooler in this mode: every pod holds its own connections (its pool of up to 20, and up to 20 for its Dapr
+sidecar). At the KEDA maxima that is about 930, so the stack sets `max_connections` to 1000; raise
+`DB_MAX_CONNECTIONS` (and the instance class) with the replica maxima. Where that does not scale, a per-pod
+[PgDog](https://pgdog.dev/) sidecar logging in to RDS with IAM and pooling sessions is an option; it is not part of
+the chart.
+
+#### AWS access without long-lived keys
+
+- **Operators**: sign in through [IAM Identity Center](https://docs.aws.amazon.com/singlesignon/latest/userguide/what-is.html)
+  (`aws configure sso`, then `aws sso login`) with a permission set holding the permissions above plus
+  `rds:*`, `s3:*`, `secretsmanager:*` (for `DB_MASTER_AUTH=secretsmanager`) and `iam:ListOpenIDConnectProviders`,
+  instead of an IAM user's access key.
+- **CI**: assume a role through the CI provider's OIDC identity (for example GitHub Actions'
+  `aws-actions/configure-aws-credentials` with `role-to-assume`), with a trust policy scoped to the repository and
+  branch. No AWS key is stored in CI.
+
+#### Removing the data
+
+The bucket and the database outlive `teardown-cluster-eks.sh` and `helm uninstall` (the stack retains them; the
+database also has deletion protection), and a full teardown stops while the stack exists. Removing them is a separate,
+deliberate procedure:
+
+```bash
+STACK=nemesis-managed-data REGION=us-east-1
+DB=$(aws cloudformation describe-stack-resource --stack-name $STACK --logical-resource-id Database \
+  --region $REGION --query StackResourceDetail.PhysicalResourceId --output text)
+BUCKET=$(aws cloudformation describe-stacks --stack-name $STACK --region $REGION \
+  --query "Stacks[0].Outputs[?OutputKey=='BucketName'].OutputValue" --output text)
+
+# 1. The database: lift deletion protection, delete it with a final snapshot (delete the snapshot later if unwanted)
+aws rds modify-db-instance --db-instance-identifier $DB --no-deletion-protection --apply-immediately --region $REGION
+aws rds delete-db-instance --db-instance-identifier $DB --final-db-snapshot-identifier $DB-final --region $REGION
+aws rds wait db-instance-deleted --db-instance-identifier $DB --region $REGION
+
+# 2. The bucket and every file in it
+aws s3 rb s3://$BUCKET --force --region $REGION
+
+# 3. The stack (roles, endpoints, security groups), then the cluster
+aws cloudformation delete-stack --stack-name $STACK --region $REGION
+aws cloudformation wait stack-delete-complete --stack-name $STACK --region $REGION
+./k8s/scripts/teardown-cluster-eks.sh
+```
 
 ### RabbitMQ to Amazon MQ
 
 Amazon MQ supports RabbitMQ as a broker engine. Create an Amazon MQ broker and update the Dapr pub/sub component connection strings in the Helm chart's `dapr/` templates.
 
 !!! warning
-    Like RDS, this requires modifying the Helm chart templates to support external connection strings for the Dapr pub/sub components. This is an advanced modification.
+    This requires modifying the Helm chart templates to support external connection strings for the Dapr pub/sub
+    components. This is an advanced modification.
 
-### SeaweedFS to Amazon S3
+### SeaweedFS to S3 with access keys
 
-Create an S3 bucket (Nemesis doesn't create it), and an IAM user whose keys may read, write, list and delete in that
-bucket. Then set the object store in a custom values file:
+Any S3-compatible store also works with static keys: create the bucket (Nemesis doesn't create it) and keys that may
+read, write, list and delete in it. Then set the object store in a custom values file:
 
 ```yaml
 # In a custom values file (e.g., values-eks-s3.yaml)
@@ -317,12 +408,9 @@ credentials:
 ```
 
 The in-cluster SeaweedFS isn't deployed then. The services reach S3 through the egress proxy's storage listener,
-which may only reach the endpoint's host and port (`egressProxy.allow.storage` and `egressProxy.storagePorts` set them
-otherwise). The low-storage banner is off: S3 reports no capacity. Nothing is migrated: switch on a fresh install.
-
-!!! note
-    The PostgreSQL and RabbitMQ integrations above still require Helm chart modifications that are not yet abstracted
-    into values.yaml settings. They are documented here for advanced users who want to customize their deployment.
+which may only reach the endpoint's host, and for an Amazon S3 endpoint the bucket's virtual host
+(`<bucket>.s3.<region>.amazonaws.com`), on its port (`egressProxy.allow.storage` and `egressProxy.storagePorts` set
+them otherwise). The low-storage banner is off: S3 reports no capacity. On EKS, prefer the IAM roles above.
 
 ## Storage
 
@@ -480,6 +568,9 @@ Costs vary by region. Use the [AWS Pricing Calculator](https://calculator.aws/) 
 # Skip confirmation prompt
 ./k8s/scripts/teardown-cluster-eks.sh --yes
 ```
+
+With the managed data services (`--managed-data`), the full teardown stops while their stack exists: the bucket and
+the database are never removed with the cluster. See [Removing the data](#removing-the-data).
 
 ### Verify No Lingering Resources
 

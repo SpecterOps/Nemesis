@@ -1,3 +1,5 @@
+{{- /* The bundled PostgreSQL (postgres.mode "bundled"); not deployed for RDS */ -}}
+{{- if not (include "nemesis.rds" .) -}}
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -149,3 +151,4 @@ spec:
     - port: 5432
       targetPort: postgres
       name: postgres
+{{ end }}

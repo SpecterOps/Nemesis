@@ -16,9 +16,10 @@ spec:
       labels:
         {{- include "nemesis.selectorLabels" (dict "name" "alerting" "context" .) | nindent 8 }}
       annotations:
-        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.alerting.dapr.appId "appPort" (toString .Values.alerting.port) "config" .Values.alerting.dapr.config "sidecarImage" .Values.dapr.sidecarImage) | nindent 8 }}
+        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.alerting.dapr.appId "appPort" (toString .Values.alerting.port) "config" .Values.alerting.dapr.config "sidecarImage" .Values.dapr.sidecarImage "rdsCa" (include "nemesis.rds" .)) | nindent 8 }}
     spec:
       {{- include "nemesis.podDns" $ | nindent 6 }}
+      {{- with include "nemesis.awsPodSecurityContext" (dict "context" $ "name" "alerting") }}{{ . | nindent 6 }}{{- end }}
       serviceAccountName: alerting
       automountServiceAccountToken: false
       initContainers:
@@ -52,6 +53,22 @@ spec:
             # Notifications go out through the egress proxy (role alerting: egressProxy.allow.alerting)
             {{- include "nemesis.egressProxyEnv" (dict "context" . "role" "alerting") | nindent 12 }}
             # The database, as nemesis_alerting: only the alerting schema's functions (alerting/database.py)
+            {{- if include "nemesis.rds" . }}
+            # RDS: no password, an IAM token for nemesis_alerting (its role may log in as no other user)
+            - name: POSTGRES_AUTH
+              value: "rds-iam"
+            - name: POSTGRES_USER
+              value: "nemesis_alerting"
+            - name: POSTGRES_HOST
+              value: {{ .Values.postgres.rds.host | quote }}
+            - name: POSTGRES_PORT
+              value: {{ .Values.postgres.rds.port | quote }}
+            - name: POSTGRES_DB
+              value: {{ .Values.postgres.database | quote }}
+            - name: POSTGRES_PARAMETERS
+              value: {{ include "nemesis.rdsParameters" . | quote }}
+            {{- include "nemesis.awsEnv" . | nindent 12 }}
+            {{- else }}
             - name: POSTGRES_HOST
               value: "pgbouncer"
             - name: POSTGRES_PORT
@@ -63,6 +80,7 @@ spec:
                 secretKeyRef:
                   name: nemesis-secrets
                   key: NEMESIS_ALERTING_DB_PASSWORD
+            {{- end }}
           readinessProbe:
             httpGet:
               path: /healthz
@@ -77,8 +95,13 @@ spec:
             periodSeconds: 15
           resources:
             {{- toYaml .Values.alerting.resources | nindent 12 }}
+          {{- with include "nemesis.rdsCaVolumeMount" . }}
+          volumeMounts:
+            {{- . | nindent 12 }}
+          {{- end }}
       volumes:
         {{- include "nemesis.daprSecretsVolume" . | nindent 8 }}
+        {{- with include "nemesis.rdsCaVolume" . }}{{ . | nindent 8 }}{{- end }}
 ---
 apiVersion: v1
 kind: Service

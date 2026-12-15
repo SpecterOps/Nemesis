@@ -16,7 +16,8 @@ from typing import Any
 
 from common.auth.deps import caller
 from common.auth.scoped import ScopedPool, scoped_connection_str
-from common.db import get_postgres_connection_str
+from common.db import get_postgres_connection_str, pool_kwargs
+from common.db_auth import rds_iam_enabled
 from psycopg import Connection
 from psycopg.rows import TupleRow
 from psycopg_pool import ConnectionPool
@@ -34,19 +35,21 @@ _scoped_pool: ConnectionPool[Connection[TupleRow]] | None = None
 def get_db_pool() -> ConnectionPool[Connection[TupleRow]]:
     global _db_pool
     if _db_pool is None:
-        _db_pool = ConnectionPool(get_postgres_connection_str(), min_size=1, max_size=5)
+        conninfo = get_postgres_connection_str()
+        _db_pool = ConnectionPool(conninfo, kwargs=pool_kwargs(conninfo), min_size=1, max_size=5)
     return _db_pool
 
 
 def _get_scoped_pool() -> ConnectionPool[Connection[TupleRow]]:
     global _scoped_pool
     if _scoped_pool is None:
-        password = get_settings().nemesis_api_db_password
-        if not password:
-            raise RuntimeError("NEMESIS_API_DB_PASSWORD is not set: web-api can't read data for its callers")
-        _scoped_pool = ConnectionPool(
-            scoped_connection_str(get_postgres_connection_str(), password), min_size=1, max_size=5
-        )
+        password = None  # with RDS IAM authentication nemesis_api logs in with a token (common.db_auth)
+        if not rds_iam_enabled():
+            password = get_settings().nemesis_api_db_password
+            if not password:
+                raise RuntimeError("NEMESIS_API_DB_PASSWORD is not set: web-api can't read data for its callers")
+        conninfo = scoped_connection_str(get_postgres_connection_str(), password)
+        _scoped_pool = ConnectionPool(conninfo, kwargs=pool_kwargs(conninfo), min_size=1, max_size=5)
     return _scoped_pool
 
 

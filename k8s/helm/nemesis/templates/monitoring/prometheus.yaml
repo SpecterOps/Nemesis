@@ -74,10 +74,12 @@ data:
       - job_name: "tempo"
         static_configs:
           - targets: ["tempo:{{ .Values.monitoring.tempo.port }}"]
+      {{- if not (include "nemesis.rds" .) }}
 
       - job_name: "postgres-exporter"
         static_configs:
           - targets: ["postgres-exporter:9187"]
+      {{- end }}
 
       - job_name: "rabbitmq"
         static_configs:
