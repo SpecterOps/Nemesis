@@ -78,3 +78,13 @@ def test_a_finding_summary_and_details_over_the_limit_are_cut():
     assert details["truncated"] == 20 and 0 < len(details["credentials"]) < 20
     assert len(json.dumps(details)) <= 400
     assert builtin.finding_details(credentials[:1], 400) == {"credentials": [credentials[0].model_dump()]}
+
+
+def test_translator_chunks_fit_one_response_and_cover_long_documents():
+    """A chunk's translation must fit in one model response (4,096 output tokens is a common default: about 12,000
+    characters of output), and the request limit must cover a long document's chunks."""
+    defn = SEEDS["translator"]
+    assert defn.chunking is not None and defn.chunking.mode == "map"
+    assert defn.chunking.chunk_chars <= 8000
+    assert defn.limits.max_requests is not None
+    assert defn.limits.max_requests * defn.chunking.chunk_chars >= 300_000

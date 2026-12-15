@@ -177,6 +177,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The translator failed on documents over about 12,000 characters (each 50,000-character piece's translation was cut off at the model's output limit); it now translates pieces of 8,000 characters, up to 40 of them
 - A credential the credential analyzer found could be alerted a second time when its file was enriched again; its finding is now marked as alerted when it is created, and its triage alerts it
 - A finding an agent had already been run on by hand, in a rerun or in a batch was triggered again; a run of any kind now keeps the agent's finding trigger from starting another
 - The built-in agents asked for a temperature of 0.2 or 0.3, which current Claude models refuse (a 400: only their default is accepted); they now send none, and a definition sets one only for a model that takes it

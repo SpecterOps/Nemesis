@@ -567,7 +567,7 @@ The `text-summarizer` agent summarizes a file's text. Like the credential analyz
 
 ### Text Translator
 
-Almost the same as the text summarizer, the `translator` agent can be started manually for appropriate documents, with a target language to translate the entire document to (English when none is given). Each language gets its own tab; translating into the same language again replaces it. A very long text is translated in pieces, in order:
+Almost the same as the text summarizer, the `translator` agent can be started manually for appropriate documents, with a target language to translate the entire document to (English when none is given). Each language gets its own tab; translating into the same language again replaces it. A long text is translated in pieces of about 8,000 characters, in order, so that each piece's translation fits in one model response (many models stop at 4,096 output tokens unless configured otherwise); up to 40 pieces, about 320,000 characters, after which the run ends as `limit` before any model call:
 
 ![Agent Translate](images/agent_translate_prompt.png)
 
