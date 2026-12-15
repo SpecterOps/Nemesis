@@ -13,6 +13,7 @@ from common.models import EnrichmentResult, FileObject, Finding, FindingCategory
 from common.state_helpers import get_file_enriched_async
 from common.storage import StorageMinio
 from file_enrichment_modules.module_loader import EnrichmentModule
+from file_enrichment_modules.xml_limits import xml_file_too_large
 
 logger = get_logger(__name__)
 
@@ -285,6 +286,8 @@ rule Detect_Windows_Unattend_XML {
         """
         try:
             file_enriched = await get_file_enriched_async(object_id, self.asyncpg_pool)
+            if xml_file_too_large(file_enriched, self.name):
+                return None
 
             # Use provided file_path if available, otherwise download
             if file_path:

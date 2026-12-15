@@ -1,9 +1,11 @@
 """file_enriched handler: the encryption check only downloads files that could be protected PDFs or Office documents,
 shares one S3 client, and runs off the event loop; a missing object is dropped."""
 
+import io
 import sys
 import threading
 import types
+import zipfile
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -283,3 +285,42 @@ async def test_an_unreachable_key_service_is_retried(monkeypatch, start):
     monkeypatch.setattr(handler, "_storage", lambda: _Storage(error=KeyServiceError("web-api down")))
     with pytest.raises(KeyServiceError):
         await handler.conversion_input_subscription_handler(SimpleNamespace(data=_file("PDF document")))  # pyright: ignore[reportArgumentType]
+
+
+def _docx() -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as zf:
+        zf.writestr(
+            "[Content_Types].xml",
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>',
+        )
+        zf.writestr("word/document.xml", "<document/>")
+    return out.getvalue()
+
+
+def test_office_encryption_check_tells_encrypted_from_plain(tmp_path):
+    import msoffcrypto
+
+    plain, encrypted = tmp_path / "plain.docx", tmp_path / "encrypted.docx"
+    plain.write_bytes(_docx())
+    with encrypted.open("wb") as out:
+        msoffcrypto.OfficeFile(io.BytesIO(_docx())).encrypt("Passw0rd!", out)
+
+    assert handler.check_office_encryption(str(encrypted)) is True
+    assert handler.check_office_encryption(str(plain)) is False
+
+
+def test_office_encryption_check_parses_xml_with_defusedxml(tmp_path):
+    """msoffcrypto reads XML from the collected file: an entity in it is refused, not expanded."""
+    import defusedxml.minidom
+    import msoffcrypto.format.ooxml
+    from defusedxml import DefusedXmlException
+
+    plain = tmp_path / "plain.docx"
+    plain.write_bytes(_docx())
+    handler.check_office_encryption(str(plain))
+
+    assert msoffcrypto.format.ooxml.parseString is defusedxml.minidom.parseString
+    hostile = b'<!DOCTYPE e [<!ENTITY a "AAAA">]><encryption><keyData saltValue="&a;"/></encryption>'
+    with pytest.raises(DefusedXmlException):
+        msoffcrypto.format.ooxml._parse_agile_xml(hostile)

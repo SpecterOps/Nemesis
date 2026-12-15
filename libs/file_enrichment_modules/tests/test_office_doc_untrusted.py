@@ -7,8 +7,10 @@ import time
 import zipfile
 from unittest.mock import patch
 
+import defusedxml.minidom
 import olefile
 import pytest
+from defusedxml import DefusedXmlException
 from file_enrichment_modules.office_doc import parsing
 from file_enrichment_modules.office_doc.analyzer import OfficeAnalyzer
 from file_enrichment_modules.office_doc.ole_guard import MAX_OLE_MEMBER_SIZE, OLE_MAGIC, ole_header_problem
@@ -220,6 +222,31 @@ class TestParsing:
         assert result["error"].startswith("Malformed OLE file")
         office_file.assert_not_called()
         vba_parser.assert_not_called()
+
+    def test_ole_file_that_embeds_a_zip_takes_the_ole_macro_path(self, tmp_path):
+        """A .ppt with zipped drawing parts passes zipfile.is_zipfile: its macros are still in the OLE file."""
+        embedded = io.BytesIO()
+        with zipfile.ZipFile(embedded, "w") as zf:
+            zf.writestr("[Content_Types].xml", "<Types/>")
+        path = write(tmp_path, "deck.ppt", build_ole() + embedded.getvalue())
+        assert zipfile.is_zipfile(path)
+        with (
+            patch.object(parsing, "VBA_Parser") as vba_parser,
+            patch.object(parsing, "_extract_zip_macros") as zip_macros,
+        ):
+            vba_parser.return_value.detect_vba_macros.return_value = True
+            vba_parser.return_value.extract_macros.return_value = [(path, "VBA/Module1", "Module1.bas", "Sub a()")]
+            macros = parsing.extract_macros(path)
+        vba_parser.assert_called_once_with(path)
+        zip_macros.assert_not_called()
+        assert [m["vba_code"] for m in macros] == ["Sub a()"]
+
+    def test_msoffcrypto_parses_xml_with_defusedxml(self):
+        """The agile encryption descriptor is XML from the file: an entity in it is refused, not expanded."""
+        hostile = b'<!DOCTYPE e [<!ENTITY a "AAAA">]><encryption><keyData saltValue="&a;"/></encryption>'
+        assert parsing.msoffcrypto.format.ooxml.parseString is defusedxml.minidom.parseString
+        with pytest.raises(DefusedXmlException):
+            parsing.msoffcrypto.format.ooxml._parse_agile_xml(hostile)
 
     def test_poc_ole_file_skipped_by_macro_and_encryption_checks(self, tmp_path):
         path = write(tmp_path, "poc.doc", build_difat_loop(200000))

@@ -543,7 +543,8 @@ def process_access_2007_older_crypto(filename, hashcat_format=True):
 
 # Standard Libraries
 import base64
-from xml.etree.ElementTree import ElementTree
+
+import defusedxml.ElementTree as SafeET
 
 
 def process_new_office(filename, hashcat_format=True):
@@ -633,11 +634,10 @@ def process_new_office(filename, hashcat_format=True):
 def xml_metadata_parser(data, filename, hashcat_format=True):
     # Assuming Office 2010 and 2013 file
     data = StringIO(data)
-    tree = ElementTree()
-    tree.parse(data)
+    # The stream comes from a collected file; an EncryptionInfo descriptor has no DOCTYPE
+    tree = SafeET.parse(data, forbid_dtd=True)
 
-    tree_iter = tree.iter if hasattr(ElementTree, "iter") else tree.getiterator
-    for node in tree_iter("{http://schemas.microsoft.com/office/2006/keyEncryptor/password}encryptedKey"):
+    for node in tree.iter("{http://schemas.microsoft.com/office/2006/keyEncryptor/password}encryptedKey"):
         spinCount = node.attrib.get("spinCount")
         assert spinCount
         saltSize = node.attrib.get("saltSize")

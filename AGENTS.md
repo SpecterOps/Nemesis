@@ -232,6 +232,10 @@ infra/              # Infrastructure configuration
 
 New file enrichment modules go in `libs/file_enrichment_modules/`. Each module implements a standard interface for detecting applicable files and extracting data.
 
+### Parsing XML
+
+XML from collected files is hostile input. **Read [.agents/xml-parsing.md](./.agents/xml-parsing.md) before writing or changing code that parses XML**: use `defusedxml`, and account for entity, DTD, size and nesting attacks.
+
 ## Skills
 
 Repo-local skills live under `.claude/skills/`.

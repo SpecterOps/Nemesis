@@ -18,6 +18,8 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.hashes import SHA1
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from cryptography.hazmat.primitives.padding import PKCS7
+from defusedxml import DefusedXmlException
+from defusedxml.ElementTree import DefusedXMLParser
 from file_enrichment_modules.module_loader import EnrichmentModule
 
 logger = get_logger(__name__)
@@ -94,11 +96,7 @@ _STATUS_MESSAGES = {
 }
 
 
-class _RejectedXML(ValueError):
-    pass
-
-
-class _XMLLimitExceeded(_RejectedXML):
+class _XMLLimitExceeded(ValueError):
     pass
 
 
@@ -117,9 +115,6 @@ class _ConfigTreeBuilder(ET.TreeBuilder):
         self.root_only = root_only
         self.elements = 0
 
-    def doctype(self, name: str, pubid: str | None, system: str | None) -> None:
-        raise _RejectedXML("DOCTYPE is forbidden in connection files")
-
     def start(self, tag: str, attrs: dict[str, str]) -> ET.Element:
         self.elements += 1
         if self.elements > MAX_XML_ELEMENTS:
@@ -136,15 +131,21 @@ def _bounded_text(value: str) -> str:
     return value[: MAX_FIELD_CHARS - 1] + "…"
 
 
+def _xml_parser(*, root_only: bool = False) -> DefusedXMLParser:
+    """A parser that refuses a DOCTYPE (connection files have none) and caps the element count."""
+    return DefusedXMLParser(target=_ConfigTreeBuilder(root_only=root_only), forbid_dtd=True)
+
+
 def _parse_xml(content: str | bytes) -> ET.Element:
-    # _ConfigTreeBuilder refuses a DOCTYPE (so no entities) and caps the element count
-    return ET.fromstring(content, parser=ET.XMLParser(target=_ConfigTreeBuilder()))  # noqa: S314
+    parser = _xml_parser()
+    parser.feed(content)
+    return parser.close()
 
 
 def _parse_root(prefix: str | bytes) -> ET.Element | None:
     """The root element (tag and attributes only) of a document, given its first bytes."""
     try:
-        ET.XMLParser(target=_ConfigTreeBuilder(root_only=True)).feed(prefix)  # noqa: S314
+        _xml_parser(root_only=True).feed(prefix)
     except _RootFound as found:
         return found.root
     except (ET.ParseError, LookupError, ValueError):
@@ -398,7 +399,7 @@ class MRemoteNGParser(EnrichmentModule):
             except _XMLLimitExceeded:
                 result["decryption_status"] = "xml_limit_exceeded"
                 return result
-            except (ET.ParseError, _RejectedXML):
+            except (ET.ParseError, DefusedXmlException):
                 result["decryption_status"] = "invalid_encrypted_xml"
                 return result
             result["decryption_status"] = "decrypted"

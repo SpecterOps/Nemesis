@@ -198,6 +198,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Helm: Alloy crash-looped (its storage path), and Prometheus couldn't scrape the OpenTelemetry collector
 - Workflows of files extracted from archives were hidden from every user (GraphQL and the API)
 - A workflow Dapr lost, or that finished without recording it, stayed RUNNING forever; it now times out
+- Macros in a PowerPoint 97-2003 file that embeds zipped parts were not extracted
 
 ### Security
 
@@ -223,6 +224,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dead-lettered queue messages are dropped after 7 days
 - The accounts agents act as take no API tokens: creating one for `triage-agent` or for any account an agent definition names as its `service_account` is refused (409), a definition can't name an account that has active tokens (409), and the agents service revokes such tokens at every start, logging each by token id ([docs](docs/authentication.md#the-agents-service-account))
 - Other audit and Dependabot fixes
+- XML from collected files is parsed with `defusedxml` everywhere, Office encryption headers included; oversized XML config files (over 10 MB) are skipped
 
 ### Development
 
@@ -245,6 +247,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The agents project no longer depends on `gql`, `websockets` or Dapr's workflow extension
 - Documentation: a guide to using another LiteLLM as the model provider ([docs](docs/llm_upstream.md)), with `infra/litellm/README.md`
 - Commit and push hooks refuse an added line that looks like an API key (`sk-...`) or holds a string of a local denylist kept inside `.git`; `tools/check-secret-denylist.sh --history` scans every commit
+- XML parsing rules for contributors ([.agents/xml-parsing.md](.agents/xml-parsing.md)); `msoffcrypto-tool` 6.1.2
 
 ## [2.2.3]
 

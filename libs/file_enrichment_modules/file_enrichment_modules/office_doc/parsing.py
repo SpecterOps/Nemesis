@@ -14,6 +14,7 @@ from typing import Any
 
 import defusedxml.minidom
 import msoffcrypto
+import msoffcrypto.format.ooxml
 import olefile
 from common.logger import get_logger
 from file_enrichment_modules.office_doc.office2john import extract_file_encryption_hash
@@ -28,6 +29,10 @@ from file_enrichment_modules.office_doc.ole_guard import (
 from oletools.olevba import VBA_Parser
 
 logger = get_logger(__name__)
+
+# msoffcrypto parses XML from the file (the agile encryption descriptor, [Content_Types].xml) with the standard
+# library's minidom: give it defusedxml's, which refuses entities and external references
+msoffcrypto.format.ooxml.parseString = defusedxml.minidom.parseString  # ty: ignore[invalid-assignment]
 
 # One office2john hash: $oldoffice$<type>*<hex>*... or $office$*<version>*<numbers/hex>*...
 OFFICE_HASH_RE = re.compile(r"\$(?:oldoffice\$[0-9]|office\$\*[0-9]{4})(?:\*[0-9A-Fa-f]+)+")
@@ -144,11 +149,13 @@ def _extract_zip_macros(file_path: str) -> list[dict[str, Any]]:
 def extract_macros(file_path: str) -> list[dict[str, Any]]:
     """Extract macro code from Office documents."""
     try:
-        if zipfile.is_zipfile(file_path):
+        # OLE first: an OLE file that embeds a zip (a .ppt with drawing parts) also passes for a zip archive
+        if is_ole_file(file_path):
+            if problem := ole_file_problem(file_path):
+                logger.warning("Skipping macro extraction", reason=problem)
+                return []
+        elif zipfile.is_zipfile(file_path):
             return _extract_zip_macros(file_path)
-        if is_ole_file(file_path) and (problem := ole_file_problem(file_path)):
-            logger.warning("Skipping macro extraction", reason=problem)
-            return []
         return _collect_macros(VBA_Parser(file_path))
     except Exception as e:
         logger.warning("Error extracting macros", error=type(e).__name__)

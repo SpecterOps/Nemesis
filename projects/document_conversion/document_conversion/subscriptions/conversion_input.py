@@ -57,7 +57,13 @@ def is_pdf_encrypted(pdf_path):
 
 def check_office_encryption(file_path: str):
     """Check if an Office file is encrypted."""
+    import defusedxml.minidom
     import msoffcrypto
+    import msoffcrypto.format.ooxml
+
+    # msoffcrypto parses XML from the file with the standard library's minidom: give it defusedxml's, which refuses
+    # entities and external references
+    msoffcrypto.format.ooxml.parseString = defusedxml.minidom.parseString  # ty: ignore[invalid-assignment]
 
     with open(file_path, "rb") as f:
         try:
