@@ -12,7 +12,7 @@ import {
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  cellCopyText, cellDisplay, clampColumnWidth, fitColumnWidth, initialColumnWidths, MAX_COLUMN_WIDTH,
+  cellCopyText, cellDisplay, clampColumnWidth, fitColumnWidth, fitWidthsToView, initialColumnWidths, MAX_COLUMN_WIDTH,
   MAX_FIT_COLUMN_WIDTH, MIN_COLUMN_WIDTH,
 } from './tableCells';
 import { compareCells, matchesFilter, parseFilter, summarizeColumn } from './tableModel';
@@ -382,6 +382,17 @@ const DataTable = ({
   const tipTimer = useRef(/** @type {ReturnType<typeof setTimeout> | undefined} */ (undefined));
   const tipCell = useRef(/** @type {Element | null} */ (null));
   const scrollRef = useRef(/** @type {HTMLDivElement | null} */ (null));
+  // The scrolling area's inner width, which the columns fill (0 until measured, or without ResizeObserver)
+  const [viewWidth, setViewWidth] = useState(0);
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const measure = () => setViewWidth(el.clientWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   const headerExtra = 48; // the sort icon, the summarize button (there while hidden) and the gaps and padding around them
   const autoWidths = useMemo(() => initialColumnWidths(columns, rows, headerExtra), [columns]); // eslint-disable-line react-hooks/exhaustive-deps -- sized once per column set, from the first rows
@@ -571,7 +582,13 @@ const DataTable = ({
   const closeColumnsMenu = useCallback(() => setColumnsMenuOpen(false), []);
   const columnsMenuRef = usePopoverClose(columnsMenuOpen, closeColumnsMenu);
 
-  const widths = visibleColumns.map(c => c.getSize());
+  // Drawn to fill the scrolling area, and with no rows to fit it (fitWidthsToView): set widths are sized for data
+  const widths = fitWidthsToView(visibleColumns.map(c => c.getSize()), {
+    mins: visibleColumns.map(c => fitColumnWidth(columns[Number(c.id)], [], Number(c.id), MAX_COLUMN_WIDTH, headerExtra)),
+    fixed: visibleColumns.map(c => columnSizing[c.id] !== undefined),
+    view: viewWidth,
+    empty: shownRows.length === 0,
+  });
   const totalWidth = widths.reduce((a, b) => a + b, 0);
   // No columns (e.g. an UPDATE): let the message row span the available width
   const tableStyle = columns.length ? { width: totalWidth, minWidth: totalWidth } : { width: '100%' };

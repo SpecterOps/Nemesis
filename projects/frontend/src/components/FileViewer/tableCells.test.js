@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 import {
-  cellCopyText, cellDisplay, clampColumnWidth, fitColumnWidth, initialColumnWidths, MAX_AUTO_COLUMN_WIDTH,
+  cellCopyText, cellDisplay, clampColumnWidth, fitColumnWidth, fitWidthsToView, initialColumnWidths, MAX_AUTO_COLUMN_WIDTH,
   MAX_COLUMN_WIDTH, MAX_DISPLAY_BYTES, MAX_DISPLAY_CHARS, MIN_COLUMN_WIDTH, toHex,
 } from './tableCells.js';
 
@@ -55,4 +55,25 @@ test('clampColumnWidth keeps widths usable', () => {
   assert.equal(clampColumnWidth(1e9), MAX_COLUMN_WIDTH);
   assert.equal(clampColumnWidth(NaN), MIN_COLUMN_WIDTH);
   assert.equal(clampColumnWidth(120.4), 120);
+});
+
+test('columns narrower than the view widen the last one to fill it, with or without rows', () => {
+  const mins = [50, 50, 50];
+  const fixed = [false, false, false];
+  assert.deepEqual(fitWidthsToView([90, 330, 320], { mins, fixed, view: 1000, empty: true }), [90, 330, 580]);
+  assert.deepEqual(fitWidthsToView([90, 330, 320], { mins, fixed, view: 1000, empty: false }), [90, 330, 580]);
+  // Not measured yet: as set
+  assert.deepEqual(fitWidthsToView([90, 330], { mins, fixed, view: 0, empty: true }), [90, 330]);
+});
+
+test('with no rows, columns wider than the view narrow toward their headers to fit it; with rows they scroll', () => {
+  const mins = [100, 100, 100];
+  const fixed = [false, false, false];
+  // 600 over a 450 view: 150 taken from the 300 they have beyond their headers, half of each one's
+  assert.deepEqual(fitWidthsToView([200, 200, 200], { mins, fixed, view: 450, empty: true }), [150, 150, 150]);
+  assert.deepEqual(fitWidthsToView([200, 200, 200], { mins, fixed, view: 450, empty: false }), [200, 200, 200]);
+  // Never below the header: too narrow a view still scrolls
+  assert.deepEqual(fitWidthsToView([200, 200, 200], { mins, fixed, view: 200, empty: true }), [100, 100, 100]);
+  // A column the user sized keeps its width
+  assert.deepEqual(fitWidthsToView([200, 200, 200], { mins, fixed: [true, false, false], view: 500, empty: true }), [200, 150, 150]);
 });
