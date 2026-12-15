@@ -207,8 +207,9 @@ services:
       # Sent to web-api with every call the sidecar makes to it; web-api refuses its internal routes without it
       - APP_API_TOKEN=${DAPR_APP_API_TOKEN:?DAPR_APP_API_TOKEN must be set}
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
-      - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      # The service's own database role and password, which it reads through the secret store (common.db)
+      - POSTGRES_USER=nemesis_web
+      - POSTGRES_PASSWORD=${NEMESIS_WEB_DB_PASSWORD:?NEMESIS_WEB_DB_PASSWORD must be set}
       - POSTGRES_HOST=${POSTGRES_HOST:?POSTGRES_HOST must be set}
       - POSTGRES_PORT=${POSTGRES_PORT:?POSTGRES_PORT must be set}
       - POSTGRES_DB=${POSTGRES_DB:?POSTGRES_DB must be set}
@@ -516,8 +517,9 @@ services:
       - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
       # Sent to decompiler-service with every call the sidecar makes to it
       - APP_API_TOKEN=${DECOMPILER_APP_API_TOKEN:?DECOMPILER_APP_API_TOKEN must be set}
-      - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      # The service's own database role and password, which it reads through the secret store (common.db)
+      - POSTGRES_USER=nemesis_decompiler
+      - POSTGRES_PASSWORD=${NEMESIS_DECOMPILER_DB_PASSWORD:?NEMESIS_DECOMPILER_DB_PASSWORD must be set}
       - POSTGRES_HOST=${POSTGRES_HOST:?POSTGRES_HOST must be set}
       - POSTGRES_PORT=${POSTGRES_PORT:?POSTGRES_PORT must be set}
       - POSTGRES_DB=${POSTGRES_DB:?POSTGRES_DB must be set}
@@ -648,10 +650,12 @@ services:
       DAPR_SENTRY_TOKEN_FILE: /dapr/sentry-token
       # Sent to file-enrichment with every call the sidecar makes to it
       APP_API_TOKEN: ${FILE_ENRICHMENT_APP_API_TOKEN:?FILE_ENRICHMENT_APP_API_TOKEN must be set}
-      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER must be set}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
-      # Dapr state store: a URL with encoded credentials (its separate user/password fields are not escaped)
-      POSTGRES_STATESTORE_URL: postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}?${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
+      # The service's own database role and password, which it reads through the secret store (common.db)
+      POSTGRES_USER: nemesis_enrichment
+      POSTGRES_PASSWORD: ${NEMESIS_ENRICHMENT_DB_PASSWORD:?NEMESIS_ENRICHMENT_DB_PASSWORD must be set}
+      # Dapr state store, as nemesis_dapr (its tables only, in schema dapr): a URL with encoded credentials (its separate
+      # user/password fields are not escaped)
+      POSTGRES_STATESTORE_URL: postgresql://nemesis_dapr:${NEMESIS_DAPR_DB_PASSWORD_URLENC:-${NEMESIS_DAPR_DB_PASSWORD:?NEMESIS_DAPR_DB_PASSWORD must be set}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}?${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
       POSTGRES_HOST: ${POSTGRES_HOST:?POSTGRES_HOST must be set}
       POSTGRES_PORT: ${POSTGRES_PORT:?POSTGRES_PORT must be set}
       POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB must be set}
@@ -899,10 +903,12 @@ services:
       - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
       # Sent to housekeeping with every call the sidecar makes to it
       - APP_API_TOKEN=${HOUSEKEEPING_APP_API_TOKEN:?HOUSEKEEPING_APP_API_TOKEN must be set}
-      - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
-      # Dapr state store: a URL with encoded credentials (its separate user/password fields are not escaped)
-      - POSTGRES_STATESTORE_URL=postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}?${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
+      # The service's own database role and password, which it reads through the secret store (common.db)
+      - POSTGRES_USER=nemesis_housekeeping
+      - POSTGRES_PASSWORD=${NEMESIS_HOUSEKEEPING_DB_PASSWORD:?NEMESIS_HOUSEKEEPING_DB_PASSWORD must be set}
+      # Dapr state store, as nemesis_dapr (its tables only, in schema dapr): a URL with encoded credentials (its separate
+      # user/password fields are not escaped)
+      - POSTGRES_STATESTORE_URL=postgresql://nemesis_dapr:${NEMESIS_DAPR_DB_PASSWORD_URLENC:-${NEMESIS_DAPR_DB_PASSWORD:?NEMESIS_DAPR_DB_PASSWORD must be set}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}?${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
       - POSTGRES_HOST=${POSTGRES_HOST:?POSTGRES_HOST must be set}
       - POSTGRES_PORT=${POSTGRES_PORT:?POSTGRES_PORT must be set}
       - POSTGRES_DB=${POSTGRES_DB:?POSTGRES_DB must be set}
@@ -1025,10 +1031,12 @@ services:
       - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
       # Sent to document-conversion with every call the sidecar makes to it
       - APP_API_TOKEN=${DOCUMENT_CONVERSION_APP_API_TOKEN:?DOCUMENT_CONVERSION_APP_API_TOKEN must be set}
-      - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
-      # Dapr state store: a URL with encoded credentials (its separate user/password fields are not escaped)
-      - POSTGRES_STATESTORE_URL=postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}?${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
+      # The service's own database role and password, which it reads through the secret store (common.db)
+      - POSTGRES_USER=nemesis_conversion
+      - POSTGRES_PASSWORD=${NEMESIS_CONVERSION_DB_PASSWORD:?NEMESIS_CONVERSION_DB_PASSWORD must be set}
+      # Dapr state store, as nemesis_dapr (its tables only, in schema dapr): a URL with encoded credentials (its separate
+      # user/password fields are not escaped)
+      - POSTGRES_STATESTORE_URL=postgresql://nemesis_dapr:${NEMESIS_DAPR_DB_PASSWORD_URLENC:-${NEMESIS_DAPR_DB_PASSWORD:?NEMESIS_DAPR_DB_PASSWORD must be set}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}?${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
       - POSTGRES_HOST=${POSTGRES_HOST:?POSTGRES_HOST must be set}
       - POSTGRES_PORT=${POSTGRES_PORT:?POSTGRES_PORT must be set}
       - POSTGRES_DB=${POSTGRES_DB:?POSTGRES_DB must be set}
@@ -1248,10 +1256,22 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB must be set}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER must be set}
-      # 04-api-password.sh sets the passwords of nemesis_api (web-api's project-limited role) and nemesis_alerting
-      # (the alerting service's) from them
+      # The owner (POSTGRES_USER) is the bootstrap user only: no other component gets its password. The init scripts
+      # set each component's own role's password from these (docs/database_roles.md); only Postgres holds them all
       NEMESIS_API_DB_PASSWORD: ${NEMESIS_API_DB_PASSWORD:?NEMESIS_API_DB_PASSWORD must be set}
       NEMESIS_ALERTING_DB_PASSWORD: ${NEMESIS_ALERTING_DB_PASSWORD:?NEMESIS_ALERTING_DB_PASSWORD must be set}
+      NEMESIS_WEB_DB_PASSWORD: ${NEMESIS_WEB_DB_PASSWORD:?NEMESIS_WEB_DB_PASSWORD must be set}
+      NEMESIS_ENRICHMENT_DB_PASSWORD: ${NEMESIS_ENRICHMENT_DB_PASSWORD:?NEMESIS_ENRICHMENT_DB_PASSWORD must be set}
+      NEMESIS_CONVERSION_DB_PASSWORD: ${NEMESIS_CONVERSION_DB_PASSWORD:?NEMESIS_CONVERSION_DB_PASSWORD must be set}
+      NEMESIS_DECOMPILER_DB_PASSWORD: ${NEMESIS_DECOMPILER_DB_PASSWORD:?NEMESIS_DECOMPILER_DB_PASSWORD must be set}
+      NEMESIS_HOUSEKEEPING_DB_PASSWORD: ${NEMESIS_HOUSEKEEPING_DB_PASSWORD:?NEMESIS_HOUSEKEEPING_DB_PASSWORD must be set}
+      NEMESIS_AGENTS_DB_PASSWORD: ${NEMESIS_AGENTS_DB_PASSWORD:?NEMESIS_AGENTS_DB_PASSWORD must be set}
+      NEMESIS_HASURA_DB_PASSWORD: ${NEMESIS_HASURA_DB_PASSWORD:?NEMESIS_HASURA_DB_PASSWORD must be set}
+      NEMESIS_LITELLM_DB_PASSWORD: ${NEMESIS_LITELLM_DB_PASSWORD:?NEMESIS_LITELLM_DB_PASSWORD must be set}
+      NEMESIS_PHOENIX_DB_PASSWORD: ${NEMESIS_PHOENIX_DB_PASSWORD:?NEMESIS_PHOENIX_DB_PASSWORD must be set}
+      NEMESIS_DAPR_DB_PASSWORD: ${NEMESIS_DAPR_DB_PASSWORD:?NEMESIS_DAPR_DB_PASSWORD must be set}
+      NEMESIS_EXPORTER_DB_PASSWORD: ${NEMESIS_EXPORTER_DB_PASSWORD:?NEMESIS_EXPORTER_DB_PASSWORD must be set}
+      NEMESIS_PGBOUNCER_DB_PASSWORD: ${NEMESIS_PGBOUNCER_DB_PASSWORD:?NEMESIS_PGBOUNCER_DB_PASSWORD must be set}
     volumes:
       - ./infra/postgres:/docker-entrypoint-initdb.d:ro
       - postgres_data:/var/lib/postgresql
@@ -1267,7 +1287,7 @@ services:
     image: prometheuscommunity/postgres-exporter:v0.21.1@sha256:3b8e05a84282cd1199ad2fb6c66f362738bf4c68c1547d8f4226a34a7dd6d8d7
     networks: [internal]
     environment:
-      DATA_SOURCE_NAME: "postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER:?POSTGRES_USER must be set}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}?${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}"
+      DATA_SOURCE_NAME: "postgresql://nemesis_exporter:${NEMESIS_EXPORTER_DB_PASSWORD_URLENC:-${NEMESIS_EXPORTER_DB_PASSWORD:?NEMESIS_EXPORTER_DB_PASSWORD must be set}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}?${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}"
     volumes:
       - ./infra/postgres-exporter/postgres_exporter.yml:/postgres_exporter.yml:ro
     depends_on:
@@ -1289,7 +1309,7 @@ services:
     environment:
       HASURA_GRAPHQL_ADMIN_SECRET: "${HASURA_ADMIN_SECRET:?HASURA_ADMIN_SECRET must be set}"
       HASURA_GRAPHQL_BASE_PATH: "/hasura"
-      HASURA_GRAPHQL_DATABASE_URL: postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}
+      HASURA_GRAPHQL_DATABASE_URL: postgresql://nemesis_hasura:${NEMESIS_HASURA_DB_PASSWORD_URLENC:-${NEMESIS_HASURA_DB_PASSWORD:?NEMESIS_HASURA_DB_PASSWORD must be set}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}
       # Off: the console needs the admin secret, which also works on the public GraphQL endpoint (over HTTP and inside
       # websocket messages, where the proxy can't refuse it) and never expires, so only Hasura holds it: no service
       # uses it. The development environment turns the console on (compose.override.yaml).
@@ -1300,7 +1320,7 @@ services:
       # terms), the latter two for failed requests (docs/data_lifecycle.md)
       HASURA_GRAPHQL_ENABLED_LOG_TYPES: startup, webhook-log
       HASURA_GRAPHQL_LOG_LEVEL: "warn"
-      HASURA_GRAPHQL_METADATA_DATABASE_URL: postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}
+      HASURA_GRAPHQL_METADATA_DATABASE_URL: postgresql://nemesis_hasura:${NEMESIS_HASURA_DB_PASSWORD_URLENC:-${NEMESIS_HASURA_DB_PASSWORD:?NEMESIS_HASURA_DB_PASSWORD must be set}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}
       HASURA_GRAPHQL_METADATA_DIR: /hasura-metadata
       # A request without the admin secret is a user's: Hasura asks web-api who it is (forwarding the request's
       # Authorization header) and refuses it without a valid token. Every user gets the role `user`, whose
@@ -1738,7 +1758,7 @@ services:
       # Phoenix LLM tracing configuration
       - PHOENIX_ENABLED=${PHOENIX_ENABLED:?PHOENIX_ENABLED must be set}
       - PHOENIX_ENDPOINT=${PHOENIX_ENDPOINT:?PHOENIX_ENDPOINT must be set}
-      - PHOENIX_SQL_DATABASE_URL=postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/phoenix
+      - PHOENIX_SQL_DATABASE_URL=postgresql://nemesis_agents:${NEMESIS_AGENTS_DB_PASSWORD_URLENC:-${NEMESIS_AGENTS_DB_PASSWORD:?NEMESIS_AGENTS_DB_PASSWORD must be set}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/phoenix
       - NEMESIS_MONITORING=${NEMESIS_MONITORING:-disabled}
       - OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://otel-collector:4317
       - OTEL_EXPORTER_OTLP_TRACES_ENDPOINT_INSECURE=true
@@ -1813,10 +1833,12 @@ services:
       - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
       # Sent to agents with every call the sidecar makes to it; agents refuses its internal routes without it
       - APP_API_TOKEN=${AGENTS_APP_API_TOKEN:?AGENTS_APP_API_TOKEN must be set}
-      - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
-      # Dapr state store: a URL with encoded credentials (its separate user/password fields are not escaped)
-      - POSTGRES_STATESTORE_URL=postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}?${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
+      # The service's own database role and password, which it reads through the secret store (common.db)
+      - POSTGRES_USER=nemesis_agents
+      - POSTGRES_PASSWORD=${NEMESIS_AGENTS_DB_PASSWORD:?NEMESIS_AGENTS_DB_PASSWORD must be set}
+      # Dapr state store, as nemesis_dapr (its tables only, in schema dapr): a URL with encoded credentials (its separate
+      # user/password fields are not escaped)
+      - POSTGRES_STATESTORE_URL=postgresql://nemesis_dapr:${NEMESIS_DAPR_DB_PASSWORD_URLENC:-${NEMESIS_DAPR_DB_PASSWORD:?NEMESIS_DAPR_DB_PASSWORD must be set}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}?${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
       - POSTGRES_HOST=${POSTGRES_HOST:?POSTGRES_HOST must be set}
       - POSTGRES_PORT=${POSTGRES_PORT:?POSTGRES_PORT must be set}
       - POSTGRES_DB=${POSTGRES_DB:?POSTGRES_DB must be set}
@@ -1834,7 +1856,7 @@ services:
     image: ghcr.io/berriai/litellm:v1.111.0@sha256:ce00096d012719d58c52cecfa373f7c6256dd1b0ff08f6fa607e10e9628f1f46
     networks: [internal]
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/litellm
+      DATABASE_URL: postgresql://nemesis_litellm:${NEMESIS_LITELLM_DB_PASSWORD_URLENC:-${NEMESIS_LITELLM_DB_PASSWORD:?NEMESIS_LITELLM_DB_PASSWORD must be set}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/litellm
       STORE_MODEL_IN_DB: "True"
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID?AWS_ACCESS_KEY_ID must be set}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY?AWS_SECRET_ACCESS_KEY must be set}
@@ -1896,7 +1918,7 @@ services:
       - PHOENIX_WORKING_DIR=/data
       - PHOENIX_HOST_ROOT_PATH=/phoenix
       - PHOENIX_ENABLE_AUTH=false
-      - PHOENIX_SQL_DATABASE_URL=postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/phoenix
+      - PHOENIX_SQL_DATABASE_URL=postgresql://nemesis_phoenix:${NEMESIS_PHOENIX_DB_PASSWORD_URLENC:-${NEMESIS_PHOENIX_DB_PASSWORD:?NEMESIS_PHOENIX_DB_PASSWORD must be set}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/phoenix
       - PHOENIX_DEFAULT_RETENTION_POLICY_DAYS=100
     volumes:
       - phoenix_data:/data

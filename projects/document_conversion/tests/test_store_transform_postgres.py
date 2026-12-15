@@ -14,12 +14,15 @@ with patch("common.storage.StorageS3", MagicMock()):
 
 DSN = os.getenv("NEMESIS_TEST_POSTGRES_DSN")
 pytestmark = pytest.mark.skipif(not DSN, reason="NEMESIS_TEST_POSTGRES_DSN not set")
+# The service's own login role for the code under test (NEMESIS_TEST_POSTGRES_SERVICE_DSN); the owner's when not given
+SERVICE_DSN = os.getenv("NEMESIS_TEST_POSTGRES_SERVICE_DSN") or DSN
 
 
 @pytest.mark.asyncio
 async def test_replayed_store_keeps_one_row(monkeypatch):
     pool = await asyncpg.create_pool(DSN, min_size=1, max_size=2)
-    monkeypatch.setattr(global_vars, "asyncpg_pool", pool)
+    service = await asyncpg.create_pool(SERVICE_DSN, min_size=1, max_size=2)
+    monkeypatch.setattr(global_vars, "asyncpg_pool", service)
     object_id, transform_id = uuid.uuid4(), uuid.uuid4()
     try:
         async with pool.acquire() as conn:
@@ -47,4 +50,5 @@ async def test_replayed_store_keeps_one_row(monkeypatch):
     finally:
         async with pool.acquire() as conn:
             await conn.execute("DELETE FROM files_enriched WHERE project_id = '00000000-0000-0000-0000-0000000000d1'")
+        await service.close()
         await pool.close()

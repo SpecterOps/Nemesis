@@ -132,12 +132,13 @@ spec:
             - name: PHOENIX_ENDPOINT
               value: "http://phoenix:6006/v1/traces"
             {{- if include "nemesis.rds" . }}
-            # Phoenix's database on RDS, without a password: the service adds an IAM token
+            # Phoenix's database on RDS, as agents' own role, without a password: the service adds an IAM token
             - name: PHOENIX_SQL_DATABASE_URL
-              value: {{ include "nemesis.rdsUrl" (dict "context" . "database" "phoenix") | quote }}
+              value: {{ include "nemesis.rdsUrl" (dict "context" . "name" "AGENTS" "database" "phoenix") | quote }}
             {{- else }}
+            # Phoenix's database, as agents' own role
             - name: PHOENIX_SQL_DATABASE_URL
-              value: {{ include "nemesis.postgresUrl" (dict "context" . "host" "postgres" "database" "phoenix") | quote }}
+              value: {{ include "nemesis.postgresUrl" (dict "context" . "name" "AGENTS" "host" "postgres" "database" "phoenix") | quote }}
             {{- end }}
             {{- if .Values.monitoring.enabled }}
             - name: NEMESIS_MONITORING
@@ -150,7 +151,7 @@ spec:
             - name: NEMESIS_MONITORING
               value: "disabled"
             {{- end }}
-            {{- include "nemesis.postgresEnv" . | nindent 12 }}
+            {{- include "nemesis.postgresEnv" (dict "context" . "name" "AGENTS") | nindent 12 }}
             {{- include "nemesis.s3Env" (dict "context" . "service" "agents") | nindent 12 }}
             {{- include "nemesis.rabbitmqEnv" . | nindent 12 }}
           volumeMounts:
@@ -171,7 +172,7 @@ spec:
           resources:
             {{- toYaml .Values.llm.agents.resources | nindent 12 }}
       volumes:
-        {{- include "nemesis.daprSecretsVolume" . | nindent 8 }}
+        {{- include "nemesis.daprSecretsVolume" (dict "context" . "app" "agents") | nindent 8 }}
         {{- with include "nemesis.rdsCaVolume" . }}{{ . | nindent 8 }}{{- end }}
 ---
 apiVersion: v1

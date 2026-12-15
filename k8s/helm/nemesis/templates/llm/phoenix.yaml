@@ -67,13 +67,13 @@ spec:
             - name: PHOENIX_POSTGRES_USE_AWS_IAM_AUTH
               value: "true"
             - name: PHOENIX_SQL_DATABASE_URL
-              value: {{ include "nemesis.rdsUrl" (dict "context" . "database" "phoenix") | quote }}
+              value: {{ include "nemesis.rdsUrl" (dict "context" . "name" "PHOENIX" "database" "phoenix") | quote }}
             - name: AWS_DEFAULT_REGION
               value: {{ .Values.aws.region | quote }}
             {{- include "nemesis.awsEnv" . | nindent 12 }}
             {{- else }}
             - name: PHOENIX_SQL_DATABASE_URL
-              value: {{ include "nemesis.postgresUrl" (dict "context" . "host" "postgres" "database" "phoenix") | quote }}
+              value: {{ include "nemesis.postgresUrl" (dict "context" . "name" "PHOENIX" "host" "postgres" "database" "phoenix") | quote }}
             {{- end }}
             - name: PHOENIX_DEFAULT_RETENTION_POLICY_DAYS
               value: {{ .Values.llm.phoenix.env.retentionPolicyDays | quote }}

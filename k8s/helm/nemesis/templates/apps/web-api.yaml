@@ -163,7 +163,7 @@ spec:
             # The mounted folder's containers are processed only where the chart mounts it
             - name: ENABLE_MOUNTED_CONTAINERS
               value: {{ .Values.mountedContainers.enabled | quote }}
-            {{- include "nemesis.postgresEnv" . | nindent 12 }}
+            {{- include "nemesis.postgresEnv" (dict "context" . "name" "WEB") | nindent 12 }}
             {{- include "nemesis.s3Env" (dict "context" . "service" "web-api") | nindent 12 }}
             {{- include "nemesis.rabbitmqEnv" . | nindent 12 }}
             {{- if .Values.mountedContainers.enabled }}
@@ -194,7 +194,7 @@ spec:
             {{- with include "nemesis.rdsCaVolumeMount" . }}{{ . | nindent 12 }}{{- end }}
           {{- end }}
       volumes:
-        {{- include "nemesis.daprSecretsVolume" . | nindent 8 }}
+        {{- include "nemesis.daprSecretsVolume" (dict "context" . "app" "web-api") | nindent 8 }}
         {{- with include "nemesis.rdsCaVolume" . }}{{ . | nindent 8 }}{{- end }}
         {{- if .Values.mountedContainers.enabled }}
         - name: mounted-containers

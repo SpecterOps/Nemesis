@@ -24,9 +24,10 @@ permission in the project, or a project that has ended meanwhile, gets a failed 
 and writes through the scoped pool as that principal (it is bound as the request's caller while it runs:
 web_api.db.user_db()), so row-level security still applies.
 
-The table: only this module reads and writes it, through the owner's pool (web_api.db.get_db_pool), because no other
-role has any grant on it (housekeeping aside: it clears a decided action's content DEFAULT_EXPIRATION_DAYS after the
-decision and sets content_expired_at; the REST routes and get_action then say its details expired). Every query here carries its caller filter (the caller's own actions) and project filter
+The table: only this module in web-api reads and writes it, through web-api's own pool (web_api.db.get_db_pool),
+because nemesis_api has no grant on it (the agents read it; housekeeping clears a decided action's content
+DEFAULT_EXPIRATION_DAYS after the decision and sets content_expired_at; the REST routes and get_action then say its
+details expired). Every query here carries its caller filter (the caller's own actions) and project filter
 (auth.current_projects() for that caller) written out, except the system's own work on an action already in hand
 (finishing it, expiring overdue ones).
 
@@ -336,7 +337,7 @@ def _one_line(text: str, limit: int) -> str:
 
 
 def _owner_pool() -> Any:
-    """The database owner's pool: the only role that may touch mcp_actions."""
+    """web-api's own pool (nemesis_web): nemesis_api may not touch mcp_actions."""
     return web_db.get_db_pool()
 
 
@@ -380,7 +381,7 @@ _INSERT = """
     RETURNING id
 """
 
-# The project's phase (project_lifecycle), read as the owner: whether it still takes data
+# The project's phase (project_lifecycle), read with web-api's own pool: whether it still takes data
 _PROJECT = "SELECT phase FROM project_lifecycle WHERE id = %s"
 
 

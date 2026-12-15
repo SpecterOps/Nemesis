@@ -17,6 +17,7 @@ from common.db import (
     get_pool_stats,
     pool_stats_logger,
     update_pool_gauges,
+    with_database,
 )
 
 
@@ -349,3 +350,33 @@ async def test_skip_session_reset_sends_nothing():
     conn.execute = AsyncMock(side_effect=AssertionError("no query expected"))
     conn.fetch = AsyncMock(side_effect=AssertionError("no query expected"))
     assert await skip_session_reset(conn) is None
+
+
+# --- with_database ---
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("postgresql://u:p@h:5432/enrichment", "postgresql://u:p@h:5432/litellm"),
+        ("postgres://u:p%2Fx@h/enrichment?sslmode=require", "postgres://u:p%2Fx@h/litellm?sslmode=require"),
+        ("postgresql://u@h", "postgresql://u@h/litellm"),
+    ],
+)
+def test_another_database_on_the_same_server_as_the_same_login(url, expected):
+    assert with_database(url, "litellm") == expected
+
+
+@pytest.mark.parametrize(
+    ("url", "database"),
+    [
+        ("host=h dbname=enrichment", "litellm"),
+        ("mysql://u:p@h/enrichment", "litellm"),
+        ("postgresql:///enrichment", "litellm"),
+        ("postgresql://u:p@h/enrichment", ""),
+        ("postgresql://u:p@h/enrichment", "litellm/x"),
+    ],
+)
+def test_anything_but_a_postgres_url_and_a_database_name_is_refused(url, database):
+    with pytest.raises(ValueError, match="Expected"):
+        with_database(url, database)

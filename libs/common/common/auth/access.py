@@ -1,7 +1,7 @@
-"""Whether a caller may reach one object, for services that read with the database owner's role.
+"""Whether a caller may reach one object, for services whose own role sees every project's rows.
 
-web-api reads through connections the database filters by itself (common.auth.scoped). A service that works with
-the owner role, on a file a user named, asks here first. The answer comes from the same rule: the projects where
+web-api reads through connections the database filters by itself (common.auth.scoped). A service whose own role
+sees every project (the agents service, web-api outside a request), working on a file a user named, asks here first. The answer comes from the same rule: the projects where
 the caller holds the permission, as auth.current_projects(permission) gives them.
 """
 

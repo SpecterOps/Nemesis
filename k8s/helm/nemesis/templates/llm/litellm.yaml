@@ -80,8 +80,9 @@ spec:
               value: {{ .Values.postgres.rds.host | quote }}
             - name: DATABASE_PORT
               value: {{ .Values.postgres.rds.port | quote }}
+            # Its own role, the owner of database litellm
             - name: DATABASE_USER
-              value: {{ .Values.credentials.postgres.user | quote }}
+              value: {{ include "nemesis.dbRole" (dict "context" . "name" "LITELLM") | quote }}
             - name: DATABASE_NAME
               value: "litellm"
             - name: DATABASE_SSLMODE
@@ -91,7 +92,7 @@ spec:
             {{- include "nemesis.awsEnv" . | nindent 12 }}
             {{- else }}
             - name: DATABASE_URL
-              value: {{ include "nemesis.postgresUrl" (dict "context" . "host" "postgres" "database" "litellm") | quote }}
+              value: {{ include "nemesis.postgresUrl" (dict "context" . "name" "LITELLM" "host" "postgres" "database" "litellm") | quote }}
             {{- end }}
             - name: STORE_MODEL_IN_DB
               value: {{ .Values.llm.litellm.env.storeModelInDb | quote }}

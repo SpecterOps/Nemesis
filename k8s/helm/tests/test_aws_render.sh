@@ -23,6 +23,18 @@ credentials:
   s3: {secretKey: fixeds3}
   apiDbPassword: fixedapi
   alertingDbPassword: fixedalert
+  webDbPassword: fixedweb
+  enrichmentDbPassword: fixedenrich
+  conversionDbPassword: fixedconv
+  decompilerDbPassword: fixeddecomp
+  housekeepingDbPassword: fixedhk
+  agentsDbPassword: fixedagents
+  hasuraDbPassword: fixedhasuradb
+  litellmDbPassword: fixedllmdb
+  phoenixDbPassword: fixedphx
+  daprDbPassword: fixeddapr
+  exporterDbPassword: fixedexp
+  pgbouncerDbPassword: fixedpgb
   secretsKey: fixedsk
   daprApiToken: t1
   daprAppApiToken: t2
@@ -111,6 +123,10 @@ fail_render bad-mode "${EKS[@]}" --set postgres.mode=aurora
 fail_render iam-seaweedfs -f "$TMP/fixed.yaml" -f "$TMP/aws.yaml" --set storage.s3.auth=iam
 fail_render no-region "${EKS[@]}" --set aws.region=
 fail_render no-role "${EKS[@]}" --set aws.roleArns.titus-scanner=
+fail_render no-db-role -f "$TMP/fixed.yaml" -f "$TMP/aws.yaml" -f "$TMP/rds.yaml" --set aws.roleArns.decompiler-service=
+# RDS alone: titus-scanner and dotnet-service never log in to the database, so need no role
+render "$TMP/rds-no-s3-roles.yaml" -f "$TMP/fixed.yaml" -f "$TMP/aws.yaml" -f "$TMP/rds.yaml" \
+  --set aws.roleArns.titus-scanner= --set aws.roleArns.dotnet-service=
 fail_render no-llm-role "${EKS[@]}" "${LLM[@]}" --set aws.roleArns.phoenix=
 fail_render bad-role "${EKS[@]}" --set aws.roleArns.web-api=nemesis-web-api
 fail_render no-sts "${EKS[@]}" --set-json 'aws.stsEndpointCidrs=[]'
@@ -122,7 +138,7 @@ fail_render no-cidrs "${EKS[@]}" --set-json 'postgres.rds.cidrs=[]'
 fail_render no-bootstrap-user "${EKS[@]}" --set postgres.rds.bootstrap.user=
 fail_render bad-refresh "${EKS[@]}" --set-string postgres.rds.tokenRefreshSeconds=900
 
-python3 - "$TMP" <<'EOF'
+python3 - "$TMP" "$CHART/../../aws/managed-data.cfn.yaml" <<'EOF'
 import json
 import sys
 from pathlib import Path
@@ -196,19 +212,28 @@ def failed(name, message):
     return status == "failed" and message in err
 
 
+# Every NEMESIS_<NAME>_DB_PASSWORD: the "NEMESIS_" prefix with the "_DB_PASSWORD" suffix (checked below)
 SECRET_KEYS = ("S3_ACCESS_KEY", "S3_SECRET_KEY", "POSTGRES_PASSWORD", "POSTGRES_USER", "HASURA_DATABASE_URL",
-               "NEMESIS_API_DB_PASSWORD", "NEMESIS_ALERTING_DB_PASSWORD", "DATABASE_URL")
-FORBIDDEN_ENV = ("S3_ACCESS_KEY", "S3_SECRET_KEY", "POSTGRES_PASSWORD", "NEMESIS_API_DB_PASSWORD",
-                 "NEMESIS_ALERTING_DB_PASSWORD", "HASURA_GRAPHQL_DATABASE_URL", "DATABASE_URL")
+               "DATABASE_URL")
+FORBIDDEN_ENV = ("S3_ACCESS_KEY", "S3_SECRET_KEY", "POSTGRES_PASSWORD", "HASURA_GRAPHQL_DATABASE_URL", "DATABASE_URL")
+
+
+def db_password_key(k):
+    return k.startswith("NEMESIS_") and k.endswith("_DB_PASSWORD")
 BUNDLED_DB = [("Deployment", "postgres"), ("Service", "postgres"), ("PersistentVolumeClaim", "postgres-data"),
               ("Deployment", "pgbouncer"), ("Service", "pgbouncer"), ("ConfigMap", "pgbouncer-config"),
               ("Secret", "pgbouncer-userlist"), ("NetworkPolicy", "allow-postgres"), ("NetworkPolicy", "allow-pgbouncer")]
 EXPORTER = [("Deployment", "postgres-exporter"), ("Service", "postgres-exporter"),
             ("NetworkPolicy", "allow-postgres-exporter")]
+# The IAM roles of both modes together: the S3 clients' and the database clients'
 BASE_ROLES = ["web-api", "file-enrichment", "document-conversion", "titus-scanner", "dotnet-service",
               "decompiler-service", "housekeeping", "alerting", "hasura", "db-init"]
 LLM_ROLES = ["agents", "litellm", "phoenix"]
-DB_APPS = ["web-api", "file-enrichment", "document-conversion", "decompiler-service", "housekeeping"]
+# Each app's own database user (docs/database_roles.md); never the owner, nemesis
+DB_APPS = {"web-api": "nemesis_web", "file-enrichment": "nemesis_enrichment", "document-conversion": "nemesis_conversion",
+           "decompiler-service": "nemesis_decompiler", "housekeeping": "nemesis_housekeeping"}
+# The Dapr apps whose sidecars load the state store (as nemesis_dapr), as in Compose
+STATE_APPS = {"file-enrichment", "document-conversion", "housekeeping"}
 
 
 def role_annotations(objs):
@@ -271,7 +296,7 @@ for name, llm, mon in (("eks-base", False, False), ("eks-llm", True, False), ("e
     # No static AWS secret, no database password, anywhere
     for s in (d for d in objs if d["kind"] == "Secret"):
         data = {**(s.get("stringData") or {}), **(s.get("data") or {})}
-        bad = [k for k in data if k.startswith(SECRET_KEYS)]
+        bad = [k for k in data if k.startswith(SECRET_KEYS) or db_password_key(k)]
         check(f"{name}: Secret {s['metadata']['name']} holds no S3 key or database password", not bad)
         dapr_file = data.get("secrets.json")
         if dapr_file:
@@ -281,7 +306,7 @@ for name, llm, mon in (("eks-base", False, False), ("eks-llm", True, False), ("e
         for c in containers(w):
             names = {e["name"] for e in c.get("env", [])}
             keys = {e["valueFrom"]["secretKeyRef"]["key"] for e in c.get("env", []) if "secretKeyRef" in e.get("valueFrom", {})}
-            bad = sorted(n for n in names | keys if n.startswith(FORBIDDEN_ENV))
+            bad = sorted(n for n in names | keys if n.startswith(FORBIDDEN_ENV) or db_password_key(n))
             if bad:
                 check(f"{name}: {w['metadata']['name']}/{c['name']} has no static AWS key or database password ({bad})", False)
     missing = sorted(f"{w['metadata']['name']}/{c['name']}" for w in workloads(objs) for c in containers(w)
@@ -293,7 +318,7 @@ for name, llm, mon in (("eks-base", False, False), ("eks-llm", True, False), ("e
           env(objs, "db-init").get("POSTGRES_DB") == "enrichment"
           and env(objs, "hasura", "rds-token-writer").get("POSTGRES_DB") == "enrichment")
     check(f"{name}: no container environment holds a static AWS key or database password",
-          not any(n.startswith(FORBIDDEN_ENV) for w in workloads(objs) for c in containers(w) for n in
+          not any(n.startswith(FORBIDDEN_ENV) or db_password_key(n) for w in workloads(objs) for c in containers(w) for n in
                   [e["name"] for e in c.get("env", [])] + [e["valueFrom"]["secretKeyRef"]["key"] for e in c.get("env", [])
                                                            if "secretKeyRef" in e.get("valueFrom", {})]))
     check(f"{name}: no postgres:// URL with a password", ":fixedpg@" not in text and "fixedpg" not in text)
@@ -317,19 +342,25 @@ for name, llm, mon in (("eks-base", False, False), ("eks-llm", True, False), ("e
           allow == "s3.us-east-1.amazonaws.com,nemesis-files.s3.us-east-1.amazonaws.com")
 
     # The database with IAM tokens
-    for app in DB_APPS + (["agents"] if llm else []):
+    for app, user in (DB_APPS | ({"agents": "nemesis_agents"} if llm else {})).items():
         e = env(objs, app)
-        check(f"{name}: {app} connects to RDS with IAM tokens, CA-verified",
+        check(f"{name}: {app} connects to RDS as {user} with IAM tokens, CA-verified",
               (e.get("POSTGRES_AUTH"), e.get("POSTGRES_HOST"), e.get("POSTGRES_PORT"), e.get("POSTGRES_USER"),
                e.get("POSTGRES_DB"), e.get("POSTGRES_PARAMETERS"))
-              == ("rds-iam", RDS, "5432", "nemesis", "enrichment", PARAMS)
+              == ("rds-iam", RDS, "5432", user, "enrichment", PARAMS)
               and mounts(objs, app).get("rds-ca") == CA_DIR)
+    users = {e.get("value") for w in workloads(objs) for c in containers(w) for e in c.get("env", [])
+             if e["name"] in ("POSTGRES_USER", "DATABASE_USER")}
+    check(f"{name}: no container logs in as the owner (nemesis)", "nemesis" not in users and users)
+    check(f"{name}: no URL logs in as the owner", "postgresql://nemesis@" not in text and "user=nemesis " not in text)
     e = env(objs, "alerting")
     check(f"{name}: alerting connects as nemesis_alerting",
           (e.get("POSTGRES_AUTH"), e.get("POSTGRES_USER"), e.get("POSTGRES_HOST"), e.get("POSTGRES_PARAMETERS"))
           == ("rds-iam", "nemesis_alerting", RDS, PARAMS))
     store = find(objs, "Component", "statestore")
     store_scopes = store["scopes"]
+    check(f"{name}: only the sidecars that need it load the state store",
+          set(store_scopes) == STATE_APPS | ({"agents"} if llm else set()))
     for w in workloads(objs):
         ann = w["spec"].get("template", {}).get("metadata", {}).get("annotations", {})
         if ann.get("dapr.io/enabled") == "true" and ann.get("dapr.io/app-id") in store_scopes:
@@ -362,9 +393,10 @@ for name, llm, mon in (("eks-base", False, False), ("eks-llm", True, False), ("e
           and init[0]["command"] == ["python", "-m", "common.rds_token_writer", "--once"]
           and side[0]["command"] == ["python", "-m", "common.rds_token_writer"])
     w = env(objs, "hasura", "rds-token-writer")
-    check(f"{name}: the token writer gets its file, refresh, database and region",
+    check(f"{name}: the token writer gets its file, refresh, database, user (nemesis_hasura) and region",
           (w.get("RDS_TOKEN_URL_FILE"), w.get("RDS_TOKEN_REFRESH_SECONDS"), w.get("POSTGRES_AUTH"), w.get("POSTGRES_HOST"),
-           w.get("AWS_REGION")) == ("/var/run/nemesis/hasura-db/database-url", "600", "rds-iam", RDS, REGION)
+           w.get("POSTGRES_USER"), w.get("AWS_REGION"))
+          == ("/var/run/nemesis/hasura-db/database-url", "600", "rds-iam", RDS, "nemesis_hasura", REGION)
           and side[0]["securityContext"].get("readOnlyRootFilesystem") is True
           and side[0]["securityContext"].get("allowPrivilegeEscalation") is False)
     check(f"{name}: the token file is in memory",
@@ -376,14 +408,14 @@ for name, llm, mon in (("eks-base", False, False), ("eks-llm", True, False), ("e
         check(f"{name}: litellm uses IAM_TOKEN_DB_AUTH, no DATABASE_URL",
               (e.get("IAM_TOKEN_DB_AUTH"), e.get("DATABASE_HOST"), e.get("DATABASE_PORT"), e.get("DATABASE_USER"),
                e.get("DATABASE_NAME"), e.get("DATABASE_SSLMODE"))
-              == ("True", RDS, "5432", "nemesis", "litellm", "verify-full")
+              == ("True", RDS, "5432", "nemesis_litellm", "litellm", "verify-full")
               and "DATABASE_URL" not in e and not any(k.startswith("AWS_ACCESS_KEY") or k.startswith("AWS_SECRET") for k in e))
         e = env(objs, "phoenix")
         check(f"{name}: phoenix uses IAM auth with a passwordless URL",
               e.get("PHOENIX_POSTGRES_USE_AWS_IAM_AUTH") == "true" and e.get("AWS_DEFAULT_REGION") == REGION
-              and e.get("PHOENIX_SQL_DATABASE_URL") == f"postgresql://nemesis@{RDS}:5432/phoenix?{PARAMS}")
-        check(f"{name}: agents reach Phoenix's database without a password",
-              env(objs, "agents").get("PHOENIX_SQL_DATABASE_URL") == f"postgresql://nemesis@{RDS}:5432/phoenix?{PARAMS}")
+              and e.get("PHOENIX_SQL_DATABASE_URL") == f"postgresql://nemesis_phoenix@{RDS}:5432/phoenix?{PARAMS}")
+        check(f"{name}: agents reach Phoenix's database as nemesis_agents, without a password",
+              env(objs, "agents").get("PHOENIX_SQL_DATABASE_URL") == f"postgresql://nemesis_agents@{RDS}:5432/phoenix?{PARAMS}")
 
     # The schema bootstrap Job, before the release's workloads
     job = find(objs, "Job", "db-init")
@@ -401,6 +433,10 @@ for name, llm, mon in (("eks-base", False, False), ("eks-llm", True, False), ("e
           == ("nemesis_admin", "true" if llm else "false", RDS, PARAMS, REGION)
           and e.get("BOOTSTRAP_SQL_DIR") == "/etc/nemesis/db-init"
           and not {"BOOTSTRAP_AUTH", "BOOTSTRAP_SECRET_ARN"} & set(e))
+    sql = next(v for v in pod_spec(job)["volumes"] if v["name"] == "sql")
+    llm_sql = ["litellm-database.sql.in", "phoenix-database.sql.in"]
+    check(f"{name}: db-init mounts the schema, the seed and the LLM databases' SQL only with LLM on",
+          [i["key"] for i in sql["configMap"]["items"]] == ["01-schema.sql", "02-seed.sql"] + (llm_sql if llm else []))
     # The Job's first run is before the release's ordinary objects exist: its egress policy must be a hook too,
     # created before it
     policy = find(objs, "NetworkPolicy", "restrict-egress-db-init")
@@ -417,14 +453,15 @@ for name, llm, mon in (("eks-base", False, False), ("eks-llm", True, False), ("e
         restricted = {d["metadata"]["name"][len("restrict-egress-"):] for d in objs
                       if d["kind"] == "NetworkPolicy" and d["metadata"]["name"].startswith("restrict-egress-")}
         iam_restricted = sorted(set(roles) & restricted)
+        db_restricted = sorted(set(iam_restricted) - {"titus-scanner", "dotnet-service"})
         want = {(f"restrict-egress-{a}", c, ("443",)) for a in iam_restricted for c in STS_CIDRS}
-        want |= {(f"restrict-egress-{a}", c, ("5432",)) for a in iam_restricted for c in RDS_CIDRS}
+        want |= {(f"restrict-egress-{a}", c, ("5432",)) for a in db_restricted for c in RDS_CIDRS}
         want |= {("allow-nemesis-dns", "10.0.0.2/32", ("53", "53"))}
         check(f"{name}: egress to STS (443) and RDS (5432) exactly for the restricted IAM pods, DNS upstream for the resolver",
               added == want)
-        check(f"{name}: titus-scanner and dotnet-service (Dapr state only) reach RDS",
-              ("restrict-egress-titus-scanner", RDS_CIDRS[0], ("5432",)) in rules
-              and ("restrict-egress-dotnet-service", RDS_CIDRS[0], ("5432",)) in rules)
+        check(f"{name}: titus-scanner and dotnet-service (no database user) don't reach RDS",
+              not any(r[0] in ("restrict-egress-titus-scanner", "restrict-egress-dotnet-service") and r[1] in RDS_CIDRS
+                      for r in rules))
         check(f"{name}: gotenberg reaches neither", not any(r[0] == "restrict-egress-gotenberg" for r in added))
         check(f"{name}: db-init has its own egress policy", "db-init" in restricted)
 
@@ -449,8 +486,8 @@ check("s3 only: the database password stays", "POSTGRES_PASSWORD" in find(s3, "S
 rds = docs("rds-only.yaml")
 check("rds only: static S3 keys stay",
       env(rds, "web-api").get("S3_ACCESS_KEY") == "secret:S3_ACCESS_KEY_WEB_API" and "S3_AUTH" not in env(rds, "web-api"))
-check("rds only: every database client has its role",
-      sorted(role_annotations(rds)) == sorted(BASE_ROLES + LLM_ROLES))
+check("rds only: every database client has its role, and nothing else",
+      sorted(role_annotations(rds)) == sorted(set(BASE_ROLES + LLM_ROLES) - {"titus-scanner", "dotnet-service"}))
 check("eks: db-init has an egress policy", find(docs("eks-base.yaml"), "NetworkPolicy", "restrict-egress-db-init") is not None)
 open_ = docs("eks-open.yaml")
 check("no policies or resolver: renders without CIDRs or upstream servers",
@@ -462,6 +499,8 @@ check("fail: unknown postgres.mode", failed("bad-mode", "postgres.mode must be b
 check("fail: iam with the bundled store", failed("iam-seaweedfs", "storage.s3.auth=iam needs storage.backend=s3"))
 check("fail: no region", failed("no-region", "aws.region (e.g. us-east-1) is required"))
 check("fail: a missing role", failed("no-role", "aws.roleArns.titus-scanner"))
+check("fail: a missing database client's role with RDS alone", failed("no-db-role", "aws.roleArns.decompiler-service"))
+check("rds only: titus-scanner and dotnet-service need no role", (tmp / "rds-no-s3-roles.yaml").stat().st_size > 0)
 check("fail: a missing LLM role", failed("no-llm-role", "aws.roleArns.phoenix"))
 check("fail: a role that is not an ARN", failed("bad-role", "aws.roleArns.web-api"))
 check("fail: no STS endpoint CIDRs", failed("no-sts", "aws.stsEndpointCidrs"))
@@ -472,6 +511,77 @@ check("fail: no RDS CA bundle", failed("no-ca", "postgres.rds.caBundle"))
 check("fail: no RDS CIDRs", failed("no-cidrs", "postgres.rds.cidrs"))
 check("fail: no master user", failed("no-bootstrap-user", "postgres.rds.bootstrap.user"))
 check("fail: token refresh beyond the token's life", failed("bad-refresh", "postgres.rds.tokenRefreshSeconds must be 30 to 840"))
+
+# --- the IAM roles' database users (k8s/aws/managed-data.cfn.yaml): each its own, never the owner ---
+
+
+class CfnLoader(yaml.SafeLoader):
+    """Reads CloudFormation's short-form tags (!Sub, !Ref, ...) as plain values"""
+
+
+def _cfn_tag(loader, suffix, node):
+    if isinstance(node, yaml.ScalarNode):
+        return loader.construct_scalar(node)
+    if isinstance(node, yaml.SequenceNode):
+        return loader.construct_sequence(node)
+    return loader.construct_mapping(node)
+
+
+CfnLoader.add_multi_constructor("!", _cfn_tag)
+cfn = yaml.load(Path(sys.argv[2]).read_text(), Loader=CfnLoader)  # noqa: S506 (SafeLoader subclass)
+DBUSER = "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/"
+WANT_DB_USERS = {
+    "WebApiRole": {"nemesis_web", "nemesis_api"},
+    "FileEnrichmentRole": {"nemesis_enrichment", "nemesis_dapr"},
+    "DocumentConversionRole": {"nemesis_conversion", "nemesis_dapr"},
+    "TitusScannerRole": set(),
+    "DotnetServiceRole": set(),
+    "DecompilerServiceRole": {"nemesis_decompiler"},
+    "HousekeepingRole": {"nemesis_housekeeping", "nemesis_dapr"},
+    "AlertingRole": {"nemesis_alerting"},
+    "AgentsRole": {"nemesis_agents", "nemesis_api", "nemesis_dapr"},
+    "HasuraRole": {"nemesis_hasura"},
+    "LitellmRole": {"nemesis_litellm"},
+    "PhoenixRole": {"nemesis_phoenix"},
+    "BootstrapRole": {"${DbMasterUsername}"},
+}
+
+
+def db_users(resource):
+    out = []
+    for policy in resource["Properties"].get("Policies", []):
+        for stmt in policy["PolicyDocument"]["Statement"]:
+            actions = stmt["Action"] if isinstance(stmt["Action"], list) else [stmt["Action"]]
+            if not any(a.startswith("rds-db:") or a == "*" for a in actions):
+                continue
+            resources = stmt["Resource"] if isinstance(stmt["Resource"], list) else [stmt["Resource"]]
+            out += [r[len(DBUSER):] if r.startswith(DBUSER) else r for r in resources]
+    return out
+
+
+roles = {name: r for name, r in cfn["Resources"].items() if r["Type"] == "AWS::IAM::Role"}
+check("cfn: the template's IAM roles are the expected ones", set(roles) == set(WANT_DB_USERS))
+for name, want in WANT_DB_USERS.items():
+    got = db_users(roles[name]) if name in roles else None
+    check(f"cfn: {name} may connect only as {sorted(want) or 'no database user'}",
+          got is not None and set(got) == want and len(got) == len(want))
+check("cfn: no role may connect as the owner, nemesis",
+      not any("nemesis" in db_users(r) for r in roles.values()))
+# The chart gives each database client's pod the user its IAM role allows
+CHART_USER = {"WebApiRole": ("web-api", "nemesis_web"), "FileEnrichmentRole": ("file-enrichment", "nemesis_enrichment"),
+              "DocumentConversionRole": ("document-conversion", "nemesis_conversion"),
+              "DecompilerServiceRole": ("decompiler-service", "nemesis_decompiler"),
+              "HousekeepingRole": ("housekeeping", "nemesis_housekeeping"), "AlertingRole": ("alerting", "nemesis_alerting"),
+              "AgentsRole": ("agents", "nemesis_agents")}
+all_objs = docs("eks-all.yaml")
+for role, (app, user) in CHART_USER.items():
+    check(f"cfn/chart: {app}'s POSTGRES_USER ({user}) is one its role may connect as",
+          env(all_objs, app).get("POSTGRES_USER") == user and user in WANT_DB_USERS[role])
+store_ids = set(find(all_objs, "Component", "statestore")["scopes"])
+dapr_roles = {r for r, users in WANT_DB_USERS.items() if "nemesis_dapr" in users}
+check("cfn/chart: exactly the roles of the state store's sidecars may connect as nemesis_dapr",
+      dapr_roles == {"FileEnrichmentRole", "DocumentConversionRole", "HousekeepingRole", "AgentsRole"}
+      and store_ids == {"file-enrichment", "document-conversion", "housekeeping", "agents"})
 
 if failures:
     print(f"{failures} check(s) failed")

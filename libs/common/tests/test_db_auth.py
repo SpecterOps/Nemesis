@@ -2,9 +2,12 @@
 for every new connection. AWS and PostgreSQL are mocked."""
 
 import asyncio
+import subprocess
+import sys
 from unittest.mock import AsyncMock, MagicMock
 
 import botocore.session
+import psycopg
 import pytest
 from common import db, db_auth
 from common.auth.scoped import scoped_connection_str
@@ -67,11 +70,11 @@ def test_password_is_the_default(monkeypatch):
     assert db_auth.async_password("postgresql://nemesis:pw@postgres/enrichment") is None
 
 
-def test_the_dapr_state_table_follows_the_mode(monkeypatch):
-    assert db_auth.dapr_state_table() == "dapr_state"
+def test_the_dapr_state_table_is_in_daprs_schema(monkeypatch):
+    assert db_auth.dapr_state_table() == "dapr.dapr_state"
 
 
-def test_on_rds_the_dapr_state_table_is_in_daprs_schema(rds):
+def test_on_rds_the_dapr_state_table_is_the_same(rds):
     assert db_auth.dapr_state_table() == "dapr.dapr_state"
 
 
@@ -200,7 +203,7 @@ def test_without_a_web_identity_no_token_is_made(rds, monkeypatch):
 
 def test_psycopg_connect_adds_a_token_per_connection(rds, tokens, monkeypatch, clock):
     connect = MagicMock()
-    monkeypatch.setattr(db.psycopg, "connect", connect)
+    monkeypatch.setattr(psycopg, "connect", connect)
     url = db.get_postgres_connection_str()
     db.connect(url, autocommit=True)
     connect.assert_called_once_with(url, autocommit=True, password="token-1-for-nemesis&X-Amz-Signature=ab%2F")
@@ -209,7 +212,7 @@ def test_psycopg_connect_adds_a_token_per_connection(rds, tokens, monkeypatch, c
 def test_psycopg_connect_in_password_mode_passes_nothing_extra(monkeypatch):
     monkeypatch.delenv("POSTGRES_AUTH", raising=False)
     connect = MagicMock()
-    monkeypatch.setattr(db.psycopg, "connect", connect)
+    monkeypatch.setattr(psycopg, "connect", connect)
     db.connect("postgresql://nemesis:pw@postgres/enrichment")
     connect.assert_called_once_with("postgresql://nemesis:pw@postgres/enrichment")
 
@@ -217,7 +220,7 @@ def test_psycopg_connect_in_password_mode_passes_nothing_extra(monkeypatch):
 @pytest.mark.asyncio
 async def test_async_psycopg_connect_adds_a_token(rds, tokens, monkeypatch):
     connect = AsyncMock()
-    monkeypatch.setattr(db.psycopg.AsyncConnection, "connect", connect)
+    monkeypatch.setattr(psycopg.AsyncConnection, "connect", connect)
     url = scoped_connection_str(db.get_postgres_connection_str(), None)
     await db.aconnect(url, autocommit=True)
     connect.assert_awaited_once_with(url, autocommit=True, password="token-1-for-nemesis_api&X-Amz-Signature=ab%2F")
@@ -320,3 +323,10 @@ def test_the_error_text_never_carries_values():
     assert "AWS_ROLE_ARN" in db_auth.safe_error_text(AwsAuthError("AWS_ROLE_ARN is not set"))
     error = ClientError({"Error": {"Code": "AccessDenied", "Message": "user arn:..."}}, "AssumeRoleWithWebIdentity")
     assert db_auth.safe_error_text(error) == "ClientError (AccessDenied)"
+
+
+def test_common_db_imports_without_psycopg():
+    """Images of services that only use asyncpg carry no libpq: importing common.db must not load psycopg."""
+    code = "import sys; sys.modules['psycopg'] = None; import common.db"
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr

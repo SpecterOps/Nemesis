@@ -24,6 +24,8 @@ with patch("common.storage.StorageMinio", MagicMock()):
 
 DSN = os.getenv("NEMESIS_TEST_POSTGRES_DSN")
 pytestmark = pytest.mark.skipif(not DSN, reason="NEMESIS_TEST_POSTGRES_DSN not set")
+# The service's own login role for the code under test (NEMESIS_TEST_POSTGRES_SERVICE_DSN); the owner's when not given
+SERVICE_DSN = os.getenv("NEMESIS_TEST_POSTGRES_SERVICE_DSN") or DSN
 
 PROJECT_ID = uuid.UUID("5b0d6a5e-3f1c-4b8e-9a51-0c1e2f3a4b5c")
 PROJECT_NAME = "chromium-upsert-test"
@@ -32,11 +34,17 @@ SOURCE = "host://ws01"
 
 @pytest_asyncio.fixture
 async def conn():
-    c = await asyncpg.connect(DSN)
-    await c.execute(
-        "TRUNCATE chromium.logins, chromium.cookies, chromium.state_keys, chromium.chrome_keys RESTART IDENTITY CASCADE"
-    )
-    await c.execute("INSERT INTO projects (id, name) VALUES ($1, $2) ON CONFLICT DO NOTHING", PROJECT_ID, PROJECT_NAME)
+    owner = await asyncpg.connect(DSN)
+    try:
+        await owner.execute(
+            "TRUNCATE chromium.logins, chromium.cookies, chromium.state_keys, chromium.chrome_keys RESTART IDENTITY CASCADE"
+        )
+        await owner.execute(
+            "INSERT INTO projects (id, name) VALUES ($1, $2) ON CONFLICT DO NOTHING", PROJECT_ID, PROJECT_NAME
+        )
+    finally:
+        await owner.close()
+    c = await asyncpg.connect(SERVICE_DSN)
     yield c
     await c.close()
 

@@ -114,8 +114,8 @@ _GLOBAL = (
     "symbol_stores",
     # Dapr's own tables. dapr_state holds workflow state, which does contain project data: it is declared as a store
     # (STORES, workflow state), found by the project's ID in its keys.
-    "dapr_state",
-    "dapr_metadata",
+    "dapr.dapr_state",
+    "dapr.dapr_metadata",
     "auth.roles",
     "auth.role_permissions",
     "auth.groups",

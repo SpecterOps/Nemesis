@@ -15,10 +15,9 @@ control plane (dapr-system) and are never dialed by it. The sidecar API ports (3
 {{- $llm := .Values.llm.enabled }}
 {{- $daprInternal := int $np.dapr.internalGrpcPort }}
 {{- $daprMetrics := int $np.dapr.metricsPort }}
-{{- /* Every Dapr-enabled workload, and the subset whose sidecars load the state store (pgbouncer clients) */ -}}
+{{- /* Every Dapr-enabled workload */ -}}
 {{- $daprApps := list "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "alerting" "housekeeping" "gotenberg" }}
 {{- if $llm }}{{ $daprApps = append $daprApps "agents" }}{{ end }}
-{{- $stateApps := without $daprApps "gotenberg" }}
 {{- $s3Clients := list "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "housekeeping" }}
 {{- if $llm }}{{ $s3Clients = append $s3Clients "agents" }}{{ end }}
 {{- $bundledStore := eq .Values.storage.backend "seaweedfs" }}
@@ -31,8 +30,12 @@ control plane (dapr-system) and are never dialed by it. The sidecar API ports (3
 {{- $rds := include "nemesis.rds" . }}
 {{- /* IAM roles (nemesis.awsWorkloads): their pods reach the STS endpoint, and with RDS the database clients reach it */ -}}
 {{- $awsPods := include "nemesis.awsWorkloads" . | fromJsonArray }}
-{{- /* With RDS every workload with a role is a database client (the apps' Dapr sidecars load the state store) */ -}}
-{{- $dbClients := ternary $awsPods (list) (not (not $rds)) }}
+{{- /* The workloads that log in to the database: as their own role, or (their Dapr sidecars that load the state store)
+as nemesis_dapr. titus-scanner, dotnet-service and gotenberg never do */ -}}
+{{- $dbClients := include "nemesis.dbClients" . | fromJsonArray }}
+{{- /* The bundled database's clients through PgBouncer: all but LiteLLM and Phoenix, which reach their own databases
+on PostgreSQL directly */ -}}
+{{- $pgbouncerClients := without $dbClients "litellm" "phoenix" }}
 {{- /* Dapr service invocation: callee -> callers (each app also reaches its own replicas for workflow actors) */ -}}
 {{- $invoke := include "nemesis.daprInvokeCallers" . | fromJson }}
 
@@ -52,7 +55,7 @@ control plane (dapr-system) and are never dialed by it. The sidecar API ports (3
 {{- if not $rds }}
 {{- $matrix = concat $matrix (list
   (dict "name" "pgbouncer" "rules" (list
-    (dict "from" (append $stateApps "hasura") "ports" (list $v.pgbouncer.port))))
+    (dict "from" $pgbouncerClients "ports" (list $v.pgbouncer.port))))
   (dict "name" "postgres" "rules" (list
     (dict "from" $pgDirect "ports" (list 5432))))) }}
 {{- end }}
@@ -280,7 +283,7 @@ spec:
         - protocol: TCP
           port: 443
     {{- end }}
-    {{- if has $app $dbClients }}
+    {{- if and $rds (has $app $dbClients) }}
     # The RDS instance (its DB subnet group)
     - to:
         {{- range $v.postgres.rds.cidrs }}

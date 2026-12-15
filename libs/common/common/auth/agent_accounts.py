@@ -8,7 +8,7 @@ act with that account's role in every project it reaches. So:
 - the agents service refuses to save a definition naming an account that has active tokens (409);
 - at its start, the agents service revokes the active tokens of every such account.
 
-The checks run as the database owner (web-api's account routes and the agents service already connect as it), under
+The checks run with the services' own roles (web-api's nemesis_web, the agents service's nemesis_agents), under
 one advisory lock, so a token can't be created for an account while a definition naming it is being saved.
 """
 

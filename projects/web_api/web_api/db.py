@@ -5,8 +5,9 @@ Two pools, for two kinds of work:
 - user_db(): what a request handler uses for the caller's data. Its connections log in as `nemesis_api`
   and see only the rows of the caller's projects (common.auth.scoped); a query made without naming a caller sees
   nothing.
-- get_db_pool(): the database owner, which sees everything. Only for the service's own work, where there is no
-  caller's data to protect: accounts and sessions, startup, health checks, cleanup, the container monitor.
+- get_db_pool(): web-api's own role (nemesis_web), which sees every row of what it is granted. Only for the
+  service's own work, where there is no caller's data to protect: accounts and sessions, startup, health checks,
+  cleanup, the container monitor.
 """
 
 from collections.abc import Callable
@@ -43,14 +44,19 @@ def get_db_pool() -> ConnectionPool[Connection[TupleRow]]:
 def _get_scoped_pool() -> ConnectionPool[Connection[TupleRow]]:
     global _scoped_pool
     if _scoped_pool is None:
-        password = None  # with RDS IAM authentication nemesis_api logs in with a token (common.db_auth)
-        if not rds_iam_enabled():
-            password = get_settings().nemesis_api_db_password
-            if not password:
-                raise RuntimeError("NEMESIS_API_DB_PASSWORD is not set: web-api can't read data for its callers")
-        conninfo = scoped_connection_str(get_postgres_connection_str(), password)
-        _scoped_pool = ConnectionPool(conninfo, kwargs=pool_kwargs(conninfo), min_size=1, max_size=5)
+        _scoped_pool = _new_scoped_pool()
     return _scoped_pool
+
+
+def _new_scoped_pool() -> ConnectionPool[Connection[TupleRow]]:
+    """The pool of nemesis_api (see user_db)."""
+    password = None  # with RDS IAM authentication nemesis_api logs in with a token (common.db_auth)
+    if not rds_iam_enabled():
+        password = get_settings().nemesis_api_db_password
+        if not password:
+            raise RuntimeError("NEMESIS_API_DB_PASSWORD is not set: web-api can't read data for its callers")
+    conninfo = scoped_connection_str(get_postgres_connection_str(), password)
+    return ConnectionPool(conninfo, kwargs=pool_kwargs(conninfo), min_size=1, max_size=5)
 
 
 def user_db() -> ScopedPool:

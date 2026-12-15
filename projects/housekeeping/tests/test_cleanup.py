@@ -246,22 +246,16 @@ async def test_cancelling_workflows_asks_every_service_then_clears_the_dapr_stat
         "agents",
     ]
     assert all(c[1:] == (PROJECT_ID,) for c in services.calls)
-    (_, args) = next(e for e in conn.executed if e[0].startswith("DELETE FROM dapr_state"))
+    (_, args) = next(e for e in conn.executed if e[0].startswith("DELETE FROM dapr.dapr_state WHERE"))
     assert args == (f"%{PROJECT_ID}%",)
 
 
 @pytest.mark.asyncio
-async def test_on_rds_the_state_is_cleared_and_checked_in_daprs_own_schema(conn, settings, monkeypatch):
-    # Dapr writes to dapr.dapr_state there; an unqualified name would be another (or no) table
-    monkeypatch.setattr(hk, "dapr_state_table", lambda: "dapr.dapr_state")
-    Services(monkeypatch)
-    await hk.step_cancel_workflows(PROJECT_ID)
-    assert conn.sql("DELETE FROM dapr.dapr_state WHERE")
-    assert not conn.sql("DELETE FROM dapr_state")
+async def test_the_state_is_checked_in_daprs_own_schema(conn, settings, monkeypatch):
+    # Dapr writes to dapr.dapr_state; an unqualified name would be another (or no) table
     conn.fetchval_results = {"FROM dapr.dapr_state WHERE": True}
     assert await hk.dapr_state_rows(PROJECT_ID)
-    conn.fetchval_results = {"FROM dapr_state": True}
-    assert not await hk.dapr_state_rows(PROJECT_ID)
+    assert conn.sql("SELECT EXISTS (SELECT 1 FROM dapr.dapr_state WHERE key LIKE $1)")
 
 
 @pytest.mark.asyncio
@@ -269,7 +263,7 @@ async def test_workflows_left_keep_the_step_open(conn, settings, monkeypatch):
     Services(monkeypatch, {"file-enrichment": ExpungeResult(workflows=2)})
     with pytest.raises(hk.WorkflowsRemain):
         await hk.step_cancel_workflows(PROJECT_ID)
-    assert not conn.sql("DELETE FROM dapr_state")
+    assert not conn.sql("DELETE FROM dapr.dapr_state")
 
 
 @pytest.mark.asyncio
@@ -381,7 +375,7 @@ async def test_verification_lists_every_table_and_store_with_something_left(conn
     Services(monkeypatch, {"agents": ExpungeResult(scratch=True)})
     monkeypatch.setattr(hk, "_management", AsyncMock(return_value=FakeQueues([QueueInfo("dlq-q", 1, 0)], {"dlq-q": 1})))
     storage.project_has_objects.return_value = True
-    conn.fetchval_results = {"FROM findings WHERE": True, "FROM dapr_state": True}
+    conn.fetchval_results = {"FROM findings WHERE": True, "FROM dapr.dapr_state": True}
     left = await hk.stores_with_data(PROJECT_ID)
     assert left == ["findings", "objects", "workflow_state", "queues", "scratch"]
     with pytest.raises(hk.DataRemains):

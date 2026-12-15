@@ -1,7 +1,7 @@
 """The hooks only the built-in agents use (plan §13), registered by name when this module is imported, and the Pydantic
 classes their outputs are (through `x-nemesis-output-type` in their seeds' output_schema).
 
-Each keeps what the agent it replaces wrote (Phase 1: direct writes as the database owner, not through Hasura or MCP;
+Each keeps what the agent it replaces wrote (Phase 1: direct writes as the service's own role, not through Hasura or MCP;
 Phase 3 moves them to MCP tools):
 
 - `finding-validator`: builder `finding_triage` (the finding's summary, or the consensus of the file's other findings

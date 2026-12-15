@@ -13,7 +13,8 @@ through the egress proxy, which allows only the destinations you list.
 Services on `internal` reach each other on any port, but nothing off the host, including DNS. Most internal
 services require credentials (database, broker and S3 passwords, the Dapr API token). The Dapr sidecars and the
 Scheduler accept only mTLS connections from each other, with certificates from Dapr's Sentry (see
-[Dapr sidecar identities](#dapr-sidecar-identities)). SeaweedFS serves only S3, which needs keys (see
+[Dapr sidecar identities](#dapr-sidecar-identities)). Each component logs in to PostgreSQL as its own role and holds
+only that role's password; only the `postgres` container has the owner's (see [Database roles](database_roles.md)). SeaweedFS serves only S3, which needs keys (see
 [Object store identities](#object-store-identities)), and its metrics on the network. The apps' own HTTP ports
 (web-api, file-enrichment and the others) don't require credentials yet.
 
@@ -237,9 +238,13 @@ narrowly:
   regional STS endpoint (`sts.<region>.amazonaws.com`, which the STS interface endpoint's private DNS answers) and the
   database's endpoint (`postgres.rds.host`). Every other external name is still refused.
 - **NetworkPolicies**: the pods with a role may reach the STS endpoint's addresses (`aws.stsEndpointCidrs`) on 443;
-  the database's clients (the services and their Dapr sidecars, Hasura, LiteLLM, Phoenix and the `db-init` Job) may
-  reach the database's subnets (`postgres.rds.cidrs`) on its port. The Dapr-only services (titus-scanner,
-  dotnet-service) reach the database for their sidecar's state store. Nothing broader is opened.
+  the database's clients (the services that log in to it and their Dapr sidecars, Hasura, LiteLLM, Phoenix and the
+  `db-init` Job) may reach the database's subnets (`postgres.rds.cidrs`) on its port. titus-scanner and dotnet-service
+  never log in to the database (their sidecars don't load the state store) and don't reach it. Nothing broader is
+  opened.
+- **IAM**: each pod's role may log in (`rds-db:connect`) only as its own database user ([Database roles](database_roles.md)),
+  plus `nemesis_api` for web-api and agents and `nemesis_dapr` for the pods whose sidecar loads the state store. Only
+  `db-init`'s role may log in as the master user; none as the owner, `nemesis`.
 - **Proxy**: `NO_PROXY` adds the STS endpoint, so a service with `HTTPS_PROXY` (alerting, LiteLLM) gets its credentials
   directly. S3 still goes through the `storage` role.
 - **TLS**: the database requires TLS (`rds.force_ssl`) and every client verifies its certificate against the RDS

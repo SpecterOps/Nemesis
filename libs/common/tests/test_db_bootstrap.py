@@ -12,12 +12,14 @@ set: postgresql://master:pw@host:port/postgres of a non-superuser that stands in
 """
 
 import os
+import re
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 from common import db_bootstrap as boot
 from common.settings import SettingsError, load_settings
+from test_database_roles_postgres import database_role_problems
 
 REPO = Path(__file__).resolve().parents[3]
 SQL_DIR = REPO / "infra/postgres"
@@ -42,27 +44,41 @@ def settings() -> boot.BootstrapSettings:
 
 
 @pytest.mark.skipif(not SQL_DIR.is_dir(), reason="not in a Nemesis checkout")
-def test_the_schema_loses_only_its_create_database_statements():
+def test_the_schema_and_seed_are_run_as_they_are():
     schema, seed = boot.read_schema(SQL_DIR)
-    original = (SQL_DIR / "01-schema.sql").read_text()
-    assert "CREATE DATABASE phoenix;" in original and "CREATE DATABASE litellm;" in original
-    assert "CREATE DATABASE" not in schema
-    assert len(original.splitlines()) == len(schema.splitlines())  # each statement became an empty line
-    assert "CREATE TABLE IF NOT EXISTS files_enriched" in schema and seed == (SQL_DIR / "02-seed.sql").read_text()
+    assert schema == (SQL_DIR / "01-schema.sql").read_text() and "CREATE TABLE IF NOT EXISTS files_enriched" in schema
+    assert seed == (SQL_DIR / "02-seed.sql").read_text()
+
+
+@pytest.mark.skipif(not SQL_DIR.is_dir(), reason="not in a Nemesis checkout")
+def test_the_llm_databases_have_their_scripts():
+    for db, owner in boot.LLM_DATABASES.items():
+        script = boot.read_llm_database_sql(SQL_DIR, db)
+        assert script.startswith("--") and f"SET ROLE {owner};" in script and script.rstrip().endswith("RESET ROLE;")
+        assert "TO nemesis_agents;" in script
 
 
 @pytest.mark.skipif(not SQL_DIR.is_dir(), reason="not in a Nemesis checkout")
 def test_the_helm_copies_are_the_same_files():
     helm = REPO / "k8s/helm/nemesis/files"
-    for name in ("01-schema.sql", "02-seed.sql"):
-        assert (helm / name).read_bytes() == (SQL_DIR / name).read_bytes()
+    names = sorted(f.name for f in SQL_DIR.iterdir() if f.is_file())
+    assert {"01-schema.sql", "02-seed.sql", "03-bundled.sh", "04-api-password.sh"} <= set(names)
+    for name in names:
+        assert (helm / name).read_bytes() == (SQL_DIR / name).read_bytes(), name
+    configmap = (REPO / "k8s/helm/nemesis/templates/configmap-postgres-init.yaml").read_text()
+    assert sorted(re.findall(r'\.Files\.Get "files/([^"]+)"', configmap)) == names
 
 
-def test_a_create_database_it_cannot_take_out_is_refused(tmp_path):
+def test_a_create_database_is_refused(tmp_path):
     (tmp_path / "01-schema.sql").write_text("CREATE TABLE t (id int); CREATE DATABASE other;\n")
     (tmp_path / "02-seed.sql").write_text("")
     with pytest.raises(boot.BootstrapError, match="CREATE DATABASE"):
         boot.read_schema(tmp_path)
+
+
+def test_a_missing_llm_database_script_is_named(tmp_path):
+    with pytest.raises(boot.BootstrapError, match=r"BOOTSTRAP_SQL_DIR has no litellm-database\.sql\.in"):
+        boot.read_llm_database_sql(tmp_path, "litellm")
 
 
 def test_missing_sql_files_are_named(tmp_path):
@@ -153,6 +169,54 @@ def test_a_step_runs_as_the_owner_and_is_recorded_with_it():
     assert "Identifier('nemesis')" in joined and "01-schema" in conn.done
 
 
+def test_the_roles_log_in_with_iam_and_the_owner_not_at_all():
+    conn = FakeConn()
+    conn.execute = _answering(conn, rds_iam=True)
+    boot.ensure_roles(conn, "master")
+    joined = "\n".join(conn.statements)
+    for role in boot.RUNTIME_ROLES:
+        assert f"SQL('CREATE ROLE '), Identifier('{role}'), SQL(' '), SQL('LOGIN')" in joined
+    assert "SQL('CREATE ROLE '), Identifier('nemesis'), SQL(' '), SQL('NOLOGIN')" in joined
+    assert "SQL('REVOKE rds_iam FROM '), Identifier('nemesis')" in joined
+    assert "nemesis_exporter" not in joined and "nemesis_pgbouncer" not in joined  # the bundled server's only
+    grants = [s for s in conn.statements if s.startswith("Composed([SQL('GRANT '), Identifier('nemesis")]
+    assert any("Identifier('nemesis_dapr'), SQL(' TO '), Identifier('nemesis')" in g for g in grants)
+    assert any("Identifier('nemesis_hasura'), SQL(' TO '), Identifier('nemesis')" in g for g in grants)
+    assert any("Identifier('nemesis_litellm'), SQL(' TO '), Identifier('master')" in g for g in grants)
+
+
+def test_without_rds_iam_nothing_is_granted_it():
+    conn = FakeConn()
+    conn.execute = _answering(conn, rds_iam=False)
+    boot.ensure_roles(conn, "nemesis")
+    assert not any("rds_iam TO" in s or "rds_iam FROM" in s for s in conn.statements)
+    assert not any("Identifier('master')" in s for s in conn.statements)
+
+
+def test_each_llm_database_is_its_products_and_open_to_the_agents_only():
+    conn = FakeConn()
+    boot.ensure_databases(conn, {"enrichment": "nemesis", **boot.LLM_DATABASES})
+    joined = "\n".join(conn.statements)
+    assert "Identifier('litellm'), SQL(' OWNER '), Identifier('nemesis_litellm')" in joined
+    assert "Identifier('phoenix'), SQL(' OWNER '), Identifier('nemesis_phoenix')" in joined
+    revoked = [s for s in conn.statements if "REVOKE ALL ON DATABASE" in s]
+    assert len(revoked) == 2 and not any("enrichment" in s for s in revoked)  # 01-schema.sql closes enrichment
+
+
+def _answering(conn, *, rds_iam):
+    """conn.execute, answering whether rds_iam exists (and that no other role does)."""
+    record = FakeConn.execute.__get__(conn)
+
+    def execute(query, params=()):
+        result = record(query, params)
+        text = query.decode() if isinstance(query, bytes) else str(query)
+        if "rolname = 'rds_iam'" in text:
+            result.fetchone.return_value = (1,) if rds_iam else None
+        return result
+
+    return execute
+
+
 # --- against a real PostgreSQL ---
 
 BOOTSTRAP_DSN = os.getenv("NEMESIS_TEST_POSTGRES_BOOTSTRAP_DSN")
@@ -174,26 +238,16 @@ def test_the_bootstrap_converges_on_a_real_server(env, monkeypatch):
     assert boot.bootstrap(s, connect, str(dsn["user"])) is True
     assert boot.bootstrap(s, connect, str(dsn["user"])) is True  # a rerun changes nothing and still succeeds
     with psycopg.connect(BOOTSTRAP_DSN, dbname="enrichment") as conn:
-        owners = conn.execute(
-            "SELECT DISTINCT pg_get_userbyid(c.relowner) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
-            "WHERE n.nspname IN ('public', 'auth', 'alerting', 'chromium', 'dpapi') AND c.relkind IN ('r', 'v', 'S') "
-            "AND c.relname NOT LIKE 'pg_stat_statements%'"
-        ).fetchall()
-        assert owners == [("nemesis",)]
-        assert conn.execute("SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = 'dapr'").fetchone() == (
-            "nemesis_dapr",
-        )
-        # Project expunge: the owner reads and deletes Dapr's real state rows, and the unused public copies are gone
-        assert conn.execute(
-            "SELECT has_table_privilege('nemesis', 'dapr.dapr_state', 'SELECT'), "
-            "has_table_privilege('nemesis', 'dapr.dapr_state', 'DELETE'), "
-            "has_table_privilege('nemesis', 'dapr.dapr_state', 'INSERT'), "
-            "has_table_privilege('nemesis', 'dapr.dapr_metadata', 'SELECT'), "
-            "to_regclass('public.dapr_state') IS NULL, to_regclass('public.dapr_metadata') IS NULL"
-        ).fetchone() == (True, True, False, False, True, True)
         assert conn.execute("SELECT step FROM nemesis_bootstrap.steps ORDER BY step").fetchall() == [
             ("01-schema",),
             ("02-seed",),
         ]
-        dbs = dict(conn.execute("SELECT datname, pg_get_userbyid(datdba) FROM pg_database").fetchall())
-        assert {dbs[d] for d in ("enrichment", "phoenix", "litellm")} == {"nemesis"}
+        assert conn.execute(
+            "SELECT to_regclass('public.dapr_state'), to_regclass('dapr.dapr_state') IS NOT NULL, "
+            "pg_get_userbyid(relowner) FROM pg_class WHERE oid = 'dapr.dapr_metadata'::regclass"
+        ).fetchone() == (None, True, "nemesis_dapr")
+    # Every role holds what docs/database_roles.md says, as on the bundled server (but for its own roles)
+    problems = database_role_problems(
+        lambda database: psycopg.connect(BOOTSTRAP_DSN, dbname=database, autocommit=True), bundled=False
+    )
+    assert problems == []

@@ -25,6 +25,8 @@ from common.transforms_store import (
 
 URL = os.getenv("NEMESIS_TEST_POSTGRES_URL")
 pytestmark = pytest.mark.skipif(not URL, reason="NEMESIS_TEST_POSTGRES_URL not set")
+# The service's own login role for the code under test (NEMESIS_TEST_POSTGRES_SERVICE_DSN); the owner's when not given
+SERVICE_DSN = os.getenv("NEMESIS_TEST_POSTGRES_SERVICE_DSN") or URL
 PROJECT_ID = uuid.UUID("7a1d0c4e-0000-4000-8000-00000000f001")
 PROJECT_NAME = "transforms-store-test"
 
@@ -67,7 +69,7 @@ class Twin:
 
 
 async def _asyncpg_store(object_id, module, items):
-    conn = await asyncpg.connect(URL)
+    conn = await asyncpg.connect(SERVICE_DSN)
     try:
         async with conn.transaction():
             return await replace_module_transforms(conn, object_id, module, items)
@@ -76,7 +78,7 @@ async def _asyncpg_store(object_id, module, items):
 
 
 async def _asyncpg_cleanup(storage, ids):
-    pool = await asyncpg.create_pool(URL, min_size=1, max_size=2)
+    pool = await asyncpg.create_pool(SERVICE_DSN, min_size=1, max_size=2)
     try:
         await delete_unused_transform_files(pool, storage, ids, PROJECT_ID)
     finally:
@@ -85,14 +87,14 @@ async def _asyncpg_cleanup(storage, ids):
 
 async def _psycopg_store(object_id, module, items):
     def run():
-        with psycopg.connect(URL) as conn:  # one transaction, committed when the block ends
+        with psycopg.connect(SERVICE_DSN) as conn:  # one transaction, committed when the block ends
             return replace_module_transforms_psycopg(conn, object_id, module, items)
 
     return await asyncio.to_thread(run)
 
 
 async def _psycopg_cleanup(storage, ids):
-    await delete_unused_transform_files_psycopg(lambda: psycopg.connect(URL), storage, ids, PROJECT_ID)
+    await delete_unused_transform_files_psycopg(lambda: psycopg.connect(SERVICE_DSN), storage, ids, PROJECT_ID)
 
 
 TWINS = [

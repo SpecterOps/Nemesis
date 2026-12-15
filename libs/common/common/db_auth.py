@@ -1,7 +1,8 @@
 """How Nemesis's own services log in to PostgreSQL: POSTGRES_AUTH.
 
-- `password` (the default): the owner's coordinates and password come from Dapr's secret store (common.db), the
-  other roles' passwords from their own settings (NEMESIS_API_DB_PASSWORD, NEMESIS_ALERTING_DB_PASSWORD).
+- `password` (the default): the service's own login role, its coordinates and password come from Dapr's secret store
+  (common.db); the roles a service uses besides its own take their passwords from their own settings
+  (NEMESIS_API_DB_PASSWORD, NEMESIS_ALERTING_DB_PASSWORD).
 - `rds-iam` (Kubernetes on EKS with Amazon RDS): no password exists. The coordinates are plain environment variables
   (POSTGRES_HOST, POSTGRES_PORT, POSTGRES_DB, POSTGRES_USER, POSTGRES_PARAMETERS) and every new connection logs in
   with an RDS IAM authentication token for its user, signed with the pod's web identity (common.aws_auth, region
@@ -43,7 +44,7 @@ class RdsIamSettings(ServiceSettings):
     postgres_host: str
     postgres_port: Annotated[int, Field(gt=0, lt=65536)] = 5432
     postgres_db: str
-    postgres_user: str = ""  # the owner (services that log in as another role name it themselves)
+    postgres_user: str = ""  # the service's own login role (another role it uses is named by the code)
     # libpq URL parameters, e.g. sslmode=verify-full&sslrootcert=/etc/nemesis/rds-ca/bundle.pem
     postgres_parameters: str = ""
 
@@ -66,10 +67,9 @@ def rds_iam_enabled() -> bool:
 
 
 def dapr_state_table() -> str:
-    """The table Dapr's state store keeps workflow state in, as the owner role must name it. In `rds-iam` mode Dapr
-    logs in as nemesis_dapr and its tables are in that role's schema (the Helm chart's statestore component and
-    common.db_bootstrap); otherwise they are in `public`."""
-    return "dapr.dapr_state" if rds_iam_enabled() else "dapr_state"
+    """The table Dapr's state store keeps workflow state in: every sidecar logs in as nemesis_dapr, whose schema holds
+    its tables (infra/postgres/01-schema.sql; the statestore component's tablePrefix is dapr.dapr_)."""
+    return "dapr.dapr_state"
 
 
 def rds_iam_settings() -> RdsIamSettings:

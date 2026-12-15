@@ -15,10 +15,11 @@ spec:
       key: POSTGRES_STATESTORE_URL
   - name: actorStateStore
     value: "true"
+  # As nemesis_dapr (the URL's user), which may use only the dapr schema: its tables live there, not in public
   - name: tablePrefix
-    value: "dapr_"
+    value: "dapr.dapr_"
   - name: metadataTableName
-    value: "dapr_metadata"
+    value: "dapr.dapr_metadata"
   # pgx defaults to max(4, NumCPU) connections; each workflow turn is one transaction
   - name: maxConns
     value: "20"

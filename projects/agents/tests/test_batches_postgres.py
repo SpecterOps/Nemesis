@@ -18,9 +18,9 @@ from common.auth.principal import Principal
 from fastapi import Request
 from fastapi.testclient import TestClient
 from pg_support import (
-    DSN,
     PROJECT_A,
     PROJECT_B,
+    SERVICE_DSN,
     add_finding,
     add_user,
     close_project,
@@ -30,6 +30,8 @@ from pg_support import (
     principal,
     reset,
     settings,
+    setup,
+    sql,
     store_definition,
 )
 from psycopg.types.json import Jsonb
@@ -61,6 +63,7 @@ def who(
     )
 
 
+@setup
 async def add_file(
     conn,
     project_id: UUID,
@@ -113,7 +116,7 @@ async def world(monkeypatch):
         findings_b = [await add_finding(conn, files_b[0], category="credential", severity=9)]
         cfg = settings()
         monkeypatch.setattr(agents_main, "_connect", connect)
-        monkeypatch.setattr(agents_main, "get_postgres_connection_str", lambda: DSN)
+        monkeypatch.setattr(agents_main, "get_postgres_connection_str", lambda: SERVICE_DSN)
         monkeypatch.setattr(
             agents_main,
             "runtime",
@@ -524,7 +527,8 @@ async def test_batch_runs_stay_under_max_concurrent_runs(world):
 async def test_a_batch_of_a_thousand_does_not_starve_triage(world):
     """Priority orders the claim: a triggered run queued after a full batch is claimed first, of the same agent and
     of another agent."""
-    await world.conn.execute(
+    await sql(
+        world.conn,
         "INSERT INTO files_enriched (object_id, agent_id, source, project_id, timestamp, path, file_name, "
         "extension, size, magic_type, mime_type, is_plaintext, is_container, hashes) "
         "SELECT gen_random_uuid(), 'agent', 'agents-test-bulk', %s, now(), '/bulk/' || i, 'f' || i, '.bin', 1, "

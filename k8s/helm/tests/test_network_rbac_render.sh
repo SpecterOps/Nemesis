@@ -144,7 +144,8 @@ expected = [
     ("phoenix", TRAEFIK, 6006),
     # data stores
     ("pgbouncer", "web-api", 5432), ("pgbouncer", "file-enrichment", 5432), ("pgbouncer", "hasura", 5432),
-    ("pgbouncer", "titus-scanner", 5432), ("pgbouncer", "agents", 5432), ("pgbouncer", "housekeeping", 5432),
+    ("pgbouncer", "document-conversion", 5432), ("pgbouncer", "decompiler-service", 5432),
+    ("pgbouncer", "alerting", 5432), ("pgbouncer", "agents", 5432), ("pgbouncer", "housekeeping", 5432),
     ("postgres", "pgbouncer", 5432), ("postgres", "litellm", 5432), ("postgres", "phoenix", 5432),
     ("postgres", "postgres-exporter", 5432), ("postgres", "agents", 5432),
     ("rabbitmq", "file-enrichment", 5672), ("rabbitmq", "web-api", 5672), ("rabbitmq", "dotnet-service", 5672),
@@ -182,6 +183,9 @@ forbidden = [
     ("prometheus", TRAEFIK, 9090), ("tempo", TRAEFIK, 3200), ("tempo", "file-enrichment", 3200),
     ("alloy", "grafana", 12345),
     ("pgbouncer", "gotenberg", 5432), ("rabbitmq", "gotenberg", 5672),
+    # titus-scanner and dotnet-service never log in to the database (their sidecars don't load the state store)
+    ("pgbouncer", "titus-scanner", 5432), ("pgbouncer", "dotnet-service", 5432),
+    ("postgres", "web-api", 5432), ("postgres", "hasura", 5432),
     ("seaweedfs", "gotenberg", 8333), ("seaweedfs", "loki", 8333), ("seaweedfs", "web-api", 9333), ("seaweedfs", "web-api", 8080),
     ("seaweedfs", "web-api", 8888), ("hasura", "file-enrichment", 8080), ("hasura", "gotenberg", 8080),
     ("hasura", "agents", 8080), ("hasura", "alerting", 8080), ("hasura", "web-api", 8080),

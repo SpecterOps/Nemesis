@@ -310,8 +310,10 @@ endpoint's addresses, the VPC resolver and the RDS certificate bundle. The stack
 - **An STS interface endpoint** with private DNS (reused if the VPC has one), so pods get credentials inside the VPC.
 - **One IAM role per ServiceAccount**, trusting only `system:serviceaccount:nemesis:<name>`: S3 actions as the
   bundled store's per-service identities (titus-scanner only reads; housekeeping only lists and deletes), and
-  `rds-db:connect` only for the database users the service logs in as. A separate role, which only the `db-init`
-  ServiceAccount may assume, logs in as the master user.
+  `rds-db:connect` only for the service's own database user ([Database roles](database_roles.md)), plus `nemesis_api`
+  for web-api and agents and `nemesis_dapr` for the pods whose Dapr sidecar loads the state store (file-enrichment,
+  document-conversion, housekeeping, agents). titus-scanner and dotnet-service get none. No role may log in as the
+  owner, `nemesis`; a separate role, which only the `db-init` ServiceAccount may assume, logs in as the master user.
 
 Settings (environment variables): `MANAGED_DATA_STACK`, `MANAGED_DATA_BUCKET` (default
 `<cluster>-files-<account>-<region>`), `MANAGED_DATA_SUBNET_IDS` (default: the subnets tagged
@@ -323,13 +325,16 @@ Settings (environment variables): `MANAGED_DATA_STACK`, `MANAGED_DATA_BUCKET` (d
 With `storage.s3.auth: iam` and `postgres.mode: rds` (both set by the overlay):
 
 - SeaweedFS, PostgreSQL, PgBouncer and postgres-exporter aren't deployed. No Secret holds an S3 key or a database
-  password; the Dapr state store logs in with IAM as `nemesis_dapr` (its tables in the schema `dapr`).
+  password. Each pod logs in with IAM as its own role (`POSTGRES_USER`; Hasura's token writer as `nemesis_hasura`,
+  LiteLLM as `nemesis_litellm`, Phoenix as `nemesis_phoenix`, the agents' Phoenix URL as `nemesis_agents`), never as
+  the owner. The Dapr state store logs in as `nemesis_dapr` (its tables in the schema `dapr`, as with the bundled
+  database).
 - `db-init`, a Job run before every install and upgrade (a Helm hook), creates the roles, the databases and the schema,
   idempotently, as the master user, which logs in with IAM like every other role (it has no password). The services
   are only created once it succeeded, so none starts against a database without its schema. Its egress policy is a
   hook too, so it is in place before the Job's first run.
-- Housekeeping's project expunge deletes and checks workflow state in `dapr.dapr_state`, the table Dapr writes to in
-  this mode; the bootstrap lets `nemesis` read and delete its rows, and drops the unused copies in `public`.
+- Housekeeping's project expunge deletes and checks workflow state in `dapr.dapr_state`, the table Dapr writes to (in
+  every mode); the bootstrap lets housekeeping's role read and delete its rows.
 - Hasura reads its connection URL, with a fresh token, from a file a sidecar rewrites every 10 minutes (Hasura's
   dynamic secrets); LiteLLM and Phoenix use their own IAM token support.
 - The internal resolver forwards exactly two names to the VPC resolver: the regional STS endpoint and the database's

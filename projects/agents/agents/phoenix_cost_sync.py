@@ -80,88 +80,22 @@ def extract_model_pricing(model_info: dict, model_name: str = "default") -> dict
 
 
 async def insert_phoenix_model_pricing(database_url: str, model_name: str, pricing: dict) -> bool:
-    """
-    Insert model and pricing data directly into Phoenix PostgreSQL database.
-
-    Args:
-        database_url: PostgreSQL connection string
-        model_name: Name of the model
-        pricing: Dictionary containing pricing information
-
-    Returns:
-        True if successful, False otherwise
-    """
+    """Record MODEL_NAME's prices per prompt and completion token in Phoenix's database at DATABASE_URL (the model is
+    created when missing, its prices replaced). The service's role may only call nemesis.set_model_pricing there,
+    which writes Phoenix's generative_models and token_prices as their owner (infra/postgres/phoenix-database.sql.in).
+    True when it was recorded."""
     conn = None
     try:
-        # Connect to Phoenix database
         # With RDS IAM authentication the URL names no password: the token is made for the user it names
         conn = await asyncpg_connect(database_url)
-
-        # Start a transaction
-        async with conn.transaction():
-            # First check if model already exists
-            existing_model = await conn.fetchrow(
-                """
-                SELECT id FROM generative_models
-                WHERE name = $1 AND deleted_at IS NULL
-                """,
-                model_name,
-            )
-
-            if existing_model:
-                model_id = existing_model["id"]
-                logger.info(f"Model '{model_name}' already exists with ID {model_id}, updating pricing")
-
-                # Delete existing token prices for this model
-                await conn.execute("DELETE FROM token_prices WHERE model_id = $1", model_id)
-            else:
-                # Insert new model into generative_models table
-                model_id = await conn.fetchval(
-                    """
-                    INSERT INTO generative_models
-                    (name, name_pattern, provider, is_built_in, created_at, updated_at)
-                    VALUES ($1, $2, $3, $4, NOW(), NOW())
-                    RETURNING id
-                    """,
-                    model_name,  # name
-                    model_name,  # name_pattern (same as name for exact match)
-                    "litellm",  # provider (required field, cannot be NULL)
-                    False,  # is_built_in
-                )
-                logger.info(f"Created new model '{model_name}' with ID {model_id}")
-
-            # Insert token prices for input tokens
-            await conn.execute(
-                """
-                INSERT INTO token_prices
-                (model_id, token_type, is_prompt, base_rate, customization)
-                VALUES ($1, $2, $3, $4, $5)
-                """,
-                model_id,
-                "input",  # token_type
-                True,  # is_prompt
-                pricing["input_cost_per_token"],  # base_rate (cost per token)
-                None,  # customization (no customization)
-            )
-
-            # Insert token prices for output tokens
-            await conn.execute(
-                """
-                INSERT INTO token_prices
-                (model_id, token_type, is_prompt, base_rate, customization)
-                VALUES ($1, $2, $3, $4, $5)
-                """,
-                model_id,
-                "output",  # token_type
-                False,  # is_prompt
-                pricing["output_cost_per_token"],  # base_rate (cost per token)
-                None,  # customization (no customization)
-            )
-
-            logger.info("Inserted token prices", model_id=model_id)
-
+        model_id = await conn.fetchval(
+            "SELECT nemesis.set_model_pricing($1, $2, $3)",
+            model_name,
+            float(pricing["input_cost_per_token"]),
+            float(pricing["output_cost_per_token"]),
+        )
+        logger.info("Recorded the model's token prices in Phoenix", model_name=model_name, model_id=model_id)
         return True
-
     except Exception:
         logger.exception(message="Failed to insert model pricing into Phoenix database")
         return False

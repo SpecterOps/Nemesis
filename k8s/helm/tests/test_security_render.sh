@@ -20,7 +20,12 @@ render "$TMP/explicit.yaml" --set credentials.litellm.adminPassword=custom --set
 render "$TMP/legacy.yaml" --set llm.litellm.env.litellmAdminPassword=legacy
 render "$TMP/hosted.yaml" --set ingress.host=nemesis.example
 # Credentials with every character that breaks YAML quoting or URL parsing
-render "$TMP/quoted.yaml" --set-string 'credentials.postgres.password=pa"ss w@rd:/#%?&+\\' \
+QUOTED_PG='pa"ss w@rd:/#%?&+\\'
+QUOTED_DB=()
+for role in api alerting web enrichment conversion decompiler housekeeping agents hasura litellm phoenix dapr exporter pgbouncer; do
+  QUOTED_DB+=(--set-string "credentials.${role}DbPassword=${QUOTED_PG}")
+done
+render "$TMP/quoted.yaml" --set-string "credentials.postgres.password=${QUOTED_PG}" "${QUOTED_DB[@]}" \
   --set-string 'credentials.rabbitmq.password=r@bbit:/#%"+ x'
 
 python3 - "$TMP" "$(cd "$CHART/../../.." && pwd)" <<'EOF'
@@ -151,7 +156,11 @@ check("other sidecars still mount the secrets file", web_ann.get("dapr.io/volume
 for component in ("nemesis-secret-store", "statestore"):
     scopes = set(find(default, "Component", component).get("scopes") or [])
     check(f"{component} is scoped and excludes gotenberg", scopes and "gotenberg" not in scopes)
-    check(f"{component} keeps every other Dapr app", scopes == dapr_apps - {"gotenberg"})
+check("nemesis-secret-store keeps every other Dapr app",
+      set(find(default, "Component", "nemesis-secret-store")["scopes"]) == dapr_apps - {"gotenberg"})
+check("statestore is loaded only by the apps that run workflows or keep state (as in Compose)",
+      set(find(default, "Component", "statestore")["scopes"]) == {"file-enrichment", "document-conversion", "housekeeping",
+                                                                  "agents"})
 
 # --- The operations tools behind the operations sign-in (web-api decides; forwardAuth) ---
 
@@ -356,11 +365,14 @@ ini = find(default, "ConfigMap", "pgbouncer-config")["data"]["pgbouncer.ini"]
 check("pgbouncer uses SCRAM", "auth_type = scram-sha-256" in ini)
 check("pgbouncer handles asyncpg prepared statements in transaction mode", "max_prepared_statements = 200" in ini)
 check("pgbouncer config holds no password", "Qwerty" not in ini and "password" not in ini.lower())
-check("other roles resolve through auth_user", "auth_user=" in ini)
+check("other roles resolve through auth_user nemesis_pgbouncer and pgbouncer.user_lookup",
+      "auth_user=nemesis_pgbouncer" in ini and "auth_query = SELECT * FROM pgbouncer.user_lookup($1)" in ini)
 quoted = docs("quoted.yaml")
 PG_PW = 'pa"ss w@rd:/#%?&+\\'
 RMQ_PW = 'r@bbit:/#%"+ x'
-check("userlist escapes double quotes", find(quoted, "Secret", "pgbouncer-userlist")["stringData"]["userlist.txt"].strip().endswith('"' + PG_PW.replace('"', '""') + '"'))
+check("userlist escapes double quotes",
+      find(quoted, "Secret", "pgbouncer-userlist")["stringData"]["userlist.txt"].strip()
+      == '"nemesis_pgbouncer" "' + PG_PW.replace('"', '""') + '"')
 
 
 def url_password(url):

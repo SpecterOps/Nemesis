@@ -233,7 +233,9 @@ PgBouncer sits between all services (including Dapr sidecars) and PostgreSQL, mu
 - **Max client connections:** 500 (configurable in `values.yaml`)
 - **Default pool size:** 20 real PostgreSQL connections
 
-All services connect to `pgbouncer:5432` instead of `postgres:5432`. The `postgres` service remains unchanged and is only accessed by PgBouncer directly.
+All services connect to `pgbouncer:5432` instead of `postgres:5432`. The `postgres` service remains unchanged and is only accessed by PgBouncer directly (and by LiteLLM, Phoenix and postgres-exporter, for their own databases and statistics).
+
+Every component logs in as its own database role, with its own password (`credentials.*DbPassword`, generated on install), never as the owner `nemesis`, whose password only the `postgres` pod gets: see [Database roles](database_roles.md). PgBouncer itself holds one password, its `auth_user`'s (`nemesis_pgbouncer`, the only entry in its `userlist.txt`), and looks up the other roles' through `auth_query = SELECT * FROM pgbouncer.user_lookup($1)`, run in the main database (`auth_dbname`); with `llm.enabled` it also serves the `litellm` database, for the agents' spend totals. Each Dapr app's sidecar mounts its own secrets file (`nemesis-dapr-secrets-<app>`) with its app's role only; the state store logs in as `nemesis_dapr`, its tables in the schema `dapr`, and only the sidecars of file-enrichment, document-conversion, housekeeping and agents load it.
 
 With `postgres.mode: rds` (EKS, [AWS Managed Services](eks.md#optional-aws-managed-services)) neither PostgreSQL nor
 PgBouncer is deployed: the services and their sidecars connect straight to RDS with IAM tokens, each with its own pool.
@@ -463,7 +465,7 @@ Update queue names in the `autoscaling.*` section of `values.yaml` if names diff
 
 If you see `FATAL: sorry, too many clients already` in PostgreSQL logs:
 
-1. Check PgBouncer stats: `kubectl exec deployment/pgbouncer -n nemesis -- env PGPASSWORD="$(kubectl get secret nemesis-secrets -n nemesis -o jsonpath='{.data.POSTGRES_PASSWORD}' | base64 -d)" psql -U nemesis -h 127.0.0.1 -p 5432 pgbouncer -c "SHOW POOLS;"`
+1. Check PgBouncer stats (as its `stats_users` member, `nemesis_pgbouncer`): `kubectl exec deployment/pgbouncer -n nemesis -- env PGPASSWORD="$(kubectl get secret nemesis-secrets -n nemesis -o jsonpath='{.data.NEMESIS_PGBOUNCER_DB_PASSWORD}' | base64 -d)" psql -U nemesis_pgbouncer -h 127.0.0.1 -p 5432 pgbouncer -c "SHOW POOLS;"`
 2. Check PostgreSQL connections: `kubectl exec deployment/postgres -n nemesis -- psql -U nemesis -d enrichment -c "SELECT count(*) FROM pg_stat_activity;"`
 3. Check per-service pool stats: port-forward to file-enrichment and hit `/system/pool-stats`
 4. Tune PgBouncer: increase `pgbouncer.defaultPoolSize` in `values.yaml` (adds more real PostgreSQL connections)

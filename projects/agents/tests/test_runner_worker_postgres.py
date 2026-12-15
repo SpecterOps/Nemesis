@@ -14,10 +14,10 @@ from agents.hooks import HookContext
 from agents.runner import Runner
 from agents.worker import Worker
 from pg_support import (
-    DSN,
     EVERYTHING,
     PROJECT_A,
     PROJECT_B,
+    SERVICE_DSN,
     add_account,
     add_role,
     close_project,
@@ -187,7 +187,7 @@ async def test_a_budget_refusal_ends_the_run_budget_exceeded_and_pauses_the_agen
     run_id = await queue_run(world.conn, defn, world.alice, project_id=PROJECT_A, object_id=world.file_a)
     llm, seen = litellm_model(lambda n: httpx.Response(429, json=BUDGET_BODY))
     cfg_settings = settings()
-    ctx = HookContext(connect=connect, conninfo=DSN or "", storage=object(), settings=cfg_settings)
+    ctx = HookContext(connect=connect, conninfo=SERVICE_DSN or "", storage=object(), settings=cfg_settings)
     runner = Runner(connect, cfg_settings, FakeKeys(), ctx, model_factory=lambda k, n, m: llm)
     await run_to_end(worker_for(runner))
     status, attempt, kind, *_ = await row(world.conn, run_id)
@@ -200,7 +200,7 @@ async def test_cost_reported_by_litellm_reaches_the_spend_ledger(world, reads):
     defn = await store_definition(world.conn, definition("summ", **FILE_AGENT))
     run_id = await queue_run(world.conn, defn, world.alice, project_id=PROJECT_A, object_id=world.file_a)
     cfg_settings = settings()
-    ctx = HookContext(connect=connect, conninfo=DSN or "", storage=object(), settings=cfg_settings)
+    ctx = HookContext(connect=connect, conninfo=SERVICE_DSN or "", storage=object(), settings=cfg_settings)
 
     def factory(key, name, meter):
         llm, _ = litellm_model(lambda n: completion("ok", cost=0.125), meter=meter)

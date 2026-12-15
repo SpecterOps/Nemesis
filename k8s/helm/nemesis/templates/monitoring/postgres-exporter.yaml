@@ -31,8 +31,9 @@ spec:
             - containerPort: 9187
               name: metrics
           env:
+            # As nemesis_exporter (statistics only), never the owner
             - name: DATA_SOURCE_NAME
-              value: {{ include "nemesis.postgresUrl" (dict "context" . "host" "postgres" "database" .Values.postgres.database "parameters" true) | quote }}
+              value: {{ include "nemesis.postgresUrl" (dict "context" . "name" "EXPORTER" "host" "postgres" "database" .Values.postgres.database "parameters" true) | quote }}
           readinessProbe:
             httpGet:
               path: /metrics

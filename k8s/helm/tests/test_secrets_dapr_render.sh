@@ -73,8 +73,15 @@ secrets = find(full, "Secret", "nemesis-secrets")["stringData"]
 # --- #2: no public default credentials; generated ones are long and consistent everywhere ---
 for default in ("Qwerty12345", "pass456", "admin123"):
     check(f"no {default} anywhere in the rendered chart", default not in text)
-GENERATED = ("POSTGRES_PASSWORD", "RABBITMQ_PASSWORD", "S3_SECRET_KEY", "NEMESIS_API_DB_PASSWORD",
-             "NEMESIS_ALERTING_DB_PASSWORD", "NEMESIS_SECRETS_KEY", "RABBITMQ_UI_TOKEN_KEY")
+# Each component's own database role (docs/database_roles.md), by the NAME of NEMESIS_<NAME>_DB_PASSWORD
+DB_ROLES = {"WEB": "nemesis_web", "API": "nemesis_api", "ENRICHMENT": "nemesis_enrichment",
+            "CONVERSION": "nemesis_conversion", "DECOMPILER": "nemesis_decompiler", "HOUSEKEEPING": "nemesis_housekeeping",
+            "AGENTS": "nemesis_agents", "ALERTING": "nemesis_alerting", "HASURA": "nemesis_hasura",
+            "LITELLM": "nemesis_litellm", "PHOENIX": "nemesis_phoenix", "DAPR": "nemesis_dapr",
+            "EXPORTER": "nemesis_exporter", "PGBOUNCER": "nemesis_pgbouncer"}
+DB_PASSWORDS = tuple(f"NEMESIS_{n}_DB_PASSWORD" for n in DB_ROLES)
+GENERATED = ("POSTGRES_PASSWORD", "RABBITMQ_PASSWORD", "S3_SECRET_KEY", "NEMESIS_SECRETS_KEY", "RABBITMQ_UI_TOKEN_KEY",
+             *DB_PASSWORDS)
 for name in GENERATED:
     check(f"{name} is generated (48 random characters)", len(secrets[name]) == 48 and secrets[name].isalnum())
 check("generated credentials differ from each other", len({secrets[n] for n in GENERATED}) == len(GENERATED))
@@ -93,18 +100,61 @@ check("no agents app token without the LLM services",
 full2 = find(docs("full2.yaml"), "Secret", "nemesis-secrets")["stringData"]
 check("each render without an installed release generates new values", full2["POSTGRES_PASSWORD"] != secrets["POSTGRES_PASSWORD"])
 
-dapr_file = json.loads(find(full, "Secret", "nemesis-dapr-secrets")["stringData"]["secrets.json"])
-check("Dapr secrets file has the same Postgres password", dapr_file["POSTGRES_PASSWORD"] == secrets["POSTGRES_PASSWORD"])
-check("Dapr secrets file has the same RabbitMQ password", dapr_file["RABBITMQ_PASSWORD"] == secrets["RABBITMQ_PASSWORD"])
-check("Dapr secrets file drops what no app reads through Dapr (the S3 keys are in each app's environment)",
-      not {"NEMESIS_API_DB_PASSWORD", "NEMESIS_ALERTING_DB_PASSWORD", "S3_ACCESS_KEY", "S3_SECRET_KEY"} & set(dapr_file)
-      and not any(k.startswith("S3_") for k in dapr_file))
-check("state store URL carries the generated password",
-      unquote(urlsplit(dapr_file["POSTGRES_STATESTORE_URL"]).password) == secrets["POSTGRES_PASSWORD"])
+# Each Dapr app's own secrets file: its own role, and nemesis_dapr's URL only where its sidecar loads the state store
+APP_DB_ROLE = {"web-api": "WEB", "file-enrichment": "ENRICHMENT", "document-conversion": "CONVERSION",
+               "decompiler-service": "DECOMPILER", "housekeeping": "HOUSEKEEPING", "agents": "AGENTS"}
+SECRET_APPS = {"web-api", "file-enrichment", "document-conversion", "titus-scanner", "dotnet-service",
+               "decompiler-service", "alerting", "housekeeping", "agents"}
+STATE_APPS = {"file-enrichment", "document-conversion", "housekeeping", "agents"}
+check("no shared Dapr secrets file any more",
+      not [d for d in full if d["kind"] == "Secret" and d["metadata"]["name"] == "nemesis-dapr-secrets"])
+dapr_files = {d["metadata"]["name"][len("nemesis-dapr-secrets-"):]: json.loads(d["stringData"]["secrets.json"])
+              for d in full if d["kind"] == "Secret" and d["metadata"]["name"].startswith("nemesis-dapr-secrets-")}
+check("one Dapr secrets file per Dapr app but gotenberg", set(dapr_files) == SECRET_APPS)
+for app, dapr_file in dapr_files.items():
+    role = APP_DB_ROLE.get(app)
+    check(f"{app}'s Dapr secrets file has the RabbitMQ password",
+          dapr_file["RABBITMQ_PASSWORD"] == secrets["RABBITMQ_PASSWORD"])
+    if role:
+        check(f"{app}'s Dapr secrets file has its own role and password ({DB_ROLES[role]})",
+              dapr_file.get("POSTGRES_USER") == DB_ROLES[role]
+              and dapr_file.get("POSTGRES_PASSWORD") == secrets[f"NEMESIS_{role}_DB_PASSWORD"])
+    else:
+        check(f"{app}'s Dapr secrets file has no database login", "POSTGRES_USER" not in dapr_file
+              and "POSTGRES_PASSWORD" not in dapr_file)
+    if app in STATE_APPS:
+        url = urlsplit(dapr_file.get("POSTGRES_STATESTORE_URL", ""))
+        check(f"{app}'s state store URL logs in as nemesis_dapr with its generated password",
+              (url.username, unquote(url.password or "")) == ("nemesis_dapr", secrets["NEMESIS_DAPR_DB_PASSWORD"]))
+    else:
+        check(f"{app}'s sidecar gets no state store URL", "POSTGRES_STATESTORE_URL" not in dapr_file)
+    own = {secrets[f"NEMESIS_{role}_DB_PASSWORD"]} if role else set()
+    if app in STATE_APPS:
+        own.add(secrets["NEMESIS_DAPR_DB_PASSWORD"])
+    others = {secrets[n] for n in DB_PASSWORDS} - own | {secrets["POSTGRES_PASSWORD"]}
+    blob = json.dumps(dapr_file)
+    check(f"{app}'s Dapr secrets file holds no other role's password, nor the owner's",
+          not any(pw in blob for pw in others))
+    check(f"{app}'s Dapr secrets file drops what no app reads through Dapr (Hasura's admin secret, S3 keys, other passwords)",
+          not {"HASURA_ADMIN_SECRET", "NEMESIS_API_DB_PASSWORD", "NEMESIS_ALERTING_DB_PASSWORD"} & set(dapr_file)
+          and not any(k.startswith("S3_") for k in dapr_file))
+for d in pods(full):
+    vols = {v["name"]: v for v in d["spec"]["template"]["spec"].get("volumes", [])}
+    if "dapr-secrets" in vols:
+        app = d["metadata"]["name"]
+        check(f"{app} mounts only its own Dapr secrets file",
+              vols["dapr-secrets"].get("secret", {}).get("secretName") == f"nemesis-dapr-secrets-{app}")
 check("RabbitMQ connection string carries the generated password",
       unquote(urlsplit(secrets["RABBITMQ_CONNECTION_STRING"]).password) == secrets["RABBITMQ_PASSWORD"])
 userlist = find(full, "Secret", "pgbouncer-userlist")["stringData"]["userlist.txt"]
-check("pgbouncer userlist has the generated password", f'"{secrets["POSTGRES_PASSWORD"]}"' in userlist)
+check("pgbouncer's userlist holds only its auth_user, nemesis_pgbouncer, with its generated password",
+      userlist.strip() == f'"nemesis_pgbouncer" "{secrets["NEMESIS_PGBOUNCER_DB_PASSWORD"]}"')
+ini = find(full, "ConfigMap", "pgbouncer-config")["data"]["pgbouncer.ini"]
+check("pgbouncer looks the other roles up as nemesis_pgbouncer through pgbouncer.user_lookup, with no admin user",
+      "auth_user=nemesis_pgbouncer" in ini and "auth_query = SELECT * FROM pgbouncer.user_lookup($1)" in ini
+      and "admin_users" not in ini and "auth_user=nemesis\n" not in ini)
+check("pgbouncer serves LiteLLM's database (the agents' spend totals), looking roles up in the main database",
+      "litellm = host=postgres port=5432 auth_user=nemesis_pgbouncer" in ini and "auth_dbname = enrichment" in ini)
 
 
 def env_of(objs, kind, name, container):
@@ -118,8 +168,62 @@ def from_secret(env, name, secret="nemesis-secrets", key=None):
 
 
 pg_env = env_of(full, "Deployment", "postgres", "postgres")
-check("postgres gets NEMESIS_API_DB_PASSWORD from the secret", from_secret(pg_env, "NEMESIS_API_DB_PASSWORD"))
-check("postgres gets NEMESIS_ALERTING_DB_PASSWORD from the secret", from_secret(pg_env, "NEMESIS_ALERTING_DB_PASSWORD"))
+for name in DB_PASSWORDS:
+    check(f"postgres gets {name} from the secret", from_secret(pg_env, name))
+check("postgres gets the owner's credentials", from_secret(pg_env, "POSTGRES_PASSWORD") and from_secret(pg_env, "POSTGRES_USER"))
+
+# No pod but postgres holds the owner's password, or more than its own role's
+OWN_ENV_PASSWORDS = {"web-api": {"NEMESIS_WEB_DB_PASSWORD", "NEMESIS_API_DB_PASSWORD"},
+                     "file-enrichment": {"NEMESIS_ENRICHMENT_DB_PASSWORD"},
+                     "document-conversion": {"NEMESIS_CONVERSION_DB_PASSWORD"},
+                     "decompiler-service": {"NEMESIS_DECOMPILER_DB_PASSWORD"},
+                     "housekeeping": {"NEMESIS_HOUSEKEEPING_DB_PASSWORD"},
+                     "agents": {"NEMESIS_AGENTS_DB_PASSWORD", "NEMESIS_API_DB_PASSWORD"},
+                     "alerting": {"NEMESIS_ALERTING_DB_PASSWORD"}}
+for d in pods(full):
+    name = d["metadata"]["name"]
+    if name == "postgres":
+        continue
+    spec = d["spec"]["template"]["spec"]
+    keys = {e["valueFrom"]["secretKeyRef"]["key"] for c in spec["containers"] + spec.get("initContainers", [])
+            for e in c.get("env", []) if e.get("valueFrom", {}).get("secretKeyRef", {}).get("name") == "nemesis-secrets"}
+    text_env = json.dumps([c.get("env", []) for c in spec["containers"] + spec.get("initContainers", [])])
+    check(f"{name} gets no owner credentials", not {"POSTGRES_PASSWORD", "POSTGRES_USER"} & keys
+          and secrets["POSTGRES_PASSWORD"] not in text_env)
+    check(f"{name} gets only its own database password(s)",
+          {k for k in keys if k in DB_PASSWORDS} <= OWN_ENV_PASSWORDS.get(name, set()))
+for app, role in APP_DB_ROLE.items():
+    e = env_of(full, "Deployment", app, app)
+    check(f"{app} logs in as {DB_ROLES[role]} with its own password",
+          e.get("POSTGRES_USER", {}).get("value") == DB_ROLES[role]
+          and from_secret(e, "POSTGRES_PASSWORD", key=f"NEMESIS_{role}_DB_PASSWORD"))
+
+
+def url_user(objs, kind, name, container, var):
+    value = env_of(objs, kind, name, container)[var]["value"]
+    u = urlsplit(value)
+    return u.username, unquote(u.password or "")
+
+
+check("hasura's URL logs in as nemesis_hasura",
+      (urlsplit(secrets["HASURA_DATABASE_URL"]).username, unquote(urlsplit(secrets["HASURA_DATABASE_URL"]).password))
+      == ("nemesis_hasura", secrets["NEMESIS_HASURA_DB_PASSWORD"]))
+check("litellm logs in as nemesis_litellm",
+      url_user(full, "Deployment", "litellm", "litellm", "DATABASE_URL") == ("nemesis_litellm", secrets["NEMESIS_LITELLM_DB_PASSWORD"]))
+check("phoenix logs in as nemesis_phoenix",
+      url_user(full, "Deployment", "phoenix", "phoenix", "PHOENIX_SQL_DATABASE_URL")
+      == ("nemesis_phoenix", secrets["NEMESIS_PHOENIX_DB_PASSWORD"]))
+check("agents reach Phoenix's database as nemesis_agents",
+      url_user(full, "Deployment", "agents", "agents", "PHOENIX_SQL_DATABASE_URL")
+      == ("nemesis_agents", secrets["NEMESIS_AGENTS_DB_PASSWORD"]))
+check("postgres-exporter logs in as nemesis_exporter",
+      url_user(full, "Deployment", "postgres-exporter", "postgres-exporter", "DATA_SOURCE_NAME")
+      == ("nemesis_exporter", secrets["NEMESIS_EXPORTER_DB_PASSWORD"]))
+store = find(full, "Component", "statestore")
+store_meta = {m["name"]: m.get("value") for m in store["spec"]["metadata"]}
+check("the state store's tables are in schema dapr, loaded only by the sidecars that need it",
+      (store_meta.get("tablePrefix"), store_meta.get("metadataTableName")) == ("dapr.dapr_", "dapr.dapr_metadata")
+      and set(store["scopes"]) == STATE_APPS)
 alerting_env = env_of(full, "Deployment", "alerting", "alerting")
 check("alerting gets NEMESIS_ALERTING_DB_PASSWORD from the secret, and not the owner's credentials",
       from_secret(alerting_env, "NEMESIS_ALERTING_DB_PASSWORD")

@@ -251,7 +251,9 @@ Resources:
   # ---------------------------------------------------------------- IAM roles (IRSA)
   # One role per ServiceAccount, each trusting only system:serviceaccount:<Namespace>:<name> on the cluster's OIDC
   # provider. Object actions on the bucket's objects as the bundled store's identities (infra/seaweedfs/entrypoint.sh);
-  # rds-db:connect only for the database users the service (or its Dapr sidecar, nemesis_dapr) logs in as.
+  # rds-db:connect only for the database user the service logs in as (its own role: docs/database_roles.md), plus
+  # nemesis_api for web-api and agents and nemesis_dapr for the pods whose Dapr sidecar loads the state store
+  # (file-enrichment, document-conversion, housekeeping, agents). No role but db-init's may log in as the owner, nemesis.
   # web-api: Uploads, downloads and deletes files; lists the bucket to delete all files
   WebApiRole:
     Type: AWS::IAM::Role
@@ -290,9 +292,8 @@ Resources:
               - Effect: Allow
                 Action: rds-db:connect
                 Resource:
-                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis"
+                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_web"
                   - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_api"
-                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_dapr"
 
   # file-enrichment: Reads and writes files
   FileEnrichmentRole:
@@ -332,7 +333,7 @@ Resources:
               - Effect: Allow
                 Action: rds-db:connect
                 Resource:
-                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis"
+                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_enrichment"
                   - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_dapr"
 
   # document-conversion: Reads and writes files
@@ -373,10 +374,10 @@ Resources:
               - Effect: Allow
                 Action: rds-db:connect
                 Resource:
-                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis"
+                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_conversion"
                   - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_dapr"
 
-  # titus-scanner: Reads files; the database only through its Dapr sidecar
+  # titus-scanner: Reads files; never the database
   TitusScannerRole:
     Type: AWS::IAM::Role
     Properties:
@@ -407,12 +408,8 @@ Resources:
               - Effect: Allow
                 Action: s3:ListBucket
                 Resource: !Sub "arn:${AWS::Partition}:s3:::${FilesBucket}"
-              - Effect: Allow
-                Action: rds-db:connect
-                Resource:
-                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_dapr"
 
-  # dotnet-service: Reads and writes files; the database only through its Dapr sidecar
+  # dotnet-service: Reads and writes files; never the database
   DotnetServiceRole:
     Type: AWS::IAM::Role
     Properties:
@@ -447,10 +444,6 @@ Resources:
               - Effect: Allow
                 Action: s3:ListBucket
                 Resource: !Sub "arn:${AWS::Partition}:s3:::${FilesBucket}"
-              - Effect: Allow
-                Action: rds-db:connect
-                Resource:
-                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_dapr"
 
   # decompiler-service: Reads and writes files
   DecompilerServiceRole:
@@ -490,8 +483,7 @@ Resources:
               - Effect: Allow
                 Action: rds-db:connect
                 Resource:
-                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis"
-                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_dapr"
+                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_decompiler"
 
   # housekeeping: Lists and deletes expired files, never reads them
   HousekeepingRole:
@@ -527,7 +519,7 @@ Resources:
               - Effect: Allow
                 Action: rds-db:connect
                 Resource:
-                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis"
+                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_housekeeping"
                   - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_dapr"
 
   # alerting: No files; its own database user
@@ -557,7 +549,6 @@ Resources:
                 Action: rds-db:connect
                 Resource:
                   - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_alerting"
-                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_dapr"
 
   # agents: Reads and writes files
   AgentsRole:
@@ -597,7 +588,7 @@ Resources:
               - Effect: Allow
                 Action: rds-db:connect
                 Resource:
-                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis"
+                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_agents"
                   - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_api"
                   - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_dapr"
 
@@ -627,7 +618,7 @@ Resources:
               - Effect: Allow
                 Action: rds-db:connect
                 Resource:
-                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis"
+                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_hasura"
 
   # litellm: No files: its database only
   LitellmRole:
@@ -655,7 +646,7 @@ Resources:
               - Effect: Allow
                 Action: rds-db:connect
                 Resource:
-                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis"
+                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_litellm"
 
   # phoenix: No files: its database only
   PhoenixRole:
@@ -683,7 +674,7 @@ Resources:
               - Effect: Allow
                 Action: rds-db:connect
                 Resource:
-                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis"
+                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_phoenix"
 
   # db-init: the schema bootstrap Job, the only one that may log in as the master user
   BootstrapRole:

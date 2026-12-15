@@ -5,7 +5,7 @@
   account, a placeholder its input kind doesn't fill, a UI-defined agent naming a built-in agent's hook).
 - `effective_write_policy` applies the untrusted-read rule (plan §9), as web-api will for the agent's tool calls.
 - `effective_limits` and `effective_budget` fill what a definition leaves out from the settings (RuntimeSettings).
-- The storage functions read and write the table with the database owner's connection, as the rest of the service
+- The storage functions read and write the table with the service's own connection, as the rest of the service
   does. They expect an autocommit connection; each write runs in its own transaction (a savepoint inside the
   caller's).
 - Built-in definitions are seeded from `builtin/*.yaml` (`load_seed_files`, `seed_builtins`): a built-in row nobody

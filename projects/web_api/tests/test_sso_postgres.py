@@ -12,6 +12,8 @@ from web_api.auth import sso
 from web_api.auth.passwords import hash_password
 
 OWNER_URL = os.environ.get("NEMESIS_TEST_POSTGRES_URL")
+# web-api's own role (nemesis_web) when NEMESIS_TEST_POSTGRES_SERVICE_DSN names it, else the owner
+SERVICE_URL = os.environ.get("NEMESIS_TEST_POSTGRES_SERVICE_DSN") or OWNER_URL
 
 pytestmark = pytest.mark.skipif(not OWNER_URL, reason="set NEMESIS_TEST_POSTGRES_URL to run")
 
@@ -27,7 +29,7 @@ CONFIG = sso.SsoConfig(
 
 @pytest.fixture
 def db():
-    conn = psycopg.connect(OWNER_URL, autocommit=True)
+    conn = psycopg.connect(SERVICE_URL, autocommit=True)
     tag = uuid.uuid4().hex[:8]
 
     def account(name: str, email: str | None, *, pending: bool = False, password: bool = False, **columns) -> uuid.UUID:
@@ -112,7 +114,7 @@ def test_the_bootstrap_administrator_leaves_a_waiting_account_of_its_name_alone(
     from web_api.auth import service
 
     waiting = account("root", f"root-{tag}@example.test", pending=True)
-    with psycopg.connect(OWNER_URL) as conn:
+    with psycopg.connect(SERVICE_URL) as conn:
         service.ensure_bootstrap_admin(conn, f"ROOT-{tag}", "a long enough password")
     assert row(waiting) == (None, True, False)
 
@@ -136,7 +138,7 @@ def test_a_local_account_moved_to_single_sign_on_keeps_nothing_of_its_old_ways_i
     email = f"lee-{tag}@example.test"
     local = account("lee", email, password=True)
     admin = MagicMock(user_id=uuid.uuid4(), permissions=frozenset({"users:Manage", "tokens:Manage"}), credential_id="x")
-    with psycopg.connect(OWNER_URL) as conn:
+    with psycopg.connect(SERVICE_URL) as conn:
         conn.execute(
             "INSERT INTO auth.sessions (token_sha256, user_id, expires_at) VALUES (%s, %s, now() + interval '1 hour')",
             (f"s-{tag}", local),

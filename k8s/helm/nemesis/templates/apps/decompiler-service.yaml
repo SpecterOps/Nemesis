@@ -63,7 +63,7 @@ spec:
               value: /var/cache/decompiler/pdb
             - name: DECOMPILER_PDB_CACHE_MB
               value: {{ .Values.decompilerService.env.pdbCacheMb | quote }}
-            {{- include "nemesis.postgresEnv" . | nindent 12 }}
+            {{- include "nemesis.postgresEnv" (dict "context" . "name" "DECOMPILER") | nindent 12 }}
             {{- include "nemesis.s3Env" (dict "context" . "service" "decompiler") | nindent 12 }}
             # Symbol stores are reached only through the egress proxy (role symbols)
             {{- include "nemesis.egressProxyEnv" (dict "context" . "role" "symbols") | nindent 12 }}
@@ -86,7 +86,7 @@ spec:
               mountPath: /var/cache/decompiler/pdb
             {{- with include "nemesis.rdsCaVolumeMount" . }}{{ . | nindent 12 }}{{- end }}
       volumes:
-        {{- include "nemesis.daprSecretsVolume" . | nindent 8 }}
+        {{- include "nemesis.daprSecretsVolume" (dict "context" . "app" "decompiler-service") | nindent 8 }}
         {{- with include "nemesis.rdsCaVolume" . }}{{ . | nindent 8 }}{{- end }}
         # The PDB cache: its limit plus room for one PDB being added before eviction
         - name: pdb-cache

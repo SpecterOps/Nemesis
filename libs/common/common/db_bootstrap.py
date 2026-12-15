@@ -3,26 +3,27 @@
     python -m common.db_bootstrap
 
 The bundled PostgreSQL image runs infra/postgres/01-schema.sql and 02-seed.sql as a superuser when its volume is first
-created. RDS has no such hook and its master user is only `rds_superuser`, so this does the same as that master user,
-leaving every object owned by `nemesis` (a plain role, not a superuser):
+created (03-bundled.sh then makes what only the bundled server has). RDS has no such hook and its master user is only
+`rds_superuser`, so this does the same as that master user, leaving every object owned by `nemesis` (a plain role, not
+a superuser) and the roles with the same grants as the bundled server (docs/database_roles.md):
 
-- login roles nemesis (the owner), nemesis_api, nemesis_alerting and nemesis_dapr, each granted rds_iam (they log in
-  with IAM tokens only; none has a password);
-- database POSTGRES_DB (enrichment), and phoenix and litellm when BOOTSTRAP_LLM_DATABASES=true, owned by nemesis;
+- the login roles of the services (RUNTIME_ROLES), each granted rds_iam (they log in with IAM tokens only; none has a
+  password). nemesis owns the objects and logs in nowhere: it can't log in, and the master user acts as it. It is a
+  member of nemesis_dapr and nemesis_hasura, whose schemas 01-schema.sql makes;
+- database POSTGRES_DB (enrichment), owned by nemesis, and when BOOTSTRAP_LLM_DATABASES=true phoenix and litellm, each
+  owned by its product's role: only that role and nemesis_agents may connect, and in each <db>-database.sql.in from
+  BOOTSTRAP_SQL_DIR makes the one function nemesis_agents may call there;
 - extensions pg_trgm and pg_stat_statements (created by the master user: the owner may not create the latter);
-- schema `dapr`, owned by nemesis_dapr and its only schema (search_path), with the Dapr state tables. nemesis may
-  read and delete the state rows there (housekeeping's project expunge), nothing else; the unused copies 01-schema.sql
-  makes in `public` are dropped, so a query that names the wrong table fails instead of finding nothing;
-- 01-schema.sql and 02-seed.sql from BOOTSTRAP_SQL_DIR, run as nemesis. Their CREATE DATABASE statements (phoenix,
-  litellm) are taken out: the step above makes those databases, and only when asked.
+- 01-schema.sql and 02-seed.sql from BOOTSTRAP_SQL_DIR, run as nemesis. 01-schema.sql makes no database (on the bundled
+  server 03-bundled.sh does).
 
 Runs may overlap or be interrupted: a session advisory lock (in the `postgres` database) makes them take turns, each
 step checks what exists before acting, and the schema and seed each run in one transaction together with their record
-in the step table (nemesis_bootstrap.steps, the master user's, in the application database). A rerun after any failure finishes the job. Exit 0 only when a final query
-finds the schema in place.
+in the step table (nemesis_bootstrap.steps, the master user's, in the application database). A rerun after any failure
+finishes the job. Exit 0 only when a final query finds the schema in place.
 
-The master user logs in with an IAM token, like every other role: the bootstrap makes it a member of nemesis, which
-has rds_iam, and RDS then refuses that user's password.
+The master user logs in with an IAM token, like every other role: the bootstrap makes it a member of nemesis and of the
+LLM databases' owners, and grants it rds_iam, so RDS then refuses that user's password.
 
 Settings: BOOTSTRAP_SQL_DIR, BOOTSTRAP_USER (the master user), BOOTSTRAP_LLM_DATABASES, POSTGRES_HOST, POSTGRES_PORT,
 POSTGRES_DB, POSTGRES_PARAMETERS and AWS_REGION. No token is logged.
@@ -46,40 +47,32 @@ from pydantic import Field
 logger = get_logger(__name__)
 
 OWNER = "nemesis"
-ROLES = ("nemesis", "nemesis_api", "nemesis_alerting", "nemesis_dapr")
-DAPR_ROLE = "nemesis_dapr"
-DAPR_SCHEMA = "dapr"
-LLM_DATABASES = ("phoenix", "litellm")
+# The services' login roles (docs/database_roles.md). postgres-exporter's and PgBouncer's exist only with the bundled
+# server (infra/postgres/03-bundled.sh)
+RUNTIME_ROLES = (
+    "nemesis_web",
+    "nemesis_api",
+    "nemesis_enrichment",
+    "nemesis_conversion",
+    "nemesis_decompiler",
+    "nemesis_housekeeping",
+    "nemesis_agents",
+    "nemesis_alerting",
+    "nemesis_hasura",
+    "nemesis_litellm",
+    "nemesis_phoenix",
+    "nemesis_dapr",
+)
+# Roles owning a schema 01-schema.sql makes (dapr, hdb_catalog): nemesis is a member, to make it theirs
+SCHEMA_OWNERS = ("nemesis_dapr", "nemesis_hasura")
+# The LLM databases and their owners; nemesis_agents may connect and call one function in each
+LLM_DATABASES = {"phoenix": "nemesis_phoenix", "litellm": "nemesis_litellm"}
+LLM_CLIENT = "nemesis_agents"
 EXTENSIONS = ("pg_trgm", "pg_stat_statements")
 MAINTENANCE_DB = "postgres"
 EXPECTED_DB = "enrichment"  # 01-schema.sql names it (GRANT CONNECT ON DATABASE enrichment)
 LOCK_KEY = 0x4E454D45  # "NEME": the advisory lock every run takes in MAINTENANCE_DB
 STEPS_SCHEMA = "nemesis_bootstrap"  # the step table's, in the application database (the master user's)
-# 01-schema.sql's CREATE DATABASE statements: not allowed in a transaction, and the databases are made here
-_CREATE_DATABASE = re.compile(r"^[ \t]*CREATE DATABASE[^;]*;[ \t]*$", re.IGNORECASE | re.MULTILINE)
-# The state tables Dapr's PostgreSQL state store (v2, tablePrefix dapr_) uses, as 01-schema.sql makes them in the
-# bundled database, in nemesis_dapr's own schema
-_DAPR_TABLES = """
-CREATE TABLE IF NOT EXISTS dapr_state (
-    key TEXT PRIMARY KEY,
-    value BYTEA NOT NULL,
-    etag UUID NOT NULL DEFAULT gen_random_uuid(),
-    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
-    updated_at TIMESTAMP WITH TIME ZONE,
-    expires_at TIMESTAMP WITH TIME ZONE
-);
-CREATE INDEX IF NOT EXISTS dapr_state_expires_at_idx ON dapr_state(expires_at);
-CREATE TABLE IF NOT EXISTS dapr_metadata (
-    key TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
-ALTER TABLE dapr_state SET (
-    autovacuum_vacuum_scale_factor = 0.02,
-    autovacuum_vacuum_cost_delay = 2,
-    autovacuum_vacuum_cost_limit = 2000,
-    autovacuum_analyze_scale_factor = 0.05
-);
-"""
 # Objects whose presence (owned by nemesis) says the schema is in place
 _CHECK = """
 SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -143,14 +136,14 @@ def connector(settings: BootstrapSettings, user: str, password: Callable[[], str
 
 
 def read_schema(sql_dir: Path) -> tuple[str, str]:
-    """01-schema.sql without its CREATE DATABASE statements, and 02-seed.sql."""
+    """01-schema.sql and 02-seed.sql."""
     schema_file, seed_file = sql_dir / "01-schema.sql", sql_dir / "02-seed.sql"
     for f in (schema_file, seed_file):
         if not f.is_file():
             raise BootstrapError(f"BOOTSTRAP_SQL_DIR has no {f.name}")
-    schema = _CREATE_DATABASE.sub("", schema_file.read_text(encoding="utf-8"))
+    schema = schema_file.read_text(encoding="utf-8")
     if re.search(r"\bCREATE\s+DATABASE\b", _strip_comments(schema), re.IGNORECASE):
-        raise BootstrapError("01-schema.sql has a CREATE DATABASE statement the bootstrap can't take out")
+        raise BootstrapError("01-schema.sql makes a database: CREATE DATABASE can't run in its transaction")
     return schema, seed_file.read_text(encoding="utf-8")
 
 
@@ -159,31 +152,42 @@ def _strip_comments(text: str) -> str:
 
 
 def ensure_roles(conn: psycopg.Connection, master: str) -> None:
-    """The login roles (no password), rds_iam for each, and the master user a member of nemesis (to create what
-    nemesis owns). Idempotent."""
+    """The login roles (no password) with rds_iam; nemesis, which can't log in, a member of the schema owners; the
+    master user a member of nemesis (to create what nemesis owns) and of the LLM databases' owners. Idempotent."""
     rds_iam = _exists(conn, "SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'rds_iam'")
     if not rds_iam:
         logger.warning("No rds_iam role: not Amazon RDS, the roles can't log in with IAM tokens")
-    for role in ROLES:
+    for role in (OWNER, *RUNTIME_ROLES):
+        login = sql.SQL("NOLOGIN" if role == OWNER else "LOGIN")
         if not _exists(conn, "SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = %s", (role,)):
-            conn.execute(sql.SQL("CREATE ROLE {} LOGIN").format(sql.Identifier(role)))
+            conn.execute(sql.SQL("CREATE ROLE {} {}").format(sql.Identifier(role), login))
             logger.info("Created role", role=role)
         else:
-            conn.execute(sql.SQL("ALTER ROLE {} LOGIN").format(sql.Identifier(role)))
+            conn.execute(sql.SQL("ALTER ROLE {} {}").format(sql.Identifier(role), login))
         if rds_iam:
-            conn.execute(sql.SQL("GRANT rds_iam TO {}").format(sql.Identifier(role)))
+            grant = "REVOKE rds_iam FROM {}" if role == OWNER else "GRANT rds_iam TO {}"
+            conn.execute(sql.SQL(grant).format(sql.Identifier(role)))
+    for role in SCHEMA_OWNERS:
+        conn.execute(sql.SQL("GRANT {} TO {}").format(sql.Identifier(role), sql.Identifier(OWNER)))
     if master != OWNER:
-        conn.execute(sql.SQL("GRANT {} TO {}").format(sql.Identifier(OWNER), sql.Identifier(master)))
+        for role in (OWNER, *LLM_DATABASES.values()):
+            conn.execute(sql.SQL("GRANT {} TO {}").format(sql.Identifier(role), sql.Identifier(master)))
 
 
-def ensure_databases(conn: psycopg.Connection, databases: list[str]) -> None:
-    """DATABASES, owned by nemesis (an autocommit connection: CREATE DATABASE can't run in a transaction)."""
-    for db in databases:
+def ensure_databases(conn: psycopg.Connection, databases: dict[str, str]) -> None:
+    """DATABASES ({name: owner}; an autocommit connection: CREATE DATABASE can't run in a transaction). Only the
+    application database is open to the roles 01-schema.sql names; an LLM database only to its owner and
+    nemesis_agents."""
+    for db, owner in databases.items():
+        name, role = sql.Identifier(db), sql.Identifier(owner)
         if not _exists(conn, "SELECT 1 FROM pg_catalog.pg_database WHERE datname = %s", (db,)):
-            conn.execute(sql.SQL("CREATE DATABASE {} OWNER {}").format(sql.Identifier(db), sql.Identifier(OWNER)))
+            conn.execute(sql.SQL("CREATE DATABASE {} OWNER {}").format(name, role))
             logger.info("Created database", database=db)
         else:
-            conn.execute(sql.SQL("ALTER DATABASE {} OWNER TO {}").format(sql.Identifier(db), sql.Identifier(OWNER)))
+            conn.execute(sql.SQL("ALTER DATABASE {} OWNER TO {}").format(name, role))
+        if db in LLM_DATABASES:
+            conn.execute(sql.SQL("REVOKE ALL ON DATABASE {} FROM PUBLIC").format(name))
+            conn.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(name, sql.Identifier(LLM_CLIENT)))
 
 
 def ensure_extensions(conn: psycopg.Connection) -> None:
@@ -192,32 +196,19 @@ def ensure_extensions(conn: psycopg.Connection) -> None:
     conn.commit()
 
 
-def ensure_dapr_schema(conn: psycopg.Connection, db: str) -> None:
-    """nemesis_dapr's own schema with the state tables, the only one on its search_path; nemesis may read and delete
-    the state rows (project expunge). Idempotent."""
-    role, schema = sql.Identifier(DAPR_ROLE), sql.Identifier(DAPR_SCHEMA)
-    conn.execute(sql.SQL("GRANT {} TO CURRENT_USER").format(role))
-    conn.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {} AUTHORIZATION {}").format(schema, role))
-    conn.execute(sql.SQL("ALTER SCHEMA {} OWNER TO {}").format(schema, role))
-    conn.execute(sql.SQL("REVOKE ALL ON SCHEMA {} FROM PUBLIC").format(schema))
-    conn.execute(sql.SQL("SET LOCAL ROLE {}").format(role))
-    conn.execute(sql.SQL("SET LOCAL search_path = {}").format(schema))
-    conn.execute(_DAPR_TABLES)
-    owner = sql.Identifier(OWNER)
-    conn.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(schema, owner))
-    conn.execute(sql.SQL("GRANT SELECT, DELETE ON {} TO {}").format(sql.Identifier(DAPR_SCHEMA, "dapr_state"), owner))
-    conn.execute("RESET ROLE")
-    conn.execute(sql.SQL("ALTER ROLE {} IN DATABASE {} SET search_path = {}").format(role, sql.Identifier(db), schema))
-    conn.execute(sql.SQL("REVOKE {} FROM CURRENT_USER").format(role))
-    conn.commit()
+def read_llm_database_sql(sql_dir: Path, db: str) -> str:
+    """What is run inside LLM database DB: <db>-database.sql.in (as 03-bundled.sh runs it with the bundled server)."""
+    f = sql_dir / f"{db}-database.sql.in"
+    if not f.is_file():
+        raise BootstrapError(f"BOOTSTRAP_SQL_DIR has no {f.name}")
+    return f.read_text(encoding="utf-8")
 
 
-def drop_public_dapr_tables(conn: psycopg.Connection) -> None:
-    """01-schema.sql makes the state tables in `public` for the bundled database. Here Dapr uses the ones in its own
-    schema, so the empty copies go: an unqualified query then fails rather than passing over the real rows."""
+def ensure_llm_database(conn: psycopg.Connection, script: str) -> None:
+    """SCRIPT inside an LLM database (CONN), in one transaction: its public schema closed to others, and the one
+    function nemesis_agents may call there. Idempotent."""
     with conn.transaction():
-        conn.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(OWNER)))
-        conn.execute("DROP TABLE IF EXISTS public.dapr_state, public.dapr_metadata")
+        conn.execute(script.encode())  # several statements: without parameters psycopg sends one simple query
         conn.execute("RESET ROLE")
     conn.commit()
 
@@ -293,24 +284,25 @@ def bootstrap(settings: BootstrapSettings, connect: Connect, master: str) -> boo
     """Every step (each one skipped when done); True when the final check finds the schema."""
     if settings.postgres_db != EXPECTED_DB:
         raise BootstrapError(f"POSTGRES_DB must be {EXPECTED_DB} (01-schema.sql grants on that database by name)")
-    schema, seed = read_schema(Path(settings.bootstrap_sql_dir))
-    databases = [settings.postgres_db, *(LLM_DATABASES if settings.bootstrap_llm_databases else ())]
+    sql_dir = Path(settings.bootstrap_sql_dir)
+    schema, seed = read_schema(sql_dir)
+    databases = {settings.postgres_db: OWNER, **(LLM_DATABASES if settings.bootstrap_llm_databases else {})}
+    llm_scripts = {db: read_llm_database_sql(sql_dir, db) for db in databases if db in LLM_DATABASES}
 
     with connect(MAINTENANCE_DB, autocommit=False) as maintenance:
         with advisory_lock(maintenance):
             with connect(MAINTENANCE_DB, autocommit=True) as admin:
                 ensure_roles(admin, master)
                 ensure_databases(admin, databases)
-            for db in databases[1:]:
+            for db, script in llm_scripts.items():
                 with connect(db) as conn:
                     ensure_extensions(conn)
+                    ensure_llm_database(conn, script)
             with connect(settings.postgres_db) as conn:
                 ensure_extensions(conn)
-                ensure_dapr_schema(conn, settings.postgres_db)
                 ensure_step_table(conn)
                 run_as_owner_once(conn, "01-schema", schema)
                 run_as_owner_once(conn, "02-seed", seed)
-                drop_public_dapr_tables(conn)
                 ok = verify(conn)
     if ok:
         logger.info("The database is ready", database=settings.postgres_db)

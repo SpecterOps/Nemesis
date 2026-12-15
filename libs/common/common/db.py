@@ -14,16 +14,19 @@ import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from functools import lru_cache
-from typing import Any
-from urllib.parse import quote
+from typing import TYPE_CHECKING, Any
+from urllib.parse import quote, urlsplit, urlunsplit
 
 import asyncpg
-import psycopg
 from common.db_auth import async_password, password_kwargs, rds_iam_enabled, rds_iam_url
 from common.settings import DbPoolSettings, load_settings
 from dapr.aio.clients import DaprClient as AsyncDaprClient
 from dapr.clients import DaprClient
 from prometheus_client import Gauge, Histogram
+
+# psycopg needs libpq, which only the images of the services that use it carry: imported where it is used
+if TYPE_CHECKING:
+    import psycopg
 
 _DAPR__DAPR_SECRET_STORE_NAME = "nemesis-secret-store"
 
@@ -42,8 +45,8 @@ DB_POOL_ACQUIRE_SECONDS = Histogram(
 
 @lru_cache(maxsize=1)
 def get_postgres_connection_str(dapr_client: DaprClient | None = None) -> str:
-    """The database owner's connection string: built from Dapr's secret store, or in `rds-iam` mode from the
-    environment, without a password (connect with the helpers below)."""
+    """The connection string of the service's own login role (POSTGRES_USER): built from Dapr's secret store, or in
+    `rds-iam` mode from the environment, without a password (connect with the helpers below)."""
     if rds_iam_enabled():
         return rds_iam_url()
 
@@ -92,6 +95,17 @@ def get_postgres_connection_str(dapr_client: DaprClient | None = None) -> str:
     return output
 
 
+def with_database(url: str, database: str) -> str:
+    """URL (postgresql://user[:password]@host:port/db?parameters) naming DATABASE instead of its own: the same login,
+    server and parameters, e.g. a service's own role in the litellm database."""
+    parts = urlsplit(url)
+    if parts.scheme not in ("postgresql", "postgres") or not parts.netloc:
+        raise ValueError("Expected a postgresql://user[:password]@host connection string")
+    if not database or "/" in database:
+        raise ValueError("Expected a database name")
+    return urlunsplit(parts._replace(path="/" + quote(database, safe="")))
+
+
 async def skip_session_reset(conn: asyncpg.Connection) -> None:
     """asyncpg pool `reset` hook: hand released connections back without the default reset query.
 
@@ -108,16 +122,20 @@ async def skip_session_reset(conn: asyncpg.Connection) -> None:
 # --- connecting ---
 
 
-def connect(conninfo: str, **kwargs: Any) -> psycopg.Connection[Any]:
+def connect(conninfo: str, **kwargs: Any) -> "psycopg.Connection[Any]":
     """psycopg.connect, logged in as CONNINFO's user (in `rds-iam` mode with a token)."""
     kwargs.update(password_kwargs(conninfo))
+    import psycopg
+
     return psycopg.connect(conninfo, **kwargs)
 
 
-async def aconnect(conninfo: str, **kwargs: Any) -> psycopg.AsyncConnection[Any]:
+async def aconnect(conninfo: str, **kwargs: Any) -> "psycopg.AsyncConnection[Any]":
     """psycopg.AsyncConnection.connect, logged in as CONNINFO's user (in `rds-iam` mode with a token)."""
     if rds_iam_enabled():
         kwargs.update(await asyncio.to_thread(password_kwargs, conninfo))
+    import psycopg
+
     return await psycopg.AsyncConnection.connect(conninfo, **kwargs)
 
 
@@ -144,7 +162,7 @@ async def asyncpg_connect(dsn: str, **kwargs: Any) -> asyncpg.Connection:
 
 
 async def create_connection_pool(dapr_client: AsyncDaprClient):
-    """The owner's asyncpg pool (DB_POOL_MIN_SIZE / DB_POOL_MAX_SIZE connections)."""
+    """An asyncpg pool of the service's own login role (DB_POOL_MIN_SIZE / DB_POOL_MAX_SIZE connections)."""
     pool_settings = load_settings(DbPoolSettings)  # DB_POOL_MIN_SIZE, DB_POOL_MAX_SIZE
     max_size, min_size = pool_settings.db_pool_max_size, pool_settings.db_pool_min_size
     if rds_iam_enabled():

@@ -98,7 +98,7 @@ spec:
             - name: {{ $name }}
               value: {{ $value | quote }}
             {{- end }}
-            {{- include "nemesis.postgresEnv" . | nindent 12 }}
+            {{- include "nemesis.postgresEnv" (dict "context" . "name" "ENRICHMENT") | nindent 12 }}
             {{- include "nemesis.s3Env" (dict "context" . "service" "file-enrichment") | nindent 12 }}
             {{- include "nemesis.rabbitmqEnv" . | nindent 12 }}
           readinessProbe:
@@ -125,7 +125,7 @@ spec:
             {{- with include "nemesis.rdsCaVolumeMount" . }}{{ . | nindent 12 }}{{- end }}
           {{- end }}
       volumes:
-        {{- include "nemesis.daprSecretsVolume" . | nindent 8 }}
+        {{- include "nemesis.daprSecretsVolume" (dict "context" . "app" "file-enrichment") | nindent 8 }}
         {{- with include "nemesis.rdsCaVolume" . }}{{ . | nindent 8 }}{{- end }}
         {{- if eq (toString .Values.fileEnrichment.env.enablePiiDetection) "true" }}
         - name: pii-model

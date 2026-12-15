@@ -19,26 +19,22 @@ spec:
       value: {{ .Values.aws.region | quote }}
     - name: connectionString
       value: {{ printf "host=%s port=%s user=nemesis_dapr dbname=%s sslmode=verify-full sslrootcert=%s/bundle.pem" .Values.postgres.rds.host (toString .Values.postgres.rds.port) .Values.postgres.database (include "nemesis.rdsCaDir" .) | quote }}
+    {{- else }}
+    # As nemesis_dapr, through PgBouncer: one URL with URL-encoded credentials (each loading app's own secrets file
+    # holds it). Dapr builds a key=value string from separate host/user/password fields without escaping, so a password
+    # with a space or quote breaks it.
+    - name: connectionString
+      secretKeyRef:
+        name: POSTGRES_STATESTORE_URL
+        key: POSTGRES_STATESTORE_URL
+    {{- end }}
+    # Both modes: nemesis_dapr owns only the dapr schema, where its tables live
     - name: actorStateStore
       value: "true"
     - name: tablePrefix
       value: "dapr.dapr_"
     - name: metadataTableName
       value: "dapr.dapr_metadata"
-    {{- else }}
-    # One URL with URL-encoded credentials. Dapr builds a key=value string from separate
-    # host/user/password fields without escaping, so a password with a space or quote breaks it.
-    - name: connectionString
-      secretKeyRef:
-        name: POSTGRES_STATESTORE_URL
-        key: POSTGRES_STATESTORE_URL
-    - name: actorStateStore
-      value: "true"
-    - name: tablePrefix
-      value: "dapr_"
-    - name: metadataTableName
-      value: "dapr_metadata"
-    {{- end }}
     # pgx defaults to max(4, NumCPU) connections; each workflow turn is one transaction
     - name: maxConns
       value: "20"
@@ -46,6 +42,9 @@ spec:
       value: "5m"
 auth:
   secretStore: nemesis-secret-store
-# Gotenberg is deliberately absent: its renderer must not reach secrets through its sidecar.
+# Only the sidecars that need it (nemesis.daprStateStoreApps, as in Compose): no other sidecar logs in as nemesis_dapr
 scopes:
-  {{- include "nemesis.daprSecretScopes" . | nindent 2 }}
+  {{- $ids := include "nemesis.daprAppIds" . | fromJson }}
+  {{- range include "nemesis.daprStateStoreApps" . | fromJsonArray }}
+  - {{ index $ids . }}
+  {{- end }}

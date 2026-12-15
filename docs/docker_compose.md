@@ -14,6 +14,10 @@ Besides the settings in `.env`, compose.yaml requires some that `./tools/nemesis
 
 Without them, `docker compose up` refuses to start and names each missing setting. Export them yourself before running the commands below, or start Nemesis with the start scripts. To rebuild and restart services after changing their code, run `./tools/nemesis-ctl.sh start dev --build` (with the profiles the stack runs with): compose rebuilds the images from cache and recreates only the containers that changed. To rebuild and recreate only some services, name them after the options, e.g. `./tools/nemesis-ctl.sh start prod --build frontend web-api`.
 
+## Database logins
+
+Each component logs in to PostgreSQL as its own role with its own generated password, `NEMESIS_<NAME>_DB_PASSWORD` in `.env` (see [Database roles](database_roles.md)): a Dapr sidecar's environment, which is its app's secret store, holds `POSTGRES_USER` and `POSTGRES_PASSWORD` of its app's role (`nemesis_web`, `nemesis_enrichment`, ...), and the state store's URL logs in as `nemesis_dapr`; Hasura, LiteLLM, Phoenix and postgres-exporter have URLs with their own roles. Only the `postgres` container gets the owner's credentials (`POSTGRES_USER`, `POSTGRES_PASSWORD`, used to create the database) and every role's password, which its init scripts set when its data volume is first created: change them only on a new deployment. Where a password goes into a URL, the start scripts also export a URL-encoded copy (`<NAME>_URLENC`); compose uses the plain value without it, which works for the generated (letters and digits) passwords.
+
 ## Acting on some services only
 
 `start`, `stop` and `clean` (of `./tools/nemesis-ctl.sh` and the nemesis CLI) take compose service names after the environment, in any order with the options. With none, they act on every service. With some, only on those and their companions: each one's Dapr sidecar (`web-api` brings `web-api-dapr`, which runs in its network namespace) and file-enrichment's replicas (`file-enrichment-2`, ...). The other containers are left alone (no `--remove-orphans`).

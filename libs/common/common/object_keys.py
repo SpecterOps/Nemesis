@@ -154,7 +154,7 @@ class DatabaseKeyring(ObjectKeyring):
     """Reads (and creates) keys in the database and unwraps them: web-api's keyring.
 
     ``connection`` returns a context manager yielding a psycopg connection that may read projects and read and insert
-    project_keys (the owner's). ``secrets_key`` returns NEMESIS_SECRETS_KEY (read when a key is needed).
+    project_keys (web-api's nemesis_web). ``secrets_key`` returns NEMESIS_SECRETS_KEY (read when a key is needed).
     """
 
     def __init__(

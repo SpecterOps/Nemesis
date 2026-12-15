@@ -2,8 +2,8 @@
 postgres.mode "rds": the schema bootstrap. A Helm pre-install/pre-upgrade hook, so it runs before every install and
 upgrade and the release's workloads are created only once it succeeded: no service starts against a database without
 its schema. It logs in as the instance's master user (postgres.rds.bootstrap) with its own IAM role (aws.roleArns.db-init,
-which no other ServiceAccount may assume) and runs python -m common.db_bootstrap: the roles (nemesis, nemesis_api,
-nemesis_alerting, nemesis_dapr, each granted rds_iam), the databases (litellm and phoenix too with llm.enabled), the
+which no other ServiceAccount may assume) and runs python -m common.db_bootstrap: the roles (the owner nemesis, which
+no workload logs in as, and each component's own, docs/database_roles.md; the login roles granted rds_iam), the databases (litellm and phoenix too with llm.enabled), the
 extensions and then 01-schema.sql and 02-seed.sql (the postgres-init ConfigMap) as nemesis. It is idempotent: a rerun,
 or one after an interrupted run, converges.
 Its pod resolves names through the cluster DNS, not the internal resolver: on a first install that doesn't exist yet
@@ -126,6 +126,13 @@ spec:
                 path: 01-schema.sql
               - key: 02-seed.sql
                 path: 02-seed.sql
+              {{- if .Values.llm.enabled }}
+              # What the bootstrap runs inside the LiteLLM and Phoenix databases
+              - key: litellm-database.sql.in
+                path: litellm-database.sql.in
+              - key: phoenix-database.sql.in
+                path: phoenix-database.sql.in
+              {{- end }}
         - name: rds-ca
           configMap:
             name: db-init-rds-ca

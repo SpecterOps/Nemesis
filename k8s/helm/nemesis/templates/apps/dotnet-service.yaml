@@ -55,7 +55,7 @@ spec:
           resources:
             {{- toYaml .Values.dotnetService.resources | nindent 12 }}
       volumes:
-        {{- include "nemesis.daprSecretsVolume" . | nindent 8 }}
+        {{- include "nemesis.daprSecretsVolume" (dict "context" . "app" "dotnet-service") | nindent 8 }}
         {{- with include "nemesis.rdsCaVolume" . }}{{ . | nindent 8 }}{{- end }}
 ---
 apiVersion: v1

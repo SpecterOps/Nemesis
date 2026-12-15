@@ -226,6 +226,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Project access is enforced in the database (row-level security) for the API and by the same rule in Hasura
 - The alerting service logs in to the database as `nemesis_alerting` (`NEMESIS_ALERTING_DB_PASSWORD`, generated), which may only read what an alert says, of projects whose alerts are on; it no longer holds the Hasura admin secret or the database owner's password
 - No service holds the Hasura admin secret any more: only Hasura has it; LLM triage reads and writes the database directly
+- Every component logs in to the database as its own role, never as the owner `nemesis`, and holds only its own password: new generated settings `NEMESIS_<NAME>_DB_PASSWORD` for `WEB`, `ENRICHMENT`, `CONVERSION`, `DECOMPILER`, `HOUSEKEEPING`, `AGENTS`, `HASURA`, `LITELLM`, `PHOENIX`, `DAPR`, `EXPORTER` and `PGBOUNCER` (Helm `credentials.<name>DbPassword`); only the postgres container gets the owner's password. PgBouncer's `auth_user` is `nemesis_pgbouncer`, the Dapr state store logs in as `nemesis_dapr` with its tables in the schema `dapr` in every mode, and each Helm Dapr app mounts its own secrets file ([docs](docs/database_roles.md))
+- EKS with RDS: each IAM role may log in only as its service's own database user; titus-scanner and dotnet-service, and the sidecars that don't load the state store, no longer reach the database
 - Stored files are encrypted with a key per project (S3 SSE-C), kept wrapped by `NEMESIS_SECRETS_KEY` and destroyed when the project's data is deleted; an external object store must support SSE-C
 - Internal routes of agents, file-enrichment, document-conversion, decompiler-service and housekeeping (`/trigger-cleanup`) require each service's own sidecar token: `AGENTS_APP_API_TOKEN`, `FILE_ENRICHMENT_APP_API_TOKEN`, `DOCUMENT_CONVERSION_APP_API_TOKEN`, `DECOMPILER_APP_API_TOKEN`, `HOUSEKEEPING_APP_API_TOKEN` (generated; Helm `credentials.<service>AppApiToken`)
 - Dead-lettered queue messages are dropped after 7 days
@@ -258,6 +260,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - XML parsing rules for contributors ([.agents/xml-parsing.md](.agents/xml-parsing.md)); `msoffcrypto-tool` 6.1.2
 - Helm render tests for the EKS IAM and RDS modes (`k8s/helm/tests/test_aws_render.sh`)
 - cfn-lint runs on the CloudFormation templates in `k8s/aws` as a pre-commit hook and in CI
+- Render and compose tests check each component's database role and password, and the IAM roles' database users in `k8s/aws/managed-data.cfn.yaml`
 
 ## [2.2.3]
 

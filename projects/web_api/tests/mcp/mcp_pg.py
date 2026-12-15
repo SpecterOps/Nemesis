@@ -6,6 +6,7 @@ passwords), named by environment variables, and skipped when they are not set:
 
     NEMESIS_TEST_POSTGRES_URL       the database owner (writes the seed, then removes it)
     NEMESIS_TEST_POSTGRES_API_URL   nemesis_api, the role the curated tools query as
+    NEMESIS_TEST_POSTGRES_SERVICE_DSN  optional: nemesis_web, the role of web-api's own pool (the MCP actions)
 
 Each test module takes the harness as a module fixture (a conftest here would shadow the tests' own `conftest`
 imports):
@@ -50,6 +51,8 @@ from narrow_roles import OPERATOR_NO_APPROVALS, ensure_narrow_roles
 
 OWNER_URL = os.environ.get("NEMESIS_TEST_POSTGRES_URL")
 API_URL = os.environ.get("NEMESIS_TEST_POSTGRES_API_URL")
+# web-api's own role (nemesis_web) for its pool outside a request; the owner's when not given
+SERVICE_URL = os.environ.get("NEMESIS_TEST_POSTGRES_SERVICE_DSN") or OWNER_URL
 
 needs_postgres = pytest.mark.skipif(
     not (OWNER_URL and API_URL), reason="set NEMESIS_TEST_POSTGRES_URL and NEMESIS_TEST_POSTGRES_API_URL to run"
@@ -765,7 +768,7 @@ def harness(register: Any = None, *, write_tools: bool = False) -> Generator[Har
     patch = pytest.MonkeyPatch()
     storage = FakeStorage()
     world = None
-    owner_pool = ConnectionPool(OWNER_URL, min_size=1, max_size=8, open=True)
+    owner_pool = ConnectionPool(SERVICE_URL, min_size=1, max_size=8, open=True)
     try:
         with owner.transaction():
             world = build_world(owner)

@@ -84,7 +84,7 @@ spec:
               value: {{ .Values.documentConversion.env.maxWorkflowExecutionTime | quote }}
             - name: OMP_THREAD_LIMIT
               value: {{ .Values.documentConversion.env.ompThreadLimit | quote }}
-            {{- include "nemesis.postgresEnv" . | nindent 12 }}
+            {{- include "nemesis.postgresEnv" (dict "context" . "name" "CONVERSION") | nindent 12 }}
             {{- include "nemesis.s3Env" (dict "context" . "service" "document-conversion") | nindent 12 }}
             {{- include "nemesis.rabbitmqEnv" . | nindent 12 }}
           volumeMounts:
@@ -129,7 +129,7 @@ spec:
           emptyDir:
             sizeLimit: 1Gi
         {{- end }}
-        {{- include "nemesis.daprSecretsVolume" . | nindent 8 }}
+        {{- include "nemesis.daprSecretsVolume" (dict "context" . "app" "document-conversion") | nindent 8 }}
         {{- with include "nemesis.rdsCaVolume" . }}{{ . | nindent 8 }}{{- end }}
 ---
 apiVersion: v1

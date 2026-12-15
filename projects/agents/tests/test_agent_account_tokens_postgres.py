@@ -19,7 +19,7 @@ from common.auth.principal import Principal
 from common.auth.tokens import TokenKind
 from fastapi import Request
 from fastapi.testclient import TestClient
-from pg_support import DSN, add_account, connect, definition, needs_postgres, reset, settings
+from pg_support import SERVICE_DSN, add_account, connect, definition, needs_postgres, owner, reset, settings, setup
 
 pytestmark = [needs_postgres, pytest.mark.asyncio]
 
@@ -31,6 +31,7 @@ TRIGGERED = {
 }
 
 
+@setup
 async def add_token(conn, user_id: UUID, *, revoked: bool = False, expired: bool = False) -> UUID:
     cur = await conn.execute(
         "INSERT INTO auth.api_tokens (token_sha256, user_id, name, revoked_at, expires_at) "
@@ -62,9 +63,10 @@ async def conn():
     async with connect() as c:
         await reset(c)
         triage = await triage_agent(c)
-        await c.execute("DELETE FROM auth.api_tokens WHERE user_id = %s", (triage,))
-        yield c
-        await c.execute("DELETE FROM auth.api_tokens WHERE user_id = %s", (triage,))
+        async with owner() as o:
+            await o.execute("DELETE FROM auth.api_tokens WHERE user_id = %s", (triage,))
+            yield c
+            await o.execute("DELETE FROM auth.api_tokens WHERE user_id = %s", (triage,))
 
 
 # --- saving a definition ---
@@ -132,7 +134,7 @@ async def test_the_definition_routes_answer_409(conn, monkeypatch):
     await definitions.create(conn, definition("notes"), username="a")
     cfg = settings()
     monkeypatch.setattr(agents_main, "_connect", connect)
-    monkeypatch.setattr(agents_main, "get_postgres_connection_str", lambda: DSN)
+    monkeypatch.setattr(agents_main, "get_postgres_connection_str", lambda: SERVICE_DSN)
     monkeypatch.setattr(
         agents_main, "runtime", SimpleNamespace(settings=cfg, seeds=[], dispatcher=Dispatcher(connect, cfg), keys=None)
     )
@@ -190,7 +192,7 @@ async def test_the_runtime_start_revokes_after_seeding_and_logs_each_token(conn,
     seeds = definitions.load_seed_files()
     rt = Runtime(
         settings=settings(),
-        conninfo=DSN or "",
+        conninfo=SERVICE_DSN or "",
         connect=connect,
         runner=MagicMock(),
         worker=worker,

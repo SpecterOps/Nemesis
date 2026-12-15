@@ -28,6 +28,8 @@ credentials:
   admin:
     user: nemesis
     password: ""
+  # The database's owner, the bundled PostgreSQL's bootstrap user: only the postgres pod gets its password. Every
+  # component logs in as its own role (the *DbPassword settings below; docs/database_roles.md)
   postgres:
     user: nemesis
     password: ""
@@ -48,6 +50,21 @@ credentials:
   # Password of nemesis_alerting, the Postgres role the alerting service logs in as (it reads only what an alert says,
   # of the projects whose alerts are on). Leave empty to generate one on install (kept across upgrades)
   alertingDbPassword: ""
+  # Passwords of the database roles the other components log in as (bundled PostgreSQL; none with postgres.mode "rds",
+  # where each logs in with an IAM token for its own role). Each pod gets only its own; the postgres pod all of them.
+  # Leave empty to generate them on install (kept across upgrades)
+  webDbPassword: ""           # nemesis_web: web-api
+  enrichmentDbPassword: ""    # nemesis_enrichment: file-enrichment
+  conversionDbPassword: ""    # nemesis_conversion: document-conversion
+  decompilerDbPassword: ""    # nemesis_decompiler: decompiler-service
+  housekeepingDbPassword: ""  # nemesis_housekeeping: housekeeping
+  agentsDbPassword: ""        # nemesis_agents: agents (llm.enabled)
+  hasuraDbPassword: ""        # nemesis_hasura: Hasura
+  litellmDbPassword: ""       # nemesis_litellm: LiteLLM (llm.enabled)
+  phoenixDbPassword: ""       # nemesis_phoenix: Phoenix (llm.enabled)
+  daprDbPassword: ""          # nemesis_dapr: the Dapr sidecars' state store
+  exporterDbPassword: ""      # nemesis_exporter: postgres-exporter (monitoring.enabled)
+  pgbouncerDbPassword: ""     # nemesis_pgbouncer: PgBouncer's auth_user, which looks up the other roles' passwords
   # Key web-api encrypts the connectors' stored credentials with (tokens, client secrets). Leave empty to generate
   # one on install (kept across upgrades). Never change it once connectors are set up: their credentials become
   # unreadable and each one has to be connected again
@@ -164,7 +181,9 @@ aws:
   stsEndpointCidrs: []
   # The IAM role each ServiceAccount assumes (annotation eks.amazonaws.com/role-arn), by workload. Each needs a trust
   # policy for system:serviceaccount:<namespace>:<name> on the cluster's OIDC provider. Required for the workloads the
-  # mode uses: the S3 clients with storage.s3.auth "iam", the database clients with postgres.mode "rds"
+  # mode uses: the S3 clients with storage.s3.auth "iam", the database clients with postgres.mode "rds" (all but
+  # titus-scanner and dotnet-service, which never log in to the database). Each database client's role may log in only
+  # as its own database user (k8s/aws/managed-data.cfn.yaml; docs/database_roles.md)
   roleArns:
     web-api: ""
     file-enrichment: ""
@@ -413,8 +432,9 @@ postgres:
     # The RDS certificate authorities (PEM) the clients verify the server with (sslmode=verify-full), e.g. the
     # region's bundle from https://truststore.pki.rds.amazonaws.com/<region>/<region>-bundle.pem
     caBundle: ""
-    # The schema bootstrap Job (db-init), a Helm pre-install/pre-upgrade hook: creates the roles (nemesis,
-    # nemesis_api, nemesis_alerting, nemesis_dapr), the databases and the schema, idempotently
+    # The schema bootstrap Job (db-init), a Helm pre-install/pre-upgrade hook: creates the roles (the owner nemesis,
+    # which no workload logs in as, and each component's own: docs/database_roles.md), the databases and the schema,
+    # idempotently
     bootstrap:
       # The instance's master user, which must authenticate with IAM (no password): the bootstrap makes it a member
       # of nemesis, which has rds_iam, and RDS then refuses that user's password
@@ -431,7 +451,7 @@ postgres:
   image:
     repository: postgres
     tag: "18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328"
-  # User/password sourced from credentials.postgres above — these are for non-secret config only
+  # The owner's user/password: credentials.postgres above; these are for non-secret config only
   database: enrichment
   port: "5432"
   parameters: "sslmode=disable"

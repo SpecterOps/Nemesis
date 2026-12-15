@@ -18,7 +18,7 @@ Who may change what:
   reshapes access above their own. Never one given directly to the caller's own account; one to a group they belong
   to is allowed, since they hold its permissions anyway.
 
-Functions take a psycopg connection of the database owner (one transaction per call).
+Functions take a psycopg connection of web-api's own pool (get_db_pool; one transaction per call).
 """
 
 from dataclasses import replace
