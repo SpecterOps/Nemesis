@@ -406,7 +406,9 @@ def test_the_route_and_the_tool_test_a_live_run_the_same_way():
 
 def _topic(monkeypatch, principal, *, writes: bool, write_policy: str = "default") -> str:
     monkeypatch.setattr(policy, "_external_write_policy", lambda: write_policy)
-    monkeypatch.setattr(reference, "get_settings", lambda: SimpleNamespace(mcp_enable_write_tools=writes))
+    monkeypatch.setattr(
+        reference, "get_settings", lambda: SimpleNamespace(mcp_enable_write_tools=writes, llm_enabled=False)
+    )
 
     async def decompilers():
         return DECOMPILERS["decompilers"]

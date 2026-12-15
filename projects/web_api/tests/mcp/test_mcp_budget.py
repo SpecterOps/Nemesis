@@ -13,7 +13,7 @@ from auth_helpers import make_principal
 from common.auth.permissions import Permission
 from fastapi.testclient import TestClient
 from mcp_helpers import BASE_URL, Tokens, build_app, headers, result, rpc
-from web_api.mcp import policy
+from web_api.mcp import policy, reference
 
 # Measured when this test was added (12 tools): compact-JSON bytes of the whole tools/list result (`{"tools":[...]}`
 # as this test serializes it, not the JSON-RPC envelope) for the caller with every permission. Allowed to grow by 10%
@@ -36,6 +36,11 @@ EXPECTED_TOOLS = {"no_permissions": 0, "files_read_only": None, "everything": 11
 EXPECTED_TOOLS_WITH_WRITES = 19
 BASELINE_LIST_WITH_WRITES_BYTES = 27_134
 
+# With the LLM services configured as well (NEMESIS_LLM): run_agent too, 20 tools (mcp_rewrite.md's budget with
+# run_agent), and get_reference's description names the agents topic. Measured like the others when run_agent was added.
+EXPECTED_TOOLS_WITH_AGENTS = 20
+BASELINE_LIST_WITH_AGENTS_BYTES = 28_778
+
 
 def _principal(name: str):
     if name == "no_permissions":
@@ -49,7 +54,8 @@ def _compact(value) -> str:
     return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
 
 
-def _lister(monkeypatch, *, write_tools: bool):
+def _lister(monkeypatch, *, write_tools: bool, llm: bool = False):
+    monkeypatch.setattr(reference, "llm_configured", lambda: llm)
     tokens = Tokens().install(monkeypatch)
     app, _server = build_app(write_tools=write_tools)
     with TestClient(app, base_url=BASE_URL) as client:
@@ -73,14 +79,22 @@ def listing_with_writes(monkeypatch):
     yield from _lister(monkeypatch, write_tools=True)
 
 
-def expected_count(name: str, *, write_tools: bool = False) -> int:
+@pytest.fixture
+def listing_with_agents(monkeypatch):
+    """tools/list with MCP_ENABLE_WRITE_TOOLS on and the LLM services configured."""
+    yield from _lister(monkeypatch, write_tools=True, llm=True)
+
+
+def expected_count(name: str, *, write_tools: bool = False, llm: bool = False) -> int:
     """The tools of policy.TOOLS the caller type's permissions satisfy (so the table can't drift from the policy),
-    without those that exist only with write tools enabled unless WRITE_TOOLS."""
+    without those that exist only with write tools enabled unless WRITE_TOOLS, and without run_agent unless LLM."""
     principal = _principal(name)
     return sum(
         1
-        for entry in policy.TOOLS.values()
-        if entry.allows(principal) and (write_tools or not (entry.with_writes or entry.kind is policy.ToolKind.WRITE))
+        for tool, entry in policy.TOOLS.items()
+        if entry.allows(principal)
+        and (write_tools or not (entry.with_writes or entry.kind is policy.ToolKind.WRITE))
+        and (llm or tool != "run_agent")
     )
 
 
@@ -107,6 +121,26 @@ def test_with_write_tools_on_every_caller_also_sees_get_action(listing_with_writ
     assert "get_action" in shown  # no permission: any signed-in caller, for its own actions
     if name == "everything":
         assert len(shown) == EXPECTED_TOOLS_WITH_WRITES
+
+
+@pytest.mark.parametrize("name", list(EXPECTED_TOOLS))
+def test_with_the_llm_configured_run_agent_is_listed_too(listing_with_agents, name):
+    shown = {t["name"] for t in listing_with_agents(name)}
+    assert len(shown) == expected_count(name, write_tools=True, llm=True)
+    if name == "everything":
+        assert "run_agent" in shown
+        assert len(shown) == EXPECTED_TOOLS_WITH_AGENTS
+
+
+def test_the_size_of_tools_list_with_the_llm_configured(listing_with_agents, capsys):
+    tools = listing_with_agents("everything")
+    total = len(_compact({"tools": tools}))
+    with capsys.disabled():
+        print(f"\nmcp tools/list with write tools and run_agent: {total} bytes for {len(tools)} tools")
+    assert total <= BASELINE_LIST_WITH_AGENTS_BYTES * HEADROOM
+    assert total > BASELINE_LIST_WITH_AGENTS_BYTES * 0.5
+    for tool in tools:
+        assert len(_compact(tool)) <= BASELINE_LARGEST_TOOL_BYTES * HEADROOM, tool["name"]
 
 
 def test_the_size_of_tools_list_with_write_tools_on(listing_with_writes, capsys):

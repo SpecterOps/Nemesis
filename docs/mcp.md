@@ -1,7 +1,7 @@
 # MCP Server
 
 !!! info "What is available"
-    The **read tools** are available. So are seven **write tools** (`triage_finding`, `tag_file`, `create_finding`, `add_transform`, `run_enrichment`, `submit_dpapi_credential`, `start_decompile`), which outside clients have only while `MCP_ENABLE_WRITE_TOOLS` is on (Nemesis's own agents use them as their definitions allow either way) and go through the **approval queue** (with `get_action`, the `/api/mcp-actions` routes and the MCP Actions page in the web interface). **Agent control** (`run_agent`) is planned and does not exist yet. Three [prompts](#prompts) (slash commands in clients that show them) are available. Every tool, option and setting below that is not available yet is marked **Planned**. The chatbot does not use this server yet; it still uses its own query tools (see [Replacing the chatbot's old tools](#replacing-the-chatbots-old-tools)).
+    The **read tools** are available. So are seven **write tools** (`triage_finding`, `tag_file`, `create_finding`, `add_transform`, `run_enrichment`, `submit_dpapi_credential`, `start_decompile`), which outside clients have only while `MCP_ENABLE_WRITE_TOOLS` is on (Nemesis's own agents use them as their definitions allow either way) and go through the **approval queue** (with `get_action`, the `/api/mcp-actions` routes and the MCP Actions page in the web interface). With the LLM services configured (`--llm`), **agent control** is available too: the write tool `run_agent` and the `agents` reference topic. Three [prompts](#prompts) (slash commands in clients that show them) are available. Every tool, option and setting below that is not available yet is marked **Planned**. The chatbot does not use this server yet; it still uses its own query tools (see [Replacing the chatbot's old tools](#replacing-the-chatbots-old-tools)).
 
 Nemesis serves a [Model Context Protocol](https://modelcontextprotocol.io) server so that an AI client (Claude Code, Claude Desktop, or an agent you wrote) can search and read the data in Nemesis. It is part of `web_api`, so it is always on and does not need the `--llm` profile.
 
@@ -86,7 +86,7 @@ Nemesis's own agents (the [agent runtime](agents.md#the-agent-runtime)) call thi
 | Tool | What it does | Permission | Status |
 |---|---|---|---|
 | `get_overview` | A picture of the instance: your projects, top sources, file and finding totals | `files:List`; finding totals need `findings:List` | Available, with an optional `dpapi` section (counts only; needs `credentials:ViewDpapi`) |
-| `get_reference` | Reference material by topic: a usage guide, enrichment module names, the decompilers, the kinds of extracted data | `files:List` | Available. The `agents` topic is **Planned** |
+| `get_reference` | Reference material by topic: a usage guide, enrichment module names, the decompilers, the kinds of extracted data, and (with `--llm`) the agents `run_agent` starts | `files:List`; the `agents` topic also `assistants:RunAnalysis` or `assistants:RunTriage` | Available |
 | `browse` | Walk sources and their folder trees like a directory listing | `files:List` | Available |
 | `search_files` | Find files by name, path, extension, hash, MIME type, tag, or by what an enrichment module found in them | `files:List` (enrichment filters only where `files:View` is held) | Available |
 | `search_content` | Full-text search inside extracted file text, returning snippets | `files:View` | Available |
@@ -111,14 +111,15 @@ Those marked Available exist; outside clients have them only while `MCP_ENABLE_W
 | `run_enrichment` | Run one enrichment module on a file again. See [`run_enrichment`](#run_enrichment) | `files:RunEnrichment` | Waits for approval | Available |
 | `start_decompile` | Start a decompilation of a binary. See [`start_decompile`](#start_decompile) | `files:RunEnrichment` | Waits for approval | Available |
 | `submit_dpapi_credential` | Submit a password, hash or key to unlock DPAPI data. See [`submit_dpapi_credential`](#submit_dpapi_credential) | `credentials:SubmitDpapi` | Waits for approval | Available |
-| `run_agent` | Start a run of a Nemesis agent (needs the `--llm` profile) | The agent's own permission | Waits for approval | **Planned** |
+| `run_agent` | Start a run of a Nemesis agent, acting as you. See [`run_agent`](#run_agent) | `assistants:RunAnalysis`, plus the agent's own `run_permission` (checked by the agents service) | Waits for approval | Available with the `--llm` profile |
 
 ### Not available over MCP
 
 - **Submitting files.** Use the [CLI](./cli.md) or `POST /api/files`.
 - **Deleting data, bulk enrichment, YARA reloads** and other administration.
 - **DPAPI key material.** No tool returns master keys, domain backup keys or decrypted secrets; `get_overview(include=["dpapi"])` returns counts only. This does not cover files: a collected file is returned as it is, so a file that itself holds key material (a domain backup key exported to JSON, for example) can be read with `read_file`, and an enrichment result can include an encrypted blob.
-- **Summarize, translate and credential analysis** as separate tools. They are agents, which will be started with `run_agent` (Planned).
+- **Summarize, translate and credential analysis** as separate tools. They are agents, started with [`run_agent`](#run_agent).
+- **Batches.** `run_agent` starts one run; a batch ("run this agent on everything that matches") is started from the web interface or `POST /api/agents/{name}/batches`.
 
 ## Shared behaviour
 
@@ -184,6 +185,7 @@ Parameters: `topic`, and `name` to narrow it to one section, table, module or ki
 | `enrichment_modules` | The modules the enrichment service runs. Other services (secret scanning, .NET analysis) write results under module names of their own that are not in this list; `search_files(group_by=["enrichment_module"])` lists every module name that has results in your projects, and any of them works in `get_enrichment` and `search_files(enrichment_module=…)`. With `name`, a name the service does not run is an error that says it may still have results from another service (the check does not look at stored results). Needs the enrichment service: if it is down you get an error that says so |
 | `decompilers` | The decompilers the decompiler service offers: name, display name, whether it is installed, the version if known, the file formats it loads, and its options with their choices and defaults (the same list as `GET /api/decompilers`). For a caller who has `start_decompile` it also says these are that tool's valid `decompiler` and `options` values; for anyone else it doesn't name the tool. `name` narrows to one; an unknown name is an error listing the valid ones. If the decompiler service is down you get an error that says so; the tool list does not change |
 | `extracted_data_kinds` | Each `search_extracted_data` kind with its fields, filters, sorts and `group_by` names. A kind you lack the permission for is marked unavailable |
+| `agents` | Only with the LLM services configured (`--llm`; without them it is an unknown topic), and only for a caller holding `assistants:RunAnalysis` or `assistants:RunTriage`. Every **enabled** agent (a disabled one can't be started and is left out): its name (`run_agent`'s `agent`), display name, description, input kind, the input it takes (the required value and the optional ones), its `run_permission`, whether it is paused, the projects you may start it in, and for the project you work in (the active project, or the one project your token reaches) whether you may start it there and, if not, why (a missing permission, or paused). Read from the agents service as you: if it is down you get an error that says so. `name` narrows to one agent |
 
 An unknown topic is an error that lists the valid ones. The same topics are available as [resources](#resources).
 
@@ -447,9 +449,26 @@ Parameters: `object_id` (a PE, ELF or Mach-O file), `decompiler` (one of the nam
 - **Not idempotent.** While a run is queued or running a second call is refused; once it has finished, the same call starts a new run, which replaces the earlier output of that decompiler on the file. It is additive in that it replaces only that decompiler's own earlier output, so it is annotated `destructiveHint: false`.
 - **The approval page** shows a summary written by the server: `Decompile one file with <decompiler>`, plus `, with symbols from the symbol stores` when `resolve_symbols` is on.
 
+### `run_agent`
+
+A write tool (see [Write tools and approval](#write-tools-and-approval)), registered only while the LLM services are configured for the deployment (`--llm`; Helm: `llm.enabled`), whatever the agents service's health: clients cache tool lists. Outside clients have it only while `MCP_ENABLE_WRITE_TOOLS` is on, and for them it **waits for approval** by default (a run spends inference budget, and its agent may write as you). It needs `assistants:RunAnalysis` in the run's project; the agents service then checks what it checks for any start (the same as `POST /api/agents/{name}/runs`): the agent exists, is enabled and not paused, you hold its `run_permission` in the project (with the AI assistants on there), and you hold what its output handler writes with (for example `findings:Triage` for the finding validator). Annotated `destructiveHint: false`, `idempotentHint: false`, `openWorldHint: true` (it calls a model).
+
+Parameters: `agent` (a name from `get_reference(topic="agents")`), `input` (an object with what the agent's input kind takes: `object_id`, `finding_id`, `source`, `text` or `report_data`, and its optional values such as `target_language`), `wait_seconds` (default 0, at most **45**; a larger value is refused before anything happens).
+
+- **Who the run acts as: you, the caller.** Never the person who approves it. web-api starts the run through the agents service with a delegated token for you, as its REST route does, so the run reads and writes with your permissions in the project, and its writes are attributed to it (`agent:<name>`) and to you.
+- **The project.** For `object_id` or `finding_id` input, that file's or finding's project (one you can't see is an unknown id); otherwise the project you work in: your active project (`X-Nemesis-Project`), else the one project your token reaches, else the one project where you hold `assistants:RunAnalysis`. When that leaves a choice, the call is refused and asks you to name the project.
+- **Checked when called, and nothing recorded on a refusal:** the agents service is asked which agents you may start in that project, so an unknown or disabled agent, or one you may not run there, is an error now (with the reason) instead of waiting for approval. If the agents service is down, the call is an error that says so.
+- **Waiting.** When the write runs at once (policy `auto`) the run is queued then. With `wait_seconds`, the call waits up to that long and, if the run ended, returns its status, output (or error) and usage; otherwise it returns the `run_id` and status, and `get_action(action_id)` follows up. 45 seconds is the most: web-api ends every request after 60. An approved action never waits (nobody is waiting on it): the run is started and `get_action` reports it.
+- **The output is data.** It is another agent's work and can quote text that agent read from files, so it comes back inside the result's data block, like file content. For Nemesis's own agents `run_agent` counts as a tool that returns file content (the untrusted-read rule): an agent that may call it keeps `auto` only on the additive writes, `run_agent`'s own policy included, unless its definition sets the override.
+- **Agents starting agents.** An agent run may call `run_agent` only if its definition lists it with a write policy. The new run is the caller's child: its parent is taken from the run's own token (never from the arguments, which have no such parameter), it acts as the same user in the same project, and it is one level deeper. A run at depth `AGENT_MAX_DEPTH` (default 2) or more can't start another. A queued `run_agent` of an agent run that a person approves later still names that run as the parent, even if it has ended meanwhile (the agents service checks in the database that the approval is real: see [Agents starting agents](agents.md#agents-starting-agents)).
+- **At approval** your permissions are read again as they are then: without `assistants:RunAnalysis` in the project (or without the project, or disabled), the action fails and nothing starts; the agents service's checks run again too, and a refusal fails the action with its reason. A rejected or expired action starts nothing.
+- **`get_action`** shows a `downstream` section with the run as you can see it now (through the agents service: you need its agent's `run_permission` in its project): its status, attempt and limit, times, usage, error, the writes the run made (action id, tool, status, policy) and its output last (cut first when the answer is long). A run you can no longer see, or one that was deleted, is `not_known`; with the agents service down, `unavailable`. The output is shown there, not twice in `result`.
+- **Counts toward the pending cap** (`MCP_MAX_PENDING_ACTIONS`) while it waits, like any write.
+- **The approval page** shows a summary written by the server: `Run agent <agent>`.
+
 ## Resources
 
-The reference topics are also published as MCP resources, `nemesis://guide`, `nemesis://enrichment_modules`, `nemesis://decompilers` and `nemesis://extracted_data_kinds`, for clients that attach resources to a conversation. They are the same text `get_reference` returns. The list and each read are filtered like the tools: a caller who may not call `get_reference` (it needs `files:List`) gets an empty list and cannot read any of them. An unknown resource and one you may not read give the same `Unknown resource` error.
+The reference topics are also published as MCP resources, `nemesis://guide`, `nemesis://enrichment_modules`, `nemesis://decompilers`, `nemesis://extracted_data_kinds` and (with the LLM services configured) `nemesis://agents`, for clients that attach resources to a conversation. They are the same text `get_reference` returns. The list and each read are filtered like the tools: a caller who may not call `get_reference` (it needs `files:List`) gets an empty list and cannot read any of them. An unknown resource and one you may not read give the same `Unknown resource` error.
 
 ## Prompts
 
@@ -467,7 +486,7 @@ Prompts are workflow templates that clients show as slash commands (for example 
 
 ## Write tools and approval
 
-The write tools (`triage_finding`, `tag_file`, `create_finding`, `add_transform`, `run_enrichment`, `submit_dpapi_credential`, `start_decompile`; `run_agent` in the table is Planned) change data, so outside clients have them only while write tools are on, and every one goes through what follows: no write tool can be registered any other way.
+The write tools (`triage_finding`, `tag_file`, `create_finding`, `add_transform`, `run_enrichment`, `submit_dpapi_credential`, `start_decompile`, and `run_agent` with the LLM services configured) change data, so outside clients have them only while write tools are on, and every one goes through what follows: no write tool can be registered any other way.
 
 ### Enabling writes
 
@@ -484,7 +503,7 @@ The write tools (`triage_finding`, `tag_file`, `create_finding`, `add_transform`
     - `approve`: the call returns at once with a normal (not an error) result, `{"status": "pending_approval", "action_id": 12, "message": "Queued for operator approval; not yet applied."}`. Nothing has changed yet. If nobody decides within `MCP_ACTION_TTL_HOURS`, the action expires on a timer inside web-api (see Expiry below) and nothing is ever applied.
     - `deny`: the action is recorded as `denied` and the call is a tool error.
 
-`get_action(action_id)` reports on one of your own actions: its status (`pending`, `running`, `executed`, `failed`, `rejected`, `expired`, `denied`), who decided it and their note, and the result or error. For a write that started work elsewhere it adds a `downstream` section with that work's state now (`run_enrichment`: the workflow). It finds only actions your own user made, in projects you can reach now; any other id is "not found".
+`get_action(action_id)` reports on one of your own actions: its status (`pending`, `running`, `executed`, `failed`, `rejected`, `expired`, `denied`), who decided it and their note, and the result or error. For a write that started work elsewhere it adds a `downstream` section with that work's state now (`run_enrichment`: the workflow; `start_decompile`: the run's transform; `run_agent`: the agent run, with its output and the writes it made). It finds only actions your own user made, in projects you can reach now; any other id is "not found".
 
 ### The policy for outside clients
 

@@ -329,19 +329,42 @@ def test_the_agents_role_is_granted_only_its_tables_its_reads_and_its_functions(
     )
 
 
-def test_the_agents_schema_holds_two_security_definer_functions_for_the_agents_role_only():
+def test_the_agents_schema_holds_three_security_definer_functions_for_the_agents_role_only():
     assert "REVOKE ALL ON SCHEMA agents FROM PUBLIC;" in SCHEMA
     assert "REVOKE ALL ON ALL FUNCTIONS IN SCHEMA agents FROM PUBLIC;" in SCHEMA
     functions = re.findall(
         r"CREATE OR REPLACE FUNCTION (agents\.\w+)\([^)]*\)[^$]*?SECURITY DEFINER SET search_path = pg_catalog, public",
         SCHEMA,
     )
-    assert functions == ["agents.record_triage_failure", "agents.revoke_agent_account_tokens"]
-    assert len(re.findall(r"CREATE OR REPLACE FUNCTION agents\.", SCHEMA)) == 2
-    # Granted after both are defined, so ALL FUNCTIONS reaches them
-    assert SCHEMA.index("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA agents TO nemesis_agents;") > SCHEMA.index(
-        "CREATE OR REPLACE FUNCTION agents.revoke_agent_account_tokens"
-    )
+    assert functions == [
+        "agents.record_triage_failure",
+        "agents.revoke_agent_account_tokens",
+        "agents.approved_run_agent_action",
+    ]
+    assert len(re.findall(r"CREATE OR REPLACE FUNCTION agents\.", SCHEMA)) == 3
+    # Revoked and granted after all are defined, so ALL FUNCTIONS reaches them
+    last = SCHEMA.index("CREATE OR REPLACE FUNCTION agents.approved_run_agent_action")
+    assert SCHEMA.index("REVOKE ALL ON ALL FUNCTIONS IN SCHEMA agents FROM PUBLIC;") > last
+    assert SCHEMA.index("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA agents TO nemesis_agents;") > last
+
+
+def test_the_approval_check_matches_only_an_approved_running_run_agent_action():
+    """agents/main.py _parent believes run_agent's approval header only on this function's yes: every field below must
+    match, and the status is the one web-api's claim leaves while it runs the action (pending, decided_at set)."""
+    body = SCHEMA[SCHEMA.index("CREATE OR REPLACE FUNCTION agents.approved_run_agent_action") :]
+    body = body[: body.index("$$;")]
+    for condition in (
+        "m.tool_name = 'run_agent'",
+        "m.policy = 'approve'",
+        "m.status = 'pending'",
+        "m.decided_at IS NOT NULL",
+        "m.agent_run_id = approved_run_agent_action.parent_run",
+        "m.user_id = approved_run_agent_action.requester",
+        "m.project_id = approved_run_agent_action.project",
+        "m.arguments->>'agent' = approved_run_agent_action.agent",
+    ):
+        assert condition in body, condition
+    assert "RETURNS boolean" in body and "STABLE SECURITY DEFINER" in body
 
 
 def test_the_revocation_names_the_builtin_agent_account():

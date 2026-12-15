@@ -50,14 +50,16 @@ NEMESIS_TOOLS: dict[str, ToolKind] = {
     "run_enrichment": "W",
     "submit_dpapi_credential": "W",
     "start_decompile": "W",
+    "run_agent": "W",
 }
 
 # Server name -> its tools. Every toolset entry of a definition names one of these servers.
 MCP_SERVERS: dict[str, dict[str, ToolKind]] = {NEMESIS_SERVER: NEMESIS_TOOLS}
 
-# Tools that return file-derived content (D12, agents_rework.md §9): an agent with any of them receives untrusted text
+# Tools that return file-derived content (D12, agents_rework.md §9): an agent with any of them receives untrusted text.
+# run_agent counts: it returns another agent's output, which can carry text that agent read from files
 CONTENT_TOOLS: frozenset[str] = frozenset(
-    {"read_file", "search_content", "get_enrichment", "get_finding", "search_extracted_data"}
+    {"read_file", "search_content", "get_enrichment", "get_finding", "search_extracted_data", "run_agent"}
 )
 
 # Additive writes that stay `auto` for an agent that receives file-derived content (agents_rework.md §9)

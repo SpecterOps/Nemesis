@@ -190,7 +190,7 @@ def test_refuses_an_unknown_mcp_server():
     assert any("MCP server 'elsewhere'" in p for p in refused(base(toolsets=[{"server": "elsewhere", "tools": ["x"]}])))
 
 
-@pytest.mark.parametrize("tool", ["no_such_tool", "*", "read_*", "run_agent"])
+@pytest.mark.parametrize("tool", ["no_such_tool", "*", "read_*", "start_agent"])
 def test_refuses_an_unknown_tool_or_a_wildcard(tool):
     assert any(f"no tool {tool!r}" in p for p in refused(base(toolsets=nemesis(tool))))
 
@@ -209,6 +209,20 @@ def test_refuses_an_empty_tool_list_and_a_tool_or_server_listed_twice():
 def test_refuses_a_write_tool_without_a_policy():
     problems = refused(base(toolsets=nemesis("search_files", "tag_file")))
     assert problems == ["write tool 'tag_file' has no write_policy (auto, approve or deny)"]
+
+
+def test_run_agent_is_a_write_tool_that_reads_untrusted_content():
+    """An agent may start other agents (web-api's run_agent) with a write policy for it; since it returns another
+    agent's output, its `auto` becomes `approve` without the override."""
+    assert refused(base(toolsets=nemesis("run_agent"))) == [
+        "write tool 'run_agent' has no write_policy (auto, approve or deny)"
+    ]
+    defn = parse_definition(base(toolsets=nemesis("run_agent"), write_policy={"run_agent": "auto"}))
+    assert effective_write_policy(defn) == {"run_agent": "approve"}
+    trusting = parse_definition(
+        base(toolsets=nemesis("run_agent"), write_policy={"run_agent": "auto"}, allow_auto_after_untrusted_read=True)
+    )
+    assert effective_write_policy(trusting) == {"run_agent": "auto"}
 
 
 def test_refuses_a_policy_for_a_tool_that_is_not_an_allowlisted_write_tool():

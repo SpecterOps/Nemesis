@@ -40,7 +40,7 @@ from common.queues import ALERTING_FINDING_ALERT_TOPIC, MCP_ACTION_DECIDED_TOPIC
 from common.settings import load_settings
 from common.workspaces import CONNECTORS
 from dapr.ext.fastapi import DaprApp
-from fastapi import Body, Depends, FastAPI, HTTPException, Query
+from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -295,30 +295,45 @@ async def start_run(
     object_id: UUID | None = None,
     finding_id: int | None = None,
     defn: definitions.AgentDefinition | None = None,
+    parent_run_id: UUID | None = None,
+    depth: int = 0,
 ) -> UUID:
     """Queue a run of agent NAME in project PROJECT_ID acting as PRINCIPAL (its user, its token's project limit), at a
     person's priority, and wake the worker, once the caller is checked for it there (_check_start). DEFN: NAME's
-    definition, when the caller has loaded it. Returns the run's ID."""
+    definition, when the caller has loaded it. PARENT_RUN_ID and DEPTH: the run that launched it (run_agent), already
+    checked (_parent). Returns the run's ID."""
     if defn is None:
         defn = await _definition(name)
     _check_start(defn, principal, project_id)
     settings = _runtime().settings
     async with _connect() as conn:
-        created = await runs.create_run(
-            conn,
-            defn,
-            settings,
-            started_by=principal.username,
-            principal_user_id=principal.user_id,
-            token_project_ids=principal.token_project_ids,
-            project_id=project_id,
-            input=input,
-            object_id=object_id,
-            finding_id=finding_id,
-            trigger_type="manual",
-            priority=runs.PRIORITY_PERSON,
-        )
-    logger.info("Agent run queued", agent=name, run_id=created.run_id, user_id=principal.user_id, object_id=object_id)
+        try:
+            created = await runs.create_run(
+                conn,
+                defn,
+                settings,
+                started_by=principal.username,
+                principal_user_id=principal.user_id,
+                token_project_ids=principal.token_project_ids,
+                project_id=project_id,
+                input=input,
+                object_id=object_id,
+                finding_id=finding_id,
+                trigger_type="manual",
+                priority=runs.PRIORITY_PERSON,
+                parent_run_id=parent_run_id,
+                depth=depth,
+            )
+        except runs.DepthExceeded as e:
+            raise HTTPException(status_code=409, detail=str(e)) from e
+    logger.info(
+        "Agent run queued",
+        agent=name,
+        run_id=created.run_id,
+        user_id=principal.user_id,
+        object_id=object_id,
+        parent_run_id=parent_run_id,
+    )
     return created.run_id
 
 
@@ -633,14 +648,82 @@ async def _wait_for(run_id: UUID, principal: Principal, seconds: float) -> dict[
         await asyncio.sleep(control.WAIT_POLL_SECONDS)
 
 
+# Sent by web-api when it starts a run_agent write a person approved: the action's id. The run that asked for it may
+# have ended since. The header is not trusted: it counts only when the database shows that action approved and running
+# now, for this agent, asked for by this user through this run in this project (runs.approved_run_agent_action);
+# otherwise it is ignored, and the parent must be running as for any start. It relaxes nothing but that one check
+APPROVED_ACTION_HEADER = "X-Nemesis-Approved-Action"
+_ACTION_ID_MAX = 2**63 - 1  # bigint
+
+
+def _action_id(header: str | None) -> int | None:
+    if header is None or not header.isascii() or not header.isdigit():
+        return None
+    value = int(header)
+    return value if 0 < value <= _ACTION_ID_MAX else None
+
+
+async def _parent(principal: Principal, project_id: UUID, agent: str, approved: str | None) -> tuple[UUID | None, int]:
+    """The run that launches this one, and the new run's depth: (None, 0) for a person's start. A run launches another
+    through web-api's run_agent tool, with a delegated token that names it (Principal.agent_run_id, from the token's
+    row, never from the request): that run must exist, act as the same user, work in PROJECT_ID, be running (unless
+    APPROVED names an approved run_agent action of that run, user, project and AGENT that web-api is running) and be
+    less deep than AGENT_MAX_DEPTH (control.parent_refusal: 403 or 409)."""
+    if principal.agent_run_id is None:
+        return None, 0
+    action_id = _action_id(approved)
+    async with _connect() as conn:
+        parent = await runs.parent_of(conn, principal.agent_run_id)
+        verified = (
+            parent is not None
+            and action_id is not None
+            and await runs.approved_run_agent_action(
+                conn,
+                action_id,
+                parent_run_id=principal.agent_run_id,
+                requester=principal.user_id,
+                project_id=project_id,
+                agent=agent,
+            )
+        )
+    if action_id is not None and not verified:
+        logger.warning(
+            "Approved-action header not matched by an approved run_agent action; ignored",
+            action_id=action_id,
+            parent_run_id=principal.agent_run_id,
+            user_id=principal.user_id,
+        )
+    refusal = control.parent_refusal(
+        parent,
+        principal,
+        project_id,
+        max_depth=_runtime().settings.agent_max_depth,
+        may_have_ended=verified,
+    )
+    if refusal is not None or parent is None:
+        reason = refusal or control.Refusal(403, "The agent run that asked for this run no longer exists.")
+        logger.info(
+            "Agent run launch refused",
+            parent_run_id=principal.agent_run_id,
+            status=reason.status_code,
+            user_id=principal.user_id,
+        )
+        raise HTTPException(status_code=reason.status_code, detail=reason.detail)
+    return parent["id"], parent["depth"] + 1
+
+
 # web-api checks that the caller may run some agent; the agent's own run_permission (and the permissions its writes
 # need) are checked here, where the definition is, in the project the run works in
 @app.post("/agents/{name}/runs", status_code=201)
-async def start_agent_run(name: str, request: StartRunRequest, principal: Principal = RunsAgents):
+async def start_agent_run(name: str, request: StartRunRequest, http: Request, principal: Principal = RunsAgents):
     """Start a run of agent NAME acting as the caller, with the input its input_kind takes. With wait_seconds (at most
-    60), wait for it to end and answer with its output; otherwise, or when it is still going, with its run_id."""
+    60), wait for it to end and answer with its output; otherwise, or when it is still going, with its run_id.
+
+    Started by an agent run (web-api's run_agent tool, with a delegated token naming that run): the new run's parent is
+    that run and its depth one more (_parent), so agents can't launch agents without bound."""
     defn = await _definition(name)
     run_input, project_id = await _run_target(defn, request.input, principal)
+    parent_run_id, depth = await _parent(principal, project_id, defn.name, http.headers.get(APPROVED_ACTION_HEADER))
     run_id = await start_run(
         name,
         principal,
@@ -649,10 +732,36 @@ async def start_agent_run(name: str, request: StartRunRequest, principal: Princi
         object_id=run_input.object_id,
         finding_id=run_input.finding_id,
         defn=defn,
+        parent_run_id=parent_run_id,
+        depth=depth,
     )
     if request.wait_seconds:
         return await _wait_for(run_id, principal, request.wait_seconds)
     return {"run_id": str(run_id), "status": runs.QUEUED, "done": False}
+
+
+@app.get("/agents/available")
+async def list_available_agents(principal: Principal = RunsAgents):
+    """The enabled agents a run can be started of (web-api's `agents` reference topic for run_agent): each one's name,
+    description, the input it takes, its run_permission, whether it is paused, the projects the caller may start it in,
+    and for the project the caller works in (the active project, or the one project its token reaches) whether they
+    may start it there and why not. Definitions that no longer parse are left out."""
+    working = principal.active_project_id
+    if working is None and principal.token_project_ids is not None and len(principal.token_project_ids) == 1:
+        working = principal.token_project_ids[0]
+    agents_found = []
+    async with _connect() as conn:
+        cur = await conn.execute("SELECT name FROM agent_definitions WHERE enabled ORDER BY name")
+        for (agent_name,) in await cur.fetchall():
+            row = await definitions.load_row(conn, agent_name)
+            if row is None:
+                continue
+            try:
+                defn = definitions.from_row(row)
+            except definitions.DefinitionError:
+                continue
+            agents_found.append(control.available_view(defn, principal, working))
+    return {"agents": agents_found, "working_project_id": str(working) if working else None}
 
 
 @app.get("/agent-runs")

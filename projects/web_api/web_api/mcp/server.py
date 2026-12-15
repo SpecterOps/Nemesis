@@ -639,12 +639,18 @@ class NemesisMcp:
 
 
 def create_mcp(
-    nemesis_url: str, resolve: Callable[[Request], Principal], *, enable_write_tools: bool | None = None
+    nemesis_url: str,
+    resolve: Callable[[Request], Principal],
+    *,
+    enable_write_tools: bool | None = None,
 ) -> NemesisMcp:
     """A new server with every tool registered (get_action and the write tools for outside clients only while
-    MCP_ENABLE_WRITE_TOOLS is on, or ENABLE_WRITE_TOOLS when given: tests; for agent runs always)."""
-    from web_api.mcp import prompts, resources
+    MCP_ENABLE_WRITE_TOOLS is on, or ENABLE_WRITE_TOOLS when given: tests; for agent runs always). run_agent (and the
+    `agents` reference topic) only while the LLM services are configured (NEMESIS_LLM, read by
+    reference.llm_configured, the topic's own test), whatever the agents service's health."""
+    from web_api.mcp import prompts, reference, resources
     from web_api.mcp.tools import (
+        agents,  # run_agent
         annotate,  # triage_finding, tag_file
         content,
         create_finding,
@@ -675,6 +681,8 @@ def create_mcp(
     enrichment.register(server)  # run_enrichment
     dpapi.register(server)  # submit_dpapi_credential
     decompile.register(server)  # start_decompile
+    if reference.llm_configured():
+        agents.register(server)  # run_agent
     resources.register(server)
     prompts.register(server)
     return server

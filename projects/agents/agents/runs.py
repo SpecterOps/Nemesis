@@ -365,6 +365,31 @@ async def get_run(conn: AsyncConnection, principal: Principal, run_id: UUID) -> 
         return await cur.fetchone()
 
 
+_PARENT: LiteralString = "SELECT id, status, principal_user_id, project_id, depth FROM agent_runs WHERE id = %s"
+
+
+async def parent_of(conn: AsyncConnection, run_id: UUID) -> dict[str, Any] | None:
+    """The run RUN_ID as a parent is checked (control.parent_refusal): its status, principal, project and depth.
+    Not filtered by who may see it: RUN_ID comes from the caller's own delegated token, never from a request."""
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(_PARENT, (run_id,))
+        return await cur.fetchone()
+
+
+_APPROVED_RUN_AGENT: LiteralString = "SELECT agents.approved_run_agent_action(%s, %s, %s, %s, %s)"
+
+
+async def approved_run_agent_action(
+    conn: AsyncConnection, action_id: int, *, parent_run_id: UUID, requester: UUID, project_id: UUID, agent: str
+) -> bool:
+    """Whether web-api's MCP action ACTION_ID is a run_agent write a person approved and web-api is running now, asked
+    for by REQUESTER through the agent run PARENT_RUN_ID, in PROJECT_ID, for AGENT (the schema's function: this role
+    reads nothing else of mcp_actions)."""
+    cur = await conn.execute(_APPROVED_RUN_AGENT, (action_id, parent_run_id, requester, project_id, agent))
+    row = await cur.fetchone()
+    return bool(row and row[0])
+
+
 _CANCEL: LiteralString = (
     """
     UPDATE agent_runs r SET status = 'cancelled', finished_at = CURRENT_TIMESTAMP

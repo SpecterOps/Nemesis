@@ -71,7 +71,8 @@ the inference budget:
 - **Concurrency.** At most `AGENTS_MAX_CONCURRENT_RUNS` runs (4) are in flight across every agent and replica, and at
   most `AGENT_MAX_CONCURRENT_RUNS` (2) of one agent. Runs a person is waiting on go first, then triggered runs, then
   batch runs. An agent's triggers start at most `AGENT_MAX_RUNS_PER_HOUR` runs (500) an hour; batches are exempt.
-  `AGENT_MAX_DEPTH` (2) bounds agents launching agents, and `AGENT_MAX_BATCH_SIZE` (1000) one batch.
+  `AGENT_MAX_DEPTH` (2) bounds agents launching agents ([Agents starting agents](#agents-starting-agents)), and
+  `AGENT_MAX_BATCH_SIZE` (1000) one batch.
 - **The breaker.** After `AGENT_BREAKER_THRESHOLD` failed runs in a row (5), the agent is paused with the reason. It
   stays paused until someone resumes it; its count starts again from there.
 - **The global pause.** With `AGENTS_PAUSED` set to `true`, or the pause switch on (`PUT /api/agents/pause`, see
@@ -168,6 +169,39 @@ none).
 **Resuming a paused agent.** An agent the breaker or a spent budget paused stays paused, with the reason shown, until
 someone with `settings:Manage` resumes it. Resuming a spent agent before its budget period has turned over pauses it
 again at its next run.
+
+### Agents starting agents
+
+MCP clients and agent runs start runs with the MCP tool [`run_agent`](mcp.md#run_agent) (with the `--llm` profile),
+which goes through the same start as `POST /agents/{name}/runs` and its checks; `get_reference(topic="agents")` lists
+the agents the caller may start (`GET /agents/available` on the agents service, as the caller: every enabled agent,
+the input it takes, its `run_permission`, whether it is paused, and where the caller may start it). The run acts as
+the tool's caller, never as the person who approves a queued call: for an outside client that user or service
+account, for an agent run the run's own principal, in the run's project (its token reaches no other).
+
+When the caller is an agent run, the new run is its **child**: `parent_run_id` is the calling run and `depth` is one
+more than its depth (a run a person or trigger starts has depth 0). The parent comes from the delegated token web-api
+mints for the call, which names the calling run as its own run token does, never from the request, and the agents
+service checks it: the parent must exist, act as the same user, work in the same project (and the token reach only
+that project), and be running. A run at depth `AGENT_MAX_DEPTH` or more can't start another (409, naming the setting;
+default 2, so a person's run can start a child, and that child a grandchild, and no further). `0` stops agents from
+starting agents at all.
+
+- An agent may call `run_agent` only when its definition lists it in `toolsets` with a write policy, like any write
+  tool. Since `run_agent` returns another agent's output, which can quote file content, it counts as a content tool
+  for the untrusted-read rule: an agent that may call it gets `approve` for every write but `tag_file` and
+  `add_transform`, `run_agent` included, unless its definition sets `allow_auto_after_untrusted_read`.
+- A queued `run_agent` of an agent run that a person approves later starts as that run's principal, with permissions
+  as they are at approval, and still names the run as the parent even if it has ended by then. web-api names the
+  approved action in the start (`X-Nemesis-Approved-Action`), and the agents service believes it only when the
+  database shows that action approved and being run now: a `run_agent` action of that run, asked for by the same user
+  in the same project, for the same agent (`agents.approved_run_agent_action`, which answers only yes or no: the
+  service can't read the actions' arguments). Otherwise the header is ignored and the parent must be running. Nothing
+  else is relaxed. Nothing yet starts a follow-up run of the parent when its write is
+  decided; that comes with the `action_decided` trigger.
+- A run waits at most 45 seconds for its child's output (`wait_seconds`; web-api ends every request after 60).
+  Otherwise it gets the child's `run_id`, and `get_action` reports the child's status, usage, output or error and the
+  writes it made.
 
 ### Batches
 

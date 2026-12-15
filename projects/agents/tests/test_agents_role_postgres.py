@@ -395,6 +395,7 @@ async def test_no_other_role_may_call_the_agents_functions(world, role):
         for statement, params in (
             ("SELECT agents.record_triage_failure(%s, 'x')", (run_id,)),
             ("SELECT * FROM agents.revoke_agent_account_tokens()", ()),
+            ("SELECT agents.approved_run_agent_action(1, %s, %s, %s, 'x')", (run_id, uuid4(), PROJECT_A)),
         ):
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
                 async with conn.transaction():
@@ -402,9 +403,11 @@ async def test_no_other_role_may_call_the_agents_functions(world, role):
                     await conn.execute(statement, params)
         cur = await conn.execute(
             "SELECT has_function_privilege('public', 'agents.record_triage_failure(uuid, text)', 'EXECUTE'), "
-            "has_function_privilege('public', 'agents.revoke_agent_account_tokens()', 'EXECUTE')"
+            "has_function_privilege('public', 'agents.revoke_agent_account_tokens()', 'EXECUTE'), "
+            "has_function_privilege('public', 'agents.approved_run_agent_action(bigint, uuid, uuid, uuid, text)', "
+            "'EXECUTE')"
         )
-        assert await cur.fetchone() == (False, False)
+        assert await cur.fetchone() == (False, False, False)
     assert await entries(world.conn, world.finding_a) == []
 
 
@@ -433,3 +436,16 @@ async def test_revocation_reaches_the_agents_service_accounts_only(world):
     )
     # a person named as an agent's account keeps their tokens (no run acts as a person: the dispatcher refuses it)
     assert {row[0] for row in await cur.fetchall()} == {person, bystander}
+
+
+# --- web-api's approval header: agents.approved_run_agent_action ---
+
+
+async def test_the_service_may_ask_whether_an_action_is_an_approved_run_agent_but_not_read_its_arguments(world):
+    """A yes or no, for run_agent's approval header (agents/main.py _parent); the arguments stay unreadable."""
+    cur = await world.conn.execute(
+        "SELECT agents.approved_run_agent_action(%s, %s, %s, %s, 'x')", (2**62, uuid4(), uuid4(), PROJECT_A)
+    )
+    assert await cur.fetchone() == (False,)
+    assert await denied(world.conn, "SELECT arguments FROM mcp_actions")
+    assert await denied(world.conn, "SELECT status, user_id, agent_run_id FROM mcp_actions")

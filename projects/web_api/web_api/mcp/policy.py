@@ -95,6 +95,9 @@ TOOLS: dict[str, ToolPolicy] = {
     "run_enrichment": _write(Permission.FILES_RUN_ENRICHMENT),  # as POST /enrichments/{enrichment_name}
     "submit_dpapi_credential": _write(Permission.CREDENTIALS_SUBMIT_DPAPI),  # as POST /dpapi/credentials
     "start_decompile": _write(Permission.FILES_RUN_ENRICHMENT),  # as POST /decompile
+    # Registered while the LLM services are configured (NEMESIS_LLM). The agents service also checks the target
+    # agent's own run_permission (and what its writes need) in the run's project, as for POST /agents/{name}/runs
+    "run_agent": _write(Permission.ASSISTANTS_RUN_ANALYSIS),
 }
 
 # What an outside client's write does under MCP_EXTERNAL_WRITE_POLICY=default, per tool. The rule for a new write

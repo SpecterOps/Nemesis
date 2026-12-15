@@ -404,7 +404,9 @@ def test_a_caller_without_enrichments_run_neither_sees_nor_calls_it(pg):
 def test_the_decompilers_topic_names_the_tool_only_for_callers_who_have_it(pg, monkeypatch):
     from web_api.mcp import reference  # noqa: PLC0415
 
-    monkeypatch.setattr(reference, "get_settings", lambda: SimpleNamespace(mcp_enable_write_tools=True))
+    monkeypatch.setattr(
+        reference, "get_settings", lambda: SimpleNamespace(mcp_enable_write_tools=True, llm_enabled=False)
+    )
     assert "start_decompile" in pg.ok("a", "get_reference", topic="decompilers").text
     assert "language (Show code as): default auto" in pg.ok("a", "get_reference", topic="decompilers").text
     assert "start_decompile" not in pg.ok("a_norun", "get_reference", topic="decompilers").text

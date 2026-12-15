@@ -255,3 +255,18 @@ def test_a_handlers_tools_join_the_toolsets():
     )
     assert found.tools == {"read_file", "tag_file", "add_transform"}
     assert found.write_policy_for("add_transform") is WritePolicy.APPROVE
+
+
+def test_run_agent_is_a_write_and_returns_content_so_an_agent_with_it_reads_untrusted_text():
+    """run_agent returns another agent's output, which may quote file content: an agent that may call it keeps `auto`
+    only on the additive writes, run_agent's own `auto` included, unless its definition sets the override."""
+    assert NEMESIS_TOOLS["run_agent"] == "W" and "run_agent" in CONTENT_TOOLS
+    tools = {("nemesis", "run_agent"), ("nemesis", "tag_file"), ("nemesis", "create_finding")}
+    assert receives_untrusted_content(input_builder="none", tools=tools)
+    wanted = {"run_agent": "auto", "tag_file": "auto", "create_finding": "auto"}
+    assert effective_write_policy(
+        tools=tools, write_policy=wanted, input_builder="none", allow_auto_after_untrusted_read=False
+    ) == {"run_agent": WritePolicy.APPROVE, "tag_file": WritePolicy.AUTO, "create_finding": WritePolicy.APPROVE}
+    assert effective_write_policy(
+        tools=tools, write_policy=wanted, input_builder="none", allow_auto_after_untrusted_read=True
+    ) == dict.fromkeys(wanted, WritePolicy.AUTO)

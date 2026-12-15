@@ -2577,5 +2577,29 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, public AS $
     RETURNING u.username::text, t.id
 $$;
 
+-- web-api's run_agent tool, when it starts a run a person approved, says so with the action's id
+-- (X-Nemesis-Approved-Action), since the agent run that asked for it may have ended by then. The agents service
+-- believes it only when this finds that action approved and running now: a run_agent action, queued for approval and
+-- approved (status still pending, decided_at set: web-api's claim, just before it starts the run), asked for by
+-- REQUESTER through the agent run PARENT_RUN, in PROJECT, for AGENT. Only a yes or no: nemesis_agents reads nothing
+-- else of mcp_actions, the arguments included.
+CREATE OR REPLACE FUNCTION agents.approved_run_agent_action(
+    action_id bigint, parent_run uuid, requester uuid, project uuid, agent text
+) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+    SELECT EXISTS (
+        SELECT 1 FROM mcp_actions m
+        WHERE m.id = approved_run_agent_action.action_id
+          AND m.tool_name = 'run_agent'
+          AND m.policy = 'approve'
+          AND m.status = 'pending'
+          AND m.decided_at IS NOT NULL
+          AND m.decided_by_user_id IS NOT NULL
+          AND m.agent_run_id = approved_run_agent_action.parent_run
+          AND m.user_id = approved_run_agent_action.requester
+          AND m.project_id = approved_run_agent_action.project
+          AND m.arguments->>'agent' = approved_run_agent_action.agent)
+$$;
+
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA agents FROM PUBLIC;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA agents TO nemesis_agents;

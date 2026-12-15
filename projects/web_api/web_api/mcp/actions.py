@@ -184,7 +184,8 @@ class Execution:
     """Who `perform` acts for. PRINCIPAL is the original caller, as of now (rebuilt at approval), narrowed to the
     action's project (PROJECT_ID); it is also bound as the request's caller while `perform` runs, so
     web_api.db.user_db() and mcp.db.read_connection() connect as it. `perform` must not read current_caller(): at approval there is none, and
-    the approver is never the one acting."""
+    the approver is never the one acting. APPROVED: it runs because a person approved it, later than it was asked for,
+    so nobody waits on its answer (run_agent then starts its run without waiting for the output)."""
 
     action_id: int
     principal: Principal
@@ -192,6 +193,7 @@ class Execution:
     client_label: str | None = None
     agent_name: str | None = None
     agent_run_id: UUID | None = None
+    approved: bool = False
 
 
 @dataclass(frozen=True)
@@ -983,6 +985,29 @@ def own_action(caller: Caller, action_id: int) -> Action | None:
     return Action.of(row) if row is not None else None
 
 
+# The actions an agent run made (get_action on a run_agent action): those of the run RUN_ID that act as the caller's user,
+# in a project the caller can reach now. Only asked once the caller has been shown the run (the agents service's rule)
+_OF_RUN = f"""
+    SELECT {_COLUMNS} FROM mcp_actions
+    WHERE agent_run_id = %(run_id)s AND user_id = %(user_id)s AND project_id = ANY (auth.current_projects())
+    ORDER BY id
+    LIMIT %(limit)s
+"""  # noqa: S608  # constant column list
+
+RUN_ACTIONS_SHOWN = 50
+
+
+def run_actions(principal: Principal, run_id: UUID, limit: int = RUN_ACTIONS_SHOWN) -> list[Action]:
+    """The actions the agent run RUN_ID made that PRINCIPAL may be shown: acting as PRINCIPAL's user, in a project they
+    reach now (blocking), oldest first, at most LIMIT."""
+    with _owner_pool().connection() as conn:
+        set_caller(conn, principal)
+        with conn.cursor() as cur:
+            cur.execute(_OF_RUN, {"run_id": run_id, "user_id": principal.user_id, "limit": limit})
+            rows = cur.fetchall()
+    return [Action.of(r) for r in rows]
+
+
 # What a REST caller sees: actions in their projects (as auth.current_projects() gives them for this request: the
 # credential's limit and the active project), their own, or anyone's in a project where they hold mcp:ApproveActions
 _VISIBLE = (
@@ -1209,5 +1234,6 @@ async def decide(action_id: int, approver: Principal, *, approve: bool, note: st
         client_label=claimed.client_label,
         agent_name=claimed.agent_name,
         agent_run_id=claimed.agent_run_id,
+        approved=True,
     )
     return await _execute(tool, execution, dict(claimed.arguments))

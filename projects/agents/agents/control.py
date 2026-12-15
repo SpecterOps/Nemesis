@@ -380,3 +380,89 @@ def start_answer(run_id: UUID, row: dict[str, Any] | None) -> dict[str, Any]:
     if answer["done"]:
         answer.update(output=row["output"], error_kind=row["error_kind"], error=row["error"], usage=row["usage"])
     return answer
+
+
+# --- run_agent (web-api's MCP tool): a run launched by another run, and the agents a caller may start ---
+
+# What an agent's input_kind takes, in words: the value it needs, then those it may also take (_EXTRA_INPUT)
+INPUT_FIELDS: dict[str, str] = {
+    "object_id": "a file's object_id (the run works in the file's project)",
+    "finding_id": "a finding's finding_id (the run works in the finding's project)",
+    "source": "a source's name, in the project the run works in",
+    "text": "the text itself (at most AGENT_MAX_TEXT_BYTES)",
+    "report_data": "an object with the report's data",
+    "target_language": "the language to translate into",
+    "report_type": "source or system",
+    "source_name": "the source the report is about",
+    "max_tokens": f"a whole number from 1 to {MAX_REPORT_TOKENS}",
+}
+
+
+def input_spec(defn: AgentDefinition) -> dict[str, Any]:
+    """What a start request's input for DEFN holds: the one value its input kind needs and the ones it may add."""
+    kind = defn.input_kind
+    return {
+        "required": {kind.value: INPUT_FIELDS[kind.value]},
+        "optional": {name: INPUT_FIELDS[name] for name in sorted(_EXTRA_INPUT[kind])},
+    }
+
+
+def available_view(defn: AgentDefinition, principal: Principal, working_project: UUID | None) -> dict[str, Any]:
+    """DEFN as GET /agents/available lists it for PRINCIPAL: what it is and takes, whether it is paused, the projects
+    PRINCIPAL may start it in (run_refusal is None there: its run_permission, and what its writes need), and for the
+    WORKING_PROJECT (None when the request names none) whether they may start it there, with the reason if not."""
+    reachable = sorted(p for p in principal.project_permissions if principal.may_reach(p))
+    runnable = [p for p in reachable if run_refusal(defn, principal, p) is None]
+    view: dict[str, Any] = {
+        "name": defn.name,
+        "display_name": defn.display_name,
+        "description": defn.description,
+        "input_kind": defn.input_kind.value,
+        "input": input_spec(defn),
+        "run_permission": defn.run_permission,
+        "enabled": defn.enabled,
+        "paused": bool(defn.paused_reason),
+        "runnable_in": [str(p) for p in runnable],
+    }
+    if working_project is not None:
+        refusal = run_refusal(defn, principal, working_project) or not_runnable(defn)
+        view["may_run_here"] = refusal is None
+        view["refusal"] = refusal
+    return view
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """Why a start is refused: the HTTP status and the reason, in words."""
+
+    status_code: int
+    detail: str
+
+
+def parent_refusal(
+    parent: dict[str, Any] | None,
+    principal: Principal,
+    project_id: UUID,
+    *,
+    max_depth: int,
+    may_have_ended: bool,
+) -> Refusal | None:
+    """Why the run PARENT (the row of the run PRINCIPAL's delegated token names, None when there is none) may not
+    launch a run in PROJECT_ID, or None. Its parent must exist, act as the same user, work in PROJECT_ID (and the token
+    reach that project only), be running (unless MAY_HAVE_ENDED: web-api starting a write the run asked for and a
+    person approved later), and be less deep than MAX_DEPTH (AGENT_MAX_DEPTH)."""
+    if parent is None:
+        return Refusal(403, "The agent run that asked for this run no longer exists.")
+    if parent["principal_user_id"] != principal.user_id:
+        return Refusal(403, "The agent run that asked for this run acts as another user.")
+    if parent["project_id"] != project_id or principal.token_project_ids != (project_id,):
+        return Refusal(403, "An agent run can start another run only in its own project.")
+    if parent["status"] != runs.RUNNING and not may_have_ended:
+        return Refusal(409, f"The agent run that asked for this run is no longer running ({parent['status']}).")
+    if parent["depth"] >= max_depth:
+        return Refusal(
+            409,
+            f"An agent run at depth {parent['depth']} can't start another (AGENT_MAX_DEPTH {max_depth}): agents "
+            "launch agents only so deep.",
+        )
+    return None

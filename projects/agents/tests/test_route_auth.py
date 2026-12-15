@@ -142,6 +142,7 @@ def test_the_run_routes_admit_whoever_may_run_some_agent_and_the_reads_also_who_
         ("GET", "/agents/definitions/{name}"): SEE_ANY,
         ("GET", "/agents/pause"): SEE_ANY,
         ("POST", "/agents/{name}/runs"): RUN_ANY,
+        ("GET", "/agents/available"): RUN_ANY,
         ("GET", "/agent-runs"): RUN_ANY,
         ("GET", "/agent-runs/{run_id}"): RUN_ANY,
         ("POST", "/agent-runs/{run_id}/cancel"): RUN_ANY,
