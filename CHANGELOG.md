@@ -236,6 +236,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Development
 
+- The secret-pattern hook (`tools/check-secret-patterns.sh`) also refuses AWS credentials: access key ids, secret access keys and session tokens next to their names, and Amazon Bedrock API keys
+- `env.example` generates `LITELLM_SALT_KEY` without the `sk-` prefix (only the master key takes it), so a generated salt no longer looks like an API key; existing salts are kept
 - Git hooks with [prek](https://prek.j178.dev) (`prek.toml`): lint and file checks on commit, type checks on push; CI runs the commit hooks
 - Stricter checks: TypeScript `strict` and typed ESLint in the frontend, ty in CI, and more ruff and ESLint rules; warnings fail
 - Frontend tests run on Vitest, with component tests against a stubbed API

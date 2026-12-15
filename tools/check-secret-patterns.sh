@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Refuses an OpenAI/LiteLLM-style key ("sk-" and 20 or more of [A-Za-z0-9_-]) in the lines a commit adds.
+# Refuses an OpenAI/LiteLLM-style key ("sk-" and 20 or more of [A-Za-z0-9_-]) or an AWS credential (an access key id,
+# a secret access key or session token next to its name, an Amazon Bedrock API key) in the lines a commit adds.
 #   tools/check-secret-patterns.sh           the staged changes (the pre-commit hook)
 #   tools/check-secret-patterns.sh --tree    every tracked file, as it is now
-# Placeholders (sk-..., sk-${...}, sk-test..., an all-capitals variable name) are accepted; see
+# Placeholders (sk-..., sk-${...}, sk-test..., an all-capitals variable name; AWS's EXAMPLE keys, XXXX) are accepted; see
 # tools/lib/scan_added_lines.awk. Prints the file and line only, never the match.
 set -euo pipefail
 # awk reads bytes, so text in any encoding (invalid UTF-8 included) scans without errors
@@ -12,8 +13,9 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 AWK_SCRIPT="$HERE/lib/scan_added_lines.awk"
 
 report() {
-    echo "Error: a line that looks like an API key (sk- followed by 20 or more letters, digits, _ or -) is above." >&2
-    echo "Use a placeholder (sk-...) or keep the key out of git: see the .env and nemesis.toml settings." >&2
+    echo "Error: a line above looks like an API key: an OpenAI/LiteLLM key (sk- followed by 20 or more letters, digits," >&2
+    echo "_ or -) or an AWS credential (an access key id, a secret access key or session token, a Bedrock API key)." >&2
+    echo "Use a placeholder (sk-..., AKIA...EXAMPLE) or keep the key out of git: see the .env and nemesis.toml settings." >&2
 }
 
 case "${1:-}" in

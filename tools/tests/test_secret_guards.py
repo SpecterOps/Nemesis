@@ -119,6 +119,70 @@ def test_placeholders_pass(repo, line):
     assert result.returncode == 0, output(result)
 
 
+# --- AWS credentials (built at run time, so this file holds none) ---
+
+B64 = "aZ3bY7cX1dW5eV9fU2gT6hS0iR4jQ8kP"  # mixed case and digits, as base64 is
+AWS_ID = "AK" + "IA" + "Q7RZ3MB2VX4KD9TN"  # an access key id: AKIA and 16 capitals or digits
+AWS_SECRET = (B64 + B64)[:40]
+AWS_SESSION = (B64 * 5)[:120]
+BEDROCK_LONG = "AB" + "SK" + "QmVkcm9ja0FQSUtleS" + (B64 * 3)[:70]
+BEDROCK_SHORT = "bedrock-" + "api-key-" + (B64 * 3)[:80]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"aws_access_key_id = {AWS_ID}",
+        f'"AccessKeyId": "{"AS" + AWS_ID[2:]}"',
+        f"aws_secret_access_key = {AWS_SECRET}",
+        f"AWS_SECRET_ACCESS_KEY={AWS_SECRET}",
+        f'  SecretAccessKey: "{AWS_SECRET}"',
+        f"export AWS_SESSION_TOKEN={AWS_SESSION}",
+        f"AWS_BEARER_TOKEN_BEDROCK={BEDROCK_LONG}",
+        f"Authorization: Bearer {BEDROCK_SHORT}",
+    ],
+)
+def test_an_aws_credential_is_refused_without_printing_it(repo, line):
+    stage(repo, "creds.txt", "x\n" + line + "\n")
+    result = run(PATTERNS, repo)
+    assert result.returncode == 1, line
+    assert "creds.txt:2" in output(result)
+    for value in (AWS_ID, AWS_SECRET, AWS_SESSION, BEDROCK_LONG, BEDROCK_SHORT):
+        assert value not in output(result)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "aws_access_key_id = AK" + "IAIOSFODNN7EXAMPLE",  # AWS's documentation examples
+        "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCY" + "EXAMPLEKEY",
+        "aws_access_key_id = AK" + "IAXXXXXXXXXXXXXXXX",
+        "fixture = AK" + "IAQ7RZ3MDEADBEEF0001",
+        "too short: AK" + "IAQ7RZ3MB2VX4KD9",
+        "too long: AK" + "IAQ7RZ3MB2VX4KD9TNQQ",
+        "inside a word: XAK" + "IAQ7RZ3MB2VX4KD9TN",
+        f"a hash with no AWS name next to it: {AWS_SECRET}",
+        "AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY}",
+        'aws_secret_access_key = "<your secret access key>"',
+        "AWS_SESSION_TOKEN=",
+        "AWS_BEARER_TOKEN_BEDROCK=AB" + "SK...",
+        "token: bedrock-" + "api-key-<the short-term key>",
+    ],
+)
+def test_aws_placeholders_and_lookalikes_pass(repo, line):
+    stage(repo, "doc.md", line + "\n")
+    result = run(PATTERNS, repo)
+    assert result.returncode == 0, line + "\n" + output(result)
+
+
+def test_tree_mode_finds_an_aws_key(repo):
+    commit(repo, "aws.ini", f"[default]\naws_access_key_id = {AWS_ID}\n")
+    result = run(PATTERNS, repo, "--tree")
+    assert result.returncode == 1
+    assert "aws.ini:2" in output(result)
+    assert AWS_ID not in output(result)
+
+
 def test_only_added_lines_count(repo):
     commit(repo, "old.txt", f"{FAKE_KEY}\n", "an old key")
     stage(repo, "old.txt", f"{FAKE_KEY}\nnew line\n")  # the key is context, not added
