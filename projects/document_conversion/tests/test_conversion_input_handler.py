@@ -161,6 +161,14 @@ async def test_encrypted_files_still_get_strings(monkeypatch, start):
 
 
 @pytest.mark.asyncio
+async def test_indeterminate_protection_is_not_reported_as_a_protected_container(monkeypatch, start):
+    monkeypatch.setattr(handler, "is_encrypted_file", AsyncMock(return_value=None))
+    f = _file("Composite Document File", file_name="office.doc", is_container=True)
+    await handler.conversion_input_subscription_handler(SimpleNamespace(data=f))
+    start.assert_awaited_once_with(f, strings_only=True)
+
+
+@pytest.mark.asyncio
 async def test_protected_containers_are_skipped(monkeypatch, start):
     monkeypatch.setattr(handler, "is_encrypted_file", AsyncMock(return_value=True))
     monkeypatch.setattr(handler, "has_conversion_work", lambda f: True)
@@ -324,3 +332,27 @@ def test_office_encryption_check_parses_xml_with_defusedxml(tmp_path):
     hostile = b'<!DOCTYPE e [<!ENTITY a "AAAA">]><encryption><keyData saltValue="&a;"/></encryption>'
     with pytest.raises(DefusedXmlException):
         msoffcrypto.format.ooxml._parse_agile_xml(hostile)
+
+
+def test_office_encryption_check_never_hands_a_zip_to_msoffcrypto(tmp_path):
+    """msoffcrypto would decompress [Content_Types].xml whole to tell what a zip is; only OLE files can be encrypted."""
+    import msoffcrypto
+
+    big = tmp_path / "big.docx"
+    with zipfile.ZipFile(big, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", "<Types>" + "<Default/>" * 200_000 + "</Types>")
+    with patch.object(msoffcrypto, "OfficeFile") as office_file:
+        assert handler.check_office_encryption(str(big)) is False
+    office_file.assert_not_called()
+
+
+def test_office_encryption_check_does_not_read_an_oversized_descriptor(tmp_path, monkeypatch):
+    import msoffcrypto
+
+    encrypted = tmp_path / "encrypted.docx"
+    with encrypted.open("wb") as out:
+        msoffcrypto.OfficeFile(io.BytesIO(_docx())).encrypt("Passw0rd!", out)
+    monkeypatch.setattr(handler, "MAX_ENCRYPTION_INFO_BYTES", 16)
+    with patch.object(msoffcrypto, "OfficeFile") as office_file:
+        assert handler._is_protected(str(encrypted), "CDFV2 Encrypted") is None
+    office_file.assert_not_called()

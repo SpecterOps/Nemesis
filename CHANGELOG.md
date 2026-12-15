@@ -224,7 +224,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dead-lettered queue messages are dropped after 7 days
 - The accounts agents act as take no API tokens: creating one for `triage-agent` or for any account an agent definition names as its `service_account` is refused (409), a definition can't name an account that has active tokens (409), and the agents service revokes such tokens at every start, logging each by token id ([docs](docs/authentication.md#the-agents-service-account))
 - Other audit and Dependabot fixes
-- XML from collected files is parsed with `defusedxml` everywhere, Office encryption headers included; oversized XML config files (over 10 MB) are skipped
+- Python parsers for collected XML use `defusedxml`, including Office encryption headers and nested Office XML. XML config files over 10 MB are skipped, as are oversized Office XML and PDF XMP during decoding. An oversized Office encryption descriptor leaves the encryption status indeterminate.
 
 ### Development
 

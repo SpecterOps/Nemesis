@@ -20,7 +20,7 @@ except (ET.ParseError, DefusedXmlException):
 ```
 
 A third-party library that parses a collected file's XML with the standard library gets defusedxml's function in its
-place, with a test that an entity is refused (see `msoffcrypto` in `office_doc/parsing.py`).
+place, with a test that an entity is refused (see `msoffcrypto` and `oletools` in `office_doc/parsing.py`).
 
 For a custom tree builder or incremental parsing, use `defusedxml.ElementTree.DefusedXMLParser(target=...)` (see
 `mremoteng/analyzer.py` in `libs/file_enrichment_modules`).
@@ -31,6 +31,10 @@ For a custom tree builder or incremental parsing, use `defusedxml.ElementTree.De
   defusedxml refuses both. Pass `forbid_dtd=True` when the format never has a DOCTYPE.
 - **Size**: defusedxml sets no limits. Cap the bytes read before parsing; cap elements, field lengths and output where
   a file can be large.
+- **Zip members**: an XML part of a zip is small compressed and large decompressed. Check `ZipInfo.file_size` before
+  reading it, and never hand a zip from a collected file to a library that reads its parts whole.
+- **Work per element**: keep it constant (a set, not a list scan, to drop duplicates); a file under the size cap can
+  still hold tens of thousands of elements.
 - **Deep nesting**: walk the tree with a loop and a stack, not recursion.
 - **Values from the file are data**: bound them, and never let them render as markdown or HTML or reach a query, path
   or command unescaped.
