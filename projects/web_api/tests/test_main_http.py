@@ -462,7 +462,10 @@ class TestDpapiCredentials:
         http_mock.return_value = _response(json_body={"status": "success"})
         response = client.post("/dpapi/credentials", json={**self.BODY, "project_id": PROJECT_A})
         assert response.status_code == 200
-        assert str(http_mock.await_args.kwargs["json_body"]["project_id"]) == PROJECT_A
+        json_body = http_mock.await_args.kwargs["json_body"]
+        # Sent as JSON to file-enrichment: the project as its text, nothing JSON can't carry
+        assert json_body["project_id"] == PROJECT_A
+        assert json.loads(json.dumps(json_body)) == json_body
 
     @pytest.mark.parametrize(
         "body", [BODY, {**BODY, "project_id": ""}, {**BODY, "project_id": "proj-a"}, {**BODY, "project": PROJECT_A}]

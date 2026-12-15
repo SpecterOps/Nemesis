@@ -1818,7 +1818,7 @@ async def forward_dpapi_credential(request: DpapiCredentialRequest) -> Any:
         has_user_sid = hasattr(request, "user_sid")
         logger.info("Forwarding DPAPI credential request", credential_type=request.type, has_user_sid=has_user_sid)
 
-        response = await _dapr_request("POST", url, json_body=request.model_dump(), timeout=30)
+        response = await _dapr_request("POST", url, json_body=request.model_dump(mode="json"), timeout=30)
 
         # Handle various response status codes
         if response.status_code == 400:

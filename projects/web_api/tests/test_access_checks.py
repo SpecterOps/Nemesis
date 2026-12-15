@@ -293,6 +293,41 @@ def test_with_rds_iam_both_pools_log_in_with_tokens_and_no_password(monkeypatch)
         db_auth.clear_token_cache()
 
 
+@pytest.mark.parametrize("pool", ["_db_pool", "_scoped_pool"])
+def test_requests_that_arrive_together_share_one_pool(monkeypatch, pool):
+    """The first requests come in at once on worker threads: they get one pool, not one each (the extra ones would
+    be dropped with their connections and worker threads still open)."""
+    import threading
+    import time
+
+    made = []
+
+    def slow_pool(conninfo, **kw):
+        time.sleep(0.05)  # long enough for every thread to be past the first check
+        made.append(object())
+        return made[-1]
+
+    monkeypatch.setattr(db, "ConnectionPool", slow_pool)
+    monkeypatch.setattr(db, "get_postgres_connection_str", lambda: "postgresql://nemesis_web@db:5432/enrichment")
+    monkeypatch.setattr(db, "get_settings", lambda: type("S", (), {"nemesis_api_db_password": "pw"})())
+    monkeypatch.setattr(db, pool, None)
+    get = db.get_db_pool if pool == "_db_pool" else db._get_scoped_pool
+    start = threading.Barrier(8)
+    got = []
+
+    def request():
+        start.wait()
+        got.append(get())
+
+    threads = [threading.Thread(target=request) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(made) == 1
+    assert got == made * 8
+
+
 def test_the_callers_identity_reaches_the_worker_thread_of_its_own_request_only(test_client, monkeypatch):
     """Handlers query from worker threads: each must see its own request's caller."""
     seen = []

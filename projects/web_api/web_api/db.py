@@ -10,6 +10,7 @@ Two pools, for two kinds of work:
   cleanup, the container monitor.
 """
 
+import threading
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import replace
@@ -31,20 +32,27 @@ Connect = Callable[[], AbstractContextManager[Any]]
 
 _db_pool: ConnectionPool[Connection[TupleRow]] | None = None
 _scoped_pool: ConnectionPool[Connection[TupleRow]] | None = None
+# Handlers run in worker threads and the first requests come in together: without it two of them could each make a
+# pool, and the one that loses is dropped with its connections and worker threads still open
+_pool_lock = threading.Lock()
 
 
 def get_db_pool() -> ConnectionPool[Connection[TupleRow]]:
     global _db_pool
     if _db_pool is None:
-        conninfo = get_postgres_connection_str()
-        _db_pool = ConnectionPool(conninfo, kwargs=pool_kwargs(conninfo), min_size=1, max_size=5)
+        with _pool_lock:
+            if _db_pool is None:
+                conninfo = get_postgres_connection_str()
+                _db_pool = ConnectionPool(conninfo, kwargs=pool_kwargs(conninfo), min_size=1, max_size=5)
     return _db_pool
 
 
 def _get_scoped_pool() -> ConnectionPool[Connection[TupleRow]]:
     global _scoped_pool
     if _scoped_pool is None:
-        _scoped_pool = _new_scoped_pool()
+        with _pool_lock:
+            if _scoped_pool is None:
+                _scoped_pool = _new_scoped_pool()
     return _scoped_pool
 
 
