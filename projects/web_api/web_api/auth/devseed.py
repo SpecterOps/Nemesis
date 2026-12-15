@@ -44,8 +44,7 @@ class DevProject:
 DEV_PROJECTS: tuple[DevProject, ...] = (
     DevProject(
         "example-active",
-        "Running. operator works with the data; manager and pm manage who is on it and its dates "
-        "without seeing the data; support reads it and manages its tools and dates; lead holds everything.",
+        "Running.",
         -14,
         60,
         90,
@@ -53,8 +52,7 @@ DEV_PROJECTS: tuple[DevProject, ...] = (
     ),
     DevProject(
         "example-retention",
-        "Ended ten days ago and in its retention: takes no new data. Only grants with retention access still read "
-        "it: support's and lead's. operator no longer does.",
+        "Ended ten days ago and in its retention: takes no new data.",
         -120,
         -10,
         90,
@@ -62,8 +60,7 @@ DEV_PROJECTS: tuple[DevProject, ...] = (
     ),
     DevProject(
         "example-unassigned",
-        "Nobody is granted access here: manager, pm, support and admin see its details only (projects:ViewAll), "
-        "operator doesn't see it at all, lead reaches it through a global access grant.",
+        "Running, with nobody granted access.",
         -7,
         30,
         90,
