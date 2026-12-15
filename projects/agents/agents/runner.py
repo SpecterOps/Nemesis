@@ -10,7 +10,7 @@ An attempt, in order:
    missing value is an error before the model call.
 3. **Model.** `OpenAIChatModel` against LiteLLM (`LITELLM_API_URL`) with the agent's key (keys.py). The agent's system
    prompt is the untrusted-content preamble and then the definition's.
-3a. **Tools** (a definition with toolsets; a single-shot agent has none and gets no token). A delegated token is
+3a. **Tools** (a definition with toolsets; a single-shot agent offers its model none). A delegated token is
    minted for the attempt (toolsets.mint_run_token, living the effective timeout plus a margin) and the agent gets
    web-api's MCP server (NEMESIS_MCP_URL) with it as the bearer, offering only the definition's allowlist
    (toolsets.RunTools). web-api applies the allowlist, the principal's permissions and the write policy itself; an
@@ -27,13 +27,21 @@ An attempt, in order:
    (a step already in flight finishes first), without writing anything.
 5. **Output.** `output_schema` is the output type (`StructuredDict`, checked against the schema), a Pydantic class a
    built-in registered by name, or free text for no schema. Input longer than one call is split per `chunking`.
-6. **Handler.** The definition's output handler writes what the output means; a failure there ends the run as `tool`
-   and is not retried (the model calls are not made again).
+6. **Handler.** The definition's output handler writes what the output means, through web-api's MCP write tools as the
+   run's principal (toolsets.HandlerTools: the tools common.agent_policy.HANDLER_TOOLS names for the handler, which
+   web-api allows for the run's token and the model is never offered). For a handler with tools a token is minted
+   and the server asked, before the input is built, whether it offers them: when it doesn't (a missing permission,
+   a `deny` policy) the run ends as `tool` with no model call. The builder may write with them
+   too (the triage builder's consensus and no-summary rows). Their calls are recorded in `tool_calls` with
+   `"by": "handler"`; a write answered `pending_approval` is a success. A failure in the handler ends the run as
+   `tool` and is not retried (the model calls are not made again), except a full approval queue, which is `limit`;
+   web-api refusing the token ends it as `tool` (or writes nothing when the run was cancelled).
 """
 
 import json
 import re
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any, Protocol
 
 import httpx
@@ -46,10 +54,10 @@ from agents.logger import set_agent_metadata
 from agents.model_manager import ModelManager
 from agents.run_access import RunRefused, check_run_access
 from agents.settings import RuntimeSettings
-from agents.toolsets import RunTools, ToolsRefused, mint_run_token
+from agents.toolsets import HandlerTools, RunTools, ToolsRefused, mint_run_token
 from agents.untrusted import PREAMBLE, data_block
 from agents.worker import ClaimedRun, Connect, RunOutcome
-from common.agent_policy import NEMESIS_SERVER
+from common.agent_policy import NEMESIS_SERVER, handler_tools
 from jsonschema.validators import Draft202012Validator
 from pydantic import BaseModel
 from pydantic_ai import Agent, ModelRetry, StructuredDict
@@ -218,7 +226,7 @@ class Runner:
         try:
             output = await self._execute(run, attempt)
         except NothingToDo as e:
-            records = [e.record] if e.record else []
+            records = [*attempt.tool_calls, *([e.record] if e.record else [])]
             return RunOutcome(runs.SKIPPED, error=str(e), usage=attempt.usage_dict(), tool_calls=records)
         except RunRefused as e:
             logger.warning("Agent run refused by its access check", run_id=run.id, agent=run.agent_name)
@@ -274,8 +282,15 @@ class Runner:
             raise InputError(f"The output_handler {defn.output_handler!r} is not implemented yet")
         output_type = self._output_type(defn)
 
+        # The handler's write tools: a token for this attempt, and web-api asked whether it offers them, before
+        # anything is spent (the builder may write with them too)
+        writes = await self._handler_tools(run, attempt, lim.timeout_seconds)
+        ctx = replace(self.ctx, tools=writes) if writes is not None else self.ctx
+        if writes is not None:
+            await self._writing(run, writes, writes.check())
+
         # 2. The input: values, the prompt (or the pieces of it), and the call count checked before any call
-        built = await builder(run, self.ctx) or {}
+        built = await self._writing(run, writes, builder(run, ctx)) or {}
         values, wrapped = self._values(run, built)
         prompts, combine = self._prompts(defn, values, wrapped)
         calls = len(prompts) + (1 if combine else 0)
@@ -338,12 +353,45 @@ class Runner:
         await self._check_still_mine(run)
         if defn.output_handler != "none":
             try:
-                record = await handler(run, output, self.ctx)
+                record = await self._writing(run, writes, handler(run, output, ctx))
+            except (UsageLimitExceeded, limits.ToolFailed, LostRun):
+                raise
             except Exception as e:
                 raise limits.ToolFailed(f"The output_handler {defn.output_handler!r} failed: {e}") from e
             if record:
                 attempt.tool_calls.append(record)
         return output
+
+    async def _writing(self, run: ClaimedRun, writes: HandlerTools | None, step: Any) -> Any:
+        """Await STEP (the handler's tools' check, the builder or the handler): web-api refusing the token ends the
+        run as `tool` (ToolFailed), unless the run was cancelled or its lease lost (LostRun: nothing is written)."""
+        try:
+            return await step
+        except ToolsRefused as e:
+            await self._check_still_mine(run)
+            refusal = writes.refusal if writes is not None else None
+            raise limits.ToolFailed(refusal.describe() if refusal is not None else str(e)) from e
+
+    async def _handler_tools(self, run: ClaimedRun, attempt: _Attempt, timeout_seconds: float) -> HandlerTools | None:
+        """The write tools of the definition's output handler (common.agent_policy.HANDLER_TOOLS) for this attempt, on
+        a token minted at their first use, recording their calls into the attempt's tool_calls; None for a handler
+        that writes nothing."""
+        allowed = handler_tools(run.definition.output_handler)
+        if not allowed:
+            return None
+
+        async def mint() -> str:
+            async with self.connect() as conn:
+                return await mint_run_token(conn, run, timeout_seconds)
+
+        return HandlerTools(
+            self.settings.nemesis_mcp_url,
+            mint,
+            allowed,
+            attempt.tool_calls,
+            timeout_seconds=timeout_seconds,
+            transport=self.mcp_transport,
+        )
 
     # --- input ---
 

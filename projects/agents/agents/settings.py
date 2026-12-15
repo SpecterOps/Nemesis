@@ -92,6 +92,9 @@ class RuntimeSettings(ServiceSettings):
     # web-api's MCP server (the `nemesis` server of a definition's toolsets): an agent run's tool calls go there,
     # directly (no proxy), with a delegated token minted for each attempt
     nemesis_mcp_url: str = "http://web-api:8000/mcp"
+    # web-api's MCP_INLINE_TEXT_CHARS: an output handler sends a longer document to add_transform by upload (a PUT to
+    # web-api's /transform-uploads/ route, beside NEMESIS_MCP_URL), and cuts a longer finding summary to it
+    mcp_inline_text_chars: Annotated[int, Field(ge=100, le=1_000_000)] = 16_000
     # per_agent: a LiteLLM key per agent, created with LITELLM_ADMIN_KEY; single: one key for every agent, budgets
     # enforced from the spend ledger; auto: per_agent when LITELLM_ADMIN_KEY is set, else single
     agent_litellm_key_mode: Literal["auto", "per_agent", "single"] = "auto"

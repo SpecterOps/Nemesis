@@ -62,7 +62,7 @@ def test_a_full_definition_round_trips_through_json():
         input_builder="finding_summary",
         prompt_template="Finding {finding_name} ({category}, {severity}) in {file_path}:\n{summary}",
         toolsets=nemesis("get_finding", "triage_finding", "tag_file"),
-        write_policy={"triage_finding": "auto", "tag_file": "auto"},
+        write_policy={"triage_finding": "auto", "tag_file": "auto", "create_finding": "approve"},
         allow_auto_after_untrusted_read=True,
         output_schema={"type": "object", "properties": {"decision": {"type": "string"}}, "required": ["decision"]},
         output_handler="findings",
@@ -85,22 +85,77 @@ def test_the_transform_handler_takes_an_optional_type_and_title():
         base(
             input_kind="object_id",
             output_handler="transform",
+            write_policy=TRANSFORM_POLICY,
             transform_type="text_summary",
             transform_title="Text Summary",
         )
     )
     assert (defn.transform_type, defn.transform_title) == ("text_summary", "Text Summary")
-    plain = parse_definition(base(input_kind="object_id", output_handler="transform"))
+    plain = parse_definition(base(input_kind="object_id", output_handler="transform", write_policy=TRANSFORM_POLICY))
     assert (plain.transform_type, plain.transform_title) == (None, None)  # the runner derives them from the name
 
 
-@pytest.mark.parametrize("bad", ["Text Summary", "text-summary", "", "_x", "x" * 256])
+# The transform handler writes with add_transform, which needs a policy
+TRANSFORM_POLICY = {"add_transform": "auto"}
+
+
+@pytest.mark.parametrize(
+    "handler, tools",
+    [
+        ("transform", ["add_transform"]),
+        ("translation", ["add_transform"]),
+        ("triage", ["triage_finding"]),
+        ("findings", ["create_finding"]),
+        ("credential_analysis", ["add_transform", "create_finding"]),
+    ],
+)
+def test_a_handler_without_a_policy_for_its_tools_is_refused(handler, tools):
+    data = base(input_kind="object_id", output_handler=handler)
+    if handler == "triage":
+        data = base(input_kind="finding_id", output_handler=handler)
+    problems = refused(data)
+    assert [p for p in problems if "output_handler writes with" in p] == [
+        f"the {handler} output_handler writes with {tool!r}, which has no write_policy (auto, approve or deny)"
+        for tool in tools
+    ]
+    data["write_policy"] = dict.fromkeys(tools, "approve")
+    try:
+        problems = []
+        parse_definition(data)
+    except DefinitionError as e:  # (a built-in-only handler is refused for that)
+        problems = e.problems
+    assert not [p for p in problems if "output_handler writes with" in p]
+
+
+SEEDS = {seed.name: seed for seed in load_seed_files()}
+
+
+def test_the_handlers_tools_are_allowed_and_carry_their_policy_but_are_no_toolset():
+    defn = SEEDS["credential-analyzer"]
+    defn = defn.model_copy(update={"write_policy": {"add_transform": "auto", "create_finding": "approve"}})
+    assert defn.toolsets == [] and defn.single_shot  # the model is offered nothing
+    assert defn.handler_tools() == {("nemesis", "add_transform"), ("nemesis", "create_finding")}
+    assert effective_write_policy(defn) == {"add_transform": "auto", "create_finding": "approve"}
+
+
+def test_every_registered_output_handler_has_its_tools_in_the_shared_map():
+    from agents import hooks  # noqa: PLC0415
+    from agents.builtin import hooks as _builtin  # noqa: F401, PLC0415
+
+    assert set(hooks.OUTPUT_HANDLERS) <= set(agent_policy.HANDLER_TOOLS)
+
+
+@pytest.mark.parametrize("bad", ["Text Summary", "text-summary", "", "_x", "x" * 65])
 def test_refuses_a_transform_type_that_is_not_a_slug(bad):
-    assert refused(base(input_kind="object_id", output_handler="transform", transform_type=bad))
+    assert refused(
+        base(input_kind="object_id", output_handler="transform", write_policy=TRANSFORM_POLICY, transform_type=bad)
+    )
 
 
 def test_refuses_a_blank_transform_title():
-    assert refused(base(input_kind="object_id", output_handler="transform", transform_title="  "))
+    assert refused(
+        base(input_kind="object_id", output_handler="transform", write_policy=TRANSFORM_POLICY, transform_title="  ")
+    )
 
 
 def test_refuses_the_transform_handler_on_an_input_that_is_not_a_file():
@@ -309,12 +364,13 @@ def as_web_api_reads(defn: AgentDefinition) -> agent_policy.AgentPolicy:
         write_policy=row["write_policy"],
         input_builder=row["input_builder"],
         allow_auto_after_untrusted_read=row["allow_auto_after_untrusted_read"],
+        output_handler=row["output_handler"],
     )
 
 
 def parity_cases() -> list[AgentDefinition]:
-    """The built-in seeds, and each again with tools and write policies on the nemesis server (the seeds have none
-    yet), with and without the override."""
+    """The built-in seeds (their only tools their handler's), and each again with tools and write policies on the
+    nemesis server, with and without the override."""
     seeds = load_seed_files()
     cases = list(seeds)
     for seed in seeds:
@@ -328,7 +384,7 @@ def parity_cases() -> list[AgentDefinition]:
                     {
                         **seed.model_dump(),
                         "toolsets": nemesis(*tools, *W, "run_enrichment"),
-                        "write_policy": {**dict.fromkeys(W, "auto"), "run_enrichment": "deny"},
+                        "write_policy": {**seed.write_policy, **dict.fromkeys(W, "auto"), "run_enrichment": "deny"},
                         "allow_auto_after_untrusted_read": override,
                     }
                 )
@@ -342,16 +398,31 @@ def parity_cases() -> list[AgentDefinition]:
 def test_the_agents_service_and_web_api_compute_the_same_policy(defn):
     web_api = as_web_api_reads(defn)
     assert dict(web_api.write_policy) == effective_write_policy(defn)
-    assert web_api.tools == {tool for server, tool in defn.allowed_tools() if server == "nemesis"}
+    assert web_api.tools == {
+        tool for server, tool in defn.allowed_tools() | defn.handler_tools() if server == "nemesis"
+    }
     assert web_api.receives_untrusted_content == receives_untrusted_content(defn)
 
 
 def test_the_builtin_seeds_policies():
-    """What the seeds give today: no tools (single-shot), so web-api lets their runs call nothing."""
-    for seed in load_seed_files():
+    """The seeds offer the model no tools (single-shot); their runs' tokens may call only their handler's tools,
+    each `auto`. The finding-validator and credential-analyzer read untrusted content and keep `auto` by the
+    override; the summarizer and translator write with add_transform, which stays `auto` after untrusted reads."""
+    expected = {
+        "finding-validator": {"triage_finding": WritePolicy.AUTO},
+        "credential-analyzer": {"add_transform": WritePolicy.AUTO, "create_finding": WritePolicy.AUTO},
+        "text-summarizer": {"add_transform": WritePolicy.AUTO},
+        "translator": {"add_transform": WritePolicy.AUTO},
+        "report-synthesizer": {},
+    }
+    seeds = {seed.name: seed for seed in load_seed_files()}
+    assert set(seeds) == set(expected)
+    for name, seed in seeds.items():
+        assert seed.toolsets == [] and seed.single_shot
         policy = as_web_api_reads(seed)
-        assert policy.tools == frozenset() and dict(policy.write_policy) == {}
-        assert policy.write_policy_for("triage_finding") is WritePolicy.DENY
+        assert policy.tools == set(expected[name])
+        assert {tool: policy.write_policy_for(tool) for tool in policy.tools} == expected[name], name
+        assert policy.write_policy_for("tag_file") is WritePolicy.DENY
 
 
 # --- defaults (§15 Q3) ---

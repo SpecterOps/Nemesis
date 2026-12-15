@@ -212,11 +212,11 @@ def test_a_caller_without_the_permission_does_not_see_them_and_cannot_call_them(
     assert store.rows == {} and db.executed == []
 
 
-def test_with_write_tools_off_neither_exists():
+def test_with_write_tools_off_both_are_for_agent_runs_only():
     _app, server = build_app(write_tools=False)
-    assert not {"triage_finding", "tag_file"} & set(server.tools)
-    assert {"triage_finding", "tag_file"} <= set(server.skipped_write_tools)
-    assert "triage_finding" not in actions._ENABLED and "tag_file" not in actions._ENABLED
+    assert {"triage_finding", "tag_file"} <= set(server.tools)  # registered: agent runs follow their definitions
+    assert {"triage_finding", "tag_file"} <= set(server.agent_only_tools)
+    assert "triage_finding" not in actions._ENABLED and "tag_file" not in actions._ENABLED  # not for outside clients
 
 
 def test_the_policy_defaults(env, monkeypatch):
@@ -276,7 +276,7 @@ def test_triage_runs_at_once_under_auto_as_automated_with_the_username_and_actio
         ({"finding_ids": list(range(1, 102))}, "finding_ids must be"),
         ({"finding_ids": [0]}, "finding_ids must be"),
         ({"value": "maybe"}, "value must be"),
-        ({"value": "not_triaged"}, "value must be"),
+        ({"value": "error"}, "value must be"),
         ({"explanation": "   "}, "explanation is required"),
         ({"explanation": "x" * (TRIAGE_TEXT_MAX_LENGTH + 1)}, f"the most is {TRIAGE_TEXT_MAX_LENGTH}"),
         ({"confidence": 1.5}, "confidence must be"),
@@ -293,6 +293,20 @@ def test_triage_refuses_a_bad_call_and_records_nothing(env, arguments, message):
     text, error = do("triage_finding", **call_arguments)
     assert error and message in text, text
     assert store.rows == {} and db.triage == []
+
+
+def test_not_triaged_is_a_value_as_a_person_may_record_it(env, monkeypatch):
+    """`not_triaged` (looked at, not decided): what the findings page's triage may store too, and what the built-in
+    triage agent records for a finding without a summary. `error` stays out: nothing writes it."""
+    assert set(annotate.TRIAGE_VALUES) == {"true_positive", "false_positive", "needs_review", "not_triaged"}
+    setting(monkeypatch, "auto")
+    do, _listed, _store, db, _server = env
+    text, error = do("triage_finding", finding_ids=[1], value="not_triaged", explanation="No summary available")
+    assert not error, text
+    (entry,) = db.triage
+    assert (entry["value"], entry["explanation"], entry["action_id"]) == ("not_triaged", "No summary available", 1)
+    text, error = do("triage_finding", finding_ids=[1], value="not_triaged", explanation="x", true_positive_context="r")
+    assert error and "goes with value true_positive only" in text
 
 
 def test_a_triage_explanation_of_the_full_length_is_taken(env):

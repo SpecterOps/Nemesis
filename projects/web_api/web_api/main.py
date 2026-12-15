@@ -188,7 +188,7 @@ async def lifespan(app: FastAPI):
 
     # The MCP endpoint serves requests while its session manager runs (once per server: see web_api/mcp/server.py);
     # with write tools on, overdue MCP actions are ended on a timer (web_api/mcp/expiry.py)
-    async with nemesis_mcp.run(), periodic_expiry(enabled=nemesis_mcp.enable_write_tools):
+    async with nemesis_mcp.run(), periodic_expiry(enabled=True):
         yield
 
     # Shutdown

@@ -67,6 +67,8 @@ def test_every_registered_tool_refuses_an_unknown_argument_and_lists_its_paramet
     server, client = server_and_client
     assert {"search_content", "search_files", "search_extracted_data"} <= set(server.arguments)
     for name, expected in server.arguments.items():
+        if name in server.agent_only_tools:
+            continue  # unknown to an outside client with write tools off (test_mcp_policy.py)
         text, error = ask(client, tokens, name, {"bogus_param": 1})
         assert error, name
         assert "Unknown argument bogus_param" in text and f"{name} does not take it" in text, text

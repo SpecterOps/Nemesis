@@ -8,7 +8,7 @@ from uuid import UUID
 import httpx
 import psycopg
 import pytest
-from agents import hooks, runs, task_io
+from agents import hooks, runs
 from agents.definitions import AgentDefinition
 from agents.hooks import HookContext
 from agents.runner import Runner
@@ -30,7 +30,7 @@ from pg_support import (
     store_definition,
 )
 from pydantic_ai.exceptions import ModelHTTPError
-from runner_support import BUDGET_BODY, FakeKeys, Model, completion, litellm_model
+from runner_support import BUDGET_BODY, FakeKeys, FakeWrites, Model, completion, litellm_model
 from test_runner_postgres import FILE_AGENT, runner_for
 
 pytestmark = [needs_postgres, pytest.mark.asyncio]
@@ -137,29 +137,31 @@ async def test_a_disabled_principal_ends_internal_with_no_retry(world, reads):
     assert "disabled" in error
 
 
+SUMMARIZER = {"output_handler": "transform", "write_policy": {"add_transform": "auto"}}
+
+
 async def test_a_run_succeeds_through_the_worker_and_records_output_and_usage(world, reads, stored):
-    defn = await store_definition(world.conn, definition("text-summarizer", output_handler="transform", **FILE_AGENT))
+    defn = await store_definition(world.conn, definition("text-summarizer", **SUMMARIZER, **FILE_AGENT))
     run_id = await queue_run(world.conn, defn, world.alice, project_id=PROJECT_A, object_id=world.file_a)
     await run_to_end(worker_for(runner_for(Model(lambda n, info: "done"))))
     status, attempt, _, _, output, locked_by, usage = await row(world.conn, run_id)
     assert (status, attempt, output, locked_by) == ("succeeded", 1, "done", None)
-    assert usage["requests"] == 1 and len(stored) == 1
+    assert usage["requests"] == 1 and len(stored.of("add_transform")) == 1
     cur = await world.conn.execute("SELECT tool_calls FROM agent_runs WHERE id = %s", (run_id,))
-    assert (await cur.fetchone())[0][0]["handler"] == "transform"
+    calls = (await cur.fetchone())[0]
+    assert [(c.get("tool"), c.get("by")) for c in calls[:-1]] == [("add_transform", "handler")]
+    assert calls[-1]["handler"] == "transform"
 
 
 async def test_a_handler_failure_through_the_worker_is_tool_and_not_retried(world, reads, monkeypatch):
-    async def broken(*_args, **_kwargs):
-        raise OSError("storage is down")
-
-    monkeypatch.setattr(task_io, "store_markdown_transform", broken)
-    defn = await store_definition(world.conn, definition("text-summarizer", output_handler="transform", **FILE_AGENT))
+    FakeWrites(fail=OSError("web-api is down")).install(monkeypatch)
+    defn = await store_definition(world.conn, definition("text-summarizer", **SUMMARIZER, **FILE_AGENT))
     run_id = await queue_run(world.conn, defn, world.alice, project_id=PROJECT_A, object_id=world.file_a)
     model = Model(lambda n, info: "done")
     await run_to_end(worker_for(runner_for(model)))
     status, attempt, kind, error, output, *_ = await row(world.conn, run_id)
     assert (status, attempt, kind, output) == ("failed", 1, "tool", "done")
-    assert "storage is down" in error and model.calls == 1
+    assert "web-api is down" in error and model.calls == 1
 
 
 async def test_a_model_that_is_unavailable_is_retried_after_a_backoff(world, reads):

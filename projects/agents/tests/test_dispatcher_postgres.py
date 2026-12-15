@@ -396,7 +396,10 @@ async def test_the_account_needs_everything_the_run_does_in_the_project(conn, mi
     await account(conn, permissions=AGENT_ROLE - {missing})
     await store_definition(conn, validator())
     # As the built-in finding-validator (only a seeded definition can name the triage handler)
-    await conn.execute("UPDATE agent_definitions SET builtin = TRUE, output_handler = 'triage'")
+    await conn.execute(
+        "UPDATE agent_definitions SET builtin = TRUE, output_handler = 'triage', "
+        """write_policy = '{"triage_finding": "auto"}'"""
+    )
     await one_in_each(conn)
     d = dispatcher()
     assert await d.dispatch_once() == ({"validator": 2} if starts else {})

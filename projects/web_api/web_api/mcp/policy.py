@@ -48,7 +48,8 @@ class Policy(StrEnum):
 @dataclass(frozen=True)
 class ToolPolicy:
     """What calling a tool takes: every permission in PERMISSIONS (none: any signed-in caller). WITH_WRITES: the tool
-    exists only while write tools are enabled (MCP_ENABLE_WRITE_TOOLS), like the write tools themselves (get_action)."""
+    goes with the write tools (get_action): like them, it is open to outside clients only while write tools are enabled
+    (MCP_ENABLE_WRITE_TOOLS), and to agent runs always (server.NemesisMcp.open_to)."""
 
     kind: ToolKind
     permissions: frozenset[Permission]

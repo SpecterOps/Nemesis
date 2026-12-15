@@ -44,6 +44,7 @@ async def test_transform_settings_are_stored_and_loaded(conn):
         "summ",
         input_kind="object_id",
         output_handler="transform",
+        write_policy={"add_transform": "auto"},
         transform_type="text_summary",
         transform_title="Text Summary",
     )
@@ -170,16 +171,18 @@ async def test_web_api_reads_the_same_policy_from_the_stored_row(conn):
     for defn in [*seeds, tooled]:
         async with conn.cursor() as cur:
             await cur.execute(
-                "SELECT toolsets, write_policy, input_builder, allow_auto_after_untrusted_read "
+                "SELECT toolsets, write_policy, input_builder, allow_auto_after_untrusted_read, output_handler "
                 "FROM agent_definitions WHERE name = %s",
                 (defn.name,),
             )
-            toolsets, write_policy, input_builder, allow_auto = await cur.fetchone()
+            toolsets, write_policy, input_builder, allow_auto, output_handler = await cur.fetchone()
         stored = agent_policy(
             toolsets=toolsets,
             write_policy=write_policy,
             input_builder=input_builder,
             allow_auto_after_untrusted_read=allow_auto,
+            output_handler=output_handler,
         )
         assert dict(stored.write_policy) == effective_write_policy(defn), defn.name
+        assert {("nemesis", tool) for tool in stored.tools} == defn.allowed_tools() | defn.handler_tools(), defn.name
     assert dict(stored.write_policy) == {"tag_file": "auto", "triage_finding": "approve", "create_finding": "deny"}

@@ -1,5 +1,5 @@
 """Fixtures shared by the runner's Postgres tests: two projects with their users, files and findings; a spy on the file
-text a builder reads; and a spy on what the transform handler stores. And the stand-in for web-api's MCP server the
+text a builder reads; and a stand-in for the MCP write tools output handlers write with. And the stand-in for web-api's MCP server the
 tool-loop tests call (`server`, mcp_support.py)."""
 
 from dataclasses import dataclass
@@ -10,6 +10,7 @@ import pytest_asyncio
 from agents import task_io
 from mcp_support import serve
 from pg_support import PROJECT_A, PROJECT_B, add_account, add_file, add_finding, add_user, connect, reset
+from runner_support import FakeWrites
 
 
 @dataclass
@@ -61,25 +62,11 @@ def reads(monkeypatch):
     return seen
 
 
-class StoredCalls(list):
-    """The transforms stored: (object_id, transform_type, text, metadata) each, and their module names in order."""
-
-    def __init__(self):
-        super().__init__()
-        self.module_names: list[str | None] = []
-
-
 @pytest.fixture
 def stored(monkeypatch):
-    calls = StoredCalls()
-
-    async def store(storage, conninfo, object_id, transform_type, text, metadata, *, module_name=None):
-        calls.append((object_id, transform_type, text, metadata))
-        calls.module_names.append(module_name)
-        return UUID(int=7)
-
-    monkeypatch.setattr(task_io, "store_markdown_transform", store)
-    return calls
+    """What output handlers write: their MCP write tools, a stand-in that keeps each call's arguments
+    (runner_support.FakeWrites)."""
+    return FakeWrites().install(monkeypatch)
 
 
 @pytest.fixture(scope="module")

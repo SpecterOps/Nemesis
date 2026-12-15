@@ -8,17 +8,24 @@
   the allowlisted tools the server did not offer, and remembers a refusal of the token (401, or 403 with web-api's
   reason: the run ended or was cancelled, its agent was disabled or paused, agents were paused, the assistants were
   switched off in the run's project, ...), which stops the run (runner.py).
+- `HandlerTools`: what an attempt's output handler (and the triage builder) writes with: the write tools its output
+  handler names (common.agent_policy.HANDLER_TOOLS), called directly, never offered to the model. A token is minted
+  for it at the first use. Each call is recorded in `tool_calls` like the model's, marked `"by": "handler"`; an
+  add_transform upload's bytes go to web-api's internal upload route (`internal_upload_url`).
 - `mask_arguments`: what of a call's arguments is recorded.
 """
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, LiteralString
+from urllib.parse import urlsplit
 
 import httpx
+from agents.hooks import ToolResult
+from agents.limits import ToolFailed
 from agents.run_access import RunRefused, project_limit
 from agents.worker import ClaimedRun
 from common.agent_policy import NEMESIS_SERVER, tool_kind
@@ -369,3 +376,198 @@ class RunTools:
             if action_id is not None:
                 record["action_id"] = action_id
         return result
+
+
+# --- an output handler's writes ---
+
+# web-api's upload route for an add_transform call made with upload=true (web_api/mcp/routes.py), beside the MCP route
+UPLOAD_PATH = "/transform-uploads/"
+_UPLOAD_TOKEN = re.compile(r"[A-Za-z0-9_-]{20,128}")  # web-api's single-use upload tokens (actions._TOKEN_CHARS)
+UPLOAD_TIMEOUT_SECONDS = 300.0  # web-api gives an upload 600 s
+
+
+def internal_upload_url(upload_url: str, mcp_url: str) -> str:
+    """Where to PUT the bytes of an add_transform upload: web-api answers with UPLOAD_URL on its public address
+    (NEMESIS_URL, `<Nemesis URL>/api/transform-uploads/<token>`), which the agents service does not reach. The token
+    (its last path segment) goes to the same route on web-api itself, next to MCP_URL (NEMESIS_MCP_URL with its
+    `/mcp` taken off: `http://web-api:8000/transform-uploads/<token>`). The URL holds the authorization (the
+    single-use token): no bearer token is sent. ToolFailed when UPLOAD_URL is not an upload URL."""
+    path = urlsplit(upload_url).path
+    _, sep, token = path.rpartition(UPLOAD_PATH)
+    if not sep or not _UPLOAD_TOKEN.fullmatch(token):
+        raise ToolFailed("add_transform answered with an upload_url that is not web-api's upload route")
+    base = mcp_url.rstrip("/")
+    base = base.removesuffix("/mcp")
+    return f"{base}{UPLOAD_PATH}{token}"
+
+
+def result_data(text: str) -> dict[str, Any]:
+    """The JSON object a write tool's answer TEXT carries: the whole answer for `pending_approval` and
+    `awaiting_upload`, the data block of an `executed` one (after its `status:` and `action_id:` lines). {} when there
+    is none."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        start = text.find("{")
+        if start < 0:
+            return {}
+        try:
+            data, _end = json.JSONDecoder().raw_decode(text, start)
+        except ValueError:
+            return {}
+    return data if isinstance(data, dict) else {}
+
+
+class HandlerTools:
+    """An attempt's output handler's write tools (hooks.HandlerTools): web-api's MCP server at URL, with a token MINT
+    gives at the first use, allowing only ALLOWED (the tools the definition's output handler names). Each call is
+    recorded into CALLS (the attempt's tool_calls) as the model's are, with `"by": "handler"`.
+
+    A call answers a hooks.ToolResult. A tool error (the call refused: bad arguments, an unknown id, the policy
+    `deny`) is ToolFailed (the run ends `tool`); the approval queue full is UsageLimitExceeded (`limit`); web-api
+    refusing the token is ToolsRefused (`refusal` says why; the runner ends the run as `tool`, or writes nothing when
+    it was cancelled); a write sent with no answer is ToolFailed (it may have been made, so the run is not retried).
+    TRANSPORT replaces the HTTP transport, for the MCP session and the upload (tests)."""
+
+    def __init__(
+        self,
+        url: str,
+        mint: Callable[[], Awaitable[str]],
+        allowed: frozenset[str],
+        calls: list[dict[str, Any]],
+        *,
+        timeout_seconds: float,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ):
+        self.url = url
+        self.allowed = allowed
+        self.calls = calls
+        self._mint = mint
+        self._timeout = timeout_seconds
+        self._transport = transport
+        self._tools: RunTools | None = None
+        # The writes that may have changed something (as RunTools.writes_made)
+        self.writes_made: list[str] = []
+
+    @property
+    def refusal(self) -> Refusal | None:
+        return self._tools.refusal if self._tools is not None else None
+
+    async def _session(self) -> RunTools:
+        if self._tools is None:
+            token = await self._mint()
+            # RunTools for its MCP client: the same HTTP client rules and token refusals (its toolset, the model's
+            # side, is never used: nothing here is offered to a model)
+            self._tools = RunTools(
+                self.url, token, frozenset(), [], timeout_seconds=self._timeout, transport=self._transport
+            )
+        return self._tools
+
+    async def check(self) -> None:
+        """Before any model call: ToolFailed naming the ALLOWED tools web-api does not offer this run (the principal
+        lacks a tool's permission in the run's project, or the definition's write_policy denies it; agent runs get
+        their write tools whatever MCP_ENABLE_WRITE_TOOLS says), so a run whose output could not be written spends
+        nothing."""
+        tools = await self._session()
+        try:
+            offered = {tool.name for tool in await tools.mcp.list_tools()}
+        except Exception as e:
+            if tools.refusal is not None:
+                raise ToolsRefused(tools.refusal.describe()) from e
+            raise
+        missing = sorted(self.allowed - offered)
+        if missing:
+            raise ToolFailed(
+                f"web-api's MCP server does not offer this run {', '.join(missing)}, which its output handler writes "
+                "with: the run's principal lacks the tool's permission in the run's project, or the agent's "
+                "write_policy denies it. Nothing was sent to a model"
+            )
+
+    async def call(self, tool: str, arguments: dict[str, Any]) -> ToolResult:
+        if tool not in self.allowed:
+            raise ToolFailed(f"The output handler may not call {tool} (not one of its tools)")
+        tools = await self._session()
+        record = {**call_record(tool, arguments), "by": "handler"}
+        self.calls.append(record)
+        write = tool_kind(NEMESIS_SERVER, tool) == "W"
+        try:
+            answer = await tools.mcp.direct_call_tool(tool, arguments)
+        except ModelRetry as e:
+            message = str(e.message)
+            record["error"] = message[:ERROR_CHARS]
+            if write and (match := _ACTION_IN_ERROR.search(message)):
+                record["action_id"] = int(match.group(1))
+            if QUEUE_FULL in message:
+                raise UsageLimitExceeded(f"{tool}: {message}") from e
+            raise ToolFailed(f"{tool} refused the handler's call: {message[:ERROR_CHARS]}") from e
+        except Exception as e:
+            if tools.refusal is not None:
+                record["error"] = tools.refusal.describe()
+                raise ToolsRefused(tools.refusal.describe()) from e
+            record["error"] = f"{type(e).__name__}: the call did not complete"
+            if write:
+                self.writes_made.append(tool)
+                raise ToolFailed(
+                    f"{tool}: the call did not complete ({type(e).__name__}); it may have been made"
+                ) from e
+            raise
+        text = answer if isinstance(answer, str) else json.dumps(answer, default=str)
+        record["result_size"] = len(text)
+        if write:
+            self.writes_made.append(tool)
+        status, action_id = write_outcome(text)
+        if status is not None:
+            record["status"] = status
+        if action_id is not None:
+            record["action_id"] = action_id
+        return ToolResult(status=status, action_id=action_id, data=result_data(text))
+
+    async def upload(self, answer: ToolResult, data: bytes) -> ToolResult:
+        """The bytes of the add_transform call ANSWER asked for (`awaiting_upload`, with its upload_url), PUT once to
+        web-api's upload route (internal_upload_url). Answers the action as it ended (`executed`, with its result).
+        ToolFailed when the call did not ask for an upload, or web-api refused or failed it; it is recorded on the
+        add_transform call's record (`upload`)."""
+        url = answer.data.get("upload_url")
+        if answer.status != "awaiting_upload" or not isinstance(url, str):
+            raise ToolFailed(f"add_transform did not answer with an upload URL (status {answer.status})")
+        target = internal_upload_url(url, self.url)
+        record = next(
+            (
+                r
+                for r in reversed(self.calls)
+                if r.get("tool") == "add_transform" and r.get("action_id") == answer.action_id
+            ),
+            None,
+        )
+        upload: dict[str, Any] = {"bytes": len(data)}
+        if record is not None:
+            record["upload"] = upload
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(
+                    CONNECT_TIMEOUT_SECONDS, read=UPLOAD_TIMEOUT_SECONDS, write=UPLOAD_TIMEOUT_SECONDS
+                ),
+                trust_env=False,
+                follow_redirects=False,
+                transport=self._transport,
+            ) as client:
+                response = await client.put(target, content=data, headers={"Content-Type": "application/octet-stream"})
+        except httpx.HTTPError as e:
+            upload["error"] = f"{type(e).__name__}: the upload did not complete"
+            raise ToolFailed(f"add_transform's upload did not complete ({type(e).__name__})") from e
+        upload["status_code"] = response.status_code
+        try:
+            body = response.json()
+        except ValueError:
+            body = {}
+        body = body if isinstance(body, dict) else {}
+        if response.status_code != 200:
+            detail = body.get("detail")
+            reason = detail if isinstance(detail, str) else "no detail"
+            upload["error"] = reason[:ERROR_CHARS]
+            raise ToolFailed(f"web-api refused add_transform's upload ({response.status_code}: {reason[:ERROR_CHARS]})")
+        status = body.get("status") if isinstance(body.get("status"), str) else None
+        if record is not None and status is not None:
+            record["status"] = status
+        result = body.get("result")
+        return ToolResult(status=status, action_id=answer.action_id, data=result if isinstance(result, dict) else {})

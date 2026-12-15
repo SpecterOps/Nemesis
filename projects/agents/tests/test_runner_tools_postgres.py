@@ -2,7 +2,8 @@
 server of test_runner_tools.py: the token is really minted for the attempt and names the run, the calls are stored in
 agent_runs.tool_calls when the run ends, a refused token ends the run as `tool` with its calls kept, and a run
 cancelled mid-run is left as cancelled with nothing written. An attempt that made a write is not retried, and a
-retried run keeps every attempt's calls."""
+retried run keeps every attempt's calls. An output handler writes through the same server with its own token for the
+attempt (its calls recorded `"by": "handler"`), inline or by an upload."""
 
 from typing import Any
 
@@ -12,10 +13,11 @@ from agents.hooks import HookContext
 from agents.runner import Runner
 from common.auth.tokens import token_hash
 from mcp_support import Script, tool_agent
-from pg_support import DSN, connect, needs_postgres, settings, store_definition
+from pg_support import DSN, PROJECT_A, connect, definition, needs_postgres, settings, store_definition
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.models.function import FunctionModel
 from runner_support import FakeKeys
+from test_runner_postgres import FILE_AGENT
 from test_runner_worker_postgres import queue_run, run_to_end, worker_for
 
 pytestmark = [needs_postgres, pytest.mark.asyncio]
@@ -25,8 +27,8 @@ def provider_down() -> ModelHTTPError:
     return ModelHTTPError(503, "default", {"error": "the model provider is down"})
 
 
-def tools_runner(script: Script, url: str) -> Runner:
-    cfg = settings(nemesis_mcp_url=url)
+def tools_runner(script: Script, url: str, **values: Any) -> Runner:
+    cfg = settings(nemesis_mcp_url=url, **values)
     ctx = HookContext(connect=connect, conninfo=DSN or "", storage=object(), settings=cfg)
     return Runner(connect, cfg, FakeKeys(), ctx, model_factory=script.factory)
 
@@ -151,3 +153,96 @@ async def test_a_retried_run_keeps_every_attempts_calls_in_order(world, server):
     status, attempt, kind, _, output, tool_calls, _ = await ended(world.conn, run_id)
     assert (status, attempt, kind, output) == ("succeeded", 2, None, "done")
     assert [(c["arguments"]["object_id"], c["attempt"]) for c in tool_calls] == [("OID-1", 1), ("OID-2", 2)]
+
+
+# --- an output handler's writes ---
+
+
+def summarizer():
+    return definition(
+        "text-summarizer",
+        output_handler="transform",
+        write_policy={"add_transform": "auto"},
+        transform_type="text_summary",
+        transform_title="Text Summary",
+        **FILE_AGENT,
+    )
+
+
+async def test_a_handler_writes_with_the_attempts_token_and_its_call_is_stored(world, reads, server):
+    tokens: list[tuple[Any, ...] | None] = []
+    server.observe = lambda authorization: tokens.append(token_row(authorization))
+    defn = await store_definition(world.conn, summarizer())
+    run_id = await queue_run(world.conn, defn, world.alice, project_id=PROJECT_A, object_id=world.file_a)
+    await run_to_end(worker_for(tools_runner(Script("# Summary"), server.url)))
+
+    status, attempt, kind, error, output, tool_calls, _ = await ended(world.conn, run_id)
+    assert (status, attempt, kind, error, output) == ("succeeded", 1, None, None, "# Summary")
+    assert server.tool_calls == ["add_transform"]
+    assert server.arguments == [
+        (
+            "add_transform",
+            {
+                "object_id": str(world.file_a),
+                "type": "text_summary",
+                "title": "Text Summary",
+                "text": "# Summary",
+                "upload": False,
+            },
+        )
+    ]
+    assert tokens and len(set(server.authorizations)) == 1  # the check and the call, with one token for the run
+    assert tokens[0][:2] == (run_id, "web-api")
+    handler_call, record = tool_calls
+    assert (handler_call["tool"], handler_call["by"], handler_call["status"], handler_call["action_id"]) == (
+        "add_transform",
+        "handler",
+        "executed",
+        45,
+    )
+    assert record == {
+        "attempt": 1,
+        "handler": "transform",
+        "transform_type": "text_summary",
+        "object_id": str(world.file_a),
+        "status": "executed",
+        "action_id": 45,
+        "transform_id": "T-45",
+    }
+
+
+async def test_a_handlers_long_text_is_uploaded_to_web_apis_own_route(world, reads, server):
+    defn = await store_definition(world.conn, summarizer())
+    run_id = await queue_run(world.conn, defn, world.alice, project_id=PROJECT_A, object_id=world.file_a)
+    long = "z" * 150
+    await run_to_end(worker_for(tools_runner(Script(long), server.url, mcp_inline_text_chars=100)))
+
+    status, _, _, error, _, tool_calls, _ = await ended(world.conn, run_id)
+    assert (status, error) == ("succeeded", None)
+    assert server.arguments[0][1]["upload"] is True and server.arguments[0][1]["text"] is None
+    [(path, authorization, body)] = server.uploads
+    assert (path.startswith("/transform-uploads/"), authorization, body) == (True, "", long.encode())
+    assert tool_calls[0]["upload"] == {"bytes": 150, "status_code": 200}
+    assert tool_calls[-1]["transform_id"] == "T-46"
+
+
+async def test_a_handler_whose_tool_is_not_offered_fails_before_the_model_call(world, reads, server, monkeypatch):
+    """web-api offers a run only the write tools it may use (its principal's permissions, its write policy): the run
+    ends `tool` before any model call. (The stand-in offers add_transform: the handler here also needs a tool it
+    lacks.)"""
+    from agents import toolsets  # noqa: PLC0415
+
+    original = toolsets.HandlerTools.__init__
+
+    def needing_more(self, url, mint, allowed, calls, **kwargs):
+        original(self, url, mint, allowed | {"not_offered"}, calls, **kwargs)
+
+    monkeypatch.setattr(toolsets.HandlerTools, "__init__", needing_more)
+    defn = await store_definition(world.conn, summarizer())
+    run_id = await queue_run(world.conn, defn, world.alice, project_id=PROJECT_A, object_id=world.file_a)
+    script = Script("never")
+    await run_to_end(worker_for(tools_runner(script, server.url)))
+    status, attempt, kind, error, output, _, _ = await ended(world.conn, run_id)
+    assert (status, attempt, kind, output) == ("failed", 1, "tool", None)
+    assert "does not offer this run not_offered" in error
+    assert server.tool_calls == [] and script.calls == 0

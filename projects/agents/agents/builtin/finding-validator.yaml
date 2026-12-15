@@ -11,13 +11,15 @@ input_kind: finding_id
 # The finding's summary; a finding without one gets a not_triaged row, and one whose file's other findings agree gets
 # their decision (TRIAGE_CONSENSUS_THRESHOLD), both without a model call (builtin/hooks.py)
 input_builder: finding_triage
-# Its input is the finding's match (file-derived text); it writes no tools yet, and keeps triaging without approval
-# when it does (plan §9)
+# Its input is the finding's match (file-derived text); it keeps triaging without approval (plan §9)
 allow_auto_after_untrusted_read: true
 output_schema:
   type: object
   x-nemesis-output-type: ValidateResponse
+# One triage entry through the MCP tool triage_finding, as the run's principal (triage-agent when triggered)
 output_handler: triage
+write_policy:
+  triage_finding: auto
 triggers:
   - type: finding
     categories: [credential, vulnerability, pii, misc, informational]

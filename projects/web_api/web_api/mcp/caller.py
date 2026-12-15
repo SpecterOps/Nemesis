@@ -23,8 +23,9 @@ For each request:
 - otherwise the principal is bound for the request (common.auth.deps.caller(), so web_api.db.user_db() works in
   tool handlers and their worker threads), stored on `request.state.principal`, and the request's Caller is
   available through current_caller(). An agent run's Caller carries the agent's name and the run's id, read from
-  agent_runs (never from a header), and the agent's policy (Caller.agent_policy: its allowlist on this server and the
-  effective write policy of each write tool in it, common.agent_policy), read from its definition in the same query,
+  agent_runs (never from a header), and the agent's policy (Caller.agent_policy: its allowlist on this server, which
+  includes the tools its output handler writes with, and the effective write policy of each write tool in it,
+  common.agent_policy), read from its definition in the same query,
   so an edit to the definition applies from the run's next request.
 """
 
@@ -142,7 +143,7 @@ _AGENT_RUN_SQL = """
     SELECT r.agent_name, r.status, r.principal_user_id, r.project_id,
            d.name IS NOT NULL, COALESCE(d.enabled, FALSE), d.paused_reason,
            COALESCE((SELECT g.paused FROM agent_global_pause g WHERE g.id = 1), FALSE),
-           d.toolsets, d.write_policy, d.input_builder, d.allow_auto_after_untrusted_read
+           d.toolsets, d.write_policy, d.input_builder, d.allow_auto_after_untrusted_read, d.output_handler
     FROM agent_runs r
     LEFT JOIN agent_definitions d ON d.name = r.agent_name
     WHERE r.id = %s
@@ -158,7 +159,9 @@ def check_agent_run(conn: Any, principal: Principal) -> AgentRun:
     is refused: no other service calls this server with one. CONN: a connection as the database owner.
 
     The run it returns carries the agent's policy on this server (common.agent_policy.agent_policy over the
-    definition's toolsets, write_policy, input_builder and allow_auto_after_untrusted_read)."""
+    definition's toolsets, write_policy, input_builder, allow_auto_after_untrusted_read and output_handler: the tools
+    its output handler writes with are allowed for its token, though the agents service never offers them to the
+    model)."""
     if principal.credential is not TokenKind.DELEGATED or principal.agent_run_id is None:
         raise AgentRunRefused(DELEGATED_WITHOUT_RUN)
     with conn.cursor() as cur:
@@ -179,6 +182,7 @@ def check_agent_run(conn: Any, principal: Principal) -> AgentRun:
         write_policy,
         input_builder,
         allow_auto,
+        output_handler,
     ) = row
     if status != "running":
         raise AgentRunRefused(AGENT_RUN_NOT_RUNNING)
@@ -201,6 +205,7 @@ def check_agent_run(conn: Any, principal: Principal) -> AgentRun:
         write_policy=write_policy,
         input_builder=input_builder,
         allow_auto_after_untrusted_read=allow_auto,
+        output_handler=output_handler,
     )
     return AgentRun(id=principal.agent_run_id, agent_name=agent_name, policy=policy)
 
@@ -211,7 +216,7 @@ def _owner_pool() -> Any:
 
 
 _AGENT_POLICY_SQL = """
-    SELECT toolsets, write_policy, input_builder, allow_auto_after_untrusted_read
+    SELECT toolsets, write_policy, input_builder, allow_auto_after_untrusted_read, output_handler
     FROM agent_definitions WHERE name = %s AND enabled AND paused_reason IS NULL
 """
 
@@ -224,12 +229,13 @@ def agent_policy_now(agent_name: str) -> AgentPolicy:
         row = cur.fetchone()
     if row is None:
         return NO_TOOLS
-    toolsets, write_policy, input_builder, allow_auto = row
+    toolsets, write_policy, input_builder, allow_auto, output_handler = row
     return agent_policy(
         toolsets=toolsets,
         write_policy=write_policy,
         input_builder=input_builder,
         allow_auto_after_untrusted_read=allow_auto,
+        output_handler=output_handler,
     )
 
 

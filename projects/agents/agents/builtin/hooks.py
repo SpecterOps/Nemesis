@@ -1,35 +1,46 @@
 """The hooks only the built-in agents use (plan §13), registered by name when this module is imported, and the Pydantic
 classes their outputs are (through `x-nemesis-output-type` in their seeds' output_schema).
 
-Each keeps what the agent it replaces wrote (Phase 1: direct writes as the database owner, not through Hasura or MCP;
-Phase 3 moves them to MCP tools):
+Each keeps what the agent it replaces wrote, now through web-api's MCP write tools as the run's principal (plan D11;
+ctx.tools, the tools common.agent_policy.HANDLER_TOOLS names for the handler, under the definition's write_policy):
 
 - `finding-validator`: builder `finding_triage` (the finding's summary, or the consensus of the file's other findings
-  with no model call), handler `triage` (one findings_triage_history row, username `triage-agent`, `automated`), the
-  failure handler that writes a `not_triaged` row when the run fails for good, and the cancel handler that hands the
-  finding back to alerting when a person cancels the run, so alerting is never left waiting.
+  with no model call), handler `triage` (`triage_finding`: one findings_triage_history entry, `automated`, under the
+  run's principal, `triage-agent` for a triggered run, with the action's id), the failure handler that writes a
+  `not_triaged` row when the run fails for good, and the cancel handler that hands the finding back to alerting when a
+  person cancels the run, so alerting is never left waiting.
 - `translator`: builder `translation_text` (the file's text, English unless the run names a language) and handler
-  `translation` (a `text_translation` transform per target language).
-- `credential-analyzer`: handler `credential_analysis` (an `llm_extracted_credentials` transform, and a finding when
-  credentials were found).
-- `report-synthesizer`: builder `report_data` (the report's figures as today's prompt).
+  `translation` (`add_transform`: a `text_translation` transform per target language).
+- `credential-analyzer`: handler `credential_analysis` (`add_transform`: an `llm_extracted_credentials` transform, then
+  `create_finding`: a finding when credentials were found).
+- `report-synthesizer`: builder `report_data` (the report's figures as today's prompt); its output stays on the run.
 - `text-summarizer` uses the generic `transform` handler and `file_text` builder.
+
+Two writes are not MCP calls. The failure handler's `not_triaged` row is written directly (as the database owner):
+it runs once the run has ended, when web-api no longer accepts the run's token (only a `running` run's), and often
+because the run could not call tools (its agent paused, the assistants switched off); alerting waits for that row
+whatever happened. The cancel handler sends a pub/sub message to alerting, which is not a data write.
 
 Which run outcomes write a triage row (`not_triaged` for the ones that would otherwise leave the finding untriaged):
 
 | outcome                                                    | row                                                  |
 |------------------------------------------------------------|------------------------------------------------------|
-| the model triaged it (succeeded)                           | its decision                                         |
+| the model triaged it (succeeded)                           | its decision (triage_finding)                        |
 | the finding has no summary (skipped)                       | `not_triaged`, "No summary available"                |
+|                                                            | (triage_finding)                                     |
 | the file's other findings agree (skipped, no model call)   | the consensus decision, confidence 1.0               |
+|                                                            | (triage_finding)                                     |
 | failed for good (model, limit, tool, internal, a transient | `not_triaged`, "Validation error: <the error>"       |
-| error on its last attempt, budget refused, worker lost)    |                                                      |
+| error on its last attempt, budget refused, worker lost)    | (a direct write)                                     |
 | a transient error with an attempt left                     | none: the run is retried                             |
 | refused by the access check (the account lost the project) | none: it may not touch the finding                   |
 | cancelled (queued or running, by itself or with its batch) | none: alerting is told to send the finding's alert   |
 |                                                            | as an untriaged finding (FindingTriageCancelled),    |
 |                                                            | unless another triage run of it is still queued or   |
 |                                                            | running                                              |
+
+A triage_finding write the definition's policy sends for approval writes its row only once a person approves it (the
+run still succeeds: `pending_approval` is a success).
 """
 
 import asyncio
@@ -39,8 +50,8 @@ from uuid import UUID
 
 import psycopg
 import structlog
-from agents import hooks, task_io
-from agents.hooks import CancelledRun, HookContext, InputError, NothingToDo
+from agents import hooks
+from agents.hooks import CancelledRun, HookContext, InputError, NothingToDo, ToolResult
 from agents.schemas import (
     CredentialAnalysisResponse,
     CredentialWithContext,
@@ -53,11 +64,9 @@ from agents.schemas import (
 from agents.settings import TaskSettings
 from agents.triage_text import fit_triage_text
 from common.auth.permissions import Permission
-from common.helpers import jsonb_dumps
-from common.models import FileObject, FindingCategory, FindingOrigin, FindingTriageCancelled, Transform
+from common.models import FindingCategory, FindingTriageCancelled
 from common.queues import ALERTING_PUBSUB, ALERTING_TRIAGE_CANCELLED_TOPIC
 from common.settings import load_settings
-from common.transforms_store import delete_unused_transform_files_psycopg, replace_module_transforms_psycopg
 from dapr.aio.clients import DaprClient
 from psycopg.rows import dict_row
 
@@ -101,12 +110,16 @@ _CONSENSUS: LiteralString = """
     ORDER BY h.finding_id, h.timestamp DESC, h.id DESC
 """
 
+# The failure handler's row only (triage_failed): every other triage row is written with triage_finding
 _INSERT_TRIAGE: LiteralString = """
     INSERT INTO findings_triage_history
         (finding_id, username, value, explanation, confidence, true_positive_context, automated)
     VALUES (%s, %s, %s, %s, %s, %s, TRUE)
     RETURNING id
 """
+
+# triage_finding needs an explanation; a model that gave none (blank) is recorded with this
+NO_EXPLANATION = "(no explanation given)"
 
 
 def summary_of(data: Any) -> str | None:
@@ -147,29 +160,59 @@ async def write_triage(
     explanation: str | None,
     confidence: float | None,
     true_positive_context: str | None = None,
-) -> int:
-    """One automated findings_triage_history row for the run's finding (the columns alerting reads). Returns its id."""
+) -> ToolResult:
+    """The run's finding triaged as VALUE through triage_finding, as the run's principal: one automated
+    findings_triage_history entry under their username, with the action's id (or a queued action, when the
+    definition's policy sends it for approval). The texts are cut to the columns' size first, as before."""
+    finding_id = run.finding_id
+    if finding_id is None:
+        raise InputError("The run has no finding (finding_id)")
+    arguments: dict[str, Any] = {
+        "finding_ids": [finding_id],
+        "value": value,
+        "explanation": fit_triage_text(explanation, "explanation", finding_id)
+        if explanation and explanation.strip()
+        else NO_EXPLANATION,
+        "confidence": confidence,
+    }
+    context = fit_triage_text(true_positive_context, "true_positive_context", finding_id)
+    if context and context.strip():
+        arguments["true_positive_context"] = context
+    result = await ctx.write_tools().call("triage_finding", arguments)
+    logger.debug("Triaged a finding", finding_id=finding_id, value=value, run_id=run.id, status=result.status)
+    return result
+
+
+async def write_failed_triage(ctx: HookContext, run: "ClaimedRun", explanation: str) -> int:
+    """The failure handler's `not_triaged` row, written directly (the module docstring says why). Returns its id."""
     finding_id = run.finding_id
     if finding_id is None:
         raise InputError("The run has no finding (finding_id)")
     params = (
         finding_id,
         triage_username(run),
-        value,
+        TriageCategory.NOT_TRIAGED.value,
         fit_triage_text(explanation, "explanation", finding_id),
-        confidence,
-        fit_triage_text(true_positive_context, "true_positive_context", finding_id),
+        0.0,
+        None,
     )
     async with ctx.connect() as conn:
         cur = await conn.execute(_INSERT_TRIAGE, params)
         row = await cur.fetchone()
     assert row is not None
-    logger.debug("Wrote a triage row", finding_id=finding_id, value=value, run_id=run.id)
+    logger.debug("Wrote a not_triaged row for a failed run", finding_id=finding_id, run_id=run.id)
     return row[0]
 
 
-def _triage_record(run: "ClaimedRun", triage_id: int, value: str, why: str) -> dict[str, Any]:
-    return {"handler": "triage", "finding_id": run.finding_id, "triage_id": triage_id, "value": value, "reason": why}
+def _triage_record(run: "ClaimedRun", result: ToolResult, value: str, why: str) -> dict[str, Any]:
+    return {
+        "handler": "triage",
+        "finding_id": run.finding_id,
+        "value": value,
+        "reason": why,
+        "status": result.status,
+        "action_id": result.action_id,
+    }
 
 
 async def finding_triage(run: "ClaimedRun", ctx: HookContext) -> dict[str, str]:
@@ -186,8 +229,8 @@ async def finding_triage(run: "ClaimedRun", ctx: HookContext) -> dict[str, str]:
 
     summary = summary_of(row["data"])
     if summary is None:
-        triage_id = await write_triage(ctx, run, TriageCategory.NOT_TRIAGED.value, "No summary available", 0.0)
-        raise NothingToDo("No summary available", _triage_record(run, triage_id, "not_triaged", "no summary"))
+        result = await write_triage(ctx, run, TriageCategory.NOT_TRIAGED.value, "No summary available", 0.0)
+        raise NothingToDo("No summary available", _triage_record(run, result, "not_triaged", "no summary"))
 
     threshold = load_settings(TaskSettings).triage_consensus_threshold
     async with ctx.connect() as conn:
@@ -195,11 +238,11 @@ async def finding_triage(run: "ClaimedRun", ctx: HookContext) -> dict[str, str]:
     if consensus is not None:
         decision, count = consensus["decision"], consensus["count"]
         explanation = f"Determined by existing {decision.replace('_', ' ')} consensus for this file ({count} findings)"
-        triage_id = await write_triage(ctx, run, decision, explanation, 1.0)
+        result = await write_triage(ctx, run, decision, explanation, 1.0)
         logger.info("Used the file's triage consensus", finding_id=run.finding_id, decision=decision, count=count)
         raise NothingToDo(
             f"Triaged by the consensus of {count} of the file's findings ({decision})",
-            _triage_record(run, triage_id, decision, "consensus"),
+            _triage_record(run, result, decision, "consensus"),
         )
 
     return {
@@ -215,21 +258,21 @@ async def finding_triage(run: "ClaimedRun", ctx: HookContext) -> dict[str, str]:
 
 
 async def triage(run: "ClaimedRun", output: Any, ctx: HookContext) -> dict[str, Any]:
-    """The model's decision as the finding's triage row: its explanation and confidence, and for a true positive its
-    context (empty for other decisions, as before)."""
+    """The model's decision as the finding's triage row (triage_finding): its explanation and confidence, and for a
+    true positive its context (none for other decisions: triage_finding takes it with true_positive only)."""
     result = ValidateResponse.model_validate(output)
-    # As before: "" for other decisions. (A true positive without context used to fail the old workflow and leave the
-    # finding untriaged; it is now recorded without context.)
-    context = result.true_positive_context if result.decision == TriageCategory.TRUE_POSITIVE else ""
-    triage_id = await write_triage(ctx, run, result.decision, result.explanation, result.confidence, context)
-    return _triage_record(run, triage_id, result.decision, "model")
+    # A true positive without context used to fail the old workflow and leave the finding untriaged; it is recorded
+    # without context. Other decisions had "" as their context; triage_finding stores none (NULL)
+    context = result.true_positive_context if result.decision == TriageCategory.TRUE_POSITIVE else None
+    written = await write_triage(ctx, run, result.decision, result.explanation, result.confidence, context)
+    return _triage_record(run, written, result.decision, "model")
 
 
 async def triage_failed(run: "ClaimedRun", outcome: "RunOutcome", ctx: HookContext) -> None:
     """A triage run that failed for good: a `not_triaged` row with the error, as the old workflow wrote when
-    validation failed."""
+    validation failed. Written directly, not through triage_finding (the module docstring says why)."""
     error = outcome.error or outcome.error_kind or outcome.status
-    await write_triage(ctx, run, TriageCategory.NOT_TRIAGED.value, f"Validation error: {error}", 0.0)
+    await write_failed_triage(ctx, run, f"Validation error: {error}")
 
 
 # A cancelled triage run's message to alerting: tried this many times, this long apart (doubling), before it is logged
@@ -304,27 +347,26 @@ async def translation_text(run: "ClaimedRun", ctx: HookContext) -> dict[str, str
 
 
 async def translation(run: "ClaimedRun", output: Any, ctx: HookContext) -> dict[str, Any]:
-    """The translation as a `text_translation` transform of the run's file, titled and named for its target language
-    (as before). It replaces this agent's earlier translation of the file into the same language."""
+    """The translation as a `text_translation` transform of the run's file (add_transform), titled and named for its
+    target language (as before), with the language as its variant: it replaces this agent's earlier translation of
+    the file into the same language, and no other."""
     if run.object_id is None:
         raise InputError("The translation needs the run's file (object_id)")
     text = TranslationResponse.model_validate(output).translated_text
     language = str(run.input.get("target_language") or DEFAULT_TARGET_LANGUAGE)
-    metadata = {
-        "file_name": f"translation_{language.lower().replace(' ', '_')}.md",
-        "display_type_in_dashboard": "markdown",
-        "display_title": f"Translation ({language})",
-        "default_display": True,
-    }
-    module_name = task_io.transform_module_name(run.agent_name, "text_translation", hooks._slug(language))
-    transform_id = await task_io.store_markdown_transform(
-        ctx.storage, ctx.conninfo, run.object_id, "text_translation", text, metadata, module_name=module_name
-    )
-    return {
-        "handler": "translation",
-        "transform_type": "text_translation",
-        "transform_id": str(transform_id),
+    slug = hooks.variant_slug(language)
+    arguments = {
         "object_id": str(run.object_id),
+        "type": "text_translation",
+        "title": hooks.transform_title(f"Translation ({language})"),
+        "file_name": hooks.transform_file_name(
+            f"translation_{language.lower().replace(' ', '_')}.md", f"translation_{slug}.md"
+        ),
+        "variant": slug,
+    }
+    result = await hooks.attach_text(ctx, arguments, text)
+    return {
+        **hooks.transform_record("translation", "text_translation", run.object_id, result),
         "target_language": language,
     }
 
@@ -332,17 +374,9 @@ async def translation(run: "ClaimedRun", output: Any, ctx: HookContext) -> dict[
 # --- credential-analyzer ---
 
 CREDENTIALS_FINDING_NAME = "llm_extracted_credentials"
-CREDENTIALS_ORIGIN_NAME = "credential_analyzer"  # Phase 3 changes it to agent:credential-analyzer
 CREDENTIALS_SEVERITY = 8
-
-# alerted_at is set on insert, as MCP create_finding does: the finding's alert comes from its LLM triage, and a NULL
-# would let file_enrichment's claim (activities/publish_findings.py) alert it again when the file is re-enriched
-_INSERT_FINDING: LiteralString = """
-    INSERT INTO findings (category, finding_name, origin_type, origin_name, object_id, severity, raw_data, data,
-                          alerted_at)
-    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, now())
-    ON CONFLICT DO NOTHING
-"""
+# What follows a finding summary cut to create_finding's limit (MCP_INLINE_TEXT_CHARS); the transform has all of it
+SUMMARY_CUT_NOTE = "\n\n*(Cut to fit: the file's LLM-Extracted Credentials tab has the full list.)*"
 
 
 def credentials_to_markdown(credentials: list[CredentialWithContext]) -> str:
@@ -361,72 +395,68 @@ def credentials_to_markdown(credentials: list[CredentialWithContext]) -> str:
     return markdown
 
 
-def _store_credentials(
-    conninfo: str, object_id: UUID, module_name: str, transform: Transform, finding: tuple | None
-) -> list[UUID]:
-    """The transform (in place of this agent's earlier one) and the finding, in one transaction."""
-    with psycopg.connect(conninfo) as conn, conn.transaction():
-        replaced = replace_module_transforms_psycopg(conn, object_id, module_name, [transform])
-        if finding is not None:
-            conn.execute(_INSERT_FINDING, finding)
-    return replaced
+def finding_summary(report: str, limit: int) -> str:
+    """REPORT as create_finding's summary: whole when it fits LIMIT characters, else cut with SUMMARY_CUT_NOTE."""
+    if len(report) <= limit:
+        return report
+    return report[: max(0, limit - len(SUMMARY_CUT_NOTE))] + SUMMARY_CUT_NOTE
+
+
+def finding_details(credentials: list[CredentialWithContext], limit: int) -> dict[str, Any]:
+    """The credentials as create_finding's details ({"credentials": [...]}, the finding's raw_data, as before). When
+    their JSON passes LIMIT characters, as many as fit, and `"truncated": <how many there were>`."""
+    items = [cred.model_dump() for cred in credentials]
+    details: dict[str, Any] = {"credentials": items}
+    if len(json.dumps(details, ensure_ascii=False)) <= limit:
+        return details
+    kept: list[dict[str, Any]] = []
+    for item in items:
+        trial = {"credentials": [*kept, item], "truncated": len(items)}
+        if len(json.dumps(trial, ensure_ascii=False)) > limit:
+            break
+        kept.append(item)
+    return {"credentials": kept, "truncated": len(items)}
 
 
 async def credential_analysis(run: "ClaimedRun", output: Any, ctx: HookContext) -> dict[str, Any]:
-    """The credentials as an `llm_extracted_credentials` transform of the run's file and, when there are any, a
-    `credential` finding of severity 8 (origin `credential_analyzer`), as before."""
+    """The credentials as an `llm_extracted_credentials` transform of the run's file (add_transform) and, when there
+    are any, a `credential` finding of severity 8 (create_finding: origin `agent:credential-analyzer`), as before."""
     object_id = run.object_id
     if object_id is None:
         raise InputError("The credential analysis needs the run's file (object_id)")
     credentials = CredentialAnalysisResponse.model_validate(output).credentials
     report = credentials_to_markdown(credentials)
-    transform_object_id = await ctx.storage.upload(report.encode("utf-8"), project_id=run.project_id)
-    transform = Transform(
-        type="llm_extracted_credentials",
-        object_id=transform_object_id,
-        metadata={
+    transform = await hooks.attach_text(
+        ctx,
+        {
+            "object_id": str(object_id),
+            "type": "llm_extracted_credentials",
+            "title": "LLM-Extracted Credentials",
             "file_name": "extracted_credentials.md",
-            "display_type_in_dashboard": "markdown",
-            "display_title": "LLM-Extracted Credentials",
-            "default_display": True,
         },
+        report,
     )
-    finding = None
-    if credentials:
-        summary = FileObject(type="finding_summary", metadata={"summary": report})
-        finding = (
-            FindingCategory.CREDENTIAL.value,
-            CREDENTIALS_FINDING_NAME,
-            FindingOrigin.AI_AGENT.value,
-            CREDENTIALS_ORIGIN_NAME,
-            object_id,
-            CREDENTIALS_SEVERITY,
-            jsonb_dumps(
-                {"credentials": [cred.model_dump() for cred in credentials]},
-                column="findings.raw_data",
-                object_id=object_id,
-                finding_name=CREDENTIALS_FINDING_NAME,
-            ),
-            jsonb_dumps(
-                [summary.model_dump(mode="json")],
-                column="findings.data",
-                object_id=object_id,
-                finding_name=CREDENTIALS_FINDING_NAME,
-            ),
-        )
-    module_name = task_io.transform_module_name(run.agent_name, "llm_extracted_credentials")
-    replaced = await asyncio.to_thread(_store_credentials, ctx.conninfo, object_id, module_name, transform, finding)
-    if replaced:
-        await delete_unused_transform_files_psycopg(
-            lambda: psycopg.connect(ctx.conninfo), ctx.storage, replaced, run.project_id
-        )
-    return {
-        "handler": "credential_analysis",
-        "transform_type": "llm_extracted_credentials",
-        "transform_id": str(transform_object_id),
-        "object_id": str(object_id),
+    record = {
+        **hooks.transform_record("credential_analysis", "llm_extracted_credentials", object_id, transform),
         "credentials_found": len(credentials),
     }
+    if credentials:
+        limit = ctx.settings.mcp_inline_text_chars
+        finding = await ctx.write_tools().call(
+            "create_finding",
+            {
+                "object_id": str(object_id),
+                "finding_name": CREDENTIALS_FINDING_NAME,
+                "category": FindingCategory.CREDENTIAL.value,
+                "severity": CREDENTIALS_SEVERITY,
+                "summary": finding_summary(report, limit),
+                "details": finding_details(credentials, limit),
+            },
+        )
+        record["finding"] = {"status": finding.status, "action_id": finding.action_id}
+        if finding.data.get("finding_id") is not None:
+            record["finding"]["finding_id"] = finding.data["finding_id"]
+    return record
 
 
 # --- report-synthesizer ---

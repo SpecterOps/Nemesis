@@ -584,7 +584,8 @@ webApi:
     diskSpaceAlertThresholdPercent: "5"
     # The bundled SeaweedFS's Prometheus endpoint the banner reads (disabled for an external store)
     seaweedfsMetricsUrl: http://seaweedfs:9324/metrics
-    # Whether the MCP server has write tools, and the most characters one tool result holds (1000 or more)
+    # Whether outside MCP clients get write tools (agents write as their definitions allow either way), and the most
+    # characters one tool result holds (1000 or more)
     mcpEnableWriteTools: "false"
     mcpOutputCharBudget: "20000"
     # MCP writes (docs/mcp.md): "default" (per tool: additive writes run at once, the rest wait for approval),

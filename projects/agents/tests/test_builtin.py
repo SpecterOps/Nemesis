@@ -66,3 +66,15 @@ def test_report_answer_shape_matches_web_apis_reader():
     answer = report_answer(run)
     assert {"success", "full_report_markdown", "risk_level", "critical_findings", "token_usage"} <= set(answer)
     assert json.loads(json.dumps(answer))["token_usage"] == 9
+
+
+def test_a_finding_summary_and_details_over_the_limit_are_cut():
+    credentials = [builtin.CredentialWithContext(credential=f"secret-{i}", context="x" * 50) for i in range(20)]
+    report = builtin.credentials_to_markdown(credentials)
+    summary = builtin.finding_summary(report, 300)
+    assert len(summary) <= 300 and summary.endswith(builtin.SUMMARY_CUT_NOTE)
+    assert builtin.finding_summary("short", 300) == "short"
+    details = builtin.finding_details(credentials, 400)
+    assert details["truncated"] == 20 and 0 < len(details["credentials"]) < 20
+    assert len(json.dumps(details)) <= 400
+    assert builtin.finding_details(credentials[:1], 400) == {"credentials": [credentials[0].model_dump()]}

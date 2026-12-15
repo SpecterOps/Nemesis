@@ -292,7 +292,10 @@ def test_with_write_tools_off_neither_new_write_tool_exists(monkeypatch):
     tokens = Tokens().install(monkeypatch)
     for writes, present in ((False, set()), (True, {"run_enrichment", "submit_dpapi_credential"})):
         app, server = build_app(write_tools=writes)
-        assert {"run_enrichment", "submit_dpapi_credential"} & set(server.tools) == present
+        assert {"run_enrichment", "submit_dpapi_credential"} <= set(server.tools)  # always: agent runs may have them
+        assert {"run_enrichment", "submit_dpapi_credential"} & set(server.agent_only_tools) == (
+            {"run_enrichment", "submit_dpapi_credential"} - present
+        )
         with TestClient(app, base_url=BASE_URL) as client:
             everyone = make_principal(*Permission, username="admin")
             response = client.post("/mcp", json=rpc("tools/list"), headers=headers(tokens.issue(everyone)))

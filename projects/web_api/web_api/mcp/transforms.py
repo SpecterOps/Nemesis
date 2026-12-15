@@ -224,8 +224,12 @@ async def attach_transform(
     file_name: str,
     module_name: str,
     action_id: int,
+    *,
+    default_display: bool = False,
 ) -> Attached:
     """Store DATA (bytes, or a file at that path) as a transform of the file OBJECT_ID, as the bound caller.
+    DEFAULT_DISPLAY: the file page opens on it (metadata `default_display`; an agent run's transform, as the agents
+    marked theirs before they wrote through this server; never an outside client's).
 
     Checks the file is visible to the caller first, stores the object, then writes the row (in place of MODULE_NAME's
     earlier ones on the file: common.transforms_store) with the metadata the file viewer reads. If the row can't be
@@ -255,6 +259,7 @@ async def attach_transform(
             "display_type_in_dashboard": display,
             "display_title": title,
             "action_id": action_id,
+            **({"default_display": True} if default_display else {}),
         },
     )
     try:

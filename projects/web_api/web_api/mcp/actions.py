@@ -225,19 +225,27 @@ class WriteTool:
     secret_arguments: frozenset[str] = frozenset()
 
 
-# Every write tool built (whether MCP_ENABLE_WRITE_TOOLS is on or not, so stored secrets are always masked and
-# cleared), and the names of those registered on the MCP server (only these can be approved).
+# Every write tool built and registered (for agent runs always, so stored secrets are always masked and cleared), and
+# the names of those outside clients may use (MCP_ENABLE_WRITE_TOOLS on): an outside client's action of another tool
+# can't be approved or uploaded to; an agent run's always can.
 _TOOLS: dict[str, WriteTool] = {}
 _ENABLED: set[str] = set()
 
 
 def register(tool: WriteTool, *, enabled: bool) -> None:
-    """Make TOOL known here (server.py, when the tool is added). ENABLED: it is registered on the MCP server."""
+    """Make TOOL known here (server.py, when the tool is added). ENABLED: outside clients may use it
+    (MCP_ENABLE_WRITE_TOOLS); agent runs always may."""
     _TOOLS[tool.name] = tool
     if enabled:
         _ENABLED.add(tool.name)
     else:
         _ENABLED.discard(tool.name)
+
+
+def _runs_now(tool_name: str, agent_name: str | None) -> bool:
+    """Whether this server runs TOOL_NAME for an action now: always an agent run's (AGENT_NAME set: its definition
+    decides), an outside client's only while write tools are on for outside clients."""
+    return tool_name in _TOOLS and (agent_name is not None or tool_name in _ENABLED)
 
 
 def _spec(name: str) -> WriteTool | None:
@@ -718,7 +726,7 @@ async def receive_upload(
     tool = _spec(claimed.tool_name)
     problem: str | None = None
     run_as: Principal | None = None
-    if tool is None or claimed.tool_name not in _ENABLED:
+    if tool is None or not _runs_now(claimed.tool_name, claimed.agent_name):
         problem = "This server does not run this tool now (write tools are off)."
     else:
         run_as, problem = await asyncio.to_thread(_original_caller, claimed)
@@ -1165,7 +1173,7 @@ async def decide(action_id: int, approver: Principal, *, approve: bool, note: st
     if action.user_id != approver.user_id and not approver.has_in(action.project_id, Permission.MCP_APPROVE_ACTIONS):
         raise DecisionError(403, f"Missing permission in the action's project: {Permission.MCP_APPROVE_ACTIONS.value}")
     tool = _spec(action.tool_name)
-    if approve and (tool is None or action.tool_name not in _ENABLED):
+    if approve and (tool is None or not _runs_now(action.tool_name, action.agent_name)):
         raise DecisionError(
             409, "This server does not run this tool now (write tools are off): it can only be rejected"
         )

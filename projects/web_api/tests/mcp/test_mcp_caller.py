@@ -202,6 +202,17 @@ SUMMARIZER = AgentPolicy(tools=frozenset({"search_files"}))
         # a write tool without a policy is deny
         ({"write_policy": {}}, {"search_files", "read_file", "tag_file", "triage_finding"},
          {"tag_file": "deny", "triage_finding": "deny"}),
+        # the tools its output handler writes with are allowed, with the definition's policy (the built-in
+        # finding-validator: no toolsets, a finding as untrusted input, the override)
+        ({"toolsets": [], "write_policy": {"triage_finding": "auto"}, "input_builder": "finding_summary",
+          "allow_auto_after_untrusted_read": True, "output_handler": "triage"},
+         {"triage_finding"}, {"triage_finding": "auto"}),
+        # the built-in text-summarizer: add_transform stays auto after untrusted reads
+        ({"toolsets": [], "write_policy": {"add_transform": "auto"}, "input_builder": "file_text",
+          "output_handler": "transform"}, {"add_transform"}, {"add_transform": "auto"}),
+        # a handler's tool without a policy is allowed and deny (a definition saved before validation required one)
+        ({"toolsets": [], "write_policy": {}, "output_handler": "credential_analysis"},
+         {"add_transform", "create_finding"}, {"add_transform": "deny", "create_finding": "deny"}),
     ],
 )  # fmt: skip
 def test_check_agent_run_builds_the_policy_from_the_definition(overrides, tools, write_policy):
@@ -221,10 +232,17 @@ def test_agent_policy_now_reads_the_definition_as_it_stands(monkeypatch):
         def cursor(self):
             return self.cur
 
-    pool = Pool(([{"server": "nemesis", "tools": ["add_transform"]}], {"add_transform": "auto"}, "file_text", False))
+    pool = Pool(
+        ([{"server": "nemesis", "tools": ["add_transform"]}], {"add_transform": "auto"}, "file_text", False, None)
+    )
     monkeypatch.setattr(mcp_caller, "_owner_pool", lambda: pool)
     assert mcp_caller.agent_policy_now("translator").write_policy_for("add_transform") is WritePolicy.AUTO
     ((sql, params),) = pool.cur.executed
+    assert "output_handler" in sql
+    # the built-in translator: add_transform only by its output handler
+    pool = Pool(([], {"add_transform": "auto"}, "file_text", False, "translation"))
+    monkeypatch.setattr(mcp_caller, "_owner_pool", lambda: pool)
+    assert mcp_caller.agent_policy_now("translator").write_policy_for("add_transform") is WritePolicy.AUTO
     assert "enabled AND paused_reason IS NULL" in sql and params == ("translator",)
     # gone, disabled or paused: nothing
     monkeypatch.setattr(mcp_caller, "_owner_pool", lambda: Pool(None))
@@ -323,6 +341,7 @@ def run_row(**overrides):
         "write_policy": {"tag_file": "auto", "triage_finding": "auto"},
         "input_builder": "none",
         "allow_auto_after_untrusted_read": False,
+        "output_handler": "none",
     }
     return tuple({**row, **overrides}.values())
 
@@ -339,7 +358,7 @@ def test_check_agent_run_accepts_a_running_run_of_the_tokens_user_and_project():
     )
     (lookup, lookup_params), (switch, switch_params) = conn.cur.executed
     assert "FROM agent_runs r" in lookup and "agent_definitions" in lookup and "agent_global_pause" in lookup
-    assert "d.toolsets, d.write_policy, d.input_builder, d.allow_auto_after_untrusted_read" in lookup
+    assert "d.toolsets, d.write_policy, d.input_builder, d.allow_auto_after_untrusted_read, d.output_handler" in lookup
     assert lookup_params == (RUN_ID,)
     assert "auth.project_tools" in switch and switch_params == {"tool": "assistants", "project_id": PROJECT}
 

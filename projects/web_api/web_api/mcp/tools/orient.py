@@ -34,7 +34,7 @@ from web_api.mcp.filters import (
     choose,
 )
 from web_api.mcp.formatting import Section, cell, render_rows, render_sections
-from web_api.mcp.policy import ToolKind, may_use
+from web_api.mcp.policy import ToolKind
 from web_api.mcp.server import NemesisMcp
 
 from mcp.server.mcpserver.exceptions import ToolError
@@ -340,7 +340,8 @@ def make_get_overview(server: NemesisMcp):
         except ToolError:
             modules = "unavailable"
         # for an agent run, only the write tools in its allowlist (policy.may_use)
-        write_tools = any(p.kind is ToolKind.WRITE and may_use(who, name) for name, p in server.tools.items())
+        # (and, for an outside client, only while write tools are on for outside clients: server.open_to)
+        write_tools = any(p.kind is ToolKind.WRITE and server.offers(who, name) for name, p in server.tools.items())
         meta: dict[str, Any] = {"files": data["files"]}
         sections = [Section("projects", _table(["id", "name", "phase", "files", "first", "last"], data["projects"]))]
         sections.append(Section("top_sources", _table(["project_id", "source", "files"], data["sources"])))
@@ -369,7 +370,7 @@ def make_get_overview(server: NemesisMcp):
         meta |= {
             "enrichment_modules": modules,
             "write_tools": "yes" if write_tools else "no",
-            "agents": "yes" if may_use(who, "run_agent") and "run_agent" in server.tools else "no",
+            "agents": "yes" if "run_agent" in server.tools and server.offers(who, "run_agent") else "no",
         }
         return render_sections(meta, sections, notes=notes)
 

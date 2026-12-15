@@ -302,7 +302,9 @@ def server(monkeypatch):
     store = UploadActions().install(monkeypatch)
     attached: list = []
 
-    async def fake_attach(object_id, data, type_, title, display, file_name, module_name, action_id):
+    async def fake_attach(
+        object_id, data, type_, title, display, file_name, module_name, action_id, *, default_display
+    ):
         attached.append(
             {
                 "object_id": str(object_id),
@@ -314,6 +316,7 @@ def server(monkeypatch):
                 "file_name": file_name,
                 "module_name": module_name,
                 "action_id": action_id,
+                "default_display": default_display,
             }
         )
         return attach.Attached(transform_id=41, transform_object_id=uuid.UUID(int=7), replaced=0)
@@ -345,10 +348,10 @@ def test_only_a_caller_with_the_permission_sees_or_calls_it(server):
     assert error and "Unknown tool" in text and server.store.rows == {}
 
 
-def test_without_write_tools_it_is_absent(monkeypatch):
+def test_without_write_tools_it_is_for_agent_runs_only(monkeypatch):
     Tokens().install(monkeypatch)
     _app, mcp = build_app(write_tools=False)
-    assert "add_transform" not in mcp.tools and "add_transform" in mcp.skipped_write_tools
+    assert "add_transform" in mcp.tools and "add_transform" in mcp.agent_only_tools
 
 
 def test_its_definition(server, capsys):
@@ -390,6 +393,7 @@ def test_inline_auto_attaches_now_in_the_callers_namespace(server):
             "file_name": "text_translation-french.md",
             "module_name": "mcp:writer:text_translation:french",
             "action_id": 1,
+            "default_display": False,  # an outside client's never takes the file page over
         }
     ]
     action = server.store.rows[1]
@@ -695,6 +699,40 @@ def test_attach_stores_the_object_and_the_metadata_the_viewer_reads(attaching):
         "display_title": "Summary",
         "action_id": 9,
     }
+
+
+def test_attach_marks_an_agents_transform_as_the_default_display(attaching):
+    asyncio.run(
+        attach.attach_transform(
+            uuid.UUID(OID), b"# hi", "text_summary", "Text Summary", "markdown", "s.md", "agent:t:text_summary", 9,
+            default_display=True,
+        )
+    )  # fmt: skip
+    ((_, transform, _),) = attaching.inserted
+    assert transform.metadata["default_display"] is True
+
+
+def test_an_agent_runs_transform_opens_the_file_page_and_an_outside_clients_does_not(monkeypatch):
+    """As the agents' transforms did before they wrote through this server (the file viewer's initialFileTab)."""
+    seen = []
+
+    async def fake(*_args, default_display=False):
+        seen.append(default_display)
+        return attach.Attached(transform_id=1, transform_object_id=uuid.UUID(int=1), replaced=0)
+
+    monkeypatch.setattr(attach, "attach_transform", fake)
+    arguments = {
+        "object_id": OID,
+        "type": "text_summary",
+        "title": "Text Summary",
+        "display": "markdown",
+        "file_name": "text_summary.md",
+        "text": "# x",
+    }
+    for agent in (None, "text-summarizer"):
+        execution = Execution(action_id=1, principal=WRITER, project_id=ALPHA_PROJECT_ID, agent_name=agent)
+        asyncio.run(tool.perform(execution, dict(arguments)))
+    assert seen == [False, True]
 
 
 def test_attach_to_an_unknown_file_stores_nothing(attaching):

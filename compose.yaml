@@ -1727,6 +1727,8 @@ services:
       - AGENT_LITELLM_KEY_MODE=${AGENT_LITELLM_KEY_MODE:?AGENT_LITELLM_KEY_MODE must be set}
       # web-api's MCP server, which agent runs call with a delegated token per attempt (directly: no proxy)
       - NEMESIS_MCP_URL=http://web-api:8000/mcp
+      # web-api's inline limit: the built-in agents send longer documents to add_transform by upload
+      - MCP_INLINE_TEXT_CHARS=${MCP_INLINE_TEXT_CHARS:?MCP_INLINE_TEXT_CHARS must be set}
       # Phoenix LLM tracing configuration
       - PHOENIX_ENABLED=${PHOENIX_ENABLED:?PHOENIX_ENABLED must be set}
       - PHOENIX_ENDPOINT=${PHOENIX_ENDPOINT:?PHOENIX_ENDPOINT must be set}

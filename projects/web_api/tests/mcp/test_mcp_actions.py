@@ -440,3 +440,15 @@ def test_a_decision_from_a_token_or_with_a_long_note_is_refused_before_anything_
     with pytest.raises(actions.DecisionError) as e:
         asyncio.run(actions.decide(1, make_principal(*Permission), approve=False, note="x" * 2001))
     assert e.value.status_code == 422
+
+
+def test_an_agents_action_runs_whatever_the_outside_switch_says(monkeypatch):
+    """MCP_ENABLE_WRITE_TOOLS governs outside clients: an agent run's action of a registered tool can be approved and
+    uploaded to with it off; an outside client's only with it on; a tool this server doesn't know, never."""
+    monkeypatch.setattr(actions, "_TOOLS", {"tag_file": object()})
+    monkeypatch.setattr(actions, "_ENABLED", set())
+    assert actions._runs_now("tag_file", "summarizer")
+    assert not actions._runs_now("tag_file", None)
+    assert not actions._runs_now("no_such_tool", "summarizer")
+    monkeypatch.setattr(actions, "_ENABLED", {"tag_file"})
+    assert actions._runs_now("tag_file", None)

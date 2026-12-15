@@ -22,6 +22,7 @@ from runner_support import (
     BUDGET_BODY,
     RATE_LIMIT_BODY,
     FakeKeys,
+    FakeWrites,
     Model,
     claimed,
     completion,
@@ -37,6 +38,15 @@ SCHEMA = {
     "properties": {"verdict": {"type": "string", "enum": ["yes", "no"]}, "why": {"type": "string"}},
     "required": ["verdict", "why"],
 }
+
+# The transform handler writes with add_transform, which needs a policy
+TRANSFORM_POLICY = {"add_transform": "auto"}
+
+
+@pytest.fixture(autouse=True)
+def writes(monkeypatch):
+    """The handlers' MCP write tools: a stand-in (no web-api, no token)."""
+    return FakeWrites().install(monkeypatch)
 
 
 @pytest.fixture(autouse=True)
@@ -312,7 +322,13 @@ async def test_a_lost_run_stops_before_the_next_step_and_writes_nothing(monkeypa
         written.append(output)
 
     monkeypatch.setitem(hooks.OUTPUT_HANDLERS, "transform", handler)
-    defn = definition("summ", input_kind="object_id", prompt_template="{object_id}", output_handler="transform")
+    defn = definition(
+        "summ",
+        input_kind="object_id",
+        prompt_template="{object_id}",
+        output_handler="transform",
+        write_policy=TRANSFORM_POLICY,
+    )
     model = Model()
     outcome = await runner(model).execute(claimed(defn, project_name="p", object_id=uuid4()))
     assert (outcome.status, outcome.error_kind) == (runs.FAILED, limits.INTERNAL)
@@ -344,7 +360,13 @@ async def test_a_handler_failure_ends_the_run_as_tool_keeping_the_output(monkeyp
         raise OSError("storage is down")
 
     monkeypatch.setitem(hooks.OUTPUT_HANDLERS, "transform", broken)
-    defn = definition("summ", input_kind="object_id", prompt_template="{object_id}", output_handler="transform")
+    defn = definition(
+        "summ",
+        input_kind="object_id",
+        prompt_template="{object_id}",
+        output_handler="transform",
+        write_policy=TRANSFORM_POLICY,
+    )
     model = Model(lambda n, info: "the summary")
     outcome = await runner(model).execute(claimed(defn, project_name="p", object_id=uuid4()))
     assert (outcome.status, outcome.error_kind) == (runs.FAILED, limits.TOOL)  # not transient: never retried
@@ -361,7 +383,13 @@ async def test_a_handler_is_given_the_output_and_its_record_is_kept(monkeypatch)
         return {"handler": "transform", "transform_id": "t1"}
 
     monkeypatch.setitem(hooks.OUTPUT_HANDLERS, "transform", handler)
-    defn = definition("summ", input_kind="object_id", prompt_template="{object_id}", output_handler="transform")
+    defn = definition(
+        "summ",
+        input_kind="object_id",
+        prompt_template="{object_id}",
+        output_handler="transform",
+        write_policy=TRANSFORM_POLICY,
+    )
     outcome = await runner(Model(lambda n, info: "the summary")).execute(
         claimed(defn, project_name="p", object_id=uuid4())
     )
@@ -371,7 +399,13 @@ async def test_a_handler_is_given_the_output_and_its_record_is_kept(monkeypatch)
 
 
 async def test_a_placeholder_handler_fails_before_any_call():
-    defn = definition("finder", input_kind="object_id", prompt_template="{object_id}", output_handler="findings")
+    defn = definition(
+        "finder",
+        input_kind="object_id",
+        prompt_template="{object_id}",
+        output_handler="findings",
+        write_policy={"create_finding": "auto"},
+    )
     model = Model()
     outcome = await runner(model).execute(claimed(defn, project_name="p", object_id=uuid4()))
     assert (outcome.status, outcome.error_kind, model.calls) == (runs.FAILED, limits.INTERNAL, 0)

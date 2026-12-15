@@ -94,16 +94,19 @@ class Runs:
         write_policy: dict[str, str] | None = None,
         input_builder: str = "none",
         allow_auto: bool = False,
+        output_handler: str = "none",
     ) -> None:
-        """Store the agent's allowlist on the nemesis server and its write policy (as the agents service saves them)."""
+        """Store the agent's allowlist on the nemesis server, its write policy and its output handler (as the agents
+        service saves them)."""
         sql(
             "UPDATE agent_definitions SET toolsets = %s, write_policy = %s, input_builder = %s, "
-            "allow_auto_after_untrusted_read = %s WHERE name = %s",
+            "allow_auto_after_untrusted_read = %s, output_handler = %s WHERE name = %s",
             (
-                Jsonb([{"server": "nemesis", "tools": list(tools)}]),
+                Jsonb([{"server": "nemesis", "tools": list(tools)}] if tools else []),
                 Jsonb(write_policy or {}),
                 input_builder,
                 allow_auto,
+                output_handler,
                 self.agent,
             ),
         )
@@ -479,11 +482,68 @@ def test_an_agent_with_only_reads_sees_no_write_tool(writes, runs):
     assert listed == set(READS)
 
 
-def test_with_write_tools_off_an_agent_sees_no_write_tool(client, runs):
+OUTSIDE_WRITES = {"get_action", "tag_file", "triage_finding", "create_finding", "add_transform", "run_enrichment"}
+
+
+@pytest.mark.parametrize("write_tools", [False, True])
+def test_write_tools_off_or_on_an_agent_run_gets_what_its_definition_allows(runs, pg, seen, monkeypatch, write_tools):
+    """MCP_ENABLE_WRITE_TOOLS governs outside clients only: an agent run lists and calls the write tools (and
+    get_action) its definition allows either way, within its principal's permissions and its write policy."""
     runs.define(AGENT_TOOLS, AGENT_POLICY)
     run_id = runs.run()
-    listed = tool_names(post(client, runs.token(run_id), rpc("tools/list")))
-    assert listed == {"search_files", "read_file"}
+    tag = f"mcpit-agent-off-{pg.world.tag}-{write_tools}"
+    oid = pg.world.a.oid("notes")
+    with route(monkeypatch, write_tools=write_tools) as c, mcp_pg.regranted(pg.world, "a", "Agent"):
+        listed = tool_names(post(c, runs.token(run_id), rpc("tools/list")))
+        text, error = answer(post(c, runs.token(run_id), call("tag_file", {"object_id": oid, "add": [tag]})))
+    assert listed == {"search_files", "read_file", "get_action", "tag_file", "triage_finding"}
+    assert not error, text
+    assert tag in sql("SELECT file_tags FROM files_enriched WHERE object_id = %s", (oid,))[0][0]
+
+
+@pytest.mark.parametrize("write_tools", [False, True])
+def test_write_tools_off_or_on_an_outside_client(runs, pg, seen, monkeypatch, write_tools):
+    """Outside clients see and call no write tool, nor get_action, with the setting off, exactly as before."""
+    oid = pg.world.a.oid("notes")
+    with route(monkeypatch, write_tools=write_tools) as c, api_token("a", pg) as token:
+        listed = tool_names(post(c, token, rpc("tools/list")))
+        text, error = answer(post(c, token, call("tag_file", {"object_id": oid, "add": ["x"]})))
+        overview, _ = answer(post(c, token, call("get_overview")))
+    if write_tools:
+        assert {"get_action", "tag_file", "triage_finding"} <= listed and not error, text
+        assert "write_tools: yes" in overview
+    else:
+        assert not OUTSIDE_WRITES & listed
+        assert error and text == "Unknown tool: tag_file"
+        assert "write_tools: no" in overview
+
+
+def test_with_write_tools_off_a_person_approves_an_agents_queued_write(client, runs, pg):
+    """The approval queue works for an agent's writes with the setting off (an outside client's would be refused)."""
+    import asyncio  # noqa: PLC0415
+    from dataclasses import replace  # noqa: PLC0415
+
+    sent = []
+
+    async def send(event):
+        sent.append(event)
+
+    runs.define(("triage_finding",), {"triage_finding": "approve"})
+    run_id = runs.run()
+    fid = pg.world.a.findings["vuln"]
+    arguments = {"finding_ids": [fid], "value": "needs_review", "explanation": "approve me off"}
+    text, error = answer(post(client, runs.token(run_id), call("triage_finding", arguments)))
+    assert not error and json.loads(text)["status"] == "pending_approval", text
+    action_id = json.loads(text)["action_id"]
+    approver = replace(mcp_pg.principals(pg.world)["mgr"], credential=TokenKind.SESSION)
+    patch = pytest.MonkeyPatch()
+    patch.setattr(mcp_actions, "_send", send)
+    try:
+        done = asyncio.run(mcp_actions.decide(action_id, approver, approve=True, note=None))
+    finally:
+        patch.undo()
+    assert done.status == "executed", done.error
+    assert triage_rows(fid)[-1]["explanation"] == "approve me off"
 
 
 def test_a_tool_outside_the_allowlist_is_refused_as_unknown(writes, runs, pg):
@@ -676,6 +736,109 @@ def test_the_run_check_carries_the_definitions_policy(runs, pg):
     assert found.policy.tools == {"read_file", "triage_finding", "add_transform"}
     assert dict(found.policy.write_policy) == {"triage_finding": "approve", "add_transform": "auto"}
     assert found.policy.receives_untrusted_content
+
+
+# --- a built-in agent's output handler (no toolsets: the tools its handler writes with, never offered to the model) ---
+
+
+def triage_rows(fid: int) -> list[dict]:
+    with psycopg.connect(OWNER_URL, autocommit=True) as conn:
+        cur = conn.execute(
+            "SELECT value, explanation, confidence, true_positive_context, automated, username, action_id "
+            "FROM findings_triage_history WHERE finding_id = %s ORDER BY id",
+            (fid,),
+        )
+        names = [c.name for c in cur.description]
+        return [dict(zip(names, row, strict=True)) for row in cur.fetchall()]
+
+
+def as_finding_validator(runs) -> None:
+    """The built-in finding-validator's definition as seeded."""
+    runs.define(
+        (), {"triage_finding": "auto"}, input_builder="finding_summary", allow_auto=True, output_handler="triage"
+    )
+
+
+def test_a_handlers_tool_is_allowed_for_the_runs_token_only_by_its_output_handler(writes, runs, pg):
+    fid = pg.world.a.findings["vuln"]
+    arguments = {"finding_ids": [fid], "value": "needs_review", "explanation": "e", "confidence": 0.5}
+    runs.define((), {"triage_finding": "auto"}, input_builder="finding_summary", allow_auto=True)
+    run_id = runs.run()
+    token = runs.token(run_id)
+    assert tool_names(post(writes, token, rpc("tools/list"))) == set()
+    text, error = answer(post(writes, token, call("triage_finding", arguments)))
+    assert error and text == "Unknown tool: triage_finding"
+    as_finding_validator(runs)
+    assert tool_names(post(writes, token, rpc("tools/list"))) == {"triage_finding"}
+    text, error = answer(post(writes, token, call("triage_finding", arguments)))
+    assert not error, text
+
+
+def test_the_triage_handlers_calls_write_todays_rows(writes, runs, pg):
+    """The finding-validator's calls (agents/builtin/hooks.py write_triage): the model's decision, and not_triaged for
+    a finding with no summary; under the run's principal, automated, with the action's id."""
+    as_finding_validator(runs)
+    run_id = runs.run()
+    token = runs.token(run_id)
+    fid = pg.world.a.findings["vuln"]
+    decided = {
+        "finding_ids": [fid],
+        "value": "true_positive",
+        "explanation": "A live AWS key.",
+        "confidence": 0.9,
+        "true_positive_context": "Grants S3 access.",
+    }
+    none = {"finding_ids": [fid], "value": "not_triaged", "explanation": "No summary available", "confidence": 0.0}
+    for arguments in (decided, none):
+        text, error = answer(post(writes, token, call("triage_finding", arguments)))
+        assert not error and text.startswith("status: executed"), text
+    rows = triage_rows(fid)[-2:]
+    assert [(r["value"], r["explanation"], r["true_positive_context"]) for r in rows] == [
+        ("true_positive", "A live AWS key.", "Grants S3 access."),
+        ("not_triaged", "No summary available", None),
+    ]
+    assert [round(r["confidence"], 2) for r in rows] == [0.9, 0.0]
+    assert all(r["automated"] and r["username"] == f"mcpit-a-{pg.world.tag}" and r["action_id"] for r in rows)
+    assert [(a["tool_name"], a["status"], a["policy"], a["agent_run_id"]) for a in actions_of(runs.agent)] == [
+        ("triage_finding", "executed", "auto", run_id),
+        ("triage_finding", "executed", "auto", run_id),
+    ]
+
+
+def test_the_credential_handlers_finding_is_written_under_the_agents_namespace(writes, runs, pg):
+    """The credential-analyzer's create_finding call (agents/builtin/hooks.py credential_analysis)."""
+    runs.define(
+        (),
+        {"add_transform": "auto", "create_finding": "auto"},
+        input_builder="file_text",
+        allow_auto=True,
+        output_handler="credential_analysis",
+    )
+    run_id = runs.run()
+    assert tool_names(post(writes, runs.token(run_id), rpc("tools/list"))) == {"add_transform", "create_finding"}
+    oid = pg.world.a.oid("notes")
+    arguments = {
+        "object_id": oid,
+        "finding_name": "llm_extracted_credentials",
+        "category": "credential",
+        "severity": 8,
+        "summary": "# Credentials\n\n- hunter2",
+        "details": {"credentials": [{"credential": "hunter2", "context": "password=hunter2"}]},
+    }
+    text, error = answer(post(writes, runs.token(run_id), call("create_finding", arguments)))
+    assert not error, text
+    ((category, severity, origin_type, origin_name, alerted),) = sql(
+        "SELECT category, severity, origin_type, origin_name, alerted_at IS NOT NULL FROM findings "
+        "WHERE object_id = %s AND finding_name = 'llm_extracted_credentials' AND origin_name = %s",
+        (oid, f"agent:{runs.agent}"),
+    )
+    assert (category, severity, origin_type, origin_name, alerted) == (
+        "credential",
+        8,
+        "ai_agent",
+        f"agent:{runs.agent}",
+        True,
+    )
 
 
 def test_get_overview_says_write_tools_only_for_an_agent_with_some(writes, runs):

@@ -10,12 +10,16 @@ runner's access check (run_access.py). The runner puts what it returns in a deli
 except the values in TRUSTED_VALUES. It raises NothingToDo when there is nothing to send a model (the run ends
 `skipped`, with no model call) and InputError when the run can't be built (`internal`).
 
-**An output handler** is `async (run, output, ctx) -> dict | None`: it writes what the run's output means, as today
-(Phase 1: a direct write; Phase 3 moves it to MCP tools, D11). What it returns is recorded on the run as one entry of
-`tool_calls`. It runs inside the runner after the model calls, so a failure ends the run as `tool` without a retry,
-and the model calls are not made again. Each handler is registered with the permissions its writes need
-(`HANDLER_PERMISSIONS`): a run acts as the person who started it, so starting one (or re-running it) is refused up front
-when that person lacks one of them (plan §9), instead of the run spending tokens and failing at its handler.
+**An output handler** is `async (run, output, ctx) -> dict | None`: it writes what the run's output means through
+web-api's MCP write tools, as the run's principal (plan D11): `ctx.tools` (HandlerTools, a client on a token minted for
+the attempt) calls the tools common.agent_policy.HANDLER_TOOLS names for it, which web-api allows for the run's token
+under the definition's write_policy and which the model is never offered. Each call is recorded in the run's
+`tool_calls` (marked `"by": "handler"`), and what the handler returns is recorded after them as one more entry. A write
+answered `pending_approval` is a success. It runs inside the runner after the model calls, so a failure ends the run as
+`tool` without a retry (a full approval queue as `limit`), and the model calls are not made again. Each handler is
+registered with the permissions its writes need (`HANDLER_PERMISSIONS`): a run acts as the person who started it, so
+starting one (or re-running it) is refused up front when that person lacks one of them (plan §9), instead of the run
+spending tokens and failing at its handler.
 
 **A failure handler** is `async (run, outcome, ctx) -> None`, registered under an output handler's name: it runs once
 a run of an agent with that output handler has ended for good as `failed` or `budget_exceeded` (not when it is retried,
@@ -28,14 +32,14 @@ the run was queued or running (`on_cancelled`), for what a cancelled run owes an
 finding's alert back to alerting). A run that had already ended is not cancelled and gets none.
 
 `none` does nothing; `file_text`, `finding_summary` and `transform` are here; the `findings` handler is a placeholder
-until step 4 or Phase 3 (a definition naming it fails before any model call).
+(a definition naming it fails before any model call).
 """
 
 import json
 import re
 from collections.abc import Awaitable, Callable, Iterable
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Protocol
 from uuid import UUID
 
 import structlog
@@ -90,15 +94,47 @@ class InputError(Exception):
     """The run can't be built (an id it needs is missing, or the object is gone): `internal`."""
 
 
+@dataclass(frozen=True)
+class ToolResult:
+    """What a write tool answered a handler's call: STATUS `executed`, `pending_approval` (a success: it waits for a
+    person) or `awaiting_upload`, ACTION_ID the action it was recorded as, and DATA the answer's JSON object (an
+    executed write's result, such as its transform_id or finding_id; or the pending or upload answer itself)."""
+
+    status: str | None
+    action_id: int | None
+    data: dict[str, Any] = field(default_factory=dict)
+
+
+class HandlerTools(Protocol):
+    """The MCP write tools an attempt's handler (and the triage builder) writes with: toolsets.HandlerTools."""
+
+    async def call(self, tool: str, arguments: dict[str, Any]) -> ToolResult: ...
+
+    async def upload(self, answer: ToolResult, data: bytes) -> ToolResult: ...
+
+
+class NoHandlerTools(Exception):  # noqa: N818  (the runner ends the run as `tool`)
+    """A hook that writes was given no tools (its output handler names none in common.agent_policy.HANDLER_TOOLS)."""
+
+
 @dataclass
 class HookContext:
     """What hooks reach: the database (the owner's connections, which row-level security doesn't filter, so the runner
-    has already checked the run's principal may see what the run is about), the storage client and the settings."""
+    has already checked the run's principal may see what the run is about), the storage client and the settings, and
+    for one attempt TOOLS, the MCP write tools its output handler writes with (None outside an attempt, and for a
+    handler that writes nothing)."""
 
     connect: Callable[[], "AbstractAsyncContextManager[AsyncConnection]"]
     conninfo: str
     storage: Any  # common.storage.StorageS3
     settings: RuntimeSettings
+    tools: HandlerTools | None = None
+
+    def write_tools(self) -> HandlerTools:
+        """TOOLS, or NoHandlerTools."""
+        if self.tools is None:
+            raise NoHandlerTools("This hook writes through MCP tools, and the attempt has none")
+        return self.tools
 
 
 async def _nothing(*_args: Any, **_kwargs: Any) -> None:
@@ -281,12 +317,60 @@ def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_") or "x"
 
 
+# add_transform's limits (web_api/mcp/transforms.py): a title's length, a variant's, and what a file name may hold
+TITLE_MAX_CHARS = 100
+VARIANT_MAX_CHARS = 32
+_FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._ ()-]{0,127}")
+
+
+def variant_slug(text: str) -> str:
+    """TEXT as add_transform's `variant` (a slug of at most VARIANT_MAX_CHARS)."""
+    return _slug(text)[:VARIANT_MAX_CHARS]
+
+
+def transform_title(title: str) -> str:
+    """TITLE cut to add_transform's limit (a tab's label)."""
+    return title if len(title) <= TITLE_MAX_CHARS else title[: TITLE_MAX_CHARS - 3].rstrip() + "..."
+
+
+def transform_file_name(name: str, slug_name: str) -> str:
+    """NAME as the transform's download name when add_transform takes it, else SLUG_NAME (letters outside ASCII)."""
+    return name if _FILE_NAME.fullmatch(name) and not name.lower().endswith(".zip") else slug_name
+
+
+async def attach_text(ctx: HookContext, arguments: dict[str, Any], text: str) -> ToolResult:
+    """TEXT as a markdown document of the run's file, through add_transform with ARGUMENTS (object_id, type, title,
+    file_name, variant): inline when it is within MCP_INLINE_TEXT_CHARS, else by upload (the call answers with a URL
+    the bytes are PUT to; uploads need the definition's add_transform policy to be `auto`). web-api stores it under the
+    agent's namespace, `agent:<name>:<type>[:<variant>]`, in place of the agent's earlier one of the same type and
+    variant on the file."""
+    tools = ctx.write_tools()
+    arguments = {**arguments, "display": "markdown"}
+    if len(text) <= ctx.settings.mcp_inline_text_chars:
+        return await tools.call("add_transform", {**arguments, "text": text})
+    answer = await tools.call("add_transform", {**arguments, "upload": True})
+    return await tools.upload(answer, text.encode("utf-8"))
+
+
+def transform_record(handler: str, transform_type: str, object_id: UUID, result: ToolResult) -> dict[str, Any]:
+    """What a transform handler returns (one entry of the run's tool_calls, after its calls)."""
+    record: dict[str, Any] = {
+        "handler": handler,
+        "transform_type": transform_type,
+        "object_id": str(object_id),
+        "status": result.status,
+        "action_id": result.action_id,
+    }
+    if result.data.get("transform_id") is not None:
+        record["transform_id"] = result.data["transform_id"]
+    return record
+
+
 async def transform(run: "ClaimedRun", output: Any, ctx: HookContext) -> dict[str, Any]:
-    """Attach OUTPUT to the run's file as a markdown transform, as the agents do today
-    (task_io.store_markdown_transform): the definition's `transform_type` (default: its name with underscores) and
-    `transform_title` (default: its display name); when the run's input has a `target_language` it is the variant, in
-    the title and the file name. It replaces this agent's earlier transform of the same type and variant on the file
-    (task_io.transform_module_name)."""
+    """Attach OUTPUT to the run's file as a markdown transform through add_transform (attach_text): the definition's
+    `transform_type` (default: its name with underscores) and `transform_title` (default: its display name); when the
+    run's input has a `target_language` it is the variant, in the title and the file name. It replaces this agent's
+    earlier transform of the same type and variant on the file."""
     if run.object_id is None:
         raise InputError("The transform handler needs the run's file (object_id)")
     defn = run.definition
@@ -294,27 +378,15 @@ async def transform(run: "ClaimedRun", output: Any, ctx: HookContext) -> dict[st
     title = defn.transform_title or defn.display_name
     variant = run.input.get("target_language")
     variant = variant if isinstance(variant, str) and variant.strip() else None
-    metadata = {
-        "file_name": f"{transform_type}_{_slug(variant)}.md" if variant else f"{transform_type}.md",
-        "display_type_in_dashboard": "markdown",
-        "display_title": f"{title} ({variant})" if variant else title,
-        "default_display": True,
-    }
-    transform_id = await task_io.store_markdown_transform(
-        ctx.storage,
-        ctx.conninfo,
-        run.object_id,
-        transform_type,
-        output_text(output),
-        metadata,
-        module_name=task_io.transform_module_name(defn.name, transform_type, _slug(variant) if variant else None),
-    )
-    return {
-        "handler": "transform",
-        "transform_type": transform_type,
-        "transform_id": str(transform_id) if isinstance(transform_id, UUID) else transform_id,
+    arguments = {
         "object_id": str(run.object_id),
+        "type": transform_type,
+        "title": transform_title(f"{title} ({variant})" if variant else title),
+        "file_name": f"{transform_type}_{variant_slug(variant)}.md" if variant else f"{transform_type}.md",
+        "variant": variant_slug(variant) if variant else None,
     }
+    result = await attach_text(ctx, arguments, output_text(output))
+    return transform_record("transform", transform_type, run.object_id, result)
 
 
 register_input_builder("none", _nothing)

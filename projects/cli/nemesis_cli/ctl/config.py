@@ -517,7 +517,8 @@ session_ttl_hours = 8   # hours a sign-in lasts
 # Development only: let the identity provider and connectors use plain http:// URLs (anyone on the network path can
 # then read their secrets and users' tokens, and sign in as anyone). Keep false.
 allow_http_auth = false
-# Whether the MCP server has write tools, and the most characters one tool result holds (1000 or more)
+# Whether outside MCP clients get write tools (agents write as their definitions allow either way), and the most
+# characters one tool result holds (1000 or more)
 mcp_write_tools = false
 mcp_output_char_budget = 20000
 # MCP writes: "default" (per tool: additive writes run at once, the rest wait for approval), "approve" (all wait) or

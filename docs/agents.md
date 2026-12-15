@@ -292,11 +292,47 @@ for one attempt:
    if not; a step already under way finishes first and nothing is written.
 7. **After the model.** The output handler writes what the output means: `transform` attaches the output to the file
    as a markdown tab (the definition's `transform_type` and `transform_title`, else its name and display name; a
-   `target_language` in the run's input is added to the title), and replaces the agent's earlier transform of the
-   same type (and language) on that file; `none` does nothing (the output stays on the run). The built-in agents
-   have their own: `triage`, `translation` and `credential_analysis` (below). A handler failure ends the run as
-   `tool` and is not retried, so the model calls are not paid for twice. (The `findings` handler is not implemented
-   yet.)
+   `target_language` in the run's input is added to the title and is the transform's `variant`), and replaces the
+   agent's earlier transform of the same type (and language) on that file; `none` does nothing (the output stays on
+   the run). The built-in agents have their own: `triage`, `translation` and `credential_analysis` (below). A handler
+   failure ends the run as `tool` and is not retried, so the model calls are not paid for twice. (The `findings`
+   handler is not implemented yet.)
+
+   **Handlers write through the MCP server.** A handler writes with web-api's MCP write tools, as the run's principal,
+   with the attempt's run token (below), exactly as an agent with tools would: never to the database or storage
+   directly. Each handler has fixed tools (`libs/common/common/agent_policy.py`, `HANDLER_TOOLS`):
+
+   | Output handler | Writes with |
+   | --- | --- |
+   | `none` | nothing |
+   | `transform`, `translation` | `add_transform` |
+   | `triage` | `triage_finding` |
+   | `findings` | `create_finding` |
+   | `credential_analysis` | `add_transform`, then `create_finding` |
+
+   These tools are allowed for the run's token (web-api adds them to the `toolsets` allowlist) but never offered to
+   the model, and the definition's `write_policy` must name each (saving one without is refused); the
+   untrusted-read rule applies to them as to any write. The built-in definitions set them all `auto`. So:
+
+   - **Whatever `MCP_ENABLE_WRITE_TOOLS` says.** That setting governs outside MCP clients only: an agent run gets
+     the write tools its definition allows either way. The principal must hold the tool's permission in the run's
+     project, and its policy must not be `deny`: before the model call the runtime asks the server which tools it
+     offers the run, and when one of the handler's is missing, the run ends as `tool`, naming it, with nothing spent
+     (the finding validator then records `not_triaged`, so alerts are not held).
+   - **Each write is an MCP action** (`mcp_actions`, under the agent and the run, the principal as its user), shown
+     on the MCP Actions page; the finding validator's triage is therefore shown as "via MCP" on the findings page,
+     and the MCP Triage filter includes it. A write that answers `pending_approval` (a policy edited to `approve`) is
+     a success for the run; the agent's approval queue full (`MCP_MAX_PENDING_ACTIONS`) ends the run as `limit`;
+     web-api refusing the token ends it as `tool`.
+   - **Where it lands.** A transform's `module_name` is `agent:<agent>:<type>[:<variant>]`, and the file page opens
+     on it (`default_display`, set for every agent run's transform, never an outside client's); a finding's `origin_type` is `ai_agent`
+     and its `origin_name` `agent:<agent>` (the credential analyzer's was `credential_analyzer`). A text longer than
+     `MCP_INLINE_TEXT_CHARS` (16,000) is sent by an `add_transform` upload: the runtime PUTs it to web-api's internal
+     upload route (`NEMESIS_MCP_URL` without `/mcp`, then `/transform-uploads/<token>`; the single-use token in the URL
+     is the authorization, no bearer token is sent), which needs `add_transform` `auto`. A credential finding's
+     summary and details are cut to `MCP_INLINE_TEXT_CHARS` (the transform keeps the whole report).
+   - **What the run records.** Each handler call is in the run's `tool_calls` like a model's (below), marked
+     `"by": "handler"`, then the handler's own record (the transform's or triage's status and `action_id`).
 8. **Tools.** A definition with MCP `toolsets` is a tool loop: the model may call the
    [MCP server](mcp.md#agent-runs)'s tools in its list, as many times as its limits allow, before it answers. A
    definition without them is single-shot and gets no tools and no token.
@@ -309,8 +345,8 @@ for one attempt:
      (`[{"server": "nemesis", "tools": ["search_files", "read_file", ...]}]`, tools named one by one). The server
      offers the run only the tools in that list that its principal holds the permission for in the run's project,
      less the write tools whose policy is `deny`; the runtime offers the model nothing outside the list either. An
-     allowlisted tool the server does not offer (write tools switched off with `MCP_ENABLE_WRITE_TOOLS`, a permission
-     the principal lacks, a `deny` policy) is named in the run's usage (`unavailable_tools`, and a note on the run's
+     allowlisted tool the server does not offer (a permission the principal lacks, a `deny` policy; not
+     `MCP_ENABLE_WRITE_TOOLS`, which governs outside clients only) is named in the run's usage (`unavailable_tools`, and a note on the run's
      page), and the run goes on without it.
    - **Writes.** `write_policy` gives each write tool in the list `auto` (runs at once), `approve` (waits on the MCP
      Actions page) or `deny` (not listed, refused); saving a definition with a write tool that has no policy is
@@ -333,7 +369,8 @@ for one attempt:
      any value that looks like a credential (a Nemesis API token, an `sk-` key, a JWT, a PEM private key) are
      replaced by `***` at any depth; a transform's `text` is recorded as its size; other text is cut to 200
      characters, lists to 20 items, objects to 50 keys, and nothing is kept more than three levels down. The output
-     handler's own record (a built-in agent's triage, say) follows the calls.
+     handler's calls (`"by": "handler"`, step 7) and its own record (a built-in agent's triage, say) follow the
+     model's calls.
    - **Errors and limits.** A tool error (a bad argument, an unknown id, a write the policy denies) goes back to the
      model, which may try again, and counts as a call. `max_tool_calls` (default
      `AGENT_TOOL_LOOP_MAX_TOOL_CALLS`) counts every call made, failed ones too, and the run ends as `limit` when the
@@ -450,7 +487,8 @@ Clicking the finding will give more details along with the risk statement if app
 
 ![True Positive Finding Details](images/agents_true_positive_details.png)
 
-It runs on every new finding that has never been triaged, except the categories "extracted_hash", "yara_match" and "extracted_data", each finding as its own run (several at once, within the concurrency limits above). Each run acts as the `triage-agent` service account, and only in the projects where the AI assistants are switched on and that account holds `assistants:RunTriage`, `findings:Triage` and `findings:View` ([Triggers](#triggers)): web-api gives it the seeded project role Agent in every project once; an administrator can confine it to some projects, and the other projects' findings are then left untriaged. Its decisions are recorded under `triage-agent`.
+It runs on every new finding that has never been triaged, except the categories "extracted_hash", "yara_match" and "extracted_data", each finding as its own run (several at once, within the concurrency limits above). Each run acts as the `triage-agent` service account, and only in the projects where the AI assistants are switched on and that account holds `assistants:RunTriage`, `findings:Triage` and `findings:View` ([Triggers](#triggers)): web-api gives it the seeded project role Agent in every project once; an administrator can confine it to some projects, and the other projects' findings are then left untriaged. Its decisions are recorded under `triage-agent`, through the MCP server's `triage_finding` (so each is an MCP
+action, and the findings page shows it as "via MCP"; [How a run is built](#how-a-run-is-built), step 7).
 
 Alerting holds a finding's alert until its LLM triage: every outcome either leaves a triage row (alerting then alerts on the decision) or, for a cancel, hands the alert back, so alerting is never left waiting:
 
@@ -459,12 +497,14 @@ Alerting holds a finding's alert until its LLM triage: every outcome either leav
 | the model triaged it                                                        | its decision, explanation, confidence (and context) |
 | the finding has no summary                                                  | `not_triaged`, "No summary available"               |
 | `TRIAGE_CONSENSUS_THRESHOLD` (3) of the file's other findings agree         | that decision, confidence 1.0, no model call        |
-| the run failed for good (bad output, a limit, configuration, a failed retry, budget spent, its worker lost) | `not_triaged`, "Validation error: ..." |
+| the run failed for good (bad output, a limit, configuration, a failed retry, budget spent, its worker lost, a handler tool not offered) | `not_triaged`, "Validation error: ..." (written by the agents service itself, not through MCP: the run has ended, so web-api no longer takes its token) |
 | a transient failure with an attempt left                                    | none yet: the run is retried                        |
 | refused because `triage-agent` no longer holds what triage needs in the finding's project, or the AI assistants were switched off there | none |
 | cancelled by a person (queued or running, by itself or with its batch)      | none: the finding stays untriaged, and alerting sends its alert now as an untriaged finding, noting "LLM triage was cancelled" (unless another triage run of the finding is still queued or running, or it has been triaged since), once per finding |
 
-The consensus counts only the agent's own decisions (not a person's, nor one an outside MCP client made).
+The consensus counts only the agent's own decisions (not a person's, nor one an outside MCP client made). A blank
+explanation from the model is recorded as "(no explanation given)", and a decision other than `true_positive` has
+no context (it had an empty one).
 
 ### Credential Analyzer
 
@@ -472,7 +512,7 @@ The `credential-analyzer` agent examines a file's text for any credentials that 
 
 ![Agent Credential Extraction](images/agent_credential_extraction.png)
 
-Once processing is complete, a markdown file will appear with any results in the transforms tab (replacing the previous analysis), and when it found credentials, a `credential` finding (severity 8):
+Once processing is complete, a markdown file will appear with any results in the transforms tab (replacing the previous analysis), and when it found credentials, a `credential` finding (severity 8, origin `agent:credential-analyzer`), both written through the MCP server as the person who started it:
 
 ![Agent Credential Extraction Results](images/agent_credential_extraction_results.png)
 

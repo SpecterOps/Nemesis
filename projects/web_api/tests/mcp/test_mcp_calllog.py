@@ -188,9 +188,9 @@ def build_with_write_tool(monkeypatch, enabled: bool):
     return app, srv, ran
 
 
-def test_a_write_tool_is_not_registered_while_the_switch_is_off(monkeypatch, tokens):
+def test_a_write_tool_is_for_agent_runs_only_while_the_switch_is_off(monkeypatch, tokens):
     app, srv, ran = build_with_write_tool(monkeypatch, False)
-    assert "tag_file" not in srv.tools and srv.skipped_write_tools == ["tag_file"]
+    assert "tag_file" in srv.tools and srv.agent_only_tools == ["tag_file"]
     with TestClient(app, base_url=BASE_URL) as c:
         listed = tool_names(c.post("/mcp", json=rpc("tools/list"), headers=headers(tokens.issue(WRITER))))
         assert "tag_file" not in listed
@@ -198,17 +198,17 @@ def test_a_write_tool_is_not_registered_while_the_switch_is_off(monkeypatch, tok
     assert error and "tag_file" in text and ran == []
 
 
-def test_a_write_tool_is_logged_once_at_startup_when_skipped(monkeypatch):
+def test_a_write_tool_for_agent_runs_only_is_logged_once_at_startup(monkeypatch):
     monkeypatch.setitem(policy.TOOLS, "tag_file", WRITE)
     srv = NemesisMcp(nemesis_url=NEMESIS_URL, resolve=resolver())  # default: off
     with capture_logs() as logs:
         srv.add_write_tool(_tag_tool([]), description="Tag a file.", annotations=WRITE_ANNOTATIONS)
-    assert [r["log_level"] for r in logs if r.get("tool") == "tag_file"] == ["warning"]
+    assert [r["log_level"] for r in logs if r.get("tool") == "tag_file"] == ["info"]
 
 
 def test_a_write_tool_is_registered_listed_and_callable_while_the_switch_is_on(monkeypatch, tokens):
     app, srv, ran = build_with_write_tool(monkeypatch, True)
-    assert "tag_file" in srv.tools and srv.skipped_write_tools == []
+    assert "tag_file" in srv.tools and srv.agent_only_tools == []
     with TestClient(app, base_url=BASE_URL) as c:
         assert "tag_file" in tool_names(c.post("/mcp", json=rpc("tools/list"), headers=headers(tokens.issue(WRITER))))
         with capture_logs() as logs:

@@ -90,9 +90,15 @@ def _numbered(steps: list[str]) -> str:
 
 
 def _can(server: NemesisMcp, tool: str) -> bool:
-    """Whether the current caller may call TOOL (and it is registered; for an agent run, it is in its allowlist)."""
+    """Whether the current caller may call TOOL (and it is registered; for an agent run, it is in its allowlist; a write
+    tool is open to it: server.open_to)."""
     who = _mcp_caller()
-    return tool in server.tools and may_call(_principal(), tool) and (who is None or allowlisted(who, tool))
+    return (
+        tool in server.tools
+        and may_call(_principal(), tool)
+        and (who is None or allowlisted(who, tool))
+        and (server.open_to(who, tool) if who is not None else tool not in server.agent_only_tools)
+    )
 
 
 def _mcp_caller() -> Caller | None:

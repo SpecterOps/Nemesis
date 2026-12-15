@@ -144,11 +144,11 @@ def test_a_caller_without_enrichments_run_neither_sees_nor_calls_it(flow):
     flow.publisher.publish_event.assert_not_awaited()
 
 
-def test_absent_with_write_tools_off():
+def test_for_agent_runs_only_with_write_tools_off():
     _app, server = build_app(write_tools=False)
-    assert "start_decompile" not in server.tools and "start_decompile" in server.skipped_write_tools
+    assert "start_decompile" in server.tools and "start_decompile" in server.agent_only_tools
     _app, server = build_app(write_tools=True)
-    assert "start_decompile" in server.tools
+    assert "start_decompile" in server.tools and "start_decompile" not in server.agent_only_tools
 
 
 def test_the_get_action_resolver_is_registered():

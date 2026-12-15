@@ -295,6 +295,28 @@ async def test_a_write_tool_needs_a_policy_and_an_edit_shows_the_policy_after_th
         assert edited.json()["definition"]["write_policy"] == {"create_finding": "auto", "tag_file": "auto"}
 
 
+async def test_an_output_handlers_write_tool_needs_a_policy_on_save(world):
+    """The transform handler writes with add_transform (common.agent_policy.HANDLER_TOOLS): a definition naming it with
+    no policy for add_transform is refused; with one, the effective policy carries it (it is no toolset: the model is
+    not offered it)."""
+    fields = {
+        "input_kind": "object_id",
+        "input_builder": "file_text",
+        "output_handler": "transform",
+        "prompt_template": "{content}",
+    }
+    with as_caller(who(world.carol, "carol", *EDITOR)) as client:
+        missing = client.post("/agents/definitions", json=ui_agent(**fields))
+        assert missing.status_code == 422
+        assert missing.json()["problems"] == [
+            "the transform output_handler writes with 'add_transform', which has no write_policy (auto, approve or deny)"
+        ]
+        created = client.post("/agents/definitions", json=ui_agent(**fields, write_policy={"add_transform": "auto"}))
+        assert created.status_code == 201, created.text
+        assert created.json()["definition"]["toolsets"] == []
+        assert created.json()["effective"]["write_policy"] == {"add_transform": "auto"}  # additive: stays auto
+
+
 async def test_an_invalid_definition_is_refused_with_every_problem(world):
     body = ui_agent(
         input_builder="finding_triage",  # a built-in agent's hook

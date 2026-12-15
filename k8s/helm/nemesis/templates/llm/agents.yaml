@@ -113,6 +113,9 @@ spec:
             # web-api's MCP server, which agent runs call with a delegated token per attempt (no proxy)
             - name: NEMESIS_MCP_URL
               value: "http://web-api:{{ .Values.webApi.port }}/mcp"
+            # web-api's inline limit: the built-in agents send longer documents to add_transform by upload
+            - name: MCP_INLINE_TEXT_CHARS
+              value: {{ .Values.webApi.env.mcpInlineTextChars | quote }}
             {{- if .Values.egressProxy.enabled }}
             # The proxy user the chatbot's calls to connectors leave through (role connectors)
             - name: CONNECTORS_PROXY_URL

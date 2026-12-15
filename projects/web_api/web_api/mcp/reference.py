@@ -281,12 +281,19 @@ def _echo_name(name: str) -> str:
 
 
 def _may_start_decompile(principal: Principal) -> bool:
-    """Whether the caller has the start_decompile tool: write tools are on and it would see it (its permission, and a
-    policy that is not deny). Only then does the topic name it."""
-    from web_api.mcp.caller import Caller  # noqa: PLC0415
+    """Whether the caller has the start_decompile tool: it would see it (its permission, and a policy that is not deny;
+    for an agent run, its allowlist), and for an outside client write tools are on (MCP_ENABLE_WRITE_TOOLS). Only then
+    does the topic name it."""
+    from web_api.mcp.caller import Caller, current_caller  # noqa: PLC0415
     from web_api.mcp.policy import visible  # noqa: PLC0415
 
-    return get_settings().mcp_enable_write_tools and visible(Caller(principal=principal), "start_decompile")
+    try:
+        who = current_caller()
+    except LookupError:
+        who = None
+    if who is None or who.principal is not principal:
+        who = Caller(principal=principal)
+    return (who.is_agent_run or get_settings().mcp_enable_write_tools) and visible(who, "start_decompile")
 
 
 def _option_lines(options: list[dict[str, Any]]) -> list[str]:

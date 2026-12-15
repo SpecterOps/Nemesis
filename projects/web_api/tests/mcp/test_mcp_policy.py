@@ -85,20 +85,22 @@ def _with_writes_only() -> set[str]:
 
 
 def test_the_server_registers_exactly_the_phase_1_tools_from_the_table():
-    """A tool can't be silently dropped or added: the registered set, the table and this list all agree. With write
-    tools off (the default) that is the 11 read tools; get_action and every write tool are skipped."""
+    """A tool can't be silently dropped or added: the registered set, the table and this list all agree. Every tool of
+    the table is registered; with write tools off (the default) get_action and every write tool are for agent runs
+    only, leaving outside clients the 11 read tools."""
     _app, server = build_app()
-    assert set(server.tools) == PHASE_1_TOOLS == set(policy.TOOLS) - _with_writes_only()
-    assert server.tools == {name: policy.TOOLS[name] for name in PHASE_1_TOOLS}
-    assert len(server.tools) == 11
-    assert set(server.skipped_write_tools) == _with_writes_only() and "get_action" in server.skipped_write_tools
+    assert set(server.tools) == set(policy.TOOLS)
+    assert server.tools == dict(policy.TOOLS)
+    assert set(server.tools) - set(server.agent_only_tools) == PHASE_1_TOOLS == set(policy.TOOLS) - _with_writes_only()
+    assert len(PHASE_1_TOOLS) == 11
+    assert set(server.agent_only_tools) == _with_writes_only() and "get_action" in server.agent_only_tools
 
 
 def test_with_write_tools_on_the_server_adds_get_action_and_the_write_tools_of_the_table():
     _app, server = build_app(write_tools=True)
     assert set(server.tools) == PHASE_1_TOOLS | _with_writes_only() == set(policy.TOOLS)
     assert {"get_action", "triage_finding", "tag_file"} <= set(server.tools)
-    assert server.skipped_write_tools == []
+    assert server.agent_only_tools == []
 
 
 # --- the registration helper --------------------------------------------------------------------------------

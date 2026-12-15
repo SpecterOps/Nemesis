@@ -12,9 +12,13 @@ token. Both import it from here, so they can't disagree.
   (UNTRUSTED_AUTO_TOOLS); every other `auto` becomes `approve`, unless its definition sets
   allow_auto_after_untrusted_read. A write tool in the allowlist without a policy, or with one this doesn't know,
   is `deny`.
-- AgentPolicy: one definition's allowlist on one server and the effective policy of each write tool in it, built
-  from the definition's columns as stored (agent_policy), so a row that no longer parses still yields a policy that
-  allows nothing it doesn't name.
+- The handler tools (HANDLER_TOOLS): the write tools each output handler of the agents service writes with, by the
+  handler's name. A run's token may call them whatever the definition's toolsets name (the agents service never offers
+  them to the model, which sees only its toolsets); their write policy is the definition's write_policy, as for any
+  write tool, so a definition needs a policy for each of them.
+- AgentPolicy: one definition's allowlist on one server (its toolsets and its output handler's tools) and the
+  effective policy of each write tool in it, built from the definition's columns as stored (agent_policy), so a row
+  that no longer parses still yields a policy that allows nothing it doesn't name.
 """
 
 from collections.abc import Iterable, Mapping
@@ -61,6 +65,23 @@ UNTRUSTED_AUTO_TOOLS: frozenset[str] = frozenset({"tag_file", "add_transform"})
 
 # The input builder that hands the agent nothing: every other one carries text from files or findings
 NO_INPUT_BUILDER = "none"
+
+
+# The tools each output handler writes with (agents/hooks.py and agents/builtin/hooks.py; the agents service's tests
+# check every registered handler has an entry). An unknown handler writes with nothing.
+HANDLER_TOOLS: dict[str, frozenset[str]] = {
+    "none": frozenset(),
+    "transform": frozenset({"add_transform"}),
+    "findings": frozenset({"create_finding"}),
+    "triage": frozenset({"triage_finding"}),
+    "translation": frozenset({"add_transform"}),
+    "credential_analysis": frozenset({"add_transform", "create_finding"}),
+}
+
+
+def handler_tools(output_handler: Any) -> frozenset[str]:
+    """The tools (on the `nemesis` server) the output handler OUTPUT_HANDLER writes with; none for an unknown one."""
+    return HANDLER_TOOLS.get(output_handler, frozenset()) if isinstance(output_handler, str) else frozenset()
 
 
 class WritePolicy(StrEnum):
@@ -160,12 +181,14 @@ def agent_policy(
     write_policy: Any,
     input_builder: str | None,
     allow_auto_after_untrusted_read: bool | None,
+    output_handler: Any = None,
     server: str = NEMESIS_SERVER,
 ) -> AgentPolicy:
     """The AgentPolicy on SERVER of a definition with these columns (as stored, or as the agents service's models).
-    Only SERVER's entries of TOOLSETS make the allowlist, and only tools the catalog knows on it; the untrusted-read
-    rule counts the content tools of every entry."""
-    pairs = allowed_tools(toolsets)
+    The allowlist is SERVER's entries of TOOLSETS plus the tools OUTPUT_HANDLER writes with (HANDLER_TOOLS, on the
+    `nemesis` server), and only tools the catalog knows on it; the untrusted-read rule counts the content tools of
+    every entry."""
+    pairs = allowed_tools(toolsets) | {(NEMESIS_SERVER, tool) for tool in handler_tools(output_handler)}
     effective = effective_write_policy(
         tools=pairs,
         write_policy=write_policy if isinstance(write_policy, Mapping) else None,

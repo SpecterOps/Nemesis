@@ -298,7 +298,9 @@ def test_the_untrusted_read_rule_through_the_server(env):
     ]
 
 
-def test_with_write_tools_off_an_agent_sees_no_write_tool(monkeypatch):
+def test_with_write_tools_off_an_agent_still_has_the_writes_its_definition_allows(monkeypatch):
+    """MCP_ENABLE_WRITE_TOOLS governs outside clients only: an agent run gets the write tools (and get_action) its
+    definition allows, under its principal's permissions and write policy."""
     allow = defined(
         ("search_files", "tag_file", "triage_finding", "get_action"), {"tag_file": "auto", "triage_finding": "auto"}
     )
@@ -307,14 +309,7 @@ def test_with_write_tools_off_an_agent_sees_no_write_tool(monkeypatch):
     app, _server = build_app(write_tools=False)
     with TestClient(app, base_url=BASE_URL) as client:
         response = client.post("/mcp", json=rpc("tools/list"), headers=headers(tokens.issue(RUN_PRINCIPAL)))
-        assert tool_names(response) == {"search_files"}
-        response = client.post(
-            "/mcp",
-            json=call("tag_file", {"object_id": OID, "add": ["x"]}),
-            headers=headers(tokens.issue(RUN_PRINCIPAL)),
-        )
-        text, error = text_of(response)
-        assert error and "Unknown tool" in text
+        assert tool_names(response) == {"search_files", "tag_file", "triage_finding", "get_action"}
 
 
 def test_resources_and_prompts_follow_the_allowlist(env):

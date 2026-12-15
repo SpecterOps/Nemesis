@@ -193,7 +193,7 @@ def test_each_prompt_says_file_text_is_data_not_instructions(app_server, tokens,
 
 def test_no_write_tool_exists_so_the_triage_prompt_does_not_tell_the_model_to_call_one(app_server, tokens):
     client, server = app_server
-    assert "triage_finding" not in server.tools
+    assert "triage_finding" in server.agent_only_tools  # write tools off: not for an outside client
     text = get(client, tokens, OPERATOR, "triage_untriaged_findings")
     assert "triage_finding" not in text and "present them as a list" in text
 
@@ -203,6 +203,7 @@ def test_the_triage_prompt_mentions_recording_only_when_the_caller_can_call_it(a
     write = ToolPolicy(ToolKind.WRITE, frozenset({Permission.FINDINGS_LIST, Permission.FINDINGS_VIEW}))
     monkeypatch.setitem(policy.TOOLS, "triage_finding", write)
     monkeypatch.setitem(server.tools, "triage_finding", write)
+    monkeypatch.setattr(server, "agent_only_tools", [])  # as with write tools on for outside clients
     text = get(client, tokens, OPERATOR, "triage_untriaged_findings")
     assert "triage_finding" in text and "Only after the user agrees" in text
     # a caller who lacks the permission it needs is not told to

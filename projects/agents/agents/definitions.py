@@ -1,8 +1,9 @@
 """Agent definitions: an agent is a row of `agent_definitions` (plan §4.1), not a class.
 
 - `AgentDefinition` is every column, with typed sub-models, and the checks a definition must pass to be saved
-  (unknown hooks, servers or tools, a write tool without a policy, a bad output schema, a trigger without a service
-  account, a placeholder its input kind doesn't fill, a UI-defined agent naming a built-in agent's hook).
+  (unknown hooks, servers or tools, a write tool without a policy, its output handler's write tools among them, a bad
+  output schema, a trigger without a service account, a placeholder its input kind doesn't fill, a UI-defined agent
+  naming a built-in agent's hook).
 - `effective_write_policy` applies the untrusted-read rule (plan §9) with common.agent_policy, the function web-api's
   MCP server applies to the agent's tool calls, so the editor shows what web-api enforces.
 - `effective_limits` and `effective_budget` fill what a definition leaves out from the settings (RuntimeSettings).
@@ -13,8 +14,9 @@
   has edited takes the current seed on start, an edited one is kept, and `reset_to_default` restores the seed.
 
 This table is a contract with web-api, which reads name, enabled, toolsets, write_policy, input_builder,
-allow_auto_after_untrusted_read, input_kind and run_permission (the MCP server reads the allowlist and write policy of
-an agent run's definition at every request, web_api/mcp/caller.py, and applies common.agent_policy to them).
+allow_auto_after_untrusted_read, output_handler, input_kind and run_permission (the MCP server reads the allowlist,
+the output handler's tools and the write policy of an agent run's definition at every request,
+web_api/mcp/caller.py, and applies common.agent_policy to them).
 """
 
 import re
@@ -29,7 +31,7 @@ import yaml
 from agents import hooks
 from agents.settings import BUDGET_DURATION_PATTERN, RuntimeSettings
 from common import agent_policy
-from common.agent_policy import MCP_SERVERS, WritePolicy
+from common.agent_policy import MCP_SERVERS, NEMESIS_SERVER, WritePolicy
 from common.auth.agent_accounts import ACTIVE_TOKEN, AGENT_ACCOUNT_NAMES, AGENT_ACCOUNTS_LOCK, BUILTIN_AGENT_ACCOUNT
 from common.auth.permissions import Permission, tool_of
 from jsonschema import SchemaError
@@ -200,9 +202,9 @@ class AgentDefinition(_Strict):
     output_schema: dict[str, Any] | None = None
     output_handler: str = "none"
     # What the `transform` handler records the output as (the transform's type and its tab's title); left out: the
-    # agent's name with underscores, and its display name
-    transform_type: Annotated[str, Field(max_length=255, pattern=TRANSFORM_TYPE_PATTERN)] | None = None
-    transform_title: Annotated[str, Field(min_length=1, max_length=255)] | None = None
+    # agent's name with underscores, and its display name. Within add_transform's limits (64 and 100 characters)
+    transform_type: Annotated[str, Field(max_length=64, pattern=TRANSFORM_TYPE_PATTERN)] | None = None
+    transform_title: Annotated[str, Field(min_length=1, max_length=100)] | None = None
     chunking: Chunking = Field(default_factory=Chunking)
     triggers: list[Trigger] = Field(default_factory=list)
     limits: Limits = Field(default_factory=Limits)
@@ -234,7 +236,13 @@ class AgentDefinition(_Strict):
         return not self.toolsets
 
     def allowed_tools(self) -> set[tuple[str, str]]:
+        """The (server, tool) pairs of its toolsets: what its model is offered."""
         return {(entry.server, tool) for entry in self.toolsets for tool in entry.tools}
+
+    def handler_tools(self) -> set[tuple[str, str]]:
+        """The (server, tool) pairs its output handler writes with (common.agent_policy.HANDLER_TOOLS): web-api allows
+        them for its runs' tokens, under its write_policy; its model is never offered them."""
+        return {(NEMESIS_SERVER, tool) for tool in agent_policy.handler_tools(self.output_handler)}
 
 
 def parse_definition(data: dict[str, Any]) -> AgentDefinition:
@@ -295,8 +303,18 @@ def definition_problems(defn: AgentDefinition) -> list[str]:
                 write_tools.add(tool)
     for tool in sorted(write_tools - set(defn.write_policy)):
         problems.append(f"write tool {tool!r} has no write_policy (auto, approve or deny)")
-    for tool in sorted(set(defn.write_policy) - write_tools):
-        problems.append(f"write_policy names {tool!r}, which is not a write tool in the allowlist")
+    # The output handler writes through MCP tools of its own: each needs a policy too
+    handler_writes = {tool for _, tool in defn.handler_tools()}
+    for tool in sorted(handler_writes - write_tools - set(defn.write_policy)):
+        problems.append(
+            f"the {defn.output_handler} output_handler writes with {tool!r}, which has no write_policy (auto, approve "
+            "or deny)"
+        )
+    for tool in sorted(set(defn.write_policy) - write_tools - handler_writes):
+        problems.append(
+            f"write_policy names {tool!r}, which is not a write tool in the allowlist or one its output_handler "
+            "writes with"
+        )
 
     if defn.output_schema is not None:
         problems.extend(_schema_problems(defn.output_schema))
@@ -344,12 +362,12 @@ def receives_untrusted_content(defn: AgentDefinition) -> bool:
 
 
 def effective_write_policy(defn: AgentDefinition) -> dict[str, WritePolicy]:
-    """The policy each write tool in the allowlist gets (plan §9). For an agent that receives file-derived content,
-    `auto` on any write but tag_file and add_transform becomes `approve`, unless allow_auto_after_untrusted_read is
-    set. A write tool with no policy is `deny` (validation refuses that, so it is only for safety). The same function
-    web-api's MCP server applies to the agent's calls (common.agent_policy)."""
+    """The policy each write tool in the allowlist or of its output handler gets (plan §9). For an agent that receives
+    file-derived content, `auto` on any write but tag_file and add_transform becomes `approve`, unless
+    allow_auto_after_untrusted_read is set. A write tool with no policy is `deny` (validation refuses that, so it is
+    only for safety). The same function web-api's MCP server applies to the agent's calls (common.agent_policy)."""
     return agent_policy.effective_write_policy(
-        tools=defn.allowed_tools(),
+        tools=defn.allowed_tools() | defn.handler_tools(),
         write_policy=defn.write_policy,
         input_builder=defn.input_builder,
         allow_auto_after_untrusted_read=defn.allow_auto_after_untrusted_read,

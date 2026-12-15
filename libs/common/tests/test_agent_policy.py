@@ -1,9 +1,10 @@
 """The agent policy both web-api's MCP server and the agents service apply (common/agent_policy.py): the catalog, the
-untrusted-read rule, and AgentPolicy built from a definition's columns as stored."""
+untrusted-read rule, the output handlers' tools, and AgentPolicy built from a definition's columns as stored."""
 
 import pytest
 from common.agent_policy import (
     CONTENT_TOOLS,
+    HANDLER_TOOLS,
     NEMESIS_SERVER,
     NEMESIS_TOOLS,
     NO_TOOLS,
@@ -13,6 +14,7 @@ from common.agent_policy import (
     agent_policy,
     allowed_tools,
     effective_write_policy,
+    handler_tools,
     receives_untrusted_content,
     tool_kind,
 )
@@ -187,3 +189,69 @@ def test_the_override_must_be_true_not_truthy():
         allow_auto_after_untrusted_read=None,
     )
     assert found.write_policy_for("triage_finding") is WritePolicy.APPROVE
+
+
+# --- an output handler's tools ---
+
+
+def test_each_handlers_tools_are_nemesis_write_tools():
+    assert set(HANDLER_TOOLS) == {"none", "transform", "findings", "triage", "translation", "credential_analysis"}
+    for tools in HANDLER_TOOLS.values():
+        assert all(tool_kind(NEMESIS_SERVER, tool) == "W" for tool in tools)
+    assert handler_tools("credential_analysis") == {"add_transform", "create_finding"}
+    assert handler_tools("triage") == {"triage_finding"}
+
+
+@pytest.mark.parametrize("handler", [None, "none", "no_such_handler", 3, ["triage"]])
+def test_no_handler_or_an_unknown_one_has_no_tools(handler):
+    assert handler_tools(handler) == frozenset()
+    found = agent_policy(
+        toolsets=[],
+        write_policy={"triage_finding": "auto"},
+        input_builder="none",
+        allow_auto_after_untrusted_read=False,
+        output_handler=handler,
+    )
+    assert found.tools == frozenset() and found.write_policy_for("triage_finding") is WritePolicy.DENY
+
+
+def test_a_handlers_tools_are_allowed_with_the_definitions_policy():
+    """Allowed for the run's token (the runner never offers them to the model), with the write policy the definition
+    gives them, the untrusted-read rule included."""
+    found = agent_policy(
+        toolsets=[],
+        write_policy={"triage_finding": "auto"},
+        input_builder="finding_summary",
+        allow_auto_after_untrusted_read=True,
+        output_handler="triage",
+    )
+    assert found.tools == {"triage_finding"} and found.write_policy_for("triage_finding") is WritePolicy.AUTO
+    reads_files = agent_policy(
+        toolsets=[],
+        write_policy={"add_transform": "auto", "create_finding": "auto"},
+        input_builder="file_text",
+        allow_auto_after_untrusted_read=False,
+        output_handler="credential_analysis",
+    )
+    assert reads_files.write_policy_for("add_transform") is WritePolicy.AUTO  # additive: stays auto
+    assert reads_files.write_policy_for("create_finding") is WritePolicy.APPROVE  # the untrusted-read rule
+    no_policy = agent_policy(
+        toolsets=[],
+        write_policy={},
+        input_builder="none",
+        allow_auto_after_untrusted_read=False,
+        output_handler="transform",
+    )
+    assert no_policy.allows("add_transform") and no_policy.write_policy_for("add_transform") is WritePolicy.DENY
+
+
+def test_a_handlers_tools_join_the_toolsets():
+    found = agent_policy(
+        toolsets=nemesis("read_file", "tag_file"),
+        write_policy={"tag_file": "auto", "add_transform": "approve"},
+        input_builder="none",
+        allow_auto_after_untrusted_read=False,
+        output_handler="transform",
+    )
+    assert found.tools == {"read_file", "tag_file", "add_transform"}
+    assert found.write_policy_for("add_transform") is WritePolicy.APPROVE

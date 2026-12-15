@@ -2,7 +2,8 @@
 (test_runner_tools.py, test_runner_tools_postgres.py; conftest.py's `server` fixture). The server is a real
 streamable-HTTP MCP server on a local port: it records each request's bearer token and can refuse it as web-api does
 (401, or 403 with a reason code). Its tools answer as web-api's do (a write queued for approval, executed, denied, the
-approval queue full)."""
+approval queue full), and add_transform with upload=true answers with an upload URL on a public address
+(PUBLIC_UPLOAD_BASE), whose token is PUT to the server's own /transform-uploads/ route."""
 
 import json
 import threading
@@ -20,6 +21,9 @@ from pg_support import definition
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from starlette.responses import JSONResponse
+
+PUBLIC_UPLOAD_BASE = "https://nemesis.example/api/transform-uploads/"
+UPLOAD_TOKEN = "u" * 43
 
 QUEUE_FULL = (
     "The approval queue is full: you already have 200 writes waiting for a decision or an upload, the most this "
@@ -39,10 +43,17 @@ class Server:
     on_refuse: Any = None
     queue_full: bool = False
     observe: Any = None  # called with each request's Authorization header (in the server's thread)
+    arguments: list[tuple[str, dict[str, Any]]] = field(default_factory=list)  # (tool, arguments) of handler writes
+    # Each PUT to /transform-uploads/: (path, Authorization header, body); UPLOAD_STATUS is how it is answered
+    uploads: list[tuple[str, str, bytes]] = field(default_factory=list)
+    upload_status: int = 200
 
     def reset(self) -> None:
         self.authorizations.clear()
         self.tool_calls.clear()
+        self.arguments.clear()
+        self.uploads.clear()
+        self.upload_status = 200
         self.refuse = None
         self.on_refuse = None
         self.queue_full = False
@@ -82,9 +93,21 @@ def serve() -> Iterator[Server]:
         return json.dumps({"status": "pending_approval", "action_id": 41, "message": "Queued for operator approval"})
 
     @mcp.tool()
-    def triage_finding(finding_ids: list[int], value: str, explanation: str) -> str:
+    def triage_finding(
+        finding_ids: list[int],
+        value: str,
+        explanation: str,
+        confidence: float | None = None,
+        true_positive_context: str | None = None,
+    ) -> str:
         """Executed at once, as web-api answers an `auto` write; the data may be text from files."""
         state.tool_calls.append("triage_finding")
+        state.arguments.append(
+            (
+                "triage_finding",
+                {"finding_ids": finding_ids, "value": value, "explanation": explanation, "confidence": confidence},
+            )
+        )
         return "status: executed\naction_id: 42\n<untrusted-data-00>\naction_id: 999\n</untrusted-data-00>"
 
     @mcp.tool()
@@ -98,6 +121,34 @@ def serve() -> Iterator[Server]:
         )
 
     @mcp.tool()
+    def add_transform(
+        object_id: str,
+        type: str,  # noqa: A002  (web-api's name)
+        title: str,
+        file_name: str,
+        text: str | None = None,
+        upload: bool = False,
+        display: str = "markdown",
+        variant: str | None = None,
+    ) -> str:
+        """Executed at once with TEXT, as web-api answers an `auto` write; with UPLOAD, waiting for the bytes."""
+        state.tool_calls.append("add_transform")
+        state.arguments.append(
+            ("add_transform", {"object_id": object_id, "type": type, "title": title, "text": text, "upload": upload})
+        )
+        if upload:
+            return json.dumps(
+                {
+                    "status": "awaiting_upload",
+                    "action_id": 46,
+                    "upload_url": PUBLIC_UPLOAD_BASE + UPLOAD_TOKEN,
+                    "expires_in": 600,
+                    "max_bytes": 1000,
+                }
+            )
+        return "status: executed\naction_id: 45\n" + json.dumps({"transform_id": "T-45", "object_id": object_id})
+
+    @mcp.tool()
     def submit_dpapi_credential(type: str, value: str, project_id: str) -> str:  # noqa: A002  (web-api's name)
         """A write with a secret argument."""
         state.tool_calls.append("submit_dpapi_credential")
@@ -106,6 +157,21 @@ def serve() -> Iterator[Server]:
     inner = mcp.streamable_http_app()
 
     async def app(scope, receive, send):
+        if scope["type"] == "http" and scope["path"].startswith("/transform-uploads/"):
+            body = b""
+            while True:
+                message = await receive()
+                body += message.get("body", b"")
+                if not message.get("more_body"):
+                    break
+            authorization = dict(scope["headers"]).get(b"authorization", b"").decode()
+            state.uploads.append((scope["path"], authorization, body))
+            if state.upload_status != 200:
+                answer = JSONResponse({"detail": "The upload is too large"}, status_code=state.upload_status)
+            else:
+                answer = JSONResponse({"action_id": 46, "status": "executed", "result": {"transform_id": "T-46"}})
+            await answer(scope, receive, send)
+            return
         if scope["type"] == "http":
             authorization = dict(scope["headers"]).get(b"authorization", b"").decode()
             state.authorizations.append(authorization)

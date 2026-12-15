@@ -1,7 +1,7 @@
 # MCP Server
 
 !!! info "What is available"
-    The **read tools** are available. So are seven **write tools** (`triage_finding`, `tag_file`, `create_finding`, `add_transform`, `run_enrichment`, `submit_dpapi_credential`, `start_decompile`), which exist only while `MCP_ENABLE_WRITE_TOOLS` is on and go through the **approval queue** (with `get_action`, the `/api/mcp-actions` routes and the MCP Actions page in the web interface). **Agent control** (`run_agent`) is planned and does not exist yet. Three [prompts](#prompts) (slash commands in clients that show them) are available. Every tool, option and setting below that is not available yet is marked **Planned**. The chatbot does not use this server yet; it still uses its own query tools (see [Replacing the chatbot's old tools](#replacing-the-chatbots-old-tools)).
+    The **read tools** are available. So are seven **write tools** (`triage_finding`, `tag_file`, `create_finding`, `add_transform`, `run_enrichment`, `submit_dpapi_credential`, `start_decompile`), which outside clients have only while `MCP_ENABLE_WRITE_TOOLS` is on (Nemesis's own agents use them as their definitions allow either way) and go through the **approval queue** (with `get_action`, the `/api/mcp-actions` routes and the MCP Actions page in the web interface). **Agent control** (`run_agent`) is planned and does not exist yet. Three [prompts](#prompts) (slash commands in clients that show them) are available. Every tool, option and setting below that is not available yet is marked **Planned**. The chatbot does not use this server yet; it still uses its own query tools (see [Replacing the chatbot's old tools](#replacing-the-chatbots-old-tools)).
 
 Nemesis serves a [Model Context Protocol](https://modelcontextprotocol.io) server so that an AI client (Claude Code, Claude Desktop, or an agent you wrote) can search and read the data in Nemesis. It is part of `web_api`, so it is always on and does not need the `--llm` profile.
 
@@ -72,10 +72,10 @@ Nemesis's own agents (the [agent runtime](agents.md#the-agent-runtime)) call thi
 - **Good for MCP only.** web-api's MCP route accepts these tokens; its REST API refuses every delegated token with `401`.
 - **Only while the run is running.** On every request web-api reads the run the token names and refuses the request with `403` and a `detail` naming the reason unless: the run exists and is `running` (`agent_run_not_found`, `agent_run_not_running`); its agent's definition exists, is enabled and is not paused (`agent_not_found`, `agent_disabled`, `agent_paused`); agents are not paused globally by the switch (`agents_paused`); the token's user is the run's principal and the token reaches exactly the run's project (`agent_run_principal_mismatch`, `agent_run_project_mismatch`); and the AI assistants are switched on in the run's project (`assistants_switched_off`). A delegated token that names no run is refused too (`delegated_token_without_agent_run`). So a token stops working as soon as its run ends, is cancelled or paused, or the assistants are switched off; it is never revoked, and deleting the run deletes it. The `AGENTS_PAUSED` setting is the agents service's own and is not read here: while it is set no run is claimed, so none is running.
 - **Then as the principal.** What the run reads is what its principal may read in the run's project, applied by the database as for any caller; `X-Nemesis-Project` can't widen it. The agent's name and the run's id are taken from the run, never from a header, and recorded with the run's calls and actions.
-- **Only the tools its definition names.** The agent's definition lists the tools of this server it may use, one by one (`toolsets`, the `nemesis` entry). A run sees in `tools/list` exactly the tools in that list that its principal also has the permission for, less the write tools whose policy for the agent is `deny`. A tool outside the list is refused with `Unknown tool`, as a tool without the permission is, even when the principal could call it with their own token. The list can only narrow the principal's permissions, never add to them: a person who starts an agent lends it at most what they hold in the run's project. The resources need `get_reference` in the list, and a prompt needs every tool it uses. `get_action` is a tool like the others: an agent that should follow up its queued writes needs it in the list.
-- **Its writes follow its definition's write policy.** Each write tool in the list has a policy in the definition (`write_policy`: `auto`, `approve` or `deny`); a write tool without one is `deny`. `MCP_EXTERNAL_WRITE_POLICY` does not apply to agents. The **untrusted-read rule** then applies: an agent that receives text from files (a content tool in its list: `read_file`, `search_content`, `get_enrichment`, `get_finding` or `search_extracted_data`; or an input builder other than `none`) keeps `auto` only for `tag_file` and `add_transform`, the additive writes, and every other `auto` becomes `approve`, unless its definition sets `allow_auto_after_untrusted_read`. A call's own stricter policy applies to agents too: a `tag_file` call that removes tags waits for approval even when the agent has `tag_file: auto`. The rule is one function shared with the agents service (`libs/common/common/agent_policy.py`), so the policy its settings page shows is the one enforced here. `MCP_ENABLE_WRITE_TOOLS` off leaves agents without write tools too.
+- **Only the tools its definition names.** The agent's definition lists the tools of this server it may use, one by one (`toolsets`, the `nemesis` entry), and its output handler adds the write tools it writes the agent's result with (`HANDLER_TOOLS` in `libs/common/common/agent_policy.py`: `add_transform` for `transform` and `translation`, `triage_finding` for `triage`, `create_finding` for `findings`, both of the last and first for `credential_analysis`). The agents service calls those itself after the model answers and never offers them to the model; the built-in agents write all their results this way (`MCP_ENABLE_WRITE_TOOLS` doesn't apply to agent runs). A run sees in `tools/list` exactly the tools in that list that its principal also has the permission for, less the write tools whose policy for the agent is `deny`. A tool outside the list is refused with `Unknown tool`, as a tool without the permission is, even when the principal could call it with their own token. The list can only narrow the principal's permissions, never add to them: a person who starts an agent lends it at most what they hold in the run's project. The resources need `get_reference` in the list, and a prompt needs every tool it uses. `get_action` is a tool like the others: an agent that should follow up its queued writes needs it in the list.
+- **Its writes follow its definition's write policy.** Each write tool in the list has a policy in the definition (`write_policy`: `auto`, `approve` or `deny`); a write tool without one is `deny`. `MCP_EXTERNAL_WRITE_POLICY` does not apply to agents, nor does `MCP_ENABLE_WRITE_TOOLS`. The **untrusted-read rule** then applies: an agent that receives text from files (a content tool in its list: `read_file`, `search_content`, `get_enrichment`, `get_finding` or `search_extracted_data`; or an input builder other than `none`) keeps `auto` only for `tag_file` and `add_transform`, the additive writes, and every other `auto` becomes `approve`, unless its definition sets `allow_auto_after_untrusted_read`. A call's own stricter policy applies to agents too: a `tag_file` call that removes tags waits for approval even when the agent has `tag_file: auto`. The rule is one function shared with the agents service (`libs/common/common/agent_policy.py`), so the policy its settings page shows is the one enforced here. Agents get their write tools whether `MCP_ENABLE_WRITE_TOOLS` is on or off (it governs outside clients only).
 - **The definition as it is now.** The list and the policies are read from the agent's definition with the run on every request, not from the copy the run started with: an edit (a tool taken out, a write set to `approve`) applies from the run's next call. An `add_transform` upload checks the agent's policy again when the bytes arrive, and fails if the agent is gone, disabled or paused, or its policy is no longer `auto`.
-- **What an agent's writes record.** The action names the agent and the run (`agent_name`, `agent_run_id`) beside the run's principal. A finding an agent raises has `origin_name` `agent:<agent name>`, and a transform it attaches the module name `agent:<agent name>:<type>[:<variant>]`, whoever started the run: an agent's next run on a file replaces its own earlier transform, not one made by a person or another agent. Triage entries keep the principal's username, as for every MCP triage. An agent's queued writes count against `MCP_MAX_PENDING_ACTIONS` per agent, apart from its principal's own.
+- **What an agent's writes record.** The action names the agent and the run (`agent_name`, `agent_run_id`) beside the run's principal. A finding an agent raises has `origin_name` `agent:<agent name>`, and a transform it attaches the module name `agent:<agent name>:<type>[:<variant>]`, whoever started the run: an agent's next run on a file replaces its own earlier transform, not one made by a person or another agent. Triage entries keep the principal's username, as for every MCP triage (`triage-agent` for the built-in finding validator's triggered runs), and are shown as "via MCP". An agent's queued writes count against `MCP_MAX_PENDING_ACTIONS` per agent, apart from its principal's own.
 
 ## Tools
 
@@ -96,11 +96,11 @@ Nemesis's own agents (the [agent runtime](agents.md#the-agent-runtime)) call thi
 | `get_finding` | One finding in full, with its triage history | `findings:View` | Available |
 | `read_file` | A slice of a file's text by character offset, or of its bytes (`hex`, `base64`, `strings`) by byte offset; a zip's member listing, and a slice of one member | `files:View` | Available |
 | `get_enrichment` | One enrichment module's JSON result for a file, optionally a sub-path of it | `files:View` | Available |
-| `get_action` | What became of a write the caller made earlier (see [Write tools and approval](#write-tools-and-approval)) | Any signed-in caller, own actions only | Available while `MCP_ENABLE_WRITE_TOOLS` is on; not registered while it is off |
+| `get_action` | What became of a write the caller made earlier (see [Write tools and approval](#write-tools-and-approval)) | Any signed-in caller, own actions only | Available to outside clients while `MCP_ENABLE_WRITE_TOOLS` is on (hidden from them while it is off); to agent runs that list it, always |
 
 ### Write tools
 
-Those marked Available exist and are registered only while `MCP_ENABLE_WRITE_TOOLS` is on; those marked **Planned** do not exist yet (their names and permissions may still change). The defaults in the last column are already set (see [Write tools and approval](#write-tools-and-approval)).
+Those marked Available exist; outside clients have them only while `MCP_ENABLE_WRITE_TOOLS` is on (agent runs as their definitions allow); those marked **Planned** do not exist yet (their names and permissions may still change). The defaults in the last column are already set (see [Write tools and approval](#write-tools-and-approval)).
 
 | Tool | What it does | Permission | Default for outside clients | Status |
 |---|---|---|---|---|
@@ -328,7 +328,7 @@ Any zip you can read is opened, whatever it is (a decompiler's output, an upload
 
 ### `create_finding`
 
-A write tool (see [Write tools and approval](#write-tools-and-approval)); it exists only while `MCP_ENABLE_WRITE_TOOLS` is on. It needs `findings:Create` in the file's project (Lead and Operator), and for an outside client it waits for approval by default.
+A write tool (see [Write tools and approval](#write-tools-and-approval)); outside clients have it only while `MCP_ENABLE_WRITE_TOOLS` is on. It needs `findings:Create` in the file's project (Lead and Operator), and for an outside client it waits for approval by default.
 
 Parameters: `object_id` (the file), `finding_name` (a slug of letters, digits, `_`, `.` and `-`, up to 255 characters), `category` (`credential`, `extracted_hash`, `extracted_data`, `vulnerability`, `yara_match`, `pii`, `misc` or `informational`), `severity` (0 to 10), `summary` (markdown shown to analysts, up to 16,000 characters), `details` (optional: a JSON object of structured data, up to 16,000 characters of JSON).
 
@@ -341,13 +341,13 @@ Parameters: `object_id` (the file), `finding_name` (a slug of letters, digits, `
 
 ### `triage_finding`
 
-A write tool (see [Write tools and approval](#write-tools-and-approval)); it exists only while `MCP_ENABLE_WRITE_TOOLS` is on. It needs `findings:Triage` in the findings' project (Lead and Operator), and for an outside client it **waits for approval** by default.
+A write tool (see [Write tools and approval](#write-tools-and-approval)); outside clients have it only while `MCP_ENABLE_WRITE_TOOLS` is on. It needs `findings:Triage` in the findings' project (Lead and Operator), and for an outside client it **waits for approval** by default.
 
-Parameters: `finding_ids` (1 to 100 findings, all in one project; an id given twice counts once), `value` (`true_positive`, `false_positive` or `needs_review`), `explanation` (required, up to 5,000 characters), `confidence` (optional, 0 to 1), `true_positive_context` (optional, with `true_positive` only: what the finding exposes, up to 5,000 characters). Surrounding whitespace is removed from the two texts.
+Parameters: `finding_ids` (1 to 100 findings, all in one project; an id given twice counts once), `value` (`true_positive`, `false_positive`, `needs_review` or `not_triaged`, as a person may record it in the web interface; not `error`), `explanation` (required, up to 5,000 characters), `confidence` (optional, 0 to 1), `true_positive_context` (optional, with `true_positive` only: what the finding exposes, up to 5,000 characters). Surrounding whitespace is removed from the two texts.
 
 - **`false_positive` hides findings from analysts.** The findings page opens on Untriaged + Actionable, which leaves out every finding whose latest triage is an automated `false_positive` (an automated `true_positive` or `needs_review` stays in it). An approved `false_positive` triage takes those findings out of the view analysts work from, and the text that asked for it may have been planted in a file. Before approving, read the explanation and look at the findings. This is why the tool waits for approval by default; with `MCP_EXTERNAL_WRITE_POLICY=auto` it runs with nobody looking.
 - **What it stores.** One triage entry per finding, as the triage buttons of the findings page do, and each finding's current triage becomes that entry. The entry is **automated** (a model chose the value, whoever's token it came with), so the Automated Triage Sources filter finds it, like the built-in triage agent's; the findings page shows it as **via MCP** instead of `(Automated)`, with a plug icon instead of the bot in the list, the finding's details link to its action on the MCP Actions page, and the MCP Triage filter finds only these. Its username is the caller who asked (also when someone else approved it), with no prefix, and it carries the `action_id` of its action: that is what tells an MCP triage apart from the built-in agent's and from a person's.
-- **Consensus.** When enough of a file's findings have the same automated triage, the built-in triage agent gives the file's next findings that decision without asking the model. Only the agent's own entries count: an entry with an `action_id` never does, so a steered client can't spread its decision this way.
+- **Consensus.** When enough of a file's findings have the same automated triage, the built-in triage agent gives the file's next findings that decision without asking the model. Only agent runs' entries count (the built-in triage agent writes its triage with this tool too): an entry whose action an outside client made never does, so a steered client can't spread its decision this way.
 - **Alerts.** With the LLM services deployed (`--llm`), alerting sends an alert for every automated triage entry whose value is one of the values its project's alert filters name (`true_positive` by default). An MCP triage is automated, so a `true_positive` one sends that alert too.
 - **All or nothing.** Checked when called: every id must be a finding you can see (the unknown ones are listed by id) and all must be in one project (otherwise make one call per project). At approval, if any of them has been deleted, or is no longer in a project its caller can reach, the action fails saying how many are gone and **nothing** is written; triage the others with a new call.
 - **Not idempotent.** Each call adds entries to the findings' triage history; the same call twice adds two.
@@ -355,7 +355,7 @@ Parameters: `finding_ids` (1 to 100 findings, all in one project; an id given tw
 
 ### `tag_file`
 
-A write tool (see [Write tools and approval](#write-tools-and-approval)); it exists only while `MCP_ENABLE_WRITE_TOOLS` is on. It needs `files:Tag` in the file's project (Lead and Operator). For an outside client, by default, a call that only adds tags **runs at once** and a call that removes any **waits for approval**.
+A write tool (see [Write tools and approval](#write-tools-and-approval)); outside clients have it only while `MCP_ENABLE_WRITE_TOOLS` is on. It needs `files:Tag` in the file's project (Lead and Operator). For an outside client, by default, a call that only adds tags **runs at once** and a call that removes any **waits for approval**.
 
 Parameters: `object_id` (the file), `add` and `remove` (up to 50 tags each). At least one tag is needed, and a tag can't be in both. Each tag has its surrounding whitespace removed and must then be 1 to 255 characters without control characters (no newlines or tabs). Case is kept and matters (`Secret` and `secret` are two tags), as in the web interface; a tag given twice counts once.
 
@@ -369,7 +369,7 @@ Parameters: `object_id` (the file), `add` and `remove` (up to 50 tags each). At 
 
 ### `add_transform`
 
-A write tool (see [Write tools and approval](#write-tools-and-approval)); it exists only while `MCP_ENABLE_WRITE_TOOLS` is on. It needs `files:AddTransform` in the file's project (Lead and Operator), and for an outside client it **runs at once** by default.
+A write tool (see [Write tools and approval](#write-tools-and-approval)); outside clients have it only while `MCP_ENABLE_WRITE_TOOLS` is on. It needs `files:AddTransform` in the file's project (Lead and Operator), and for an outside client it **runs at once** by default.
 
 Parameters: `object_id` (the file), `type` (what it is, as a slug: lowercase letters, digits, `_` and `-`, up to 64 characters, such as `text_translation`), `title` (the tab's label, up to 100 characters of plain text), `display` (`markdown`, the default, `monaco`, `csv`, `pdf` or `image`), `file_name` (optional: the download name, letters, digits, space and `. _ - ( )`, up to 128 characters, not a `.zip`; derived from the type when omitted), `variant` (optional slug, up to 32 characters, telling apart several documents of one type, such as the target language), and exactly one of `text` (the content inline, up to `MCP_INLINE_TEXT_CHARS`, 16,000 by default) or `upload: true`.
 
@@ -394,7 +394,7 @@ Parameters: `object_id` (the file), `type` (what it is, as a slug: lowercase let
 
 ### `run_enrichment`
 
-A write tool (see [Write tools and approval](#write-tools-and-approval)); it exists only while `MCP_ENABLE_WRITE_TOOLS` is on. It needs `files:RunEnrichment` in the file's project (Lead and Operator), as `POST /api/enrichments/{name}` does, and for an outside client it **waits for approval** by default.
+A write tool (see [Write tools and approval](#write-tools-and-approval)); outside clients have it only while `MCP_ENABLE_WRITE_TOOLS` is on. It needs `files:RunEnrichment` in the file's project (Lead and Operator), as `POST /api/enrichments/{name}` does, and for an outside client it **waits for approval** by default.
 
 Parameters: `object_id` (the file), `module_name` (one of the modules `get_reference(topic="enrichment_modules")` lists).
 
@@ -407,7 +407,7 @@ Parameters: `object_id` (the file), `module_name` (one of the modules `get_refer
 
 ### `submit_dpapi_credential`
 
-A write tool (see [Write tools and approval](#write-tools-and-approval)); it exists only while `MCP_ENABLE_WRITE_TOOLS` is on. It needs `credentials:SubmitDpapi` in the project (Lead and Operator), as `POST /api/dpapi/credentials` does, and for an outside client it **waits for approval** by default.
+A write tool (see [Write tools and approval](#write-tools-and-approval)); outside clients have it only while `MCP_ENABLE_WRITE_TOOLS` is on. It needs `credentials:SubmitDpapi` in the project (Lead and Operator), as `POST /api/dpapi/credentials` does, and for an outside client it **waits for approval** by default.
 
 Parameters: the fields of `POST /api/dpapi/credentials`, checked by the same model: `type`, `value`, `project_id`, and the fields of that type. `value` is the secret for every type:
 
@@ -435,7 +435,7 @@ A field that doesn't go with the type is refused, as the route refuses it. `valu
 
 ### `start_decompile`
 
-A write tool (see [Write tools and approval](#write-tools-and-approval)); it exists only while `MCP_ENABLE_WRITE_TOOLS` is on. It needs `files:RunEnrichment` in the file's project (Lead and Operator), as `POST /api/decompile` does, and for an outside client it **waits for approval** by default (it starts work on the decompiler service).
+A write tool (see [Write tools and approval](#write-tools-and-approval)); outside clients have it only while `MCP_ENABLE_WRITE_TOOLS` is on. It needs `files:RunEnrichment` in the file's project (Lead and Operator), as `POST /api/decompile` does, and for an outside client it **waits for approval** by default (it starts work on the decompiler service).
 
 Parameters: `object_id` (a PE, ELF or Mach-O file), `decompiler` (one of the names `get_reference(topic="decompilers")` lists), `resolve_symbols` (default `true`: fetch a PE's PDB from the enabled symbol stores first), `options` (optional: the decompiler's own settings, an object of option names and values, at most 16; the `decompilers` topic lists each decompiler's options, their choices and defaults; left-out options take their default).
 
@@ -467,11 +467,11 @@ Prompts are workflow templates that clients show as slash commands (for example 
 
 ## Write tools and approval
 
-The write tools (`triage_finding`, `tag_file`, `create_finding`, `add_transform`, `run_enrichment`, `submit_dpapi_credential`, `start_decompile`; `run_agent` in the table is Planned) change data, so they exist only while write tools are on, and every one goes through what follows: no write tool can be registered any other way.
+The write tools (`triage_finding`, `tag_file`, `create_finding`, `add_transform`, `run_enrichment`, `submit_dpapi_credential`, `start_decompile`; `run_agent` in the table is Planned) change data, so outside clients have them only while write tools are on, and every one goes through what follows: no write tool can be registered any other way.
 
 ### Enabling writes
 
-`MCP_ENABLE_WRITE_TOOLS` (default `false`) is the master switch, read once when web-api starts. While it is off, no write tool and no `get_action` is registered for anyone, and a queued action can be rejected but not approved. While it is on, a caller sees a write tool only if they hold its permission and its policy for them (below) is not `deny`.
+`MCP_ENABLE_WRITE_TOOLS` (default `false`) is the switch for outside clients, read once when web-api starts. While it is off, an outside client sees no write tool and no `get_action` (calling one answers `Unknown tool`), no prompt or reference text offers it one, and an outside client's queued action (from before the switch was turned off) can be rejected but not approved, nor its upload accepted. While it is on, a caller sees a write tool only if they hold its permission and its policy for them (below) is not `deny`. Nemesis's own [agent runs](#agent-runs) are not affected: they get the write tools their definitions allow, under their principal's permissions and their write policies, whatever the switch says, and a person can approve their queued writes, they can upload, and queued actions expire, either way.
 
 ### What happens to a write
 
@@ -555,7 +555,7 @@ Set these like any other Nemesis setting: in `nemesis.toml` with the [`nemesis` 
 
 | Setting | `nemesis.toml` | Helm | Default | Meaning |
 |---|---|---|---|---|
-| `MCP_ENABLE_WRITE_TOOLS` | `mcp_write_tools` | `webApi.env.mcpEnableWriteTools` | `false` | Master switch for write tools. When off, no write tool and no `get_action` is registered for anyone, and queued actions can't be approved |
+| `MCP_ENABLE_WRITE_TOOLS` | `mcp_write_tools` | `webApi.env.mcpEnableWriteTools` | `false` | Write tools for outside clients. When off, outside clients get no write tool and no `get_action`, and their queued actions can't be approved; agent runs write as their definitions allow either way |
 | `MCP_EXTERNAL_WRITE_POLICY` | `mcp_write_policy` | `webApi.env.mcpExternalWritePolicy` | `default` | What an outside client's write does: `default` (per tool), `approve` (every write waits) or `auto` (every write runs at once). See [The policy for outside clients](#the-policy-for-outside-clients) |
 | `MCP_ACTION_TTL_HOURS` | `mcp_action_ttl_hours` | `webApi.env.mcpActionTtlHours` | `72` | Hours a write waits for approval before it expires, 1 to 8760 |
 | `MCP_MAX_PENDING_ACTIONS` | `mcp_max_pending_actions` | `webApi.env.mcpMaxPendingActions` | `200` | Writes one user may have waiting for a decision or an upload at once, 1 to 10000 |
