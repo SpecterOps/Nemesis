@@ -40,6 +40,8 @@ import { runPagePath } from '@/components/AgentRuns/agentRunModel.js';
 import { NO_RUNS, agentButtonLabel, agentRunStatus, offersAgentRun, startAgentRun } from './agentRuns';
 import AssistantsWarning from '@/components/shared/AssistantsWarning';
 import { useFileAgentRuns } from './useFileAgentRuns';
+import { useAgentDefinitions } from '@/hooks/useAgentDefinitions';
+import { definitionOf, mayStartNow } from '@/utils/agentAccess';
 import { transformDisplayType } from './transformDisplay';
 import { EncodingSelect } from './StatusBar';
 import { searchReturnPath } from '@/utils/searchState';
@@ -276,6 +278,11 @@ const FileViewer = () => {
   const [{ llm: isLiteLLMAvailable }] = useFeatures();
   const canRunAgents = isLiteLLMAvailable && can('assistants:RunAnalysis');
   const { runs: fileRuns, refresh: refreshFileRuns } = useFileAgentRuns(objectId, canRunAgents);
+  // Each action also needs what its agent needs in the file's project (its run permission, the permissions its writes
+  // need, files:View) and the agent enabled and not paused, from its definition (utils/agentAccess)
+  const { views: agentViews } = useAgentDefinitions(canRunAgents);
+  /** @param {import('./agentRuns').AgentName} agent */
+  const mayStartAgent = (agent) => canRunAgents && mayStartNow(definitionOf(agentViews, agent), can);
   /** @param {import('./agentRuns').AgentName} agent */
   const runOf = (agent) => agentRunStatus(agentRuns[agent], fileRuns, agent, isDismissed);
   // Dismissing a failure: the page's own refusal goes; one read from a run stays hidden for this session
@@ -589,7 +596,7 @@ const FileViewer = () => {
   };
 
   const shouldShowSummarizationButton = () => {
-    if (!canRunAgents || !offersAgentRun(runs['text-summarizer'])) return false;
+    if (!mayStartAgent('text-summarizer') || !offersAgentRun(runs['text-summarizer'])) return false;
 
     // Check if a text_summary transform already exists
     const hasTextSummaryTransform = fileData?.transforms?.some(transform =>
@@ -607,7 +614,7 @@ const FileViewer = () => {
   };
 
   const shouldShowCredentialAnalysisButton = () => {
-    if (!canRunAgents || !offersAgentRun(runs['credential-analyzer'])) return false;
+    if (!mayStartAgent('credential-analyzer') || !offersAgentRun(runs['credential-analyzer'])) return false;
 
     // Check if a llm_extracted_credentials transform already exists
     const hasExtractedCredentialTransform = fileData?.transforms?.some(transform =>
@@ -625,7 +632,7 @@ const FileViewer = () => {
   };
 
   const shouldShowTranslationButton = () => {
-    if (!canRunAgents || !offersAgentRun(runs.translator)) return false;
+    if (!mayStartAgent('translator') || !offersAgentRun(runs.translator)) return false;
 
     // Check if a text_translation transform already exists
     const hasTranslationTransform = fileData?.transforms?.some(transform =>

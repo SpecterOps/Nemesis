@@ -173,7 +173,30 @@ def test_an_action_with_its_content_has_no_expiry_time(test_client, faked):
 
 def test_can_decide_is_false_from_a_token(test_client, faked):
     with signed_in_as(replace(OPERATOR, credential=TokenKind.API)):
-        assert test_client.get("/mcp-actions/7").json()["can_decide"] is False
+        body = test_client.get("/mcp-actions/7").json()
+    assert body["can_decide"] is False and body["can_approve"] is False
+
+
+def test_can_approve_follows_can_decide_while_the_tool_runs_here(test_client, faked):
+    with signed_in_as(OPERATOR):
+        body = test_client.get("/mcp-actions/7").json()
+    assert body["can_decide"] is True and body["can_approve"] is True
+
+
+def test_an_action_of_a_tool_this_server_does_not_run_can_be_rejected_not_approved(test_client, faked):
+    """Write tools off (MCP_ENABLE_WRITE_TOOLS): decide() answers 409 to an approval, so the UI must not offer it."""
+    actions.register(actions._TOOLS["probe_write"], enabled=False)
+    with signed_in_as(OPERATOR):
+        body = test_client.get("/mcp-actions/7").json()
+        listed = test_client.get("/mcp-actions").json()["actions"][0]
+    assert body["can_decide"] is True and body["can_approve"] is False
+    assert listed["can_decide"] is True and listed["can_approve"] is False
+
+
+def test_an_action_of_an_unknown_tool_can_not_be_approved(faked):
+    action = an_action(tool_name="gone_write")
+    assert actions.may_approve(OPERATOR, action) is False
+    assert actions.runs_here("gone_write") is False
 
 
 @pytest.mark.parametrize("verb", ["approve", "reject"])
@@ -243,4 +266,5 @@ def test_deciding_someone_elses_action_takes_the_approval_permission_in_its_proj
 
 def test_ones_own_action_is_decided_with_the_tools_permission_in_its_project(faked):
     assert actions.may_decide(OPERATOR, an_action()) is True
+    assert actions.may_approve(OPERATOR, an_action()) is True
     assert actions.may_decide(make_principal(Permission.FINDINGS_TRIAGE, projects=(BETA,)), an_action()) is False

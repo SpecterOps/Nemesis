@@ -47,7 +47,7 @@ The page also has the LLM usage statistics for all LLM usage across Nemesis (wit
 
 ![Nemesis Agents Configuration](./images/nemesis_agents_configuration.png)
 
-**Agent Runs** (in the left navigation, and linked from Settings, Agents). Every run the caller may see, newest first, with filters for the agent and the status and paging. A run opens to its status, agent, who started it and how (manual, a trigger, a batch), its project, file and finding, its timings and attempts, its error kind and message, its tokens and cost, its output (pretty-printed) and its tool calls. **Cancel run** stops a queued or running run and **Run again** starts it again as a new run acting as you; each shows the service's refusal when it has one. Text in a run's input, output and error can come from files or from a model that read them, so the page shows it as plain text, never as formatting or links. Who sees which runs is described under [Controlling the agents](#controlling-the-agents) ("Who sees which runs").
+**Agent Runs** (in the left navigation, and linked from Settings, Agents). Every run the caller may see, newest first, with filters for the agent and the status and paging. A run opens to its status, agent, who started it and how (manual, a trigger, a batch), its project, file and finding, its timings and attempts, its error kind and message, its tokens and cost, its output (pretty-printed) and its tool calls. **Cancel run** stops a queued or running run and **Run again** starts it again as a new run acting as you; each is shown only when you may do it now (the run's `can_cancel` and `can_rerun`: for a re-run, the agent's `run_permission` and the permissions its writes need in the run's project, and the agent neither disabled nor paused), and shows the service's refusal when it has one. The run's file and finding are links only for those who may open the Files and Findings lists (`files:List`, `findings:List`). Text in a run's input, output and error can come from files or from a model that read them, so the page shows it as plain text, never as formatting or links. Who sees which runs is described under [Controlling the agents](#controlling-the-agents) ("Who sees which runs").
 
 **The file page.** The summarize, extract credentials and translate buttons (shown with `assistants:RunAnalysis` in the file's project) start a run of `text-summarizer`, `credential-analyzer` or `translator` for the file. The page reads the file's runs (`GET /api/agent-runs?object_id=`) every few seconds while one is queued or running, shows a started run with a link to it, and shows a failed run with its error kind and message and the button again to retry. A refused start shows the service's reason (for example the permission you lack) and the button comes back. A button is hidden once the file has the result as a transform.
 
@@ -107,10 +107,10 @@ tool is switched on there. In the table, "runs agents" is `assistants:RunAnalysi
 | `POST /agents/definitions/{name}/resume` | `settings:Manage` | Clear the agent's pause (after `AGENT_BREAKER_THRESHOLD` failed runs in a row, or a spent budget); its count of failed runs starts again from here |
 | `GET /agents/pause` / `PUT /agents/pause` (`{"paused": true, "reason": "..."}`) | runs agents, or `settings:Manage` / `settings:Manage` | The global pause switch, shared by every replica of the agents service |
 | `POST /agents/{name}/runs` | runs agents; in the run's project, the agent's `run_permission` and the permissions its writes need | Start a run as the caller (below) |
-| `GET /agent-runs` (filters `agent`, `status`, `object_id`, `finding_id`, `batch_id`; `limit`, `offset`), `GET /agent-runs/{id}` | runs agents | The runs the caller may see (below); the list leaves out each run's snapshot, input, output and tool calls, which its detail has |
+| `GET /agent-runs` (filters `agent`, `status`, `object_id`, `finding_id`, `batch_id`; `limit`, `offset`), `GET /agent-runs/{id}` | runs agents | The runs the caller may see (below); the list leaves out each run's snapshot, input, output and tool calls, which its detail has. The detail also says what the caller may do with the run now: `can_cancel` (queued or running, and the agent's `run_permission` in the run's project) and `can_rerun` (a re-run would start: the start check below, and the agent not disabled or paused) |
 | `POST /agent-runs/{id}/cancel`, `POST /agent-runs/{id}/rerun` | runs agents, sight of the run, and the agent's `run_permission` in the run's project (a re-run also the permissions its writes need) | Cancel a queued or running run (409 once it ended), or start it again as a new run with the same input, file, finding and project, acting as the person re-running it |
 | `POST /agents/{name}/batches` (`dry_run` for the preview) | runs agents; in the batch's project, the agent's `run_permission`, the permissions its writes need, and `files:View` or `findings:View` | Run the agent on every file or finding of the project that a selection matches ([Batches](#batches)) |
-| `GET /agent-batches` (filters `agent`, `status`; `limit`, `offset`), `GET /agent-batches/{id}` | runs agents | The batches the caller may see (below), with their status, their runs counted by status and, in the detail, the first failed runs |
+| `GET /agent-batches` (filters `agent`, `status`; `limit`, `offset`), `GET /agent-batches/{id}` | runs agents | The batches the caller may see (below), with their status, their runs counted by status and, in the detail, the first failed runs and `can_cancel` (running or stopped, and the agent's `run_permission` in the batch's project) |
 | `POST /agent-batches/{id}/cancel` | runs agents, sight of the batch, and the agent's `run_permission` in its project | Cancel the batch's queued runs; running ones finish |
 
 **The global pause.** Either source pauses every agent: the `AGENTS_PAUSED` setting or the switch. Switching the
@@ -227,12 +227,12 @@ besides its item: `target_language` for a file agent (the translator).
   names one); another is answered 404. A batch has its project's `project_id` and its token limit
   (`token_project_ids`), like a run.
 
-**In the web interface.** With the LLM services, `assistants:RunAnalysis` or `assistants:RunTriage` in the active project, **Run agent on...** is offered in three
+**In the web interface.** With the LLM services and at least one agent for that input you may start in the active project (its `run_permission`, the permissions its writes need, and `files:View` for a file agent or `findings:View` for a finding agent), **Run agent on...** is offered in three
 places: in triage mode on the Files list and on the Findings list once rows are picked (the batch is those rows, by id;
 "all results" selected is not offered, because the list's filters are not the batch's), and twice on a source's report
 (**Run agent on files...** and **Run agent on findings...**, the whole source as a `source` filter). The dialog lists the
-agents that take that input and are enabled and runnable; one that is paused or disabled, or whose permissions you lack,
-is shown disabled with the reason. A filter selection can be narrowed (files: path prefix, extensions, MIME types, tags,
+agents that take that input and that you may start (those you lack a permission for are left out); one that is paused
+or disabled is shown disabled with the reason. A filter selection can be narrowed (files: path prefix, extensions, MIME types, tags,
 findings or not; findings: categories, minimum severity, untriaged only, latest triage), the translator asks for its
 target language, and "Run again" is `rerun`. **Preview** shows what the dry run answers: how many matched, were skipped
 (already succeeded), were not visible and would run, the worst-case tokens and price (or that the price is unavailable,
@@ -243,7 +243,8 @@ preview of the current form that would create runs within the limit, and opens t
 The **Batches** link on the Agent Runs page lists the batches you may see (filters for the agent and status, paging). A
 batch's page shows its status (for a `stopped` batch the reason, and that resuming the agent continues it), a progress
 bar of its runs by status, who started it, the project and the selection as text, the first failed runs (each links to
-its run, with its error), a link to the batch's runs (Agent Runs filtered by `batch_id`) and **Cancel batch**, which
+its run, with its error, and to its file or finding for those who may open the Files or Findings list), a link to the
+batch's runs (Agent Runs filtered by `batch_id`) and, when the batch's `can_cancel` says you may, **Cancel batch**, which
 reports how many queued runs were cancelled and how many are still running, or the refusal. The page is read again
 every few seconds until the batch is completed or cancelled.
 

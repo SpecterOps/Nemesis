@@ -142,6 +142,44 @@ def test_may_cancel_needs_the_agents_run_permission_in_the_runs_project(permissi
     assert control.may_cancel(caller, project, permission) is allowed
 
 
+def _run_row(status: str = "queued", project_id: UUID | None = ALPHA, recorded: str | None = RUN.value) -> dict:
+    return {"status": status, "project_id": project_id, "definition_snapshot": {"run_permission": recorded}}
+
+
+def test_run_actions_offer_what_the_cancel_and_rerun_routes_allow():
+    summarizer = SEEDS["text-summarizer"]  # assistants:RunAnalysis, writes a transform
+    able = principal(RUN, ADD_TRANSFORM)
+    assert control.run_actions(_run_row(), summarizer, able) == {"can_cancel": True, "can_rerun": True}
+    assert control.run_actions(_run_row("running"), summarizer, able)["can_cancel"] is True
+    # Ended: nothing to cancel, still re-runnable
+    assert control.run_actions(_run_row("failed"), summarizer, able) == {"can_cancel": False, "can_rerun": True}
+    # Without what its writes need: cancelled, not re-run
+    assert control.run_actions(_run_row(), summarizer, principal(RUN)) == {"can_cancel": True, "can_rerun": False}
+    # Seen with the other run permission: neither
+    assert control.run_actions(_run_row(), summarizer, principal(TRIAGE, ADD_TRANSFORM)) == {
+        "can_cancel": False,
+        "can_rerun": False,
+    }
+    # The permissions held in another project than the run's
+    assert control.run_actions(_run_row(project_id=BETA), summarizer, able) == {"can_cancel": False, "can_rerun": False}
+    assert control.run_actions(_run_row(project_id=None), summarizer, able) == {"can_cancel": False, "can_rerun": False}
+
+
+def test_run_actions_follow_the_agents_state_and_its_current_definition():
+    summarizer = SEEDS["text-summarizer"]
+    able = principal(RUN, ADD_TRANSFORM)
+    disabled = summarizer.model_copy(update={"enabled": False})
+    paused = summarizer.model_copy(update={"paused_reason": "budget spent"})
+    assert control.run_actions(_run_row(), disabled, able) == {"can_cancel": True, "can_rerun": False}
+    assert control.run_actions(_run_row(), paused, able)["can_rerun"] is False
+    # The definition now needs another permission than the run recorded: the definition's counts
+    triage_now = summarizer.model_copy(update={"run_permission": TRIAGE.value})
+    assert control.run_actions(_run_row(), triage_now, able) == {"can_cancel": False, "can_rerun": False}
+    # The agent gone (or no longer valid): cancelled with the recorded permission, never re-run
+    assert control.run_actions(_run_row(), None, able) == {"can_cancel": True, "can_rerun": False}
+    assert control.run_actions(_run_row(recorded="agents:Run"), None, able)["can_cancel"] is False
+
+
 # --- the project a run about no file or finding works in --------------------------------------------------------------
 
 

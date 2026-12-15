@@ -54,6 +54,7 @@ const raw = (overrides = {}) => ({
   downstream_ref: null,
   expires_at: '2026-12-11T10:00:00Z',
   can_decide: true,
+  can_approve: true,
   ...overrides,
 });
 
@@ -69,6 +70,7 @@ describe('parsing what the API sent', () => {
     const a = action();
     assert.equal(a.id, 7);
     assert.equal(a.can_decide, true);
+    assert.equal(a.can_approve, true);
     assert.deepEqual(a.arguments, { finding_ids: [1, 2], value: 'false_positive' });
   });
 
@@ -76,11 +78,12 @@ describe('parsing what the API sent', () => {
     assert.equal(parseAction(null), null);
     assert.equal(parseAction({ id: '7' }), null);
     assert.equal(parseAction({ id: 0 }), null);
-    const a = parseAction({ id: 3, summary: 42, arguments: ['x'], can_decide: 'yes', running: 1, token_project_ids: ['p', 5], token_project_names: 'p' });
+    const a = parseAction({ id: 3, summary: 42, arguments: ['x'], can_decide: 'yes', can_approve: 'yes', running: 1, token_project_ids: ['p', 5], token_project_names: 'p' });
     assert.ok(a);
     assert.equal(a.summary, '');
     assert.deepEqual(a.arguments, {});
     assert.equal(a.can_decide, false);
+    assert.equal(a.can_approve, false);
     assert.equal(a.running, false);
     assert.deepEqual(a.token_project_ids, ['p']);
     assert.equal(a.token_project_names, null);

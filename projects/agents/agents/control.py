@@ -92,6 +92,33 @@ def may_cancel(principal: Principal, project_id: UUID, run_permission: str | Non
         return False
 
 
+def cancel_permission(defn: AgentDefinition | None, recorded: str | None) -> str | None:
+    """The run_permission cancelling a run or batch of an agent needs: its definition DEFN's now, or RECORDED (the one
+    its runs were created with) when the definition is gone or no longer valid."""
+    return defn.run_permission if defn is not None else recorded
+
+
+def run_actions(row: dict[str, Any], defn: AgentDefinition | None, principal: Principal) -> dict[str, bool]:
+    """What PRINCIPAL may do now with the run ROW (one they can see), for the run page to offer only that:
+    `can_cancel` while it is queued or running and they may cancel it (may_cancel, with cancel_permission); `can_rerun`
+    when a re-run would be started: its agent DEFN is there and valid (None otherwise), passes run_refusal for them in
+    the run's project and takes runs (not disabled or paused)."""
+    project_id = row.get("project_id")
+    active = row.get("status") in (runs.QUEUED, runs.RUNNING)
+    snapshot = row.get("definition_snapshot")
+    recorded = snapshot.get("run_permission") if isinstance(snapshot, dict) else None
+    can_cancel = (
+        active and project_id is not None and may_cancel(principal, project_id, cancel_permission(defn, recorded))
+    )
+    can_rerun = (
+        defn is not None
+        and project_id is not None
+        and run_refusal(defn, principal, project_id) is None
+        and not_runnable(defn) is None
+    )
+    return {"can_cancel": bool(can_cancel), "can_rerun": bool(can_rerun)}
+
+
 def not_runnable(defn: AgentDefinition) -> str | None:
     """Why DEFN takes no runs now (disabled, or paused), or None."""
     if not defn.enabled:

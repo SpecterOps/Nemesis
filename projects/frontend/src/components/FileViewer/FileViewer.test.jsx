@@ -21,7 +21,8 @@ vi.mock('@/hooks/useFeatures', () => ({ useFeatures: () => [{ llm: true }] }));
 // What the user holds in the active project (a Lead's file permissions by default; each test may narrow it)
 const LEAD = [
   'files:List', 'files:View', 'files:Download', 'files:Upload', 'files:MarkViewed', 'files:Tag', 'files:RunEnrichment',
-  'files:Link', 'findings:List', 'findings:View', 'assistants:Chat', 'assistants:RunAnalysis',
+  'files:Link', 'files:AddTransform', 'findings:List', 'findings:View', 'findings:Create', 'assistants:Chat',
+  'assistants:RunAnalysis',
 ];
 const me = vi.hoisted(() => ({ held: /** @type {string[]} */ ([]), missing: /** @type {string[]} */ ([]) }));
 vi.mock('@/contexts/UserContext', () => ({
@@ -117,12 +118,32 @@ const agentRun = (overrides = {}) => ({
 const httpError = (/** @type {number} */ status, /** @type {string} */ message) => Object.assign(new Error(message), { status });
 
 /**
- * Answer the agents API: the file's runs from RUNS.list (read at each call), and each start with START (an Error to
- * throw, or the answer).
- * @param {{ list: unknown[], start?: unknown }} runs
+ * An agent definition as GET /api/agents/definitions answers it: the file agents take a file and need
+ * assistants:RunAnalysis; their writes need WRITES.
+ * @param {string} name
+ * @param {string[]} writes
+ * @param {Record<string, unknown>} [status]
+ */
+const definitionView = (name, writes, status = {}) => ({
+  definition: { name, display_name: name, enabled: true, paused_reason: null, input_kind: 'object_id', run_permission: 'assistants:RunAnalysis' },
+  effective: { write_policy: {}, write_permissions: writes },
+  status: { enabled: true, paused_reason: null, global_pause: null, runnable: true, dispatch: null, ...status },
+  spend: null, runs: null, problems: null,
+});
+const FILE_AGENTS = () => [
+  definitionView('text-summarizer', ['files:AddTransform']),
+  definitionView('credential-analyzer', ['files:AddTransform', 'findings:Create']),
+  definitionView('translator', ['files:AddTransform']),
+];
+
+/**
+ * Answer the agents API: the agent definitions (RUNS.definitions, else the three file agents), the file's runs from
+ * RUNS.list (read at each call), and each start with START (an Error to throw, or the answer).
+ * @param {{ list: unknown[], start?: unknown, definitions?: unknown[] }} runs
  */
 function serveAgents(runs) {
   vi.mocked(apiJson).mockImplementation(async (path, options) => {
+    if (path === '/api/agents/definitions') return { definitions: runs.definitions ?? FILE_AGENTS() };
     if (String(path).startsWith('/api/agent-runs')) return { runs: runs.list, limit: 50, offset: 0, has_more: false };
     if (options?.method === 'POST') {
       if (runs.start instanceof Error) throw runs.start;
@@ -186,6 +207,53 @@ describe('the LLM action buttons', () => {
     await screen.findAllByTestId('editor');
     assert.equal(screen.queryByRole('button', { name: SUMMARIZE }), null);
     assert.equal(listCalls(), 0);
+  });
+
+  it('offers each action only with what its agent needs: its writes\' permissions and files:View', async () => {
+    serve(fileRecord(), new TextEncoder().encode('hello world'));
+    serveAgents({ list: [] });
+    // No findings:Create: the credential analyzer (a transform and findings) is not offered, the others are
+    me.held = LEAD.filter((p) => p !== 'findings:Create');
+    const view = renderFile();
+    await screen.findByRole('button', { name: SUMMARIZE });
+    screen.getByRole('button', { name: 'Translate Document (via LLM)' });
+    assert.equal(screen.queryByRole('button', { name: 'Extract Credentials (via LLM)' }), null);
+    view.unmount();
+
+    // No files:AddTransform: none of them
+    me.held = LEAD.filter((p) => p !== 'files:AddTransform');
+    renderFile();
+    await screen.findAllByTestId('editor');
+    await waitFor(() => assert.ok(vi.mocked(apiJson).mock.calls.some(([path]) => path === '/api/agents/definitions')));
+    await sleep(20);
+    assert.equal(screen.queryByRole('button', { name: /via LLM/ }), null);
+  });
+
+  it('offers no action while its agent is disabled or paused, or when the agents can\'t be read', async () => {
+    serve(fileRecord(), new TextEncoder().encode('hello world'));
+    serveAgents({
+      list: [],
+      definitions: [
+        definitionView('text-summarizer', ['files:AddTransform'], { enabled: false }),
+        definitionView('credential-analyzer', ['files:AddTransform', 'findings:Create'], { paused_reason: 'budget spent' }),
+        definitionView('translator', ['files:AddTransform']),
+      ],
+    });
+    const view = renderFile();
+    await screen.findByRole('button', { name: 'Translate Document (via LLM)' });
+    assert.equal(screen.queryByRole('button', { name: SUMMARIZE }), null);
+    assert.equal(screen.queryByRole('button', { name: 'Extract Credentials (via LLM)' }), null);
+    view.unmount();
+
+    // Without the definitions nothing is offered
+    vi.mocked(apiJson).mockImplementation(async (path) => {
+      if (String(path).startsWith('/api/agent-runs')) return { runs: [], limit: 50, offset: 0, has_more: false };
+      throw new Error('down');
+    });
+    renderFile();
+    await screen.findAllByTestId('editor');
+    await sleep(20);
+    assert.equal(screen.queryByRole('button', { name: /via LLM/ }), null);
   });
 });
 
@@ -329,6 +397,7 @@ describe('text decoding', () => {
 describe('what the user may do with the file', () => {
   it('shows every action to a Lead, with no warning about the agents', async () => {
     serve(fileRecord(), new TextEncoder().encode('hello world'));
+    serveAgents({ list: [] });
     renderFile();
     await screen.findByRole('button', { name: SUMMARIZE });
     screen.getByRole('button', { name: 'Download' });
@@ -420,6 +489,7 @@ describe('what the user may do with the file', () => {
   it('warns before an agent run what the agents will leave out', async () => {
     me.missing = ['credentials:ViewChromium'];
     serve(fileRecord(), new TextEncoder().encode('hello world'));
+    serveAgents({ list: [] });
     renderFile();
     await screen.findByRole('button', { name: SUMMARIZE });
     const note = screen.getByRole('note', { name: 'Limited results' });

@@ -1063,6 +1063,17 @@ def may_decide(principal: Principal, action: Action) -> bool:
     )
 
 
+def runs_here(tool_name: str) -> bool:
+    """Whether this server runs the write tool TOOL_NAME now (it is registered on the MCP server: MCP_ENABLE_WRITE_TOOLS
+    is on). An action of a tool that doesn't can only be rejected."""
+    return _spec(tool_name) is not None and tool_name in _ENABLED
+
+
+def may_approve(principal: Principal, action: Action) -> bool:
+    """Whether PRINCIPAL may approve ACTION now: they may decide it (may_decide) and this server runs its tool."""
+    return may_decide(principal, action) and runs_here(action.tool_name)
+
+
 _CLAIM = f"""
     UPDATE mcp_actions
     SET decided_by_user_id = %(by_id)s, decided_by = %(by)s, decided_at = now(), decision_note = %(note)s
@@ -1145,7 +1156,7 @@ async def decide(action_id: int, approver: Principal, *, approve: bool, note: st
     if action.user_id != approver.user_id and not approver.has_in(action.project_id, Permission.MCP_APPROVE_ACTIONS):
         raise DecisionError(403, f"Missing permission in the action's project: {Permission.MCP_APPROVE_ACTIONS.value}")
     tool = _spec(action.tool_name)
-    if approve and (tool is None or action.tool_name not in _ENABLED):
+    if approve and (tool is None or not runs_here(action.tool_name)):
         raise DecisionError(
             409, "This server does not run this tool now (write tools are off): it can only be rejected"
         )

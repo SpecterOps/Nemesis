@@ -283,8 +283,8 @@ const ChatbotPage = () => {
     } finally {
       setIsStreaming(false);
       abortControllerRef.current = null;
-      // Refresh spend data after response completes
-      void fetchSpendData();
+      // Refresh spend data after response completes (only for those who may read it, as on mount)
+      if (canReadSpend) void fetchSpendData();
     }
   };
 

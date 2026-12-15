@@ -12,7 +12,8 @@ import RunAgentDialog, { RunAgentButton } from './RunAgentDialog';
 
 vi.mock('@/utils/api', async (importOriginal) => ({ ...(await importOriginal()), apiJson: vi.fn() }));
 // What the user holds in the active project
-let permissions = new Set(['assistants:RunAnalysis', 'files:AddTransform']);
+const HELD = ['assistants:RunAnalysis', 'files:AddTransform', 'files:View', 'findings:View'];
+let permissions = new Set(HELD);
 const PROJECT_ID = '7d1c1e0e-0000-4000-8000-000000000001';
 let project = PROJECT_ID;
 vi.mock('@/contexts/UserContext', () => ({
@@ -66,13 +67,13 @@ const renderDialog = (props = {}) => render(
 beforeEach(() => {
   vi.mocked(apiJson).mockReset();
   vi.spyOn(console, 'error').mockImplementation(() => {});
-  permissions = new Set(['assistants:RunAnalysis', 'files:AddTransform']);
+  permissions = new Set(HELD);
   project = PROJECT_ID;
   llm = true;
 });
 
 describe('the agent list', () => {
-  it('offers only matching agents, and shows the others disabled with the reason', async () => {
+  it('offers only matching agents the user may run, and shows those that wait disabled with the reason', async () => {
     serve({
       views: [
         view(),
@@ -87,11 +88,10 @@ describe('the agent list', () => {
     const labels = options.map((o) => o.textContent);
     assert.ok(labels.includes('Text summarizer'));
     assert.ok(labels.includes('Off agent (unavailable: disabled)'));
-    assert.ok(labels.includes('Writer (unavailable: you need tags:Create)'));
+    assert.ok(!labels.some((l) => l?.includes('Writer')), 'an agent the user lacks a permission for is left out');
     assert.ok(!labels.some((l) => l?.includes('Validator')));
     assert.equal(/** @type {HTMLOptionElement} */ (options.find((o) => o.textContent === 'Text summarizer')).disabled, false);
     assert.equal(/** @type {HTMLOptionElement} */ (options.find((o) => o.textContent?.startsWith('Off agent'))).disabled, true);
-    assert.equal(/** @type {HTMLOptionElement} */ (options.find((o) => o.textContent?.startsWith('Writer'))).disabled, true);
   });
 
   it('shows the finding fields for a finding batch, and none for explicit ids', async () => {
@@ -201,7 +201,7 @@ describe('the entry button', () => {
   it('opens the dialog', async () => {
     serve();
     renderButton();
-    await userEvent.click(screen.getByRole('button', { name: 'Run agent on...' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Run agent on...' }));
     await screen.findByRole('dialog');
     screen.getByText(/1 file chosen in the list/);
   });
@@ -221,6 +221,43 @@ describe('the entry button', () => {
   it('is hidden without the LLM services', () => {
     llm = false;
     renderButton();
+    assert.equal(screen.queryByRole('button'), null);
+  });
+
+  it('is hidden when no agent that takes the input is the user\'s to run', async () => {
+    // A file agent whose writes need a permission the user lacks, and a finding agent
+    serve({
+      views: [
+        view({}, { effective: { write_policy: {}, write_permissions: ['tags:Create'] } }),
+        view({ name: 'validator', display_name: 'Validator', input_kind: 'finding_id' }),
+      ],
+    });
+    renderButton();
+    await waitFor(() => assert.ok(vi.mocked(apiJson).mock.calls.some(([path]) => path === '/api/agents/definitions')));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(screen.queryByRole('button'), null);
+  });
+
+  it('is hidden without files:View for a file agent', async () => {
+    permissions = new Set(['assistants:RunAnalysis', 'files:AddTransform']);
+    serve();
+    renderButton();
+    await waitFor(() => assert.ok(vi.mocked(apiJson).mock.calls.length > 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(screen.queryByRole('button'), null);
+  });
+
+  it('shows for a paused agent the user may run (the dialog says why it waits)', async () => {
+    serve({ views: [view({}, { status: { enabled: true, paused_reason: 'budget spent', global_pause: null, runnable: false, dispatch: null } })] });
+    renderButton();
+    await screen.findByRole('button', { name: 'Run agent on...' });
+  });
+
+  it('is hidden when the agents can\'t be read', async () => {
+    vi.mocked(apiJson).mockRejectedValue(new Error('down'));
+    renderButton();
+    await waitFor(() => assert.ok(vi.mocked(apiJson).mock.calls.length > 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
     assert.equal(screen.queryByRole('button'), null);
   });
 });

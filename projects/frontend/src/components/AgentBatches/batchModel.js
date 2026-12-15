@@ -1,6 +1,7 @@
 // What the agents service's batch routes answer (POST /api/agents/{name}/batches, GET /api/agent-batches,
 // GET /api/agent-batches/{id}, POST /api/agent-batches/{id}/cancel) and the small pure functions the dialog and the
-// pages build on. Docs: docs/agents.md, "Batches". No imports, so it runs in any test.
+// pages build on. Docs: docs/agents.md, "Batches". Its only import is pure, so it runs in any test.
+import { missingStartPermissions } from '@/utils/agentAccess.js';
 
 /** @typedef {'running' | 'completed' | 'cancelled' | 'stopped'} BatchStatus */
 /** @typedef {'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'budget_exceeded' | 'skipped'} RunStatus */
@@ -36,7 +37,11 @@
  * @property {string | null} finished_at
  */
 
-/** @typedef {AgentBatch & { failures: BatchFailure[] }} AgentBatchDetail */
+/**
+ * A batch in full: its first failed runs (only runs the caller may see), and whether the caller may cancel it now
+ * (it is running or stopped, and they hold its agent's run permission in its project).
+ * @typedef {AgentBatch & { failures: BatchFailure[], can_cancel: boolean }} AgentBatchDetail
+ */
 /** @typedef {{ batches: AgentBatch[], limit: number, offset: number, has_more: boolean }} AgentBatchPage */
 /** What cancelling answered. @typedef {{ cancelled_runs: number, still_running: number }} CancelOutcome */
 
@@ -156,10 +161,11 @@ export function selectionText(selection) {
 }
 
 /**
- * The agent definitions the dialog offers for an input kind: only those that take it, each with the reason it can't
- * be chosen (null when it can). A reason is one of: the fleet is paused, disabled, paused, can't run (a stored
- * definition that no longer passes), or a permission the user lacks (the agent's run permission, or one its
- * writes need).
+ * The agent definitions the dialog offers for an input kind: only those that take it and that the user may start
+ * (utils/agentAccess: the agent's run permission, the permissions its writes need, and the one that opens its items,
+ * files:View or findings:View), each with the reason it can't be chosen now (null when it can). A reason is about
+ * the agent's state only: the fleet is paused, disabled, paused, or can't run (a stored definition that no longer
+ * passes). An agent the user lacks a permission for is left out: it is not theirs to run.
  * @param {import('../Settings/agentSettings.js').DefinitionView[]} views
  * @param {BatchInputKind} inputKind
  * @param {(...names: string[]) => boolean} can
@@ -167,7 +173,7 @@ export function selectionText(selection) {
  */
 export function agentChoices(views, inputKind, can) {
   return views
-    .filter((view) => view.definition.input_kind === inputKind)
+    .filter((view) => view.definition.input_kind === inputKind && missingStartPermissions(view, can).length === 0)
     .map((view) => {
       const { definition, status, effective } = view;
       const label = definition.display_name || definition.name;
@@ -177,11 +183,6 @@ export function agentChoices(views, inputKind, can) {
       else if (definition.enabled === false || status.enabled === false) reason = 'disabled';
       else if (status.paused_reason ?? definition.paused_reason) reason = `paused: ${status.paused_reason ?? definition.paused_reason}`;
       else if (!effective || !status.runnable) reason = "can't run (its definition has problems)";
-      else {
-        const runPermission = typeof definition.run_permission === 'string' ? [definition.run_permission] : [];
-        const missing = [...runPermission, ...effective.write_permissions].filter((permission) => !can(permission));
-        if (missing.length > 0) reason = `you need ${[...new Set(missing)].join(', ')}`;
-      }
       return { name: definition.name, label, reason };
     });
 }

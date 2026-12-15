@@ -2592,8 +2592,11 @@ async def list_agent_runs(
     dependencies=_AGENTS_RUN,
     tags=["agents"],
     summary="Get an agent run",
-    description="One run in full (input, output, attempts, usage, error, tool calls); 404 when the caller may not "
-    "see it. Needs assistants:RunAnalysis or assistants:RunTriage.",
+    description="One run in full (input, output, attempts, usage, error, tool calls), with what the caller may do "
+    "with it now: can_cancel (it is queued or running and they hold its agent's run_permission in its project) and "
+    "can_rerun (a re-run would start: the agent's run_permission and the permissions its writes need, and the agent "
+    "is neither disabled nor paused); 404 when the caller may not see it. Needs assistants:RunAnalysis or "
+    "assistants:RunTriage.",
 )
 async def get_agent_run(run_id: UUID = Path(..., description="The run's ID")):
     return await _agents_forward("GET", f"/agent-runs/{run_id}")
@@ -2677,8 +2680,9 @@ async def list_agent_batches(
     dependencies=_AGENTS_RUN,
     tags=["agents"],
     summary="Get an agent batch",
-    description="One batch: its selection, status, runs counted by status and its first failed runs (run id, error "
-    "kind, error); 404 when the caller may not see it. Needs assistants:RunAnalysis or assistants:RunTriage.",
+    description="One batch: its selection, status, runs counted by status, its first failed runs (run id, error "
+    "kind, error) and can_cancel (it is running or stopped and the caller holds its agent's run_permission in its "
+    "project); 404 when the caller may not see it. Needs assistants:RunAnalysis or assistants:RunTriage.",
 )
 async def get_agent_batch(batch_id: UUID = Path(..., description="The batch's ID")):
     return await _agents_forward("GET", f"/agent-batches/{batch_id}")

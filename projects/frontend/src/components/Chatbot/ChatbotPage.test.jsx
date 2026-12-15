@@ -11,7 +11,8 @@ import ChatbotPage from './ChatbotPage';
 vi.mock('@/utils/api', async (importOriginal) => ({ ...(await importOriginal()), apiFetch: vi.fn() }));
 const me = vi.hoisted(() => ({
   activeProject: /** @type {{ assistants_missing: string[] } | undefined} */ ({ assistants_missing: [] }),
-  canSystem: (/** @type {string[]} */ ...names) => names.every((n) => ['settings:Manage', 'system:Read'].includes(n)),
+  system: ['settings:Manage', 'system:Read'],
+  canSystem: (/** @type {string[]} */ ...names) => names.every((n) => me.system.includes(n)),
 }));
 vi.mock('@/contexts/UserContext', () => ({ useUser: () => me }));
 
@@ -21,6 +22,7 @@ let replySignal = /** @type {AbortSignal | null} */ (null);
 beforeEach(() => {
   localStorage.clear();
   me.activeProject = { assistants_missing: [] };
+  me.system = ['settings:Manage', 'system:Read'];
   // The stub serves no spend data or prompt; the page logs that and carries on
   vi.spyOn(console, 'error').mockImplementation(() => {});
   replySignal = null;
@@ -97,5 +99,31 @@ describe('what the chatbot can read', () => {
   it('says nothing when the user can read everything it reads', () => {
     render(<ChatbotPage />);
     assert.equal(screen.queryByRole('note', { name: 'Limited results' }), null);
+  });
+});
+
+describe('the spend', () => {
+  const spendCalls = () => vi.mocked(apiFetch).mock.calls.filter(([url]) => url === '/api/agents/spend-data').length;
+
+  /** Ask a question and let its reply end (the server answers with a short, finished reply) */
+  async function askAndFinish() {
+    vi.mocked(apiFetch).mockImplementation(async (url) =>
+      url === '/api/chatbot/stream' ? new Response('All done') : new Response('{}', { status: 404 }));
+    const user = userEvent.setup();
+    render(<ChatbotPage />);
+    await user.type(screen.getByPlaceholderText('Ask a question about your data...'), 'Which hosts have SSH keys?{Enter}');
+    await screen.findByText('All done');
+  }
+
+  it('is read again after a reply by those who may read it (system:Read)', async () => {
+    await askAndFinish();
+    await waitFor(() => assert.equal(spendCalls(), 2));
+  });
+
+  it('is never read without system:Read, also not after a reply', async () => {
+    me.system = ['settings:Manage'];
+    await askAndFinish();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(spendCalls(), 0);
   });
 });

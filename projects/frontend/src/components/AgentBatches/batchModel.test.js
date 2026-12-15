@@ -24,25 +24,41 @@ describe('agentChoices', () => {
     assert.deepEqual(agentChoices(views, 'object_id', canAll).map((c) => c.name), ['file-agent']);
   });
 
-  it('gives the reason an agent cannot be chosen', () => {
+  it('gives the reason an agent cannot be chosen now', () => {
     const views = [
       view({ name: 'ok' }),
       view({ name: 'off', enabled: false }),
       view({ name: 'paused' }, { status: { enabled: true, paused_reason: 'budget spent', global_pause: null, runnable: true, dispatch: null } }),
       view({ name: 'all' }, { status: { enabled: true, paused_reason: null, global_pause: 'maintenance', runnable: true, dispatch: null } }),
       view({ name: 'broken' }, { effective: null }),
-      view({ name: 'writer' }, { effective: { write_policy: {}, write_permissions: ['files:AddTransform', 'files:Tag'] } }),
-      view({ name: 'runner', run_permission: 'assistants:RunTriage' }),
     ];
-    const can = (/** @type {string[]} */ ...names) => names.every((n) => n === 'files:AddTransform');
+    const can = (/** @type {string[]} */ ...names) => names.every((n) => n === 'files:AddTransform' || n === 'files:View');
     const byName = Object.fromEntries(agentChoices(views, 'object_id', can).map((c) => [c.name, c.reason]));
     assert.equal(byName.ok, null);
     assert.equal(byName.off, 'disabled');
     assert.equal(byName.paused, 'paused: budget spent');
     assert.match(String(byName.all), /all agents are paused/);
     assert.match(String(byName.broken), /can't run/);
-    assert.equal(byName.writer, 'you need files:Tag');
-    assert.equal(byName.runner, 'you need assistants:RunTriage');
+  });
+
+  it('leaves out the agents the user lacks a permission for', () => {
+    const views = [
+      view({ name: 'ok' }),
+      view({ name: 'writer' }, { effective: { write_policy: {}, write_permissions: ['files:AddTransform', 'files:Tag'] } }),
+      view({ name: 'runner', run_permission: 'assistants:RunTriage' }),
+      view({ name: 'analyst', run_permission: 'assistants:RunAnalysis' }),
+      view({ name: 'off-writer', enabled: false }, { effective: { write_policy: {}, write_permissions: ['files:Tag'] } }),
+    ];
+    const held = new Set(['files:AddTransform', 'files:View', 'assistants:RunAnalysis']);
+    const can = (/** @type {string[]} */ ...names) => names.every((n) => held.has(n));
+    assert.deepEqual(agentChoices(views, 'object_id', can).map((c) => c.name), ['ok', 'analyst']);
+    // A file agent also needs files:View, a finding agent findings:View
+    held.delete('files:View');
+    assert.deepEqual(agentChoices(views, 'object_id', can), []);
+    const findingAgent = view({ name: 'triage', input_kind: 'finding_id' }, { effective: { write_policy: {}, write_permissions: [] } });
+    assert.deepEqual(agentChoices([findingAgent], 'finding_id', can), []);
+    held.add('findings:View');
+    assert.deepEqual(agentChoices([findingAgent], 'finding_id', can).map((c) => c.name), ['triage']);
   });
 });
 

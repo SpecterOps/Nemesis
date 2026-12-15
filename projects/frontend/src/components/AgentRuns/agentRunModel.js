@@ -35,9 +35,11 @@
  */
 
 /**
- * A run in full.
+ * A run in full, with what the caller may do with it now (the server's word): `can_cancel` (it is queued or running
+ * and they hold its agent's run permission in its project) and `can_rerun` (a re-run would start: the agent's run
+ * permission and its writes' permissions in the run's project, and the agent neither disabled nor paused).
  * @typedef {AgentRunSummary & { input: unknown, output: unknown, usage: RunUsage | null, tool_calls: unknown[] | null,
- *   definition_snapshot: unknown }} AgentRunDetail
+ *   definition_snapshot: unknown, can_cancel: boolean, can_rerun: boolean }} AgentRunDetail
  */
 
 /** @typedef {{ runs: AgentRunSummary[], limit: number, offset: number, has_more: boolean }} AgentRunPage */

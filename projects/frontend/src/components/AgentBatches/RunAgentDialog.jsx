@@ -1,15 +1,17 @@
 // "Run agent on...": run one agent on many files or findings at once (docs/agents.md, "Batches"). The dialog picks an
 // agent that takes the input kind, refines a filter selection, previews what the batch would do (counts and
 // worst-case spend, nothing created) and, once the user confirms, creates it and opens its page. RunAgentButton is
-// the entry point to put on a page: it shows only when a batch could be started.
+// the entry point to put on a page: it shows only when a batch could be started (some agent for the input kind is the
+// user's to run).
 import { Play } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 import { Button, inputClass, labelClass } from '@/components/Access/shared';
 import ErrorNotice from '@/components/shared/ErrorNotice';
 import Dialog from '@/components/ui/dialog';
 import { useUser } from '@/contexts/UserContext';
+import { useAgentDefinitions } from '@/hooks/useAgentDefinitions';
 import { useFeatures } from '@/hooks/useFeatures';
 import { apiJson } from '@/utils/api';
 import { reportFailure } from '@/utils/failure';
@@ -24,7 +26,6 @@ import {
 /** @typedef {import('./batchModel.js').BatchPreview} BatchPreview */
 /** @typedef {import('./batchModel.js').BatchCreated} BatchCreated */
 /** @typedef {import('./batchModel.js').RefineFields} RefineFields */
-/** @typedef {import('../Settings/agentSettings.js').DefinitionView} DefinitionView */
 /** @typedef {import('@/utils/failure').Failure} Failure */
 
 /** The agent that takes a target language. */
@@ -87,8 +88,8 @@ const PreviewView = ({ preview, projectName }) => (
 const DialogBody = ({ inputKind, initial, onClose }) => {
   const navigate = useNavigate();
   const { can, projectName } = useUser();
-  const [views, setViews] = useState(/** @type {DefinitionView[] | null} */ (null));
-  const [loadError, setLoadError] = useState(/** @type {Failure | null} */ (null));
+  const { views, error } = useAgentDefinitions();
+  const loadError = useMemo(() => (error ? reportFailure(error, "Couldn't load the agents") : null), [error]);
   const [agent, setAgent] = useState('');
   const [fields, setFields] = useState(/** @type {RefineFields} */ (NO_FIELDS));
   const [rerun, setRerun] = useState(false);
@@ -97,21 +98,6 @@ const DialogBody = ({ inputKind, initial, onClose }) => {
   const [preview, setPreview] = useState(/** @type {{ key: string, answer: BatchPreview } | null} */ (null));
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState(/** @type {Failure | null} */ (null));
-
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      try {
-        const answer = /** @type {{ definitions: DefinitionView[] }} */ (await apiJson('/api/agents/definitions'));
-        if (!cancelled) setViews(answer.definitions);
-      } catch (e) {
-        if (!cancelled) setLoadError(reportFailure(e, "Couldn't load the agents"));
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   const choices = useMemo(() => (views ? agentChoices(views, inputKind, can) : []), [views, inputKind, can]);
   const explicit = isExplicit(inputKind, initial);
@@ -187,7 +173,7 @@ const DialogBody = ({ inputKind, initial, onClose }) => {
               ))}
             </select>
             {choices.length === 0 && (
-              <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">No agent takes {KIND_WORDS[inputKind].many}.</p>
+              <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">No agent you may run takes {KIND_WORDS[inputKind].many}.</p>
             )}
             {chosen && <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">Every run acts as you, in your active project.</p>}
           </div>
@@ -276,15 +262,21 @@ const RunAgentDialog = ({ open, onClose, inputKind, initial }) => (
 );
 
 /**
- * A button that opens the dialog, shown only when a batch could be started: the LLM services are deployed, the user
- * may run agents in the active project (assistants:RunAnalysis or assistants:RunTriage). The selection is taken when the dialog opens.
+ * A button that opens the dialog, shown only when a batch could be started: the LLM services are deployed, there is
+ * an active project, and at least one agent that takes INPUT_KIND is the user's to run there (agentChoices: its run
+ * permission, its writes' permissions and the one that opens its items; one paused or disabled still counts, the
+ * dialog says why it waits). The selection is taken when the dialog opens.
  * @param {{ inputKind: BatchInputKind, initial: InitialSelection, label?: string, className?: string }} props
  */
 export const RunAgentButton = ({ inputKind, initial, label = 'Run agent on...', className = '' }) => {
   const [features] = useFeatures();
-  const { canAny, projectId } = useUser();
+  const { can, canAny, projectId } = useUser();
   const [snapshot, setSnapshot] = useState(/** @type {InitialSelection | null} */ (null));
-  if (!features.llm || !canAny('assistants:RunAnalysis', 'assistants:RunTriage') || !projectId) return null;
+  // The definitions are read only by those who may run some agent (the route refuses the others)
+  const mayRunAgents = features.llm && canAny('assistants:RunAnalysis', 'assistants:RunTriage') && Boolean(projectId);
+  const { views } = useAgentDefinitions(mayRunAgents);
+  const offered = useMemo(() => (views ? agentChoices(views, inputKind, can).length > 0 : false), [views, inputKind, can]);
+  if (!mayRunAgents || !offered) return null;
   return (
     <>
       <Button size="sm" icon={Play} className={className} onClick={() => setSnapshot(initial)}>{label}</Button>

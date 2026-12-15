@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import { Button } from '@/components/Access/shared';
+import { useUser } from '@/contexts/UserContext';
 
 import { EXPIRED_DETAILS, actionLinks, blockText, callerText, detailsExpired, formatTime, oneLine, statusOf, valueText } from './actionModel.js';
 
@@ -80,20 +81,32 @@ const Arguments = ({ args }) => {
   );
 };
 
-/** Links to the files and findings the arguments name. @param {{ args: Record<string, unknown> }} props */
+/**
+ * The files and findings the arguments name: links for those who may open the Files and Findings pages
+ * (files:List, findings:List), plain text for the others.
+ * @param {{ args: Record<string, unknown> }} props
+ */
 const Touches = ({ args }) => {
+  const { can } = useUser();
   const { files, findings, more } = actionLinks(args);
   if (files.length === 0 && findings.length === 0) return null;
   const linkClass = 'font-mono text-xs text-blue-600 dark:text-blue-400 hover:underline';
+  const textClass = 'font-mono text-xs text-gray-700 dark:text-gray-300';
+  const canListFiles = can('files:List');
+  const canListFindings = can('findings:List');
   return (
     <div>
       <h4 className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">What it touches</h4>
       <ul className="flex flex-wrap gap-x-3 gap-y-1">
         {files.map((f) => (
-          <li key={f.id}><Link className={linkClass} to={f.href}>File {f.id}</Link></li>
+          <li key={f.id}>
+            {canListFiles ? <Link className={linkClass} to={f.href}>File {f.id}</Link> : <span className={textClass}>File {f.id}</span>}
+          </li>
         ))}
         {findings.map((f) => (
-          <li key={f.id}><Link className={linkClass} to={f.href}>Finding {f.id}</Link></li>
+          <li key={f.id}>
+            {canListFindings ? <Link className={linkClass} to={f.href}>Finding {f.id}</Link> : <span className={textClass}>Finding {f.id}</span>}
+          </li>
         ))}
         {more > 0 && <li className="text-xs text-gray-500 dark:text-gray-400">and {more.toLocaleString()} more</li>}
       </ul>
@@ -102,7 +115,8 @@ const Touches = ({ args }) => {
 };
 
 /**
- * CANDECIDE: whether the signed-in user can approve or reject it (mcp:ApproveActions, and the server's `can_decide`).
+ * CANDECIDE: whether the signed-in user can approve or reject it (mcp:ApproveActions, and the server's `can_decide`);
+ * Approve shows only when they may also approve it (the server's `can_approve`: the server runs its tool now).
  * @param {{ action: McpAction, canDecide: boolean, selected: boolean, onSelect: (id: number, selected: boolean) => void,
  *   onDecide: (action: McpAction, approve: boolean) => void, busy: boolean }} props
  */
@@ -175,9 +189,11 @@ const ActionRow = ({ action, canDecide, selected, onSelect, onDecide, busy }) =>
 
         {canDecide && (
           <div className="flex shrink-0 gap-2">
-            <Button size="sm" kind="primary" icon={Check} disabled={busy} onClick={() => onDecide(action, true)} aria-label={`Approve action ${action.id}`}>
-              Approve
-            </Button>
+            {action.can_approve && (
+              <Button size="sm" kind="primary" icon={Check} disabled={busy} onClick={() => onDecide(action, true)} aria-label={`Approve action ${action.id}`}>
+                Approve
+              </Button>
+            )}
             <Button size="sm" kind="danger" icon={X} disabled={busy} onClick={() => onDecide(action, false)} aria-label={`Reject action ${action.id}`}>
               Reject
             </Button>

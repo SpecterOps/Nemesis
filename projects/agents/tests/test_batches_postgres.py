@@ -598,7 +598,7 @@ async def test_status_runs_completes_and_counts_from_its_runs(world):
         "budget_exceeded": 0,
         "skipped": 0,
     }
-    assert body["failures"] == [] and body["total"] == 4
+    assert body["failures"] == [] and body["total"] == 4 and body["can_cancel"] is True
     ids = [
         r[0]
         for r in await (
@@ -613,7 +613,7 @@ async def test_status_runs_completes_and_counts_from_its_runs(world):
             (status, kind, "bad output" if kind else None, run_id),
         )
     body = detail(alice, batch_id).json()
-    assert body["status"] == "completed"
+    assert body["status"] == "completed" and body["can_cancel"] is False
     assert body["runs"]["succeeded"] == body["runs"]["failed"] == body["runs"]["budget_exceeded"] == 1
     failures = {f["run_id"]: f for f in body["failures"]}
     assert set(failures) == {str(ids[1]), str(ids[2])}
@@ -629,6 +629,7 @@ async def test_a_paused_agent_leaves_the_batch_stopped_until_it_is_resumed(world
     await limits.pause(world.conn, FILE_AGENT, "Paused after 5 failed runs in a row")
     body = detail(alice, batch_id).json()
     assert body["status"] == "stopped" and "5 failed runs" in body["stopped_reason"]
+    assert body["can_cancel"] is True  # a stopped batch can be cancelled
     async with connect() as c:
         assert await worker().claim(c, 10) == []  # its runs wait
     with as_caller(alice) as client:
@@ -665,6 +666,7 @@ async def test_cancel_stops_queued_runs_only(world):
     assert set(statuses.values()) == {"cancelled"}
     body = detail(alice, batch_id).json()
     assert body["status"] == "cancelled" and body["runs"]["running"] == 1 and body["runs"]["cancelled"] == 3
+    assert body["can_cancel"] is False
     async with connect() as c:
         assert await worker().claim(c, 10) == []  # nothing of it is claimed again
 
@@ -680,19 +682,24 @@ async def test_cancel_needs_sight_of_the_batch_and_the_agents_run_permission(wor
         assert client.post(f"/agent-batches/{batch_id}/cancel").status_code == 404
     # Seen with either run permission in the batch's project; cancelled only with the agent's
     triager = who(world.bob, "bob", TRIAGE, active_project_id=PROJECT_B)
-    assert detail(triager, batch_id).status_code == 200
+    seen = detail(triager, batch_id)
+    assert seen.status_code == 200 and seen.json()["can_cancel"] is False
+    assert detail(who(world.bob, "bob", RUN, active_project_id=PROJECT_B), batch_id).json()["can_cancel"] is True
     with as_caller(triager) as client:
         response = client.post(f"/agent-batches/{batch_id}/cancel")
         assert response.status_code == 403 and RUN in response.json()["detail"]
     await world.conn.execute("UPDATE agent_definitions SET run_permission = %s WHERE name = %s", (TRIAGE, FILE_AGENT))
     with as_caller(who(world.bob, "bob", RUN, active_project_id=PROJECT_B)) as client:
+        assert client.get(f"/agent-batches/{batch_id}").json()["can_cancel"] is False
         response = client.post(f"/agent-batches/{batch_id}/cancel")
         assert response.status_code == 403 and TRIAGE in response.json()["detail"]
     # The agent deleted: its runs' snapshot's permission counts
     await world.conn.execute("DELETE FROM agent_definitions WHERE name = %s", (FILE_AGENT,))
     with as_caller(triager) as client:
+        assert client.get(f"/agent-batches/{batch_id}").json()["can_cancel"] is False
         assert client.post(f"/agent-batches/{batch_id}/cancel").status_code == 403
     with as_caller(who(world.bob, "bob", RUN, active_project_id=PROJECT_B)) as client:
+        assert client.get(f"/agent-batches/{batch_id}").json()["can_cancel"] is True
         assert client.post(f"/agent-batches/{batch_id}/cancel").status_code == 200
     cur = await world.conn.execute("SELECT count(*) FROM agent_runs WHERE status = 'queued'")
     assert (await cur.fetchone())[0] == 0
