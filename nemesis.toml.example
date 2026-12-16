@@ -110,6 +110,7 @@ yara_ruleset_check_seconds = 5              # how often each file-enrichment wor
 max_extraction_nesting_level = 8            # levels of nested archives extracted
 default_raw_retention_days = 90             # days a new project keeps its data after its end date
 default_expiration_days = 100               # days finished agent runs about no file and decided MCP actions' content are kept
+chat_retention_days = 90                   # days a chat is kept after its last message (0 = until the project's data is deleted)
 # A host folder whose containers (disk images, archives) are processed as they appear (docs/containers.md); the
 # default is an empty Docker volume.
 mounted_container_path = "empty-mounted-containers"

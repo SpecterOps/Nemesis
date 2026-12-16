@@ -18,7 +18,7 @@ from uuid import UUID
 import asyncpg
 import psycopg
 import structlog
-from agents import batches, control, definitions, dispatcher, expunge, hooks, limits, runs, wakeup
+from agents import batches, chat, chat_turn, control, definitions, dispatcher, expunge, hooks, limits, runs, wakeup
 from agents.database import agents_connection_str
 from agents.helpers import get_litellm_token
 from agents.keys import AgentKeys, DaprKeyStore, KeyMode, key_mode
@@ -28,6 +28,7 @@ from agents.prompt_manager import PromptManager
 from agents.runtime import Runtime, build_runtime
 from agents.settings import LlmSettings, PhoenixSettings, RuntimeSettings, Settings, TaskSettings, get_settings
 from agents.task_io import get_storage
+from agents.tasks.chatbot import Connection
 from agents.worker import connect_with
 from common.auth.access import switched_on_psycopg, tool_off_in
 from common.auth.deps import Authenticator, any_project, bind_caller, internal, public, require, require_any
@@ -42,7 +43,7 @@ from common.settings import load_settings
 from common.workspaces import ASSISTANTS, CONNECTORS
 from dapr.ext.fastapi import DaprApp
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .logger import configure_logging
@@ -70,6 +71,8 @@ REPORT_WAIT_SECONDS = 115.0
 REPORT_POLL_SECONDS = 0.5
 
 runtime: Runtime | None = None
+
+CHATBOT_ONLY_IN_CHAT = "The chatbot runs only from a chat: send a message in a chat instead"
 
 
 def _single_key_provisioner():
@@ -278,7 +281,10 @@ async def _definition(name: str) -> definitions.AgentDefinition:
 def _check_start(defn: definitions.AgentDefinition, principal: Principal, project_id: UUID) -> None:
     """DEFN checked for the caller in project PROJECT_ID before any run is created: 403 without its run_permission
     there or without a permission its output handler's writes need there (the run writes as the caller: the up-front
-    refusal, plan §9), naming the missing permission; 409 while it is disabled or paused."""
+    refusal, plan §9), naming the missing permission; 409 while it is disabled or paused, and for the chatbot, which
+    runs only from a chat (POST /chat/sessions/{id}/messages)."""
+    if defn.name == definitions.CHATBOT:
+        raise HTTPException(status_code=409, detail=CHATBOT_ONLY_IN_CHAT)
     refusal = control.run_refusal(defn, principal, project_id)
     if refusal is not None:
         raise HTTPException(status_code=403, detail=refusal)
@@ -357,17 +363,18 @@ async def get_agents_metadata():
             }
             for d in defns
         ]
-        agents.append(
-            {
-                "name": "chatbot",
-                "agent_name": "chatbot",
-                "description": "Conversational interface for querying Nemesis data via MCP",
-                "agent_type": "llm_based",
-                "has_prompt": True,
-                "enabled": True,
-                "builtin": True,
-            }
-        )
+        if not any(d.name == definitions.CHATBOT for d in defns):  # the old chatbot's entry until it is seeded
+            agents.append(
+                {
+                    "name": "chatbot",
+                    "agent_name": "chatbot",
+                    "description": "Conversational interface for querying Nemesis data via MCP",
+                    "agent_type": "llm_based",
+                    "has_prompt": True,
+                    "enabled": True,
+                    "builtin": True,
+                }
+            )
         return {"agents": agents, "total_count": len(agents), "timestamp": datetime.now(UTC).isoformat()}
     except Exception as e:
         logger.exception(message="Error getting agent metadata")
@@ -808,6 +815,8 @@ async def start_test_run(request: DraftRunRequest, principal: Principal = Manage
     draft = await _draft(request.definition)
     if isinstance(draft, JSONResponse):
         return draft
+    if draft.name == definitions.CHATBOT:
+        raise HTTPException(status_code=409, detail=CHATBOT_ONLY_IN_CHAT)
     run_input, project_id = await _test_run_target(draft, request.input, request.project, principal)
     refusal = control.run_refusal(draft, principal, project_id)
     if refusal is not None:
@@ -904,6 +913,8 @@ async def list_available_agents(principal: Principal = RunsAgents):
                 defn = definitions.from_row(row)
             except definitions.DefinitionError:
                 continue
+            if defn.name == definitions.CHATBOT:
+                continue  # it runs only from a chat
             agents_found.append(control.available_view(defn, principal, working))
     return {"agents": agents_found, "working_project_id": str(working) if working else None}
 
@@ -995,6 +1006,8 @@ async def rerun_agent_run(run_id: UUID, principal: Principal = RunsAgents):
         raise HTTPException(
             status_code=409, detail="A test run is not re-run: start a new test run from the agent's editor"
         )
+    if row["trigger_type"] == runs.CHAT:
+        raise HTTPException(status_code=409, detail="A chat turn is not re-run: send the message again in its chat")
     defn = await _definition(row["agent_name"])
     _check_start(defn, principal, row["project_id"])
     async with _connect() as conn:
@@ -1277,6 +1290,144 @@ async def chatbot_stream_endpoint(request: dict, principal: Principal = Depends(
     except Exception as e:
         logger.exception(message="Error in chatbot streaming")
         return {"success": False, "error": str(e)}
+
+
+# --- the chat (plan §10, docs/chatbot.md "Chat API"): a user's own chats, each in one project, a run per turn ---
+
+Chats = Depends(require(Permission.ASSISTANTS_CHAT))
+
+
+def _chat() -> chat_turn.Chat:
+    found = _runtime().chat
+    if found is None:
+        raise HTTPException(status_code=503, detail="The chat is not running")
+    return found
+
+
+def _refused(e: chat_turn.ChatRefused) -> JSONResponse:
+    """A refused chat request: its status, with the code a client acts on (context_full, busy, ...)."""
+    return JSONResponse(status_code=e.status, content={"detail": e.message, "code": e.code})
+
+
+class NewChatRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    context: dict[str, Any] | None = None  # {"kind": "file" | "finding", "id": ...}: the page it was opened from
+    from_session: UUID | None = None  # start from a summary of this chat of the caller's
+
+
+class ChatMessageRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message: str = Field(min_length=1, max_length=chat.MAX_MESSAGE_CHARS)
+    # The caller's connector connections, from web-api (_chat_connections): used only where the chat's project has
+    # its Connectors switch on and the chat has not withheld them
+    connections: list[Connection] = Field(default_factory=list)
+
+
+async def _session_answer(found: chat_turn.Chat, session: chat.Session, *, with_messages: bool) -> dict[str, Any]:
+    async with _connect() as conn:
+        defn = await definitions.load(conn, definitions.CHATBOT)
+    answer = session.view()
+    answer["max_context_tokens"] = (
+        await found.max_context_tokens(defn) if defn is not None else chat.DEFAULT_MAX_CONTEXT_TOKENS
+    )
+    answer["context_full"] = session.last_context_tokens >= answer["max_context_tokens"]
+    if with_messages:
+        async with _connect() as conn:
+            answer["messages"] = await chat.messages(conn, session.user_id, session.id)
+    return answer
+
+
+@app.post("/chat/sessions", status_code=201)
+async def create_chat_session(request: NewChatRequest, principal: Principal = Chats):
+    """A new chat of the caller in the project they work in (or, without one, the one project where they may chat),
+    opened from a page (context) or from a summary of another of their chats (from_session: one model request, a run
+    of the chatbot)."""
+    found = _chat()
+    project_id = working_project(principal, Permission.ASSISTANTS_CHAT)
+    try:
+        session = await found.create_session(
+            principal, project_id, context=request.context, from_session=request.from_session
+        )
+    except chat_turn.ChatRefused as e:
+        return _refused(e)
+    logger.info("Chat created", session_id=session.id, user_id=principal.user_id, project_id=project_id)
+    return await _session_answer(found, session, with_messages=False)
+
+
+@app.get("/chat/sessions")
+async def list_chat_sessions(
+    principal: Principal = Chats,
+    limit: int = Query(50, ge=1, le=chat.MAX_SESSIONS_LISTED),
+    offset: int = Query(0, ge=0),
+):
+    """The caller's chats in the projects where they may chat in this request, the most recently used first."""
+    projects = chat_turn.Chat.chat_projects(principal)
+    async with _connect() as conn:
+        sessions = await chat.list_sessions(conn, principal.user_id, projects, limit=limit, offset=offset)
+    return {"sessions": [s.view() for s in sessions], "limit": limit, "offset": offset}
+
+
+@app.get("/chat/sessions/{session_id}")
+async def get_chat_session(session_id: UUID, principal: Principal = Chats):
+    """One of the caller's chats with its turns, totals, size limit and whether its connectors are withheld; 404 for
+    any other (another user's included)."""
+    found = _chat()
+    try:
+        session = await found.session_of(principal, session_id)
+    except chat_turn.ChatRefused as e:
+        return _refused(e)
+    return await _session_answer(found, session, with_messages=True)
+
+
+@app.delete("/chat/sessions/{session_id}")
+async def delete_chat_session(session_id: UUID, principal: Principal = Chats):
+    """Delete one of the caller's chats, with its turns and their runs; 409 while a turn of it is running."""
+    found = _chat()
+    try:
+        await found.session_of(principal, session_id)
+    except chat_turn.ChatRefused as e:
+        return _refused(e)
+    async with _connect() as conn:
+        deleted = await chat.delete_session(conn, principal.user_id, session_id)
+    if deleted is None:
+        return _refused(chat_turn.ChatRefused(409, "turn_in_progress", "A turn of this chat is still running"))
+    if not deleted:
+        return _refused(chat_turn.not_found(session_id))
+    logger.info("Chat deleted", session_id=session_id, user_id=principal.user_id)
+    return {"deleted": True, "id": str(session_id)}
+
+
+async def _events(queue: "asyncio.Queue[str | None]"):
+    while True:
+        try:
+            item = await asyncio.wait_for(queue.get(), timeout=chat_turn.KEEPALIVE_SECONDS)
+        except TimeoutError:
+            yield ": keepalive\n\n"
+            continue
+        if item is None:
+            return
+        yield item
+
+
+@app.post("/chat/sessions/{session_id}/messages")
+async def send_chat_message(session_id: UUID, request: ChatMessageRequest, principal: Principal = Chats):
+    """Answer a message in one of the caller's chats, streamed as server-sent events (docs/chatbot.md "Chat API").
+    Refused before any stream (JSON {detail, code}): 404 not_found, 409 context_full / turn_in_progress /
+    unavailable / budget_exceeded, 429 busy, 422 invalid."""
+    found = _chat()
+    connections = list(request.connections)
+    try:
+        turn = await found.prepare_turn(principal, session_id, request.message, connections)
+    except chat_turn.ChatRefused as e:
+        return _refused(e)
+    queue = found.start(turn)
+    return StreamingResponse(
+        _events(queue),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 # --- pub/sub: each event only wakes the dispatcher, which reads what to do from Postgres ---

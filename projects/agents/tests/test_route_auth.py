@@ -118,6 +118,12 @@ def test_routes_declare_the_expected_permissions():
         ("GET", "/agents/spend-data"): (Permission.SYSTEM_READ,),
         ("POST", "/agents/report_generator"): (Permission.REPORTS_GENERATE,),
         ("POST", "/agents/chatbot/stream"): (Permission.ASSISTANTS_CHAT,),
+        # the chat: the caller's own chats, in projects where they may chat (agents/chat_turn.py)
+        ("POST", "/chat/sessions"): (Permission.ASSISTANTS_CHAT,),
+        ("GET", "/chat/sessions"): (Permission.ASSISTANTS_CHAT,),
+        ("GET", "/chat/sessions/{session_id}"): (Permission.ASSISTANTS_CHAT,),
+        ("DELETE", "/chat/sessions/{session_id}"): (Permission.ASSISTANTS_CHAT,),
+        ("POST", "/chat/sessions/{session_id}/messages"): (Permission.ASSISTANTS_CHAT,),
         ("POST", "/agents/definitions"): (Permission.SETTINGS_MANAGE,),
         ("PUT", "/agents/definitions/{name}"): (Permission.SETTINGS_MANAGE,),
         ("DELETE", "/agents/definitions/{name}"): (Permission.SETTINGS_MANAGE,),

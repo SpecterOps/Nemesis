@@ -268,13 +268,15 @@ async def resume(conn: AsyncConnection, agent: str) -> bool:
 
 
 # The agent's last THRESHOLD runs that ended since its definition last changed (an edit or a resume: updated_at),
-# not counting cancelled ones or test runs (an editor's draft, not the stored agent), all failed
+# not counting cancelled ones, test runs (an editor's draft, not the stored agent) or chat turns (a person's question
+# that failed says little about the agent, and one person's failing turns must not pause the chat for everyone), all
+# failed
 _FAILING: LiteralString = """
     SELECT count(*) FILTER (WHERE status = 'failed'), count(*)
     FROM (
         SELECT r.status FROM agent_runs r JOIN agent_definitions d ON d.name = r.agent_name
         WHERE r.agent_name = %(agent)s AND r.finished_at IS NOT NULL AND r.finished_at >= d.updated_at
-          AND r.trigger_type <> 'test'
+          AND r.trigger_type NOT IN ('test', 'chat')
           AND r.status IN ('succeeded', 'failed', 'skipped', 'budget_exceeded')
         ORDER BY r.finished_at DESC
         LIMIT %(threshold)s
@@ -334,11 +336,12 @@ async def hourly_allowance(
     """How many more runs of DEFN the dispatcher may create for TRIGGER_TYPE in this hour under max_runs_per_hour
     (0: none). None: no cap (manual, batch and test runs; the cap is for trigger storms). Counts the agent's
     trigger-made runs (finding and file) created in the last hour, whatever their outcome."""
-    if trigger_type in ("manual", "batch", "test"):
+    if trigger_type in ("manual", "batch", "test", "chat"):
         return None
     cap = effective_limits(defn, settings).max_runs_per_hour
     cur = await conn.execute(
-        "SELECT count(*) FROM agent_runs WHERE agent_name = %s AND trigger_type NOT IN ('manual', 'batch', 'test') "
+        "SELECT count(*) FROM agent_runs WHERE agent_name = %s "
+        "AND trigger_type NOT IN ('manual', 'batch', 'test', 'chat') "
         "AND created_at > CURRENT_TIMESTAMP - interval '1 hour'",
         (defn.name,),
     )

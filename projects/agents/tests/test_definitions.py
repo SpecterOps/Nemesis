@@ -457,6 +457,8 @@ def parity_cases() -> list[AgentDefinition]:
     seeds = load_seed_files()
     cases = list(seeds)
     for seed in seeds:
+        if seed.name == "chatbot":
+            continue  # read-only: no write tools may be added to it (test_chat.py)
         for tools, override in (
             (("search_files", "read_file"), False),
             (("search_files",), False),
@@ -497,12 +499,17 @@ def test_the_builtin_seeds_policies():
         "text-summarizer": {"add_transform": WritePolicy.AUTO},
         "translator": {"add_transform": WritePolicy.AUTO},
         "report-synthesizer": {},
+        "chatbot": {},
     }
     seeds = {seed.name: seed for seed in load_seed_files()}
     assert set(seeds) == set(expected)
     for name, seed in seeds.items():
-        assert seed.toolsets == [] and seed.single_shot
         policy = as_web_api_reads(seed)
+        if name == "chatbot":  # a tool loop over the read tools, no writes (test_chat.py)
+            assert not seed.single_shot and not policy.write_policy
+            assert policy.write_policy_for("tag_file") is WritePolicy.DENY
+            continue
+        assert seed.toolsets == [] and seed.single_shot
         assert policy.tools == set(expected[name])
         assert {tool: policy.write_policy_for(tool) for tool in policy.tools} == expected[name], name
         assert policy.write_policy_for("tag_file") is WritePolicy.DENY
@@ -569,6 +576,7 @@ def test_the_builtin_agents_run_permissions():
     """Triage needs assistants:RunTriage (what the Agent project role holds), a report reports:Generate, and the file
     agents assistants:RunAnalysis."""
     assert {d.name: d.run_permission for d in load_seed_files()} == {
+        "chatbot": "assistants:Chat",
         "credential-analyzer": "assistants:RunAnalysis",
         "finding-validator": "assistants:RunTriage",
         "report-synthesizer": "reports:Generate",
@@ -579,6 +587,7 @@ def test_the_builtin_agents_run_permissions():
 
 def test_the_builtin_directory_loads(tmp_path):
     assert sorted(d.name for d in load_seed_files()) == [
+        "chatbot",
         "credential-analyzer",
         "finding-validator",
         "report-synthesizer",

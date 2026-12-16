@@ -47,6 +47,13 @@ BUILTIN_DIR = Path(__file__).parent / "builtin"
 _SEED_LOCK: LiteralString = "SELECT pg_advisory_xact_lock(hashtext('nemesis_agent_definitions_seed'))"
 
 NAME_PATTERN = r"^[a-z0-9][a-z0-9_-]*$"
+
+# The chatbot's definition (builtin/chatbot.yaml): its runs are chat turns, started only by a chat (agents/chat.py),
+# never by a trigger, a start request, a batch or a test run. It is read-only (D5.1): its toolsets name read tools
+# only, and it writes nothing (chatbot_problems)
+CHATBOT = "chatbot"
+# The context window the chatbot's max_context_tokens may be set to
+MIN_CONTEXT_TOKENS, MAX_CONTEXT_TOKENS = 1_000, 10_000_000
 TRANSFORM_TYPE_PATTERN = r"^[a-z0-9][a-z0-9_]*$"
 
 
@@ -156,6 +163,9 @@ class Limits(_Strict):
     timeout_seconds: _Positive | None = None
     max_concurrent_runs: _Positive | None = None
     max_runs_per_hour: _Positive | None = None
+    # The chatbot only (D5.6): a chat takes no more messages once its last model request was this large (input tokens).
+    # Left out: the model's input limit as LiteLLM reports it, else 200,000 (agents/chat.py)
+    max_context_tokens: Annotated[int, Field(ge=MIN_CONTEXT_TOKENS, le=MAX_CONTEXT_TOKENS)] | None = None
 
 
 class Budget(_Strict):
@@ -354,6 +364,11 @@ def definition_problems(defn: AgentDefinition) -> list[str]:
             if defn.input_kind is not InputKind.OBJECT_ID:
                 problems.append("a file trigger starts runs on files: input_kind must be 'object_id'")
 
+    if defn.name == CHATBOT:
+        problems.extend(chatbot_problems(defn))
+    elif defn.limits.max_context_tokens is not None:
+        problems.append(f"limits.max_context_tokens is for the {CHATBOT} only")
+
     unknown = placeholders(defn.prompt_template) - PLACEHOLDERS[defn.input_kind]
     if unknown:
         allowed = ", ".join(f"{{{p}}}" for p in sorted(PLACEHOLDERS[defn.input_kind]))
@@ -361,6 +376,34 @@ def definition_problems(defn: AgentDefinition) -> list[str]:
             f"prompt_template uses {', '.join(f'{{{p}}}' for p in sorted(unknown))}, which input_kind "
             f"{defn.input_kind.value!r} doesn't fill (it fills {allowed})"
         )
+    return problems
+
+
+def chatbot_problems(defn: AgentDefinition) -> list[str]:
+    """Why DEFN, the chatbot's definition, can't be saved: it is read-only (D5.1), so its toolsets may name read tools
+    only (run_agent and every other write tool are refused, whatever the editor sends) and it has no write policy, no
+    output handler, input builder, output schema or chunking (a chat turn's answer is free text, shown to the user and
+    stored with the chat), and no trigger or service account (it runs only from a chat, as the person chatting)."""
+    problems: list[str] = []
+    writes = sorted(tool for server, tool in defn.allowed_tools() if agent_policy.tool_kind(server, tool) == "W")
+    if writes:
+        problems.append(f"the {CHATBOT} is read-only: its toolsets may not name the write tools {', '.join(writes)}")
+    if defn.write_policy:
+        problems.append(f"the {CHATBOT} is read-only: it has no write_policy")
+    if defn.output_handler != "none" or defn.input_builder != "none":
+        problems.append(f"the {CHATBOT} takes no input_builder or output_handler (both 'none')")
+    if defn.output_schema is not None:
+        problems.append(f"the {CHATBOT} answers in free text: no output_schema")
+    if defn.chunking.mode != "none":
+        problems.append(f"the {CHATBOT} does not chunk its input")
+    if defn.triggers:
+        problems.append(f"the {CHATBOT} runs only from a chat: no triggers")
+    if defn.service_account is not None:
+        problems.append(f"the {CHATBOT} acts as the person chatting: no service_account")
+    if defn.input_kind is not InputKind.TEXT:
+        problems.append(f"the {CHATBOT}'s input_kind is 'text' (each turn is the user's message)")
+    if defn.prompt_template.strip():
+        problems.append(f"the {CHATBOT} has no prompt_template (each turn is the user's message)")
     return problems
 
 

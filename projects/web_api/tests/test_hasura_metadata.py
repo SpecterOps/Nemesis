@@ -247,7 +247,8 @@ def test_tables_the_database_filters_by_project_are_filtered_here_too_with_the_s
 def test_every_project_data_table_is_filtered_by_the_database():
     """Every table the data registry calls project data has a row-level security rule, or is the owner's only:
     row-level security on with no policy, and nothing granted to the API's roles (mcp_actions, read by web-api's
-    owner connection after its own checks; the agents' runs and batches, read by the agents service the same way)."""
+    owner connection after its own checks; the agents' runs and batches, read by the agents service the same way; the
+    chats, which only the agents service reads, each user's own by its policies there)."""
     from common.data_registry import project_tables
 
     rules = database_rules()
@@ -259,7 +260,7 @@ def test_every_project_data_table_is_filtered_by_the_database():
         for name in tables.split(",")
     }
     owner_only = {t for t in project_tables() if f"ALTER TABLE {t} ENABLE ROW LEVEL SECURITY;" in sql and t in revoked}
-    assert owner_only == {"mcp_actions", "agent_runs", "agent_batches"}
+    assert owner_only == {"mcp_actions", "agent_runs", "agent_batches", "chat_sessions", "chat_messages"}
     missing = [t for t in project_tables() if (t if "." in t else f"public.{t}") not in rules and t not in owner_only]
     assert missing == []
 

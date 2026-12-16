@@ -711,6 +711,11 @@ The Chatbot agent powers the "Chatbot" icon in the left navigation panel. This a
 
 ![Nemesis Chatbot](images/nemesis_chatbot.png)
 
+The new chat runs as the built-in `chatbot` definition (Settings > Agents): read-only MCP tools, no triggers, one run
+per message (`trigger_type` `chat`) acting as the person chatting in the chat's project, seen only by them. It can't be
+started from a run, a batch or a test run (`409`); its `max_context_tokens` limit caps how long a chat may get, and
+failed chat turns never trip the [breaker](#the-agent-runtime). See [Chats](chatbot.md#chats-the-chat-api).
+
 ## The Nemesis Web Interface
 
 ### Phoenix LLM Tracing

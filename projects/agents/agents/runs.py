@@ -52,6 +52,10 @@ class NotRerunnable(ValueError):
     """A test run is not re-run: it ran an editor's draft, which a re-run (with the stored definition) is not (409)."""
 
 
+# A chat turn (agents/chat.py): created already running by the request that streams it, one attempt, never queued.
+# Seen only by its principal, the person chatting (VISIBLE_RUN): a chat is theirs alone
+CHAT = "chat"
+
 # An editor's draft run once with no write running without approval (`auto` made `approve`, `deny` kept) (common.agent_policy.TEST_TRIGGER, main.py's
 # /agents/test-runs): it counts toward no trigger's dedupe, no hourly allowance and no breaker
 TEST = TEST_TRIGGER
@@ -288,7 +292,8 @@ async def still_mine(conn: AsyncConnection, run_id: UUID, worker_id: str) -> boo
 
 def held_pairs(principal: Principal) -> dict[str, Any]:
     """What PRINCIPAL holds, as two arrays of the same length (project, permission) for a query: every permission of
-    every project the request may reach (within its token's limit and its active project)."""
+    every project the request may reach (within its token's limit and its active project); and who PRINCIPAL is
+    (`viewer`: a chat turn's run is seen by its principal only)."""
     projects: list[UUID] = []
     permissions: list[str] = []
     for project_id, held in principal.project_permissions.items():
@@ -296,12 +301,14 @@ def held_pairs(principal: Principal) -> dict[str, Any]:
             for permission in sorted(held):
                 projects.append(project_id)
                 permissions.append(permission)
-    return {"held_projects": projects, "held_permissions": permissions}
+    return {"held_projects": projects, "held_permissions": permissions, "viewer": principal.user_id}
 
 
-# Resolve both the recorded run permission and access to its inputs from the caller's current project permissions.
+# Resolve both the recorded run permission and access to its inputs from the caller's current project permissions. A
+# chat turn's run is its principal's alone, as the chat is (its tool calls show what they asked about)
 VISIBLE_RUN: LiteralString = """
-    EXISTS (SELECT 1 FROM unnest(%(held_projects)s::uuid[], %(held_permissions)s::text[]) AS held(project_id, permission)
+    (r.trigger_type <> 'chat' OR r.principal_user_id = %(viewer)s::uuid)
+    AND EXISTS (SELECT 1 FROM unnest(%(held_projects)s::uuid[], %(held_permissions)s::text[]) AS held(project_id, permission)
             WHERE held.project_id = r.project_id
             GROUP BY held.project_id
             HAVING bool_or(held.permission = r.definition_snapshot ->> 'run_permission')
@@ -309,7 +316,7 @@ VISIBLE_RUN: LiteralString = """
                AND (r.finding_id IS NULL OR bool_or(held.permission = 'findings:View')))
 """
 
-_NOBODY: dict[str, Any] = {"held_projects": [], "held_permissions": []}
+_NOBODY: dict[str, Any] = {"held_projects": [], "held_permissions": [], "viewer": None}
 
 
 _RUN_COLUMNS: LiteralString = """
@@ -438,6 +445,8 @@ async def rerun(
         return None
     if original["trigger_type"] == TEST:
         raise NotRerunnable("A test run is not re-run: start a new test run from the agent's editor")
+    if original["trigger_type"] == CHAT:
+        raise NotRerunnable("A chat turn is not re-run: send the message again in its chat")
     defn = await load(conn, original["agent_name"])
     if defn is None:
         raise DefinitionNotFound(original["agent_name"])

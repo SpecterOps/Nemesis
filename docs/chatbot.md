@@ -33,3 +33,101 @@ The chatbot can also use MCP servers outside Nemesis, as the user who is asking.
 ## Query tools
 
 The query tools run inside the agents service, which is not reachable from outside Nemesis. Each call runs one SQL statement as the database role `nemesis_api`, named for the asking user, in a read-only transaction (the same row-level security as the web API's queries). Nemesis also has a separate [MCP server](mcp.md) at `/api/mcp` for outside AI clients; the chatbot does not use it.
+
+## Chats (the chat API)
+
+The chatbot is being rebuilt on the [agent runtime](agents.md#the-agent-runtime) and the [MCP server](mcp.md). The new
+chat keeps each conversation on the server; the Chatbot page still uses the old `/api/chatbot/stream` route until it
+moves to the routes below.
+
+### How a chat works
+
+- A chat belongs to the person who started it and to one project: the project they work in when it is created (with an
+  API token and no `X-Nemesis-Project`, the one project where they hold `assistants:Chat`). Nobody else sees it, an
+  administrator included: another user's chat is answered `404`, as one that doesn't exist. Every route needs
+  `assistants:Chat` in the chat's project, with the AI assistants switched on there.
+- Each message is answered by the built-in `chatbot` agent (**Settings > Agents**) as one agent run (`trigger_type`
+  `chat`) acting as the person chatting, in the chat's project only. The run is shown in Agent runs only to that person,
+  holds no chat text (its tool calls, with masked arguments, show what was looked up), and is deleted with the chat.
+- The chatbot reads Nemesis through the MCP server's read tools (`get_overview`, `search_files`, `read_file`,
+  `search_findings`, ...), with what the person may read there. It can't change anything: its definition may name read
+  tools only, and saving it with a write tool is refused.
+- A turn is started at once, not queued. It is refused while the chatbot is disabled or paused, or every agent is
+  paused (`409 unavailable`), while the chatbot already answers `max_concurrent_runs` messages (`429 busy`, 8 by
+  default), while the same chat is still answering (`409 turn_in_progress`), and in single-key mode when its budget is
+  spent (`409 budget_exceeded`). A turn that fails is reported in the stream and kept in the chat as failed; it is not
+  retried, and failed turns never pause the chatbot (a LiteLLM budget refusal still does, as for every agent).
+- If the agents service restarts during a turn, the turn's run ends as failed once its lease runs out (the turn's
+  timeout plus two minutes), and the chat keeps no record of that message: send it again.
+- A chat opened from a file's or a finding's page tells the model which one (kind and id), never its content: the
+  model reads it with a tool when the question needs it.
+
+### Connector tools are withheld after reading files
+
+A user's [connectors](#connectors) are offered in a chat as tools named `<connector>_<tool>`, when the chat's project
+has its **Connectors** switch on. Once the chat calls a tool that returns content from files or findings
+(`read_file`, `search_content`, `get_enrichment`, `get_finding`, `search_extracted_data`), connector tools are
+withheld for the rest of the chat, starting with the next model request of the same message. The chat shows that it
+happened, when, and why.
+
+Why: text planted in a collected file could tell the model to send data out through a connector. Once the model has
+read such text, it can't be trusted with tools that reach outside Nemesis.
+
+- Looking up records (`get_file`, `search_files`, `search_findings`, ...) does not withhold them, nor does opening a
+  chat from a file's or finding's page: only a tool call that reads content does.
+- It lasts for the whole chat and can't be undone. To use connectors again, start a new chat.
+- A new chat started from a summary of a chat whose connectors were withheld starts with them withheld: the summary
+  carries what that chat read.
+- Search and lookup results can still contain text from files (paths, a finding's excerpt). They don't withhold the
+  connectors.
+
+### How long a chat may get
+
+Every message sends the whole chat so far to the model. The chatbot's `max_context_tokens` limit (Settings > Agents >
+Chatbot > Limits) caps the size of one request; without it, the model's input limit as LiteLLM reports it (this needs
+`LITELLM_ADMIN_KEY`), else 200,000 tokens. Once the chat's last request reached it, a new message is refused
+(`409 context_full`): start a new chat, or a new chat from a summary of this one. A summary is one model request,
+counted and costed as a run of the chatbot.
+
+Each chat shows its input and output tokens and its cost so far. The cost is LiteLLM's figure when it reports one;
+otherwise it is estimated from the model's price (`cost_estimated`), or marked incomplete (`cost_incomplete`) when no
+price is known.
+
+### How long chats are kept
+
+Chats, with the agent runs of their turns, are deleted `CHAT_RETENTION_DAYS` (default 90) after their last message, by
+[housekeeping](housekeeping.md); `0` keeps them until the project's data is deleted. A chat is also deleted with its
+project's data and with its user's account, and its owner can delete it at any time.
+
+### Chat API
+
+All routes are under `/api`, need `assistants:Chat` in the chat's project and the LLM services (`404` without them),
+and act on the caller's own chats only.
+
+| Route | |
+|---|---|
+| `POST /chat/sessions` | `{context?: {kind: "file" \| "finding", id}, from_session?: <chat id>}`: a new chat; with `from_session`, started from a summary of that chat (one model request) |
+| `GET /chat/sessions?limit=&offset=` | the caller's chats in the project, most recently used first |
+| `GET /chat/sessions/{id}` | the chat with its `messages`, `totals`, `last_context_tokens`, `max_context_tokens`, `context_full` and `connectors_withheld` (`{at, reason}` or null) |
+| `DELETE /chat/sessions/{id}` | deletes the chat, its messages and their runs (`409 turn_in_progress` while a turn runs) |
+| `POST /chat/sessions/{id}/messages` | `{message}`: answered as server-sent events (below) |
+
+A message refused before its turn starts is answered with JSON `{detail, code}`: `404 not_found`,
+`409 context_full`, `409 turn_in_progress`, `409 unavailable`, `409 budget_exceeded`, `429 busy`, `422` for an empty
+message or one over 32,000 characters.
+
+Otherwise the answer is `text/event-stream`, each event `event: <name>` and `data: <JSON>`, in this order:
+
+| Event | Data |
+|---|---|
+| `start` | `{run_id, session_id}` |
+| `text` | `{delta}`: the next piece of the answer |
+| `tool_start` | `{id, tool, args}`: `args` a short summary of the arguments (secrets masked, at most 200 characters) |
+| `tool_end` | `{id, tool, ok}`: never the tool's result |
+| `usage` | after each model request: `{request: {input_tokens, output_tokens, cost}, context_tokens, totals: {input_tokens, output_tokens, cost, cost_estimated, cost_incomplete}, max_context_tokens}`; `cost` is null when unknown |
+| `connectors_withheld` | `{reason, tool, had_connectors}`, once, when the chat withholds its connector tools |
+| `done` | `{run_id, sequence, totals, context_tokens, max_context_tokens, context_full}` |
+| `error` | `{code, message, run_id, sequence}`: `code` one of `model`, `tool`, `limit`, `budget_exceeded`, `unavailable`, `cancelled`, `internal`, or `stream_lost` when web-api lost the stream (the turn goes on and is stored: reload the chat) |
+
+A comment line (`: keepalive`) is sent every 15 seconds while nothing else is. The turn finishes and is stored even if
+the client goes away.

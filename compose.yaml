@@ -832,6 +832,7 @@ services:
       - APP_ID=housekeeping
       - CLEANUP_SCHEDULE=*/5 * * * * # Every 5 minutes
       - DEFAULT_EXPIRATION_DAYS=${DEFAULT_EXPIRATION_DAYS:?DEFAULT_EXPIRATION_DAYS must be set}
+      - CHAT_RETENTION_DAYS=${CHAT_RETENTION_DAYS:?CHAT_RETENTION_DAYS must be set}
       # Whether the agents service is deployed: an expunge asks it too to end the project's agent runs
       - NEMESIS_LLM=${NEMESIS_LLM:-disabled}
       - DAPR_GRPC_PORT=50011

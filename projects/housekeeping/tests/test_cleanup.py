@@ -486,7 +486,7 @@ async def test_job_claims_then_expunges_projects_in_both_stages(conn, storage, m
 async def test_job_touches_no_data_when_no_project_is_due(conn, storage):
     await hk.run_cleanup_job()
     # only the agents' own retention runs (old runs about no file, spend)
-    assert all("agent_" in sql for sql in conn.sql("DELETE FROM"))
+    assert all("agent_" in sql or "chat_" in sql for sql in conn.sql("DELETE FROM"))
     assert not conn.sql("project_id = $1")
     storage.delete_project_objects.assert_not_awaited()
 
@@ -671,6 +671,45 @@ async def test_the_retention_follows_the_setting(conn, monkeypatch):
 async def test_agent_runs_failure_returns_false(conn):
     conn.fail_on = "DELETE FROM agent_runs"
     assert await hk.delete_expired_agent_runs() is False
+
+
+@pytest.mark.asyncio
+async def test_chats_go_once_over_for_the_retention_with_the_runs_of_their_turns(conn, monkeypatch):
+    monkeypatch.setattr(hk, "get_settings", lambda: SimpleNamespace(chat_retention_days=30))
+    ids = [uuid4(), uuid4()]
+    conn.fetch_results = {"FROM chat_sessions s": [{"id": i} for i in ids]}
+    before = datetime.now(UTC)
+    assert await hk.delete_expired_chats() is True
+    select = conn.sql("FROM chat_sessions s")[0]
+    assert "s.updated_at < $1" in select
+    assert "p.state = 'active'" in select  # a project being expunged takes no changes
+    assert "r.status IN ('queued', 'running')" in select  # a turn in progress
+    assert "r.input->>'session_id' = s.id::text" in select and "r.trigger_type = 'chat'" in select
+    cutoff = _args_of(conn, "FROM chat_sessions s")[0]
+    assert before - timedelta(days=30) <= cutoff <= datetime.now(UTC) - timedelta(days=30)
+    runs_sql = conn.sql("DELETE FROM agent_runs")[0]
+    assert "m.run_id" in runs_sql and "status = ANY($2::text[])" in runs_sql
+    run_ids, statuses = _args_of(conn, "DELETE FROM agent_runs")
+    assert run_ids == ids and set(statuses) == {"succeeded", "failed", "cancelled", "budget_exceeded", "skipped"}
+    assert _args_of(conn, "DELETE FROM chat_sessions") == (ids,)
+    order = [s for s, _ in conn.executed]
+    assert order.index(runs_sql) < order.index(conn.sql("DELETE FROM chat_sessions")[0])  # runs first, then sessions
+
+
+@pytest.mark.asyncio
+async def test_chat_retention_zero_deletes_nothing(conn, monkeypatch):
+    monkeypatch.setattr(hk, "get_settings", lambda: SimpleNamespace(chat_retention_days=0))
+    assert await hk.delete_expired_chats() is True
+    assert conn.executed == []
+
+
+@pytest.mark.asyncio
+async def test_chats_failure_returns_false_and_the_others_still_run(conn, monkeypatch):
+    monkeypatch.setattr(hk, "get_settings", lambda: SimpleNamespace(chat_retention_days=30, default_expiration_days=7))
+    conn.fail_on = "FROM chat_sessions s"
+    assert await hk.delete_expired_chats() is False
+    await hk.trim_agent_records()
+    assert conn.sql("UPDATE mcp_actions") and conn.sql("DELETE FROM agent_spend")
 
 
 @pytest.mark.asyncio

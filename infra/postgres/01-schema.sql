@@ -1971,6 +1971,72 @@ CREATE OR REPLACE VIEW auth.project_access AS
                        WHERE pt.project_id = eg.project_id AND pt.tool = split_part(rp.permission, ':', 1) AND pt.enabled));
 
 -----------------------
+-- CHAT
+-----------------------
+-- The chatbot's conversations (docs/chatbot.md). Each one belongs to one user and one project, and only that user sees
+-- it. The agents service keeps them as nemesis_agents, whose policies (THE AGENTS SERVICE, below) show it only the rows
+-- of the user its transaction names (nemesis.chat_user_id, set local to the transaction); no other role is granted
+-- anything. Each turn is also an agent_runs row (trigger_type 'chat'), which holds no text of the chat.
+-- Deleted with the project's data (housekeeping), with the user, by the user, and by housekeeping CHAT_RETENTION_DAYS
+-- after the chat's last message (0: kept until the project's data is deleted).
+CREATE TABLE IF NOT EXISTS chat_sessions (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    project_id UUID NOT NULL REFERENCES projects(id),
+    agent_name VARCHAR(64) NOT NULL DEFAULT 'chatbot' CHECK (btrim(agent_name) <> ''),
+    title VARCHAR(200) NOT NULL DEFAULT '',
+    -- The page the chat was opened from, {"kind": "file" | "finding", "id": ...}; NULL: none. The model is told its
+    -- kind and id on the first turn, never its content
+    context JSONB CHECK (context IS NULL OR (jsonb_typeof(context) = 'object' AND context ->> 'kind' IN ('file', 'finding'))),
+    -- A chat started from a summary of another: the summary (model output from that chat, so untrusted), given to the
+    -- model on the first turn. from_session_id is a record, not a foreign key: the other chat may be deleted
+    from_session_id UUID,
+    summary TEXT,
+    -- What the chat's turns spent, and the size of the last model request (its input tokens), which the chatbot's
+    -- max_context_tokens is checked against before each turn
+    input_tokens BIGINT NOT NULL DEFAULT 0 CHECK (input_tokens >= 0),
+    output_tokens BIGINT NOT NULL DEFAULT 0 CHECK (output_tokens >= 0),
+    cost NUMERIC NOT NULL DEFAULT 0 CHECK (cost >= 0),
+    cost_estimated BOOLEAN NOT NULL DEFAULT FALSE,  -- part of it from the model's price, LiteLLM reported none
+    cost_incomplete BOOLEAN NOT NULL DEFAULT FALSE,  -- some request's cost is not known at all
+    last_context_tokens INTEGER NOT NULL DEFAULT 0 CHECK (last_context_tokens >= 0),
+    -- Set once a tool call of the chat read untrusted content (common.agent_policy.CONTENT_TOOLS), or the chat started
+    -- from a summary of one that had: the user's connector tools are withheld for the rest of the chat. Never cleared
+    connectors_withheld BOOLEAN NOT NULL DEFAULT FALSE,
+    connectors_withheld_at TIMESTAMP WITH TIME ZONE,
+    connectors_withheld_reason TEXT,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,  -- the last turn's (retention counts from it)
+    UNIQUE (id, project_id),  -- for chat_messages' foreign key
+    CHECK (connectors_withheld = (connectors_withheld_at IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_chat_sessions_user ON chat_sessions (user_id, project_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_chat_sessions_updated ON chat_sessions (updated_at);
+
+-- One turn of a chat: what the user asked, the answer, and the turn's messages as the agent runtime keeps them
+-- (Pydantic AI's serialized ModelMessages), which the next turns are given as the history. A failed turn is kept for
+-- display with no messages: it is not part of the history. In the session's project (the foreign key holds both).
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id BIGSERIAL PRIMARY KEY,
+    session_id UUID NOT NULL,
+    project_id UUID NOT NULL REFERENCES projects(id),
+    sequence INTEGER NOT NULL CHECK (sequence >= 1),
+    status VARCHAR(16) NOT NULL CHECK (status IN ('succeeded', 'failed')),
+    message TEXT NOT NULL,
+    reply TEXT NOT NULL DEFAULT '',
+    tools JSONB NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(tools) = 'array'),  -- each call: tool, short argument summary, ok
+    model_messages JSONB NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(model_messages) = 'array'),
+    usage JSONB NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(usage) = 'object'),
+    error_code VARCHAR(32),
+    error TEXT,
+    run_id UUID REFERENCES agent_runs(id) ON DELETE SET NULL,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (session_id, sequence),
+    FOREIGN KEY (session_id, project_id) REFERENCES chat_sessions (id, project_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_run ON chat_messages (run_id) WHERE run_id IS NOT NULL;
+
+-----------------------
 -- DOCUMENT SEARCH
 -----------------------
 -- Full-text search over plaintext chunks, newest files first, one (the first matching) chunk per file.
@@ -2270,12 +2336,17 @@ BEGIN
             'FOR EACH ROW EXECUTE FUNCTION reject_closed_project()';
     EXECUTE 'CREATE OR REPLACE TRIGGER b_reject_closed_project BEFORE INSERT ON agent_batches '
             'FOR EACH ROW EXECUTE FUNCTION reject_closed_project()';
+    -- Chats likewise: no new chat or turn (a session's totals may still change until it is deleted)
+    EXECUTE 'CREATE OR REPLACE TRIGGER b_reject_closed_project BEFORE INSERT ON chat_sessions '
+            'FOR EACH ROW EXECUTE FUNCTION reject_closed_project()';
+    EXECUTE 'CREATE OR REPLACE TRIGGER b_reject_closed_project BEFORE INSERT ON chat_messages '
+            'FOR EACH ROW EXECUTE FUNCTION reject_closed_project()';
 
     -- Housekeeping deletes by project_id; the other tables already have an index that starts with it
     FOREACH t IN ARRAY ARRAY[
         'enrichments', 'transforms', 'findings', 'findings_triage_history', 'files_feedback',
         'files_view_history', 'plaintext_content', 'workflows', 'container_processing', 'chromium.chrome_keys',
-        'mcp_actions', 'agent_runs', 'agent_batches'
+        'mcp_actions', 'agent_runs', 'agent_batches', 'chat_sessions', 'chat_messages'
     ]::regclass[]
     LOOP
         EXECUTE format(
@@ -2470,6 +2541,12 @@ ALTER TABLE agent_global_pause ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON agent_definitions, agent_runs, agent_batches, agent_spend, agent_global_pause
     FROM PUBLIC, nemesis_api, nemesis_alerting;
 REVOKE ALL ON SEQUENCE agent_spend_id_seq FROM PUBLIC, nemesis_api, nemesis_alerting;
+-- The chats (CHAT, above) too: the agents service reads and writes them as nemesis_agents, a user's own only (below);
+-- housekeeping deletes them as the owner
+ALTER TABLE chat_sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE chat_messages ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON chat_sessions, chat_messages FROM PUBLIC, nemesis_api, nemesis_alerting;
+REVOKE ALL ON SEQUENCE chat_messages_id_seq FROM PUBLIC, nemesis_api, nemesis_alerting;
 
 
 -----------------------
@@ -2517,6 +2594,20 @@ BEGIN
     END LOOP;
 END
 $$;
+
+-- The chats: one user's at a time. Every chat query of the service runs in a transaction that names the user it acts
+-- for (SET LOCAL nemesis.chat_user_id, agents/chat.py); a transaction that names none sees and writes no chat. A
+-- turn's messages are visible with their chat
+GRANT SELECT, INSERT, UPDATE, DELETE ON chat_sessions, chat_messages TO nemesis_agents;
+GRANT USAGE ON SEQUENCE chat_messages_id_seq TO nemesis_agents;
+DROP POLICY IF EXISTS chat_owner ON chat_sessions;
+CREATE POLICY chat_owner ON chat_sessions FOR ALL TO nemesis_agents
+    USING (user_id = NULLIF(current_setting('nemesis.chat_user_id', true), '')::uuid)
+    WITH CHECK (user_id = NULLIF(current_setting('nemesis.chat_user_id', true), '')::uuid);
+DROP POLICY IF EXISTS chat_owner ON chat_messages;
+CREATE POLICY chat_owner ON chat_messages FOR ALL TO nemesis_agents
+    USING (EXISTS (SELECT 1 FROM chat_sessions s WHERE s.id = chat_messages.session_id))
+    WITH CHECK (EXISTS (SELECT 1 FROM chat_sessions s WHERE s.id = chat_messages.session_id));
 
 -- What it reads of the rest. Of mcp_actions, whether a triage entry's action was an agent's (the consensus)
 GRANT SELECT ON projects, files_enriched, findings, findings_triage_history, transforms TO nemesis_agents;

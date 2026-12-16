@@ -91,6 +91,7 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("MAX_EXTRACTION_NESTING_LEVEL", "processing", "max_extraction_nesting_level", INT),
     Setting("DEFAULT_RAW_RETENTION_DAYS", "processing", "default_raw_retention_days", INT, minimum=1),
     Setting("DEFAULT_EXPIRATION_DAYS", "processing", "default_expiration_days", INT, minimum=1),
+    Setting("CHAT_RETENTION_DAYS", "processing", "chat_retention_days", INT, minimum=0),
     Setting("MOUNTED_CONTAINER_PATH", "processing", "mounted_container_path", TEXT),
     Setting("ENABLE_PII_DETECTION", "processing", "enable_pii_detection", BOOL),
     Setting("PII_DETECTION_THRESHOLD", "processing", "pii_detection_threshold", NUMBER, maximum=1),

@@ -153,6 +153,9 @@ nemesis:
   # Within a project's life: days an agent run about no file or finding, and the content of a decided MCP action, are
   # kept after they ended
   defaultExpirationDays: "100"
+  # Days a chat (and the agent runs of its turns) is kept after its last message; 0 keeps it until the project's data is
+  # deleted
+  chatRetentionDays: "90"
 
 # ============================================
 # Monitoring Stack

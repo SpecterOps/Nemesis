@@ -308,6 +308,8 @@ def test_the_agents_role_is_granted_only_its_tables_its_reads_and_its_functions(
             "agent_global_pause, agent_prompts"
         ),
         "USAGE ON SEQUENCE agent_spend_id_seq",
+        "SELECT, INSERT, UPDATE, DELETE ON chat_sessions, chat_messages",
+        "USAGE ON SEQUENCE chat_messages_id_seq",
         "SELECT ON projects, files_enriched, findings, findings_triage_history, transforms",
         "SELECT (id, agent_name) ON mcp_actions",
         "SELECT (object_id, status, start_time, runtime_seconds) ON workflows",
@@ -378,3 +380,41 @@ def test_the_revocation_names_the_builtin_agent_account():
 
 def test_a_run_records_its_failure_entry():
     assert table_columns("agent_runs")["triage_failure_id"].rstrip(",") == "triage_failure_id BIGINT"
+
+
+# --- the chats: one user's at a time ---------------------------------------------------------------------------------
+
+
+def test_the_chats_are_the_users_own_for_the_agents_role_and_closed_to_every_other():
+    """nemesis_agents sees a chat only in a transaction that names its user (nemesis.chat_user_id); its messages only
+    with it. No other role is granted the tables, and they are revoked after the blanket grants."""
+    last_grant = max(m.start() for m in re.finditer(r"GRANT [^;]* ON ALL (TABLES|SEQUENCES) IN SCHEMA", SCHEMA))
+    for table in ("chat_sessions", "chat_messages"):
+        assert f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;" in SCHEMA
+        grants = re.findall(rf"GRANT [^;]*\bON (?:TABLE )?[^;]*\b{table}\b[^;]*;", SCHEMA)
+        assert grants and all(g.endswith(" TO nemesis_agents;") for g in grants), table
+        policies = re.findall(rf"CREATE POLICY (\w+) ON {table} FOR (\w+) TO (\w+)", SCHEMA)
+        assert policies == [("chat_owner", "ALL", "nemesis_agents")], table
+    revoke = "REVOKE ALL ON chat_sessions, chat_messages FROM PUBLIC, nemesis_api, nemesis_alerting;"
+    assert SCHEMA.index(revoke) > last_grant
+    owner = "user_id = NULLIF(current_setting('nemesis.chat_user_id', true), '')::uuid"
+    sessions = SCHEMA[SCHEMA.index("CREATE POLICY chat_owner ON chat_sessions") :]
+    sessions = sessions[: sessions.index(";")]
+    assert f"USING ({owner})" in sessions and f"WITH CHECK ({owner})" in sessions
+    messages = SCHEMA[SCHEMA.index("CREATE POLICY chat_owner ON chat_messages") :]
+    messages = messages[: messages.index(";")]
+    assert messages.count("EXISTS (SELECT 1 FROM chat_sessions s WHERE s.id = chat_messages.session_id)") == 2
+
+
+def test_a_chat_belongs_to_one_user_and_project_and_its_turns_to_it():
+    sessions = table_columns("chat_sessions")
+    assert "NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE" in sessions["user_id"]
+    assert sessions["project_id"].startswith("project_id UUID NOT NULL REFERENCES projects(id),")
+    for column in ("connectors_withheld", "last_context_tokens", "input_tokens", "output_tokens", "cost"):
+        assert "NOT NULL" in sessions[column], column
+    assert "REFERENCES" not in sessions["from_session_id"]
+    assert "CHECK (connectors_withheld = (connectors_withheld_at IS NOT NULL))" in SCHEMA
+    messages = table_columns("chat_messages")
+    assert check_values(messages["status"]) == {"succeeded", "failed"}
+    assert "REFERENCES agent_runs(id) ON DELETE SET NULL" in messages["run_id"]
+    assert "FOREIGN KEY (session_id, project_id) REFERENCES chat_sessions (id, project_id) ON DELETE CASCADE" in SCHEMA

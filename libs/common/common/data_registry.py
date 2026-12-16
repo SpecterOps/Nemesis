@@ -53,6 +53,10 @@ def _raw(name: str, project_from: ProjectFrom = ProjectFrom.WRITER) -> Table:
 
 # Project data, in the order a project's rows are deleted: a row before the rows it refers to.
 _PROJECT_DATA = (
+    # The chats (what users asked the chatbot and its answers, which quote the project's data): a turn before its
+    # chat, both before the agent runs their turns were
+    _raw("chat_messages"),
+    _raw("chat_sessions"),
     # The agents' runs (model input and output about the project's files and findings), then the batches that
     # started them: before the files and findings they refer to
     _raw("agent_runs"),

@@ -12,7 +12,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path as PathLib
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from urllib.parse import urlencode, urlparse
 from uuid import UUID
 
@@ -87,7 +87,7 @@ from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Path, Que
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 from web_api import image_preview
 from web_api.auth import devseed, sso
@@ -2759,6 +2759,149 @@ async def chatbot_stream(
     except Exception as e:
         logger.exception(message="Error initiating chatbot stream")
         raise HTTPException(status_code=500, detail=str(e)) from e
+
+
+# --- the chat (plan §10, docs/chatbot.md "Chat API"): the caller's own chats, each in one project ----------------
+# Forwarded to the agents service as the caller (a delegated token limited as this request is), which checks
+# assistants:Chat in the chat's project and answers 404 for any chat not the caller's own.
+
+CHAT_DEPENDENCIES = [Depends(require(Permission.ASSISTANTS_CHAT)), Depends(require_llm)]
+# A turn streams for up to the chatbot's timeout; the agents service sends a comment every 15 s while it works
+CHAT_STREAM_TIMEOUT = httpx.Timeout(30.0, read=90.0)
+CHAT_SUMMARY_TIMEOUT = 120.0  # a chat from a summary waits for one model request
+
+
+class ChatContext(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["file", "finding"]
+    id: UUID | int
+
+
+class NewChatRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    context: ChatContext | None = Field(None, description="The page the chat is opened from: its kind and id only")
+    from_session: UUID | None = Field(None, description="Start from a summary of this chat of yours")
+
+
+class ChatMessageRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message: str = Field(..., min_length=1, max_length=32_000)
+
+
+@app.post(
+    "/chat/sessions",
+    status_code=201,
+    dependencies=CHAT_DEPENDENCIES,
+    tags=["chatbot"],
+    summary="Start a chat",
+    description="A new chat in the project you work in, opened from a file's or finding's page (context: kind and id) "
+    "or from a summary of another of your chats (from_session: one model request). A chat started from a summary of "
+    "one whose connector tools were withheld starts with them withheld.",
+)
+async def create_chat_session(request: NewChatRequest = Body(...)):
+    return await _agents_forward(
+        "POST", "/chat/sessions", json_body=request.model_dump(mode="json"), timeout=CHAT_SUMMARY_TIMEOUT
+    )
+
+
+@app.get(
+    "/chat/sessions",
+    dependencies=CHAT_DEPENDENCIES,
+    tags=["chatbot"],
+    summary="List your chats",
+    description="Your chats in the project you work in, the most recently used first.",
+)
+async def list_chat_sessions(limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0)):
+    return await _agents_forward("GET", f"/chat/sessions?limit={limit}&offset={offset}")
+
+
+@app.get(
+    "/chat/sessions/{session_id}",
+    dependencies=CHAT_DEPENDENCIES,
+    tags=["chatbot"],
+    summary="Get one of your chats",
+    description="One of your chats with its turns, token and cost totals, size limit (max_context_tokens) and "
+    "whether its connector tools are withheld. Another user's chat is not found.",
+)
+async def get_chat_session(session_id: UUID = Path(..., description="The chat's ID")):
+    return await _agents_forward("GET", f"/chat/sessions/{session_id}")
+
+
+@app.delete(
+    "/chat/sessions/{session_id}",
+    dependencies=CHAT_DEPENDENCIES,
+    tags=["chatbot"],
+    summary="Delete one of your chats",
+    description="Deletes the chat, its turns and their agent runs. 409 while a turn of it is running.",
+)
+async def delete_chat_session(session_id: UUID = Path(..., description="The chat's ID")):
+    return await _agents_forward("DELETE", f"/chat/sessions/{session_id}")
+
+
+@app.post(
+    "/chat/sessions/{session_id}/messages",
+    dependencies=CHAT_DEPENDENCIES,
+    tags=["chatbot"],
+    summary="Send a message in one of your chats",
+    description="Answers as server-sent events: start, text, tool_start, tool_end, usage (after each model request), "
+    "connectors_withheld, then done or error (docs/chatbot.md). Refused before any stream with {detail, code}: 404 "
+    "not_found, 409 context_full, turn_in_progress, unavailable or budget_exceeded, 429 busy.",
+    response_class=StreamingResponse,
+)
+async def send_chat_message(
+    session_id: UUID = Path(..., description="The chat's ID"), request: ChatMessageRequest = Body(...)
+):
+    # Minted before the response starts: the stream below runs after this handler has returned
+    headers = await asyncio.to_thread(_agents_headers)
+    # The caller's own connections (renewing tokens that ran out), never taken from the request; the agents service
+    # uses them only where the chat's project has its connectors on and the chat has not withheld them
+    body = {"message": request.message, "connections": await asyncio.to_thread(_chat_connections, caller())}
+    url = f"{AGENTS_APP_URL}/chat/sessions/{session_id}/messages"
+    client = httpx.AsyncClient(timeout=CHAT_STREAM_TIMEOUT)
+    try:
+        response = await client.send(client.build_request("POST", url, json=body, headers=headers), stream=True)
+    except httpx.TimeoutException as e:
+        await client.aclose()
+        raise ServiceError(504, "The AI service took too long to answer. Try again shortly.", repr(e)) from e
+    except UPSTREAM_ERRORS as e:
+        await client.aclose()
+        logger.exception("Could not reach the agents service for a chat message")
+        raise ServiceError(503, AGENTS_SERVICE_UNREACHABLE, repr(e)) from e
+    if response.status_code >= 400 or not response.headers.get("content-type", "").startswith("text/event-stream"):
+        # Refused before the turn started (its JSON {detail, code} passes through), or Dapr's own error
+        text = (await response.aread()).decode(errors="replace")
+        await response.aclose()
+        await client.aclose()
+        if "ERR_DIRECT_INVOKE" in text:
+            raise ServiceError(503, AGENTS_SERVICE_UNREACHABLE, text[:2000])
+        try:
+            content = json.loads(text)
+        except json.JSONDecodeError as e:
+            raise ServiceError(502, "The AI service gave an unreadable answer.", text[:2000]) from e
+        return JSONResponse(content, status_code=response.status_code if response.status_code >= 400 else 502)
+
+    async def relay():
+        try:
+            async for chunk in response.aiter_bytes():
+                if chunk:
+                    yield chunk
+        except httpx.HTTPError as e:
+            # The turn goes on in the agents service and is stored: the chat shows it when reloaded
+            logger.warning("Chat stream from the agents service broke off", error=type(e).__name__)
+            data = json.dumps(
+                {"code": "stream_lost", "message": "The answer's stream was interrupted: reload the chat"}
+            )
+            yield f"event: error\ndata: {data}\n\n".encode()
+        finally:
+            await response.aclose()
+            await client.aclose()
+
+    return StreamingResponse(
+        relay(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+    )
 
 
 @app.get(
