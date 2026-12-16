@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-// The agents settings section against a stubbed API: the list, the editor's 422 problems, controls only for holders
-// of settings:Manage, and the global pause banner for each source.
+// The agents settings section against a stubbed API: the table with a row per agent, the way into an agent's page and
+// a new agent's, controls only for holders of settings:Manage, and the global pause banner for each source.
 import assert from 'node:assert/strict';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, it, vi } from 'vitest';
 
 import { apiFetch, apiJson } from '@/utils/api';
@@ -54,10 +54,21 @@ function serve({ views = [view()], pause = NOT_PAUSED } = {}) {
   });
 }
 
-/** @param {number} status @param {unknown} body */
-const answer = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+const Where = () => {
+  const location = useLocation();
+  return <p data-testid="where">{location.pathname}</p>;
+};
 
-const renderSection = () => render(<MemoryRouter><AgentsSection /></MemoryRouter>);
+const renderSection = () => render(
+  <MemoryRouter initialEntries={['/settings/agents']}>
+    <Where />
+    <Routes>
+      <Route path="/settings/agents" element={<AgentsSection />} />
+      <Route path="/settings/agents/new" element={<p>NEW AGENT PAGE</p>} />
+      <Route path="/settings/agents/:name" element={<p>AN AGENT PAGE</p>} />
+    </Routes>
+  </MemoryRouter>,
+);
 
 beforeEach(() => {
   permissions.clear();
@@ -67,39 +78,71 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 
-describe('the agent list', () => {
-  it("shows each agent's status, runs, failure rate, spend and effective writes", async () => {
-    serve({ views: [view(), view({ name: 'translator', display_name: 'Translator', builtin: false, enabled: false, paused_reason: 'budget spent' }, { status: { enabled: false, paused_reason: 'budget spent', global_pause: null, runnable: false, dispatch: null }, spend: { spent: 12, max_budget: 10, budget_duration: '30d', source: 'ledger', error: 'LiteLLM could not be read' } })] });
+/** @param {string} name */
+const rowOf = (name) => /** @type {HTMLElement} */ (screen.getByRole('link', { name }).closest('tr'));
+
+describe('the agent table', () => {
+  it("has a row per agent with its status, triggers, runs, failures and spend", async () => {
+    serve({ views: [
+      view({ triggers: [{ type: 'manual' }, { type: 'finding' }, { type: 'file', extensions: ['.txt'], mime_types: [], tags: [] }] }),
+      view({ name: 'translator', display_name: 'Translator', builtin: false, enabled: false, paused_reason: 'budget spent' }, { status: { enabled: false, paused_reason: 'budget spent', global_pause: null, runnable: false, dispatch: null }, spend: { spent: 12, max_budget: 10, budget_duration: '30d', source: 'ledger', error: 'LiteLLM could not be read' }, runs: null }),
+      view({ name: 'stuck', display_name: 'Stuck', builtin: false }, { status: { enabled: true, paused_reason: 'breaker', global_pause: null, runnable: false, dispatch: null } }),
+    ] });
     renderSection();
 
-    const card = await screen.findByRole('article', { name: 'Text summarizer' });
-    within(card).getByText('Summarizes a file');
-    within(card).getByText('Built in');
-    within(card).getByText('Enabled');
-    within(card).getByText('it has no triggers');
-    within(card).getByText('2 queued, 1 running');
-    within(card).getByText('3 of 10 failed in the last 24 h (30%)');
-    within(card).getByText('$0.50 of $10.00 per 30d');
-    within(card).getByText('tag_file: approve');
-    within(card).getByText('files:AddTransform');
+    await screen.findByRole('link', { name: 'Text summarizer' });
+    const row = rowOf('Text summarizer');
+    within(row).getByText('text-summarizer');
+    within(row).getByText('Built in');
+    within(row).getByText('Enabled');
+    within(row).getByText('manual · finding · file: .txt');
+    within(row).getByText('2 queued, 1 running');
+    within(row).getByText('3 of 10');
+    within(row).getByText('$0.50 of $10.00');
 
-    const paused = screen.getByRole('article', { name: 'Translator' });
-    within(paused).getByText('UI-defined');
-    within(paused).getByText('Disabled');
-    within(paused).getByText('Paused: budget spent');
-    within(paused).getByText('LiteLLM could not be read');
+    const disabled = rowOf('Translator');
+    within(disabled).getByText('UI-defined');
+    within(disabled).getByText('Disabled');
+    within(disabled).getByText('none');
+    within(disabled).getByText('$12.00 of $10.00');
+
+    const paused = rowOf('Stuck');
+    within(paused).getByText('Paused');
+    within(paused).getByText('breaker');
+    // No card with the details: the page of the agent has them
+    assert.equal(screen.queryByRole('article'), null);
   });
 
-  it('shows the problems of a stored definition that no longer passes', async () => {
+  it('marks an agent whose stored definition no longer passes', async () => {
     serve({ views: [view({}, { effective: null, problems: ["MCP server 'x' is not known"] })] });
     renderSection();
-
-    const card = await screen.findByRole('article', { name: 'Text summarizer' });
-    within(card).getByText("MCP server 'x' is not known");
-    assert.equal(within(card).queryByText('Write policy'), null);
+    await screen.findByRole('link', { name: 'Text summarizer' });
+    const row = rowOf('Text summarizer');
+    within(row).getByText('Broken');
+    within(row).getByText("MCP server 'x' is not known");
   });
 
-  it('says so when the agents service has none to list or cannot be read', async () => {
+  it('opens the agent page on a click on the row, or on its name', async () => {
+    serve();
+    const user = userEvent.setup();
+    renderSection();
+    const row = (await screen.findByRole('link', { name: 'Text summarizer' })).closest('tr');
+    await user.click(within(/** @type {HTMLElement} */ (row)).getByText('2 queued, 1 running'));
+    await screen.findByText('AN AGENT PAGE');
+    assert.equal(screen.getByTestId('where').textContent, '/settings/agents/text-summarizer');
+  });
+
+  it('filters by what is typed', async () => {
+    serve({ views: [view(), view({ name: 'translator', display_name: 'Translator', builtin: false })] });
+    const user = userEvent.setup();
+    renderSection();
+    await screen.findByRole('link', { name: 'Translator' });
+    await user.type(screen.getByRole('searchbox', { name: 'Search agents' }), 'transl');
+    assert.equal(screen.queryByRole('link', { name: 'Text summarizer' }), null);
+    screen.getByRole('link', { name: 'Translator' });
+  });
+
+  it('says so when the agents service cannot be read', async () => {
     vi.mocked(apiJson).mockImplementation(async (path) => {
       if (path === '/api/agents/definitions') throw Object.assign(new Error('The agents service is down'), { status: 503 });
       if (path === '/api/agents/pause') return NOT_PAUSED;
@@ -112,20 +155,19 @@ describe('the agent list', () => {
 });
 
 describe('who may change things', () => {
-  it('offers edit, resume, reset, delete, new agent and the pause switch to settings:Manage', async () => {
-    serve({ views: [view({}, { status: { enabled: true, paused_reason: 'breaker', global_pause: null, runnable: false, dispatch: null } }), view({ name: 'mine', display_name: 'Mine', builtin: false })] });
+  it('offers New agent and the pause switch to settings:Manage, and a new agent opens its page', async () => {
+    serve();
+    const user = userEvent.setup();
     renderSection();
+    await user.click(await screen.findByRole('button', { name: 'New agent' }));
+    await screen.findByText('NEW AGENT PAGE');
+    assert.equal(screen.getByTestId('where').textContent, '/settings/agents/new');
+  });
 
-    const builtin = await screen.findByRole('article', { name: 'Text summarizer' });
-    within(builtin).getByRole('button', { name: 'Edit' });
-    within(builtin).getByRole('button', { name: 'Resume' });
-    within(builtin).getByRole('button', { name: 'Reset to default' });
-    assert.equal(within(builtin).queryByRole('button', { name: 'Delete' }), null);
-    const own = screen.getByRole('article', { name: 'Mine' });
-    within(own).getByRole('button', { name: 'Delete' });
-    assert.equal(within(own).queryByRole('button', { name: 'Reset to default' }), null);
-    screen.getByRole('button', { name: 'New agent' });
-    screen.getByRole('button', { name: 'Pause all agents' });
+  it('shows the pause switch to settings:Manage', async () => {
+    serve();
+    renderSection();
+    await screen.findByRole('button', { name: 'Pause all agents' });
   });
 
   it('asks for no agents without a permission to run or manage them, and says why', async () => {
@@ -139,118 +181,17 @@ describe('who may change things', () => {
     assert.equal(paths.includes('/api/agents/pause'), false);
   });
 
-  it('shows no control without settings:Manage', async () => {
+  it('shows no control without settings:Manage, only the table and the banner', async () => {
     permissions.delete('settings:Manage');
     serve({ views: [view({}, { status: { enabled: true, paused_reason: 'breaker', global_pause: null, runnable: false, dispatch: null } })], pause: { paused: true, reason: 'x', setting: false, switch: { paused: true, reason: null, updated_by: 'alice', updated_at: null } } });
     renderSection();
 
-    await screen.findByRole('article', { name: 'Text summarizer' });
-    // Reading is still allowed: the card, its status and the banner show
-    screen.getByText('Paused: breaker');
+    await screen.findByRole('link', { name: 'Text summarizer' });
+    screen.getByText('breaker');
     await screen.findByText('All agents are paused by the pause switch');
     for (const name of ['Edit', 'Resume', 'Reset to default', 'Delete', 'New agent', 'Pause all agents', 'Turn the pause switch off']) {
       assert.equal(screen.queryByRole('button', { name }), null, name);
     }
-    // The chatbot's prompt can't be edited either
-    assert.equal(screen.queryByRole('button', { name: 'Edit' }), null);
-  });
-});
-
-describe('the editor', () => {
-  it('lists every problem of a 422 and keeps what was typed', async () => {
-    serve();
-    vi.mocked(apiFetch).mockResolvedValue(answer(422, { detail: "The definition can't be saved: a; b", problems: ['limits.max_requests: must be positive', "prompt_template uses {nope}"] }));
-    const user = userEvent.setup();
-    renderSection();
-
-    const card = await screen.findByRole('article', { name: 'Text summarizer' });
-    await user.click(within(card).getByRole('button', { name: 'Edit' }));
-    await user.click(within(card).getByRole('tab', { name: 'JSON' }));
-    const box = within(card).getByLabelText('Definition (JSON)');
-    // The server's fields aren't in the editor
-    assert.equal(JSON.parse(/** @type {HTMLTextAreaElement} */ (box).value).builtin, undefined);
-    await user.click(within(card).getByRole('button', { name: 'Save' }));
-
-    const alert = await within(card).findByRole('alert');
-    within(alert).getByText('limits.max_requests: must be positive');
-    within(alert).getByText('prompt_template uses {nope}');
-    assert.equal(vi.mocked(apiFetch).mock.calls[0][0], '/api/agents/definitions/text-summarizer');
-    assert.equal(vi.mocked(apiFetch).mock.calls[0][1]?.method, 'PUT');
-    // Still open
-    within(card).getByLabelText('Definition (JSON)');
-  });
-
-  it("shows the service's reason for a refused service account change", async () => {
-    serve();
-    vi.mocked(apiFetch).mockResolvedValue(answer(403, { detail: "Naming 'triage-agent' needs users:Manage. Missing permission: users:Manage" }));
-    const user = userEvent.setup();
-    renderSection();
-
-    const card = await screen.findByRole('article', { name: 'Text summarizer' });
-    await user.click(within(card).getByRole('button', { name: 'Edit' }));
-    await user.click(within(card).getByRole('button', { name: 'Save' }));
-    const alert = await within(card).findByRole('alert');
-    assert.match(alert.textContent ?? '', /needs users:Manage\. Missing permission: users:Manage/);
-  });
-
-  it('does not send text that is not JSON', async () => {
-    serve();
-    const user = userEvent.setup();
-    renderSection();
-
-    const card = await screen.findByRole('article', { name: 'Text summarizer' });
-    await user.click(within(card).getByRole('button', { name: 'Edit' }));
-    await user.click(within(card).getByRole('tab', { name: 'JSON' }));
-    const box = within(card).getByLabelText('Definition (JSON)');
-    await user.clear(box);
-    await user.type(box, 'not json');
-    await user.click(within(card).getByRole('button', { name: 'Save' }));
-    assert.match((await within(card).findByRole('alert')).textContent ?? '', /not valid JSON/);
-    assert.equal(vi.mocked(apiFetch).mock.calls.length, 0);
-  });
-
-  it('shows the saved agent and closes', async () => {
-    serve();
-    vi.mocked(apiFetch).mockResolvedValue(answer(200, view({ display_name: 'Summarizer v2' })));
-    const user = userEvent.setup();
-    renderSection();
-
-    const card = await screen.findByRole('article', { name: 'Text summarizer' });
-    await user.click(within(card).getByRole('button', { name: 'Edit' }));
-    await user.click(within(card).getByRole('button', { name: 'Save' }));
-    await screen.findByRole('article', { name: 'Summarizer v2' });
-    assert.equal(screen.queryByLabelText('Definition (JSON)'), null);
-  });
-});
-
-describe('actions', () => {
-  it('resumes a paused agent, and shows the refusal when it fails', async () => {
-    serve({ views: [view({}, { status: { enabled: true, paused_reason: 'breaker', global_pause: null, runnable: false, dispatch: null } })] });
-    const user = userEvent.setup();
-    renderSection();
-
-    const card = await screen.findByRole('article', { name: 'Text summarizer' });
-    vi.mocked(apiJson).mockRejectedValueOnce(Object.assign(new Error('No agent named text-summarizer'), { status: 404 }));
-    await user.click(within(card).getByRole('button', { name: 'Resume' }));
-    assert.match((await within(card).findByRole('alert')).textContent ?? '', /No agent named text-summarizer/);
-
-    vi.mocked(apiJson).mockResolvedValueOnce({ ...view(), resumed: true });
-    await user.click(within(card).getByRole('button', { name: 'Resume' }));
-    await waitFor(() => assert.equal(within(card).queryByText('Paused: breaker'), null));
-    assert.deepEqual(vi.mocked(apiJson).mock.calls.at(-1), ['/api/agents/definitions/text-summarizer/resume', { method: 'POST' }]);
-  });
-
-  it('asks before it deletes a UI-defined agent, then removes it', async () => {
-    serve({ views: [view({ name: 'mine', display_name: 'Mine', builtin: false })] });
-    const user = userEvent.setup();
-    renderSection();
-
-    const card = await screen.findByRole('article', { name: 'Mine' });
-    await user.click(within(card).getByRole('button', { name: 'Delete' }));
-    vi.mocked(apiJson).mockResolvedValueOnce({ deleted: 'mine' });
-    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete' }));
-    await waitFor(() => assert.equal(screen.queryByRole('article', { name: 'Mine' }), null));
-    assert.deepEqual(vi.mocked(apiJson).mock.calls.at(-1), ['/api/agents/definitions/mine', { method: 'DELETE' }]);
   });
 });
 
@@ -258,7 +199,7 @@ describe('the global pause', () => {
   it('shows no banner while the agents run', async () => {
     serve();
     renderSection();
-    await screen.findByRole('article', { name: 'Text summarizer' });
+    await screen.findByRole('link', { name: 'Text summarizer' });
     assert.equal(screen.queryByRole('status', { name: 'Agents are paused' }), null);
   });
 

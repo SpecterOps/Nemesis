@@ -45,6 +45,7 @@ import LoginPage from '@/components/Auth/LoginPage';
 import { useWaitingActionCount } from '@/components/McpActions/useWaitingActionCount';
 
 // Pages load on first visit (each is its own chunk; Monaco, sql.js, charts etc. only load where used)
+const AgentPage = lazy(importWithReload(() => import('./components/Settings/AgentPage')));
 const AgentBatchDetail = lazy(importWithReload(() => import('./components/AgentBatches/AgentBatchDetail')));
 const AgentBatchesPage = lazy(importWithReload(() => import('./components/AgentBatches/AgentBatchesPage')));
 const AgentRunDetail = lazy(importWithReload(() => import('./components/AgentRuns/AgentRunDetail')));
@@ -559,6 +560,9 @@ const Shell = () => {
                     <Route path="/access" element={<Navigate to="/settings/projects" replace />} />
                     <Route path="/account" element={<MovedTo path="/settings/profile" />} />
                     <Route path="/settings" element={<SettingsPage />} />
+                    {/* An agent's page (and a new one's) takes the whole width of the content, so it is no Settings section */}
+                    <Route path="/settings/agents/new" element={<LlmOnly><AgentPage /></LlmOnly>} />
+                    <Route path="/settings/agents/:name" element={<LlmOnly><AgentPage /></LlmOnly>} />
                     {/* A section, and for Projects a project's page and its tab: /settings/projects/<project id>/<tab> */}
                     <Route path="/settings/:section/:itemId?/:tab?" element={<SettingsPage />} />
                     <Route path="/help" element={<HelpPage />} />

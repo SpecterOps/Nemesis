@@ -1,15 +1,14 @@
 import { Bot, ListChecks, Pause, Play, Plus } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 
-import { Button, inputClass, labelClass, NoMatches, Panel, SearchBox, useSearch } from '@/components/Access/shared';
+import { Button, cellClass, headClass, inputClass, labelClass, linkClass, NoMatches, Panel, SearchBox, useSearch } from '@/components/Access/shared';
 import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useUser } from '@/contexts/UserContext';
 import { apiFetch, apiJson } from '@/utils/api';
 import { reportFailure } from '@/utils/failure';
 
-import { AgentDefinitionCard, DefinitionEditor } from '../AgentDefinitions';
-import { NEW_AGENT_TEXT, pauseBanner } from '../agentSettings.js';
+import { agentState, failuresShort, pauseBanner, spendShort, triggerSummary } from '../agentSettings.js';
 
 /** @typedef {import('../agentSettings.js').DefinitionView} DefinitionView */
 /** @typedef {import('../agentSettings.js').GlobalPause} GlobalPause */
@@ -223,9 +222,69 @@ export const GlobalPauseControl = ({ pause, canManage, onChanged }) => {
   );
 };
 
+const STATE_LABEL = {
+  enabled: ['Enabled', 'bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-200'],
+  disabled: ['Disabled', 'bg-gray-100 text-gray-800 dark:bg-gray-900 dark:text-gray-200'],
+  paused: ['Paused', 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900/40 dark:text-yellow-200'],
+  broken: ['Broken', 'bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200'],
+};
+const BADGE = 'inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium';
+
+/**
+ * One row per agent: a click anywhere on it opens the agent's page.
+ * @param {{ views: DefinitionView[] }} props
+ */
+const AgentTable = ({ views }) => {
+  const navigate = useNavigate();
+  return (
+    <div className="overflow-x-auto rounded-md border border-gray-200 dark:border-gray-700">
+      <table className="min-w-full">
+        <thead className="bg-gray-50 dark:bg-gray-800">
+          <tr>
+            <th scope="col" className={headClass}>Agent</th>
+            <th scope="col" className={headClass}>Status</th>
+            <th scope="col" className={headClass}>Triggers</th>
+            <th scope="col" className={headClass}>Runs</th>
+            <th scope="col" className={headClass}>Failures (24 h)</th>
+            <th scope="col" className={headClass}>Spend</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
+          {views.map((view) => {
+            const { definition, runs, spend } = view;
+            const { state, reason } = agentState(view);
+            const [label, tone] = STATE_LABEL[state];
+            const href = `/settings/agents/${encodeURIComponent(definition.name)}`;
+            return (
+              <tr key={definition.name} onClick={() => void navigate(href)} className="cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/60">
+                <td className={cellClass}>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Link to={href} onClick={(e) => e.stopPropagation()} className={`font-medium ${linkClass}`}>{definition.display_name}</Link>
+                    <span className={`${BADGE} bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200`}>{definition.builtin === true ? 'Built in' : 'UI-defined'}</span>
+                  </div>
+                  <div className="font-mono text-xs text-gray-500 dark:text-gray-400 break-all">{definition.name}</div>
+                </td>
+                <td className={cellClass}>
+                  <span className={`${BADGE} ${tone}`}>{label}</span>
+                  {reason && <div className="mt-1 max-w-xs text-xs text-gray-600 dark:text-gray-400 break-words">{reason}</div>}
+                </td>
+                <td className={cellClass}>{triggerSummary(definition)}</td>
+                <td className={cellClass}>{runs ? `${runs.queued} queued, ${runs.running} running` : '-'}</td>
+                <td className={cellClass}>{failuresShort(runs?.recent)}</td>
+                <td className={cellClass}>{spendShort(spend)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+};
+
 // The AI agents: their definitions and status (listed for those who can run them in the active project or manage the
 // settings), edited with settings:Manage, the global pause, and what the LLM has cost (system:Read)
 const AgentsSection = () => {
+  const navigate = useNavigate();
   const { canAny, canSystem } = useUser();
   const canManage = canSystem('settings:Manage');
   const canRun = canAny('assistants:RunAnalysis', 'assistants:RunTriage');
@@ -237,7 +296,6 @@ const AgentsSection = () => {
   const [error, setError] = useState(/** @type {Failure | null} */ (null));
   const [pause, setPause] = useState(/** @type {GlobalPause | null} */ (null));
   const [pauseError, setPauseError] = useState(/** @type {Failure | null} */ (null));
-  const [creating, setCreating] = useState(false);
   const [spendData, setSpendData] = useState(/** @type {SpendData | null} */ (null));
   const [spendLoading, setSpendLoading] = useState(canReadSystem);
   const [spendError, setSpendError] = useState(/** @type {Failure | null} */ (null));
@@ -298,15 +356,6 @@ const AgentsSection = () => {
     void fetchSpendData();
   }, [canReadSystem]);
 
-  // An edit, reset or resume brings the agent's view again; a new agent is added in name order
-  const replaceView = useCallback((/** @type {DefinitionView} */ view) => {
-    setViews((current) => {
-      const name = view.definition.name;
-      const rest = current.filter((v) => v.definition.name !== name);
-      return [...rest, view].sort((a, b) => a.definition.name.localeCompare(b.definition.name));
-    });
-  }, []);
-
   const search = useSearch(views, (v) => [v.definition.name, v.definition.display_name, v.definition.description]);
 
   return (
@@ -314,7 +363,7 @@ const AgentsSection = () => {
       <Panel
         icon={Bot}
         title="Agents"
-        description="The AI agents: what each does, whether it is running, what it has spent, and (with settings:Manage) its definition"
+        description="The AI agents: whether each is running, what it has spent and what it started. Open one for its prompt, tools and triggers (with settings:Manage, to change them)."
         actions={canRun && (
           <Link to="/agent-runs" className="inline-flex items-center gap-1 text-sm text-blue-600 dark:text-blue-400 hover:underline">
             <ListChecks className="w-4 h-4" aria-hidden="true" />
@@ -332,19 +381,12 @@ const AgentsSection = () => {
           </div>
         ) : views.length > 0 ? (
           <>
-          <SearchBox label="Search agents" query={search.query} onChange={search.setQuery} shown={search.shown.length} total={views.length} />
-          {search.shown.length === 0 && <NoMatches query={search.query} />}
-          <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-            {search.shown.map((view) => (
-              <AgentDefinitionCard
-                key={view.definition.name}
-                view={view}
-                canManage={canManage}
-                onChanged={replaceView}
-                onDeleted={(name) => setViews((current) => current.filter((v) => v.definition.name !== name))}
-              />
-            ))}
-          </div>
+            <SearchBox
+              label="Search agents" query={search.query} onChange={search.setQuery} shown={search.shown.length} total={views.length}
+              action={canManage && <Button icon={Plus} onClick={() => void navigate('/settings/agents/new')}>New agent</Button>}
+            />
+            {search.shown.length === 0 && <NoMatches query={search.query} />}
+            {search.shown.length > 0 && <AgentTable views={search.shown} />}
           </>
         ) : !error && (
           <div className="w-full text-center py-8 text-gray-500 dark:text-gray-400">
@@ -354,28 +396,12 @@ const AgentsSection = () => {
           </div>
         )}
 
-        {canManage && !creating && (
-          <Button icon={Plus} onClick={() => setCreating(true)}>New agent</Button>
-        )}
-        {canManage && creating && (
-          <div className="rounded-lg border border-gray-200 dark:border-gray-700 p-4">
-            <h4 className="text-sm font-semibold text-gray-900 dark:text-gray-100">New agent</h4>
-            <DefinitionEditor
-              idPrefix="agent-new"
-              initialText={NEW_AGENT_TEXT}
-              method="POST"
-              path="/api/agents/definitions"
-              onSaved={(view) => {
-                setCreating(false);
-                replaceView(view);
-              }}
-              onCancel={() => setCreating(false)}
-            />
-          </div>
+        {canManage && views.length === 0 && !loading && (
+          <Button icon={Plus} onClick={() => void navigate('/settings/agents/new')}>New agent</Button>
         )}
       </Panel>
 
-      <Panel icon={Bot} title="Chatbot" description="The chatbot's prompt is edited here; the agents' prompts are part of their definitions above">
+      <Panel icon={Bot} title="Chatbot" description="The chatbot's prompt is edited here; the agents' prompts are part of their definitions, edited on each agent's page">
         <ChatbotPromptCard editable={canManage} />
       </Panel>
 

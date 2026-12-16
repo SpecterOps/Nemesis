@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'vitest';
 
-import { editorText, failureText, NEW_AGENT_TEXT, parseEditorText, pauseBanner, saveDefinition, spendText } from './agentSettings.js';
+import { agentState, editorText, failureText, failuresShort, NEW_AGENT_TEXT, parseEditorText, pauseBanner, saveDefinition, spendShort, spendText, triggerSummary } from './agentSettings.js';
 
 /** @param {unknown} body @param {number} [status] */
 const respond = (body, status = 200) => async () =>
@@ -111,5 +111,40 @@ describe('what the cards say', () => {
     assert.equal(spendText({ spent: null, max_budget: 10, budget_duration: null, source: 'litellm', error: 'x' }), 'unknown of $10.00');
     assert.equal(spendText({ spent: 1, max_budget: null, budget_duration: null, source: 'ledger', error: null }), '$1.00 spent, no budget');
     assert.equal(spendText(null), 'unknown');
+  });
+});
+
+describe('the table summaries', () => {
+  /** @param {Record<string, unknown>} [definition] @param {Record<string, unknown>} [more] */
+  const view = (definition = {}, more = {}) => /** @type {any} */ ({
+    definition: { name: 'a', display_name: 'A', ...definition },
+    status: { enabled: true, paused_reason: null, global_pause: null, runnable: true, dispatch: null },
+    spend: null, runs: null, problems: null, effective: null, ...more,
+  });
+
+  it('summarizes the triggers', () => {
+    assert.equal(triggerSummary({}), 'none');
+    assert.equal(triggerSummary({ triggers: [] }), 'none');
+    assert.equal(triggerSummary({ triggers: [{ type: 'manual' }, { type: 'finding' }] }), 'manual · finding');
+    assert.equal(triggerSummary({ triggers: [{ type: 'file', extensions: ['.txt'], mime_types: ['text/plain'], tags: [] }] }), 'file: .txt, text/plain');
+    assert.equal(triggerSummary({ triggers: [{ type: 'file', extensions: ['.a', '.b', '.c', '.d'] }] }), 'file: .a, .b, .c, ...');
+    assert.equal(triggerSummary({ triggers: [{ type: 'file' }, null, 'x'] }), 'file');
+  });
+
+  it('names the state of an agent: broken before disabled before paused', () => {
+    assert.deepEqual(agentState(view()), { state: 'enabled', reason: null });
+    assert.deepEqual(agentState(view({}, { status: { enabled: false, paused_reason: 'x' } })), { state: 'disabled', reason: null });
+    assert.deepEqual(agentState(view({}, { status: { enabled: true, paused_reason: 'breaker' } })), { state: 'paused', reason: 'breaker' });
+    assert.deepEqual(agentState(view({ paused_reason: 'budget' }, { status: { enabled: true, paused_reason: null } })), { state: 'paused', reason: 'budget' });
+    assert.deepEqual(agentState(view({}, { problems: ['bad', 'worse'] })), { state: 'broken', reason: 'bad' });
+  });
+
+  it('shortens failures and spend', () => {
+    assert.equal(failuresShort(undefined), '-');
+    assert.equal(failuresShort({ window_hours: 24, ended: 0, failed: 0, failure_rate: null }), 'none');
+    assert.equal(failuresShort({ window_hours: 24, ended: 10, failed: 3, failure_rate: 0.3 }), '3 of 10');
+    assert.equal(spendShort(null), '-');
+    assert.equal(spendShort({ spent: 0.5, max_budget: 10, budget_duration: '30d', source: 'ledger', error: null }), '$0.50 of $10.00');
+    assert.equal(spendShort({ spent: 0.5, max_budget: null, budget_duration: null, source: 'ledger', error: null }), '$0.50 spent, no budget');
   });
 });

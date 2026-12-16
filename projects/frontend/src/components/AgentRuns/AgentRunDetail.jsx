@@ -33,7 +33,7 @@ const Field = ({ label, children }) => (
 );
 
 /** A block of text (a value, pretty-printed): a text node in a <pre>, so markup in it is shown, not run. @param {{ label: string, value: unknown }} props */
-const TextBlock = ({ label, value }) => (
+export const TextBlock = ({ label, value }) => (
   <section aria-label={label}>
     <h4 className="text-sm font-medium text-gray-500 dark:text-gray-400 mb-1">{label}</h4>
     <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-md border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 p-3 text-xs text-gray-800 dark:text-gray-200">
