@@ -105,7 +105,7 @@ APP_DB_ROLE = {"web-api": "WEB", "file-enrichment": "ENRICHMENT", "document-conv
                "decompiler-service": "DECOMPILER", "housekeeping": "HOUSEKEEPING", "agents": "AGENTS"}
 SECRET_APPS = {"web-api", "file-enrichment", "document-conversion", "titus-scanner", "dotnet-service",
                "decompiler-service", "alerting", "housekeeping", "agents"}
-STATE_APPS = {"file-enrichment", "document-conversion", "housekeeping", "agents"}
+STATE_APPS = {"file-enrichment", "document-conversion", "agents"}
 check("no shared Dapr secrets file any more",
       not [d for d in full if d["kind"] == "Secret" and d["metadata"]["name"] == "nemesis-dapr-secrets"])
 dapr_files = {d["metadata"]["name"][len("nemesis-dapr-secrets-"):]: json.loads(d["stringData"]["secrets.json"])

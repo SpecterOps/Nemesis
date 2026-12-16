@@ -2227,6 +2227,19 @@ CREATE TABLE IF NOT EXISTS project_expunge_runs (
     PRIMARY KEY (project_id, stage)
 );
 
+-- Housekeeping's cleanup runs, in one row: when the last one started, succeeded and failed (the kind of error only),
+-- and the age at which a success counts as stale (three CLEANUP_SCHEDULE intervals plus an hour). Housekeeping makes
+-- the row at startup, so a cleanup that never succeeds goes stale too. Its /metrics and /cleanup-status read it.
+CREATE TABLE IF NOT EXISTS housekeeping_status (
+    id BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (id),
+    first_seen_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_started_at TIMESTAMP WITH TIME ZONE,
+    last_succeeded_at TIMESTAMP WITH TIME ZONE,
+    last_failed_at TIMESTAMP WITH TIME ZONE,
+    last_error_class TEXT,
+    stale_after_seconds INTEGER NOT NULL CHECK (stale_after_seconds > 0)
+);
+
 -- The key each project's stored objects are encrypted with (S3 SSE-C, AES-256), wrapped with a key derived from
 -- NEMESIS_SECRETS_KEY (common/object_keys.py); only web-api unwraps it. Created with the project's first upload.
 -- Deleting the row is what makes the project's objects unreadable, wherever a copy of them is kept (crypto-erasure):
@@ -2527,6 +2540,7 @@ GRANT SELECT, UPDATE ON transforms TO nemesis_decompiler;
 GRANT SELECT, UPDATE ON projects TO nemesis_housekeeping;
 GRANT SELECT ON project_lifecycle, agent_definitions TO nemesis_housekeeping;
 GRANT SELECT, INSERT, UPDATE ON project_expunge_runs TO nemesis_housekeeping;
+GRANT SELECT, INSERT, UPDATE ON housekeeping_status TO nemesis_housekeeping;
 GRANT SELECT, DELETE, MAINTAIN ON agent_runs, agent_batches, findings, findings_triage_history, mcp_actions,
     yara_rules, enrichments, plaintext_content, files_feedback, files_view_history, workflows, container_processing,
     chromium.history, chromium.downloads, chromium.logins, chromium.cookies, chromium.chrome_keys,

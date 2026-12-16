@@ -349,7 +349,7 @@ The Dapr apps whose sidecars load the state store (component statestore, as neme
 the apps that run workflows, and agents, which keeps its LiteLLM keys there. Compose mounts it into the same sidecars.
 */}}
 {{- define "nemesis.daprStateStoreApps" -}}
-{{- $names := list "file-enrichment" "document-conversion" "housekeeping" -}}
+{{- $names := list "file-enrichment" "document-conversion" -}}
 {{- if .Values.llm.enabled }}{{ $names = append $names "agents" }}{{ end -}}
 {{- $names | toJson -}}
 {{- end }}

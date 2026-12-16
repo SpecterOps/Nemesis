@@ -112,6 +112,8 @@ _GLOBAL = (
     "agent_global_pause",
     "auth.deployment_alert_destinations",
     "symbol_stores",
+    # When housekeeping's cleanup last ran: no project's data
+    "housekeeping_status",
     # Dapr's own tables. dapr_state holds workflow state, which does contain project data: it is declared as a store
     # (STORES, workflow state), found by the project's ID in its keys.
     "dapr.dapr_state",

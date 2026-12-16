@@ -17,6 +17,10 @@ spec:
         {{- include "nemesis.selectorLabels" (dict "name" "housekeeping" "context" .) | nindent 8 }}
       annotations:
         {{- include "nemesis.daprAnnotations" (dict "appId" .Values.housekeeping.dapr.appId "appPort" "8000" "config" .Values.housekeeping.dapr.config "sidecarImage" .Values.dapr.sidecarImage "rdsCa" (include "nemesis.rds" .) "appTokenSecret" "nemesis-housekeeping-app-token") | nindent 8 }}
+        # Its cleanup's freshness (housekeeping_status), for the stalled-cleanup alert
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
+        prometheus.io/path: "/metrics"
     spec:
       {{- include "nemesis.podDns" $ | nindent 6 }}
       {{- with include "nemesis.awsPodSecurityContext" (dict "context" $ "name" "housekeeping") }}{{ . | nindent 6 }}{{- end }}

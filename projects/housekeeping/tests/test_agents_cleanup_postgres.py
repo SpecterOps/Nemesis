@@ -58,7 +58,8 @@ async def pool(monkeypatch):
             NOW - timedelta(days=1),
             NOW + timedelta(days=30),
         )
-    service = await asyncpg.create_pool(SERVICE_DSN, min_size=1, max_size=2)
+    # A run holds up to three at once: the cleanup lock, a project's lock and its work
+    service = await asyncpg.create_pool(SERVICE_DSN, min_size=1, max_size=4)
     monkeypatch.setattr(hk, "db_pool", service)
     yield Db(pool, project_id)
     await service.close()

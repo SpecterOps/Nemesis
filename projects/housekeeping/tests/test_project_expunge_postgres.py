@@ -87,15 +87,24 @@ async def pool(monkeypatch):
     storage.project_has_objects.return_value = False
     monkeypatch.setattr(hk, "invoke_expunge", lambda app_id, project_id, port: ExpungeResult())
     monkeypatch.setattr(hk, "_management", AsyncMock(return_value=NoQueues()))
-    monkeypatch.setattr(hk, "get_settings", lambda: SimpleNamespace(llm_enabled=False, dapr_http_port=3500))
+    settings = hk.get_settings().model_dump()  # the defaults, CLEANUP_SCHEDULE "*/5 * * * *" among them
+    monkeypatch.setattr(
+        hk, "get_settings", lambda: SimpleNamespace(**{**settings, "llm_enabled": False, "dapr_http_port": 3500})
+    )
     monkeypatch.setattr(hk, "OBJECT_SETTLE_SECONDS", 0)
-    service = await asyncpg.create_pool(SERVICE_DSN, min_size=1, max_size=2)
+    # A run holds up to three at once: the cleanup lock, a project's lock and its work
+    service = await asyncpg.create_pool(SERVICE_DSN, min_size=1, max_size=4)
     monkeypatch.setattr(hk, "db_pool", service)
     monkeypatch.setattr(hk, "storage", storage)
     monkeypatch.setattr(hk, "is_initialized", True)
     yield pool
     await service.close()
     await pool.close()
+
+
+async def clear_status(pool) -> None:
+    async with pool.acquire() as conn:
+        await conn.execute("DELETE FROM housekeeping_status")
 
 
 async def snapshot(pool) -> dict[str, tuple]:
@@ -218,3 +227,39 @@ async def test_all_mode_deletes_every_projects_data_and_keeps_the_projects(pool,
     await hk.run_cleanup_job(wipe_all=True)
     # The projects go on, with their keys (workflow state is the workflow owners' to clear)
     assert await snapshot(pool) == dict.fromkeys((DUE, EXTENDED, LIVE), ("active", 0, 0, 1, 1))
+
+
+@pytest.mark.asyncio
+async def test_a_run_while_another_replica_holds_the_cleanup_lock_skips_its_turn(pool):
+    await clear_status(pool)
+    before = await snapshot(pool)
+    async with pool.acquire() as other_replica:
+        assert await other_replica.fetchval("SELECT pg_try_advisory_lock($1, $2)", *hk.CLEANUP_LOCK)
+        try:
+            await hk.run_cleanup_job()
+        finally:
+            await other_replica.execute("SELECT pg_advisory_unlock($1, $2)", *hk.CLEANUP_LOCK)
+    assert await snapshot(pool) == before  # DUE is still there
+    async with pool.acquire() as conn:
+        assert await conn.fetchval("SELECT count(*) FROM housekeeping_status") == 0
+
+
+@pytest.mark.asyncio
+async def test_a_run_records_its_success_and_the_status_reads_fresh(pool):
+    await clear_status(pool)
+    await hk.note_run("registered")
+    await hk.run_cleanup_job()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow("SELECT * FROM housekeeping_status")
+        # The lock is free again for the next run, whichever replica it is
+        assert await conn.fetchval("SELECT pg_try_advisory_lock($1, $2)", *hk.CLEANUP_LOCK)
+        await conn.execute("SELECT pg_advisory_unlock($1, $2)", *hk.CLEANUP_LOCK)
+    assert row["last_succeeded_at"] >= row["last_started_at"] >= row["first_seen_at"]
+    assert row["stale_after_seconds"] == int(hk.stale_after("*/5 * * * *").total_seconds())
+    status = await hk.cleanup_status()
+    assert status["stale"] is False and status["age_seconds"] < 60
+
+    # Its last success long ago: stale, as the alert and verify.sh see it
+    async with pool.acquire() as conn:
+        await conn.execute("UPDATE housekeeping_status SET last_succeeded_at = now() - interval '1 day'")
+    assert (await hk.cleanup_status())["stale"] is True

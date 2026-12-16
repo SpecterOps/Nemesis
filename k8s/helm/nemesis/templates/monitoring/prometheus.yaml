@@ -8,10 +8,16 @@ metadata:
   labels:
     {{- include "nemesis.labels" . | nindent 4 }}
 data:
+  # The alert rules, shared with Compose (infra/prometheus/alerts.yml)
+  alerts.yml: |-
+{{ .Files.Get "files/prometheus-alerts.yml" | indent 4 }}
   prometheus.yml: |
     global:
       scrape_interval: 15s
       evaluation_interval: 15s
+
+    rule_files:
+      - alerts.yml
 
     scrape_configs:
       - job_name: "prometheus"
@@ -106,7 +112,8 @@ data:
           - source_labels: [__meta_kubernetes_pod_name]
             target_label: pod
 
-      # App metrics from pods annotated prometheus.io/scrape=true (file-enrichment: DB pool gauges)
+      # App metrics from pods annotated prometheus.io/scrape=true (file-enrichment: DB pool gauges; housekeeping: its
+      # cleanup's freshness)
       - job_name: "nemesis-apps"
         kubernetes_sd_configs:
           - role: pod

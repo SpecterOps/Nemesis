@@ -159,8 +159,7 @@ for component in ("nemesis-secret-store", "statestore"):
 check("nemesis-secret-store keeps every other Dapr app",
       set(find(default, "Component", "nemesis-secret-store")["scopes"]) == dapr_apps - {"gotenberg"})
 check("statestore is loaded only by the apps that run workflows or keep state (as in Compose)",
-      set(find(default, "Component", "statestore")["scopes"]) == {"file-enrichment", "document-conversion", "housekeeping",
-                                                                  "agents"})
+      set(find(default, "Component", "statestore")["scopes"]) == {"file-enrichment", "document-conversion", "agents"})
 
 # --- The operations tools behind the operations sign-in (web-api decides; forwardAuth) ---
 
@@ -418,6 +417,23 @@ check("each alloy pod's own metrics are scraped",
       jobs["alloy"]["metrics_path"] == "/metrics" and jobs["alloy"]["kubernetes_sd_configs"][0]["role"] == "pod"
       and {"source_labels": ["__meta_kubernetes_pod_label_app_kubernetes_io_name", "__meta_kubernetes_pod_container_port_name"],
            "regex": "alloy;http-metrics", "action": "keep"} in jobs["alloy"]["relabel_configs"])
+# --- the stalled-cleanup alert: the rules (Compose's own copy), housekeeping scraped through its pod annotations ---
+prom_data = find(default, "ConfigMap", "prometheus-config")["data"]
+check("prometheus loads the alert rules, identical to Compose's",
+      prom_cfg.get("rule_files") == ["alerts.yml"]
+      and prom_data["alerts.yml"] == (repo / "infra/prometheus/alerts.yml").read_text().rstrip("\n"))
+check("the alert rules cover a stalled and an unreadable cleanup",
+      {r["alert"] for g in yaml.safe_load(prom_data["alerts.yml"])["groups"] for r in g["rules"]}
+      >= {"NemesisCleanupStalled", "NemesisCleanupStatusMissing"})
+hk_ann = find(default, "Deployment", "housekeeping")["spec"]["template"]["metadata"]["annotations"]
+check("housekeeping is scraped on its app port",
+      (hk_ann.get("prometheus.io/scrape"), hk_ann.get("prometheus.io/port"), hk_ann.get("prometheus.io/path"))
+      == ("true", "8000", "/metrics"))
+hk_policy = find(default, "NetworkPolicy", "allow-housekeeping")
+check("only prometheus may reach housekeeping's app port",
+      hk_policy is not None and [
+          (r["from"][0]["podSelector"]["matchLabels"]["app.kubernetes.io/name"], [p["port"] for p in r["ports"]])
+          for r in hk_policy["spec"]["ingress"]] == [("prometheus", [8000])])
 check("hasura's auth hook is web-api on its port",
       container_env(find(default, "Deployment", "hasura"), "hasura")["HASURA_GRAPHQL_AUTH_HOOK"]["value"] == "http://web-api:8000/auth/hasura")
 

@@ -10,6 +10,5 @@ metadata:
 scopes:
   - file-enrichment
   - document-conversion
-  - housekeeping
 spec:
   rules: []

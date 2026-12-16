@@ -117,6 +117,33 @@ check_health_endpoints() {
     echo ""
 }
 
+check_cleanup() {
+    echo "=== Housekeeping Cleanup ==="
+
+    # housekeeping has no Service (callers reach it through Dapr): forward to its Deployment
+    local pf_pid="" status
+    kubectl port-forward deploy/housekeeping 18001:8000 -n "$NAMESPACE" &>/dev/null &
+    pf_pid=$!
+    sleep 3
+
+    if status=$(curl -s --fail-with-body --max-time 5 "http://localhost:18001/cleanup-status"); then
+        # Fresh until its last success (or, before any, housekeeping's first start) is older than stale_after_seconds
+        if python3 -c 'import json,sys; sys.exit(1 if json.load(sys.stdin)["stale"] else 0)' <<<"$status"; then
+            pass "cleanup is running on schedule"
+        else
+            fail "cleanup has stalled (housekeeping's /cleanup-status): $status"
+        fi
+    elif [[ -n "$status" ]]; then
+        fail "housekeeping can't read its cleanup status: $status"
+    else
+        warn_ "housekeeping /cleanup-status not reachable (may need more startup time)"
+    fi
+
+    kill "$pf_pid" 2>/dev/null || true
+    wait "$pf_pid" 2>/dev/null || true
+    echo ""
+}
+
 check_mounted_containers() {
     echo "=== Mounted Containers (EFS) ==="
     local pvc_status
@@ -176,6 +203,7 @@ main() {
     check_mounted_containers
     check_ingress
     check_health_endpoints
+    check_cleanup
 
     echo "============================================"
     echo -e "  Results: ${GREEN}$PASS passed${NC}, ${RED}$FAIL failed${NC}, ${YELLOW}$WARN warnings${NC}"

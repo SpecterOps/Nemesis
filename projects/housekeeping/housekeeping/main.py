@@ -25,7 +25,9 @@ from common.project_expunge import (
 from common.rabbitmq import ManagementError, RabbitMQManagement, get_rabbitmq_auth_header
 from common.storage import StorageS3
 from fastapi import Depends, FastAPI
+from fastapi.responses import JSONResponse, PlainTextResponse
 from housekeeping.settings import Settings, get_settings
+from prometheus_client import Gauge, generate_latest
 from pydantic import BaseModel
 
 logger = get_logger(__name__)
@@ -78,6 +80,14 @@ background_tasks = set()
 db_pool = None
 # One cleanup at a time: the scheduled run and a triggered one must not expunge the same project concurrently
 _cleanup_lock = asyncio.Lock()
+# ...and one across every replica (and the overlap of a rolling update): a session advisory lock. Its key is two
+# integers, so it can't be taken for one of the per-project locks (_lock_key, a single bigint)
+CLEANUP_LOCK = (0x4E454D, 1)
+# How often a wipe that found a run in progress tries again (a wipe waits; a scheduled run skips its turn)
+CLEANUP_LOCK_RETRY_SECONDS = 5
+# Cleanup counts as stalled once its last success is older than three schedule intervals plus this: a run that
+# expunges a large project takes a while, and a run skipped while another holds the lock is not a failure
+STALE_GRACE = timedelta(hours=1)
 
 
 class StepIncomplete(Exception):
@@ -719,9 +729,83 @@ async def wipe_everything() -> None:
     logger.info("Swept stored objects", deleted=swept, failed=sweep_failed)
 
 
+def stale_after(schedule: str, now: datetime | None = None) -> timedelta:
+    """How old the last successful cleanup may get under SCHEDULE (crontab) before cleanup counts as stalled: three
+    of its longest intervals, plus STALE_GRACE."""
+    trigger = CronTrigger.from_crontab(schedule, timezone=UTC)
+    fire = trigger.get_next_fire_time(None, now or datetime.now(UTC))
+    times = [fire]
+    for _ in range(4):
+        fire = trigger.get_next_fire_time(fire, fire)
+        if fire is None:
+            break
+        times.append(fire)
+    interval = max((b - a for a, b in zip(times, times[1:], strict=False)), default=timedelta(days=1))
+    return 3 * interval + STALE_GRACE
+
+
+# The columns note_run sets for each event: when it happened, and for a failure the kind of error (never its message:
+# it could carry data)
+_RUN_EVENTS = {
+    # At startup: the row exists from then on, so a cleanup that never succeeds is seen as stalled too
+    "registered": (),
+    "started": ("last_started_at",),
+    "succeeded": ("last_succeeded_at",),
+    "failed": ("last_failed_at", "last_error_class"),
+}
+
+
+async def note_run(event: str, error_class: str | None = None) -> None:
+    """Record in housekeeping_status that a cleanup run started, succeeded or failed (EVENT), with how old a success
+    may get (stale_after_seconds) for whoever checks it. A failure to record is only logged: it must not stop the
+    cleanup."""
+    columns = ("stale_after_seconds", *_RUN_EVENTS[event])
+    values = ["$1", "now()", "$2"][: len(columns)]
+    updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in columns)
+    try:
+        seconds = int(stale_after(get_settings().cleanup_schedule).total_seconds())
+        args = (seconds, error_class) if event == "failed" else (seconds,)
+        pool = await get_db_pool()
+        async with pool.acquire() as conn:
+            await conn.execute(
+                f"INSERT INTO housekeeping_status (id, {', '.join(columns)}) "  # noqa: S608 (constants)
+                f"VALUES (TRUE, {', '.join(values)}) ON CONFLICT (id) DO UPDATE SET {updates}",
+                *args,
+            )
+    except Exception:
+        logger.warning("Could not record the cleanup run", run_event=event)
+
+
+async def cleanup_status() -> dict:
+    """The freshness of cleanup, from housekeeping_status: the age of its last success (or, before any, of the row,
+    made at startup), the age at which it counts as stalled, and the last run's times. Raises when the database can't
+    be read; LookupError when housekeeping has never started against this database."""
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT first_seen_at, last_started_at, last_succeeded_at, last_failed_at, last_error_class,"
+            " stale_after_seconds, now() AS now FROM housekeeping_status WHERE id"
+        )
+    if row is None:
+        raise LookupError("housekeeping_status has no row")
+    age = (row["now"] - (row["last_succeeded_at"] or row["first_seen_at"])).total_seconds()
+    return {
+        "last_started_at": row["last_started_at"],
+        "last_succeeded_at": row["last_succeeded_at"],
+        "last_failed_at": row["last_failed_at"],
+        "last_error_class": row["last_error_class"],
+        "age_seconds": max(age, 0.0),
+        "stale_after_seconds": row["stale_after_seconds"],
+        "stale": age > row["stale_after_seconds"],
+    }
+
+
 async def run_cleanup_job(wipe_all: bool = False):
     """
     Expunge the projects whose retention has run out, and carry on with any expunge already started.
+
+    One run at a time across every replica (CLEANUP_LOCK): a scheduled run that finds another in progress skips its
+    turn; a wipe waits for it. Each run's start, success or failure is recorded in housekeeping_status.
 
     Args:
         wipe_all: Delete every project's data instead, whatever its dates.
@@ -734,19 +818,40 @@ async def run_cleanup_job(wipe_all: bool = False):
 
     async with _cleanup_lock:
         try:
-            if wipe_all:
-                await wipe_everything()
-            else:
-                await claim_due_projects()
-                for state, stage in (("expunging_raw", "raw"), ("expunging_retained", "retained")):
-                    for record in await get_projects_in_state(state):
-                        await expunge_project(record["id"], stage)
-                await trim_agent_records()
-
-            logger.info("Cleanup completed!")
-
+            pool = await get_db_pool()
+            # Held for the whole run: with a project's lock (expunge_project) and the work itself, a run holds up to
+            # three of the pool's connections at once
+            async with pool.acquire() as lock_conn:
+                while not await lock_conn.fetchval("SELECT pg_try_advisory_lock($1, $2)", *CLEANUP_LOCK):
+                    if not wipe_all:
+                        logger.info("Cleanup skipped: another housekeeping run is in progress")
+                        return
+                    await asyncio.sleep(CLEANUP_LOCK_RETRY_SECONDS)
+                try:
+                    await _run_cleanup(wipe_all)
+                finally:
+                    await lock_conn.execute("SELECT pg_advisory_unlock($1, $2)", *CLEANUP_LOCK)
         except Exception:
             logger.exception(message="Error running cleanup job")
+
+
+async def _run_cleanup(wipe_all: bool) -> None:
+    await note_run("started")
+    try:
+        if wipe_all:
+            await wipe_everything()
+        else:
+            await claim_due_projects()
+            for state, stage in (("expunging_raw", "raw"), ("expunging_retained", "retained")):
+                for record in await get_projects_in_state(state):
+                    await expunge_project(record["id"], stage)
+            await trim_agent_records()
+    except Exception as e:
+        logger.exception(message="Error running cleanup job")
+        await note_run("failed", type(e).__name__)
+        return
+    await note_run("succeeded")
+    logger.info("Cleanup completed!")
 
 
 async def set_dead_letter_ttl() -> None:
@@ -777,6 +882,7 @@ async def lifespan(app: FastAPI):
         logger.info("Database connection pool initialized", min_size=2, max_size=10)
 
         storage = StorageS3()
+        await note_run("registered")
 
         cron_schedule = get_settings().cleanup_schedule  # CLEANUP_SCHEDULE (validated at startup)
 
@@ -854,6 +960,41 @@ async def root():
         "status": "operational",
         "description": "Service that expunges the data of projects whose retention has ended",
     }
+
+
+CLEANUP_AGE = Gauge(
+    "nemesis_housekeeping_cleanup_age_seconds",
+    "Seconds since cleanup last succeeded (before any success: since housekeeping first started)",
+)
+CLEANUP_STALE_AFTER = Gauge(
+    "nemesis_housekeeping_cleanup_stale_after_seconds",
+    "The age at which cleanup counts as stalled: three schedule intervals plus an hour",
+)
+
+
+@app.get("/metrics")
+async def metrics():
+    """Prometheus metrics. The cleanup gauges are read from the database at each scrape, so every replica reports the
+    same and a restart loses nothing. 503 when they can't be read, so the scrape fails rather than report old values."""
+    try:
+        status = await cleanup_status()
+    except Exception:
+        logger.warning("Could not read the cleanup status for metrics")
+        return PlainTextResponse("cleanup status unavailable\n", status_code=503)
+    CLEANUP_AGE.set(status["age_seconds"])
+    CLEANUP_STALE_AFTER.set(status["stale_after_seconds"])
+    return PlainTextResponse(generate_latest(), media_type="text/plain; version=0.0.4; charset=utf-8")
+
+
+@app.get("/cleanup-status")
+async def get_cleanup_status():
+    """Whether cleanup is running on schedule (k8s/scripts/verify.sh): `stale` once its last success is older than
+    `stale_after_seconds`. 503 when the status can't be read."""
+    try:
+        return await cleanup_status()
+    except Exception:
+        logger.warning("Could not read the cleanup status")
+        return JSONResponse({"detail": "cleanup status unavailable"}, status_code=503)
 
 
 # Only housekeeping's own sidecar (its app token, APP_API_TOKEN), which admits web-api alone: a container that reaches

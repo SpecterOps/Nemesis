@@ -43,7 +43,7 @@ SIDECAR_LOGINS = {
     "agents-dapr": ("nemesis_agents", "NEMESIS_AGENTS_DB_PASSWORD"),
 }
 # The sidecars that load the state store (as nemesis_dapr)
-STATE_SIDECARS = {"file-enrichment-dapr", "document-conversion-dapr", "housekeeping-dapr", "agents-dapr"}
+STATE_SIDECARS = {"file-enrichment-dapr", "document-conversion-dapr", "agents-dapr"}
 # The database passwords each service may hold, every other service none
 ALLOWED_PASSWORDS = {
     "postgres": DB_PASSWORDS | {"POSTGRES_PASSWORD"},

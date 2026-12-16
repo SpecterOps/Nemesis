@@ -233,7 +233,7 @@ LLM_ROLES = ["agents", "litellm", "phoenix"]
 DB_APPS = {"web-api": "nemesis_web", "file-enrichment": "nemesis_enrichment", "document-conversion": "nemesis_conversion",
            "decompiler-service": "nemesis_decompiler", "housekeeping": "nemesis_housekeeping"}
 # The Dapr apps whose sidecars load the state store (as nemesis_dapr), as in Compose
-STATE_APPS = {"file-enrichment", "document-conversion", "housekeeping"}
+STATE_APPS = {"file-enrichment", "document-conversion"}
 
 
 def role_annotations(objs):
@@ -537,7 +537,7 @@ WANT_DB_USERS = {
     "TitusScannerRole": set(),
     "DotnetServiceRole": set(),
     "DecompilerServiceRole": {"nemesis_decompiler"},
-    "HousekeepingRole": {"nemesis_housekeeping", "nemesis_dapr"},
+    "HousekeepingRole": {"nemesis_housekeeping"},
     "AlertingRole": {"nemesis_alerting"},
     "AgentsRole": {"nemesis_agents", "nemesis_api", "nemesis_dapr"},
     "HasuraRole": {"nemesis_hasura"},
@@ -580,8 +580,8 @@ for role, (app, user) in CHART_USER.items():
 store_ids = set(find(all_objs, "Component", "statestore")["scopes"])
 dapr_roles = {r for r, users in WANT_DB_USERS.items() if "nemesis_dapr" in users}
 check("cfn/chart: exactly the roles of the state store's sidecars may connect as nemesis_dapr",
-      dapr_roles == {"FileEnrichmentRole", "DocumentConversionRole", "HousekeepingRole", "AgentsRole"}
-      and store_ids == {"file-enrichment", "document-conversion", "housekeeping", "agents"})
+      dapr_roles == {"FileEnrichmentRole", "DocumentConversionRole", "AgentsRole"}
+      and store_ids == {"file-enrichment", "document-conversion", "agents"})
 
 if failures:
     print(f"{failures} check(s) failed")

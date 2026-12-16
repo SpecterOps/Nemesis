@@ -761,3 +761,155 @@ async def test_spend_failure_returns_false(conn):
     conn.fail_on = "FROM agent_definitions"
     assert await hk.trim_agent_spend() is False
     assert not conn.sql("DELETE FROM agent_spend")  # nothing deleted without knowing the budgets
+
+
+# --- one run at a time, and its record ---
+
+GLOBAL_LOCK = "pg_try_advisory_lock($1, $2)"
+
+
+@pytest.fixture
+def schedule():
+    """The default CLEANUP_SCHEDULE, which the thresholds below assume."""
+    assert hk.get_settings().cleanup_schedule == "*/5 * * * *"
+
+
+def status_writes(conn):
+    return [(sql, args) for sql, args in conn.executed if "INSERT INTO housekeeping_status" in sql]
+
+
+@pytest.mark.parametrize(
+    ("schedule_", "stale"),
+    [
+        ("*/5 * * * *", timedelta(minutes=15) + hk.STALE_GRACE),
+        ("0 3 * * *", timedelta(days=3) + hk.STALE_GRACE),
+        # Twice a day, unevenly: the longest gap (17:00 to 09:00) counts
+        ("0 9,17 * * *", timedelta(hours=48) + hk.STALE_GRACE),
+    ],
+)
+def test_cleanup_goes_stale_after_three_of_its_longest_intervals_and_the_grace(schedule_, stale):
+    assert hk.stale_after(schedule_, datetime(2026, 6, 1, 12, tzinfo=UTC)) == stale
+
+
+@pytest.mark.asyncio
+async def test_a_run_takes_the_global_lock_records_its_start_and_success_and_releases_it(conn, storage, schedule):
+    await hk.run_cleanup_job()
+    assert conn.sql(GLOBAL_LOCK)
+    writes = status_writes(conn)
+    assert ["last_started_at" in w[0] for w in writes] == [True, False]
+    assert "last_succeeded_at = EXCLUDED.last_succeeded_at" in writes[1][0]
+    assert writes[1][1] == (int((timedelta(minutes=15) + hk.STALE_GRACE).total_seconds()),)
+    assert conn.sql("pg_advisory_unlock($1, $2)")
+
+
+@pytest.mark.asyncio
+async def test_a_scheduled_run_skips_its_turn_while_another_replica_holds_the_lock(conn, storage, monkeypatch):
+    conn.fetchval_results = {GLOBAL_LOCK: False, "pg_try_advisory_lock": True}
+    claim = AsyncMock()
+    monkeypatch.setattr(hk, "claim_due_projects", claim)
+    await hk.run_cleanup_job()
+    claim.assert_not_called()
+    assert not status_writes(conn)  # a skipped turn is neither a success nor a failure
+    assert not conn.sql("pg_advisory_unlock($1, $2)")  # it never held the lock
+
+
+@pytest.mark.asyncio
+async def test_a_wipe_waits_for_the_run_in_progress_instead_of_skipping(conn, storage, schedule, monkeypatch):
+    answers = iter([False, False, True])
+    plain = conn.fetchval
+
+    async def fetchval(sql, *args):
+        if GLOBAL_LOCK in sql:
+            conn._record(sql, args)
+            return next(answers)
+        return await plain(sql, *args)
+
+    monkeypatch.setattr(conn, "fetchval", fetchval)
+    monkeypatch.setattr(hk, "CLEANUP_LOCK_RETRY_SECONDS", 0)
+    await hk.run_cleanup_job(wipe_all=True)
+    assert len(conn.sql(GLOBAL_LOCK)) == 3
+    storage.delete_objects_modified_before.assert_awaited_once()
+    assert "last_succeeded_at" in status_writes(conn)[-1][0]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_run_records_the_kind_of_error_and_still_releases_the_lock(conn, storage, schedule):
+    conn.fail_on = "UPDATE projects"
+    await hk.run_cleanup_job()
+    sql, args = status_writes(conn)[-1]
+    assert "last_failed_at = EXCLUDED.last_failed_at, last_error_class = EXCLUDED.last_error_class" in sql
+    assert args[1] == "RuntimeError"  # the class, never the message
+    assert not any("last_succeeded_at" in s for s, _ in status_writes(conn))
+    assert conn.sql("pg_advisory_unlock($1, $2)")
+
+
+@pytest.mark.asyncio
+async def test_a_status_that_cant_be_written_does_not_stop_the_cleanup(conn, storage, schedule, monkeypatch):
+    conn.fail_on = "housekeeping_status"
+    warned = []
+    monkeypatch.setattr(hk.logger, "warning", lambda *a, **k: warned.append(k.get("run_event")))
+    await hk.run_cleanup_job(wipe_all=True)
+    storage.delete_objects_modified_before.assert_awaited_once()
+    assert warned == ["started", "succeeded"]
+
+
+@pytest.mark.asyncio
+async def test_registering_at_startup_sets_only_the_threshold(conn, schedule):
+    await hk.note_run("registered")
+    ((sql, args),) = status_writes(conn)
+    assert "VALUES (TRUE, $1) ON CONFLICT (id) DO UPDATE SET stale_after_seconds = EXCLUDED.stale_after_seconds" in sql
+    assert len(args) == 1
+
+
+def _status_row(succeeded_ago, stale_after=600, first_seen_ago=10_000):
+    now = datetime(2026, 6, 1, 12, tzinfo=UTC)
+    return {
+        "first_seen_at": now - timedelta(seconds=first_seen_ago),
+        "last_started_at": now,
+        "last_succeeded_at": None if succeeded_ago is None else now - timedelta(seconds=succeeded_ago),
+        "last_failed_at": None,
+        "last_error_class": None,
+        "stale_after_seconds": stale_after,
+        "now": now,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("row", "age", "stale"),
+    [
+        (_status_row(succeeded_ago=60), 60, False),
+        (_status_row(succeeded_ago=601), 601, True),
+        # Never succeeded: counted from housekeeping's first start
+        (_status_row(succeeded_ago=None, first_seen_ago=300), 300, False),
+        (_status_row(succeeded_ago=None, first_seen_ago=900), 900, True),
+    ],
+)
+async def test_cleanup_status_is_stale_once_the_last_success_is_older_than_the_threshold(conn, row, age, stale):
+    conn.fetchrow_result = row
+    status = await hk.cleanup_status()
+    assert (status["age_seconds"], status["stale"]) == (age, stale)
+
+
+@pytest.mark.asyncio
+async def test_cleanup_status_without_a_row_is_an_error(conn):
+    conn.fetchrow_result = None
+    with pytest.raises(LookupError):
+        await hk.cleanup_status()
+
+
+@pytest.mark.asyncio
+async def test_metrics_report_the_age_and_the_threshold(conn):
+    conn.fetchrow_result = _status_row(succeeded_ago=120, stale_after=4500)
+    response = await hk.metrics()
+    body = response.body.decode()
+    assert response.status_code == 200
+    assert "nemesis_housekeeping_cleanup_age_seconds 120.0" in body
+    assert "nemesis_housekeeping_cleanup_stale_after_seconds 4500.0" in body
+
+
+@pytest.mark.asyncio
+async def test_metrics_and_status_fail_rather_than_report_old_values_when_the_database_cant_be_read(conn):
+    conn.fail_on = "housekeeping_status"
+    assert (await hk.metrics()).status_code == 503
+    assert (await hk.get_cleanup_status()).status_code == 503

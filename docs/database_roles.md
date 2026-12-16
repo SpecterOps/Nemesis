@@ -31,7 +31,7 @@ when a database initialised either way grants a role more or less than they say.
 | `nemesis_hasura` | Hasura (its data source and its metadata) | enrichment |
 | `nemesis_litellm` | LiteLLM; owns the `litellm` database | litellm |
 | `nemesis_phoenix` | Phoenix; owns the `phoenix` database | phoenix |
-| `nemesis_dapr` | every Dapr sidecar's state store; owns the schema `dapr` | enrichment |
+| `nemesis_dapr` | the Dapr state store, loaded by the sidecars of file-enrichment, document-conversion and agents; owns the schema `dapr` | enrichment |
 | `nemesis_exporter` | postgres-exporter (bundled only), a member of `pg_monitor` | enrichment |
 | `nemesis_pgbouncer` | PgBouncer's `auth_user` (bundled only) | enrichment |
 
@@ -51,6 +51,7 @@ any privilege on a table or view. `nemesis_alerting` has none at all: it calls f
 | public.project_lifecycle | r | r |  |  |  | r |  |  |
 | public.project_expunge_runs | r |  |  |  |  | raw |  |  |
 | public.project_keys | ra |  |  |  |  | rd |  |  |
+| public.housekeeping_status |  |  |  |  |  | raw |  |  |
 | public.files |  | rawd | raw |  |  | rdm | r | r |
 | public.files_enriched |  | rawd | raw | r | r | rdm | r | rw* |
 | public.enrichments |  | rawd | raw |  | r | rdm |  | r |
@@ -301,6 +302,7 @@ It also:
 
 - claims a project for expunging (`UPDATE` on `projects`);
 - records each stage in `project_expunge_runs`;
+- records each cleanup run in `housekeeping_status`, for the stalled-cleanup check;
 - deletes an expunged project's workflow state from `dapr.dapr_state`;
 - trims old agent runs, batches and spend;
 - clears the content of decided MCP actions (`UPDATE` on `mcp_actions`).

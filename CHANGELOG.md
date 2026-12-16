@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Prometheus alerts when housekeeping's cleanup has stalled or its status can't be read (`infra/prometheus/alerts.yml`); housekeeping serves the cleanup's freshness at `/metrics` and `/cleanup-status`, and `k8s/scripts/verify.sh` checks it
 - CLI is a pip package, `specterops-nemesis` (Python 3.13+), with one `nemesis` command
 - `nemesis start/stop/clean/status/logs` replace `tools/nemesis-ctl.sh`, with `--wait` and CPU-sized file-enrichment replicas
 - `start`, `stop` and `clean` (CLI and `nemesis-ctl.sh`) take service names to act on only those and their Dapr sidecars, e.g. `start prod --build frontend`
@@ -92,6 +93,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- housekeeping's Dapr sidecar no longer loads the state store or the workflow access policy (it runs no workflows); on EKS its IAM role can no longer connect as `nemesis_dapr`
+- One cleanup runs at a time across housekeeping replicas and rolling updates; a wipe waits for a run in progress
 - The Dashboard is every user's landing page: it always shows the active project's phase and dates, and each other part (files, findings, workflows, queues) only with its permission, and the MCP Actions entry in the navigation counts the actions waiting; `GET /api/reports/dashboard-stats` answers with `files:List` or `findings:List`
 - The default token limit of one agent run is 300,000 (`AGENT_MAX_TOTAL_TOKENS`, was 1,000,000); set it in `[llm] agent_max_total_tokens` or per agent with `limits.max_total_tokens`
 - The web interface explains errors in plain words, with the underlying error under **Details**, and logs them to the browser console; web-api logs failed AI and decompiler requests. A failed download, AI action or decompilation can be dismissed

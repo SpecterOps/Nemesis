@@ -520,7 +520,6 @@ Resources:
                 Action: rds-db:connect
                 Resource:
                   - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_housekeeping"
-                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_dapr"
 
   # alerting: No files; its own database user
   AlertingRole:
