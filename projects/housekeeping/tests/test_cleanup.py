@@ -797,8 +797,11 @@ async def test_a_run_takes_the_global_lock_records_its_start_and_success_and_rel
     assert conn.sql(GLOBAL_LOCK)
     writes = status_writes(conn)
     assert ["last_started_at" in w[0] for w in writes] == [True, False]
-    assert "last_succeeded_at = EXCLUDED.last_succeeded_at" in writes[1][0]
-    assert writes[1][1] == (int((timedelta(minutes=15) + hk.STALE_GRACE).total_seconds()),)
+    assert (
+        "VALUES (TRUE, now()) ON CONFLICT (id) DO UPDATE SET last_succeeded_at = EXCLUDED.last_succeeded_at"
+        in (writes[1][0])
+    )
+    assert writes[1][1] == ()
     assert conn.sql("pg_advisory_unlock($1, $2)")
 
 
@@ -838,7 +841,7 @@ async def test_a_failed_run_records_the_kind_of_error_and_still_releases_the_loc
     await hk.run_cleanup_job()
     sql, args = status_writes(conn)[-1]
     assert "last_failed_at = EXCLUDED.last_failed_at, last_error_class = EXCLUDED.last_error_class" in sql
-    assert args[1] == "RuntimeError"  # the class, never the message
+    assert args == ("RuntimeError",)  # the class, never the message
     assert not any("last_succeeded_at" in s for s, _ in status_writes(conn))
     assert conn.sql("pg_advisory_unlock($1, $2)")
 
@@ -854,14 +857,18 @@ async def test_a_status_that_cant_be_written_does_not_stop_the_cleanup(conn, sto
 
 
 @pytest.mark.asyncio
-async def test_registering_at_startup_sets_only_the_threshold(conn, schedule):
+async def test_registering_at_startup_makes_the_row_and_leaves_one_already_there(conn):
     await hk.note_run("registered")
     ((sql, args),) = status_writes(conn)
-    assert "VALUES (TRUE, $1) ON CONFLICT (id) DO UPDATE SET stale_after_seconds = EXCLUDED.stale_after_seconds" in sql
-    assert len(args) == 1
+    assert "INSERT INTO housekeeping_status (id) VALUES (TRUE) ON CONFLICT (id) DO NOTHING" in sql
+    assert args == ()
 
 
-def _status_row(succeeded_ago, stale_after=600, first_seen_ago=10_000):
+# The default schedule's threshold (*/5: three intervals plus the grace)
+DEFAULT_STALE = 4500
+
+
+def _status_row(succeeded_ago, first_seen_ago=100_000):
     now = datetime(2026, 6, 1, 12, tzinfo=UTC)
     return {
         "first_seen_at": now - timedelta(seconds=first_seen_ago),
@@ -869,7 +876,6 @@ def _status_row(succeeded_ago, stale_after=600, first_seen_ago=10_000):
         "last_succeeded_at": None if succeeded_ago is None else now - timedelta(seconds=succeeded_ago),
         "last_failed_at": None,
         "last_error_class": None,
-        "stale_after_seconds": stale_after,
         "now": now,
     }
 
@@ -879,16 +885,32 @@ def _status_row(succeeded_ago, stale_after=600, first_seen_ago=10_000):
     ("row", "age", "stale"),
     [
         (_status_row(succeeded_ago=60), 60, False),
-        (_status_row(succeeded_ago=601), 601, True),
+        (_status_row(succeeded_ago=DEFAULT_STALE), DEFAULT_STALE, False),
+        (_status_row(succeeded_ago=DEFAULT_STALE + 1), DEFAULT_STALE + 1, True),
         # Never succeeded: counted from housekeeping's first start
         (_status_row(succeeded_ago=None, first_seen_ago=300), 300, False),
-        (_status_row(succeeded_ago=None, first_seen_ago=900), 900, True),
+        (_status_row(succeeded_ago=None, first_seen_ago=DEFAULT_STALE + 1), DEFAULT_STALE + 1, True),
     ],
 )
-async def test_cleanup_status_is_stale_once_the_last_success_is_older_than_the_threshold(conn, row, age, stale):
+async def test_cleanup_status_is_stale_once_the_last_success_is_older_than_the_threshold(
+    conn, schedule, row, age, stale
+):
     conn.fetchrow_result = row
     status = await hk.cleanup_status()
     assert (status["age_seconds"], status["stale"]) == (age, stale)
+    assert status["stale_after_seconds"] == DEFAULT_STALE
+
+
+@pytest.mark.asyncio
+async def test_each_replica_judges_staleness_by_its_own_schedule(conn, monkeypatch):
+    """The threshold isn't stored: a replica on a daily schedule doesn't call a 2-hour-old success stale because
+    another replica runs every five minutes, nor the other way round."""
+    daily = hk.get_settings().model_copy(update={"cleanup_schedule": "0 3 * * *"})
+    monkeypatch.setattr(hk, "get_settings", lambda: daily)
+    conn.fetchrow_result = _status_row(succeeded_ago=2 * 3600)
+    status = await hk.cleanup_status()
+    assert status["stale_after_seconds"] == int((timedelta(days=3) + hk.STALE_GRACE).total_seconds())
+    assert status["stale"] is False
 
 
 @pytest.mark.asyncio
@@ -899,8 +921,8 @@ async def test_cleanup_status_without_a_row_is_an_error(conn):
 
 
 @pytest.mark.asyncio
-async def test_metrics_report_the_age_and_the_threshold(conn):
-    conn.fetchrow_result = _status_row(succeeded_ago=120, stale_after=4500)
+async def test_metrics_report_the_age_and_the_threshold(conn, schedule):
+    conn.fetchrow_result = _status_row(succeeded_ago=120)
     response = await hk.metrics()
     body = response.body.decode()
     assert response.status_code == 200

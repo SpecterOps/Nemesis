@@ -434,6 +434,26 @@ check("only prometheus may reach housekeeping's app port",
       hk_policy is not None and [
           (r["from"][0]["podSelector"]["matchLabels"]["app.kubernetes.io/name"], [p["port"] for p in r["ports"]])
           for r in hk_policy["spec"]["ingress"]] == [("prometheus", [8000])])
+# Its cleanup locks are session advisory locks: PgBouncer's transaction pooling would take and release them on
+# different server connections, so housekeeping alone connects to PostgreSQL directly
+hk_spec = find(default, "Deployment", "housekeeping")["spec"]["template"]["spec"]
+hk_env = container_env(find(default, "Deployment", "housekeeping"), "housekeeping")
+check("housekeeping connects to PostgreSQL directly, not through PgBouncer",
+      (hk_env["POSTGRES_HOST"]["value"], hk_env["POSTGRES_PORT"]["value"]) == ("postgres", "5432")
+      and "transaction" in find(default, "ConfigMap", "pgbouncer-config")["data"]["pgbouncer.ini"])
+check("housekeeping waits for PostgreSQL itself", "wait-for-postgres" in [c["name"] for c in hk_spec["initContainers"]])
+
+
+def dapr_db_target(app):
+    """Where an app's database coordinates point: common.db reads them from its Dapr secrets file, not its env."""
+    data = json.loads(find(default, "Secret", f"nemesis-dapr-secrets-{app}")["stringData"]["secrets.json"])
+    return data["POSTGRES_HOST"], data["POSTGRES_PORT"]
+
+
+check("housekeeping's Dapr secrets point at PostgreSQL itself", dapr_db_target("housekeeping") == ("postgres", "5432"))
+check("web-api's Dapr secrets still point at PgBouncer", dapr_db_target("web-api")[0] == "pgbouncer")
+check("the other services still go through PgBouncer",
+      container_env(find(default, "Deployment", "web-api"), "web-api")["POSTGRES_HOST"]["value"] == "pgbouncer")
 check("hasura's auth hook is web-api on its port",
       container_env(find(default, "Deployment", "hasura"), "hasura")["HASURA_GRAPHQL_AUTH_HOOK"]["value"] == "http://web-api:8000/auth/hasura")
 

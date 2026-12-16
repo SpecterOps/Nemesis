@@ -27,7 +27,8 @@ spec:
       serviceAccountName: housekeeping
       automountServiceAccountToken: false
       initContainers:
-        {{- include "nemesis.waitForInfra" . | nindent 8 }}
+        {{- include "nemesis.waitForPostgres" . | nindent 8 }}
+        {{- include "nemesis.waitForRabbitmq" . | nindent 8 }}
       containers:
         - name: housekeeping
           image: {{ include "nemesis.image" (dict "image" .Values.housekeeping.image "context" .) }}
@@ -55,7 +56,9 @@ spec:
             # Whether the agents service is deployed: an expunge asks it too to end the project's agent runs
             - name: NEMESIS_LLM
               value: {{ ternary "enabled" "disabled" .Values.llm.enabled | quote }}
-            {{- include "nemesis.postgresEnv" (dict "context" . "name" "HOUSEKEEPING") | nindent 12 }}
+            # Straight to PostgreSQL, not PgBouncer: its cleanup locks are session advisory locks, which transaction
+            # pooling would take and release on different server connections
+            {{- include "nemesis.postgresEnv" (dict "context" . "name" "HOUSEKEEPING" "direct" true) | nindent 12 }}
             {{- include "nemesis.s3Env" (dict "context" . "service" "housekeeping") | nindent 12 }}
           resources:
             {{- toYaml .Values.housekeeping.resources | nindent 12 }}

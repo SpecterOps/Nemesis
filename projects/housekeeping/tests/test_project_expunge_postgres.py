@@ -255,9 +255,14 @@ async def test_a_run_records_its_success_and_the_status_reads_fresh(pool):
         assert await conn.fetchval("SELECT pg_try_advisory_lock($1, $2)", *hk.CLEANUP_LOCK)
         await conn.execute("SELECT pg_advisory_unlock($1, $2)", *hk.CLEANUP_LOCK)
     assert row["last_succeeded_at"] >= row["last_started_at"] >= row["first_seen_at"]
-    assert row["stale_after_seconds"] == int(hk.stale_after("*/5 * * * *").total_seconds())
     status = await hk.cleanup_status()
     assert status["stale"] is False and status["age_seconds"] < 60
+    assert status["stale_after_seconds"] == int(hk.stale_after("*/5 * * * *").total_seconds())
+
+    # A replica starting later leaves the record as it is
+    await hk.note_run("registered")
+    async with pool.acquire() as conn:
+        assert dict(await conn.fetchrow("SELECT * FROM housekeeping_status")) == dict(row)
 
     # Its last success long ago: stale, as the alert and verify.sh see it
     async with pool.acquire() as conn:

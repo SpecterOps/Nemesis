@@ -271,7 +271,7 @@ CALLERS = {
     "document-conversion": {"housekeeping": EXPUNGE}, "titus-scanner": {}, "dotnet-service": {},
     "file-enrichment": {"web-api": None, "housekeeping": EXPUNGE},
     "decompiler-service": {"web-api": None, "housekeeping": EXPUNGE},
-    "alerting": {"web-api": None}, "housekeeping": {"web-api": None},
+    "alerting": {}, "housekeeping": {"web-api": None},  # no app invokes alerting
     "agents": {"web-api": None, "alerting": None, "housekeeping": EXPUNGE},
     "gotenberg": dict.fromkeys(("web-api", "file-enrichment", "document-conversion")),
 }

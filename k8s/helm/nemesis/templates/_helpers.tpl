@@ -187,11 +187,13 @@ dapr.io/app-max-concurrency: {{ .maxConcurrency | quote }}
 
 {{/*
 Environment variables for a service that logs in to the database, as its own role. dict: context, name (its NAME in
-nemesis.dbRoles)
+nemesis.dbRoles), direct (optional: the bundled PostgreSQL itself, not PgBouncer: an app in
+nemesis.postgresDirectApps)
 */}}
 {{- define "nemesis.postgresEnv" -}}
 {{- $role := include "nemesis.dbRole" . -}}
 {{- $name := .name -}}
+{{- $direct := .direct -}}
 {{- with .context -}}
 {{- if include "nemesis.rds" . -}}
 # RDS (postgres.mode "rds"): no password; the service logs in as {{ $role }} with an IAM token its IAM role may mint
@@ -218,9 +220,9 @@ nemesis.dbRoles)
       name: nemesis-secrets
       key: NEMESIS_{{ $name }}_DB_PASSWORD
 - name: POSTGRES_HOST
-  value: "pgbouncer"
+  value: {{ ternary "postgres" "pgbouncer" (eq (toString $direct) "true") | quote }}
 - name: POSTGRES_PORT
-  value: {{ .Values.postgres.port | quote }}
+  value: {{ ternary "5432" (toString .Values.postgres.port) (eq (toString $direct) "true") | quote }}
 - name: POSTGRES_DB
   value: {{ .Values.postgres.database | quote }}
 - name: POSTGRES_PARAMETERS
@@ -342,6 +344,15 @@ database's own PgBouncer and postgres-exporter.
 {{- $names := list "web-api" "file-enrichment" "document-conversion" "decompiler-service" "alerting" "housekeeping" "hasura" -}}
 {{- if .Values.llm.enabled }}{{ $names = concat $names (list "agents" "litellm" "phoenix") }}{{ end -}}
 {{- $names | toJson -}}
+{{- end }}
+
+{{/*
+The apps that log in to the bundled PostgreSQL directly, not through PgBouncer, as JSON: housekeeping, whose cleanup
+locks are session advisory locks that transaction pooling would take and release on different server connections. Its
+Dapr secrets file (secrets.yaml), its env (nemesis.postgresEnv "direct") and the network policies follow this list.
+*/}}
+{{- define "nemesis.postgresDirectApps" -}}
+{{- list "housekeeping" | toJson -}}
 {{- end }}
 
 {{/*

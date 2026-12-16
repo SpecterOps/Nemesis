@@ -242,7 +242,7 @@ PgBouncer sits between all services (including Dapr sidecars) and PostgreSQL, mu
 - **Max client connections:** 2000 (configurable in `values.yaml`)
 - **Default pool size:** 60 real PostgreSQL connections
 
-All services connect to `pgbouncer:5432` instead of `postgres:5432`. The `postgres` service remains unchanged and is only accessed by PgBouncer directly.
+All services but housekeeping connect to `pgbouncer:5432` instead of `postgres:5432`. Housekeeping connects to `postgres:5432` directly: its cleanup locks are session advisory locks, which transaction pooling would break.
 
 With `postgres.mode: rds` (EKS) there is no PgBouncer or PostgreSQL: every pod connects to RDS with IAM tokens and
 its own pool.

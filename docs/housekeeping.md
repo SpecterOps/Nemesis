@@ -70,9 +70,9 @@ Each project's files are encrypted in the object store with the project's own 25
 
 Retention and project deletion happen only while cleanup keeps running, so its health is recorded and checked:
 
-- **One run at a time.** Each run takes a database lock first. With several housekeeping replicas, or during a rolling update, only one runs; a scheduled run that finds another in progress skips its turn, and a full wipe waits for it.
+- **One run at a time.** Each run takes a database lock first. With several housekeeping replicas, or during a rolling update, only one runs; a scheduled run that finds another in progress skips its turn, and a full wipe waits for it. The lock is a session advisory lock, so on Kubernetes housekeeping connects to PostgreSQL directly, not through PgBouncer's transaction pooling.
 - **Every run is recorded.** The table `housekeeping_status` holds when the last run started, succeeded and failed (with the kind of error, never its message). Housekeeping creates the row when it starts, so a cleanup that never succeeds is noticed too.
-- **Stale after three intervals.** Cleanup counts as stalled once its last success is older than three of `CLEANUP_SCHEDULE`'s longest intervals plus an hour: 75 minutes on the default schedule. An hour of slack lets a run that deletes a large project finish.
+- **Stale after three intervals.** Cleanup counts as stalled once its last success is older than three of `CLEANUP_SCHEDULE`'s longest intervals plus an hour: 75 minutes on the default schedule. Each replica works this out from its own schedule; the alert uses the largest. An hour of slack lets a run that deletes a large project finish.
 - **Where it shows.** `GET /cleanup-status` and the `/metrics` gauges `nemesis_housekeeping_cleanup_age_seconds` and `nemesis_housekeeping_cleanup_stale_after_seconds` report it. With monitoring on, Prometheus raises `NemesisCleanupStalled`, or `NemesisCleanupStatusMissing` when housekeeping can't be scraped or can't read its status (`infra/prometheus/alerts.yml`; connect an Alertmanager to be notified). `k8s/scripts/verify.sh` fails on a stalled cleanup.
 
 A project whose own deletion keeps failing, or is a day late, is reported separately (to holders of `system:Read` in the web interface).

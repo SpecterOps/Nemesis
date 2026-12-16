@@ -2227,17 +2227,16 @@ CREATE TABLE IF NOT EXISTS project_expunge_runs (
     PRIMARY KEY (project_id, stage)
 );
 
--- Housekeeping's cleanup runs, in one row: when the last one started, succeeded and failed (the kind of error only),
--- and the age at which a success counts as stale (three CLEANUP_SCHEDULE intervals plus an hour). Housekeeping makes
--- the row at startup, so a cleanup that never succeeds goes stale too. Its /metrics and /cleanup-status read it.
+-- Housekeeping's cleanup runs, in one row: when the last one started, succeeded and failed (the kind of error only).
+-- Housekeeping makes the row at startup, so a cleanup that never succeeds goes stale too. Its /metrics and
+-- /cleanup-status read it, each replica judging staleness by its own CLEANUP_SCHEDULE.
 CREATE TABLE IF NOT EXISTS housekeeping_status (
     id BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (id),
     first_seen_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     last_started_at TIMESTAMP WITH TIME ZONE,
     last_succeeded_at TIMESTAMP WITH TIME ZONE,
     last_failed_at TIMESTAMP WITH TIME ZONE,
-    last_error_class TEXT,
-    stale_after_seconds INTEGER NOT NULL CHECK (stale_after_seconds > 0)
+    last_error_class TEXT
 );
 
 -- The key each project's stored objects are encrypted with (S3 SSE-C, AES-256), wrapped with a key derived from

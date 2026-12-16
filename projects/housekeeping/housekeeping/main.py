@@ -756,20 +756,19 @@ _RUN_EVENTS = {
 
 
 async def note_run(event: str, error_class: str | None = None) -> None:
-    """Record in housekeeping_status that a cleanup run started, succeeded or failed (EVENT), with how old a success
-    may get (stale_after_seconds) for whoever checks it. A failure to record is only logged: it must not stop the
-    cleanup."""
-    columns = ("stale_after_seconds", *_RUN_EVENTS[event])
-    values = ["$1", "now()", "$2"][: len(columns)]
-    updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in columns)
+    """Record in housekeeping_status that a cleanup run started, succeeded or failed (EVENT). A failure to record is
+    only logged: it must not stop the cleanup."""
+    columns = _RUN_EVENTS[event]
+    values = ["now()", "$1"][: len(columns)]
+    args = (error_class,) if event == "failed" else ()
+    # "registered" only makes the row (first_seen_at); a row already there stays as it is
+    on_conflict = f"DO UPDATE SET {', '.join(f'{c} = EXCLUDED.{c}' for c in columns)}" if columns else "DO NOTHING"
     try:
-        seconds = int(stale_after(get_settings().cleanup_schedule).total_seconds())
-        args = (seconds, error_class) if event == "failed" else (seconds,)
         pool = await get_db_pool()
         async with pool.acquire() as conn:
             await conn.execute(
-                f"INSERT INTO housekeeping_status (id, {', '.join(columns)}) "  # noqa: S608 (constants)
-                f"VALUES (TRUE, {', '.join(values)}) ON CONFLICT (id) DO UPDATE SET {updates}",
+                f"INSERT INTO housekeeping_status (id{''.join(', ' + c for c in columns)}) "  # noqa: S608 (constants)
+                f"VALUES (TRUE{''.join(', ' + v for v in values)}) ON CONFLICT (id) {on_conflict}",
                 *args,
             )
     except Exception:
@@ -778,25 +777,27 @@ async def note_run(event: str, error_class: str | None = None) -> None:
 
 async def cleanup_status() -> dict:
     """The freshness of cleanup, from housekeeping_status: the age of its last success (or, before any, of the row,
-    made at startup), the age at which it counts as stalled, and the last run's times. Raises when the database can't
-    be read; LookupError when housekeeping has never started against this database."""
+    made at startup), the age at which it counts as stalled (from this replica's own CLEANUP_SCHEDULE), and the last
+    run's times. Raises when the database can't be read; LookupError when housekeeping has never started against this
+    database."""
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
             "SELECT first_seen_at, last_started_at, last_succeeded_at, last_failed_at, last_error_class,"
-            " stale_after_seconds, now() AS now FROM housekeeping_status WHERE id"
+            " now() AS now FROM housekeeping_status WHERE id"
         )
     if row is None:
         raise LookupError("housekeeping_status has no row")
     age = (row["now"] - (row["last_succeeded_at"] or row["first_seen_at"])).total_seconds()
+    limit = int(stale_after(get_settings().cleanup_schedule, row["now"]).total_seconds())
     return {
         "last_started_at": row["last_started_at"],
         "last_succeeded_at": row["last_succeeded_at"],
         "last_failed_at": row["last_failed_at"],
         "last_error_class": row["last_error_class"],
         "age_seconds": max(age, 0.0),
-        "stale_after_seconds": row["stale_after_seconds"],
-        "stale": age > row["stale_after_seconds"],
+        "stale_after_seconds": limit,
+        "stale": age > limit,
     }
 
 
