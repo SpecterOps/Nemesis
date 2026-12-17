@@ -49,12 +49,13 @@ def _fetch_secrets(keys: tuple[str, ...], dapr_client: DaprClient | None) -> dic
         return fetch(client)
 
 
-def _connection_str(user: str, password: str, secrets: dict[str, str]) -> str:
+def _connection_str(user: str, password: str, secrets: dict[str, str], database: str | None = None) -> str:
     # Percent-encode user and password (@ : / ? # % and spaces); quote_plus would turn a space into "+",
     # which libpq reads as a literal plus
     output = (
         f"postgresql://{quote(user, safe='')}:{quote(password, safe='')}@{secrets['POSTGRES_HOST']}:"
-        f"{secrets['POSTGRES_PORT']}/{secrets['POSTGRES_DB']}?{secrets['POSTGRES_PARAMETERS']}"
+        f"{secrets['POSTGRES_PORT']}/{quote(database or secrets['POSTGRES_DB'], safe='')}"
+        f"?{secrets['POSTGRES_PARAMETERS']}"
     )
     if not output.startswith("postgresql://"):
         raise ValueError("Constructed POSTGRES connection string must start with 'postgresql://'")
@@ -69,14 +70,17 @@ def get_postgres_connection_str(dapr_client: DaprClient | None = None) -> str:
     return _connection_str(secrets["POSTGRES_USER"], secrets["POSTGRES_PASSWORD"], secrets)
 
 
-def get_role_connection_str(role: str, password_secret: str, dapr_client: DaprClient | None = None) -> str:
+def get_role_connection_str(
+    role: str, password_secret: str, dapr_client: DaprClient | None = None, *, database: str | None = None
+) -> str:
     """The connection string of a service that logs in as a role of its own: ROLE, with the password in the Dapr
-    secret PASSWORD_SECRET, at the database the other POSTGRES_* secrets name (never the owner's login). ValueError
-    when a secret can't be read or the password is empty (the role then has none and can't log in)."""
+    secret PASSWORD_SECRET, at the database the other POSTGRES_* secrets name, or at DATABASE on the same server
+    (never the owner's login). ValueError when a secret can't be read or the password is empty (the role then has none
+    and can't log in)."""
     secrets = _fetch_secrets((password_secret, *_LOCATION_SECRETS), dapr_client)
     if not secrets[password_secret]:
         raise ValueError(f"{password_secret} is empty: {role} can't log in to the database")
-    return _connection_str(role, secrets[password_secret], secrets)
+    return _connection_str(role, secrets[password_secret], secrets, database)
 
 
 async def skip_session_reset(conn: asyncpg.Connection) -> None:

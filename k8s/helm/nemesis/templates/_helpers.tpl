@@ -342,13 +342,13 @@ Usage: include in pod spec under initContainers
 {{- end }}
 
 {{/*
-Volume definition for Dapr secrets file.
-Usage: include in pod spec under volumes
+Volume definition for Dapr secrets file (the sidecar mounts it: dapr.io/volume-mounts in nemesis.daprAnnotations).
+Usage: include in pod spec under volumes; pass (dict "secretName" ...) for a file of the app's own (agents)
 */}}
 {{- define "nemesis.daprSecretsVolume" -}}
 - name: dapr-secrets
   secret:
-    secretName: nemesis-dapr-secrets
+    secretName: {{ (and (kindIs "map" .) .secretName) | default "nemesis-dapr-secrets" }}
 {{- end }}
 
 {{/*
@@ -453,8 +453,9 @@ it so credentials LiteLLM already encrypted stay readable; a fresh install gets 
 {{- end }}
 
 {{/*
-Dapr app IDs allowed to load the secret store and the components that read from it (state store).
-Every Dapr app except gotenberg, which renders attacker-influenced HTML and must not reach secrets.
+Dapr app IDs allowed to load the secret store. Every Dapr app except gotenberg, which renders attacker-influenced HTML
+and must not reach secrets. agents' sidecar reads its own secrets file (nemesis-dapr-secrets-agents), without the
+owner's login.
 */}}
 {{- define "nemesis.daprSecretScopes" -}}
 - {{ .Values.webApi.dapr.appId }}
@@ -466,6 +467,21 @@ Every Dapr app except gotenberg, which renders attacker-influenced HTML and must
 - {{ .Values.alerting.dapr.appId }}
 - {{ .Values.housekeeping.dapr.appId }}
 - {{ .Values.llm.agents.dapr.appId }}
+{{- end }}
+
+{{/*
+Dapr app IDs allowed to load the state store (its connection string is the owner's login): those of
+nemesis.daprSecretScopes but agents, which runs no workflows and keeps its LiteLLM keys in its own table.
+*/}}
+{{- define "nemesis.daprStateStoreScopes" -}}
+- {{ .Values.webApi.dapr.appId }}
+- {{ .Values.fileEnrichment.dapr.appId }}
+- {{ .Values.documentConversion.dapr.appId }}
+- {{ .Values.titusScanner.dapr.appId }}
+- {{ .Values.dotnetService.dapr.appId }}
+- {{ .Values.decompilerService.dapr.appId }}
+- {{ .Values.alerting.dapr.appId }}
+- {{ .Values.housekeeping.dapr.appId }}
 {{- end }}
 
 

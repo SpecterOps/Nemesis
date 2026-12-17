@@ -1,14 +1,16 @@
-"""Sync LiteLLM model pricing to Phoenix for cost tracking."""
+"""Sync LiteLLM model pricing to Phoenix for cost tracking: the price per token of the model alias, so that Phoenix
+shows what each traced call cost. Written as nemesis_agents through agents.set_model_pricing in Phoenix's database
+(database.py), never with the owner's login."""
 
 import os
 
 import asyncpg
 import httpx
 import structlog
+from agents.database import phoenix_connection_str
 from agents.litellm_startup import litellm_auth_headers
-from agents.settings import LlmSettings, PhoenixSettings
+from agents.settings import LlmSettings
 from common.settings import load_settings
-from dapr.aio.clients import DaprClient
 
 logger = structlog.get_logger(__name__)
 
@@ -81,10 +83,12 @@ def extract_model_pricing(model_info: dict, model_name: str = "default") -> dict
 
 async def insert_phoenix_model_pricing(database_url: str, model_name: str, pricing: dict) -> bool:
     """
-    Insert model and pricing data directly into Phoenix PostgreSQL database.
+    Set MODEL_NAME's input and output price per token in Phoenix's database, through the one function nemesis_agents
+    may call there (agents.set_model_pricing, infra/postgres/01-schema.sql): it reads and writes no table of Phoenix's
+    itself.
 
     Args:
-        database_url: PostgreSQL connection string
+        database_url: nemesis_agents' login to Phoenix's database (database.phoenix_connection_str)
         model_name: Name of the model
         pricing: Dictionary containing pricing information
 
@@ -93,72 +97,14 @@ async def insert_phoenix_model_pricing(database_url: str, model_name: str, prici
     """
     conn = None
     try:
-        # Connect to Phoenix database
         conn = await asyncpg.connect(database_url)
-
-        # Start a transaction
-        async with conn.transaction():
-            # First check if model already exists
-            existing_model = await conn.fetchrow(
-                """
-                SELECT id FROM generative_models
-                WHERE name = $1 AND deleted_at IS NULL
-                """,
-                model_name,
-            )
-
-            if existing_model:
-                model_id = existing_model["id"]
-                logger.info(f"Model '{model_name}' already exists with ID {model_id}, updating pricing")
-
-                # Delete existing token prices for this model
-                await conn.execute("DELETE FROM token_prices WHERE model_id = $1", model_id)
-            else:
-                # Insert new model into generative_models table
-                model_id = await conn.fetchval(
-                    """
-                    INSERT INTO generative_models
-                    (name, name_pattern, provider, is_built_in, created_at, updated_at)
-                    VALUES ($1, $2, $3, $4, NOW(), NOW())
-                    RETURNING id
-                    """,
-                    model_name,  # name
-                    model_name,  # name_pattern (same as name for exact match)
-                    "litellm",  # provider (required field, cannot be NULL)
-                    False,  # is_built_in
-                )
-                logger.info(f"Created new model '{model_name}' with ID {model_id}")
-
-            # Insert token prices for input tokens
-            await conn.execute(
-                """
-                INSERT INTO token_prices
-                (model_id, token_type, is_prompt, base_rate, customization)
-                VALUES ($1, $2, $3, $4, $5)
-                """,
-                model_id,
-                "input",  # token_type
-                True,  # is_prompt
-                pricing["input_cost_per_token"],  # base_rate (cost per token)
-                None,  # customization (no customization)
-            )
-
-            # Insert token prices for output tokens
-            await conn.execute(
-                """
-                INSERT INTO token_prices
-                (model_id, token_type, is_prompt, base_rate, customization)
-                VALUES ($1, $2, $3, $4, $5)
-                """,
-                model_id,
-                "output",  # token_type
-                False,  # is_prompt
-                pricing["output_cost_per_token"],  # base_rate (cost per token)
-                None,  # customization (no customization)
-            )
-
-            logger.info("Inserted token prices", model_id=model_id)
-
+        model_id = await conn.fetchval(
+            "SELECT agents.set_model_pricing($1, $2, $3)",
+            model_name,
+            float(pricing["input_cost_per_token"] or 0),
+            float(pricing["output_cost_per_token"] or 0),
+        )
+        logger.info("Set the model's prices in Phoenix", model_name=model_name, model_id=model_id)
         return True
 
     except Exception:
@@ -174,9 +120,8 @@ async def sync_pricing_to_phoenix(model_name: str = "default") -> bool:
     Sync model pricing from LiteLLM to Phoenix database.
 
     This function:
-    1. Fetches the LITELLM_ADMIN_KEY from environment or Dapr secret store
-    2. Gets model pricing from LiteLLM
-    3. Inserts/updates the model and pricing in Phoenix PostgreSQL database
+    1. Gets model pricing from LiteLLM, with LITELLM_ADMIN_KEY (from the environment)
+    2. Sets the model's prices in Phoenix's database, as nemesis_agents (database.phoenix_connection_str)
 
     Args:
         model_name: Name of the model to sync pricing for
@@ -185,24 +130,9 @@ async def sync_pricing_to_phoenix(model_name: str = "default") -> bool:
         True if sync was successful, False otherwise
     """
     try:
-        # Get Phoenix database URL from environment
-        phoenix_db_url = load_settings(PhoenixSettings).phoenix_sql_database_url
-        if not phoenix_db_url:
-            logger.error("PHOENIX_SQL_DATABASE_URL not set in environment")
-            return False
-
-        # Get LiteLLM admin key - try environment first, then Dapr
         admin_key = load_settings(LlmSettings).litellm_admin_key
         if not admin_key:
-            try:
-                async with DaprClient() as client:
-                    secret = await client.get_secret(store_name="nemesis-secret-store", key="LITELLM_ADMIN_KEY")
-                admin_key = secret.secret.get("LITELLM_ADMIN_KEY")
-            except Exception as e:
-                logger.warning(f"Could not get LITELLM_ADMIN_KEY from Dapr: {type(e).__name__}")
-
-        if not admin_key:
-            logger.error("LITELLM_ADMIN_KEY not found in environment or secret store")
+            logger.error("LITELLM_ADMIN_KEY not set: can't read the model's prices from LiteLLM")
             return False
 
         # Fetch model info from LiteLLM
@@ -222,7 +152,7 @@ async def sync_pricing_to_phoenix(model_name: str = "default") -> bool:
         )
 
         # Insert pricing into Phoenix database
-        success = await insert_phoenix_model_pricing(phoenix_db_url, model_name, pricing)
+        success = await insert_phoenix_model_pricing(phoenix_connection_str(), model_name, pricing)
 
         if success:
             # Also store in environment for reference

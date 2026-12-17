@@ -28,13 +28,11 @@ class LlmSettings(ServiceSettings):
     budget_duration: str = "30d"
     litellm_api_url: str = "http://litellm:4000"
     litellm_admin_key: str | None = None  # required to set up LiteLLM (compose: sk-$LITELLM_ADMIN_PASSWORD)
-    dapr_state_store: str = "statestore"
 
 
 class PhoenixSettings(ServiceSettings):
     phoenix_enabled: bool = False  # trace LLM calls to Phoenix
     phoenix_endpoint: str = "http://phoenix:6006/v1/traces"
-    phoenix_sql_database_url: str | None = None
 
 
 # The context window a chat's limit may be (the chatbot definition's limits.max_context_tokens has the same bounds)

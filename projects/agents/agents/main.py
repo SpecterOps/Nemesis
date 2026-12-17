@@ -32,13 +32,13 @@ from agents import (
     wakeup,
 )
 from agents.connections import Connection
-from agents.database import agents_connection_str
+from agents.database import agents_connection_str, litellm_connection_str
 from agents.helpers import get_litellm_token
-from agents.keys import AgentKeys, DaprKeyStore, KeyMode, key_mode
+from agents.keys import AgentKeys, KeyMode, PostgresKeyStore, key_mode
 from agents.model_manager import ModelManager
 from agents.phoenix_cost_sync import sync_pricing_to_phoenix
 from agents.runtime import Runtime, build_runtime
-from agents.settings import LlmSettings, PhoenixSettings, RuntimeSettings, Settings, TaskSettings, get_settings
+from agents.settings import LlmSettings, RuntimeSettings, Settings, TaskSettings, get_settings
 from agents.task_io import get_storage
 from agents.worker import connect_with
 from common.auth.access import switched_on_psycopg
@@ -46,7 +46,6 @@ from common.auth.deps import Authenticator, any_project, bind_caller, internal, 
 from common.auth.permissions import Permission
 from common.auth.principal import Principal
 from common.auth.tokens import AGENTS_AUDIENCE, TokenKind
-from common.db import get_postgres_connection_str
 from common.env_hints import warn_unknown_env
 from common.helpers import as_uuid
 from common.queues import ALERTING_FINDING_ALERT_TOPIC, MCP_ACTION_DECIDED_TOPIC, WORKFLOW_MONITOR_COMPLETED_TOPIC
@@ -102,12 +101,11 @@ async def _chatbot_model(token: str | None) -> None:
         return
     ModelManager.initialize(token, litellm_model)
     logger.info("ModelManager initialized", litellm_model=litellm_model)
-    if load_settings(PhoenixSettings).phoenix_sql_database_url:
-        try:
-            if await sync_pricing_to_phoenix(litellm_model):
-                logger.info("Synced model pricing to Phoenix", model=litellm_model)
-        except Exception as e:
-            logger.debug("Could not sync pricing to Phoenix", error=type(e).__name__)
+    try:
+        if await sync_pricing_to_phoenix(litellm_model):
+            logger.info("Synced model pricing to Phoenix", model=litellm_model)
+    except Exception as e:
+        logger.debug("Could not sync pricing to Phoenix", error=type(e).__name__)
 
 
 @asynccontextmanager
@@ -132,7 +130,7 @@ async def lifespan(app: FastAPI):
             mode,
             settings,
             llm,
-            store=DaprKeyStore(llm.dapr_state_store) if mode is KeyMode.PER_AGENT else None,
+            store=PostgresKeyStore(agents_connection_str) if mode is KeyMode.PER_AGENT else None,
             single_key=token,
             provision=_single_key_provisioner() if mode is KeyMode.SINGLE else None,
         )
@@ -382,24 +380,13 @@ async def get_agents_metadata():
 async def get_llm_spend_data():
     """Get LiteLLM spend and token usage data."""
     try:
-        # LiteLLM's own database (not Nemesis data), as the database owner: the one connection of this service that is
-        # not nemesis_agents' (agents/database.py)
-        postgres_connection_url = get_postgres_connection_str()
-        # Modify connection URL to connect to litellm database instead of enrichment
-        litellm_connection_string = postgres_connection_url.replace("/enrichment", "/litellm")
-
-        conn = await asyncpg.connect(litellm_connection_string)
+        # LiteLLM's own database, as nemesis_agents: only the sums, through agents.spend_totals (database.py)
+        conn = await asyncpg.connect(litellm_connection_str())
         try:
-            query = """
-                SELECT
-                    COALESCE(SUM(spend), 0) as total_spend,
-                    COALESCE(SUM(total_tokens), 0) as total_tokens,
-                    COALESCE(SUM(prompt_tokens), 0) as total_prompt_tokens,
-                    COALESCE(SUM(completion_tokens), 0) as total_completion_tokens,
-                    COUNT(*) as total_requests
-                FROM "LiteLLM_SpendLogs"
-            """
-            result = await conn.fetchrow(query)
+            result = await conn.fetchrow(
+                "SELECT total_spend, total_tokens, total_prompt_tokens, total_completion_tokens, total_requests "
+                "FROM agents.spend_totals()"
+            )
             if result is None:
                 raise RuntimeError("No spend data")
             return {

@@ -570,8 +570,8 @@ A definition listing the `action_decided` trigger can't be saved (422: "not buil
 - **`per_agent`:** each agent gets its own LiteLLM key carrying its budget, created with LiteLLM's admin key
   (`LITELLM_ADMIN_KEY`, which Nemesis sets from `LITELLM_ADMIN_PASSWORD` for the bundled LiteLLM). LiteLLM refuses an
   agent that spent its budget; the run ends as `budget_exceeded` and the agent is paused. The keys (alias
-  `nemesis-agent-<name>`) are kept in the agents service's Dapr state store, and each agent's spend is read from
-  LiteLLM.
+  `nemesis-agent-<name>`) are kept in the agents' own table (`agent_litellm_keys`, readable only by the agents
+  service's role and the database owner), and each agent's spend is read from LiteLLM.
 - **`single`:** every agent uses one key: `LITELLM_API_KEY` if set (for a LiteLLM you don't run, where Nemesis has no
   admin key), else the key Nemesis provisions as today. LiteLLM can't tell the agents apart, so Nemesis keeps each
   agent to its budget from the spend it records for each run, and pauses an agent whose spend over its budget period
@@ -614,7 +614,7 @@ volume is first created. The service reads it through its Dapr sidecar.
 What the role may do (`infra/postgres/01-schema.sql`, "THE AGENTS SERVICE"):
 
 - **The agents' own tables** (`agent_definitions`, `agent_runs`, `agent_batches`, `agent_spend`,
-  `agent_global_pause`): everything.
+  `agent_global_pause`, and `agent_litellm_keys`, the LiteLLM keys it made): everything.
 - **Read** what the dispatcher, the input builders, the access check before them and the triage consensus read:
   projects, files (`files_enriched`), their `transforms`, findings and their triage history, of the MCP actions
   only whether an action was an agent's, and of the enrichment `workflows` only a file's id, status, start and run
@@ -634,19 +634,37 @@ What the role may do (`infra/postgres/01-schema.sql`, "THE AGENTS SERVICE"):
     the finding; under the username the run's other rows take.
   - `agents.revoke_agent_account_tokens`: at start, the agents' service accounts' API tokens (see
     [Triggers](#triggers)).
+  - `agents.approved_run_agent_action`: whether a `run_agent` action a person approved is the one web-api says
+    started a run (a yes or no; it reads nothing else of the MCP actions).
+- **Phoenix's and LiteLLM's databases** (on the same server, holding no Nemesis data): it may connect and call one
+  function in each, and read or write none of their tables. `agents.set_model_pricing` in Phoenix's sets the price
+  per token of the `default` model alias, so that Phoenix shows what each traced call cost (the pricing sync, at the
+  service's start); it only ever writes its own `litellm` model entry, never a built-in one. `agents.spend_totals` in
+  LiteLLM's returns the sums the settings page shows (`GET /api/agents/spend-data`): spend, tokens and requests, no
+  log, key or setting. Phoenix and LiteLLM create their tables at their first start; the functions are created with
+  the schema and find the tables when called. No other limited role may connect to these two databases.
 
 Minting a run's token means the service can act as any user, so it stays as trusted as web-api. What the role takes
 away is every way to change Nemesis data other than the MCP tools: a built-in agent's writes are bound by its
 definition's write policy and the approval queue.
 
-What the service still reaches outside its role: its Dapr state store (its LiteLLM keys, through the sidecar), the
-object store (reading file text for its builders), pub/sub (a cancelled triage run's message to alerting), and two
-databases that hold no Nemesis data with the database owner's login: LiteLLM's, read for the spend totals on the
-settings page (`GET /api/agents/spend-data`; the owner's login stays in the agents' Dapr secret scope for it), and
-Phoenix's, where the pricing sync writes model prices (`PHOENIX_SQL_DATABASE_URL`).
+The service never holds the database owner's login. Neither its container nor its Dapr sidecar gets
+`POSTGRES_USER`/`POSTGRES_PASSWORD` or a URL built from them, and its Dapr secret scope allows only
+`NEMESIS_AGENTS_DB_PASSWORD` and where the database is (`POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`,
+`POSTGRES_PARAMETERS`). Its sidecar loads no state store (the agents run no Dapr workflows). On Kubernetes its sidecar
+reads a secrets file of its own (`nemesis-dapr-secrets-agents`), not the one the other services share, and it reaches
+Postgres only through pgbouncer, which routes Phoenix's and LiteLLM's databases for it.
 
-An existing deployment's database was created before this role had a password: start from a fresh database (as with
-every Nemesis upgrade), or the agents service can't log in.
+What else the service reaches: the object store (reading file text for its builders), web-api's MCP server, LiteLLM,
+Phoenix (traces), the egress proxy (the chatbot's connectors), and pub/sub, where each component limits it to the
+topics it uses ([Dapr topic scopes](https://docs.dapr.io/developing-applications/building-blocks/pubsub/pubsub-scopes/)):
+it subscribes to `finding_alert` and `workflow_completed` (component `agents`) and `mcp_action_decided` (component
+`mcp`), and publishes only `finding_triage_cancelled` (component `alerting`, a cancelled triage run's finding handed
+back to alerting).
+
+An existing deployment's database was created before this role had a password, its own key table and the functions
+in Phoenix's and LiteLLM's databases: start from a fresh database (as with every Nemesis upgrade), or the agents service
+can't log in, keep its keys, sync Phoenix's prices or show the spend totals.
 
 ## Agent Details
 

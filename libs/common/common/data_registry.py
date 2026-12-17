@@ -105,10 +105,11 @@ _GLOBAL = (
     "file_tags",
     "yara_rules",
     "yara_ruleset",
-    # The agents themselves, what each spent and the global pause: no project's data
+    # The agents themselves, what each spent, the global pause and the LiteLLM keys made for them: no project's data
     "agent_definitions",
     "agent_spend",
     "agent_global_pause",
+    "agent_litellm_keys",
     "auth.deployment_alert_destinations",
     "symbol_stores",
     # Dapr's own tables. dapr_state holds workflow state, which does contain project data: it is declared as a store

@@ -96,11 +96,44 @@ check("each render without an installed release generates new values", full2["PO
 dapr_file = json.loads(find(full, "Secret", "nemesis-dapr-secrets")["stringData"]["secrets.json"])
 check("Dapr secrets file has the same Postgres password", dapr_file["POSTGRES_PASSWORD"] == secrets["POSTGRES_PASSWORD"])
 check("Dapr secrets file has the same RabbitMQ password", dapr_file["RABBITMQ_PASSWORD"] == secrets["RABBITMQ_PASSWORD"])
-check("Dapr secrets file has nemesis_agents' password (agents reads it through Dapr)",
-      dapr_file["NEMESIS_AGENTS_DB_PASSWORD"] == secrets["NEMESIS_AGENTS_DB_PASSWORD"])
-check("Dapr secrets file drops what no app reads through Dapr (the S3 keys are in each app's environment)",
-      not {"NEMESIS_API_DB_PASSWORD", "NEMESIS_ALERTING_DB_PASSWORD", "S3_ACCESS_KEY", "S3_SECRET_KEY"} & set(dapr_file)
+check("Dapr secrets file drops what no app reads through Dapr (the S3 keys are in each app's environment, "
+      "nemesis_agents' password in agents' own file)",
+      not {"NEMESIS_API_DB_PASSWORD", "NEMESIS_ALERTING_DB_PASSWORD", "NEMESIS_AGENTS_DB_PASSWORD", "S3_ACCESS_KEY",
+           "S3_SECRET_KEY"} & set(dapr_file)
       and not any(k.startswith("S3_") for k in dapr_file))
+# agents' sidecar reads a secrets file of its own: nemesis_agents' password, where the database is, and RabbitMQ for its
+# pub/sub components. Never the owner's login (nor a URL carrying it): agents logs in as nemesis_agents everywhere
+agents_file = json.loads(find(full, "Secret", "nemesis-dapr-secrets-agents")["stringData"]["secrets.json"])
+check("agents' Dapr secrets file holds only what its sidecar and app read",
+      set(agents_file) == {"NEMESIS_AGENTS_DB_PASSWORD", "POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_DB",
+                           "POSTGRES_PARAMETERS", "RABBITMQ_CONNECTION_STRING"})
+check("agents' Dapr secrets file has nemesis_agents' password",
+      agents_file["NEMESIS_AGENTS_DB_PASSWORD"] == secrets["NEMESIS_AGENTS_DB_PASSWORD"])
+check("agents' Dapr secrets file has no owner's password anywhere",
+      secrets["POSTGRES_PASSWORD"] not in json.dumps(agents_file) and "POSTGRES_PASSWORD" not in agents_file)
+check("no agents secrets file without the LLM services",
+      not [d for d in docs("minimal.yaml") if d["kind"] == "Secret" and d["metadata"]["name"] == "nemesis-dapr-secrets-agents"])
+agents_pod = find(full, "Deployment", "agents")["spec"]["template"]["spec"]
+check("agents' sidecar mounts its own secrets file, and its app container none",
+      [v["secret"]["secretName"] for v in agents_pod["volumes"] if v["name"] == "dapr-secrets"] == ["nemesis-dapr-secrets-agents"]
+      and not any(c.get("volumeMounts") for c in agents_pod["containers"]))
+check("agents' sidecar loads no state store (the owner's login)",
+      "agents" not in (find(full, "Component", "statestore").get("scopes") or []))
+# agents is limited to the topics it uses on each pub/sub component (Dapr topic scopes), as in Compose's components
+# (projects/cli/tests/test_compose_security.py, projects/agents/tests/test_pubsub_scopes.py check those)
+for component in ("agents", "mcp", "alerting"):
+    def scopes(meta):
+        return {m["name"]: m["value"] for m in meta if m["name"] in ("subscriptionScopes", "publishingScopes")}
+    compose_component = yaml.safe_load((repo / f"infra/dapr/components/pubsub/{component}.yaml").read_text())
+    rendered = find(full, "Component", component)
+    check(f"pub/sub component {component}: agents' topic scopes as in Compose",
+          scopes(rendered["spec"]["metadata"]) == scopes(compose_component["spec"]["metadata"]) != {})
+    minimal_component = [d for d in docs("minimal.yaml") if d["kind"] == "Component" and d["metadata"]["name"] == component]
+    check(f"pub/sub component {component}: no agents topic scopes without the LLM services",
+          all(not scopes(d["spec"]["metadata"]) for d in minimal_component))
+check("pgbouncer routes Phoenix's and LiteLLM's databases for agents (it reaches no Postgres directly)",
+      all(f"\n{db} = host=postgres" in find(full, "ConfigMap", "pgbouncer-config")["data"]["pgbouncer.ini"]
+          for db in ("phoenix", "litellm")))
 check("state store URL carries the generated password",
       unquote(urlsplit(dapr_file["POSTGRES_STATESTORE_URL"]).password) == secrets["POSTGRES_PASSWORD"])
 check("RabbitMQ connection string carries the generated password",
@@ -132,6 +165,10 @@ check("agents has no NEMESIS_API_DB_PASSWORD (the chatbot reads through web-api'
       "NEMESIS_API_DB_PASSWORD" not in agents_env)
 check("agents has no POSTGRES_* login in its environment (it logs in as nemesis_agents, through Dapr)",
       not {"POSTGRES_USER", "POSTGRES_PASSWORD", "NEMESIS_AGENTS_DB_PASSWORD"} & set(agents_env))
+check("agents' environment holds no owner's credential, nor a URL built from it (Phoenix's database included)",
+      not {"PHOENIX_SQL_DATABASE_URL", "POSTGRES_STATESTORE_URL", "HASURA_ADMIN_SECRET", "RABBITMQ_PASSWORD"} & set(agents_env)
+      and not any(e.get("valueFrom", {}).get("secretKeyRef", {}).get("key") in ("POSTGRES_PASSWORD", "POSTGRES_USER")
+                  or secrets["POSTGRES_PASSWORD"] in str(e.get("value", "")) for e in agents_env.values()))
 pgbouncer = annotations(find(full, "Deployment", "pgbouncer"))
 check("pgbouncer restarts when nemesis_agents' password changes (auth_query)", "checksum/agents" in pgbouncer)
 init = find(full, "ConfigMap", "postgres-init")["data"]
@@ -158,8 +195,8 @@ ALLOWED = {
     "document-conversion": PG,
     "housekeeping": PG | {"RABBITMQ_USER", "RABBITMQ_PASSWORD"},
     "alerting": set(),  # it logs in to the database as nemesis_alerting, with its own password
-    # nemesis_agents' password; the owner's login only for LiteLLM's database (GET /agents/spend-data)
-    "agents": PG | {"NEMESIS_AGENTS_DB_PASSWORD", "LITELLM_ADMIN_KEY"},
+    # nemesis_agents' password and where the database is: never the owner's login
+    "agents": (PG - {"POSTGRES_USER", "POSTGRES_PASSWORD"}) | {"NEMESIS_AGENTS_DB_PASSWORD"},
     "titus-scanner": set(),
     "dotnet-service": set(),
     "decompiler-service": PG,

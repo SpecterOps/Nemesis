@@ -8,9 +8,9 @@ metadata:
     {{- include "nemesis.labels" . | nindent 4 }}
 spec:
   # The secrets API refuses every secret but these (components still resolve their own secretKeyRefs). The app logs in
-  # to the database as nemesis_agents (NEMESIS_AGENTS_DB_PASSWORD); the owner's login only for GET /agents/spend-data
-  # (LiteLLM's database)
-  {{- include "nemesis.daprSecretsApiScopes" (concat (include "nemesis.daprDbSecrets" . | fromJsonArray) (list "NEMESIS_AGENTS_DB_PASSWORD" "LITELLM_ADMIN_KEY")) | nindent 2 }}
+  # to the database, and to Phoenix's and LiteLLM's, as nemesis_agents (NEMESIS_AGENTS_DB_PASSWORD at the POSTGRES_*
+  # location); never with the owner's login, which its secrets file (nemesis-dapr-secrets-agents) doesn't hold
+  {{- include "nemesis.daprSecretsApiScopes" (list "NEMESIS_AGENTS_DB_PASSWORD" "POSTGRES_HOST" "POSTGRES_PORT" "POSTGRES_DB" "POSTGRES_PARAMETERS") | nindent 2 }}
   {{- include "nemesis.daprAccessControl" (dict "context" . "apps" (list "agents")) | nindent 2 }}
   metric:
     enabled: true

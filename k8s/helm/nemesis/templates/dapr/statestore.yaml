@@ -28,6 +28,7 @@ spec:
       value: "5m"
 auth:
   secretStore: nemesis-secret-store
-# Gotenberg is deliberately absent: its renderer must not reach secrets through its sidecar.
+# Gotenberg is deliberately absent: its renderer must not reach secrets through its sidecar. agents too: it runs no
+# workflows, and its secrets file has no owner's login to connect with.
 scopes:
-  {{- include "nemesis.daprSecretScopes" . | nindent 2 }}
+  {{- include "nemesis.daprStateStoreScopes" . | nindent 2 }}

@@ -1,6 +1,6 @@
 """LiteLLM keys per agent and in single-key mode (agents/keys.py), with LiteLLM's API mocked (httpx.MockTransport)
-and an in-memory key store in place of Dapr. Single-key budgets from the ledger are tested against Postgres in
-test_worker_postgres.py and below."""
+and an in-memory key store in place of the table (PostgresKeyStore: test_owner_free_databases_postgres.py). Single-key
+budgets from the ledger are tested against Postgres in test_worker_postgres.py and below."""
 
 import json
 

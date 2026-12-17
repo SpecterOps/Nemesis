@@ -600,6 +600,15 @@ CREATE TABLE IF NOT EXISTS agent_global_pause (
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- The LiteLLM keys the agents service made (agents/keys.py): the token of single key mode (`litellm_token`) and each
+-- agent's own key with the budget it was given (`litellm_agent_key:<agent>`, JSON). Kept so that a restart reuses a
+-- key, and with it the spend LiteLLM counts against it. Secrets: only nemesis_agents and the owner read them.
+CREATE TABLE IF NOT EXISTS agent_litellm_keys (
+    name VARCHAR(128) PRIMARY KEY CHECK (btrim(name) <> ''),
+    value TEXT NOT NULL,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- An action outlives the run that asked for it: deleting the run clears agent_run_id
 DO $$ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_mcp_actions_agent_run_id') THEN
@@ -2520,7 +2529,8 @@ ALTER TABLE agent_runs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE agent_batches ENABLE ROW LEVEL SECURITY;
 ALTER TABLE agent_spend ENABLE ROW LEVEL SECURITY;
 ALTER TABLE agent_global_pause ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON agent_definitions, agent_runs, agent_batches, agent_spend, agent_global_pause
+ALTER TABLE agent_litellm_keys ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON agent_definitions, agent_runs, agent_batches, agent_spend, agent_global_pause, agent_litellm_keys
     FROM PUBLIC, nemesis_api, nemesis_alerting;
 REVOKE ALL ON SEQUENCE agent_spend_id_seq FROM PUBLIC, nemesis_api, nemesis_alerting;
 -- The chats (CHAT, above) too: the agents service reads and writes them as nemesis_agents, a user's own only (below);
@@ -2547,6 +2557,7 @@ REVOKE ALL ON SEQUENCE chat_messages_id_seq FROM PUBLIC, nemesis_api, nemesis_al
 --     token), the project access of a run's principal, and minting a run's delegated token for web-api's MCP server
 --     (INSERT and DELETE on auth.delegated_tokens). Minting means it can act as any user: it stays as trusted as web-api.
 --     Of auth.users and auth.api_tokens, only the columns it reads (no password or token hash).
+--   - Phoenix's and LiteLLM's databases: one function each (last in this file), so that it needs no owner's login.
 -- The role has no password here (so it can't log in): 04-api-password.sh sets one from NEMESIS_AGENTS_DB_PASSWORD.
 -- libs/common/tests/test_schema_constraints.py and projects/agents/tests/test_agents_role_postgres.py check this.
 DO $$
@@ -2561,14 +2572,15 @@ GRANT USAGE ON SCHEMA auth TO nemesis_agents;
 
 -- The agents' own tables
 GRANT SELECT, INSERT, UPDATE, DELETE
-    ON agent_definitions, agent_runs, agent_batches, agent_spend, agent_global_pause TO nemesis_agents;
+    ON agent_definitions, agent_runs, agent_batches, agent_spend, agent_global_pause, agent_litellm_keys
+    TO nemesis_agents;
 GRANT USAGE ON SEQUENCE agent_spend_id_seq TO nemesis_agents;
 DO $$
 DECLARE
     t regclass;
 BEGIN
     FOREACH t IN ARRAY ARRAY[
-        'agent_definitions', 'agent_runs', 'agent_batches', 'agent_spend', 'agent_global_pause'
+        'agent_definitions', 'agent_runs', 'agent_batches', 'agent_spend', 'agent_global_pause', 'agent_litellm_keys'
     ]::regclass[]
     LOOP
         EXECUTE format('DROP POLICY IF EXISTS agents_service ON %s', t);
@@ -2714,5 +2726,96 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
           AND m.arguments->>'agent' = approved_run_agent_action.agent)
 $$;
 
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA agents FROM PUBLIC;
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA agents TO nemesis_agents;
+
+
+-----------------------
+-- THE AGENTS SERVICE IN PHOENIX'S AND LITELLM'S DATABASES
+-----------------------
+-- Last in this file: it connects to each of those databases in turn (psql's \connect), so every statement after it
+-- would run there. Phoenix and LiteLLM create their own tables at their first start, as the owner, and nemesis_agents
+-- gets no privilege on any of them: it may connect, and call one SECURITY DEFINER function in each database, in a
+-- schema of its own (`agents`, beside the `public` schema those services' migrations manage). PL/pgSQL looks a table up
+-- when the function runs, so the functions exist before the tables do. So the agents service needs no owner's login
+-- (docs/agents.md). No other role but the owner may connect to these two databases.
+REVOKE CONNECT, TEMPORARY ON DATABASE phoenix, litellm FROM PUBLIC;
+GRANT CONNECT ON DATABASE phoenix, litellm TO nemesis_agents;
+
+\connect phoenix
+CREATE SCHEMA IF NOT EXISTS agents;
+REVOKE ALL ON SCHEMA agents FROM PUBLIC;
+GRANT USAGE ON SCHEMA agents TO nemesis_agents;
+
+-- The pricing sync (agents/phoenix_cost_sync.py), at the agents service's start: Phoenix's price per token for the
+-- LiteLLM model alias MODEL_NAME (`default`), so that Phoenix shows what each traced call cost. Its own model entry
+-- (provider `litellm`, not built in) is made the first time, and its input and output prices are replaced; never a
+-- built-in model's or another provider's. Prices are US dollars per token, finite and not negative. Returns the
+-- model's id.
+CREATE OR REPLACE FUNCTION agents.set_model_pricing(
+    model_name text, input_cost_per_token double precision, output_cost_per_token double precision
+) RETURNS bigint
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+DECLARE
+    model bigint;
+BEGIN
+    IF model_name IS NULL OR model_name !~ '^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,199}$' THEN
+        RAISE EXCEPTION 'invalid model name' USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    -- NaN compares above Infinity: refused too
+    IF NOT (COALESCE(input_cost_per_token >= 0 AND input_cost_per_token < 'Infinity', FALSE)
+            AND COALESCE(output_cost_per_token >= 0 AND output_cost_per_token < 'Infinity', FALSE)) THEN
+        RAISE EXCEPTION 'invalid price per token' USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    -- Replicas starting together: one at a time
+    PERFORM pg_advisory_xact_lock(hashtext('agents.set_model_pricing'));
+    SELECT id INTO model FROM generative_models
+    WHERE name = model_name AND provider = 'litellm' AND NOT is_built_in AND deleted_at IS NULL
+    FOR UPDATE;
+    IF FOUND THEN
+        UPDATE generative_models SET updated_at = now() WHERE id = model;
+    ELSE
+        INSERT INTO generative_models (name, name_pattern, provider, is_built_in, created_at, updated_at)
+        VALUES (model_name, model_name, 'litellm', FALSE, now(), now())
+        RETURNING id INTO model;
+    END IF;
+    DELETE FROM token_prices WHERE model_id = model;
+    INSERT INTO token_prices (model_id, token_type, is_prompt, base_rate, customization)
+    VALUES (model, 'input', TRUE, input_cost_per_token, NULL),
+           (model, 'output', FALSE, output_cost_per_token, NULL);
+    RETURN model;
+END
+$$;
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA agents FROM PUBLIC;
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA agents TO nemesis_agents;
+
+\connect litellm
+CREATE SCHEMA IF NOT EXISTS agents;
+REVOKE ALL ON SCHEMA agents FROM PUBLIC;
+GRANT USAGE ON SCHEMA agents TO nemesis_agents;
+
+-- The LLM spend on the agents' settings page (GET /agents/spend-data): what LiteLLM logged, summed. Only the sums:
+-- nemesis_agents reads no log, key or setting of LiteLLM. Zeros until LiteLLM has made its tables.
+CREATE OR REPLACE FUNCTION agents.spend_totals()
+RETURNS TABLE (
+    total_spend double precision,
+    total_tokens bigint,
+    total_prompt_tokens bigint,
+    total_completion_tokens bigint,
+    total_requests bigint
+)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+BEGIN
+    RETURN QUERY
+    SELECT COALESCE(sum(s.spend), 0)::double precision,
+           COALESCE(sum(s.total_tokens), 0)::bigint,
+           COALESCE(sum(s.prompt_tokens), 0)::bigint,
+           COALESCE(sum(s.completion_tokens), 0)::bigint,
+           count(*)::bigint
+    FROM "LiteLLM_SpendLogs" s;
+EXCEPTION WHEN undefined_table THEN
+    RETURN QUERY SELECT 0::double precision, 0::bigint, 0::bigint, 0::bigint, 0::bigint;
+END
+$$;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA agents FROM PUBLIC;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA agents TO nemesis_agents;

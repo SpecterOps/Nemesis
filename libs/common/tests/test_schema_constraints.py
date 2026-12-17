@@ -207,7 +207,14 @@ def test_no_role_reads_every_project_but_the_agents_service():
 
 # --- the agents' tables: the owner only ------------------------------------------------------------------------------
 
-AGENT_TABLES = ("agent_definitions", "agent_runs", "agent_batches", "agent_spend", "agent_global_pause")
+AGENT_TABLES = (
+    "agent_definitions",
+    "agent_runs",
+    "agent_batches",
+    "agent_spend",
+    "agent_global_pause",
+    "agent_litellm_keys",
+)
 
 
 def test_agent_runs_statuses_priorities_and_error_kinds_are_checked():
@@ -272,7 +279,7 @@ def test_the_agent_tables_have_row_level_security_and_no_grant_but_the_owners_an
         grants = re.findall(rf"GRANT [^;]*\bON (?:TABLE )?[^;]*\b{table}\b[^;]*;", SCHEMA)
         assert grants and all(g.endswith(" TO nemesis_agents;") for g in grants), table
     revoke = (
-        "REVOKE ALL ON agent_definitions, agent_runs, agent_batches, agent_spend, agent_global_pause\n"
+        "REVOKE ALL ON agent_definitions, agent_runs, agent_batches, agent_spend, agent_global_pause, agent_litellm_keys\n"
         "    FROM PUBLIC, nemesis_api, nemesis_alerting;"
     )
     revoke_sequence = "REVOKE ALL ON SEQUENCE agent_spend_id_seq FROM PUBLIC, nemesis_api, nemesis_alerting;"
@@ -305,7 +312,7 @@ def test_the_agents_role_is_granted_only_its_tables_its_reads_and_its_functions(
         "USAGE ON SCHEMA auth",
         (
             "SELECT, INSERT, UPDATE, DELETE ON agent_definitions, agent_runs, agent_batches, agent_spend, "
-            "agent_global_pause"
+            "agent_global_pause, agent_litellm_keys"
         ),
         "USAGE ON SEQUENCE agent_spend_id_seq",
         "SELECT, INSERT, UPDATE, DELETE ON chat_sessions, chat_messages",
@@ -323,6 +330,12 @@ def test_the_agents_role_is_granted_only_its_tables_its_reads_and_its_functions(
         "EXECUTE ON FUNCTION auth.current_projects(text)",
         "USAGE ON SCHEMA agents",
         "EXECUTE ON ALL FUNCTIONS IN SCHEMA agents",
+        # Phoenix's and LiteLLM's databases: connecting, and the one function of each (the agents schema there)
+        "CONNECT ON DATABASE phoenix, litellm",
+        "USAGE ON SCHEMA agents",
+        "EXECUTE ON ALL FUNCTIONS IN SCHEMA agents",
+        "USAGE ON SCHEMA agents",
+        "EXECUTE ON ALL FUNCTIONS IN SCHEMA agents",
     ]
     # No role is given BYPASSRLS (the schema only mentions it in comments)
     assert not re.search(r"^[^-\n]*BYPASSRLS", SCHEMA, re.MULTILINE)
@@ -332,23 +345,45 @@ def test_the_agents_role_is_granted_only_its_tables_its_reads_and_its_functions(
     )
 
 
+# The enrichment database's part of the schema file; the rest runs in Phoenix's and LiteLLM's databases (\connect)
+ENRICHMENT = SCHEMA[: SCHEMA.index("\\connect phoenix")]
+
+
 def test_the_agents_schema_holds_three_security_definer_functions_for_the_agents_role_only():
-    assert "REVOKE ALL ON SCHEMA agents FROM PUBLIC;" in SCHEMA
-    assert "REVOKE ALL ON ALL FUNCTIONS IN SCHEMA agents FROM PUBLIC;" in SCHEMA
+    assert "REVOKE ALL ON SCHEMA agents FROM PUBLIC;" in ENRICHMENT
+    assert "REVOKE ALL ON ALL FUNCTIONS IN SCHEMA agents FROM PUBLIC;" in ENRICHMENT
     functions = re.findall(
         r"CREATE OR REPLACE FUNCTION (agents\.\w+)\([^)]*\)[^$]*?SECURITY DEFINER SET search_path = pg_catalog, public",
-        SCHEMA,
+        ENRICHMENT,
     )
     assert functions == [
         "agents.record_triage_failure",
         "agents.revoke_agent_account_tokens",
         "agents.approved_run_agent_action",
     ]
-    assert len(re.findall(r"CREATE OR REPLACE FUNCTION agents\.", SCHEMA)) == 3
+    assert len(re.findall(r"CREATE OR REPLACE FUNCTION agents\.", ENRICHMENT)) == 3
     # Revoked and granted after all are defined, so ALL FUNCTIONS reaches them
-    last = SCHEMA.index("CREATE OR REPLACE FUNCTION agents.approved_run_agent_action")
-    assert SCHEMA.index("REVOKE ALL ON ALL FUNCTIONS IN SCHEMA agents FROM PUBLIC;") > last
-    assert SCHEMA.index("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA agents TO nemesis_agents;") > last
+    last = ENRICHMENT.index("CREATE OR REPLACE FUNCTION agents.approved_run_agent_action")
+    assert ENRICHMENT.index("REVOKE ALL ON ALL FUNCTIONS IN SCHEMA agents FROM PUBLIC;") > last
+    assert ENRICHMENT.index("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA agents TO nemesis_agents;") > last
+
+
+def test_phoenixs_and_litellms_databases_give_the_agents_role_one_function_each():
+    """The agents service reaches them as nemesis_agents (no owner's login): projects/agents/tests/
+    test_owner_free_databases_postgres.py runs both functions. Last in the file, since \\connect changes database."""
+    tail = SCHEMA[SCHEMA.index("REVOKE CONNECT, TEMPORARY ON DATABASE phoenix, litellm FROM PUBLIC;") :]
+    assert "GRANT CONNECT ON DATABASE phoenix, litellm TO nemesis_agents;" in tail
+    assert re.findall(r"^\\connect (\w+)$", SCHEMA, re.M) == ["phoenix", "litellm"]
+    phoenix = tail[tail.index("\\connect phoenix") : tail.index("\\connect litellm")]
+    litellm = tail[tail.index("\\connect litellm") :]
+    for part, function in ((phoenix, "agents.set_model_pricing"), (litellm, "agents.spend_totals")):
+        assert re.findall(r"CREATE OR REPLACE FUNCTION (agents\.\w+)\(", part) == [function]
+        assert "SECURITY DEFINER SET search_path = pg_catalog, public" in part
+        assert part.index("REVOKE ALL ON ALL FUNCTIONS IN SCHEMA agents FROM PUBLIC;") > part.index(function)
+        assert part.index("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA agents TO nemesis_agents;") > part.index(function)
+        assert "REVOKE ALL ON SCHEMA agents FROM PUBLIC;" in part
+        # No table of Phoenix's or LiteLLM's is granted to anyone
+        assert not re.search(r"GRANT [^;]* ON (TABLE|ALL TABLES)", part)
 
 
 def test_the_approval_check_matches_only_an_approved_running_run_agent_action():

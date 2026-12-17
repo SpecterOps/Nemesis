@@ -33,6 +33,14 @@ spec:
       value: "3"
     - name: prefetchCount
       value: {{ .Values.dapr.pubsub.alerting.prefetchCount | quote }}
+    {{- if .Values.llm.enabled }}
+    # Topic scopes (app=topics; an app not named is not limited; "app=" may use none): agents publishes only
+    # finding_triage_cancelled here and subscribes to nothing (Compose: infra/dapr/components/pubsub/alerting.yaml)
+    - name: publishingScopes
+      value: "{{ .Values.llm.agents.dapr.appId }}=finding_triage_cancelled"
+    - name: subscriptionScopes
+      value: "{{ .Values.llm.agents.dapr.appId }}="
+    {{- end }}
 auth:
   secretStore: nemesis-secret-store
 # file-enrichment publishes finding_alert; agents (llm.enabled) publishes finding_triage_cancelled (a cancelled triage

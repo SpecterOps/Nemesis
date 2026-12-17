@@ -1734,7 +1734,6 @@ services:
       # Phoenix LLM tracing configuration
       - PHOENIX_ENABLED=${PHOENIX_ENABLED:?PHOENIX_ENABLED must be set}
       - PHOENIX_ENDPOINT=${PHOENIX_ENDPOINT:?PHOENIX_ENDPOINT must be set}
-      - PHOENIX_SQL_DATABASE_URL=postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/phoenix
       - NEMESIS_MONITORING=${NEMESIS_MONITORING:-disabled}
       - OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://otel-collector:4317
       - OTEL_EXPORTER_OTLP_TRACES_ENDPOINT_INSECURE=true
@@ -1790,8 +1789,7 @@ services:
       - ./infra/dapr/pki/agents.token:/dapr/sentry-token:ro
       - ./infra/dapr/components/secretstore.yaml:/dapr/components/secretstore.yaml:ro
       - ./infra/dapr/components/resiliency.yaml:/dapr/components/resiliency.yaml:ro
-      # The Dapr state store (component statestore) agents keeps its LiteLLM keys in; agents runs no workflows
-      - ./infra/dapr/components/workflowstate.yaml:/dapr/components/workflowstate.yaml:ro
+      # No state store: agents runs no workflows and keeps its LiteLLM keys in its own table (agent_litellm_keys)
       # Its own copy of finding_alert and workflow_completed (component agents), and mcp_action_decided (component mcp):
       # the events only wake its dispatcher
       - ./infra/dapr/components/pubsub/agents.yaml:/dapr/components/agents.yaml:ro
@@ -1808,13 +1806,10 @@ services:
       - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
       # Sent to agents with every call the sidecar makes to it; agents refuses its internal routes without it
       - APP_API_TOKEN=${AGENTS_APP_API_TOKEN:?AGENTS_APP_API_TOKEN must be set}
-      # agents logs in to the database as nemesis_agents with this password (agents/database.py; its Dapr secret scope
-      # allows it). The owner's login stays for the state store and GET /agents/spend-data (LiteLLM's database)
+      # agents logs in to the database, and to Phoenix's and LiteLLM's on the same server, as nemesis_agents with this
+      # password (agents/database.py; its Dapr secret scope allows it). The secret store reads this environment, so the
+      # owner's login is not here: agents can't read it
       - NEMESIS_AGENTS_DB_PASSWORD=${NEMESIS_AGENTS_DB_PASSWORD:?NEMESIS_AGENTS_DB_PASSWORD must be set}
-      - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
-      # Dapr state store: a URL with encoded credentials (its separate user/password fields are not escaped)
-      - POSTGRES_STATESTORE_URL=postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}?${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
       - POSTGRES_HOST=${POSTGRES_HOST:?POSTGRES_HOST must be set}
       - POSTGRES_PORT=${POSTGRES_PORT:?POSTGRES_PORT must be set}
       - POSTGRES_DB=${POSTGRES_DB:?POSTGRES_DB must be set}

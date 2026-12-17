@@ -15,7 +15,8 @@ control plane (dapr-system) and are never dialed by it. The sidecar API ports (3
 {{- $llm := .Values.llm.enabled }}
 {{- $daprInternal := int $np.dapr.internalGrpcPort }}
 {{- $daprMetrics := int $np.dapr.metricsPort }}
-{{- /* Every Dapr-enabled workload, and the subset whose sidecars load the state store (pgbouncer clients) */ -}}
+{{- /* Every Dapr-enabled workload, and the pgbouncer clients: those whose sidecars load the state store, and agents
+(its app's own login) */ -}}
 {{- $daprApps := list "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "alerting" "housekeeping" "gotenberg" }}
 {{- if $llm }}{{ $daprApps = append $daprApps "agents" }}{{ end }}
 {{- $stateApps := without $daprApps "gotenberg" }}
@@ -25,7 +26,8 @@ control plane (dapr-system) and are never dialed by it. The sidecar API ports (3
 {{- $amqpClients := list "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "alerting" "housekeeping" }}
 {{- if $llm }}{{ $amqpClients = append $amqpClients "agents" }}{{ end }}
 {{- $pgDirect := list "pgbouncer" }}
-{{- if $llm }}{{ $pgDirect = concat $pgDirect (list "litellm" "phoenix" "agents") }}{{ end }}
+{{- /* agents reaches Postgres only through pgbouncer, as nemesis_agents (its own database, Phoenix's and LiteLLM's) */ -}}
+{{- if $llm }}{{ $pgDirect = concat $pgDirect (list "litellm" "phoenix") }}{{ end }}
 {{- if $mon }}{{ $pgDirect = append $pgDirect "postgres-exporter" }}{{ end }}
 {{- $prom := ternary (list "prometheus") (list) $mon }}
 {{- /* web-api's port: Hasura asks it who each GraphQL caller is; the agents runtime calls its MCP server (/mcp) with

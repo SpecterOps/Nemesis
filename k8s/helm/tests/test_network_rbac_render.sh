@@ -146,7 +146,10 @@ expected = [
     ("pgbouncer", "web-api", 5432), ("pgbouncer", "file-enrichment", 5432), ("pgbouncer", "hasura", 5432),
     ("pgbouncer", "titus-scanner", 5432), ("pgbouncer", "agents", 5432), ("pgbouncer", "housekeeping", 5432),
     ("postgres", "pgbouncer", 5432), ("postgres", "litellm", 5432), ("postgres", "phoenix", 5432),
-    ("postgres", "postgres-exporter", 5432), ("postgres", "agents", 5432),
+    ("postgres", "postgres-exporter", 5432),
+    # agents (and its sidecar): to web-api's MCP server, LiteLLM, Phoenix (traces), the object store, RabbitMQ (pub/sub)
+    ("web-api", "agents", 8000), ("litellm", "agents", 4000), ("phoenix", "agents", 6006),
+    ("seaweedfs", "agents", 8333), ("rabbitmq", "agents", 5672),
     ("rabbitmq", "file-enrichment", 5672), ("rabbitmq", "web-api", 5672), ("rabbitmq", "dotnet-service", 5672),
     ("rabbitmq", "titus-scanner", 5672), ("rabbitmq", "document-conversion", 5672), ("rabbitmq", "alerting", 5672),
     ("rabbitmq", KEDA, 5672), ("rabbitmq", "web-api", 15672), ("rabbitmq", "prometheus", 15692),
@@ -190,6 +193,9 @@ forbidden = [
     ("file-enrichment", "web-api", 8001), ("litellm", "file-enrichment", 4000), ("postgres", TRAEFIK, 5432),
     # only Hasura and the agents runtime reach web-api's port directly
     ("web-api", "file-enrichment", 8000), ("web-api", "alerting", 8000), ("web-api", "agents", 4000),
+    # agents reaches Postgres only through pgbouncer, as nemesis_agents (its database, Phoenix's and LiteLLM's); nothing
+    # but its sidecar's callers reaches it
+    ("postgres", "agents", 5432), ("agents", "file-enrichment", 8000), ("agents", "web-api", 8000),
 ]
 for target, src, port in forbidden:
     check(f"denies {src} -> {target}:{port}", not allowed(edges, target, src, port))

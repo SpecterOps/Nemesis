@@ -40,6 +40,12 @@ spec:
       value: "3"
     - name: prefetchCount
       value: {{ .Values.dapr.pubsub.agents.prefetchCount | quote }}
+    # Topic scopes (app=topics; "app=" may use none): agents subscribes to these two topics only and publishes
+    # nothing here (Compose: infra/dapr/components/pubsub/agents.yaml)
+    - name: subscriptionScopes
+      value: "{{ .Values.llm.agents.dapr.appId }}=finding_alert,workflow_completed"
+    - name: publishingScopes
+      value: "{{ .Values.llm.agents.dapr.appId }}="
 auth:
   secretStore: nemesis-secret-store
 scopes:

@@ -23,7 +23,7 @@ def test_defaults():
     s = load_settings(Settings)
     assert s.llm_email == "nemesis@local" and s.max_budget == 100 and s.budget_duration == "30d"
     assert s.litellm_api_url == "http://litellm:4000" and s.litellm_admin_key is None
-    assert s.phoenix_enabled is False and s.phoenix_sql_database_url is None
+    assert s.phoenix_enabled is False
     assert s.chat_default_context_tokens == 250_000  # as env.example sets it
     assert s.triage_consensus_threshold == 3
 

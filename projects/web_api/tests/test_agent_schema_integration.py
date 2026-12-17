@@ -21,7 +21,14 @@ pytestmark = pytest.mark.skipif(
     not (OWNER_URL and API_URL), reason="set NEMESIS_TEST_POSTGRES_URL and NEMESIS_TEST_POSTGRES_API_URL to run"
 )
 
-AGENT_TABLES = ("agent_definitions", "agent_runs", "agent_batches", "agent_spend", "agent_global_pause")
+AGENT_TABLES = (
+    "agent_definitions",
+    "agent_runs",
+    "agent_batches",
+    "agent_spend",
+    "agent_global_pause",
+    "agent_litellm_keys",
+)
 
 
 @pytest.fixture
@@ -140,6 +147,7 @@ def test_the_tables_have_every_planned_column(db):
     }  # fmt: skip
     assert columns["agent_spend"] == {"id", "agent_name", "run_id", "cost", "created_at"}
     assert columns["agent_global_pause"] == {"id", "paused", "reason", "updated_by", "updated_at"}
+    assert columns["agent_litellm_keys"] == {"name", "value", "updated_at"}
     assert "content_expired_at" in columns["mcp_actions"]
 
 
