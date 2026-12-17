@@ -388,3 +388,87 @@ async def test_a_project_closed_between_the_check_and_the_write_is_acknowledged(
     env.manager.run_workflow.side_effect = wrapped
     assert await sub.file_subscription_handler(event()) == sub.SUCCESS
     assert free_slots() == 2
+
+
+# --- admission dedupe: messages with a submission ID (archive members) ---
+
+SUBMISSION = label_id("submission")
+
+
+@pytest.mark.asyncio
+async def test_a_submission_admitted_before_frees_its_slot_and_succeeds(env):
+    env.manager.run_workflow = AsyncMock(return_value=None)
+    assert await sub.file_subscription_handler(event(submission_id=SUBMISSION)) == sub.SUCCESS
+    assert free_slots() == 2
+
+
+def _manager(monkeypatch, existing, schedule_error=None, state=None):
+    from common.workflows.tracking_service import WorkflowStatus
+
+    tracking = MagicMock()
+    tracking.admit_submission = AsyncMock(return_value=("file_enrichment.p.s.o", existing))
+    tracking.register_workflow = AsyncMock()
+    client = MagicMock()
+    client.schedule_new_workflow = AsyncMock(side_effect=schedule_error)
+    client.get_workflow_state = AsyncMock(return_value=state)
+    monkeypatch.setattr(global_vars, "tracking_service", tracking)
+    monkeypatch.setattr(global_vars, "async_workflow_client", client)
+    return WorkflowManager(MagicMock()), tracking, client, WorkflowStatus
+
+
+def _submitted_file():
+    from common.models import File
+
+    return File.model_validate(event(submission_id=SUBMISSION)["data"])
+
+
+@pytest.mark.asyncio
+async def test_first_delivery_schedules_under_the_submissions_instance_id(monkeypatch):
+    manager, tracking, client, _ = _manager(monkeypatch, existing=None)
+    assert await manager.run_workflow(_submitted_file()) == "file_enrichment.p.s.o"
+    assert client.schedule_new_workflow.await_args.kwargs["instance_id"] == "file_enrichment.p.s.o"
+    tracking.register_workflow.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["RUNNING", "COMPLETED", "FAILED"])
+async def test_a_redelivered_submission_starts_nothing(monkeypatch, status):
+    from common.workflows.tracking_service import WorkflowStatus
+
+    manager, _, client, _ = _manager(monkeypatch, existing=WorkflowStatus(status))
+    assert await manager.run_workflow(_submitted_file()) is None
+    client.schedule_new_workflow.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_still_scheduled_submission_is_scheduled_again(monkeypatch):
+    from common.workflows.tracking_service import WorkflowStatus
+
+    manager, _, client, _ = _manager(monkeypatch, existing=WorkflowStatus.SCHEDULED)
+    assert await manager.run_workflow(_submitted_file()) == "file_enrichment.p.s.o"
+    client.schedule_new_workflow.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_scheduling_refused_because_an_earlier_delivery_did_it_is_that_workflow(monkeypatch):
+    from common.workflows.tracking_service import WorkflowStatus
+
+    manager, _, _, _ = _manager(
+        monkeypatch, existing=WorkflowStatus.SCHEDULED, schedule_error=RuntimeError("exists"), state=object()
+    )
+    assert await manager.run_workflow(_submitted_file()) == "file_enrichment.p.s.o"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("existing", [None, "SCHEDULED"])
+async def test_a_failed_schedule_is_redelivered(monkeypatch, existing):
+    from common.workflows.tracking_service import WorkflowStatus
+
+    manager, _, _, _ = _manager(
+        monkeypatch,
+        existing=WorkflowStatus(existing) if existing else None,
+        schedule_error=RuntimeError("sidecar down"),
+        state=None,
+    )
+    with pytest.raises(RuntimeError):
+        await manager.run_workflow(_submitted_file())

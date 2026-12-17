@@ -358,9 +358,9 @@ The script removes the default annotation from `gp2` (if present) so that `gp3` 
 
 The setup script automatically installs the [Amazon EFS CSI driver](https://docs.aws.amazon.com/eks/latest/userguide/efs-csi.html) and creates an encrypted EFS filesystem for large file processing (disk images, ZIPs, etc.).
 
-**What it does:** Nemesis's `container_monitor` (in the web-api service) watches a `/mounted-containers` directory for large files and processes them. On Docker Compose this is a simple bind mount. On EKS, the setup script provisions an AWS EFS filesystem that:
+**What it does:** Nemesis's `folder-watcher` service watches a `/mounted-containers` directory for archives and disk images and imports them (the archive worker mounts it read-only to extract them). On Docker Compose this is a simple bind mount. On EKS, the setup script provisions an AWS EFS filesystem that:
 
-- Supports `ReadWriteMany` so multiple pods can access it simultaneously
+- Supports `ReadWriteMany` so folder-watcher and the archive worker can mount it at once
 - Can be mounted from outside the cluster (operators copying large files via NFS or a bastion host)
 - Is elastic (no pre-provisioned size needed, you only pay for what you store)
 - Is encrypted at rest
@@ -372,13 +372,13 @@ The setup script automatically installs the [Amazon EFS CSI driver](https://docs
 
 #### How to Use
 
-After deploying to EKS, the `/mounted-containers` directory is mounted inside the web-api pod. To copy files for processing:
+After deploying to EKS, the `/mounted-containers` directory is mounted inside the folder-watcher pod. To copy files for processing:
 
 **Option 1: kubectl cp (simplest)**
 
 ```bash
 # Copy a file into the mounted-containers volume
-kubectl cp /path/to/disk-image.vmdk web-api-<pod-id>:/mounted-containers/ -n nemesis
+kubectl cp /path/to/disk-image.vmdk folder-watcher-<pod-id>:/mounted-containers/ -n nemesis
 ```
 
 **Option 2: Mount EFS on a bastion host**
@@ -396,7 +396,7 @@ sudo mount -t efs <fs-id>:/ /mnt/efs
 cp /path/to/disk-image.vmdk /mnt/efs/
 ```
 
-The `container_monitor` will automatically detect new files and begin processing them.
+folder-watcher picks up an archive or disk image once it has stopped changing for `folderWatcher.env.settleSeconds` (60 seconds) and imports it; other files are left alone.
 
 #### Cleanup Behavior
 
@@ -418,11 +418,11 @@ When disabled, processed files are moved to a `completed/` subdirectory within t
 # Check the PVC is bound
 kubectl get pvc mounted-containers -n nemesis
 
-# Check the volume is mounted in web-api
-kubectl exec deployment/web-api -n nemesis -- df -h /mounted-containers
+# Check the volume is mounted in folder-watcher
+kubectl exec deployment/folder-watcher -n nemesis -- df -h /mounted-containers
 
-# Check container_monitor logs
-kubectl logs deployment/web-api -n nemesis | grep -i "container_monitor\|mounted"
+# Check folder-watcher's logs
+kubectl logs deployment/folder-watcher -n nemesis -c folder-watcher
 ```
 
 #### Disabling Mounted Containers
@@ -434,7 +434,7 @@ mountedContainers:
   enabled: false
 ```
 
-Or remove the `mountedContainers` section entirely. When disabled, no PVC is created, no volumeMount is added to web-api, and the container_monitor gracefully skips startup.
+Or remove the `mountedContainers` section entirely. When disabled, no PVC is created and folder-watcher is not deployed.
 
 #### EFS Costs
 

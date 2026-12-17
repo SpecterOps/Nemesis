@@ -848,6 +848,12 @@ CREATE INDEX IF NOT EXISTS idx_file_linkings_source ON file_linkings(project_id,
 -----------------------
 -- FILE LISTINGS
 -----------------------
+-- File browser: parent folder of a file_listings path in the UI's form (leading slashes stripped,
+-- '/'-separated, '' for the root), e.g. '/a/b/c.txt' -> 'a/b', 'c.txt' -> ''.
+CREATE OR REPLACE FUNCTION file_listing_parent(file_path text) RETURNS text
+LANGUAGE sql IMMUTABLE PARALLEL SAFE
+AS $$ SELECT regexp_replace(ltrim(file_path, '/'), '/?[^/]*$', '') $$;
+
 CREATE TABLE IF NOT EXISTS file_listings (
     listing_id BIGSERIAL PRIMARY KEY,
     -- Kept per project: the same source (host) in two projects has two separate sets of rows
@@ -860,6 +866,9 @@ CREATE TABLE IF NOT EXISTS file_listings (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     path_lower TEXT GENERATED ALWAYS AS (LOWER(path)) STORED,
+    -- The file browser's folder of the row. A plain column, not an expression index: the browser reads through row
+    -- level security, and a predicate on a function that is not leakproof cannot be an index condition there.
+    parent_path TEXT COLLATE "C" GENERATED ALWAYS AS (file_listing_parent(path)) STORED,
     UNIQUE(project_id, source, path_lower),
     FOREIGN KEY (object_id) REFERENCES files_enriched(object_id) ON DELETE CASCADE
 );
@@ -1108,17 +1117,42 @@ ALTER TABLE dapr_state SET (
 -----------------------
 -- Container Processing Tracking
 -----------------------
+-- One archive import (the Containers page): an upload to POST /containers, a file of the mounted folder, or a stored
+-- file extracted from the File Viewer. file-enrichment creates the row when it accepts the import, and alone writes
+-- it: its import workflow (archive_import.py) records the extraction batch by batch, its workflow completion counts
+-- the children's enrichments. container_id is the import ID.
+-- status: submitted (accepted) -> processing (the workflow started; waiting for the archive worker) -> extracting
+-- (batches are being committed) -> extracted (extraction ended, children are enriched) -> workflows_complete; or
+-- failed. outcome says how the extraction ended (NULL until it has).
 CREATE TABLE IF NOT EXISTS container_processing (
     container_id UUID NOT NULL PRIMARY KEY DEFAULT gen_random_uuid(),
-    container_type VARCHAR(50) NOT NULL CHECK (container_type IN ('zip', 'dd_image')),
+    container_type VARCHAR(50) NOT NULL CHECK (container_type IN ('zip', '7z', 'tar', 'dd_image', 'unknown')),
+    import_kind VARCHAR(20) NOT NULL DEFAULT 'upload' CHECK (import_kind IN ('upload', 'mounted', 'stored_object')),
+    -- The archive: a stored object of the project (upload, stored_object), or a claimed file of the mounted folder
+    -- (its path under the claims folder)
+    source_object_id UUID,
+    claim_path TEXT,
     original_filename VARCHAR(255),
     original_size BIGINT,
+    -- The container's path on its original system: its extracted files' paths are this, '!/', then their path
+    -- inside it (common/container_paths.py). The file browser shows a folder '<this>!' as its contents
+    container_path TEXT,
     agent_id VARCHAR(255) NOT NULL,
     source VARCHAR(1000) NOT NULL CHECK (btrim(source) <> ''),
     project_id UUID NOT NULL REFERENCES projects(id),
     status VARCHAR(50) NOT NULL DEFAULT 'submitted' CHECK (status IN (
         'submitted', 'processing', 'extracting', 'extracted', 'workflows_complete', 'failed'
     )),
+    outcome VARCHAR(20) CHECK (outcome IN (
+        'succeeded', 'partial', 'empty', 'unreadable', 'not_archive', 'timed_out', 'failed', 'refused'
+    )),
+    -- The import workflow's instance, and when the import must have ended (the timeout sweep fails it after)
+    workflow_id VARCHAR(255),
+    deadline TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP + interval '1 day',
+    -- Extraction batches committed: the next batch's number, and what makes committing a batch safe to repeat
+    batches_committed INTEGER NOT NULL DEFAULT 0,
+    members_failed INTEGER NOT NULL DEFAULT 0,
+    members_skipped INTEGER NOT NULL DEFAULT 0,
     total_files_extracted INTEGER NOT NULL DEFAULT 0,
     total_bytes_extracted BIGINT NOT NULL DEFAULT 0,
     submitted_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
@@ -1129,6 +1163,15 @@ CREATE TABLE IF NOT EXISTS container_processing (
     workflows_failed INTEGER NOT NULL DEFAULT 0,
     workflows_total INTEGER NOT NULL DEFAULT 0,
     total_bytes_processed BIGINT NOT NULL DEFAULT 0
+);
+
+-- Work the archive worker has to do now besides imports: an interactive ZIP read web-api is waiting for, or a
+-- listing an enrichment workflow is waiting for. The row is removed when the call ends, and counts only until
+-- expires_at, so one whose caller died stops counting on its own.
+CREATE TABLE IF NOT EXISTS archive_worker_requests (
+    request_id UUID NOT NULL PRIMARY KEY,
+    project_id UUID NOT NULL REFERENCES projects(id),
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL
 );
 
 
@@ -1199,6 +1242,7 @@ CREATE TABLE chromium.state_keys (
     project_id UUID NOT NULL REFERENCES projects(id),
     username TEXT,                                      -- username extracted from user data directory, if applicable
     browser TEXT,                                       -- browser name extracted from user data directory, if applicable
+    local_state_path TEXT,                              -- the Local State file's path (tells apart rows with no username)
 
     key_masterkey_guid UUID,                            -- associated masterkey GUID for key_bytes_enc
     key_bytes_enc BYTEA,                                -- os_crypt.encrypted_key in Chromium `Local State` file (pre v127)
@@ -1216,8 +1260,10 @@ CREATE TABLE chromium.state_keys (
     FOREIGN KEY (originating_object_id) REFERENCES files_enriched(object_id) ON DELETE CASCADE
 );
 -- Rows from an unknown source never merge: they may come from different machines.
-CREATE UNIQUE INDEX IF NOT EXISTS chromium_state_keys_source_key ON chromium.state_keys (project_id, source, username, browser)
-    WHERE source <> 'unknown://unknown';
+-- A Local State whose path names no user (an unrecognised path, or one inside a container) is keyed by its path instead:
+-- the same file ingested again hits the conflict, and two profiles of unknown users are never merged.
+CREATE UNIQUE INDEX IF NOT EXISTS chromium_state_keys_source_key ON chromium.state_keys (project_id, source, username, browser, (CASE WHEN username IS NULL THEN local_state_path END))
+    NULLS NOT DISTINCT WHERE source <> 'unknown://unknown';
 
 -- AES keys extracted from a CNG "Google Chromekey1" CNG file from C:\ProgramData\Microsoft\Crypto\SystemKeys\
 --      Used in v3 of the Chromium ABE decryption
@@ -1392,20 +1438,41 @@ CREATE INDEX IF NOT EXISTS idx_files_enriched_created_at_submitted
 -- Source reports (web_api reporting_routes) filter files with UPPER(source) = <source>.
 CREATE INDEX IF NOT EXISTS idx_files_enriched_upper_source ON files_enriched (UPPER(source));
 
--- File browser: parent folder of a file_listings path in the UI's form (leading slashes stripped,
--- '/'-separated, '' for the root), e.g. '/a/b/c.txt' -> 'a/b', 'c.txt' -> ''.
-CREATE OR REPLACE FUNCTION file_listing_parent(file_path text) RETURNS text
-LANGUAGE sql IMMUTABLE PARALLEL SAFE
-AS $$ SELECT regexp_replace(ltrim(file_path, '/'), '/?[^/]*$', '') $$;
-
 -- One folder level of a project's source at a time (web_api file_browser_routes): files of a folder are an index range
 -- (keyset-paged by path) and sub-folders are found with a loose index scan over the parent column,
 -- which needs byte ("C") ordering.
-CREATE INDEX IF NOT EXISTS idx_file_listings_browse
-    ON file_listings (project_id, source, (file_listing_parent(path)) COLLATE "C", path);
+CREATE INDEX IF NOT EXISTS idx_file_listings_browse ON file_listings (project_id, source, parent_path, path);
 
 -- Containers page: newest first.
 CREATE INDEX IF NOT EXISTS idx_container_processing_submitted_at ON container_processing (submitted_at DESC);
+-- File browser: which '<path>!' folders of a source are a container's contents (web_api file_browser_routes).
+-- On the column itself, not ltrim() of it: the browser reads through row level security, where only leakproof
+-- comparisons become index conditions.
+CREATE INDEX IF NOT EXISTS idx_container_processing_browse ON container_processing (project_id, source, container_path);
+
+-- Imports the archive worker still has work for, by project: archive_worker_demand() counts them, web-api's object key
+-- route looks a project up in them, the timeout sweep reads their deadlines
+CREATE INDEX IF NOT EXISTS idx_container_processing_worker_active ON container_processing (project_id, deadline)
+    WHERE status IN ('submitted', 'processing', 'extracting');
+-- One extraction of a stored file at a time: a second request while one runs gets the running one
+CREATE UNIQUE INDEX IF NOT EXISTS idx_container_processing_stored_active ON container_processing (source_object_id)
+    WHERE import_kind = 'stored_object' AND status IN ('submitted', 'processing', 'extracting');
+CREATE INDEX IF NOT EXISTS idx_archive_worker_requests_project ON archive_worker_requests (project_id, expires_at);
+CREATE INDEX IF NOT EXISTS idx_archive_worker_requests_expires ON archive_worker_requests (expires_at);
+
+-- How much work the archive worker has: imports of active projects that are not past extracting, plus the requests
+-- waiting for it. An autoscaler polls it (0: the worker may scale to zero). SECURITY DEFINER, so a login granted only
+-- EXECUTE on it can call it and reads nothing else.
+CREATE OR REPLACE FUNCTION public.archive_worker_demand() RETURNS integer
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+    SELECT (
+        (SELECT count(*) FROM public.container_processing cp
+         WHERE cp.status IN ('submitted', 'processing', 'extracting')
+           AND EXISTS (SELECT 1 FROM public.projects p WHERE p.id = cp.project_id AND p.state = 'active'))
+        + (SELECT count(*) FROM public.archive_worker_requests r WHERE r.expires_at > now())
+    )::integer
+$$;
+REVOKE ALL ON FUNCTION public.archive_worker_demand() FROM PUBLIC;
 
 -----------------------
 -- SCALE INDEXES: FILE VIEWER / CHROMIUM / DPAPI
@@ -2117,7 +2184,7 @@ BEGIN
     FOR t, readable_with, writable IN SELECT * FROM (VALUES
         ('files'::regclass, 'files:List', true),
         ('files_enriched'::regclass, 'files:List', true),
-        ('container_processing'::regclass, 'files:List', true),
+        ('container_processing'::regclass, 'files:List', false),
         ('workflows'::regclass, 'files:List', false),
         ('file_listings'::regclass, 'files:List', false),
         ('file_linkings'::regclass, 'files:List', false),
@@ -2268,7 +2335,7 @@ BEGIN
     FOREACH t IN ARRAY ARRAY[
         'files', 'files_enriched', 'enrichments', 'transforms', 'findings', 'findings_triage_history',
         'files_feedback', 'files_view_history', 'plaintext_content', 'workflows', 'container_processing',
-        'file_listings', 'file_linkings', 'project_keys', 'mcp_actions', 'yara_rules',
+        'archive_worker_requests', 'file_listings', 'file_linkings', 'project_keys', 'mcp_actions', 'yara_rules',
         'chromium.history', 'chromium.downloads', 'chromium.state_keys', 'chromium.chrome_keys',
         'chromium.logins', 'chromium.cookies',
         'dpapi.masterkeys', 'dpapi.domain_backup_keys', 'dpapi.system_credentials'
@@ -2467,3 +2534,8 @@ ALTER TABLE agent_global_pause ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON agent_definitions, agent_runs, agent_batches, agent_spend, agent_global_pause
     FROM PUBLIC, nemesis_api, nemesis_alerting;
 REVOKE ALL ON SEQUENCE agent_spend_id_seq FROM PUBLIC, nemesis_api, nemesis_alerting;
+
+-- archive_worker_requests (interactive archive reads waiting for the archive worker) the same way: web-api and
+-- file-enrichment write it through their owner connections; no user reads it.
+ALTER TABLE archive_worker_requests ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON archive_worker_requests FROM PUBLIC, nemesis_api, nemesis_alerting;

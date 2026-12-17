@@ -221,7 +221,7 @@ def _children(
     cur: Any, project_id: UUID, source: str, folder: str, with_findings: bool, limit: int, cursor: str | None
 ) -> str:
     where = Where().equals("fl.project_id", project_id).equals("fl.source", source)
-    where.add('file_listing_parent(fl.path) COLLATE "C" = {}', folder)
+    where.add("fl.parent_path = {}", folder)
     columns = ["fl.path", "fl.status", "fe.size"] + ([findings_count()] if with_findings else []) + ["fl.object_id"]
     keyset = _FILES_ORDER.keyset(
         None,

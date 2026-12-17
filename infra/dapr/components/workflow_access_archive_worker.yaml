@@ -1,0 +1,19 @@
+# archive-worker's workflow access policy (Compose; Helm: templates/dapr/workflow-access-policy.yaml). The worker hosts
+# no workflows; it runs the archive activities that file-enrichment's workflows schedule across apps
+# (libs/common/common/worker_contracts/identity.py). Only file-enrichment may schedule them, and only these, by exact
+# name: Dapr denies whatever a loaded policy's rules don't allow, so no other app may schedule any activity here or
+# operate on a workflow. The caller's app ID comes from its sidecar's mTLS certificate. The results the worker's sidecar
+# sends back are not checked against file-enrichment's own policy (rules: [], workflow_access.yaml).
+apiVersion: dapr.io/v1alpha1
+kind: WorkflowAccessPolicy
+metadata:
+  name: archive-worker-activities
+scopes:
+  - archive-worker
+spec:
+  rules:
+    - callers:
+        - appID: file-enrichment
+      activities:
+        - name: worker_extract_archive_batch
+        - name: worker_list_archive

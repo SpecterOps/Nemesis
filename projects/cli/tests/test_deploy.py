@@ -421,7 +421,10 @@ def test_start_in_a_deployment_pins_images_and_skips_checkout_steps(release_depl
     assert controller.from_bundle
     controller.start(settings_deployment(release_deployment, enrichment_replicas=1))
     (argv, env), *_ = compose_calls(recorded)
-    assert argv == ["docker", "compose", "--profile", "seaweedfs", "-f", "compose.yaml", "up", "-d", "--remove-orphans"]
+    assert argv == [
+        "docker", "compose", "--profile", "seaweedfs", "--profile", "mounted-containers", "-f", "compose.yaml", "up", "-d",
+        "--remove-orphans",
+    ]  # fmt: skip
     assert env["NEMESIS_IMAGE_TAG"] == "v2.2.3"
     assert not any("generate-version.sh" in argv[0] for argv, _ in recorded)
     assert "Images: :v2.2.3" in messages

@@ -104,6 +104,38 @@ class WorkflowTrackingService:
             )
             raise
 
+    def submission_instance_id(self, object_id: UUID, project_id: UUID, submission_id: UUID) -> str:
+        """The instance ID of submission SUBMISSION_ID's workflow: the same for every delivery of the submission."""
+        return f"{self._name}.{project_id}.{submission_id.hex}.{object_id}"
+
+    async def admit_submission(
+        self, object_id: UUID, project_id: UUID, submission_id: UUID
+    ) -> tuple[str, WorkflowStatus | None]:
+        """Admit a submission once: (its workflow's instance ID, None) for the first delivery, which recorded it
+        SCHEDULED, or (the instance ID, its status) for a later one. The workflows row is the admission record: unlike
+        Dapr's own state (purged shortly after a workflow ends), it stays as long as the file, so a message published
+        again much later is still recognised. A closed project's refusal (NM001) is raised as for register_workflow.
+        """
+        instance_id = self.submission_instance_id(object_id, project_id, submission_id)
+        async with self.pool.acquire() as conn:
+            inserted = await conn.fetchval(
+                """
+                INSERT INTO workflows (wf_id, object_id, status, start_time, project_id)
+                VALUES ($1, $2, $3, $4, $5)
+                ON CONFLICT (wf_id) DO NOTHING
+                RETURNING true
+                """,
+                instance_id,
+                object_id,
+                WorkflowStatus.SCHEDULED,
+                datetime.now(UTC),
+                project_id,
+            )
+            if inserted:
+                return instance_id, None
+            status = await conn.fetchval("SELECT status FROM workflows WHERE wf_id = $1", instance_id)
+        return instance_id, WorkflowStatus(status) if status else WorkflowStatus.SCHEDULED
+
     async def update_status(
         self,
         instance_id: str,

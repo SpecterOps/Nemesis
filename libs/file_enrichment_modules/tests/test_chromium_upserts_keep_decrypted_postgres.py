@@ -60,9 +60,21 @@ def cookie(*, decrypted: bool, value: str | None, enc: bytes = b"v10-enc"):
     )  # fmt: skip
 
 
-def state_key(*, dpapi: bytes | None, abe: bytes | None, enc: bytes = b"DPAPI-enc", abe_enc: bytes = b"APPB-enc"):
+LOCAL_STATE = "C:/Users/alice/AppData/Local/Google/Chrome/User Data/Local State"
+
+
+def state_key(
+    *,
+    dpapi: bytes | None,
+    abe: bytes | None,
+    enc: bytes = b"DPAPI-enc",
+    abe_enc: bytes = b"APPB-enc",
+    username: str | None = "alice",
+    browser: str = "chrome",
+    path: str = LOCAL_STATE,
+):
     return (
-        None, "agent", SOURCE, PROJECT_ID, "alice", "chrome",
+        None, "agent", SOURCE, PROJECT_ID, username, browser, path,
         str(uuid.uuid4()), enc, dpapi or b"", dpapi is not None,
         abe_enc, None,
         None, b"", b"",
@@ -121,6 +133,33 @@ async def test_state_key_groups_are_kept_independently(conn):
     await conn.execute(STATE_KEYS_UPSERT_SQL, *state_key(dpapi=b"N" * 32, abe=None))
     assert await conn.fetchval("SELECT key_bytes_dec FROM chromium.state_keys") == b"N" * 32
     assert await conn.fetchval("SELECT count(*) FROM chromium.state_keys") == 1
+
+
+@pytest.mark.asyncio
+async def test_a_local_state_without_a_user_is_one_row_however_often_it_is_ingested(conn):
+    """A Local State inside a container names no user: ingesting it again (re-enrichment, the container again)
+    updates its row, and the upsert returns that row's id."""
+    in_zip = "C:/collect.zip!/Users/alice/AppData/Local/Google/Chrome/User Data/Local State"
+    unattributed = {"username": None, "browser": "unknown", "path": in_zip}
+    first = await conn.fetchval(STATE_KEYS_UPSERT_SQL, *state_key(dpapi=None, abe=None, **unattributed))
+    again = await conn.fetchval(STATE_KEYS_UPSERT_SQL, *state_key(dpapi=b"K" * 32, abe=None, **unattributed))
+    assert first == again
+    row = await conn.fetchrow("SELECT count(*) AS n, bool_and(key_is_decrypted) AS dec FROM chromium.state_keys")
+    assert (row["n"], row["dec"]) == (1, True)
+
+
+@pytest.mark.asyncio
+async def test_local_states_of_unknown_users_are_not_merged(conn):
+    """Two profiles whose paths name no user (audit #120) and the attributed profile stay three rows."""
+    for path in ("C:/collect.zip!/Users/alice/Local State", "C:/collect.zip!/Users/bob/Local State"):
+        await conn.execute(
+            STATE_KEYS_UPSERT_SQL, *state_key(dpapi=None, abe=None, username=None, browser="unknown", path=path)
+        )
+    await conn.execute(STATE_KEYS_UPSERT_SQL, *state_key(dpapi=None, abe=None))
+    # An attributed profile is the user's, wherever its file was: a copy at another path updates it
+    await conn.execute(STATE_KEYS_UPSERT_SQL, *state_key(dpapi=None, abe=None, path="D:/copy/Local State"))
+    assert await conn.fetchval("SELECT count(*) FROM chromium.state_keys") == 3
+    assert await conn.fetchval("SELECT count(*) FROM chromium.state_keys WHERE username = 'alice'") == 1
 
 
 @pytest.mark.asyncio

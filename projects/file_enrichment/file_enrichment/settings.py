@@ -51,6 +51,15 @@ class Settings(
     pubsub_error_retry_delay_seconds: PositiveFloat = 5
     # Seconds between checks for changed YARA rule sets (yara_rulesets) whose compile status is not recorded yet
     yara_ruleset_check_seconds: PositiveFloat = 5
+    # How long an archive import may take, from the start of its workflow (MAX_WORKFLOW_EXECUTION_TIME bounds the
+    # enrichment workflows only). Waiting for an archive worker that is starting counts against it.
+    archive_import_max_seconds: PositiveInt = 6 * 3600
+    # Extraction batches an import workflow commits before it continues as new, which keeps its history small
+    archive_import_batches_per_run: Annotated[int, Field(ge=1, le=1000)] = 20
+    # How long an enrichment workflow waits for the archive worker's listing of an archive before it goes on
+    archive_listing_timeout_seconds: Annotated[int, Field(ge=10, le=240)] = 120
+    # The most a File Viewer extraction ("Extract / Process Container Contents") writes, all members together
+    stored_archive_max_extracted_bytes: PositiveInt = 1024 * 1024 * 1024
 
     @field_validator("nemesis_url")
     @classmethod

@@ -3,6 +3,9 @@
 import uuid
 from unittest.mock import patch
 
+import psycopg
+from auth_helpers import make_principal
+from common.auth.scoped import ScopedPool
 from fake_db import FakePool
 from web_api import file_browser_routes as fb
 
@@ -48,6 +51,7 @@ def test_list_children_root_first_page():
             [("Users",), ("data",), ("data",), ("Users",)],  # folder walk (children may repeat)
             [(2,)],  # file count
             [("/top.txt", oid, "collected"), ("other", None, "not_exists")],
+            [],  # none of the files is a container with members
         ]
     )
     result = fb.list_children(pool, P1, "S", "", limit=10)
@@ -67,7 +71,7 @@ def test_list_children_root_first_page():
 
 def test_list_children_subfolder_paths_and_paging():
     rows = [(f"/a/b/f{i}", None, "collected") for i in range(3)]
-    pool = FakePool([[("c",)], [(10,)], rows])
+    pool = FakePool([[("c",)], [(10,)], rows, []])
     result = fb.list_children(pool, P1, "S", "/a/b/", limit=2)
     assert result["path"] == "a/b"
     assert result["folders"] == [{"name": "c", "path": "a/b/c"}]
@@ -84,7 +88,7 @@ def test_list_children_subfolder_paths_and_paging():
 
 
 def test_list_children_with_cursor_skips_folders():
-    pool = FakePool([[(5,)], [("/a/z", None, "collected")]])
+    pool = FakePool([[(5,)], [("/a/z", None, "collected")], []])
     result = fb.list_children(pool, "P", "S", "a", cursor="/a/y", limit=2)
     assert result["folders"] == []
     assert result["next_cursor"] is None
@@ -124,6 +128,79 @@ def test_list_children_reports_truncated_folders():
         result = fb.list_children(pool, "P", "S", "")
     assert result["folders_truncated"] is True
     assert len(result["folders"]) == 3
+
+
+def test_list_children_container_without_stored_file_is_a_container_folder():
+    # An uploaded container is not stored: its '<name>!' folder is listed as the container
+    pool = FakePool(
+        [
+            [("collect.zip!",), ("real!",), ("Users",)],  # folder walk
+            [("C:/collect.zip",)],  # container_processing: only collect.zip is a container ('real!' is a folder)
+            [],  # no listed file C:/collect.zip
+            [(0,)],
+            [],
+        ]
+    )
+    result = fb.list_children(pool, P1, "S", "C:")
+    assert result["folders"] == [
+        {"name": "collect.zip!", "path": "C:/collect.zip!", "container": True},
+        {"name": "real!", "path": "C:/real!"},
+        {"name": "Users", "path": "C:/Users"},
+    ]
+    assert result["containers"] == []
+    # container_path is matched as stored, with or without the leading slash
+    assert sorted(pool.executed[1][1][2]) == ["/C:/collect.zip", "/C:/real", "C:/collect.zip", "C:/real"]
+
+
+def test_list_children_stored_container_is_its_file_row():
+    oid = uuid.uuid4()
+    pool = FakePool(
+        [
+            [("collect.zip!",)],
+            [("C:/collect.zip",)],
+            [("C:/collect.zip", oid, "collected")],  # the archive is a listed file of this folder
+            [(2,)],
+            [("/C:/collect.zip", oid, "collected"), ("/C:/notes.txt", None, "collected")],
+            [("C:/collect.zip",)],  # it has listed members
+        ]
+    )
+    result = fb.list_children(pool, P1, "S", "C:")
+    assert result["folders"] == []  # no separate 'collect.zip!' sibling
+    assert result["files"][0]["contents_path"] == "C:/collect.zip!"
+    assert "contents_path" not in result["files"][1]
+    contents_sql, contents_params = pool.executed[5]
+    assert "container_processing" in contents_sql and "file_listings" in contents_sql
+    assert contents_params["paths"] == ["C:/collect.zip", "C:/notes.txt", "/C:/collect.zip", "/C:/notes.txt"]
+
+
+def test_list_children_inside_nested_containers_names_them():
+    oid = uuid.uuid4()
+    pool = FakePool(
+        [
+            [],  # no sub-folders
+            [(1,)],
+            [("/C:/outer.zip!/inner.7z!/a/f.txt", None, "collected")],
+            [],  # f.txt is no container
+            [("C:/outer.zip",), ("C:/outer.zip!/inner.7z",)],  # both segments are containers
+            [("C:/outer.zip!/inner.7z", oid, "collected")],  # inner.7z was stored (extracted from the viewer)
+            [],  # outer.zip was uploaded, not stored
+        ]
+    )
+    result = fb.list_children(pool, P1, "S", "C:/outer.zip!/inner.7z!/a")
+    assert result["containers"] == [
+        {"path": "C:/outer.zip!", "name": "outer.zip", "object_id": None},
+        {"path": "C:/outer.zip!/inner.7z!", "name": "inner.7z", "object_id": str(oid)},
+    ]
+    assert sorted(pool.executed[4][1][2]) == [
+        "/C:/outer.zip", "/C:/outer.zip!/inner.7z", "C:/outer.zip", "C:/outer.zip!/inner.7z",
+    ]  # fmt: skip
+
+
+def test_list_children_bang_folder_without_import_is_a_plain_folder():
+    # A member path can't make a container: 'evil!' has no container_processing row
+    pool = FakePool([[], [(0,)], [], []])
+    result = fb.list_children(pool, P1, "S", "C:/evil!/x")
+    assert result["containers"] == []
 
 
 def test_list_collection_paths_with_linkings():
@@ -200,3 +277,50 @@ def test_sources_endpoint(client):
         response = client.get("/file-browser/sources")
     assert response.status_code == 200
     assert response.json() == []
+
+
+# ---------------------------------------------------------------- statement timeout
+
+READ_LIMITED = {"read_only": True, "statement_timeout_ms": fb.STATEMENT_TIMEOUT_MS}
+
+
+def test_every_query_is_read_only_with_a_statement_timeout():
+    assert fb.STATEMENT_TIMEOUT_MS == 30_000
+    pool = FakePool([[]])
+    fb.list_sources(pool)
+    pool_children = FakePool([[], [(0,)], [], []])
+    fb.list_children(pool_children, P1, "S", "")
+    pool_collection = FakePool([[(0,)], []])
+    fb.list_collection_paths(pool_collection, P1, "S")
+    for used in (pool, pool_children, pool_collection):
+        assert used.connection_options == [READ_LIMITED]
+
+
+def test_the_timeout_reaches_postgres_through_the_scoped_pool():
+    """ScopedPool names it with the caller, transaction-local, as the first statement of the transaction."""
+    pool = FakePool([[()], []])
+    fb.list_sources(ScopedPool(pool, make_principal()))
+    set_caller_sql, set_caller_params = pool.executed[0]
+    assert "set_config('transaction_read_only', 'on', true)" in set_caller_sql
+    assert "set_config('statement_timeout', %s, true)" in set_caller_sql
+    assert set_caller_params[-1] == "30000"
+
+
+def _cancelled():
+    return psycopg.errors.QueryCanceled("canceling statement due to statement timeout")
+
+
+def test_a_cancelled_query_is_a_504_on_every_endpoint(client):
+    calls = [
+        ("list_sources", "/file-browser/sources", {}),
+        ("list_children", "/file-browser/children", {"project_id": str(P1), "source": "S"}),
+        ("list_collection_paths", "/file-browser/collection", {"project_id": str(P1), "source": "S"}),
+    ]
+    for function, url, params in calls:
+        with patch("web_api.main.user_db"), patch(f"web_api.file_browser_routes.{function}", side_effect=_cancelled()):
+            response = client.get(url, params=params)
+        assert response.status_code == 504, url
+        assert response.json() == {
+            "detail": fb.TIMEOUT_DETAIL,
+            "details": "canceling statement due to statement timeout",
+        }

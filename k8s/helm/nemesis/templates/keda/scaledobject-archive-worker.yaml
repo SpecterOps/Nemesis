@@ -1,0 +1,50 @@
+{{- if include "nemesis.archiveWorkerAutoscaled" . }}
+{{- $a := .Values.autoscaling.archiveWorker }}
+{{- /*
+archive-worker from zero on demand. The demand is public.archive_worker_demand(): an integer, the imports and
+interactive ZIP reads that need a worker now (0: none). The schema defines it; nemesis_keda may execute it and nothing
+else (files/05-keda-role.sh). KEDA activates the first replica when it is above 0 and runs ceil(demand / targetDemand)
+replicas, between minReplicas and maxReplicas. Scale-down waits long (cooldownPeriod, scaleDownStabilization) so a
+long import's batches are not cut short.
+*/}}
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: archive-worker-scaler
+  namespace: {{ include "nemesis.namespace" . }}
+  labels:
+    {{- include "nemesis.labels" . | nindent 4 }}
+spec:
+  scaleTargetRef:
+    name: archive-worker
+  minReplicaCount: {{ $a.minReplicas }}
+  maxReplicaCount: {{ $a.maxReplicas }}
+  cooldownPeriod: {{ $a.cooldownPeriod }}
+  pollingInterval: {{ $a.pollingInterval }}
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: {{ $a.scaleDownStabilization }}
+  triggers:
+    - type: postgresql
+      metadata:
+        query: "SELECT public.archive_worker_demand()"
+        targetQueryValue: {{ $a.targetDemand | quote }}
+        activationTargetQueryValue: "0"
+      authenticationRef:
+        name: archive-worker-postgres-trigger-auth
+---
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: archive-worker-postgres-trigger-auth
+  namespace: {{ include "nemesis.namespace" . }}
+  labels:
+    {{- include "nemesis.labels" . | nindent 4 }}
+spec:
+  secretTargetRef:
+    - parameter: connection
+      name: nemesis-keda-postgres
+      key: connection
+{{- end }}

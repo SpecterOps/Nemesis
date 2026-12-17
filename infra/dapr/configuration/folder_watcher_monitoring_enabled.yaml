@@ -1,0 +1,56 @@
+apiVersion: dapr.io/v1alpha1
+kind: Configuration
+metadata:
+  name: folder-watcher-config
+spec:
+  # Docker Compose: an app ID resolves to <app-id>:50050 (each sidecar's --dapr-internal-grpc-port) through Docker
+  # DNS, which answers with the address on a network the caller shares with that app. mDNS (Dapr's default) does
+  # not work on the internal networks, which have no multicast route, and advertises one arbitrary address of a
+  # container on several networks.
+  nameResolution:
+    component: "nameformat"
+    configuration:
+      format: "{appid}:50050"
+  # folder-watcher reads no secret: its sidecar loads no component at all
+  secrets:
+    scopes:
+      - storeName: nemesis-secret-store
+        defaultAccess: deny
+  # The Dapr APIs the app may call on its sidecar; every other one is refused. Dapr filters a protocol only when the
+  # list has an entry for it that names a real API, so each protocol has one:
+  # - healthz (HTTP): the sidecar's health;
+  # - invoke (HTTP): file-enrichment's /imports routes (file-enrichment's configuration admits folder-watcher for
+  #   those alone);
+  # - lock (gRPC): no lock component is loaded, so it does nothing; it is here only to turn gRPC filtering on, which
+  #   refuses the rest of the gRPC API.
+  api:
+    allowed:
+      - {name: healthz, version: v1.0, protocol: http}
+      - {name: invoke, version: v1.0, protocol: http}
+      - {name: lock, version: v1alpha1, protocol: grpc}
+  # Service invocation of folder-watcher is refused unless the caller's certificate (Sentry, mTLS) names housekeeping,
+  # and housekeeping may call only the expunge route (k8s/helm/nemesis/templates/_helpers.tpl
+  # nemesis.daprInvokeCallers lists the same)
+  accessControl:
+    defaultAction: deny
+    trustDomain: public
+    policies:
+      - appId: housekeeping
+        defaultAction: deny
+        trustDomain: public
+        namespace: default
+        operations:
+          - name: /internal/projects/expunge
+            httpVerb: ["POST"]
+            action: allow
+  metric:
+    enabled: true
+    http:
+      increasedCardinality: false
+  tracing:
+    expandParams: false
+    samplingRate: "1"
+    otel:
+      protocol: grpc
+      endpointAddress: "otel-collector:4317"
+      isSecure: false

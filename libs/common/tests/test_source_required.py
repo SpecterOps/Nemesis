@@ -127,7 +127,7 @@ def test_listings_and_linkings_never_hold_unknown_source(table):
 def test_chromium_uniqueness_excludes_unknown_source(table):
     assert "UNIQUE (project_id, source" not in table_body(table)
     pattern = (
-        rf"CREATE UNIQUE INDEX IF NOT EXISTS \w+ ON {re.escape(table)} \(project_id, source[^)]*\)\n"
+        rf"CREATE UNIQUE INDEX IF NOT EXISTS \w+ ON {re.escape(table)} \(project_id, source(?:[^()]|\([^()]*\))*\)\n"
         rf"\s+(?:NULLS NOT DISTINCT )?WHERE source <> '{re.escape(UNKNOWN_SOURCE)}';"
     )
     assert re.search(pattern, SCHEMA), table

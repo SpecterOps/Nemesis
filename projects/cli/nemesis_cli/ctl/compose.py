@@ -65,6 +65,9 @@ class Deployment:
     # The OCR languages service (its compose profile): start runs it only when OCR is on and TIKA_OCR_LANGUAGES names a
     # language other than English; stop, clean and the other commands always include it
     ocr_languages: bool = True
+    # folder-watcher, the mounted folder's (its compose profile): start runs it only for ENABLE_MOUNTED_CONTAINERS=true;
+    # stop, clean and the other commands always include it
+    mounted_containers: bool = True
     # start/stop/clean: only these services (the names given, then, once the Controller has checked them, with their
     # companions: see select_services); empty for every service
     services: tuple[str, ...] = ()
@@ -120,6 +123,8 @@ def compose_base_args(d: Deployment, *, for_build: bool) -> tuple[dict[str, str]
         argv += ["--profile", "pii"]
     if d.ocr_languages:
         argv += ["--profile", "ocr"]
+    if d.mounted_containers:
+        argv += ["--profile", "mounted-containers"]
     if d.environment == "prod":
         argv += ["-f", "compose.yaml"]
         # The production build file is only needed for a build+start
@@ -331,7 +336,7 @@ class Controller:
 
     def prepare_storage(self, d: Deployment) -> Deployment:
         """The object store: compose's storage settings, and whether the bundled SeaweedFS runs (start only); also
-        whether PII detection's model and the OCR languages services run."""
+        whether PII detection's model, the OCR languages and folder-watcher services run."""
         try:
             backend, env = envfile.storage_environment(self.env_file, self.environ)
         except envfile.EnvFileError as e:
@@ -348,11 +353,15 @@ class Controller:
         ocr_languages = self.environ.get("TIKA_OCR_LANGUAGES") or envfile.env_file_value(
             self.env_file, "TIKA_OCR_LANGUAGES"
         )
+        mounted = self.environ.get("ENABLE_MOUNTED_CONTAINERS") or envfile.env_file_value(
+            self.env_file, "ENABLE_MOUNTED_CONTAINERS"
+        )
         return replace(
             d,
             seaweedfs=backend == "seaweedfs",
             pii_model=(pii_detection or "").lower() == "true",
             ocr_languages=bool(use_ocr) and bool(set((ocr_languages or "").replace("+", " ").split()) - {"eng"}),
+            mounted_containers=(mounted or "").lower() == "true",
             settings_env=settings,
         )
 

@@ -31,7 +31,7 @@ The batches the caller may see (their projects', the active project's in the web
 
 Get an agent batch
 
-One batch: its selection, status, runs counted by status and its first failed runs (run id, error kind, error); 404 when the caller may not see it. Needs assistants:RunAnalysis or assistants:RunTriage.
+One batch: its selection, status, runs counted by status, its first failed runs (run id, error kind, error) and can_cancel (it is running or stopped and the caller holds its agent's run_permission in its project); 404 when the caller may not see it. Needs assistants:RunAnalysis or assistants:RunTriage.
 
 **Parameters:**
 
@@ -79,7 +79,7 @@ The runs the caller may see, newest first: those in their projects (the active p
 
 Get an agent run
 
-One run in full (input, output, attempts, usage, error, tool calls); 404 when the caller may not see it. Needs assistants:RunAnalysis or assistants:RunTriage.
+One run in full (input, output, attempts, usage, error, tool calls), with what the caller may do with it now: can_cancel (it is queued or running and they hold its agent's run_permission in its project) and can_rerun (a re-run would start: the agent's run_permission and the permissions its writes need, and the agent is neither disabled nor paused); 404 when the caller may not see it. Needs assistants:RunAnalysis or assistants:RunTriage.
 
 **Parameters:**
 
@@ -969,7 +969,7 @@ Bulk enrichment cannot be stopped once tasks are published
 
 List one folder level of a source's file listings
 
-Immediate sub-folders (first page only) and a keyset-paged list of files directly in `path`.
+Immediate sub-folders (first page only) and a keyset-paged list of files directly in `path`. Files extracted from a container have its path, `!/`, then their path inside it, so a container's contents are the folder `<container path>!`: a stored archive's file row gives it as `contents_path` (the folder is then not listed beside it), and an unstored one (an uploaded or mounted container) is a folder with `container: true`. `containers` lists the containers `path` is inside, outermost first.
 
 **Parameters:**
 
@@ -1019,7 +1019,14 @@ Each project's sources in file_listings with their total and per-status listing 
 
 Submit large container file for processing with optional filtering
 
-...
+Submit an archive (ZIP, 7z, tar) or a disk image. Its files are extracted by the archive worker
+    and each is submitted for enrichment like an uploaded file, with the container's path, `!/`, then its path inside
+    the container as its path (`C:/collect.zip!/Users/bob/notes.txt`; without a path, the file name stands for it). The response comes once extraction has ended; the
+    files' enrichment goes on after it (GET /containers/{container_id}/status follows it). If the connection drops
+    after the upload was accepted, the extraction still runs to its end.
+
+    422: the container could not be read, or is no archive or disk image. 409: the project takes no new data. 503:
+    the import could not be started now (nothing was kept: send it again).
 
 **Request Body:** See OpenAPI spec for details
 
@@ -1954,21 +1961,11 @@ Wipe the deployment: the housekeeping service deletes every file and database en
 
 ---
 
-### `GET /system/container-monitor/status`
-
-Container monitor status
-
-Get the status of the container file monitor
-
-**Returns:** 200 on success
-
----
-
 ### `GET /system/features`
 
 Get the optional features
 
-Which optional parts this deployment runs: monitoring (Grafana; --monitoring, Helm's monitoring.enabled) and the LLM services (agents, chatbot, LiteLLM, Phoenix; --llm, Helm's llm.enabled). The web interface hides what isn't there.
+Which optional parts this deployment runs: monitoring (Grafana; --monitoring, Helm's monitoring.enabled) the LLM services (agents, chatbot, LiteLLM, Phoenix; --llm, Helm's llm.enabled) and the two ways to submit a container: the mounted folder (ENABLE_MOUNTED_CONTAINERS, Helm's mountedContainers.enabled) and uploads to POST /containers (ENABLE_CONTAINER_UPLOAD_API, Helm's webApi.env.enableContainerUploadApi). The web interface hides what isn't there.
 
 **Returns:** 200 on success
 

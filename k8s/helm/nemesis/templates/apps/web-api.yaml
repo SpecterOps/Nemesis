@@ -81,9 +81,6 @@ spec:
               value: {{ .Values.webApi.env.mcpMaxTransformBytes | quote }}
             - name: MCP_UPLOAD_TTL_SECONDS
               value: {{ .Values.webApi.env.mcpUploadTtlSeconds | quote }}
-            # The largest zip whose members read_file lists and reads
-            - name: MCP_MAX_ZIP_BYTES
-              value: {{ .Values.webApi.env.mcpMaxZipBytes | quote }}
             - name: NEMESIS_LOCAL_LOGIN
               value: {{ .Values.auth.localLogin | quote }}
             - name: NEMESIS_SESSION_TTL_HOURS
@@ -157,16 +154,12 @@ spec:
               value: {{ .Values.webApi.env.seaweedfsMetricsUrl | quote }}
             - name: ENABLE_CONTAINER_UPLOAD_API
               value: {{ .Values.webApi.env.enableContainerUploadApi | quote }}
-            # The mounted folder's containers are processed only where the chart mounts it
+            # Whether folder-watcher runs (the mounted folder): web-api only reports it
             - name: ENABLE_MOUNTED_CONTAINERS
               value: {{ .Values.mountedContainers.enabled | quote }}
             {{- include "nemesis.postgresEnv" . | nindent 12 }}
             {{- include "nemesis.s3Env" (dict "context" . "service" "web-api") | nindent 12 }}
             {{- include "nemesis.rabbitmqEnv" . | nindent 12 }}
-            {{- if .Values.mountedContainers.enabled }}
-            - name: CLEANUP_CONTAINERS_AFTER_PROCESSING
-              value: {{ .Values.mountedContainers.cleanupAfterProcessing | quote }}
-            {{- end }}
           # /healthz needs no credentials (/system/health needs system:Read)
           readinessProbe:
             httpGet:
@@ -182,18 +175,8 @@ spec:
             periodSeconds: 15
           resources:
             {{- toYaml .Values.webApi.resources | nindent 12 }}
-          {{- if .Values.mountedContainers.enabled }}
-          volumeMounts:
-            - name: mounted-containers
-              mountPath: /mounted-containers
-          {{- end }}
       volumes:
         {{- include "nemesis.daprSecretsVolume" . | nindent 8 }}
-        {{- if .Values.mountedContainers.enabled }}
-        - name: mounted-containers
-          persistentVolumeClaim:
-            claimName: mounted-containers
-        {{- end }}
 ---
 apiVersion: v1
 kind: Service

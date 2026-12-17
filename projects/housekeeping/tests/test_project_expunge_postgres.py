@@ -83,7 +83,11 @@ async def pool(monkeypatch):
     storage.project_has_objects.return_value = False
     monkeypatch.setattr(hk, "invoke_expunge", lambda app_id, project_id, port: ExpungeResult())
     monkeypatch.setattr(hk, "_management", AsyncMock(return_value=NoQueues()))
-    monkeypatch.setattr(hk, "get_settings", lambda: SimpleNamespace(llm_enabled=False, dapr_http_port=3500))
+    monkeypatch.setattr(
+        hk,
+        "get_settings",
+        lambda: SimpleNamespace(llm_enabled=False, enable_mounted_containers=False, dapr_http_port=3500),
+    )
     monkeypatch.setattr(hk, "OBJECT_SETTLE_SECONDS", 0)
     monkeypatch.setattr(hk, "db_pool", pool)
     monkeypatch.setattr(hk, "storage", storage)

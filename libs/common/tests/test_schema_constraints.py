@@ -54,6 +54,18 @@ def test_triage_values_checked_on_history_and_denormalized_copy():
     assert "NOT NULL" not in triage_value  # NULL until first triage
 
 
+def test_one_extraction_of_a_stored_file_runs_at_a_time():
+    """file-enrichment's start_stored_import relies on this index (by name) to turn a second concurrent request into
+    the running extraction; it covers exactly the statuses in which the worker still has work."""
+    index = re.search(
+        r"CREATE UNIQUE INDEX IF NOT EXISTS idx_container_processing_stored_active ON container_processing "
+        r"\(source_object_id\)\s+WHERE import_kind = 'stored_object' AND status IN \(([^)]*)\);",
+        SCHEMA,
+    )
+    assert index is not None
+    assert index.group(1) == "'submitted', 'processing', 'extracting'"
+
+
 def test_container_processing_constraints():
     columns = table_columns("container_processing")
     assert check_values(columns["status"]) == {
@@ -64,9 +76,26 @@ def test_container_processing_constraints():
         "workflows_complete",
         "failed",
     }
-    assert check_values(columns["container_type"]) == {"zip", "dd_image"}
+    # check_values reads identifiers only; '7z' starts with a digit
+    assert check_values(columns["container_type"]) == {"zip", "tar", "dd_image", "unknown"}
+    assert "'7z'" in columns["container_type"]
+    assert check_values(columns["import_kind"]) == {"upload", "mounted", "stored_object"}
+    assert check_values(columns["outcome"]) == {
+        "succeeded",
+        "partial",
+        "empty",
+        "unreadable",
+        "not_archive",
+        "timed_out",
+        "failed",
+        "refused",
+    }
     for column in (
         "agent_id",
+        "deadline",
+        "batches_committed",
+        "members_failed",
+        "members_skipped",
         "total_files_extracted",
         "total_bytes_extracted",
         "workflows_completed",
@@ -75,6 +104,28 @@ def test_container_processing_constraints():
         "total_bytes_processed",
     ):
         assert "NOT NULL" in columns[column], column
+
+
+def test_archive_worker_demand_is_a_safe_security_definer():
+    match = re.search(
+        r"CREATE OR REPLACE FUNCTION public\.archive_worker_demand\(\) RETURNS integer\n(.*?)\n\$\$;", SCHEMA, re.S
+    )
+    assert match, "archive_worker_demand() not found"
+    header = match.group(1).splitlines()[0]
+    assert "SECURITY DEFINER" in header and "SET search_path = pg_catalog, public" in header
+    assert "REVOKE ALL ON FUNCTION public.archive_worker_demand() FROM PUBLIC;" in SCHEMA
+
+
+def test_archive_worker_work_is_indexed_by_project():
+    # Counted by archive_worker_demand() and looked up per project by web-api's object key route
+    assert re.search(
+        r"ON container_processing \(project_id, deadline\)\s+WHERE status IN \('submitted', 'processing', 'extracting'\)",
+        SCHEMA,
+    )
+    assert "ON archive_worker_requests (project_id, expires_at)" in SCHEMA
+    columns = table_columns("archive_worker_requests")
+    assert "NOT NULL REFERENCES projects(id)" in columns["project_id"]
+    assert "NOT NULL" in columns["expires_at"]
 
 
 def test_masterkey_type_required_and_checked():

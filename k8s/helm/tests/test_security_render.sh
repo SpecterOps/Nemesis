@@ -21,7 +21,8 @@ render "$TMP/legacy.yaml" --set llm.litellm.env.litellmAdminPassword=legacy
 render "$TMP/hosted.yaml" --set ingress.host=nemesis.example
 # Credentials with every character that breaks YAML quoting or URL parsing
 render "$TMP/quoted.yaml" --set-string 'credentials.postgres.password=pa"ss w@rd:/#%?&+\\' \
-  --set-string 'credentials.rabbitmq.password=r@bbit:/#%"+ x'
+  --set-string 'credentials.rabbitmq.password=r@bbit:/#%"+ x' \
+  --set-string 'credentials.kedaDbPassword=k3d@:/#%"+ a'
 
 python3 - "$TMP" "$(cd "$CHART/../../.." && pwd)" <<'EOF'
 import sys
@@ -386,7 +387,11 @@ pg_urls = [u for u in urls if u.startswith("postgresql://")]
 amqp_urls = [u for u in urls if u.startswith("amqp://")]
 check("found postgres URLs with credentials", len(pg_urls) >= 6)
 check("found amqp URLs with credentials", len(amqp_urls) >= 2)
-check("every postgres URL decodes to the password", all(url_password(u) == PG_PW for u in pg_urls))
+KEDA_PW = 'k3d@:/#%"+ a'
+keda_urls = [u for u in pg_urls if urlsplit(u).username == "nemesis_keda"]
+check("KEDA's scaler URL decodes to its own login's password", len(keda_urls) == 1 and url_password(keda_urls[0]) == KEDA_PW)
+check("every other postgres URL decodes to the password",
+      all(url_password(u) == PG_PW for u in pg_urls if u not in keda_urls))
 check("every amqp URL decodes to the password", all(url_password(u) == RMQ_PW for u in amqp_urls))
 check("no URL is built with $(VAR) expansion", not any("$(" in u for u in urls))
 

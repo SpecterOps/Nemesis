@@ -8,7 +8,7 @@ Besides the settings in `.env`, compose.yaml requires some that `./tools/nemesis
 
 | Setting | What the start scripts set it to |
 |---|---|
-| `S3_ACCESS_KEY_<SERVICE>`, `S3_SECRET_KEY_<SERVICE>` (one pair per service that uses the object store: `WEB_API`, `FILE_ENRICHMENT`, `DOCUMENT_CONVERSION`, `AGENTS`, `DECOMPILER`, `DOTNET`, `TITUS`, `HOUSEKEEPING`) | The bundled SeaweedFS: access key `<S3_ACCESS_KEY>-<service>` (e.g. `-web-api`) and secret key the SHA-256 (hex) of `<service>:<S3_SECRET_KEY>`. An external store: `S3_ACCESS_KEY` and `S3_SECRET_KEY` for every service. |
+| `S3_ACCESS_KEY_<SERVICE>`, `S3_SECRET_KEY_<SERVICE>` (one pair per service that uses the object store: `WEB_API`, `FILE_ENRICHMENT`, `DOCUMENT_CONVERSION`, `AGENTS`, `DECOMPILER`, `DOTNET`, `TITUS`, `HOUSEKEEPING`, `ARCHIVE_WORKER`) | The bundled SeaweedFS: access key `<S3_ACCESS_KEY>-<service>` (e.g. `-web-api`) and secret key the SHA-256 (hex) of `<service>:<S3_SECRET_KEY>`. An external store: `S3_ACCESS_KEY` and `S3_SECRET_KEY` for every service. |
 | `S3_PROXY_URL` | Empty for the bundled SeaweedFS; for an external store, `http://storage:<EGRESS_PROXY_STORAGE_PASSWORD, URL-encoded>@egress-proxy:3129`. |
 | `DAPR_TRUST_ANCHORS` | The Dapr sidecars' root certificate, `infra/dapr/pki/ca.crt` (the start scripts create `infra/dapr/pki` on the first start). |
 

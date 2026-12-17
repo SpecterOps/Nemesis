@@ -2,7 +2,9 @@ import { apiFetch, httpError } from '@/utils/api';
 import { reportFailure } from '@/utils/failure';
 import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useCallback, useEffect, useState, useRef } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
+import ContainerPath from '@/components/shared/ContainerPath';
+import { containerContentsFolder, fileBrowserUrl } from '@/utils/containerPath';
 import { containsLike } from '@/utils/likePattern';
 import {
   AlertTriangle,
@@ -260,6 +262,14 @@ const ContainerCard = ({ container }) => {
           <span className="text-gray-500 dark:text-gray-400">Source:</span>
           <span className="text-gray-900 dark:text-gray-100 truncate ml-2">{container.source || 'N/A'}</span>
         </div>
+        {container.container_path && (
+          <div className="flex justify-between text-xs">
+            <span className="text-gray-500 dark:text-gray-400">Path:</span>
+            <span className="text-gray-900 dark:text-gray-100 truncate ml-2" title={container.container_path}>
+              <ContainerPath path={container.container_path} />
+            </span>
+          </div>
+        )}
         <div className="flex justify-between text-xs">
           <span className="text-gray-500 dark:text-gray-400">Container ID:</span>
           <span className="text-gray-900 dark:text-gray-100 font-mono">{container.container_id || 'N/A'}</span>
@@ -283,6 +293,22 @@ const ContainerCard = ({ container }) => {
           <span className="text-gray-900 dark:text-gray-100">{getProcessingTime()}</span>
         </div>
       </div>
+
+      {/* Its extracted files are the file browser's folder '<path>!' (files of an unknown source are not listed) */}
+      {container.container_path && container.project_id && container.source && container.source !== 'unknown://unknown'
+        && container.total_files_extracted > 0 && (
+        <div className="mb-3 text-xs">
+          <Link
+            to={fileBrowserUrl({
+              projectId: container.project_id, source: container.source,
+              path: containerContentsFolder(container.container_path),
+            })}
+            className="text-blue-600 dark:text-blue-400 hover:underline"
+          >
+            Browse extracted files
+          </Link>
+        </div>
+      )}
 
       {/* Progress Section */}
       <div className="border-t border-gray-200 dark:border-gray-700 pt-4">
@@ -361,7 +387,7 @@ const FilterControls = ({ filters, onFilterChange, sortBy, sortOrder, onSortChan
     { value: 'original_size', label: 'File Size' }
   ];
 
-  const statusOptions = ['processing', 'extracting', 'extracted', 'workflows_complete', 'failed'];
+  const statusOptions = ['submitted', 'processing', 'extracting', 'extracted', 'workflows_complete', 'failed'];
 
   return (
     <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm border border-gray-200 dark:border-gray-700 p-4 mb-6">
@@ -578,7 +604,7 @@ const Containers = () => {
       /** @param {string[]} statuses */
       const withStatus = (statuses) => ({ _and: [...whereConditions, { status: { _in: statuses } }] });
       variables.where_completed = withStatus(['completed', 'workflows_complete']);
-      variables.where_processing = withStatus(['processing', 'extracting', 'extracted']);
+      variables.where_processing = withStatus(['submitted', 'processing', 'extracting', 'extracted']);
       variables.where_failed = withStatus(['failed']);
 
       // Build order by
@@ -600,6 +626,7 @@ const Containers = () => {
             container_id
             container_type
             original_filename
+            container_path
             original_size
             agent_id
             source

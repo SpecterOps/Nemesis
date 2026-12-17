@@ -69,7 +69,7 @@ def env(objs, workload):
 
 
 S3_CLIENTS = ["web-api", "file-enrichment", "document-conversion", "titus-scanner", "dotnet-service",
-              "decompiler-service", "housekeeping", "agents"]
+              "decompiler-service", "housekeeping", "agents", "archive-worker"]
 
 def proxy_ingress(objs):
     policy = find(objs, "NetworkPolicy", "allow-egress-proxy")
@@ -110,7 +110,7 @@ check("bundled: prometheus scrapes SeaweedFS", "seaweedfs:9324" in str(find(bund
 # Each service's own identity: its keys in its environment, derived as the entrypoint (and the start scripts) do
 IDENTITY = {"web-api": "web-api", "file-enrichment": "file-enrichment", "document-conversion": "document-conversion",
             "titus-scanner": "titus", "dotnet-service": "dotnet", "decompiler-service": "decompiler",
-            "housekeeping": "housekeeping", "agents": "agents"}
+            "housekeeping": "housekeeping", "agents": "agents", "archive-worker": "archive-worker"}
 keys = find(bundled, "Secret", "nemesis-secrets")["stringData"]
 master = keys["S3_SECRET_KEY"]
 for app, identity in IDENTITY.items():

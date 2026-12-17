@@ -94,3 +94,22 @@ async def test_cancel_project_workflows_counts_what_it_could_not_purge():
     ]
     pool = _RowsPool([{"wf_id": "W.p.1"}, {"wf_id": "W.p.2"}, {"wf_id": "W.p.3"}])
     assert await cancel_project_workflows(pool, client, PROJECT_ID, ["W"]) == 2  # ty: ignore[invalid-argument-type]
+
+
+@pytest.mark.asyncio
+async def test_cancel_workflow_instances_handles_named_instances():
+    from unittest.mock import AsyncMock, MagicMock
+
+    from common.workflows.project_cancel import cancel_workflow_instances
+    from dapr.ext.workflow.workflow_state import WorkflowStatus
+
+    states = {"archive_import.p.1": _state(WorkflowStatus.RUNNING), "archive_import.p.2": None}
+    client = MagicMock(
+        get_workflow_state=AsyncMock(side_effect=lambda wf_id, fetch_payloads: states[wf_id]),
+        terminate_workflow=AsyncMock(),
+        wait_for_workflow_completion=AsyncMock(side_effect=TimeoutError),
+        purge_workflow=AsyncMock(side_effect=RuntimeError("still running")),
+    )
+    assert await cancel_workflow_instances(client, list(states)) == 1
+    client.terminate_workflow.assert_called_once_with("archive_import.p.1", recursive=True)
+    assert await cancel_workflow_instances(client, []) == 0

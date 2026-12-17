@@ -92,6 +92,14 @@ spec:
                 secretKeyRef:
                   name: nemesis-secrets
                   key: NEMESIS_ALERTING_DB_PASSWORD
+            {{- if include "nemesis.archiveWorkerAutoscaled" . }}
+            # 05-keda-role.sh creates nemesis_keda (KEDA's role for archive-worker's scaler) with it
+            - name: NEMESIS_KEDA_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: nemesis-secrets
+                  key: NEMESIS_KEDA_DB_PASSWORD
+            {{- end }}
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql

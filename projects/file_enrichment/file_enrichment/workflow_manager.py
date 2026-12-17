@@ -62,13 +62,16 @@ class WorkflowManager:
 
         return state_obj.runtime_status.name
 
-    async def run_workflow(self, file: File):
-        """Start a workflow"""
+    async def run_workflow(self, file: File) -> str | None:
+        """Start the file's enrichment workflow; returns its instance ID, or None when the file's submission was
+        already admitted (file.submission_id: a redelivery or a repeated publish), which starts nothing."""
         from .workflow import enrichment_pipeline_workflow
 
         tracer = get_tracer()
 
         object_id = file.object_id
+        if file.submission_id is not None:
+            return await self._run_submission(file)
 
         with tracer.start_as_current_span("start_workflow") as current_span:
             current_span.set_attribute("workflow.type", "enrichment_workflow")
@@ -113,6 +116,46 @@ class WorkflowManager:
             except Exception:
                 logger.exception(message="Error starting workflow")
                 raise
+
+    async def _run_submission(self, file: File) -> str | None:
+        """Admission for a message with a submission ID: one workflow per submission, under an instance ID derived
+        from it. A first delivery records it SCHEDULED and schedules it; a later delivery of one still SCHEDULED (an
+        earlier delivery may have died before or after scheduling) schedules it again, which Dapr refuses if it
+        exists; any other status means it ran or runs, and nothing is started."""
+        from .workflow import enrichment_pipeline_workflow
+
+        assert global_vars.tracking_service is not None
+        assert file.submission_id is not None
+        instance_id, existing = await global_vars.tracking_service.admit_submission(
+            file.object_id, file.project_id, file.submission_id
+        )
+        if existing is not None and existing != WorkflowStatus.SCHEDULED:
+            logger.info("Submission already admitted; not starting it again", instance_id=instance_id)
+            return None
+        client = global_vars.async_workflow_client
+        assert client is not None
+        try:
+            await client.schedule_new_workflow(
+                instance_id=instance_id,
+                workflow=enrichment_pipeline_workflow,
+                input=file.model_dump(exclude_unset=True),
+            )
+        except Exception:
+            # Scheduled by an earlier delivery: that workflow is the submission's
+            if existing is not None and await self._instance_exists(instance_id):
+                return instance_id
+            # The row stays SCHEDULED: the broker's redelivery schedules it with the same ID
+            raise
+        return instance_id
+
+    @staticmethod
+    async def _instance_exists(instance_id: str) -> bool:
+        client = global_vars.async_workflow_client
+        assert client is not None
+        try:
+            return await client.get_workflow_state(instance_id, fetch_payloads=False) is not None
+        except Exception:
+            return False
 
     async def run_single_enrichment_workflow(
         self, workflow_input: SingleEnrichmentWorkflowInput | dict[str, str]

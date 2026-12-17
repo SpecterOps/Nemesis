@@ -607,13 +607,31 @@ def test_both_run_the_ocr_languages_service_only_for_ocr_beyond_english(tmp_path
     assert bash["rc"] == 0 and py == bash and "--profile ocr" in bash["calls"]
 
 
+def test_both_run_the_folder_watcher_only_with_mounted_containers(tmp_path, stub_path):
+    # env.example enables the mounted folder: folder-watcher starts
+    bash, py = run_both(tmp_path / "on", stub_path, ["start", "prod"], env_content=env_template("x"))
+    assert bash["rc"] == 0 and py == bash and "--profile mounted-containers" in bash["calls"]
+    env = re.sub(r"^ENABLE_MOUNTED_CONTAINERS=.*$", 'ENABLE_MOUNTED_CONTAINERS="false"', env_template("x"), flags=re.M)
+    bash, py = run_both(
+        tmp_path / "off",
+        stub_path,
+        ["start", "prod"],
+        env_content=env,
+        toml="[processing]\nmounted_containers = false\n",
+    )
+    assert bash["rc"] == 0 and py == bash and "--profile mounted-containers" not in bash["calls"]
+    # stop and clean always take its container down
+    bash, py = run_both(tmp_path / "stop", stub_path, ["stop", "prod"], env_content=env)
+    assert bash["rc"] == 0 and py == bash and "--profile mounted-containers" in bash["calls"]
+
+
 def test_both_watch_for_dependency_changes_after_a_dev_start_only(tmp_path, stub_path):
     """Dev: `docker compose watch --no-up` with the start's profiles, after `up`; its pid where both tools look."""
     bash, py = run_both(tmp_path / "dev", stub_path, ["start", "dev", "--llm"], env_content=env_template("x"))
     assert bash["rc"] == 0 and py == bash
     calls = [line for line in bash["calls"].splitlines() if line.startswith("docker ")]
     assert calls[-2].endswith("up --build -d --remove-orphans")
-    assert calls[-1] == "docker compose --profile llm --profile seaweedfs watch --no-up"
+    assert calls[-1] == "docker compose --profile llm --profile seaweedfs --profile mounted-containers watch --no-up"
     for impl in ("bash", "python"):
         checkout = (tmp_path / "dev" / impl).resolve()
         key = hashlib.sha256(str(checkout).encode()).hexdigest()[:12]

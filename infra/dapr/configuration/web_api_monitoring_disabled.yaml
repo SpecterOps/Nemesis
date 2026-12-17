@@ -34,6 +34,14 @@ spec:
     defaultAction: deny
     trustDomain: public
     policies:
+      - appId: archive-worker
+        defaultAction: deny
+        trustDomain: public
+        namespace: default
+        operations:
+          - name: /internal/object-keys
+            httpVerb: ["POST"]
+            action: allow
       - appId: agents
         defaultAction: deny
         trustDomain: public

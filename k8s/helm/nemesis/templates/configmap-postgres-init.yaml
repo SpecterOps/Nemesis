@@ -12,3 +12,8 @@ data:
 {{ .Files.Get "files/02-seed.sql" | indent 4 }}
   04-api-password.sh: |-
 {{ .Files.Get "files/04-api-password.sh" | indent 4 }}
+  {{- if include "nemesis.archiveWorkerAutoscaled" . }}
+  # Helm only: KEDA's role for archive-worker's scaler (Compose has no KEDA)
+  05-keda-role.sh: |-
+{{ .Files.Get "files/05-keda-role.sh" | indent 4 }}
+  {{- end }}

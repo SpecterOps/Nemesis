@@ -21,12 +21,13 @@ logger = get_logger(__name__)
 
 
 @workflow_activity
-async def get_basic_analysis(ctx: WorkflowActivityContext, file_dict: dict) -> None:
+async def get_basic_analysis(ctx: WorkflowActivityContext, file_dict: dict) -> dict:
     """
     Perform 'basic' analysis on a file and save to database. Run for every file.
 
     This activity downloads the file, processes it to extract metadata,
-    and saves the results to the database.
+    and saves the results to the database. Returns {"is_container": ...}: the workflow lists archives on the archive
+    worker, and must decide that without I/O of its own.
     """
     object_id = as_uuid(file_dict.get("object_id"))
 
@@ -57,6 +58,7 @@ async def get_basic_analysis(ctx: WorkflowActivityContext, file_dict: dict) -> N
         # Hashing and libmagic read the whole file: off the service loop
         file_enriched_dict = await asyncio.to_thread(process_basic_analysis, file.name, file_dict)
     await save_file_enriched_to_db(file_enriched_dict)
+    return {"is_container": bool(file_enriched_dict.get("is_container"))}
 
 
 def parse_timestamp(ts):

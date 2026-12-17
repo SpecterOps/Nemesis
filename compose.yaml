@@ -10,23 +10,38 @@ x-logging: &logging-config
     max-file: "3"
     labels: "com.docker.compose.project,com.docker.compose.service,com.docker.compose.container-number"
 
-# Networks (docs/network.md). Every service is on `internal`, a Docker internal network: no gateway, no external DNS
-# and no published ports. Only Traefik (its published port) and egress-proxy (its way out) are also on `edge`, the one
-# network routed off the host. Nothing else reaches the internet, except through egress-proxy, which authenticates each
-# client role and allows only the destinations configured for it. Inside the host, the services are kept apart by their
-# own authentication (Dapr API token, database/broker/S3 credentials) and Gotenberg's hardening, not by networks. The
-# Dapr sidecars call each other over mTLS: Sentry signs each one's certificate for its own app ID only (sentry below).
+# Networks (docs/network.md). Every service but archive-worker and folder-watcher is on `internal`, a Docker internal
+# network: no gateway, no external DNS and no published ports. Only Traefik (its published port) and egress-proxy (its
+# way out) are also on `edge`, the one network routed off the host. Nothing else reaches the internet, except through
+# egress-proxy, which authenticates each client role and allows only the destinations configured for it. Inside the
+# host, the services are kept apart by their own authentication (Dapr API token, database/broker/S3 credentials) and
+# Gotenberg's hardening, not by networks, except archive-worker and folder-watcher, which are on `archive` and
+# `watcher` alone (below). The Dapr sidecars call each other over mTLS: Sentry signs each one's certificate for its own
+# app ID only (sentry below).
 networks:
   # Traefik and egress-proxy only: Docker publishes ports only from a non-internal network
   edge: {}
-  # Every service (Traefik and egress-proxy too); Dapr sidecars share their app's network namespace
+  # Every service but archive-worker and folder-watcher (Traefik and egress-proxy too); Dapr sidecars share their app's
+  # network namespace
   internal:
+    internal: true
+  # archive-worker (it parses hostile archives and is assumed compromised) and only what it or its sidecar talks to:
+  # its sidecar's Postgres (the workflow state store), the Scheduler and Sentry, the sidecars of file-enrichment (the
+  # activities it runs) and web-api (object keys, interactive ZIP reads), the object store (SeaweedFS, or egress-proxy's
+  # storage listener for an external one), and with --monitoring the trace collector and Prometheus. Not RabbitMQ,
+  # Hasura, Gotenberg or any other service. Internal like `internal`: no way out.
+  archive:
+    internal: true
+  # folder-watcher (it holds the mounted folder, read-write) and only what its sidecar talks to: Sentry, the sidecars
+  # of file-enrichment (the imports it submits) and housekeeping (which asks it to drop an expunged project's files),
+  # and with --monitoring the trace collector and Prometheus. Internal: no way out.
+  watcher:
     internal: true
 
 # Egress proxy clients (egress-proxy below): one user per role, its password generated in .env by nemesis-ctl.
 # NO_PROXY keeps loopback (each app's Dapr sidecar, gRPC included) and every Nemesis service off the proxy.
 x-egress-proxy:
-  no-proxy: &egress-no-proxy "localhost,127.0.0.1,::1,egress-proxy,web-api,file-enrichment,document-conversion,titus-scanner,dotnet-service,decompiler-service,alerting,housekeeping,gotenberg,frontend,agents,litellm,phoenix,hasura,postgres,pgbouncer,rabbitmq,seaweedfs,scheduler,sentry,traefik,otel-collector,tempo,loki,alloy,grafana,prometheus,postgres-exporter"
+  no-proxy: &egress-no-proxy "localhost,127.0.0.1,::1,egress-proxy,web-api,file-enrichment,archive-worker,folder-watcher,document-conversion,titus-scanner,dotnet-service,decompiler-service,alerting,housekeeping,gotenberg,frontend,agents,litellm,phoenix,hasura,postgres,pgbouncer,rabbitmq,seaweedfs,scheduler,sentry,traefik,otel-collector,tempo,loki,alloy,grafana,prometheus,postgres-exporter"
   llm: &egress-proxy-llm "http://llm:${EGRESS_PROXY_LLM_PASSWORD_URLENC:-${EGRESS_PROXY_LLM_PASSWORD:?EGRESS_PROXY_LLM_PASSWORD must be set}}@egress-proxy:3128"
   alerting: &egress-proxy-alerting "http://alerting:${EGRESS_PROXY_ALERTING_PASSWORD_URLENC:-${EGRESS_PROXY_ALERTING_PASSWORD:?EGRESS_PROXY_ALERTING_PASSWORD must be set}}@egress-proxy:3128"
   symbols: &egress-proxy-symbols "http://symbols:${EGRESS_PROXY_SYMBOLS_PASSWORD_URLENC:-${EGRESS_PROXY_SYMBOLS_PASSWORD:?EGRESS_PROXY_SYMBOLS_PASSWORD must be set}}@egress-proxy:3128"
@@ -62,7 +77,7 @@ services:
 
   web-api:
     image: ghcr.io/specterops/nemesis/web-api:${NEMESIS_IMAGE_TAG:?NEMESIS_IMAGE_TAG must be set}
-    networks: [internal]
+    networks: [internal, archive]
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:8000/healthz"]
       interval: 10s
@@ -111,8 +126,6 @@ services:
       - MCP_INLINE_TEXT_CHARS=${MCP_INLINE_TEXT_CHARS:?MCP_INLINE_TEXT_CHARS must be set}
       - MCP_MAX_TRANSFORM_BYTES=${MCP_MAX_TRANSFORM_BYTES:?MCP_MAX_TRANSFORM_BYTES must be set}
       - MCP_UPLOAD_TTL_SECONDS=${MCP_UPLOAD_TTL_SECONDS:?MCP_UPLOAD_TTL_SECONDS must be set}
-      # The largest zip whose members read_file lists and reads
-      - MCP_MAX_ZIP_BYTES=${MCP_MAX_ZIP_BYTES:?MCP_MAX_ZIP_BYTES must be set}
       # Connectors (docs/network.md): the key their stored credentials are encrypted with, and the proxy user their
       # OAuth requests leave through (role connectors, EGRESS_PROXY_CONNECTORS_ALLOW)
       - NEMESIS_SECRETS_KEY=${NEMESIS_SECRETS_KEY:?NEMESIS_SECRETS_KEY must be set}
@@ -138,12 +151,11 @@ services:
       # Low storage warning in the UI (env.example)
       - DISK_SPACE_ALERTS_ENABLED=${DISK_SPACE_ALERTS_ENABLED:?DISK_SPACE_ALERTS_ENABLED must be set}
       - DISK_SPACE_ALERT_THRESHOLD_PERCENT=${DISK_SPACE_ALERT_THRESHOLD_PERCENT:?DISK_SPACE_ALERT_THRESHOLD_PERCENT must be set}
-      # The two ways to submit a container: the mounted folder, and the API's POST /containers
+      # The two ways to submit a container: the mounted folder (folder-watcher's; web-api only reports whether it is on),
+      # and the API's POST /containers
       - ENABLE_MOUNTED_CONTAINERS=${ENABLE_MOUNTED_CONTAINERS:?ENABLE_MOUNTED_CONTAINERS must be set}
       - ENABLE_CONTAINER_UPLOAD_API=${ENABLE_CONTAINER_UPLOAD_API:?ENABLE_CONTAINER_UPLOAD_API must be set}
       - SEAWEEDFS_METRICS_URL=${SEAWEEDFS_METRICS_URL:?SEAWEEDFS_METRICS_URL must be set}
-    volumes:
-      - ${MOUNTED_CONTAINER_PATH:?MOUNTED_CONTAINER_PATH must be set}:/mounted-containers
     logging: *logging-config
     depends_on:
       postgres: { condition: service_started }
@@ -190,10 +202,10 @@ services:
       ]
     volumes:
       - ./infra/dapr/pki/web-api.token:/dapr/sentry-token:ro
+      # The pub/sub components web-api publishes to (it subscribes to none)
       - ./infra/dapr/components/pubsub/decompiler.yaml:/dapr/components/decompiler.yaml:ro
       - ./infra/dapr/components/pubsub/files.yaml:/dapr/components/files.yaml:ro
       - ./infra/dapr/components/pubsub/mcp.yaml:/dapr/components/mcp.yaml:ro
-      - ./infra/dapr/components/pubsub/workflow_monitor.yaml:/dapr/components/workflow_monitor.yaml:ro
       - ./infra/dapr/components/secretstore.yaml:/dapr/components/secretstore.yaml:ro
       - ./infra/dapr/components/resiliency.yaml:/dapr/components/resiliency.yaml:ro
       - ./infra/dapr/configuration/web_api_monitoring_${NEMESIS_MONITORING:-disabled}.yaml:/dapr/configuration/config.yaml:ro
@@ -204,6 +216,12 @@ services:
       # sidecar's app ID to Sentry (infra/dapr/pki, made per deployment by nemesis-ctl)
       - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
+      # The address this sidecar gives the Scheduler for the actors (workflows) it hosts, which other sidecars
+      # call it at: its app's service name, which Docker DNS answers with the address on the network the caller
+      # shares with it. Without it Dapr advertises its first interface's IP, and on an app with several networks
+      # Docker may order the interfaces differently on each start: a sidecar not on that network can't reach it
+      # (archive-worker, on `archive` only, then delivers file-enrichment's activity results ~5 s late each)
+      - DAPR_HOST_IP=web-api
       # Sent to web-api with every call the sidecar makes to it; web-api refuses its internal routes without it
       - APP_API_TOKEN=${DAPR_APP_API_TOKEN:?DAPR_APP_API_TOKEN must be set}
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
@@ -315,6 +333,8 @@ services:
       # Sentry's root certificate and this app's token (see web-api-dapr)
       - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
+      # The address other sidecars reach its actors at: its app's service name (see web-api-dapr)
+      - DAPR_HOST_IP=titus-scanner
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
     volumes:
       - ./infra/dapr/pki/titus-scanner.token:/dapr/sentry-token:ro
@@ -406,6 +426,8 @@ services:
       # Sentry's root certificate and this app's token (see web-api-dapr)
       - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
+      # The address other sidecars reach its actors at: its app's service name (see web-api-dapr)
+      - DAPR_HOST_IP=dotnet-service
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
     volumes:
       - ./infra/dapr/pki/dotnet-service.token:/dapr/sentry-token:ro
@@ -514,6 +536,8 @@ services:
       # Sentry's root certificate and this app's token (see web-api-dapr)
       - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
+      # The address other sidecars reach its actors at: its app's service name (see web-api-dapr)
+      - DAPR_HOST_IP=decompiler-service
       # Sent to decompiler-service with every call the sidecar makes to it
       - APP_API_TOKEN=${DECOMPILER_APP_API_TOKEN:?DECOMPILER_APP_API_TOKEN must be set}
       - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
@@ -534,7 +558,7 @@ services:
 
   file-enrichment: &file-enrichment-template
     image: ghcr.io/specterops/nemesis/file-enrichment:${NEMESIS_IMAGE_TAG:?NEMESIS_IMAGE_TAG must be set}
-    networks: [internal]
+    networks: [internal, archive, watcher]
     healthcheck: &file-enrichment-healthcheck
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:8001/healthz"]
       interval: 5s
@@ -579,6 +603,12 @@ services:
       # PYTHONASYNCIOTHREADPOOLSIZE: 100  # Increase thread pool for asyncio.to_thread()
       WORKFLOW_RUNTIME_LOG_LEVEL: ${WORKFLOW_RUNTIME_LOG_LEVEL:?WORKFLOW_RUNTIME_LOG_LEVEL must be set}
       WORKFLOW_CLIENT_LOG_LEVEL: ${WORKFLOW_CLIENT_LOG_LEVEL:?WORKFLOW_CLIENT_LOG_LEVEL must be set}
+      # Archive imports (env.example): how long one may take, the batches its workflow commits before it continues as
+      # new, how long an enrichment waits for an archive's listing, and the most a File Viewer extraction writes
+      ARCHIVE_IMPORT_MAX_SECONDS: ${ARCHIVE_IMPORT_MAX_SECONDS:?ARCHIVE_IMPORT_MAX_SECONDS must be set}
+      ARCHIVE_IMPORT_BATCHES_PER_RUN: ${ARCHIVE_IMPORT_BATCHES_PER_RUN:?ARCHIVE_IMPORT_BATCHES_PER_RUN must be set}
+      ARCHIVE_LISTING_TIMEOUT_SECONDS: ${ARCHIVE_LISTING_TIMEOUT_SECONDS:?ARCHIVE_LISTING_TIMEOUT_SECONDS must be set}
+      STORED_ARCHIVE_MAX_EXTRACTED_BYTES: ${STORED_ARCHIVE_MAX_EXTRACTED_BYTES:?STORED_ARCHIVE_MAX_EXTRACTED_BYTES must be set}
     logging: *logging-config
     depends_on: &file-enrichment-depends-on
       postgres: { condition: service_started }
@@ -646,6 +676,8 @@ services:
       # Sentry's root certificate and this app's token (see web-api-dapr)
       DAPR_TRUST_ANCHORS: ${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       DAPR_SENTRY_TOKEN_FILE: /dapr/sentry-token
+      # The address other sidecars reach its actors at: its app's service name (see web-api-dapr)
+      DAPR_HOST_IP: file-enrichment
       # Sent to file-enrichment with every call the sidecar makes to it
       APP_API_TOKEN: ${FILE_ENRICHMENT_APP_API_TOKEN:?FILE_ENRICHMENT_APP_API_TOKEN must be set}
       POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER must be set}
@@ -705,6 +737,267 @@ services:
   #     scheduler: { condition: service_started }
   #     rabbitmq: { condition: service_healthy }
   #   network_mode: "service:file-enrichment-3"
+
+  # Parses archives and disk images for file-enrichment (projects/archive_worker/README.md). It is assumed compromised
+  # by any file it parses, so it holds nothing worth taking: no database, broker or secret store credentials, S3 keys
+  # that may only read and write objects, and its own app token. On the network it reaches only what is on `archive`
+  # (networks above). Its sidecar shares its network namespace (network_mode below), so the app container can open a
+  # connection to anything the sidecar needs, Postgres (the state store) included: Compose can't deny that by network,
+  # so the control there is the credential, which only the sidecar holds (archive-worker-dapr's environment).
+  archive-worker:
+    logging: *logging-config
+    image: ghcr.io/specterops/nemesis/archive-worker:${NEMESIS_IMAGE_TAG:?NEMESIS_IMAGE_TAG must be set}
+    networks: [archive]
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8000/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    # The image's non-root user, no capabilities, no privilege gain, a read-only root filesystem and limits
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      # Scratch (SCRATCH_DIR): the extracted members of the running batches until they are uploaded.
+      # ARCHIVE_SCRATCH_MB covers ARCHIVE_BATCH_SLOTS x ARCHIVE_MEMBER_UPLOAD_WINDOW_BYTES plus headroom
+      - /tmp/nemesis:mode=0700,uid=1000,gid=1000,size=${ARCHIVE_SCRATCH_MB:?ARCHIVE_SCRATCH_MB must be set}m
+      # Other libraries' temporary files
+      - /tmp:mode=1777,size=64m
+    volumes:
+      # The mounted folder (folder-watcher's), read-only: the worker reads a claimed container from the claims folder
+      # (CLAIMS_DIR) and never changes it
+      - ${MOUNTED_CONTAINER_PATH:?MOUNTED_CONTAINER_PATH must be set}:/mounted-containers:ro
+    environment:
+      # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
+      DAPR_API_TOKEN: ${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # What the sidecar presents on the calls it makes to this app (web-api's ZIP reads); /internal/zip/* refuse
+      # anything else. Its own secret, held by archive-worker and its sidecar only
+      APP_API_TOKEN: ${ARCHIVE_WORKER_APP_API_TOKEN:?ARCHIVE_WORKER_APP_API_TOKEN must be set}
+      # The object store (env.example); the start scripts set S3_PROXY_URL for an external store
+      STORAGE_BACKEND: ${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
+      S3_ENDPOINT: ${S3_ENDPOINT:?S3_ENDPOINT must be set}
+      # This service's own S3 keys (derived by the start scripts: env.example, S3_ACCESS_KEY)
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY_ARCHIVE_WORKER:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
+      S3_SECRET_KEY: ${S3_SECRET_KEY_ARCHIVE_WORKER:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
+      S3_REGION: ${S3_REGION:?S3_REGION must be set}
+      S3_BUCKET: ${S3_BUCKET:?S3_BUCKET must be set}
+      S3_PROXY_URL: ${S3_PROXY_URL?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
+      APP_ID: archive-worker
+      DAPR_GRPC_PORT: 50017
+      # The sidecar's HTTP API, where the worker asks web-api for a project's object key
+      DAPR_HTTP_PORT: 3517
+      LOG_LEVEL: ${LOG_LEVEL:?LOG_LEVEL must be set}
+      NEMESIS_MONITORING: ${NEMESIS_MONITORING:-disabled}
+      WORKFLOW_RUNTIME_LOG_LEVEL: ${WORKFLOW_RUNTIME_LOG_LEVEL:?WORKFLOW_RUNTIME_LOG_LEVEL must be set}
+      WORKFLOW_CLIENT_LOG_LEVEL: ${WORKFLOW_CLIENT_LOG_LEVEL:?WORKFLOW_CLIENT_LOG_LEVEL must be set}
+      # Work at once (env.example): extraction batches, interactive ZIP reads, and how long a read waits for its slot
+      ARCHIVE_BATCH_SLOTS: ${ARCHIVE_BATCH_SLOTS:?ARCHIVE_BATCH_SLOTS must be set}
+      ARCHIVE_INTERACTIVE_SLOTS: ${ARCHIVE_INTERACTIVE_SLOTS:?ARCHIVE_INTERACTIVE_SLOTS must be set}
+      ARCHIVE_INTERACTIVE_WAIT_SECONDS: ${ARCHIVE_INTERACTIVE_WAIT_SECONDS:?ARCHIVE_INTERACTIVE_WAIT_SECONDS must be set}
+      # One interactive ZIP read's time limit, and the largest ZIP it opens (MCP's read_file limit)
+      ZIP_CALL_SECONDS: ${ARCHIVE_ZIP_CALL_SECONDS:?ARCHIVE_ZIP_CALL_SECONDS must be set}
+      ZIP_MAX_ARCHIVE_BYTES: ${MCP_MAX_ZIP_BYTES:?MCP_MAX_ZIP_BYTES must be set}
+      # Extracted members uploaded at once per batch, and the scratch bytes they may hold together
+      MEMBER_UPLOAD_CONCURRENCY: ${ARCHIVE_MEMBER_UPLOAD_CONCURRENCY:?ARCHIVE_MEMBER_UPLOAD_CONCURRENCY must be set}
+      MEMBER_UPLOAD_WINDOW_BYTES: ${ARCHIVE_MEMBER_UPLOAD_WINDOW_BYTES:?ARCHIVE_MEMBER_UPLOAD_WINDOW_BYTES must be set}
+      SCRATCH_DIR: /tmp/nemesis
+      CLAIMS_DIR: /mounted-containers/.claims
+    deploy:
+      resources:
+        limits:
+          cpus: "${ARCHIVE_WORKER_CPUS:?ARCHIVE_WORKER_CPUS must be set}"
+          # The process and its scratch: the tmpfs contents count against it
+          memory: "${ARCHIVE_WORKER_MEMORY:?ARCHIVE_WORKER_MEMORY must be set}"
+          # Tasks (threads included); this stops a fork bomb
+          pids: 512
+    depends_on:
+      seaweedfs: { condition: service_healthy, required: false }  # only with STORAGE_BACKEND=seaweedfs
+      scheduler: { condition: service_started }
+  archive-worker-dapr:
+    logging: *logging-config
+    image: "daprio/daprd:1.19.3@sha256:fdc1337c9e237cb5ff5a4fe394221b79d7456cee96de6440b35d7845f636a997"
+    command:
+      [
+        "./daprd",
+        # mTLS, with a certificate from Sentry for this app ID only (see web-api-dapr)
+        "--enable-mtls",
+        "--sentry-address",
+        "sentry:50001",
+        # The Dapr API only on loopback: reachable from this app, not from other containers
+        "--dapr-listen-addresses",
+        "127.0.0.1",
+        # Sidecar-to-sidecar calls (service invocation, workflow activities) on a fixed port: the Dapr configurations
+        # resolve an app ID to <app-id>:50050 through Docker DNS (infra/dapr/configuration)
+        "--dapr-internal-grpc-port",
+        "50050",
+        # Activity inputs and results, and the interactive reads (at most 8 MiB of member data), are far smaller
+        "--max-body-size",
+        "32Mi",
+        "--app-id",
+        "archive-worker",
+        # Workflow activities need no app port (the worker's SDK streams them from the sidecar over gRPC); web-api's
+        # interactive ZIP reads are service invocations, delivered to this port with APP_API_TOKEN
+        "--app-port",
+        "8000",
+        "--dapr-http-port",
+        "3517",
+        "--dapr-grpc-port",
+        "50017",
+        "--scheduler-host-address",
+        "scheduler:50007",
+        "--log-level",
+        "${DAPR_LOG_LEVEL:?DAPR_LOG_LEVEL must be set}",
+        "--resources-path",
+        "/dapr/components",
+        "--config",
+        "/dapr/configuration/config.yaml",
+        "--enable-metrics",
+        "--dapr-graceful-shutdown-seconds",
+        "5",
+      ]
+    volumes:
+      - ./infra/dapr/pki/archive-worker.token:/dapr/sentry-token:ro
+      # Only the workflow state store (with the secret store its connection string comes from) and the policy that
+      # admits file-enrichment's activity calls: no pub/sub, no resiliency
+      - ./infra/dapr/components/workflow_access_archive_worker.yaml:/dapr/components/workflow_access.yaml:ro
+      - ./infra/dapr/components/secretstore.yaml:/dapr/components/secretstore.yaml:ro
+      - ./infra/dapr/components/workflowstate.yaml:/dapr/components/workflowstate.yaml:ro
+      - ./infra/dapr/configuration/archive_worker_monitoring_${NEMESIS_MONITORING:-disabled}.yaml:/dapr/configuration/config.yaml:ro
+    environment:
+      # Required on every call to this sidecar's API (the app sends it too)
+      DAPR_API_TOKEN: ${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # Sentry's root certificate and this app's token (see web-api-dapr)
+      DAPR_TRUST_ANCHORS: ${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
+      DAPR_SENTRY_TOKEN_FILE: /dapr/sentry-token
+      # The address other sidecars reach its actors at: its app's service name (see web-api-dapr)
+      DAPR_HOST_IP: archive-worker
+      # Sent to archive-worker with every call the sidecar makes to it
+      APP_API_TOKEN: ${ARCHIVE_WORKER_APP_API_TOKEN:?ARCHIVE_WORKER_APP_API_TOKEN must be set}
+      # The state store's connection (the env secret store reads this environment): the only credential here, never
+      # in the app's environment, and the app's secrets API serves nothing (its Dapr configuration)
+      POSTGRES_STATESTORE_URL: postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}?${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
+    depends_on:
+      sentry: { condition: service_started }
+      archive-worker: { condition: service_started }
+      scheduler: { condition: service_started }
+      postgres: { condition: service_healthy }
+    network_mode: "service:archive-worker"
+
+  # Turns the archives dropped into the mounted folder into imports on file-enrichment
+  # (projects/folder_watcher/README.md). Only with the mounted folder on (ENABLE_MOUNTED_CONTAINERS; the start scripts
+  # add its profile), and exactly one: two watchers would claim the same files. It parses nothing and holds no
+  # database, broker, object store or secret store credentials: it moves files within the folder and calls
+  # file-enrichment's /imports routes. On the network it reaches only what is on `watcher` (networks above).
+  folder-watcher:
+    logging: *logging-config
+    profiles: ["mounted-containers"]
+    image: ghcr.io/specterops/nemesis/folder-watcher:${NEMESIS_IMAGE_TAG:?NEMESIS_IMAGE_TAG must be set}
+    networks: [watcher]
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8000/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    # The image's non-root user, no capabilities, no privilege gain, a read-only root filesystem and limits
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:mode=1777,size=16m
+    volumes:
+      # The mounted folder, read-write: files are claimed (renamed into CLAIMS_PATH, on the same filesystem), moved to
+      # completed/ or failed/, and deleted here. archive-worker mounts the same folder read-only
+      - ${MOUNTED_CONTAINER_PATH:?MOUNTED_CONTAINER_PATH must be set}:/mounted-containers
+    environment:
+      # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
+      DAPR_API_TOKEN: ${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # What the sidecar presents on the calls it makes to this app (housekeeping's expunge request); the watcher
+      # refuses its internal routes without it. Its own secret, held by folder-watcher and its sidecar only
+      APP_API_TOKEN: ${FOLDER_WATCHER_APP_API_TOKEN:?FOLDER_WATCHER_APP_API_TOKEN must be set}
+      APP_ID: folder-watcher
+      DAPR_GRPC_PORT: 50018
+      # The sidecar's HTTP API, where the watcher calls file-enrichment's /imports routes
+      DAPR_HTTP_PORT: 3518
+      LOG_LEVEL: ${LOG_LEVEL:?LOG_LEVEL must be set}
+      NEMESIS_MONITORING: ${NEMESIS_MONITORING:-disabled}
+      MOUNTED_CONTAINER_PATH: /mounted-containers
+      CLAIMS_PATH: /mounted-containers/.claims
+      # A file whose extraction succeeded: deleted (true) or moved to completed/<project id>/ (false) (env.example)
+      CLEANUP_CONTAINERS_AFTER_PROCESSING: ${CLEANUP_CONTAINERS_AFTER_PROCESSING:?CLEANUP_CONTAINERS_AFTER_PROCESSING must be set}
+      # Seconds a file's size and modification time must stay the same before it is claimed (env.example)
+      SETTLE_SECONDS: ${MOUNTED_CONTAINER_SETTLE_SECONDS:?MOUNTED_CONTAINER_SETTLE_SECONDS must be set}
+      SCAN_INTERVAL_SECONDS: 10
+      COORDINATOR_TIMEOUT_SECONDS: 30
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256m
+          pids: 128
+    depends_on:
+      file-enrichment: { condition: service_started }
+  folder-watcher-dapr:
+    logging: *logging-config
+    profiles: ["mounted-containers"]
+    image: "daprio/daprd:1.19.3@sha256:fdc1337c9e237cb5ff5a4fe394221b79d7456cee96de6440b35d7845f636a997"
+    command:
+      [
+        "./daprd",
+        # mTLS, with a certificate from Sentry for this app ID only (see web-api-dapr)
+        "--enable-mtls",
+        "--sentry-address",
+        "sentry:50001",
+        # The Dapr API only on loopback: reachable from this app, not from other containers
+        "--dapr-listen-addresses",
+        "127.0.0.1",
+        # Sidecar-to-sidecar calls (service invocation) on a fixed port: the Dapr configurations resolve an app ID to
+        # <app-id>:50050 through Docker DNS (infra/dapr/configuration)
+        "--dapr-internal-grpc-port",
+        "50050",
+        # Import requests and their answers are a few KB
+        "--max-body-size",
+        "4Mi",
+        "--app-id",
+        "folder-watcher",
+        # housekeeping's expunge request is delivered to this port with APP_API_TOKEN
+        "--app-port",
+        "8000",
+        "--dapr-http-port",
+        "3518",
+        "--dapr-grpc-port",
+        "50018",
+        # No Scheduler: the watcher runs no workflows, actors or jobs
+        "--log-level",
+        "${DAPR_LOG_LEVEL:?DAPR_LOG_LEVEL must be set}",
+        "--resources-path",
+        "/dapr/components",
+        "--config",
+        "/dapr/configuration/config.yaml",
+        "--enable-metrics",
+        "--dapr-graceful-shutdown-seconds",
+        "5",
+      ]
+    volumes:
+      - ./infra/dapr/pki/folder-watcher.token:/dapr/sentry-token:ro
+      - ./infra/dapr/configuration/folder_watcher_monitoring_${NEMESIS_MONITORING:-disabled}.yaml:/dapr/configuration/config.yaml:ro
+      # No components: no state store, pub/sub, secret store or resiliency policy
+      - empty:/dapr/components:ro
+    environment:
+      # Required on every call to this sidecar's API (the app sends it too)
+      DAPR_API_TOKEN: ${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # Sentry's root certificate and this app's token (see web-api-dapr)
+      DAPR_TRUST_ANCHORS: ${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
+      DAPR_SENTRY_TOKEN_FILE: /dapr/sentry-token
+      # The address other sidecars reach its actors at: its app's service name (see web-api-dapr)
+      DAPR_HOST_IP: folder-watcher
+      # Sent to folder-watcher with every call the sidecar makes to it
+      APP_API_TOKEN: ${FOLDER_WATCHER_APP_API_TOKEN:?FOLDER_WATCHER_APP_API_TOKEN must be set}
+    depends_on:
+      sentry: { condition: service_started }
+      folder-watcher: { condition: service_started }
+    network_mode: "service:folder-watcher"
 
   frontend:
     logging: *logging-config
@@ -807,6 +1100,8 @@ services:
       # Sentry's root certificate and this app's token (see web-api-dapr)
       - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
+      # The address other sidecars reach its actors at: its app's service name (see web-api-dapr)
+      - DAPR_HOST_IP=alerting
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
     depends_on:
       sentry: { condition: service_started }
@@ -817,7 +1112,7 @@ services:
 
   housekeeping:
     image: ghcr.io/specterops/nemesis/housekeeping:${NEMESIS_IMAGE_TAG:?NEMESIS_IMAGE_TAG must be set}
-    networks: [internal]
+    networks: [internal, watcher]
     environment:
       # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
@@ -837,6 +1132,8 @@ services:
       - DEFAULT_EXPIRATION_DAYS=${DEFAULT_EXPIRATION_DAYS:?DEFAULT_EXPIRATION_DAYS must be set}
       # Whether the agents service is deployed: an expunge asks it too to end the project's agent runs
       - NEMESIS_LLM=${NEMESIS_LLM:-disabled}
+      # Whether folder-watcher runs (the mounted folder): an expunge asks it too to drop the project's files
+      - ENABLE_MOUNTED_CONTAINERS=${ENABLE_MOUNTED_CONTAINERS:?ENABLE_MOUNTED_CONTAINERS must be set}
       - DAPR_GRPC_PORT=50011
       - DAPR_HTTP_PORT=3510
       - LOG_LEVEL=${LOG_LEVEL:?LOG_LEVEL must be set}
@@ -897,6 +1194,8 @@ services:
       # Sentry's root certificate and this app's token (see web-api-dapr)
       - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
+      # The address other sidecars reach its actors at: its app's service name (see web-api-dapr)
+      - DAPR_HOST_IP=housekeeping
       # Sent to housekeeping with every call the sidecar makes to it
       - APP_API_TOKEN=${HOUSEKEEPING_APP_API_TOKEN:?HOUSEKEEPING_APP_API_TOKEN must be set}
       - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
@@ -1023,6 +1322,8 @@ services:
       # Sentry's root certificate and this app's token (see web-api-dapr)
       - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
+      # The address other sidecars reach its actors at: its app's service name (see web-api-dapr)
+      - DAPR_HOST_IP=document-conversion
       # Sent to document-conversion with every call the sidecar makes to it
       - APP_API_TOKEN=${DOCUMENT_CONVERSION_APP_API_TOKEN:?DOCUMENT_CONVERSION_APP_API_TOKEN must be set}
       - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
@@ -1149,6 +1450,8 @@ services:
       # Sentry's root certificate and this app's token (see web-api-dapr)
       - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
+      # The address other sidecars reach its actors at: its app's service name (see web-api-dapr)
+      - DAPR_HOST_IP=gotenberg
     depends_on:
       sentry: { condition: service_started }
       gotenberg: { condition: service_started }
@@ -1163,7 +1466,7 @@ services:
     logging: *logging-config
     profiles: ["seaweedfs"]
     image: chrislusf/seaweedfs:4.55@sha256:7ca46aeae2f223b37e5d91593c17ab37738eec6df6ab69b48a0487f7643342b9
-    networks: [internal]
+    networks: [internal, archive]
     environment:
       # The entrypoint derives each service's own S3 identity from these, and creates the bucket
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set}
@@ -1214,7 +1517,7 @@ services:
   postgres:
     logging: *logging-config
     image: postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
-    networks: [internal]
+    networks: [internal, archive]
     command:
       [
         "postgres",
@@ -1415,7 +1718,7 @@ services:
   scheduler:
     logging: *logging-config
     image: "daprio/scheduler:1.19.3@sha256:4050d51209e58005624130834390193cc96d2712c752bd413e2b2fafb554aa7a"
-    networks: [internal]
+    networks: [internal, archive]
     command:
       [
         "./scheduler",
@@ -1460,7 +1763,7 @@ services:
   sentry:
     logging: *logging-config
     image: "daprio/sentry:1.19.3@sha256:da43dbb534adbf32bf34e4b3be7bafd591ea5aa83f34e553aba7eec95a145eeb"
-    networks: [internal]
+    networks: [internal, archive, watcher]
     command:
       [
         "./sentry",
@@ -1491,7 +1794,7 @@ services:
     # VEY vey-proxy (the successor of ByteDance's g3proxy). The Debian image: the Alpine build of this release dies
     # with SIGILL (illegal instruction) on x86-64 CPUs without AVX2.
     image: ghcr.io/vey-oss/vey-proxy:1.15.2-debian@sha256:ac54e2679acf87741bb5080b39e855bc8552549af52048724962f189148132e0
-    networks: [edge, internal]
+    networks: [edge, internal, archive]
     # Renders the configuration (users, allowlists) from the environment into the tmpfs, then runs vey-proxy
     entrypoint: ["/etc/egress-proxy/entrypoint.sh"]
     user: "65534:65534"
@@ -1553,7 +1856,7 @@ services:
     logging: *logging-config
     profiles: ["monitoring"]
     image: otel/opentelemetry-collector:0.166.0@sha256:5dfb40297a8da893e4e9b6b98d3ddbdd9082f73611170d6381e355e08b235334
-    networks: [internal]
+    networks: [internal, archive, watcher]
     command: ["--config=/etc/otel-collector-config.yaml"]
     volumes:
       - ./infra/otel-collector/otel-collector-config.yaml:/etc/otel-collector-config.yaml:ro
@@ -1659,7 +1962,7 @@ services:
     logging: *logging-config
     profiles: ["monitoring"]
     image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
-    networks: [internal]
+    networks: [internal, archive, watcher]
     volumes:
       - ./infra/prometheus:/etc/prometheus:ro
       - prometheus_data:/prometheus
@@ -1811,6 +2114,8 @@ services:
       # Sentry's root certificate and this app's token (see web-api-dapr)
       - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
+      # The address other sidecars reach its actors at: its app's service name (see web-api-dapr)
+      - DAPR_HOST_IP=agents
       # Sent to agents with every call the sidecar makes to it; agents refuses its internal routes without it
       - APP_API_TOKEN=${AGENTS_APP_API_TOKEN:?AGENTS_APP_API_TOKEN must be set}
       - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}

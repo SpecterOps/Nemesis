@@ -6,18 +6,31 @@ whole subtree below it) and build the tree in the browser, which does not work w
 thousands of listings per source. These helpers return one folder level at a time:
 
 - files directly inside a folder come from an index range scan on
-  idx_file_listings_browse (project_id, source, file_listing_parent(path) COLLATE "C", path), paged with a
-  keyset cursor (the last path returned);
+  idx_file_listings_browse (project_id, source, parent_path, path), paged with a keyset cursor (the last path
+  returned). parent_path is a stored column ("C" collation), not an expression: these queries run under row level
+  security, where a predicate on a function that is not leakproof is never an index condition;
 - sub-folders are enumerated with a "loose index scan" (recursive CTE) over the same index: one
   index probe per distinct child folder, independent of how many files live below it.
 
 Folder paths are the UI form: leading slashes stripped, '/'-separated, '' for the root.
+
+Containers: a file extracted from a container has the container's path, '!/', then its path inside it
+(common.container_paths), so a container's members sit below a folder '<container>!'. Such a folder is shown as the
+container's contents only when the source has a container_processing row at that path (an import Nemesis ran), not
+because of the '!' alone: a real folder may end in '!', and a member's path comes from the archive. When the archive
+itself is a listed file of the folder, its row carries ``contents_path`` and the '<container>!' folder is not listed
+beside it; otherwise (an uploaded or mounted container, which is not stored) the folder is listed with
+``container: true``. ``containers`` names the containers the current folder is inside, outermost first.
+
+Every query runs in a read-only transaction with a statement timeout (STATEMENT_TIMEOUT_MS): Postgres cancels a
+statement that runs longer (psycopg.errors.QueryCanceled) rather than keep working for a request nobody waits for.
 """
 
 from typing import Any, LiteralString
 from uuid import UUID
 
 from common.auth.scoped import ScopedPool
+from common.container_paths import CONTAINER_MARKER
 
 DEFAULT_PAGE_SIZE = 200
 MAX_PAGE_SIZE = 1000
@@ -25,7 +38,23 @@ MAX_FOLDERS = 5000
 
 COLLECTION_STATUS = "needs_to_be_collected"
 
-PARENT = 'file_listing_parent(path) COLLATE "C"'
+# How long one statement may run. Under the 60 s request timeout web_api applies to these routes.
+STATEMENT_TIMEOUT_MS = 30_000
+# The answer (HTTP 504) when Postgres cancelled a statement that ran longer
+TIMEOUT_DETAIL = "The file browser query took longer than 30 seconds. Try again shortly."
+
+PARENT = "parent_path"
+
+
+def _stored_forms(paths: list[str]) -> list[str]:
+    """PATHS (UI form) as container_path may hold them: with or without the leading slash."""
+    unique = list(dict.fromkeys(paths))
+    return unique + ["/" + path for path in unique]
+
+
+def _read(pool: ScopedPool):
+    """One read-only transaction as the caller, each statement limited to STATEMENT_TIMEOUT_MS."""
+    return pool.connection(read_only=True, statement_timeout_ms=STATEMENT_TIMEOUT_MS)
 
 
 def _normalize_folder(path: str | None) -> str:
@@ -38,7 +67,7 @@ def _like_escape(term: str) -> str:
 
 def list_sources(pool: ScopedPool) -> list[dict[str, Any]]:
     """Every project's file listing sources (those the caller can see) with total and per-status counts."""
-    with pool.connection() as conn:
+    with _read(pool) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT fl.project_id, p.name, fl.source, fl.status, COUNT(*) FROM file_listings fl "
@@ -85,29 +114,37 @@ def _child_folders(cur, project_id: UUID, source: str, folder: str, max_folders:
     # (siblings such as 'c-x' or 'c.y' sort in between), so step monotonically:
     #   - from a parent equal to prefix||c   -> the next strictly greater parent;
     #   - from a parent inside prefix||c||'/' -> the first parent >= prefix||c||'0' ('0' follows '/').
+    # Each step's prefix||c and prefix||c||'0' are columns of the walk (child, skip): under row level security only a
+    # leakproof comparison of the parent with a plain value is an index condition, and compared with an expression
+    # (string functions are not leakproof) each skip would read the folder's rows from the start of its range.
+    # OFFSET 0 keeps the step's subquery from being inlined three times.
     params["max_steps"] = 2 * max_folders + 2
-    child_of_w = child_expr.format(p="w.parent")
+    child = "%(prefix)s || " + child_expr.format(p="p.parent")
     cur.execute(
         f"""
-        WITH RECURSIVE walk(parent, n) AS (
-            (SELECT {PARENT}, 1 FROM file_listings
-             WHERE project_id = %(project_id)s AND source = %(source)s AND {range_cond}
-             ORDER BY {PARENT} LIMIT 1)
+        WITH RECURSIVE walk(parent, child, skip, n) AS (
+            SELECT p.parent, {child}, {child} || '0', 1
+            FROM (SELECT {PARENT} AS parent FROM file_listings
+                  WHERE project_id = %(project_id)s AND source = %(source)s AND {range_cond}
+                  ORDER BY {PARENT} LIMIT 1) p
             UNION ALL
-            SELECT CASE
-                       WHEN w.parent = %(prefix)s || {child_of_w} THEN
-                           (SELECT {PARENT} FROM file_listings
-                            WHERE project_id = %(project_id)s AND source = %(source)s AND {range_cond}
-                              AND {PARENT} > w.parent
-                            ORDER BY {PARENT} LIMIT 1)
-                       ELSE
-                           (SELECT {PARENT} FROM file_listings
-                            WHERE project_id = %(project_id)s AND source = %(source)s AND {range_cond}
-                              AND {PARENT} >= %(prefix)s || {child_of_w} || '0'
-                            ORDER BY {PARENT} LIMIT 1)
-                   END,
-                   w.n + 1
+            SELECT p.parent, {child}, {child} || '0', w.n + 1
             FROM walk w
+            CROSS JOIN LATERAL (
+                SELECT CASE
+                           WHEN w.parent = w.child THEN
+                               (SELECT {PARENT} FROM file_listings
+                                WHERE project_id = %(project_id)s AND source = %(source)s AND {range_cond}
+                                  AND {PARENT} > w.parent
+                                ORDER BY {PARENT} LIMIT 1)
+                           ELSE
+                               (SELECT {PARENT} FROM file_listings
+                                WHERE project_id = %(project_id)s AND source = %(source)s AND {range_cond}
+                                  AND {PARENT} >= w.skip
+                                ORDER BY {PARENT} LIMIT 1)
+                       END AS parent
+                OFFSET 0
+            ) p
             WHERE w.parent IS NOT NULL AND w.n < %(max_steps)s
         )
         SELECT {child_expr.format(p="parent")} FROM walk WHERE parent IS NOT NULL
@@ -119,6 +156,92 @@ def _child_folders(cur, project_id: UUID, source: str, folder: str, max_folders:
     names.sort(key=lambda name: (name.lower(), name))
     truncated = len(rows) >= params["max_steps"] or len(names) > max_folders
     return names[:max_folders], truncated
+
+
+def _parent_of(path: str) -> str:
+    return path.rsplit("/", 1)[0] if "/" in path else ""
+
+
+def _containers_of(cur, project_id: UUID, source: str, paths: list[str]) -> set[str]:
+    """Which of PATHS (UI form) are the paths of containers this source had extracted."""
+    if not paths:
+        return set()
+    cur.execute(
+        "SELECT DISTINCT ltrim(container_path, '/') FROM container_processing "
+        "WHERE project_id = %s AND source = %s AND container_path = ANY(%s)",
+        [project_id, source, _stored_forms(paths)],
+    )
+    return {row[0] for row in cur.fetchall()}
+
+
+def _with_contents(cur, project_id: UUID, source: str, paths: list[str]) -> set[str]:
+    """Which of PATHS (UI form) are containers this source had extracted that have listed members."""
+    if not paths:
+        return set()
+    # Members' parents are '<c>!' or start with '<c>!/'; in byte order those are in the range ['<c>!', '<c>!0').
+    # One index probe per container. Under row level security only a leakproof comparison with a row's column is an
+    # index condition, so the bounds are plain columns (of a materialized CTE: inlined, they would be expressions of
+    # container_processing's columns, and concatenation is not leakproof), and the probe is a LATERAL subquery with a
+    # LIMIT, which is not flattened into a join that reads every listing of the source.
+    cur.execute(
+        f"""
+        WITH c AS MATERIALIZED (
+            SELECT DISTINCT ltrim(container_path, '/') AS path,
+                   ltrim(container_path, '/') || '{CONTAINER_MARKER}' AS contents,
+                   ltrim(container_path, '/') || '{CONTAINER_MARKER}/' AS below,
+                   ltrim(container_path, '/') || '{CONTAINER_MARKER}0' AS beyond
+            FROM container_processing
+            WHERE project_id = %(project_id)s AND source = %(source)s AND container_path = ANY(%(paths)s)
+        )
+        SELECT c.path FROM c
+        CROSS JOIN LATERAL (
+            SELECT 1 FROM file_listings
+            WHERE project_id = %(project_id)s AND source = %(source)s
+              AND {PARENT} >= c.contents AND {PARENT} < c.beyond AND ({PARENT} = c.contents OR {PARENT} >= c.below)
+            LIMIT 1
+        ) member
+        """,  # noqa: S608  # LiteralString clauses; values are parameters
+        {"project_id": project_id, "source": source, "paths": _stored_forms(paths)},
+    )
+    return {row[0] for row in cur.fetchall()}
+
+
+def _listed_files(cur, project_id: UUID, source: str, paths: set[str]) -> dict[str, tuple[Any, str]]:
+    """The listed files at PATHS (UI form): path -> (object_id, status)."""
+    found: dict[str, tuple[Any, str]] = {}
+    by_parent: dict[str, list[str]] = {}
+    for path in paths:
+        by_parent.setdefault(_parent_of(path), []).append(path)
+    for parent, wanted in by_parent.items():
+        cur.execute(
+            "SELECT ltrim(path, '/'), object_id, status FROM file_listings "  # noqa: S608  # LiteralString clauses; values are parameters
+            f"WHERE project_id = %s AND source = %s AND {PARENT} = %s AND ltrim(path, '/') = ANY(%s)",
+            [project_id, source, parent, wanted],
+        )
+        for path, object_id, status in cur.fetchall():
+            found[path] = (object_id, status)
+    return found
+
+
+def _ancestor_containers(cur, project_id: UUID, source: str, folder: str) -> list[dict[str, Any]]:
+    """The containers FOLDER is inside, outermost first: their contents folder, name and (stored) file."""
+    parts = folder.split("/") if folder else []
+    candidates = [
+        "/".join(parts[:i])[: -len(CONTAINER_MARKER)]
+        for i in range(1, len(parts) + 1)
+        if parts[i - 1].endswith(CONTAINER_MARKER) and len(parts[i - 1]) > len(CONTAINER_MARKER)
+    ]
+    containers = _containers_of(cur, project_id, source, candidates)
+    files = _listed_files(cur, project_id, source, containers)
+    return [
+        {
+            "path": path + CONTAINER_MARKER,
+            "name": path.rsplit("/", 1)[-1],
+            "object_id": str(files[path][0]) if path in files and files[path][0] else None,
+        }
+        for path in candidates
+        if path in containers
+    ]
 
 
 def list_children(
@@ -142,16 +265,34 @@ def list_children(
         params["pattern"] = f"%{_like_escape(search)}%"
     where = " AND ".join(file_conds)
 
-    with pool.connection() as conn:
+    with _read(pool) as conn:
         with conn.cursor() as cur:
-            folders: list[dict[str, str]] = []
+            prefix = f"{folder}/" if folder else ""
+            folders: list[dict[str, Any]] = []
             folders_truncated = False
             if cursor is None:
                 names, folders_truncated = _child_folders(cur, project_id, source, folder, MAX_FOLDERS)
                 if search:
                     needle = search.lower()
                     names = [name for name in names if needle in name.lower()]
-                folders = [{"name": name, "path": f"{folder}/{name}" if folder else name} for name in names]
+                # A '<name>!' folder that is a container's contents: listed as the container, or not at all when
+                # the container is a listed file of this folder (its row leads into it)
+                marked = [
+                    prefix + name[: -len(CONTAINER_MARKER)]
+                    for name in names
+                    if name.endswith(CONTAINER_MARKER) and len(name) > len(CONTAINER_MARKER)
+                ]
+                containers = _containers_of(cur, project_id, source, marked)
+                stored = set(_listed_files(cur, project_id, source, containers))
+                for name in names:
+                    path = prefix + name
+                    container = path[: -len(CONTAINER_MARKER)] if name.endswith(CONTAINER_MARKER) else None
+                    if container in stored:
+                        continue
+                    entry: dict[str, Any] = {"name": name, "path": path}
+                    if container in containers:
+                        entry["container"] = True
+                    folders.append(entry)
 
             cur.execute(f"SELECT COUNT(*) FROM file_listings WHERE {where}", params)  # noqa: S608  # LiteralString clauses; values are parameters
             count_row = cur.fetchone()
@@ -171,22 +312,30 @@ def list_children(
                 params,
             )
             rows = cur.fetchall()
+            has_more = len(rows) > limit
+            rows = rows[:limit]
 
-    has_more = len(rows) > limit
-    rows = rows[:limit]
-    files = [
-        {
+            # Files of the page that are containers with listed members lead into them
+            page_paths = [db_path.lstrip("/") for db_path, _, _ in rows]
+            with_contents = _with_contents(cur, project_id, source, page_paths)
+            ancestors = _ancestor_containers(cur, project_id, source, folder)
+
+    files = []
+    for db_path, object_id, status in rows:
+        entry = {
             "name": db_path.rstrip("/").rsplit("/", 1)[-1],
             "path": db_path,
             "object_id": str(object_id) if object_id else None,
             "status": status,
         }
-        for db_path, object_id, status in rows
-    ]
+        if db_path.lstrip("/") in with_contents:
+            entry["contents_path"] = db_path.lstrip("/") + CONTAINER_MARKER
+        files.append(entry)
     return {
         "project_id": project_id,
         "source": source,
         "path": folder,
+        "containers": ancestors,
         "folders": folders,
         "folders_truncated": folders_truncated,
         "files": files,
@@ -221,7 +370,7 @@ def list_collection_paths(
         params["pattern"] = f"%{_like_escape(search)}%"
     where = " AND ".join(conds)
 
-    with pool.connection() as conn:
+    with _read(pool) as conn:
         with conn.cursor() as cur:
             cur.execute(f"SELECT COUNT(*) FROM file_listings WHERE {where}", params)  # noqa: S608  # LiteralString clauses; values are parameters
             count_row = cur.fetchone()

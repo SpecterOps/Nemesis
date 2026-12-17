@@ -10,11 +10,13 @@ updates:
       - /infra/docker/python_base
       - /projects/agents
       - /projects/alerting
+      - /projects/archive_worker
       - /projects/cli
       - /projects/decompiler_service
       - /projects/document_conversion
       - /projects/dotnet_service
       - /projects/file_enrichment
+      - /projects/folder_watcher
       - /projects/frontend
       - /projects/housekeeping
       - /projects/titus_scanner

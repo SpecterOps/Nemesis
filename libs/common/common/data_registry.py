@@ -69,6 +69,8 @@ _PROJECT_DATA = (
     _raw("files_view_history", ProjectFrom.FILE),
     _raw("workflows"),
     _raw("container_processing"),
+    # Pending archive-worker requests (only which project has one, until when)
+    _raw("archive_worker_requests"),
     _raw("chromium.history"),
     _raw("chromium.downloads"),
     _raw("chromium.logins"),  # logins and cookies before the state keys they refer to

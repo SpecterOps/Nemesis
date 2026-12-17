@@ -78,6 +78,8 @@ scrape_configs:
           - 'titus-scanner:9090'
           - 'dotnet-service:9090'
           - 'gotenberg:9090'
+          - 'archive-worker:9090' # shares the archive network with Prometheus
+          - 'folder-watcher:9090' # shares the watcher network; only with the mounted folder on
           - 'agents:9090' # only with the llm profile
 
   - job_name: 'nemesis-gotenberg'

@@ -76,6 +76,32 @@ The first three settings below can be set in `nemesis.toml` (`[processing] enric
 A process memory limit applies to that parser only; the container's own memory limit (4 GiB in the Helm chart) still has to fit it.
 
 
+## Archive Worker
+
+Archives and disk images are opened by the `archive-worker` service, in its own locked-down container (no internet,
+no database or queue access, read-only filesystem: see [Network Isolation](network.md#the-archive-worker)). Its
+settings, in `nemesis.toml` `[archive]`, in `.env`, or under `archiveWorker` in the Helm values:
+
+| ENV Variable (`[archive]` key) | Default | Description |
+|---|---|---|
+| `ARCHIVE_BATCH_SLOTS` (`batch_slots`) | 3 | Extraction batches one worker runs at once |
+| `ARCHIVE_INTERACTIVE_SLOTS` (`interactive_slots`) | 1 | Interactive ZIP reads (MCP `read_file`) at once besides the batches |
+| `ARCHIVE_INTERACTIVE_WAIT_SECONDS` (`interactive_wait_seconds`) | 5 | Seconds a read waits for its slot (at most 30) before it is refused as busy |
+| `ARCHIVE_ZIP_CALL_SECONDS` (`zip_call_seconds`) | 30 | Seconds one interactive ZIP read may take in all (at most 50); the largest ZIP it opens is `MCP_MAX_ZIP_BYTES` (`[access] mcp_max_zip_bytes`) |
+| `ARCHIVE_MEMBER_UPLOAD_CONCURRENCY` (`member_upload_concurrency`) | 4 | Extracted members a batch uploads at once (1 to 16) |
+| `ARCHIVE_MEMBER_UPLOAD_WINDOW_BYTES` (`member_upload_window_bytes`) | 1073741824 | Bytes those members may hold in scratch together (a larger single member is still uploaded, alone) |
+| `ARCHIVE_SCRATCH_MB` (`scratch_mb`) | 3584 | Scratch space in MB: batch slots x upload window plus headroom (Compose: in memory; Helm: `archiveWorker.scratchMb`, on the node's disk) |
+| `ARCHIVE_WORKER_CPUS` (`cpus`) | 2 | The container's CPU limit (Helm: `archiveWorker.resources`) |
+| `ARCHIVE_WORKER_MEMORY` (`memory`) | 6g | The container's memory limit; in Compose it must hold the worker (about 2 GiB) and its scratch (Helm: `archiveWorker.resources`, 2Gi) |
+| `ARCHIVE_IMPORT_MAX_SECONDS` (`import_max_seconds`) | 21600 | Seconds one import (an upload to `POST /containers` or a file of the mounted folder) may take from its start, waiting for a worker included; then it ends as failed (file-enrichment; Helm `fileEnrichment.env.archiveImportMaxSeconds`) |
+| `ARCHIVE_IMPORT_BATCHES_PER_RUN` (`import_batches_per_run`) | 20 | Extraction batches an import's workflow commits before it continues as new, which keeps its history small (1 to 1000; Helm `fileEnrichment.env.archiveImportBatchesPerRun`) |
+| `ARCHIVE_LISTING_TIMEOUT_SECONDS` (`listing_timeout_seconds`) | 120 | Seconds an enrichment workflow waits for the worker's listing of an archive before it goes on without it (10 to 240; Helm `fileEnrichment.env.archiveListingTimeoutSeconds`) |
+| `STORED_ARCHIVE_MAX_EXTRACTED_BYTES` (`stored_max_extracted_bytes`) | 1073741824 | The most **Extract/Process Container Contents** writes, all members together (Helm `fileEnrichment.env.storedArchiveMaxExtractedBytes`) |
+
+Raise `ARCHIVE_SCRATCH_MB` (and `ARCHIVE_WORKER_MEMORY` with it, in Compose) when you raise the batch slots or the
+upload window. On Kubernetes the worker scales from zero with the archive work waiting (see
+[KEDA Autoscaling](kubernetes.md#keda-autoscaling)).
+
 ## Document Conversion
 
 ### ENV Variables

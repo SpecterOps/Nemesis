@@ -13,7 +13,7 @@ render() { # render OUTFILE [helm args...]
   shift
   helm template nemesis "$CHART" "$@" > "$out"
 }
-ALL=(--set llm.enabled=true --set monitoring.enabled=true)
+ALL=(--set llm.enabled=true --set monitoring.enabled=true --set mountedContainers.enabled=true)
 
 render "$TMP/all.yaml" "${ALL[@]}"
 render "$TMP/minimal.yaml" --set monitoring.enabled=false
@@ -179,8 +179,10 @@ check("pinned pods reach anything else on every port but 53",
 
 no_egress = policies(docs("no-egress.yaml"))
 ne_pin = no_egress["restrict-dns-egress"]["spec"]["podSelector"]["matchExpressions"][0]["values"]
-check("egress.restrict=false: the pinning policy covers every pod but the proxy and the resolver",
-      sorted(ne_pin) == ["egress-proxy", "nemesis-dns"])
+# archive-worker and folder-watcher keep their own egress policies (they pin DNS themselves) even with
+# egress.restrict=false
+check("egress.restrict=false: the pinning policy covers every pod but the proxy, the resolver, archive-worker and "
+      "folder-watcher", sorted(ne_pin) == ["archive-worker", "egress-proxy", "folder-watcher", "nemesis-dns"])
 no_proxy = policies(docs("no-proxy.yaml"))
 check("egressProxy.enabled=false: the former internet clients are pinned too",
       not {"alerting", "litellm", "phoenix", "agents"} & set(no_proxy["restrict-dns-egress"]["spec"]["podSelector"]["matchExpressions"][0]["values"]))

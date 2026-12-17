@@ -603,7 +603,7 @@ yara_ruleset_check_seconds = 5              # how often each file-enrichment wor
 max_extraction_nesting_level = 8            # levels of nested archives extracted
 default_raw_retention_days = 90             # days a new project keeps its data after its end date
 default_expiration_days = 100               # days finished agent runs about no file and decided MCP actions' content are kept
-# A host folder whose containers (disk images, archives) are processed as they appear (docs/containers.md); the
+# A host folder whose containers (disk images, archives) are imported as they appear (docs/containers.md); the
 # default is an empty Docker volume.
 mounted_container_path = "empty-mounted-containers"
 # The two ways to submit a container, each turned off with false: dropping it into mounted_container_path, and
@@ -611,6 +611,10 @@ mounted_container_path = "empty-mounted-containers"
 # tracks them, is shown while either is on.
 mounted_containers = true
 container_upload_api = true
+# A mounted container whose extraction succeeded is deleted (true) or moved to completed/<project id>/ (false), and the
+# seconds (1 to 3600) a dropped file must stay unchanged before it is imported.
+cleanup_mounted_containers = true
+mounted_container_settle_seconds = 60
 # PII detection in extracted text, and the confidence (0-1) a match needs (turning it on pulls the ~450 MB
 # pii-model image)
 enable_pii_detection = false
@@ -698,6 +702,20 @@ cpus = 2                        # the container's limits
 memory = "4g"
 pdb_cache_mb = 4096             # the PDB cache (0: no cache)
 
+[archive]
+batch_slots = 3                         # extraction batches one worker runs at once
+interactive_slots = 1                   # interactive ZIP reads (MCP read_file) at once besides them
+interactive_wait_seconds = 5            # a read's wait for its slot (at most 30)
+zip_call_seconds = 30                   # one interactive read in all (at most 50)
+member_upload_concurrency = 4           # extracted members a batch uploads at once (1 to 16)
+member_upload_window_bytes = 1073741824 # the bytes they may hold in scratch together
+scratch_mb = 3584                       # scratch (in memory): batch_slots x member_upload_window_bytes + headroom
+cpus = 2                                # the container's limits; memory covers the worker and its scratch
+memory = "6g"
+import_max_seconds = 21600              # one import in all (file-enrichment)
+import_batches_per_run = 20             # batches an import's workflow commits before it continues as new (1 to 1000)
+listing_timeout_seconds = 120           # an enrichment's wait for an archive's member listing (10 to 240)
+stored_max_extracted_bytes = 1073741824 # the most a File Viewer extraction writes
 # Destinations the egress proxy lets each role reach (docs/network.md): host names, "*.domain" (the domain and its
 # subdomains), "~^regex$" (host names the anchored regex matches) or "*" (every public destination); an empty list
 # allows nothing. Private and cloud-metadata addresses are always refused.

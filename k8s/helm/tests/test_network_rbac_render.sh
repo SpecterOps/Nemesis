@@ -12,7 +12,7 @@ render() { # render OUTFILE [helm args...]
   shift
   helm template nemesis "$CHART" "$@" > "$out"
 }
-ALL=(--set llm.enabled=true --set monitoring.enabled=true)
+ALL=(--set llm.enabled=true --set monitoring.enabled=true --set mountedContainers.enabled=true)
 
 render "$TMP/all.yaml" "${ALL[@]}"
 render "$TMP/minimal.yaml" --set monitoring.enabled=false
@@ -166,7 +166,13 @@ expected = [
     # Project expunge: housekeeping calls every service that holds workflows or scratch files
     ("web-api", "housekeeping", 50002), ("file-enrichment", "housekeeping", 50002),
     ("document-conversion", "housekeeping", 50002), ("decompiler-service", "housekeeping", 50002),
-    ("agents", "housekeeping", 50002),
+    ("agents", "housekeeping", 50002), ("folder-watcher", "housekeeping", 50002),
+    # archive-worker: file-enrichment schedules its activities (and its sidecar answers back), web-api asks it for
+    # interactive ZIP reads, it asks web-api for object keys
+    ("archive-worker", "file-enrichment", 50002), ("file-enrichment", "archive-worker", 50002),
+    ("archive-worker", "web-api", 50002), ("web-api", "archive-worker", 50002),
+    # folder-watcher submits and follows its imports on file-enrichment
+    ("file-enrichment", "folder-watcher", 50002),
     # observability
     ("file-enrichment", "prometheus", 9090), ("gotenberg", "prometheus", 9464), ("file-enrichment", "prometheus", 8001),
     ("otel-collector", "file-enrichment", 4317), ("otel-collector", "gotenberg", 4317), ("tempo", "otel-collector", 4317),
@@ -188,6 +194,12 @@ forbidden = [
     ("web-api", "gotenberg", 50002), ("agents", "file-enrichment", 50002), ("web-api", "alerting", 50002),
     ("housekeeping", "file-enrichment", 50002), ("alerting", "housekeeping", 50002),
     ("file-enrichment", "web-api", 8001), ("litellm", "file-enrichment", 4000), ("postgres", TRAEFIK, 5432),
+    # folder-watcher: only housekeeping invokes it, and it reaches no data store
+    ("folder-watcher", "web-api", 50002), ("folder-watcher", "file-enrichment", 50002),
+    ("folder-watcher", "archive-worker", 50002), ("archive-worker", "folder-watcher", 50002),
+    ("web-api", "folder-watcher", 50002), ("pgbouncer", "folder-watcher", 5432),
+    ("rabbitmq", "folder-watcher", 5672), ("seaweedfs", "folder-watcher", 8333),
+    ("housekeeping", "archive-worker", 50002),
 ]
 for target, src, port in forbidden:
     check(f"denies {src} -> {target}:{port}", not allowed(edges, target, src, port))
@@ -210,8 +222,11 @@ egress = restrict_egress(objs)
 parsers = {"file-enrichment", "document-conversion", "titus-scanner", "dotnet-service", "decompiler-service", "gotenberg"}
 # Pods that used to reach the internet directly: now only through the egress proxy
 proxied = {"alerting", "litellm", "phoenix", "agents"}
+# Untrusted archive parsing, and the mounted folder's watcher: restricted whatever egress.restrict and
+# egressProxy.enabled say
+isolated = {"archive-worker", "folder-watcher"}
 check(f"egress is restricted for every parser pod, every former internet client and the proxy (got {sorted(egress)})",
-      set(egress) == parsers | proxied | {"egress-proxy"})
+      set(egress) == parsers | proxied | isolated | {"egress-proxy"})
 
 
 def egress_peers(np):
@@ -322,7 +337,7 @@ check("the proxy NetworkPolicy follows allowedPorts", ("cidr:0.0.0.0/0", (443,))
 no_proxy_docs = docs("no-proxy.yaml")
 check("egressProxy.enabled=false renders no proxy", not [d for d in no_proxy_docs if "egress-proxy" in d["metadata"]["name"]])
 np_egress = set(restrict_egress(no_proxy_docs))
-check("egressProxy.enabled=false leaves the former internet clients unrestricted", np_egress == parsers)
+check("egressProxy.enabled=false leaves the former internet clients unrestricted", np_egress == parsers | isolated)
 np_workloads = {d["metadata"]["name"]: d for d in kind(no_proxy_docs, "Deployment")}
 check("egressProxy.enabled=false sets no proxy variables",
       not any(e["name"] in ("HTTPS_PROXY", "VALIDATION_PROXY_URL") for d in np_workloads.values()
@@ -333,6 +348,17 @@ check("gotenberg: egress only to the resolver and otel-collector in the namespac
       [p for p in gt if not p[0].startswith("ns:")] == [("nemesis-dns", (1053, 1053)), ("otel-collector", (4317,))])
 check("gotenberg: the Dapr control plane only on its sidecar's ports (sentry, operator, scheduler)",
       [p for p in gt if p[0].startswith("ns:")] == [("ns:dapr-system", (6500, 50001, 50006))])
+aw = egress_peers(egress["archive-worker"])
+check(f"archive-worker: no internet, no proxy, no namespace-wide egress (got {aw})",
+      not [p for p in aw if p[0].startswith("cidr:") or p[0] in ("*", "egress-proxy")])
+check("archive-worker: Postgres only through pgbouncer, never RabbitMQ",
+      not {"postgres", "rabbitmq"} & {p[0] for p in aw} and any(p[0] == "pgbouncer" for p in aw))
+fw = egress_peers(egress["folder-watcher"])
+check(f"folder-watcher: egress only to DNS, its sidecar's control plane, file-enrichment's sidecar and traces (got {fw})",
+      sorted(fw) == sorted([("nemesis-dns", (1053, 1053)), ("ns:dapr-system", (6500, 50001, 50006)),
+                            ("file-enrichment", (50002,)), ("otel-collector", (4317,))]))
+check("minimal: no folder-watcher without the mounted folder",
+      not [d for d in docs("minimal.yaml") if "folder-watcher" in d["metadata"]["name"]])
 gt_dapr = next(r for r in egress["gotenberg"]["spec"]["egress"] for p in r["to"] if "namespaceSelector" in p)["to"][0]
 check("gotenberg: the Dapr control plane rule selects only sentry, operator and the scheduler",
       gt_dapr["podSelector"]["matchExpressions"] == [{"key": "app", "operator": "In", "values": ["dapr-sentry", "dapr-operator", "dapr-scheduler-server"]}])
@@ -341,9 +367,10 @@ check("gotenberg: the Dapr control plane rule selects only sentry, operator and 
 off = docs("off.yaml")
 check("networkPolicies.enabled=false renders no NetworkPolicy", not kind(off, "NetworkPolicy"))
 no_egress = docs("no-egress.yaml")
-check("egress.restrict=false drops only the egress policies (the DNS pinning stays)",
-      {n["metadata"]["name"] for n in kind(no_egress, "NetworkPolicy") if "Egress" in n["spec"]["policyTypes"]} == DNS_POLICIES
-      and len(kind(no_egress, "NetworkPolicy")) == len(nps) - len(egress))
+check("egress.restrict=false drops only the egress policies (the DNS pinning and archive-worker's stay)",
+      {n["metadata"]["name"] for n in kind(no_egress, "NetworkPolicy") if "Egress" in n["spec"]["policyTypes"]}
+      == DNS_POLICIES | {f"restrict-egress-{a}" for a in isolated}
+      and len(kind(no_egress, "NetworkPolicy")) == len(nps) - len(egress) + len(isolated))
 minimal = docs("minimal.yaml")
 min_names = {labels.get("app.kubernetes.io/name") for _, labels, _, _ in pod_specs(minimal)}
 min_refs = set()

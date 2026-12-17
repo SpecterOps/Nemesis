@@ -32,12 +32,14 @@ from file_linking import FileLinkingEngine
 from nemesis_dpapi import DpapiManager as NemesisDpapiManager
 from nemesis_dpapi.eventing import DaprDpapiEventPublisher
 
+from .archive_import import ImportDeadlineSweeper
 from .debug_utils import setup_debug_signals
 from .module_runner import ModuleRunner
 from .routes.dpapi import dpapi_background_monitor, dpapi_router
 from .routes.enrichments import router as enrichments_router
 from .routes.expunge import router as expunge_router
 from .routes.health import router as health_router
+from .routes.imports import router as imports_router
 from .subscriptions.bulk_enrichment import bulk_enrichment_subscription_handler
 from .subscriptions.external_results import external_result_subscription_handler
 from .subscriptions.file import file_subscription_handler, start_workflow_slots, stop_workflow_slots
@@ -76,7 +78,7 @@ set_workflow_runtime_loop(g_loop)
 
 
 async def report_timed_out_workflow(instance_id: str) -> None:
-    """Report a workflow the timeout sweep ended as finished-but-failed (for container progress tracking)."""
+    """Count a workflow the timeout sweep ended as a failed child of its import (container progress)."""
     await publish_workflow_completion(instance_id, completed=False)
 
 
@@ -153,9 +155,13 @@ async def lifespan(app: FastAPI):
                 global_vars.asyncpg_pool,
                 workflow_client,
                 max_execution_time=max_workflow_execution_time,
-                # A timed-out container child still counts toward its container's progress (web_api)
+                # A timed-out container child still counts toward its import's progress
                 on_timeout=report_timed_out_workflow,
             )
+            # Archive imports have their own deadline (ARCHIVE_IMPORT_MAX_SECONDS), not tracked in workflows
+            app.state.extra_timeout_sweepers = [
+                ImportDeadlineSweeper(global_vars.asyncpg_pool, workflow_client, global_vars.storage)
+            ]
             register_timeout_job_task = asyncio.create_task(register_timeout_job(dapr_client))
 
             pool_stats_logger_task = asyncio.create_task(
@@ -200,5 +206,6 @@ app.include_router(dpapi_router)
 app.include_router(enrichments_router)
 app.include_router(expunge_router)
 app.include_router(health_router)
+app.include_router(imports_router)
 # The Scheduler's trigger comes through this app's sidecar, like the expunge route
 app.include_router(timeout_job_router, dependencies=[Depends(require_sidecar)])

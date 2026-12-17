@@ -4,6 +4,15 @@ The goal of Nemesis is to create an extensible file-processing system for
 Adversary Simulation operations which takes files collected from C2 agents and
 provides automated analysis and assists with triage.
 
+## Ingestion and Enrichment
+
+[![Nemesis ingestion and enrichment. Uploads and collectors enter on the left, the new_file queue hands off to enrichment services on the right, and the bottom panels show what each data store holds.](images/ingestion-enrichment.svg)](images/ingestion-enrichment.svg)
+
+- **Files and folders.** Web UI uploads, CLI `submit` and `monitor`, custom API clients, and the Mythic, Cobalt Strike, Outflank C2 and Velociraptor connectors all send files to `POST /api/files`. The web UI compresses a dropped folder into a ZIP and uploads it as a regular file. The API saves the bytes to S3 before publishing the object ID and metadata on `new_file`. The file-enrichment subscriber saves top-level submission metadata in PostgreSQL (`files`), then schedules the workflow. Enrichment records, including those for extracted members, go into `files_enriched`.
+- **Archives and disk images.** `POST /api/containers` stages the original in S3 and the import workflow deletes the staged object when it finishes. A mounted drop stays on disk under `.claims/` during extraction. The watcher deletes successful inputs by default or moves them to `completed/`, and moves failed inputs to `failed/`. Extracting a previously uploaded archive reuses the stored original and adds an extraction report. All three routes write member bytes to S3 and publish a `new_file` event per accepted member. PostgreSQL tracks the import in `container_processing`. [Container Processing](containers.md)
+- **Enrichment outputs.** Eligible files fan out to document conversion, Titus secret scanning, or .NET analysis. Native decompilation is requested separately. Document conversion stores transform bytes in S3, records their references in PostgreSQL, and publishes those outputs as new files for enrichment. File-enrichment collects the scan and analysis results. S3 holds file and transform bytes under `<project_id>/<object_id>`, while PostgreSQL holds metadata, searchable plaintext, findings and references to those objects. [Enrichment Configuration](enrichment_configuration.md)
+- **DPAPI credentials.** The web UI, REST API and MCP can submit credential material directly to project-scoped DPAPI processing. The service persists applicable key material or decryption updates in PostgreSQL. [DPAPI Analysis](dpapi.md)
+
 ## Project Structure
 
 - **./docs/** - Documentation that's published to the GitHub page
@@ -59,6 +68,8 @@ Nemesis utilizes the [Dapr Publish & subscribe](https://docs.dapr.io/developing-
 Nemesis uses in two specific places/services. First, in the [file_enrichment](https://github.com/SpecterOps/Nemesis/tree/main/projects/file_enrichment/file_enrichment/workflow.py) project, Dapr workflows are used to control the main file enrichment processing logic. The **enrichment_workflow()** function controls the main enrichment workflow, with the **enrichment_module_workflow()** function invoked as a child workflow.
 
 The [document_conversion](https://github.com/SpecterOps/Nemesis/tree/main/projects/document_conversion/document_conversion/main.py) project also implements a Dapr workflow in the **document_conversion_workflow()** function to handle converting documents and extracting text. This is broken out into a separate project as it's a time-consuming task.
+
+Archives and disk images are opened by the [archive_worker](https://github.com/SpecterOps/Nemesis/tree/main/projects/archive_worker) project, which runs no workflows of its own: file_enrichment's workflows schedule its activities across apps, and a workflow access policy lets only file_enrichment schedule them. It runs in its own locked-down container (see [Network Isolation](network.md#the-archive-worker)). file_enrichment also coordinates archive imports (`archive_import_workflow`): an upload to `POST /containers` (staged by web_api) or a file dropped into the mounted folder, claimed by the [folder_watcher](https://github.com/SpecterOps/Nemesis/tree/main/projects/folder_watcher) project (see [Containers](containers.md#large-containers)).
 
 ## Secrets
 

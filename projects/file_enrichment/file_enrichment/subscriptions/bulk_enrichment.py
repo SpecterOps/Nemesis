@@ -15,6 +15,7 @@ from typing import Any
 from common.logger import get_logger
 from common.models import BulkEnrichmentEvent, CloudEvent, SingleEnrichmentWorkflowInput
 from fastapi import Body
+from file_enrichment.activities.archive_listing import LISTING_MODULE_KEY
 from pydantic import ValidationError
 
 from . import file as file_subscription
@@ -40,7 +41,8 @@ async def bulk_enrichment_subscription_handler(event: dict[str, Any] = Body(...)
         await asyncio.sleep(file_subscription.ERROR_RETRY_DELAY_SECONDS)
         return RETRY
 
-    if evnt.enrichment_name not in global_vars.global_module_map:
+    # The listing runs on the archive worker (single_enrichment_workflow handles it); bulk extraction is not offered
+    if evnt.enrichment_name not in global_vars.global_module_map and evnt.enrichment_name != LISTING_MODULE_KEY:
         logger.error("Dropping bulk enrichment task for unknown module", enrichment_name=evnt.enrichment_name)
         return DROP
 

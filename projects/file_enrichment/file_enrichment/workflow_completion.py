@@ -2,17 +2,18 @@ from datetime import UTC, datetime
 
 from common.logger import get_logger
 from common.models import WorkflowCompletion
+from common.project_gate import is_closed_project_error
 from common.queues import WORKFLOW_MONITOR_COMPLETED_TOPIC, WORKFLOW_MONITOR_PUBSUB
+
+from .archive_import import record_child_completion
 
 logger = get_logger(__name__)
 
 
 async def publish_workflow_completion(instance_id, completed=True):
     """
-    Publish workflow completion event for container tracking.
-
-    These events are consumed by the web_api so we can track the state of
-    large container processing.
+    Count a container child's enrichment toward its import (container_processing, which completes the import after
+    its last child) and publish the workflow completion event (the agents service follows them).
 
     Args:
         instance_id: The workflow instance ID
@@ -53,6 +54,16 @@ async def publish_workflow_completion(instance_id, completed=True):
 
         # Only publish if we have a container ID to track
         if object_id and originating_container_id and project_id:
+            try:
+                async with global_vars.asyncpg_pool.acquire() as conn:
+                    await record_child_completion(
+                        conn, originating_container_id, completed=completed, file_size=file_size
+                    )
+            except Exception as e:
+                # A closed project's row can't change (its expunge deletes it); anything else is logged and the
+                # import's progress stays short of this child
+                if not is_closed_project_error(e):
+                    logger.exception("Could not count a container child", container_id=originating_container_id)
             client = global_vars.get_dapr_client()
             completion = WorkflowCompletion(
                 object_id=object_id,

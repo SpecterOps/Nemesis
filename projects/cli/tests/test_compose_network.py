@@ -1,8 +1,10 @@
 """Static checks of the Docker Compose networks and the egress proxy (docs/network.md).
 
-- Two networks: `internal` (Docker internal: no gateway, no external DNS, no published ports) holds every service;
-  only Traefik (its published port) and the egress proxy (its way out) are also on `edge`, the one routed network.
-  So nothing reaches the internet except through the proxy.
+- Four networks: `internal` (Docker internal: no gateway, no external DNS, no published ports) holds every service
+  but archive-worker and folder-watcher; only Traefik (its published port) and the egress proxy (its way out) are also
+  on `edge`, the one routed network. So nothing reaches the internet except through the proxy. archive-worker (it
+  parses untrusted archives) is only on `archive`, and folder-watcher (it holds the mounted folder) only on `watcher`,
+  both internal, each with just the services it and its sidecar need.
 - The parsers and Gotenberg (they open attacker-supplied files) get no proxy credentials; proxy variables only on the
   containers that need the internet, with NO_PROXY covering loopback and every service.
 - Gotenberg is hardened (non-root, read-only root, no capabilities, limits, unused routes off).
@@ -26,20 +28,34 @@ COMPOSE = REPO / "compose.yaml"
 
 pytestmark = pytest.mark.skipif(not COMPOSE.is_file(), reason="not in a Nemesis checkout")
 
-NETWORKS = {"edge": {}, "internal": {"internal": True}}
+NETWORKS = {"edge": {}, "internal": {"internal": True}, "archive": {"internal": True}, "watcher": {"internal": True}}
 EDGE = {"traefik", "egress-proxy"}  # the only containers on the routed network
+# archive-worker's only network, and the services that share it with the worker
+ARCHIVE_ONLY = {"archive-worker"}
+ARCHIVE_PEERS = {
+    "web-api", "file-enrichment", "seaweedfs", "postgres", "scheduler", "sentry", "egress-proxy", "otel-collector",
+    "prometheus",
+}  # fmt: skip
+# folder-watcher's only network, and the services that share it with the watcher: its sidecar's Sentry, the sidecars
+# it calls (file-enrichment) and that call it (housekeeping), and with monitoring the collector and Prometheus
+WATCHER_ONLY = {"folder-watcher"}
+WATCHER_PEERS = {"file-enrichment", "housekeeping", "sentry", "otel-collector", "prometheus"}
 PARSERS = {"file-enrichment", "document-conversion", "titus-scanner", "dotnet-service"}
 PROXY_VARS = ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy")
 # Containers allowed to use the egress proxy, and their role (the proxy user in their HTTPS_PROXY URL)
 PROXY_CLIENTS = {"litellm": "llm", "alerting": "alerting", "decompiler-service": "symbols"}
 # Dapr service invocation (caller app -> callee apps), as in the Helm chart's NetworkPolicies ($invoke)
 INVOKES = {
-    "web-api": {"file-enrichment", "alerting", "housekeeping", "gotenberg", "agents", "decompiler-service"},
-    "file-enrichment": {"gotenberg", "agents"},
+    "web-api": {"file-enrichment", "alerting", "housekeeping", "gotenberg", "agents", "decompiler-service",
+                "archive-worker"},
+    "file-enrichment": {"gotenberg", "agents", "archive-worker"},
     "document-conversion": {"gotenberg"},
     "agents": {"gotenberg"},
     "alerting": {"agents"},
-}
+    "archive-worker": {"web-api", "file-enrichment"},  # object keys; activity results back to the coordinator
+    "folder-watcher": {"file-enrichment"},  # its imports
+    "housekeeping": {"folder-watcher"},  # a closed project's files
+}  # fmt: skip
 # Service names in the configuration files a service mounts
 CONFIG_FILES = {
     "traefik": ["infra/traefik/config/routes.yml"],
@@ -105,6 +121,15 @@ def _effective_nets(name: str, services: dict) -> set[str]:
     return _nets(services[_netns_owner(name, services)])
 
 
+def _expected_nets(name: str) -> set[str]:
+    if name in ARCHIVE_ONLY:
+        return {"archive"}
+    if name in WATCHER_ONLY:
+        return {"watcher"}
+    nets = {"edge", "internal"} if name in EDGE else {"internal"}
+    return nets | ({"archive"} if name in ARCHIVE_PEERS else set()) | ({"watcher"} if name in WATCHER_PEERS else set())
+
+
 def _non_internal(compose: dict) -> set[str]:
     return {name for name, cfg in compose["networks"].items() if not (cfg or {}).get("internal")}
 
@@ -126,15 +151,93 @@ def _references(text: str, names: set[str]) -> set[str]:
     return found
 
 
-def test_two_networks_edge_and_internal():
+def test_networks_edge_internal_archive_and_watcher():
     compose = _compose()
     assert compose["networks"] == NETWORKS
     assert _non_internal(compose) == {"edge"}
     services = compose["services"]
     assert {name for name, svc in services.items() if "edge" in _nets(svc)} == EDGE
+    assert {name for name, svc in services.items() if "archive" in _nets(svc)} == ARCHIVE_ONLY | ARCHIVE_PEERS
+    assert {name for name, svc in services.items() if "watcher" in _nets(svc)} == WATCHER_ONLY | WATCHER_PEERS
     for name, svc in services.items():
         if "network_mode" not in svc:
-            assert _nets(svc) == ({"edge", "internal"} if name in EDGE else {"internal"}), name
+            assert _nets(svc) == _expected_nets(name), name
+
+
+def test_archive_worker_shares_no_network_with_the_queue_or_the_internet():
+    """It reaches its sidecar's dependencies, web-api and the store; never RabbitMQ, Hasura or the routed network."""
+    services = _services()
+    worker = _effective_nets("archive-worker", services)
+    assert worker == {"archive"}
+    for name in ("rabbitmq", "hasura", "traefik", "frontend", "gotenberg", "alerting", "housekeeping"):
+        assert not worker & _nets(services[name]), name
+
+
+def test_archive_worker_is_hardened():
+    svc = _services()["archive-worker"]
+    assert svc["user"] == "1000:1000"
+    assert svc["read_only"] is True
+    assert svc["cap_drop"] == ["ALL"]
+    assert "no-new-privileges:true" in svc["security_opt"]
+    limits = svc["deploy"]["resources"]["limits"]
+    assert limits["pids"] == 512 and "cpus" in limits and "memory" in limits
+    tmpfs = {entry.split(":")[0]: entry for entry in svc["tmpfs"]}
+    assert set(tmpfs) == {"/tmp/nemesis", "/tmp"}
+    assert "size=${ARCHIVE_SCRATCH_MB:?" in tmpfs["/tmp/nemesis"]
+    assert _env(svc)["SCRATCH_DIR"] == "/tmp/nemesis"
+    # The mounted containers only to read (folder-watcher claims and moves the files)
+    assert [v for v in svc["volumes"] if ":/mounted-containers" in v] == [
+        "${MOUNTED_CONTAINER_PATH:?MOUNTED_CONTAINER_PATH must be set}:/mounted-containers:ro"
+    ]
+    # No proxy, no database or queue credentials in the app
+    env = _env(svc)
+    assert not set(PROXY_VARS + ("NO_PROXY", "no_proxy")) & set(env)
+    assert not [k for k in env if k.startswith(("POSTGRES", "RABBITMQ", "HASURA"))]
+    sidecar = _env(_services()["archive-worker-dapr"])
+    assert set(sidecar) == {"DAPR_API_TOKEN", "DAPR_TRUST_ANCHORS", "DAPR_SENTRY_TOKEN_FILE", "DAPR_HOST_IP",
+                            "APP_API_TOKEN", "POSTGRES_STATESTORE_URL"}  # fmt: skip
+
+
+def test_folder_watcher_shares_no_network_with_the_data_stores_or_the_archive_worker():
+    """It reaches Sentry and the sidecars it calls or is called by; no database, queue, store, archive-worker or the
+    routed network."""
+    services = _services()
+    watcher = _effective_nets("folder-watcher", services)
+    assert watcher == {"watcher"}
+    for name in ("postgres", "rabbitmq", "seaweedfs", "hasura", "traefik", "egress-proxy", "web-api", "archive-worker",
+                 "scheduler", "gotenberg"):  # fmt: skip
+        assert not watcher & _nets(services[name]), name
+
+
+def test_folder_watcher_is_hardened_and_holds_no_credentials():
+    services = _services()
+    svc = services["folder-watcher"]
+    # Only with the mounted folder (the start scripts add the profile for ENABLE_MOUNTED_CONTAINERS=true), one of it
+    assert svc["profiles"] == services["folder-watcher-dapr"]["profiles"] == ["mounted-containers"]
+    assert "deploy" not in svc or "replicas" not in svc["deploy"]
+    assert svc["user"] == "1000:1000"
+    assert svc["read_only"] is True
+    assert svc["cap_drop"] == ["ALL"]
+    assert "no-new-privileges:true" in svc["security_opt"]
+    limits = svc["deploy"]["resources"]["limits"]
+    assert (limits["cpus"], limits["memory"], limits["pids"]) == ("0.5", "256m", 128)
+    # The folder read-write, the claims on the same mount (a claim is one rename)
+    assert [v for v in svc["volumes"] if ":/mounted-containers" in v] == [
+        "${MOUNTED_CONTAINER_PATH:?MOUNTED_CONTAINER_PATH must be set}:/mounted-containers"
+    ]
+    env = _env(svc)
+    assert (env["MOUNTED_CONTAINER_PATH"], env["CLAIMS_PATH"]) == ("/mounted-containers", "/mounted-containers/.claims")
+    # No proxy, database, queue, object store or secret store
+    assert not set(PROXY_VARS + ("NO_PROXY", "no_proxy")) & set(env)
+    assert not [k for k in env if k.startswith(("POSTGRES", "RABBITMQ", "HASURA", "S3_", "STORAGE_"))]
+    sidecar = services["folder-watcher-dapr"]
+    assert set(_env(sidecar)) == {"DAPR_API_TOKEN", "DAPR_TRUST_ANCHORS", "DAPR_SENTRY_TOKEN_FILE", "DAPR_HOST_IP",
+                                 "APP_API_TOKEN"}  # fmt: skip
+    # No component at all, and no Scheduler (no workflows, actors or jobs)
+    assert "empty:/dapr/components:ro" in sidecar["volumes"]
+    assert not [v for v in sidecar["volumes"] if "/dapr/components/" in v]
+    assert "--scheduler-host-address" not in sidecar["command"]
+    assert set(sidecar["depends_on"]) == {"sentry", "folder-watcher"}
 
 
 def test_every_service_has_explicit_networks():
@@ -248,7 +351,7 @@ def test_prometheus_scrapes_every_sidecar_directly():
     jobs = {job["job_name"]: job for job in prometheus["scrape_configs"]}
     assert "workers-metrics" not in jobs
     sidecars = {t for sc in jobs["dapr-sidecars"]["static_configs"] for t in sc["targets"]}
-    assert {f"{app}:9090" for app in PARSERS | {"gotenberg"}} <= sidecars
+    assert {f"{app}:9090" for app in PARSERS | {"gotenberg", "archive-worker", "folder-watcher"}} <= sidecars
     collector = yaml.safe_load((REPO / "infra/otel-collector/otel-collector-config.yaml").read_text())
     assert set(collector["receivers"]) == {"otlp"}
     assert not any(name.startswith("prometheus") for name in collector["exporters"])
@@ -349,6 +452,20 @@ def test_dapr_resolves_app_ids_through_docker_dns():
         assert spec["nameResolution"] == {"component": "nameformat", "configuration": {"format": "{appid}:50050"}}, path
 
 
+def test_every_sidecar_advertises_its_app_by_name():
+    """A sidecar gives the Scheduler (actor placement) the address other sidecars call its actors at. Left to Dapr
+    that is its first interface's IP, and Docker orders an app's interfaces anew on each start: for file-enrichment
+    (internal, archive, watcher) it was often not the `archive` one, which archive-worker can't reach, so every
+    activity result came back through Dapr's 5 s retry. The app's service name resolves on each network."""
+    services = _services()
+    sidecars = {name: svc for name, svc in services.items() if _app_of_sidecar(svc)}
+    assert len(sidecars) >= 10
+    for name, svc in sidecars.items():
+        owner = _netns_owner(name, services)
+        assert owner != name, name  # in its app's network namespace
+        assert _env(svc).get("DAPR_HOST_IP") == owner, name
+
+
 def test_egress_proxy_is_hardened():
     svc = _services()["egress-proxy"]
     assert svc["image"].startswith("ghcr.io/vey-oss/vey-proxy:1.15.2-debian@sha256:")
@@ -384,6 +501,15 @@ def test_egress_proxy_entrypoint_matches_the_helm_copy():
     assert script.read_text() == (REPO / "k8s/helm/nemesis/files/egress-proxy-entrypoint.sh").read_text()
 
 
+# A debug file's stand-in sidecar is on its app's networks, so the workers can still call it: archive-worker (on
+# `archive`) asks web-api for keys and sends file-enrichment its activity results; folder-watcher (on `watcher`) calls
+# file-enrichment's import routes
+DEBUG_SIDECAR_NETS = {
+    "web-api-dapr": {"internal", "archive"},
+    "file-enrichment-dapr": {"internal", "archive", "watcher"},
+}
+
+
 def test_dev_and_debug_files_add_only_the_dev_host_network():
     """Development files may publish ports, which needs a non-internal network (dev-host): only for those services."""
     for path, allowed in (
@@ -398,7 +524,9 @@ def test_dev_and_debug_files_add_only_the_dev_host_network():
         joined = {name for name, svc in doc["services"].items() if "dev-host" in _nets(svc)}
         assert joined == allowed, path
         for name in joined:
-            assert _nets(doc["services"][name]) == {"internal", "dev-host"}, (path, name)
+            # A stand-in sidecar also joins its app's other networks (below)
+            expected = DEBUG_SIDECAR_NETS.get(name, {"internal"}) | {"dev-host"}
+            assert _nets(doc["services"][name]) == expected, (path, name)
         for name, svc in doc["services"].items():
             if svc.get("ports"):
                 assert name in allowed, (path, name)
@@ -475,24 +603,44 @@ def _resolved(tmp_path: Path, *args: str, seaweedfs: bool = True) -> dict:
     "args",
     [
         ["-f", "compose.yaml"],
-        ["-f", "compose.yaml", "--profile", "monitoring", "--profile", "llm"],
-        ["-f", "compose.yaml", "-f", "compose.prod.build.yaml", "--profile", "monitoring", "--profile", "llm"],
-        ["--profile", "monitoring", "--profile", "llm"],  # dev (compose.override.yaml)
+        ["-f", "compose.yaml", "--profile", "monitoring", "--profile", "llm", "--profile", "mounted-containers"],
+        [
+            "-f",
+            "compose.yaml",
+            "-f",
+            "compose.prod.build.yaml",
+            "--profile",
+            "monitoring",
+            "--profile",
+            "llm",
+            "--profile",
+            "mounted-containers",
+        ],
+        [
+            "--profile",
+            "monitoring",
+            "--profile",
+            "llm",
+            "--profile",
+            "mounted-containers",
+        ],  # dev (compose.override.yaml)
     ],
     ids=["prod", "prod-all-profiles", "prod-build", "dev-all-profiles"],
 )
 def test_resolved_config(tmp_path, args):
     config = _resolved(tmp_path, *args)
     dev = "-f" not in args
-    assert set(config["networks"]) == {"edge", "internal"} | ({"dev-host"} if dev else set())
-    assert config["networks"]["internal"]["internal"] is True
+    assert set(config["networks"]) == {"edge", "internal", "archive", "watcher"} | ({"dev-host"} if dev else set())
+    for network in ("internal", "archive", "watcher"):
+        assert config["networks"][network]["internal"] is True
+    assert ("folder-watcher" in config["services"]) == ("mounted-containers" in args)
     assert not config["networks"]["edge"].get("internal")
     for name, svc in config["services"].items():
         if "network_mode" in svc:
             assert not svc.get("networks"), name
             continue
         nets = set(svc.get("networks") or {})
-        expected = {"edge", "internal"} if name in EDGE else {"internal"}
+        expected = _expected_nets(name)
         if dev and name == "postgres":
             expected = expected | {"dev-host"}
         assert nets == expected, name
@@ -507,7 +655,7 @@ def test_the_dev_idp_file_only_changes_web_api(tmp_path):
     network = config["networks"]["dev-idp"]
     assert (network["name"], network["external"]) == ("nemesis-dev-idp_default", True)
     web_api = config["services"]["web-api"]
-    assert set(web_api["networks"]) == {"internal", "dev-idp"}
+    assert set(web_api["networks"]) == {"internal", "archive", "dev-idp"}
     env = web_api["environment"]
     assert env["OIDC_ISSUER_URL"] == "http://idp.nemesis.test:8180/realms/nemesis-dev"
     assert (env["OIDC_CLIENT_ID"], env["OIDC_PROXY_URL"]) == ("nemesis", "")
@@ -517,7 +665,7 @@ def test_the_dev_idp_file_only_changes_web_api(tmp_path):
             assert svc == plain["services"][name], name
     # Without the file, single sign-on is off and web-api stays on the internal network
     assert plain["services"]["web-api"]["environment"]["OIDC_ISSUER_URL"] == ""
-    assert set(plain["services"]["web-api"]["networks"]) == {"internal"}
+    assert set(plain["services"]["web-api"]["networks"]) == {"internal", "archive"}
 
 
 @pytest.mark.skipif(DOCKER is None, reason="docker unavailable")
@@ -533,20 +681,24 @@ def test_the_dev_idp_file_only_changes_web_api(tmp_path):
     ],
 )
 def test_debug_files_keep_the_network_layout(tmp_path, debug_file, sidecar, published):
-    """A debug file runs the app on the host and the sidecar in its own network namespace, standing in for the app."""
+    """A debug file runs the app on the host and the sidecar in its own network namespace, standing in for the app on
+    the app's networks (archive-worker and folder-watcher still reach it)."""
     config = _resolved(tmp_path, "-f", "compose.yaml", "-f", debug_file, "--profile", "monitoring")
     services = config["services"]
     app = sidecar.removesuffix("-dapr")
     assert services[app]["network_mode"] == "none"
     assert not services[app].get("networks")
     nets = services[sidecar]["networks"]
-    assert set(nets) == {"internal", "dev-host"}
-    assert nets["internal"]["aliases"] == [app]
+    assert set(nets) == DEBUG_SIDECAR_NETS[sidecar] | {"dev-host"}
+    for network in DEBUG_SIDECAR_NETS[sidecar]:
+        assert nets[network]["aliases"] == [app], network
+    # It advertises the app's name for its actors, which the aliases resolve to it on each network
+    assert services[sidecar]["environment"]["DAPR_HOST_IP"] == app
     for name in published:
-        assert set(services[name]["networks"]) == {"internal", "dev-host"}, name
+        assert set(services[name]["networks"]) == _expected_nets(name) | {"dev-host"}, name
     for name, svc in services.items():
         if name not in published | {sidecar, app} and "network_mode" not in svc:
-            assert set(svc["networks"]) == ({"edge", "internal"} if name in EDGE else {"internal"}), name
+            assert set(svc["networks"]) == _expected_nets(name), name
 
 
 @pytest.mark.skipif(DOCKER is None, reason="docker unavailable")
@@ -556,9 +708,14 @@ def test_enrichment_replicas_get_the_same_networks(tmp_path):
     services = _resolved(tmp_path, "-f", "compose.yaml", "-f", str(override))["services"]
     for n in (2, 3):
         assert set(services[f"file-enrichment-{n}"]["networks"]) == set(services["file-enrichment"]["networks"])
-        assert set(services[f"file-enrichment-{n}"]["networks"]) == {"internal"}
+        assert set(services[f"file-enrichment-{n}"]["networks"]) == {"internal", "archive", "watcher"}
         assert services[f"file-enrichment-{n}-dapr"]["network_mode"] == f"service:file-enrichment-{n}"
         assert not services[f"file-enrichment-{n}-dapr"].get("networks")
+        # Each sidecar advertises its own replica, and keeps the rest of the inherited environment
+        env = services[f"file-enrichment-{n}-dapr"]["environment"]
+        assert env["DAPR_HOST_IP"] == f"file-enrichment-{n}"
+        assert env["DAPR_SENTRY_TOKEN_FILE"] == "/dapr/sentry-token"
+    assert services["file-enrichment-dapr"]["environment"]["DAPR_HOST_IP"] == "file-enrichment"
 
 
 def test_titus_has_no_internet_by_default():
@@ -646,7 +803,7 @@ def test_microsofts_shard_pattern_allows_only_the_shards_that_exist(host, allowe
 START_SCRIPTS = "start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI"
 S3_CLIENTS = {
     "web-api", "file-enrichment", "document-conversion", "housekeeping", "decompiler-service", "agents",
-    "titus-scanner", "dotnet-service",
+    "titus-scanner", "dotnet-service", "archive-worker",
 }  # fmt: skip
 
 

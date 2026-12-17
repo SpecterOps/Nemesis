@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 with patch("common.storage.StorageS3", MagicMock()):
     import file_enrichment.global_vars as global_vars
+    from file_enrichment.routes import enrichments, imports
     from file_enrichment.routes.enrichments import run_enrichment
 
 OBJECT_ID = "00000000-0000-0000-0000-000000000001"
@@ -22,7 +23,7 @@ def env(monkeypatch):
     manager.run_single_enrichment_workflow = AsyncMock(return_value="file_enrichment.abc")
     monkeypatch.setattr(global_vars, "asyncpg_pool", pool)
     monkeypatch.setattr(global_vars, "workflow_manager", manager)
-    monkeypatch.setattr(global_vars, "global_module_map", {"yara": object(), "container_contents": object()})
+    monkeypatch.setattr(global_vars, "global_module_map", {"yara": object()})
     return None, pool, manager
 
 
@@ -38,18 +39,69 @@ async def post(_client, name="yara", object_id=OBJECT_ID):
 @pytest.mark.asyncio
 async def test_schedules_the_workflow_and_returns_its_instance(env):
     client, _, manager = env
-    status, body = await post(client, "container_contents")
+    status, body = await post(client, "yara")
 
     assert status == 200
     assert body == {
         "status": "started",
-        "message": "Started enrichment with module 'container_contents'",
+        "message": "Started enrichment with module 'yara'",
         "object_id": OBJECT_ID,
         "instance_id": "file_enrichment.abc",
     }
     (call,) = manager.run_single_enrichment_workflow.await_args_list
-    assert call.args[0].enrichment_name == "container_contents"
+    assert call.args[0].enrichment_name == "yara"
     assert str(call.args[0].object_id) == OBJECT_ID
+
+
+@pytest.mark.asyncio
+async def test_the_listing_runs_as_a_single_enrichment_though_not_loaded_here(env):
+    client, _, manager = env
+    status, _ = await post(client, "container")
+    assert status == 200
+    assert manager.run_single_enrichment_workflow.await_args.args[0].enrichment_name == "container"
+
+
+@pytest.mark.asyncio
+async def test_container_contents_starts_an_import_of_the_stored_file(env, monkeypatch):
+    client, _, manager = env
+    started = AsyncMock(return_value=(MagicMock(workflow_id="archive_import.p.i"), True))
+    monkeypatch.setattr(enrichments, "start_stored_import", started)
+    status, body = await post(client, "container_contents")
+    assert status == 200
+    assert body["instance_id"] == "archive_import.p.i" and body["status"] == "started"
+    assert str(started.await_args.args[0]) == OBJECT_ID
+    manager.run_single_enrichment_workflow.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_container_contents_while_an_extraction_runs_answers_with_that_one(env, monkeypatch):
+    client, _, _ = env
+    running = AsyncMock(return_value=(MagicMock(workflow_id="archive_import.p.first"), False))
+    monkeypatch.setattr(enrichments, "start_stored_import", running)
+    status, body = await post(client, "container_contents")
+    assert status == 200
+    assert body["instance_id"] == "archive_import.p.first" and body["status"] == "running"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (LookupError("no such file"), 404),
+        (imports.ProjectClosed(), 409),
+        (imports.ImportUnavailable(), 503),
+    ],
+)
+async def test_container_contents_refusals(env, monkeypatch, error, code):
+    client, _, _ = env
+    monkeypatch.setattr(enrichments, "start_stored_import", AsyncMock(side_effect=error))
+    assert (await post(client, "container_contents"))[0] == code
+
+
+@pytest.mark.asyncio
+async def test_listing_lists_the_archive_worker_modules(env):
+    response = await enrichments.list_enrichments()
+    assert response.modules == ["yara", "container", "container_contents"]
 
 
 @pytest.mark.asyncio

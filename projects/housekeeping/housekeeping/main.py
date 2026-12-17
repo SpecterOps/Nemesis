@@ -52,6 +52,7 @@ STEP_DONE = "done"
 # The services that run a project's workflows or keep its temporary files: each serves common.project_expunge's route
 EXPUNGE_SERVICES = ("web-api", "file-enrichment", "document-conversion", "decompiler-service")
 LLM_EXPUNGE_SERVICES = ("agents",)  # deployed only with the LLM services
+MOUNTED_EXPUNGE_SERVICES = ("folder-watcher",)  # deployed only with the mounted container folder
 
 # A queue that is consumed must be seen empty after the project was claimed: everything queued for the project before
 # then has been delivered (and dropped by its consumer). Checked every QUEUE_POLL_SECONDS for up to QUEUE_WAIT_SECONDS.
@@ -211,7 +212,11 @@ async def tables_with_rows(project_id: UUID) -> list[str]:
 
 def expunge_services() -> tuple[str, ...]:
     settings = get_settings()
-    return EXPUNGE_SERVICES + (LLM_EXPUNGE_SERVICES if settings.llm_enabled else ())
+    return (
+        EXPUNGE_SERVICES
+        + (LLM_EXPUNGE_SERVICES if settings.llm_enabled else ())
+        + (MOUNTED_EXPUNGE_SERVICES if settings.enable_mounted_containers else ())
+    )
 
 
 async def ask_services(project_id: UUID) -> dict[str, ExpungeResult]:

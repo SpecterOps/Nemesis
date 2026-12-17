@@ -38,10 +38,13 @@ class FakePool:
 
     def __init__(self, results):
         self.cursor_obj = FakeCursor(results)
+        # The keyword options of each connection() (a ScopedPool's read_only, statement_timeout_ms)
+        self.connection_options: list[dict[str, object]] = []
 
     @contextmanager
-    def connection(self):
+    def connection(self, **options):
         pool = self
+        self.connection_options.append(options)
 
         class _Conn:
             def cursor(self):

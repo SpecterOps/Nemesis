@@ -36,6 +36,8 @@ ALLOWED_SECRETS = {
     "dotnet-service": set(),
     "decompiler-service": PG,
     "gotenberg": set(),
+    "archive-worker": set(),  # untrusted parsing: its sidecar resolves the state store, the app reads no secret
+    "folder-watcher": set(),  # its sidecar loads no component at all
 }
 # The app containers that use the object store, with their identity in the bundled store (S3_SERVICES)
 S3_APPS = {
@@ -47,6 +49,7 @@ S3_APPS = {
     "dotnet-service": "dotnet",
     "titus-scanner": "titus",
     "housekeeping": "housekeeping",
+    "archive-worker": "archive-worker",
 }
 # Apps whose container calls its sidecar (gotenberg never does: it gets no token)
 TOKEN_APPS = set(ALLOWED_SECRETS) - {"gotenberg"}
@@ -135,8 +138,8 @@ def test_app_knows_its_sidecars_http_port(name):
 # Who may invoke each app through Dapr (its sidecar refuses every other caller's certificate)
 INVOKE_CALLERS = {
     "web-api": {"file-enrichment", "document-conversion", "titus-scanner", "dotnet-service", "decompiler-service",
-                "agents", "housekeeping"},
-    "file-enrichment": {"web-api", "housekeeping"},
+                "agents", "housekeeping", "archive-worker"},
+    "file-enrichment": {"web-api", "housekeeping", "folder-watcher"},
     "document-conversion": {"housekeeping"},
     "titus-scanner": set(),
     "dotnet-service": set(),
@@ -145,29 +148,38 @@ INVOKE_CALLERS = {
     "housekeeping": {"web-api"},
     "gotenberg": {"web-api", "file-enrichment", "document-conversion"},
     "agents": {"web-api", "alerting", "housekeeping"},
+    "archive-worker": {"web-api"},
+    "folder-watcher": {"housekeeping"},
 }  # fmt: skip
 KEY_ROUTE = "/internal/object-keys"
 EXPUNGE_ROUTE = "/internal/projects/expunge"
-# Callers that may invoke only one route of the callee (POST): callee -> caller -> route
+ZIP_ROUTES = ("/internal/zip/list", "/internal/zip/read")  # web-api's interactive archive reads
+IMPORTS_ROUTE = "/imports"  # folder-watcher's imports on file-enrichment (POST /imports, GET /imports/...)
+# The verbs a limited route admits; the others admit POST alone. Dapr matches an operation's name as a path prefix:
+# the /imports rule covers GET /imports/{id} and GET /imports/project-state/{id} too
+ROUTE_VERBS = {IMPORTS_ROUTE: ["GET", "POST"]}
+# Callers that may invoke only some routes of the callee: callee -> caller -> route (or a tuple of routes)
 INVOKE_OPERATIONS = {
     "web-api": {"file-enrichment": KEY_ROUTE, "document-conversion": KEY_ROUTE, "titus-scanner": KEY_ROUTE,
                 "dotnet-service": KEY_ROUTE, "decompiler-service": KEY_ROUTE, "agents": KEY_ROUTE,
-                "housekeeping": EXPUNGE_ROUTE},
-    "file-enrichment": {"housekeeping": EXPUNGE_ROUTE},
+                "housekeeping": EXPUNGE_ROUTE, "archive-worker": KEY_ROUTE},
+    "file-enrichment": {"housekeeping": EXPUNGE_ROUTE, "folder-watcher": IMPORTS_ROUTE},
     "document-conversion": {"housekeeping": EXPUNGE_ROUTE},
     "decompiler-service": {"housekeeping": EXPUNGE_ROUTE},
     "agents": {"housekeeping": EXPUNGE_ROUTE},
+    "archive-worker": {"web-api": ZIP_ROUTES},
+    "folder-watcher": {"housekeeping": EXPUNGE_ROUTE},
 }  # fmt: skip
 # The services that read stored files fetch their projects' keys from web-api (common/object_keys.py DaprKeyring,
 # used by common.storage; Go and C# have their own)
 KEY_CLIENTS = {"file-enrichment", "document-conversion", "agents", "decompiler-service", "titus-scanner",
-               "dotnet-service"}  # fmt: skip
+               "dotnet-service", "archive-worker"}  # fmt: skip
 
 
 @pytest.mark.parametrize("name", sorted(_sidecars()) if COMPOSE.is_file() else [])
 def test_sidecar_admits_only_its_callers(name):
     """Service invocation is denied unless the caller's certificate names one of the app's callers, and a caller
-    limited to one route may call only that one."""
+    limited to some routes may call only those."""
     svc = _sidecars()[name]
     app_id = _flag(svc["command"], "--app-id")
     limited = INVOKE_OPERATIONS.get(app_id, {})
@@ -183,7 +195,10 @@ def test_sidecar_admits_only_its_callers(name):
                 assert policy["defaultAction"] == "allow" and "operations" not in policy, (f, policy["appId"])
             else:
                 assert policy["defaultAction"] == "deny", (f, policy["appId"])
-                assert policy["operations"] == [{"name": route, "httpVerb": ["POST"], "action": "allow"}], f
+                routes = route if isinstance(route, tuple) else (route,)
+                assert policy["operations"] == [
+                    {"name": r, "httpVerb": ROUTE_VERBS.get(r, ["POST"]), "action": "allow"} for r in routes
+                ], f
 
 
 def _helm_define(name: str) -> str:
@@ -198,7 +213,9 @@ def test_the_invoke_callers_match_the_code_and_helm():
     projects = {"web_api": "web-api", "file_enrichment": "file-enrichment", "document_conversion": "document-conversion",
                 "agents": "agents", "alerting": "alerting", "housekeeping": "housekeeping",
                 "decompiler_service": "decompiler-service", "titus_scanner": "titus-scanner",
-                "dotnet_service": "dotnet-service"}  # fmt: skip
+                "dotnet_service": "dotnet-service", "archive_worker": "archive-worker",
+                "folder_watcher": "folder-watcher"}  # fmt: skip
+    app_ids = _app_id_constants()
     calls = set()
     for project, caller in projects.items():
         for path in (REPO / "projects" / project).rglob("*"):
@@ -209,17 +226,25 @@ def test_the_invoke_callers_match_the_code_and_helm():
             text = path.read_text()
             for callee in re.findall(r"/v1\.0/invoke/([a-z-]+)/", text):
                 calls.add((caller, callee))
+            # The app ID from a constant: f".../v1.0/invoke/{COORDINATOR_APP_ID}/method/..."
+            for constant in re.findall(r"/v1\.0/invoke/\{(\w+)\}/", text):
+                assert constant in app_ids, (path, constant)
+                calls.add((caller, app_ids[constant]))
             if path.suffix == ".py" and re.search(
                 r"^from common\.storage import|^from common import .*storage", text, re.M
             ):
                 calls.add((caller, "web-api"))  # object keys, through common.object_keys.DaprKeyring
     calls.discard(("web-api", "web-api"))  # web-api holds the keys itself (DatabaseKeyring)
+    calls.discard(("archive-worker", "archive-worker"))  # it serves the zip routes
     # housekeeping asks every service holding project data to drop an expunged project's (common.project_expunge)
     housekeeping = (REPO / "projects/housekeeping/housekeeping/main.py").read_text()
     services = re.search(r"^EXPUNGE_SERVICES = \(([^)]*)\)", housekeeping, re.M)
     llm_services = re.search(r"^LLM_EXPUNGE_SERVICES = \(([^)]*)\)", housekeeping, re.M)
-    assert services and llm_services
-    calls |= {("housekeeping", app) for app in re.findall(r'"([a-z-]+)"', services[1] + llm_services[1])}
+    mounted_services = re.search(r"^MOUNTED_EXPUNGE_SERVICES = \(([^)]*)\)", housekeeping, re.M)
+    assert services and llm_services and mounted_services
+    calls |= {
+        ("housekeeping", app) for app in re.findall(r'"([a-z-]+)"', services[1] + llm_services[1] + mounted_services[1])
+    }
     allowed = {(caller, callee) for callee, callers in INVOKE_CALLERS.items() for caller in callers}
     assert {(c, "web-api") for c in KEY_CLIENTS} <= calls, "a key client never fetches a key"
     assert calls and calls <= allowed, calls - allowed
@@ -228,13 +253,56 @@ def test_the_invoke_callers_match_the_code_and_helm():
     helm = {m[0]: set(re.findall(r'"([a-z-]+)"', m[1])) for m in re.findall(r'"([a-z-]+)" \(list([^)]*)\)', body)}
     assert helm == INVOKE_CALLERS
     body = _helm_define("nemesis.daprInvokeOperations")
-    routes = {"$keys": KEY_ROUTE, "$expunge": EXPUNGE_ROUTE}
-    assert re.findall(r'\{\{- \$(\w+) := "([^"]+)" -\}\}', body) == [("keys", KEY_ROUTE), ("expunge", EXPUNGE_ROUTE)]
+    routes = {"$keys": KEY_ROUTE, "$expunge": EXPUNGE_ROUTE, "$imports": IMPORTS_ROUTE, "$zip": ZIP_ROUTES}
+    assert re.findall(r'\{\{- \$(\w+) := "([^"]+)" -\}\}', body) == [
+        ("keys", KEY_ROUTE), ("expunge", EXPUNGE_ROUTE), ("imports", IMPORTS_ROUTE)
+    ]  # fmt: skip
+    assert re.findall(r'\{\{- \$zip := list ((?:"[^"]+" ?)+)-\}\}', body) == [
+        " ".join(f'"{r}"' for r in ZIP_ROUTES) + " "
+    ]
     helm_ops = {
         m[0]: {caller: routes[var] for caller, var in re.findall(r'"([a-z-]+)" (\$\w+)', m[1])}
         for m in re.findall(r'"([a-z-]+)" \(dict([^)]*)\)', body)
     }
     assert helm_ops == INVOKE_OPERATIONS
+    verbs = _helm_define("nemesis.daprInvokeVerbs")
+    helm_verbs = {m[0]: re.findall(r'"([A-Z]+)"', m[1]) for m in re.findall(r'"(/[^"]+)" \(list([^)]*)\)', verbs)}
+    assert helm_verbs == ROUTE_VERBS
+
+
+def _app_id_constants() -> dict[str, str]:
+    """common.worker_contracts.identity's app ID constants (NAME_APP_ID = "app-id")."""
+    identity = (REPO / "libs/common/common/worker_contracts/identity.py").read_text()
+    return dict(re.findall(r'^(\w+_APP_ID) = "([a-z-]+)"$', identity, re.M))
+
+
+def _admits(route: str, verbs: list[str], method: str, path: str) -> bool:
+    """Whether a limited caller's rule for ROUTE admits METHOD on PATH: Dapr matches the rule's name as a path prefix
+    (the first rule on a path ends the search), then the verb."""
+    path = "/" + path.lstrip("/")
+    return (path == route or path.startswith(route + "/")) and method in verbs
+
+
+def test_the_limited_callers_call_only_what_they_are_admitted_to():
+    """Each route a limited caller's code calls is admitted by the callee's rule, with its verb, and each admitted
+    route is called: folder-watcher's imports on file-enrichment, web-api's ZIP reads on archive-worker."""
+    coordinator = (REPO / "projects/folder_watcher/folder_watcher/coordinator.py").read_text()
+    watcher_calls = {
+        (m, p.split("{")[0].rstrip("/")) for m, p in re.findall(r'_request\("([A-Z]+)", f?"([^"]+)"', coordinator)
+    }
+    assert watcher_calls == {("POST", "imports"), ("GET", "imports"), ("GET", "imports/project-state")}
+    route = INVOKE_OPERATIONS["file-enrichment"]["folder-watcher"]
+    for method, path in watcher_calls:
+        assert _admits(route, ROUTE_VERBS.get(route, ["POST"]), method, path), (method, path)
+    # The routes it is admitted to are file-enrichment's import routes (and nothing else is under /imports)
+    imports = (REPO / "projects/file_enrichment/file_enrichment/routes/imports.py").read_text()
+    assert 'APIRouter(prefix="/imports"' in imports
+    served = set(re.findall(r'@router\.(get|post|put|patch|delete)\("([^"]*)"', imports))
+    assert served == {("post", ""), ("get", "/{import_id}"), ("get", "/project-state/{project_id}")}
+    # web-api's ZIP reads: the two methods common.worker_contracts names, both admitted, nothing more
+    identity = (REPO / "libs/common/common/worker_contracts/identity.py").read_text()
+    methods = set(re.findall(r'^ZIP_(?:LIST|READ)_METHOD = "([^"]+)"$', identity, re.M))
+    assert {"/" + m for m in methods} == set(INVOKE_OPERATIONS["archive-worker"]["web-api"])
 
 
 def test_only_hasura_holds_its_admin_secret():
@@ -314,6 +382,8 @@ APP_TOKENS = {
     "DOCUMENT_CONVERSION_APP_API_TOKEN": "document-conversion",
     "DECOMPILER_APP_API_TOKEN": "decompiler-service",
     "HOUSEKEEPING_APP_API_TOKEN": "housekeeping",
+    "ARCHIVE_WORKER_APP_API_TOKEN": "archive-worker",
+    "FOLDER_WATCHER_APP_API_TOKEN": "folder-watcher",
 }
 
 
@@ -341,14 +411,73 @@ def test_no_app_may_operate_on_another_apps_workflows():
     assert not policy["spec"].get("rules")
     mount = "./infra/dapr/components/workflow_access.yaml:/dapr/components/workflow_access.yaml:ro"
     # Every sidecar that runs workflows (has the workflow state store) loads the policy, and the policy names it.
-    # agents has the state store for its LiteLLM keys but runs no workflows
-    hosts = {
-        _flag(svc["command"], "--app-id")
-        for svc in _sidecars().values()
-        if any("workflowstate.yaml" in v for v in svc.get("volumes", []))
-    } - STATE_STORE_ONLY
+    # agents has the state store for its LiteLLM keys but runs no workflows; archive-worker loads its own policy
+    hosts = (
+        {
+            _flag(svc["command"], "--app-id")
+            for svc in _sidecars().values()
+            if any("workflowstate.yaml" in v for v in svc.get("volumes", []))
+        }
+        - STATE_STORE_ONLY
+        - {"archive-worker"}
+    )
     loaders = {_flag(svc["command"], "--app-id") for svc in _sidecars().values() if mount in svc.get("volumes", [])}
     assert hosts == loaders == set(policy["scopes"])
+
+
+def test_only_file_enrichment_may_schedule_the_archive_workers_two_activities():
+    """The worker runs activities only; its policy names the coordinator and the two activity names, no globs."""
+    policy = yaml.safe_load((REPO / "infra/dapr/components/workflow_access_archive_worker.yaml").read_text())
+    assert policy["kind"] == "WorkflowAccessPolicy"
+    assert policy["scopes"] == ["archive-worker"]
+    assert policy["spec"]["rules"] == [
+        {
+            "callers": [{"appID": "file-enrichment"}],
+            "activities": [{"name": "worker_extract_archive_batch"}, {"name": "worker_list_archive"}],
+        }
+    ]
+    assert "*" not in str(policy["spec"])
+    sidecar = _sidecars()["archive-worker-dapr"]
+    # Only the workflow state store (and the secret store it resolves its URL from) and this policy
+    components = sorted(v.split(":")[1] for v in sidecar["volumes"] if ":/dapr/components/" in v)
+    assert components == [
+        "/dapr/components/secretstore.yaml", "/dapr/components/workflow_access.yaml",
+        "/dapr/components/workflowstate.yaml",
+    ]  # fmt: skip
+    assert (
+        "./infra/dapr/components/workflow_access_archive_worker.yaml:/dapr/components/workflow_access.yaml:ro"
+        in sidecar["volumes"]
+    )
+
+
+@pytest.mark.parametrize("monitoring", ["disabled", "enabled"])
+def test_the_archive_workers_sidecar_serves_only_what_it_needs(monitoring):
+    """healthz, invoke (object keys from web-api) and lock; never the workflow API (no app may start or read a
+    workflow through it)."""
+    spec = yaml.safe_load((REPO / f"infra/dapr/configuration/archive_worker_monitoring_{monitoring}.yaml").read_text())[
+        "spec"
+    ]
+    allowed = {(a["name"], a["version"], a["protocol"]) for a in spec["api"]["allowed"]}
+    assert allowed == {("healthz", "v1.0", "http"), ("invoke", "v1.0", "http"), ("lock", "v1alpha1", "grpc")}
+    assert {"name": "WorkflowsFastPath", "enabled": True} in spec["features"]
+    enrichment = yaml.safe_load(
+        (REPO / f"infra/dapr/configuration/file_enrichment_monitoring_{monitoring}.yaml").read_text()
+    )["spec"]
+    assert spec["workflow"]["stateRetentionPolicy"] == enrichment["workflow"]["stateRetentionPolicy"]
+    assert spec["nameResolution"] == enrichment["nameResolution"]
+
+
+@pytest.mark.parametrize("monitoring", ["disabled", "enabled"])
+def test_the_folder_watchers_sidecar_serves_only_what_it_needs(monitoring):
+    """healthz, invoke (file-enrichment's import routes) and lock (to turn gRPC filtering on); no secret, no
+    workflows."""
+    spec = yaml.safe_load((REPO / f"infra/dapr/configuration/folder_watcher_monitoring_{monitoring}.yaml").read_text())[
+        "spec"
+    ]
+    allowed = {(a["name"], a["version"], a["protocol"]) for a in spec["api"]["allowed"]}
+    assert allowed == {("healthz", "v1.0", "http"), ("invoke", "v1.0", "http"), ("lock", "v1alpha1", "grpc")}
+    assert "workflow" not in spec and "features" not in spec
+    assert ("tracing" in spec) == (monitoring == "enabled")
 
 
 def test_dotnet_uses_the_ipv4_loopback_sidecar():
@@ -500,7 +629,7 @@ def test_seaweedfs_gives_each_service_its_least_privilege_identity(tmp_path):
     assert actions["titus"] == {"Read"}
     assert actions["housekeeping"] == {"List", "Write"}
     assert actions["web-api"] == {"Read", "Write", "List"}
-    for service in ("file-enrichment", "document-conversion", "agents", "decompiler", "dotnet"):
+    for service in ("file-enrichment", "document-conversion", "agents", "decompiler", "dotnet", "archive-worker"):
         assert actions[service] == {"Read", "Write"}, service
 
 

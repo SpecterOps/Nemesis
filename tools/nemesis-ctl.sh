@@ -248,6 +248,9 @@ PII_MODEL=true
 # The OCR languages service (compose's ocr profile): start runs it only when OCR is on (TIKA_USE_OCR non-empty) and
 # TIKA_OCR_LANGUAGES names a language other than English; stop and clean always include it
 OCR_LANGUAGES=true
+# folder-watcher, the mounted folder's (compose's mounted-containers profile): start runs it only for
+# ENABLE_MOUNTED_CONTAINERS=true; stop and clean always include it
+MOUNTED_CONTAINERS=true
 if [ "$ACTION" = "start" ]; then
   # env.example's secrets are <N_CHAR_RANDOM_STRING> placeholders: replace them with random values, saved in .env
   # (a settings file from an older release lacks the generated secrets added since: append those first)
@@ -270,6 +273,8 @@ if [ "$ACTION" = "start" ]; then
   if [ -z "$use_ocr" ] || [ -z "$(printf '%s' "$ocr_languages" | tr '+' ' ' | tr -s ' ' '\n' | grep -vx 'eng' | grep .)" ]; then
     OCR_LANGUAGES=false
   fi
+  mounted_containers="${ENABLE_MOUNTED_CONTAINERS:-$(env_file_value "$ENV_FILE" ENABLE_MOUNTED_CONTAINERS)}"
+  [ "$(printf '%s' "$mounted_containers" | tr '[:upper:]' '[:lower:]')" = "true" ] || MOUNTED_CONTAINERS=false
   warn_if_env_file_shared "$ENV_FILE"
   export_url_encoded_credentials "$ENV_FILE" POSTGRES_USER POSTGRES_PASSWORD RABBITMQ_USER RABBITMQ_PASSWORD \
     "${EGRESS_PROXY_PASSWORDS[@]}" || exit 1
@@ -333,6 +338,10 @@ fi
 
 if [ "$OCR_LANGUAGES" = "true" ]; then
   DOCKER_CMD+=("--profile" "ocr")
+fi
+
+if [ "$MOUNTED_CONTAINERS" = "true" ]; then
+  DOCKER_CMD+=("--profile" "mounted-containers")
 fi
 
 # 2. Handle Environment-specific files
@@ -529,6 +538,7 @@ clean_volumes() {
     [ "$STORAGE_SEAWEEDFS" = "true" ] || clean_cmd+=("--profile" "seaweedfs")
     [ "$PII_MODEL" = "true" ] || clean_cmd+=("--profile" "pii")
     [ "$OCR_LANGUAGES" = "true" ] || clean_cmd+=("--profile" "ocr")
+    [ "$MOUNTED_CONTAINERS" = "true" ] || clean_cmd+=("--profile" "mounted-containers")
     run_compose "${clean_cmd[@]}" down --volumes --remove-orphans
     return
   fi

@@ -9,7 +9,6 @@ export const QUEUE_LABELS = [
   ['dotnet_input', 'Dotnet Analysis'],
   ['dotnet_output', 'Dotnet Results'],
   ['bulk_enrichment_task', 'Bulk Enrichment Tasks'],
-  ['workflow_completed', 'Completed Workflows'],
   ['new_alert', 'Alerts'],
 ];
 

@@ -7,7 +7,7 @@ database side.
 
 import json
 from dataclasses import replace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID
 
 import pytest
@@ -89,7 +89,7 @@ def test_a_submission_to_a_project_the_caller_cannot_write_is_refused_before_any
 ):
     pool = answers(monkeypatch, project_row)
     process = AsyncMock()
-    monkeypatch.setattr(main.container_processor, "process_container_from_path", process)
+    monkeypatch.setattr(main.containers, "submit_import", process)
 
     response = as_operator.post(route, files={"file": ("x.zip", b"data")}, data={"metadata": json.dumps(METADATA)})
 
@@ -227,8 +227,8 @@ def test_a_file_name_never_travels_in_the_url(test_client, mock_storage, monkeyp
 
 def test_container_status_of_another_project_is_not_found(as_operator, monkeypatch):
     pool = answers(monkeypatch, NOT_VISIBLE)
-    status = AsyncMock()
-    monkeypatch.setattr(main.container_processor, "get_container_status", status)
+    status = MagicMock()
+    monkeypatch.setattr(main.containers, "container_status", status)
 
     response = as_operator.get(f"/containers/{OID}/status")
 

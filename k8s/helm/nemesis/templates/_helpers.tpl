@@ -166,7 +166,7 @@ The services with their own identity in the bundled SeaweedFS (files/seaweedfs-e
 the actions it needs), as JSON
 */}}
 {{- define "nemesis.s3Services" -}}
-{{- list "web-api" "file-enrichment" "document-conversion" "agents" "decompiler" "dotnet" "titus" "housekeeping" | toJson -}}
+{{- list "web-api" "file-enrichment" "document-conversion" "agents" "decompiler" "dotnet" "titus" "housekeeping" "archive-worker" | toJson -}}
 {{- end }}
 
 {{/*
@@ -454,7 +454,9 @@ it so credentials LiteLLM already encrypted stay readable; a fresh install gets 
 
 {{/*
 Dapr app IDs allowed to load the secret store and the components that read from it (state store).
-Every Dapr app except gotenberg, which renders attacker-influenced HTML and must not reach secrets.
+Every Dapr app except gotenberg, which renders attacker-influenced HTML and must not reach secrets. archive-worker
+loads them for its workflow state store only: its pod mounts its own secrets file (nemesis-archive-worker-dapr-secrets,
+the state store's connection alone) and its secrets API serves nothing.
 */}}
 {{- define "nemesis.daprSecretScopes" -}}
 - {{ .Values.webApi.dapr.appId }}
@@ -466,6 +468,7 @@ Every Dapr app except gotenberg, which renders attacker-influenced HTML and must
 - {{ .Values.alerting.dapr.appId }}
 - {{ .Values.housekeeping.dapr.appId }}
 - {{ .Values.llm.agents.dapr.appId }}
+- {{ .Values.archiveWorker.dapr.appId }}
 {{- end }}
 
 
@@ -573,6 +576,26 @@ every template gets the same value.
 {{- include "nemesis.generatedSecret" (dict "context" . "secret" "nemesis-decompiler-app-token" "name" "token" "value" .Values.credentials.decompilerAppApiToken "path" "credentials.decompilerAppApiToken") -}}
 {{- end }}
 
+{{/* Token archive-worker's sidecar presents to archive-worker (credentials.archiveWorkerAppApiToken), in the nemesis-archive-worker-app-token Secret */}}
+{{- define "nemesis.archiveWorkerAppApiToken" -}}
+{{- include "nemesis.generatedSecret" (dict "context" . "secret" "nemesis-archive-worker-app-token" "name" "token" "value" .Values.credentials.archiveWorkerAppApiToken "path" "credentials.archiveWorkerAppApiToken") -}}
+{{- end }}
+
+{{/* Password of nemesis_keda, the Postgres role KEDA scales archive-worker with (credentials.kedaDbPassword) */}}
+{{- define "nemesis.kedaDbPassword" -}}
+{{- include "nemesis.generatedSecret" (dict "context" . "name" "NEMESIS_KEDA_DB_PASSWORD" "value" .Values.credentials.kedaDbPassword "path" "credentials.kedaDbPassword") -}}
+{{- end }}
+
+{{/* Whether KEDA scales archive-worker (and so needs nemesis_keda and its access to Postgres) */}}
+{{- define "nemesis.archiveWorkerAutoscaled" -}}
+{{- if and .Values.autoscaling.enabled .Values.autoscaling.archiveWorker.enabled }}true{{ end -}}
+{{- end }}
+
+{{/* Token folder-watcher's sidecar presents to folder-watcher (credentials.folderWatcherAppApiToken), in the nemesis-folder-watcher-app-token Secret */}}
+{{- define "nemesis.folderWatcherAppApiToken" -}}
+{{- include "nemesis.generatedSecret" (dict "context" . "secret" "nemesis-folder-watcher-app-token" "name" "token" "value" .Values.credentials.folderWatcherAppApiToken "path" "credentials.folderWatcherAppApiToken") -}}
+{{- end }}
+
 {{/* Token housekeeping's sidecar presents to housekeeping (credentials.housekeepingAppApiToken), in the nemesis-housekeeping-app-token Secret */}}
 {{- define "nemesis.housekeepingAppApiToken" -}}
 {{- include "nemesis.generatedSecret" (dict "context" . "secret" "nemesis-housekeeping-app-token" "name" "token" "value" .Values.credentials.housekeepingAppApiToken "path" "credentials.housekeepingAppApiToken") -}}
@@ -618,8 +641,8 @@ Compose's infra/dapr/configuration/ files list the same.
 */}}
 {{- define "nemesis.daprInvokeCallers" -}}
 {{- dict
-  "web-api" (list "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "agents" "housekeeping")
-  "file-enrichment" (list "web-api" "housekeeping")
+  "web-api" (list "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "agents" "housekeeping" "archive-worker")
+  "file-enrichment" (list "web-api" "housekeeping" "folder-watcher")
   "document-conversion" (list "housekeeping")
   "titus-scanner" (list)
   "dotnet-service" (list)
@@ -627,24 +650,51 @@ Compose's infra/dapr/configuration/ files list the same.
   "alerting" (list)
   "housekeeping" (list "web-api")
   "gotenberg" (list "web-api" "file-enrichment" "document-conversion")
-  "agents" (list "web-api" "alerting" "housekeeping") | toJson -}}
+  "agents" (list "web-api" "alerting" "housekeeping")
+  "archive-worker" (list "web-api")
+  "folder-watcher" (list "housekeeping") | toJson -}}
 {{- end }}
 
 {{/*
-Callers that may invoke only some routes of a callee: callee -> caller -> the route (POST), as JSON. Every other caller
-in nemesis.daprInvokeCallers may call any route. The services fetch their projects' object keys from web-api
-(common/object_keys.py); housekeeping asks each service to drop an expunged project's data (common/project_expunge.py).
-Compose's infra/dapr/configuration/ files list the same.
+Workflow activity calls across apps: callee -> the apps whose workflows schedule its activities, as JSON. Their
+sidecars reach the callee's on the internal gRPC port, and the callee's sidecar sends the results back to theirs
+(templates/security/networkpolicies.yaml); the callee's WorkflowAccessPolicy names the activities
+(templates/dapr/workflow-access-policy.yaml).
+*/}}
+{{- define "nemesis.daprActivityCallers" -}}
+{{- dict "archive-worker" (list "file-enrichment") | toJson -}}
+{{- end }}
+
+{{/*
+Callers that may invoke only some routes of a callee: callee -> caller -> the route or routes, as JSON. Every other
+caller in nemesis.daprInvokeCallers may call any route. The services fetch their projects' object keys from web-api
+(common/object_keys.py); housekeeping asks each service to drop an expunged project's data (common/project_expunge.py);
+web-api asks archive-worker for interactive ZIP reads (MCP); folder-watcher submits and follows its imports on
+file-enrichment. Compose's infra/dapr/configuration/ files list the same.
 */}}
 {{- define "nemesis.daprInvokeOperations" -}}
 {{- $keys := "/internal/object-keys" -}}
 {{- $expunge := "/internal/projects/expunge" -}}
+{{- $imports := "/imports" -}}
+{{- $zip := list "/internal/zip/list" "/internal/zip/read" -}}
 {{- dict
-  "web-api" (dict "file-enrichment" $keys "document-conversion" $keys "titus-scanner" $keys "dotnet-service" $keys "decompiler-service" $keys "agents" $keys "housekeeping" $expunge)
-  "file-enrichment" (dict "housekeeping" $expunge)
+  "web-api" (dict "file-enrichment" $keys "document-conversion" $keys "titus-scanner" $keys "dotnet-service" $keys "decompiler-service" $keys "agents" $keys "housekeeping" $expunge "archive-worker" $keys)
+  "archive-worker" (dict "web-api" $zip)
+  "folder-watcher" (dict "housekeeping" $expunge)
+  "file-enrichment" (dict "housekeeping" $expunge "folder-watcher" $imports)
   "document-conversion" (dict "housekeeping" $expunge)
   "decompiler-service" (dict "housekeeping" $expunge)
   "agents" (dict "housekeeping" $expunge) | toJson -}}
+{{- end }}
+
+{{/*
+The HTTP verbs a limited route of nemesis.daprInvokeOperations admits, as JSON; every other route admits POST alone.
+Dapr matches an operation's name as a path prefix, and the first rule on a path ends the search: /imports covers
+POST /imports, GET /imports/{id} and GET /imports/project-state/{id} (a separate /imports/* rule would never be
+reached).
+*/}}
+{{- define "nemesis.daprInvokeVerbs" -}}
+{{- dict "/imports" (list "GET" "POST") | toJson -}}
 {{- end }}
 
 {{/* Each Dapr app's component name -> its Dapr app ID (the values' dapr.appId; gotenberg's is fixed), as JSON */}}
@@ -659,7 +709,9 @@ Compose's infra/dapr/configuration/ files list the same.
   "alerting" .Values.alerting.dapr.appId
   "housekeeping" .Values.housekeeping.dapr.appId
   "gotenberg" "gotenberg"
-  "agents" .Values.llm.agents.dapr.appId | toJson -}}
+  "agents" .Values.llm.agents.dapr.appId
+  "archive-worker" .Values.archiveWorker.dapr.appId
+  "folder-watcher" .Values.folderWatcher.dapr.appId | toJson -}}
 {{- end }}
 
 {{/*
@@ -672,6 +724,7 @@ Usage: under a Configuration's spec, {{- include "nemesis.daprAccessControl" (di
 {{- $callers := include "nemesis.daprInvokeCallers" .context | fromJson -}}
 {{- $operations := include "nemesis.daprInvokeOperations" .context | fromJson -}}
 {{- $appIds := include "nemesis.daprAppIds" .context | fromJson -}}
+{{- $verbs := include "nemesis.daprInvokeVerbs" .context | fromJson -}}
 {{- /* caller app ID -> the routes it may call ("*": any) */ -}}
 {{- $allowed := dict -}}
 {{- range $app := .apps }}
@@ -680,7 +733,8 @@ Usage: under a Configuration's spec, {{- include "nemesis.daprAccessControl" (di
 {{- $id := index $appIds $caller -}}
 {{- $routes := get $allowed $id | default list -}}
 {{- $route := get $limited $caller | default "*" -}}
-{{- $_ := set $allowed $id (append $routes $route | uniq | sortAlpha) -}}
+{{- $more := ternary $route (list $route) (kindIs "slice" $route) -}}
+{{- $_ := set $allowed $id (concat $routes $more | uniq | sortAlpha) -}}
 {{- end }}
 {{- end -}}
 accessControl:
@@ -700,7 +754,7 @@ accessControl:
       operations:
         {{- range $routes }}
         - name: {{ . }}
-          httpVerb: ["POST"]
+          httpVerb: {{ get $verbs . | default (list "POST") | toJson }}
           action: allow
         {{- end }}
       {{- end }}
@@ -735,7 +789,7 @@ Hosts never sent through the egress proxy: loopback (each app's Dapr sidecar, gR
 every Nemesis service
 */}}
 {{- define "nemesis.noProxy" -}}
-{{- $names := list "localhost" "127.0.0.1" "::1" ".svc" ".cluster.local" "egress-proxy" "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "alerting" "housekeeping" "gotenberg" "frontend" "agents" "litellm" "phoenix" "hasura" "postgres" "pgbouncer" "rabbitmq" "seaweedfs" "otel-collector" "tempo" "loki" "alloy" "grafana" "prometheus" "postgres-exporter" -}}
+{{- $names := list "localhost" "127.0.0.1" "::1" ".svc" ".cluster.local" "egress-proxy" "web-api" "file-enrichment" "archive-worker" "folder-watcher" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "alerting" "housekeeping" "gotenberg" "frontend" "agents" "litellm" "phoenix" "hasura" "postgres" "pgbouncer" "rabbitmq" "seaweedfs" "otel-collector" "tempo" "loki" "alloy" "grafana" "prometheus" "postgres-exporter" -}}
 {{- join "," $names -}}
 {{- end }}
 

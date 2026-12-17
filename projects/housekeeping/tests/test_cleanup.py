@@ -223,15 +223,36 @@ async def test_due_projects_are_claimed_by_their_own_dates(conn):
 
 
 def test_agents_is_asked_only_when_it_is_deployed(monkeypatch):
-    monkeypatch.setattr(hk, "get_settings", lambda: SimpleNamespace(llm_enabled=False, dapr_http_port=3510))
+    monkeypatch.setattr(
+        hk,
+        "get_settings",
+        lambda: SimpleNamespace(llm_enabled=False, enable_mounted_containers=False, dapr_http_port=3510),
+    )
     assert hk.expunge_services() == ("web-api", "file-enrichment", "document-conversion", "decompiler-service")
-    monkeypatch.setattr(hk, "get_settings", lambda: SimpleNamespace(llm_enabled=True, dapr_http_port=3510))
+    monkeypatch.setattr(
+        hk,
+        "get_settings",
+        lambda: SimpleNamespace(llm_enabled=True, enable_mounted_containers=False, dapr_http_port=3510),
+    )
     assert "agents" in hk.expunge_services()
+
+
+def test_the_folder_watcher_is_asked_only_when_the_mounted_folder_is_on(monkeypatch):
+    on = SimpleNamespace(llm_enabled=False, enable_mounted_containers=True, dapr_http_port=3510)
+    monkeypatch.setattr(hk, "get_settings", lambda: on)
+    assert hk.expunge_services()[-1] == "folder-watcher"
+    off = SimpleNamespace(llm_enabled=False, enable_mounted_containers=False, dapr_http_port=3510)
+    monkeypatch.setattr(hk, "get_settings", lambda: off)
+    assert "folder-watcher" not in hk.expunge_services()
 
 
 @pytest.fixture
 def settings(monkeypatch):
-    monkeypatch.setattr(hk, "get_settings", lambda: SimpleNamespace(llm_enabled=True, dapr_http_port=3510))
+    monkeypatch.setattr(
+        hk,
+        "get_settings",
+        lambda: SimpleNamespace(llm_enabled=True, enable_mounted_containers=False, dapr_http_port=3510),
+    )
 
 
 @pytest.mark.asyncio

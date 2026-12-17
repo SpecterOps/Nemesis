@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 from uuid import UUID
 
+import common.storage as storage_module
 import pytest
 from common.object_keys import NoObjectKeyError, ObjectKey, ObjectKeyring, ProjectClosedError, StaticKeyring
 from common.project_gate import is_closed_project_error
@@ -338,6 +339,20 @@ async def test_check_file_exists(storage):
         await storage.check_file_exists(A, project_id=P)
 
 
+@pytest.mark.asyncio
+async def test_object_stats_of_a_missing_object_raise_without_logging(storage, monkeypatch):
+    logged = []
+    monkeypatch.setattr(storage_module.logger, "exception", lambda *a, **k: logged.append(a))
+    storage.minio_client.stat_object.side_effect = s3_error("NoSuchKey")
+    with pytest.raises(S3Error):
+        await storage.get_object_stats(A, project_id=P)
+    assert logged == []
+    storage.minio_client.stat_object.side_effect = s3_error("AccessDenied")
+    with pytest.raises(S3Error):
+        await storage.get_object_stats(A, project_id=P)
+    assert len(logged) == 1
+
+
 # --- uploads ---
 
 
@@ -362,6 +377,48 @@ async def test_upload_bytes_and_files_get_new_ids(storage, tmp_path):
         "num_parallel_uploads": 3,
     }
     assert put["num_parallel_uploads"] == 3
+
+
+@pytest.mark.asyncio
+async def test_upload_to_a_given_id_writes_that_key_every_time(storage, tmp_path):
+    """A worker stages at IDs the coordinator derives: a retry writes the same key again (S3 replaces it whole)."""
+    slot = UUID("c0000000-0000-4000-8000-00000000000c")
+    path = tmp_path / "member.bin"
+    path.write_bytes(b"member")
+    for _ in range(2):
+        assert await storage.upload_file(str(path), project_id=P, object_id=slot) == slot
+    names = [c.kwargs["object_name"] for c in storage.minio_client.fput_object.call_args_list]
+    assert names == [await key(storage, slot)] * 2
+    assert ssec_of(storage.minio_client.fput_object.call_args) == await expected_ssec(storage)
+
+    assert await storage.upload(b"abc", project_id=P, object_id=slot) == slot
+    assert storage.minio_client.put_object.call_args.kwargs["object_name"] == await key(storage, slot)
+
+
+@pytest.mark.asyncio
+async def test_upload_to_a_given_id_refuses_a_str_id_and_a_closed_project(storage, keyring, tmp_path):
+    path = tmp_path / "f.bin"
+    path.write_bytes(b"x")
+    with pytest.raises(TypeError, match=r"uuid\.UUID"):
+        await storage.upload_file(str(path), project_id=P, object_id="c0000000-0000-4000-8000-00000000000c")  # ty: ignore[invalid-argument-type]
+    keyring.closed.add(P)
+    with pytest.raises(ProjectClosedError):
+        await storage.upload(b"x", project_id=P, object_id=A)
+    storage.minio_client.fput_object.assert_not_called()
+    storage.minio_client.put_object.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_overwrite_raises_and_sends_nothing_else(storage, tmp_path):
+    """An upload that fails part way raises: the caller retries the same ID, and nothing else is written."""
+    path = tmp_path / "f.bin"
+    path.write_bytes(b"x")
+    storage.minio_client.fput_object.side_effect = [ConnectionError("reset"), None]
+    with pytest.raises(ConnectionError):
+        await storage.upload_file(str(path), project_id=P, object_id=A)
+    assert await storage.upload_file(str(path), project_id=P, object_id=A) == A
+    names = {c.kwargs["object_name"] for c in storage.minio_client.fput_object.call_args_list}
+    assert names == {await key(storage, A)}
 
 
 @pytest.mark.asyncio
@@ -407,8 +464,6 @@ async def test_each_project_has_its_own_prefix_and_key(storage):
 
 @pytest.mark.asyncio
 async def test_downloads_land_in_the_projects_scratch_directory(tmp_path, monkeypatch, keyring):
-    import common.storage as storage_module
-
     monkeypatch.setenv("S3_BUCKET", "files")
     monkeypatch.setattr(storage_module, "project_scratch_dir", lambda project_id: _mkdir(tmp_path / str(project_id)))
     store = StorageS3(minio_client=MagicMock(), keyring=keyring)

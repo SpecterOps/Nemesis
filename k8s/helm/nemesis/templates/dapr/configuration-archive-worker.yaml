@@ -1,0 +1,55 @@
+{{/*
+Dapr configuration of archive-worker (Compose: infra/dapr/configuration/archive_worker_monitoring_*.yaml). The worker
+parses hostile files and is assumed compromised: its secrets API serves nothing (the state store still resolves its
+own connection string), its sidecar API serves only what the worker calls, and only web-api may invoke it, for the
+interactive ZIP reads.
+*/}}
+apiVersion: dapr.io/v1alpha1
+kind: Configuration
+metadata:
+  name: {{ .Values.archiveWorker.dapr.config }}
+  namespace: {{ include "nemesis.namespace" . }}
+  labels:
+    {{- include "nemesis.labels" . | nindent 4 }}
+spec:
+  {{- include "nemesis.daprSecretsApiScopes" (list) | nindent 2 }}
+  # The Dapr APIs the app may call on its sidecar; every other one is refused. Dapr filters a protocol only when the
+  # list has an entry for it that names a real API, so each protocol has one:
+  # - healthz (HTTP): the SDK's wait for the sidecar at start;
+  # - invoke (HTTP): POST /internal/object-keys on web-api, the projects' object keys (common.object_keys.DaprKeyring;
+  #   web-api's configuration admits archive-worker for that route alone);
+  # - lock (gRPC): no lock component is loaded, so it does nothing; it is here only to turn gRPC filtering on, which
+  #   refuses the rest of the gRPC API (state, secrets, pub/sub, bindings, actors, workflow management).
+  # The workflow work-item stream (the activities) is not part of this list. Never add workflows/v1/grpc: it names no
+  # API, so it would turn gRPC filtering off.
+  api:
+    allowed:
+      - {name: healthz, version: v1.0, protocol: http}
+      - {name: invoke, version: v1.0, protocol: http}
+      - {name: lock, version: v1alpha1, protocol: grpc}
+  {{- include "nemesis.daprAccessControl" (dict "context" . "apps" (list "archive-worker")) | nindent 2 }}
+  # Like file-enrichment's: activities and timers are driven in the sidecar instead of through scheduler reminders
+  # (the fast path must be on in both apps of a cross-app activity call). Don't set scheduler-enforced limits
+  # (globalMaxConcurrent*, workflowConcurrencyLimits, activityConcurrencyLimits): Dapr turns the fast path off when any
+  # is set. Per-host limits live in the Python SDK (WORKFLOW_MAX_CONCURRENT_* in libs/common/common/workflows/setup.py).
+  workflow:
+    stateRetentionPolicy:
+      completed: "60s"
+      terminated: "60s"
+      failed: "1h"
+  features:
+    - name: WorkflowsFastPath
+      enabled: true
+  metric:
+    enabled: true
+    http:
+      increasedCardinality: false
+  {{- if .Values.monitoring.enabled }}
+  tracing:
+    expandParams: false
+    samplingRate: "1"
+    otel:
+      protocol: grpc
+      endpointAddress: "otel-collector:4317"
+      isSecure: false
+  {{- end }}

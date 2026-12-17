@@ -97,6 +97,8 @@ def test_render_override_for_published_images(tmp_path):
         assert f"  file-enrichment-{n}-dapr:" in text
         assert f'network_mode: "service:file-enrichment-{n}"' in text
         assert f"      file-enrichment-{n}: {{ condition: service_started }}" in text
+        # Each replica's sidecar advertises its own service name for its actors, not file-enrichment's
+        assert f"    environment:\n      DAPR_HOST_IP: file-enrichment-{n}\n" in text
     assert "file-enrichment-4" not in text
     assert "image:" not in text  # the published image comes from compose.yaml
 
@@ -145,6 +147,8 @@ def test_override_is_valid_compose(tmp_path):
             "pii",
             "--profile",
             "ocr",
+            "--profile",
+            "mounted-containers",
             "-f",
             "compose.yaml",
             "-f",
@@ -239,6 +243,8 @@ def test_start_sizes_replicas_to_the_cpus(checkout, calls, monkeypatch):
         "compose",
         "--profile",
         "seaweedfs",
+        "--profile",
+        "mounted-containers",
         "-f",
         "compose.yaml",
         "-f",
@@ -268,6 +274,8 @@ def test_one_replica_changes_nothing(checkout, calls):
         "compose",
         "--profile",
         "seaweedfs",
+        "--profile",
+        "mounted-containers",
         "-f",
         "compose.yaml",
         "up",
@@ -286,6 +294,8 @@ def test_fewer_replicas_removes_the_extra_ones(checkout, calls):
         "compose",
         "--profile",
         "seaweedfs",
+        "--profile",
+        "mounted-containers",
         "-f",
         "compose.yaml",
         "-f",
@@ -302,6 +312,8 @@ def test_fewer_replicas_removes_the_extra_ones(checkout, calls):
         "compose",
         "--profile",
         "seaweedfs",
+        "--profile",
+        "mounted-containers",
         "-f",
         "compose.yaml",
         "up",
@@ -327,6 +339,8 @@ def test_stop_and_clean_remove_replicas_whose_override_is_gone(checkout, calls):
             "pii",
             "--profile",
             "ocr",
+            "--profile",
+            "mounted-containers",
             "-f",
             "compose.yaml",
             *tail,
@@ -369,6 +383,8 @@ def test_dev_runs_one_instance(checkout, calls, monkeypatch):
         "compose",
         "--profile",
         "seaweedfs",
+        "--profile",
+        "mounted-containers",
         "up",
         "--build",
         "-d",
@@ -395,7 +411,7 @@ def test_stop_and_clean_include_the_replicas_then_forget_them(checkout, calls, a
     assert invoke(checkout, "start", "prod", "--enrichment-replicas", "2").exit_code == 0
     path = override_for(checkout)
     assert invoke(checkout, action, "prod").exit_code == 0
-    assert calls[-1][:12] == [
+    assert calls[-1][:14] == [
         "docker",
         "compose",
         "--profile",
@@ -404,6 +420,8 @@ def test_stop_and_clean_include_the_replicas_then_forget_them(checkout, calls, a
         "pii",
         "--profile",
         "ocr",
+        "--profile",
+        "mounted-containers",
         "-f",
         "compose.yaml",
         "-f",
@@ -432,6 +450,8 @@ def test_status_and_logs_include_the_replicas(checkout, calls):
         "pii",
         "--profile",
         "ocr",
+        "--profile",
+        "mounted-containers",
         "-f",
         "compose.yaml",
         "-f",
@@ -448,6 +468,8 @@ def test_status_and_logs_include_the_replicas(checkout, calls):
         "pii",
         "--profile",
         "ocr",
+        "--profile",
+        "mounted-containers",
         "-f",
         "compose.yaml",
         "-f",
@@ -456,7 +478,19 @@ def test_status_and_logs_include_the_replicas(checkout, calls):
         "file-enrichment-2",
     ]
     invoke(checkout, "status", "dev")
-    assert calls[-1] == ["docker", "compose", "--profile", "seaweedfs", "--profile", "pii", "--profile", "ocr", "ps"]
+    assert calls[-1] == [
+        "docker",
+        "compose",
+        "--profile",
+        "seaweedfs",
+        "--profile",
+        "pii",
+        "--profile",
+        "ocr",
+        "--profile",
+        "mounted-containers",
+        "ps",
+    ]
 
 
 def test_config_key(tmp_path, checkout):

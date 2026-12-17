@@ -88,6 +88,12 @@ check_services() {
             fail "Service $svc not found"
         fi
     done
+    # No Service: only its sidecar calls it (KEDA may have scaled it to zero replicas)
+    if kubectl get deployment archive-worker -n "$NAMESPACE" &>/dev/null; then
+        pass "Deployment archive-worker exists"
+    else
+        fail "Deployment archive-worker not found"
+    fi
     echo ""
 }
 
@@ -130,13 +136,19 @@ check_mounted_containers() {
             fail "efs-sc StorageClass missing or wrong provisioner: ${sc_provisioner:-not found}"
         fi
 
-        # Check volume mount in web-api
-        local mount
-        mount=$(kubectl get deployment web-api -n "$NAMESPACE" -o jsonpath='{.spec.template.spec.containers[0].volumeMounts[?(@.name=="mounted-containers")].mountPath}' 2>/dev/null || echo "")
+        # folder-watcher owns the folder: one replica, with the folder mounted
+        local mount ready
+        mount=$(kubectl get deployment folder-watcher -n "$NAMESPACE" -o jsonpath='{.spec.template.spec.containers[?(@.name=="folder-watcher")].volumeMounts[?(@.name=="mounted-containers")].mountPath}' 2>/dev/null || echo "")
         if [[ "$mount" == "/mounted-containers" ]]; then
-            pass "web-api has /mounted-containers volumeMount"
+            pass "folder-watcher has /mounted-containers volumeMount"
         else
-            fail "web-api missing /mounted-containers volumeMount"
+            fail "folder-watcher missing /mounted-containers volumeMount"
+        fi
+        ready=$(kubectl get deployment folder-watcher -n "$NAMESPACE" -o jsonpath='{.status.readyReplicas}' 2>/dev/null || echo "")
+        if [[ "$ready" == "1" ]]; then
+            pass "folder-watcher has its one replica ready"
+        else
+            fail "folder-watcher ready replicas: ${ready:-0} (expected 1)"
         fi
     else
         fail "mounted-containers PVC status: ${pvc_status} (expected Bound)"

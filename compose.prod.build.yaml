@@ -50,6 +50,22 @@ services:
       target: prod
       additional_contexts: *python-base-contexts
 
+  archive-worker:
+    image: !reset null
+    build:
+      context: .
+      dockerfile: ./projects/archive_worker/Dockerfile
+      target: prod
+      additional_contexts: *python-base-contexts
+
+  folder-watcher:
+    image: !reset null
+    build:
+      context: .
+      dockerfile: ./projects/folder_watcher/Dockerfile
+      target: prod
+      additional_contexts: *python-base-contexts
+
   ### Replica #1
   # file-enrichment-1:
   #   <<: *file-enrichment-build

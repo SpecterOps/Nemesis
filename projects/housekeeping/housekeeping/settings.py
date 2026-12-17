@@ -19,6 +19,8 @@ class Settings(LoggingSettings, TracingSettings, DaprSettings, DbPoolSettings, S
     # content this long after the decision (everything else lives as long as its project)
     default_expiration_days: PositiveInt = 100
     cleanup_schedule: str = "*/5 * * * *"  # crontab: when the cleanup runs
+    # The deployment runs the folder watcher (the mounted container folder): it is asked to drop a project's files too
+    enable_mounted_containers: bool = True
 
     @field_validator("cleanup_schedule")
     @classmethod

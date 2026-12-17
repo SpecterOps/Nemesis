@@ -36,11 +36,13 @@ jobs:
         service:
           - agents
           - alerting
+          - archive-worker
           - cli
           - decompiler-service
           - document-conversion
           - dotnet-service
           - file-enrichment
+          - folder-watcher
           - frontend
           - housekeeping
           - pii-model
@@ -126,6 +128,8 @@ jobs:
           - dotnet-service
           - decompiler-service
           - file-enrichment
+          - archive-worker
+          - folder-watcher
           - frontend
           - alerting
           - agents

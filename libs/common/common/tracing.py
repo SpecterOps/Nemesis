@@ -14,6 +14,7 @@ attributes that can hold it (URLs and query strings, SQL text, exception message
 responses, headers) and the status descriptions, so a trace keeps timings, routes, models, token counts and ids.
 """
 
+import importlib.util
 import os
 from collections.abc import Mapping, Sequence
 from importlib.metadata import PackageNotFoundError, version
@@ -191,11 +192,12 @@ def get_tracer() -> trace.Tracer:
     return _tracer or trace.get_tracer("nemesis")
 
 
-def setup_tracing(app: FastAPI, service_name: str) -> None:
+def setup_tracing(app: FastAPI, service_name: str, *, databases: bool = True) -> None:
     """Install the tracer provider and, with monitoring enabled, instrument the app and client libraries (once).
 
     Call when the app is created: before any gRPC channel is opened (Dapr and workflow clients), since the gRPC
-    instrumentation only covers channels created after it.
+    instrumentation only covers channels created after it. ``databases=False`` leaves the PostgreSQL drivers alone: a
+    service without database access (the archive worker) never imports them, as instrumenting them would.
     """
     global _tracer, _instrumented
 
@@ -207,23 +209,28 @@ def setup_tracing(app: FastAPI, service_name: str) -> None:
         return
 
     from opentelemetry.instrumentation.aiohttp_client import AioHttpClientInstrumentor
-    from opentelemetry.instrumentation.asyncpg import AsyncPGInstrumentor
     from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
     from opentelemetry.instrumentation.grpc import GrpcAioInstrumentorClient, GrpcInstrumentorClient
     from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
-    from opentelemetry.instrumentation.psycopg import PsycopgInstrumentor
     from opentelemetry.instrumentation.urllib3 import URLLib3Instrumentor
 
     FastAPIInstrumentor.instrument_app(app, excluded_urls=UNTRACED_URLS, exclude_spans=["receive", "send"])
-    for instrumentor in (
+    instrumentors: list[Any] = [
         GrpcInstrumentorClient(),
         GrpcAioInstrumentorClient(),
-        AsyncPGInstrumentor(),
-        PsycopgInstrumentor(),
         URLLib3Instrumentor(),  # S3 (minio)
         AioHttpClientInstrumentor(),
-        HTTPXClientInstrumentor(),
-    ):
+    ]
+    # Not every service ships httpx (the archive worker doesn't); its instrumentor logs an error when it is missing
+    if importlib.util.find_spec("httpx") is not None:
+        instrumentors.append(HTTPXClientInstrumentor())
+    if databases:
+        # Importing these instrumentations imports asyncpg and psycopg
+        from opentelemetry.instrumentation.asyncpg import AsyncPGInstrumentor
+        from opentelemetry.instrumentation.psycopg import PsycopgInstrumentor
+
+        instrumentors += [AsyncPGInstrumentor(), PsycopgInstrumentor()]
+    for instrumentor in instrumentors:
         if not instrumentor.is_instrumented_by_opentelemetry:  # the Dapr workflow SDK instruments sync gRPC itself
             instrumentor.instrument()
     _instrumented = True

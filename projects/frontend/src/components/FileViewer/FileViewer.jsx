@@ -2,6 +2,7 @@ import { useFeatures } from '@/hooks/useFeatures';
 import { apiFetch, apiJson, downloadFile, fileSaveUrl, httpError, openTextInNewTab } from '@/utils/api';
 import { getHasuraWsClient } from '@/utils/hasura';
 import MarkdownRenderer from '@/components/shared/MarkdownRenderer';
+import ContainerPath from '@/components/shared/ContainerPath';
 import {
   Card,
   CardContent,
@@ -1522,7 +1523,7 @@ const FileViewer = () => {
           {/* Long names and paths (no spaces to break at) wrap instead of widening the page */}
           <div className="min-w-0">
             <h1 className="text-2xl font-bold text-gray-900 dark:text-gray-100 break-all">{fileData?.file_name}</h1>
-            <p className="text-gray-500 dark:text-gray-400 break-all">{fileData?.path}</p>
+            <p className="text-gray-500 dark:text-gray-400 break-all"><ContainerPath path={fileData?.path} /></p>
           </div>
         </div>
       </div>

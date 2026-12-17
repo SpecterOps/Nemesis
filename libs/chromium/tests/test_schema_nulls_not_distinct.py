@@ -1,4 +1,4 @@
-"""Chromium data-row unique keys treat NULLs as equal; state keys stay keyed by user (audit #120)."""
+"""Chromium data-row unique keys treat NULLs as equal; state keys stay keyed by user, else by file (audit #120)."""
 
 import re
 from pathlib import Path
@@ -32,8 +32,11 @@ def test_data_row_keys_are_nulls_not_distinct(path, index):
 
 
 @pytest.mark.parametrize("path", SCHEMAS, ids=lambda p: p.parent.name)
-def test_state_keys_are_not_merged_across_unknown_users(path):
-    assert "NULLS NOT DISTINCT" not in index_definition(path.read_text(), "chromium_state_keys_source_key")
+def test_state_keys_of_unknown_users_are_keyed_by_their_local_state(path):
+    """Not merged across unknown users, yet one row per Local State file when it is ingested again."""
+    definition = index_definition(path.read_text(), "chromium_state_keys_source_key")
+    assert "(CASE WHEN username IS NULL THEN local_state_path END)" in definition
+    assert "NULLS NOT DISTINCT" in definition
 
 
 def test_schema_copies_are_identical():

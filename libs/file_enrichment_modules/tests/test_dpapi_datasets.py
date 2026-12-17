@@ -262,6 +262,14 @@ class Pipeline:
                 module.dpapi_manager = self.manager
             self.modules.append(module)
 
+    async def _ensure_project(self) -> None:
+        """The project row every stored key and file references (a key step may come before any file)."""
+        await self.pool.execute(
+            "INSERT INTO projects (id, name) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+            self.project_id,
+            f"dpapi-ds-{self.project_id.hex[:10]}",
+        )
+
     async def _insert_file(self, item: Item) -> uuid.UUID:
         import magic
 
@@ -272,11 +280,7 @@ class Pipeline:
         is_plaintext = mime_type.startswith("text/") or mime_type == "application/json"
         name = item.windows_path.rsplit("/", 1)[-1]
         data = item.local_path.read_bytes()
-        await self.pool.execute(
-            "INSERT INTO projects (id, name) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-            self.project_id,
-            f"dpapi-ds-{self.project_id.hex[:10]}",
-        )
+        await self._ensure_project()
         await self.pool.execute(
             """INSERT INTO files_enriched (object_id, agent_id, source, project_id, timestamp, path, file_name,
                    extension, size, magic_type, mime_type, is_plaintext, is_container, hashes)
@@ -333,6 +337,7 @@ class Pipeline:
 
     async def run_step(self, step: str) -> None:
         """Run one step; a step ending in "~" ingests its files in reverse order (e.g. SYSTEM before SECURITY)."""
+        await self._ensure_project()
         reverse = step.endswith("~")
         step = step.rstrip("~")
         if step == "backupkey":

@@ -129,6 +129,8 @@ projects/cli/
 projects/alerting/
 projects/housekeeping/
 projects/agents/
+projects/archive_worker/
+projects/folder_watcher/
 libs/common/
 libs/file_enrichment_modules/
 libs/chromium/

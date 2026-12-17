@@ -101,6 +101,14 @@ def test_setup_instruments_app_and_clients_once(providers, exporter, instrument_
     assert "healthz" in kwargs["excluded_urls"]
 
 
+def test_setup_without_databases_leaves_the_database_drivers_alone(providers, exporter, instrument_calls, monkeypatch):
+    monkeypatch.setenv("NEMESIS_MONITORING", "enabled")
+    tracing.setup_tracing(FastAPI(), "svc", databases=False)
+    assert "opentelemetry.instrumentation.asyncpg.AsyncPGInstrumentor" not in instrument_calls
+    assert "opentelemetry.instrumentation.psycopg.PsycopgInstrumentor" not in instrument_calls
+    assert "opentelemetry.instrumentation.urllib3.URLLib3Instrumentor" in instrument_calls
+
+
 def test_setup_skips_libraries_already_instrumented(providers, exporter, instrument_calls, monkeypatch):
     """The Dapr workflow SDK instruments sync gRPC itself; instrumenting again would only log a warning."""
     monkeypatch.setenv("NEMESIS_MONITORING", "enabled")
@@ -115,3 +123,15 @@ def test_get_tracer_before_setup_is_safe(monkeypatch):
     monkeypatch.setattr(tracing, "_tracer", None)
     with tracing.get_tracer().start_as_current_span("x") as span:
         assert not span.is_recording()
+
+
+def test_setup_skips_httpx_when_it_is_not_installed(providers, exporter, instrument_calls, monkeypatch):
+    """The archive worker ships no httpx: its instrumentor would only log an error at start."""
+    monkeypatch.setenv("NEMESIS_MONITORING", "enabled")
+    real_find_spec = tracing.importlib.util.find_spec
+    monkeypatch.setattr(
+        tracing.importlib.util, "find_spec", lambda name, *a: None if name == "httpx" else real_find_spec(name, *a)
+    )
+    tracing.setup_tracing(FastAPI(), "svc")
+    assert "opentelemetry.instrumentation.httpx.HTTPXClientInstrumentor" not in instrument_calls
+    assert "opentelemetry.instrumentation.urllib3.URLLib3Instrumentor" in instrument_calls

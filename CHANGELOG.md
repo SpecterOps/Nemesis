@@ -88,6 +88,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - UI for agent batches ([docs](docs/agents.md#batches)): **Run agent on...** from the picked rows of the Files and Findings lists and from a source's report previews a batch (counts, worst-case tokens and price) before starting it, and a batch page (reached from Agent Runs) shows progress, failures and cancel
 - The bundled LiteLLM can chain to another LiteLLM: `[llm] litellm_config`, `upstream_litellm_api_base` and the `upstream_litellm_api_key` secret (`LITELLM_CONFIG_FILE`, `UPSTREAM_LITELLM_API_BASE`, `UPSTREAM_LITELLM_API_KEY`), with `infra/litellm/config.upstream.example.yml` as the model list to copy ([docs](docs/agents.md#chaining-to-another-litellm))
 - Each way to submit a container can be turned off: the mounted folder with `[processing] mounted_containers` (`ENABLE_MOUNTED_CONTAINERS`; Helm `mountedContainers.enabled`), uploads to `POST /containers` with `[processing] container_upload_api` (`ENABLE_CONTAINER_UPLOAD_API`; Helm `webApi.env.enableContainerUploadApi`); with both off the Container Upload tab is hidden ([docs](docs/containers.md#turning-container-uploads-off))
+- Archives and disk images are opened by a new `archive-worker` service: no internet, no database or queue access, read-only and non-root, with its own S3 keys, a size-limited scratch and only file-enrichment allowed to schedule its work ([docs](docs/network.md#the-archive-worker)); settings in `nemesis.toml` `[archive]`, `env.example` (`ARCHIVE_*`, `ARCHIVE_WORKER_APP_API_TOKEN`) and Helm `archiveWorker`, with defaults ([docs](docs/enrichment_configuration.md#archive-worker))
+- Helm: archive-worker scales from zero with KEDA on the archive work waiting in PostgreSQL (`autoscaling.archiveWorker`), read as the `nemesis_keda` login (`credentials.kedaDbPassword`, generated)
+- The mounted containers folder is watched by a new `folder-watcher` service (one instance; no database, object store or internet access), which submits each file to file-enrichment as an import: `[processing] cleanup_mounted_containers` and `mounted_container_settle_seconds` (`CLEANUP_CONTAINERS_AFTER_PROCESSING`, `MOUNTED_CONTAINER_SETTLE_SECONDS`), `FOLDER_WATCHER_APP_API_TOKEN` (Helm `folderWatcher`, `credentials.folderWatcherAppApiToken`) ([docs](docs/containers.md#large-containers), [isolation](docs/network.md#the-folder-watcher))
+- Archive import settings: `[archive] import_max_seconds`, `import_batches_per_run`, `listing_timeout_seconds` and `stored_max_extracted_bytes` (`ARCHIVE_IMPORT_MAX_SECONDS`, `ARCHIVE_IMPORT_BATCHES_PER_RUN`, `ARCHIVE_LISTING_TIMEOUT_SECONDS`, `STORED_ARCHIVE_MAX_EXTRACTED_BYTES`; Helm `fileEnrichment.env`) ([docs](docs/enrichment_configuration.md#archive-worker))
 
 ### Changed
 
@@ -154,6 +158,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `nemesis start` and `nemesis-ctl.sh start` add the generated secrets an existing `.env` lacks instead of failing: they append only missing names with fresh random values, never change a line or a key that is present, and skip a secret set in `nemesis.toml`'s `[secrets]`
 - `LITELLM_API_URL` is `[llm] litellm_url` in `nemesis.toml` and `LITELLM_API_KEY` is `[secrets] litellm_api_key` (optional): a LiteLLM you don't run, used with one key ([docs](docs/agents.md#a-litellm-you-dont-run))
 - Decided MCP actions keep their record but lose their content (arguments, summary, note, result, error) `DEFAULT_EXPIRATION_DAYS` after the decision; the MCP Actions page, `/api/mcp-actions` (`content_expired_at`) and `get_action` say the details expired ([docs](docs/mcp.md#approving-and-rejecting))
+- BREAKING: containers are extracted by the archive worker, coordinated by file-enrichment: `GET /containers/{id}/status` always returns `current_file` as null and now returns `error`; a mounted container's path is its path relative to the folder (`/<relative path>`); every file dropped into the mounted folder is imported whatever its name (configs, hidden files and partial downloads aside) and the worker decides by content: one that is no archive or disk image moves to `failed/<project id>/` instead of staying in the folder, and `POST /containers` answers 422 for it; a closed project's file moves to `failed/<project id>/`, deleted with the project ([docs](docs/containers.md#large-containers))
+- Extraction skips empty archive members and refuses symbolic links in ZIPs; `container_contents` is no longer offered for bulk enrichment runs (use **Extract/Process Container Contents** on the file page)
+- **Extract/Process Container Contents**: its `extraction_summary` report also counts the files not extracted by reason and lists at most 500 extracted paths; asking again while the file's extraction runs returns that extraction; a failed or timed-out extraction leaves no report, so the button offers it again ([docs](docs/containers.md#regular-containers))
+- BREAKING: a file extracted from a container keeps the container's path, then `!/`, then its path inside it (`C:/collect.zip!/Users/bob/notes.txt`; nested `outer.zip!/inner.7z!/file.txt`) instead of joining the container's folder, so two archives in one folder no longer mix; modules and file links that read the drive, user or host path from the start of a path don't apply inside containers ([docs](docs/containers.md#paths-of-extracted-files))
+- File Browser: a container's extracted files are browsed inside it (an archive row or entry, **Browse contents**, archive breadcrumbs and notice); the browser's address keeps the folder shown, and Container Upload shows each container's path (`container_processing.container_path`) and links its files ([docs](docs/containers.md#browsing-a-containers-files))
+- MCP `read_file`'s ZIP listing and reads run on the archive worker, and `MCP_MAX_ZIP_BYTES` now sets the archive worker's limit; its errors still give the sizes and limits that apply and what to do next ([docs](docs/mcp.md#zip-members))
 
 ### Removed
 
@@ -162,6 +172,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Default `n:n` login, shipped TLS key and default passwords
 - `tools/tests` scripts, `/llm_enrichments` route, `file_enriched` topic, unused env vars, unrouted Agents and Titus pages
 - The old external `/mcp` endpoint and `tools/mcp_bridge.py` (replaced by the MCP server at `/api/mcp`)
+- `GET /system/container-monitor/status`
 - `CHATBOT_DB_PASSWORD`, the `chatbot_readonly` database role and genai-toolbox: the chatbot's data tools run in the agents service as the asking user
 - Self-declared username and free-text project prompt in the UI
 - HTTP basic auth at the proxy, with `BASIC_AUTH_USERS` and Helm's `credentials.basicAuthUsers`
@@ -177,6 +188,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Submitting DPAPI credential material (API, web interface, MCP) failed with a 500 (the project id was not sent as JSON)
+- A Chromium Local State whose path names no user (one inside a container) added another state key row each time it was processed again; such a profile's keys are now kept by its file's path
+- A file link with a placeholder (Chrome's `<WINDOWS_SECURITY_IDENTIFIER>` masterkey) stayed **Needs Collection** when the file it names was listed at the same time
+- File Browser: with row-level security every folder read all of the source's listings (seconds per folder at a million files), and a folder with thousands of sub-folders or containers timed out; a folder now reads only its own rows from an index (`file_listings.parent_path`)
+- File Browser: a slow query kept running in PostgreSQL after the request gave up; its queries are now read-only and cancelled after 30 seconds, answered with a 504 that the page shows
 - A credential the credential analyzer found could be alerted a second time when its file was enriched again; its finding is now marked as alerted when it is created, and its triage alerts it
 - A finding an agent had already been run on by hand, in a rerun or in a batch was triggered again; a run of any kind now keeps the agent's finding trigger from starting another
 - The built-in agents asked for a temperature of 0.2 or 0.3, which current Claude models refuse (a 400: only their default is accepted); they now send none, and a definition sets one only for a model that takes it
@@ -222,6 +238,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Debug ports bind to localhost; `.env` stays out of the frontend; SVG previews open as text
 - Every API route requires a signed-in user and a permission; Hasura no longer serves unauthenticated requests
 - Project access is enforced in the database (row-level security) for the API and by the same rule in Hasura
+- The API's database role reads container imports (`container_processing`) only: file-enrichment alone writes them
 - The alerting service logs in to the database as `nemesis_alerting` (`NEMESIS_ALERTING_DB_PASSWORD`, generated), which may only read what an alert says, of projects whose alerts are on; it no longer holds the Hasura admin secret or the database owner's password
 - No service holds the Hasura admin secret any more: only Hasura has it; LLM triage reads and writes the database directly
 - Stored files are encrypted with a key per project (S3 SSE-C), kept wrapped by `NEMESIS_SECRETS_KEY` and destroyed when the project's data is deleted; an external object store must support SSE-C
@@ -254,6 +271,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Documentation: a guide to using another LiteLLM as the model provider ([docs](docs/llm_upstream.md)), with `infra/litellm/README.md`
 - Commit and push hooks refuse an added line that looks like an API key (`sk-...`) or holds a string of a local denylist kept inside `.git`; `tools/check-secret-denylist.sh --history` scans every commit
 - XML parsing rules for contributors ([.agents/xml-parsing.md](.agents/xml-parsing.md)); `msoffcrypto-tool` 6.1.2
+- archive-worker's image is built in CI and by the k3d/k3s scripts; tests check its isolation in Compose and Helm
+- folder-watcher's image is built in CI and by the k3d/k3s scripts, and is in dependabot's projects; tests check its isolation, its Dapr access (file-enrichment's `/imports` routes only) and that every service invocation in the code is allowed and every allowed one is called
+- A database-backed test checks that the File Browser's lookups stay index conditions under row-level security (`NEMESIS_TEST_POSTGRES_URL`, `NEMESIS_TEST_POSTGRES_API_URL`)
 
 ## [2.2.3]
 

@@ -27,7 +27,10 @@ spec:
   # Service invocation of file-enrichment is refused unless the caller's certificate (Sentry, mTLS) names one of these
   # app IDs (k8s/helm/nemesis/templates/_helpers.tpl nemesis.daprInvokeCallers lists the same). Workflow and
   # actor calls are not affected. A caller listed with operations may call only those routes (other services fetch
-  # object keys from web-api; housekeeping asks each service to drop an expunged project's data).
+  # object keys from web-api; housekeeping asks each service to drop an expunged project's data). folder-watcher may
+  # call the import routes alone: POST /imports, GET /imports/{id} and GET /imports/project-state/{id}. Dapr matches an
+  # operation's name as a path prefix (a rule for /imports also covers /imports/...), and the first rule on a path
+  # ends the search, so one rule with both verbs covers the three; a separate /imports/* rule would never be reached.
   accessControl:
     defaultAction: deny
     trustDomain: public
@@ -43,6 +46,14 @@ spec:
         operations:
           - name: /internal/projects/expunge
             httpVerb: ["POST"]
+            action: allow
+      - appId: folder-watcher
+        defaultAction: deny
+        trustDomain: public
+        namespace: default
+        operations:
+          - name: /imports
+            httpVerb: ["GET", "POST"]
             action: allow
   # Workflow activities and timers are driven in the sidecar instead of through scheduler reminders.
   # Don't set scheduler-enforced limits (globalMaxConcurrent*, workflowConcurrencyLimits, activityConcurrencyLimits):

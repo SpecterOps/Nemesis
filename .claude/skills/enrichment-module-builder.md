@@ -34,7 +34,7 @@ Use these 8 modules as implementation references - they cover all major patterns
 | `chromium_cookies` | Magic + YARA + filename | Database + DPAPI |
 | `gitcredentials` | Filename + plaintext | Simple text parsing |
 | `group_policy_preferences` | YARA + plaintext | XML + crypto |
-| `container` | is_container() | Archive handling |
+| `lnk` | Magic | Binary parsing (Windows shortcuts) |
 | `keytab` | Extension OR YARA | Binary struct parsing |
 | `office_doc` | Extension OR magic | Multi-format handling |
 

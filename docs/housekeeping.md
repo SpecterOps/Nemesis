@@ -39,7 +39,7 @@ Housekeeping deletes a claimed project in steps, one project at a time (a databa
 | `rows` | The project's rows are deleted from every table that holds project data. |
 | `objects` | Everything under the project's prefix in the object store is deleted, until two listings a minute apart find nothing. |
 | `key` | The project's object key is destroyed (below). |
-| `scratch` | Each service deletes the project's temporary files (`/tmp/nemesis/<project id>/`), and web-api the project's processed containers in the mounted-containers folder. titus-scanner and dotnet-service delete a job's files when it ends and all of theirs when they start. |
+| `scratch` | Each service deletes the project's temporary files (`/tmp/nemesis/<project id>/`), and folder-watcher the project's processed containers and claims in the mounted-containers folder. titus-scanner and dotnet-service delete a job's files when it ends and all of theirs when they start. |
 | `verify` | Every table and every other store (objects, workflow state, queues, scratch files) is checked for anything of the project. |
 
 Every step can be run again safely. A step that can't finish stops the run, and the next run resumes at that step; `project_expunge_runs` keeps the step reached, the number of attempts and, for a failed run, only the kind of error. A stage is recorded as finished (`verified_at`) only when the last step finds nothing of the project anywhere. An expunge that has failed 12 runs, or is a day past due (whether or not it has started), is logged as an error with the project's id and shown to holders of `system:Read` in a banner in the web interface (`GET /api/system/project-expunges`). No alert is sent out.

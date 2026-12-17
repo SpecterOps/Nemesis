@@ -270,10 +270,17 @@ class StorageS3:
             await _run(_close_response, response)
 
     async def get_object_stats(self, object_name: UUID, *, project_id: UUID):
-        """Get stats about the object."""
+        """Get stats about the object. A missing object (or project key) raises without being logged: callers such as
+        the archive worker's progress records ask for objects that may not exist yet."""
         try:
             name, ssec = await self._object(project_id, object_name)
             return await _run(functools.partial(self.minio_client.stat_object, self.bucket_name, name, ssec=ssec))
+        except NoObjectKeyError:
+            raise
+        except S3Error as e:
+            if e.code not in ("NoSuchKey", "NoSuchBucket"):
+                logger.exception("Error pulling object stats", object_name=object_name)
+            raise
         except Exception:
             logger.exception("Error pulling object stats", object_name=object_name)
             raise
@@ -329,9 +336,9 @@ class StorageS3:
             logger.exception(bucket_name=self.bucket_name)
             raise
 
-    async def upload_file(self, file_path: str, *, project_id: UUID) -> UUID:
-        """Store the file at `file_path` under a new ID."""
-        file_uuid = uuid.uuid4()
+    async def upload_file(self, file_path: str, *, project_id: UUID, object_id: UUID | None = None) -> UUID:
+        """Store the file at `file_path` under a new ID, or under OBJECT_ID (see upload)."""
+        file_uuid = uuid.uuid4() if object_id is None else require_uuid(object_id)
         name, ssec = await self._object(project_id, file_uuid, write=True)
         await _run(self._upload_file, file_path, name, ssec)
         return file_uuid
@@ -350,9 +357,15 @@ class StorageS3:
             logger.exception(bucket_name=self.bucket_name)
             raise
 
-    async def upload(self, data: bytes, *, project_id: UUID) -> UUID:
-        """Store `data` under a new ID."""
-        file_uuid = uuid.uuid4()
+    async def upload(self, data: bytes, *, project_id: UUID, object_id: UUID | None = None) -> UUID:
+        """Store `data` under a new ID, or under OBJECT_ID: an ID the caller derived (a worker's staged slot,
+        common.worker_contracts.identity), so a retry writes the same object again.
+
+        Writing an ID again replaces the object whole: S3 makes a PUT, and a multipart upload once it completes,
+        visible all at once, so a reader sees the earlier version or the new one and never a mix. An upload cut off
+        part way leaves the earlier version in place (and an unfinished multipart upload that the store expires).
+        """
+        file_uuid = uuid.uuid4() if object_id is None else require_uuid(object_id)
         name, ssec = await self._object(project_id, file_uuid, write=True)
         await _run(self._upload, data, name, ssec)
         return file_uuid

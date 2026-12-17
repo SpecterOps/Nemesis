@@ -175,7 +175,7 @@ Options:
 | Dapr control plane | Standalone scheduler (also serves actor placement) | Helm-installed Dapr (scheduler serves placement) |
 | Secrets | `.env` file + `secretstores.local.env` | K8s Secrets (env and a mounted `secrets.json`) + `secretstores.local.file`; no pod reads the Kubernetes API for secrets |
 | Reverse proxy | Traefik container with file-provider routes (infra/traefik/config/routes.yml) | Traefik with IngressRoute CRDs |
-| Autoscaling | Manual `docker compose up --scale` | KEDA ScaledObjects on RabbitMQ queue depth |
+| Autoscaling | Manual `docker compose up --scale` | KEDA ScaledObjects on RabbitMQ queue depth (archive-worker: on PostgreSQL, from zero) |
 | Connection pooling | Per-service pools only | PgBouncer (transaction mode) between services and PostgreSQL |
 | Service discovery | Docker DNS | K8s Service DNS |
 
@@ -185,7 +185,7 @@ Both `setup-cluster-k3d.sh` and `setup-cluster-k3s.sh` install the same Helm com
 
 - **Traefik** (Helm chart v43.0.0, Traefik v3.8.0) — reverse proxy with TLS termination
 - **Dapr** (Helm chart v1.19.3) — sidecar injection, pub/sub, workflows, secrets
-- **KEDA** (Helm chart v2.21.1) — event-driven autoscaling from RabbitMQ queue depth
+- **KEDA** (Helm chart v2.21.1) — event-driven autoscaling from RabbitMQ queue depth (and PostgreSQL for archive-worker)
 
 All versions are pinned for reproducibility.
 
@@ -219,8 +219,18 @@ KEDA monitors RabbitMQ queue depth and CPU utilization to scale services automat
 | titus-scanner | Queue: `titus-titus_input` | 10 messages | 1 | 5 | 60s |
 | dotnet-service | Queue: `dotnet-dotnet_input` | 5 messages | 1 | 3 | 60s |
 | gotenberg | CPU utilization | 70% | 1 | 3 | 120s |
+| archive-worker | PostgreSQL: `SELECT public.archive_worker_demand()` | 1 | 0 | 3 | 600s |
 
 All thresholds are configurable in `values.yaml` under `autoscaling`.
+
+archive-worker scales to zero when no archive work is waiting (`autoscaling.archiveWorker`). KEDA runs the
+`public.archive_worker_demand()` function every `pollingInterval` seconds: it returns the archive work waiting for a
+worker (an integer; 0 means none), and KEDA runs `ceil(demand / targetDemand)` replicas, at least one while demand is
+above 0. The last replica goes after `cooldownPeriod` seconds without demand (10 minutes by default), and replicas
+are removed no faster than `scaleDownStabilization` allows. KEDA connects to PostgreSQL directly (not through
+PgBouncer, whose transaction pooling breaks KEDA's prepared statements) as `nemesis_keda`, a login that may only
+connect and execute that function (`files/05-keda-role.sh`; its password `credentials.kedaDbPassword` is generated
+when empty). With `autoscaling.archiveWorker.enabled: false` it runs `archiveWorker.replicas` replicas.
 
 !!! tip
     Queue names are created by Dapr as `{consumerID}-{topic}`. Verify actual queue names in the RabbitMQ management UI after first deployment and update `values.yaml` if they differ. Gotenberg uses CPU-based scaling (not queue-based) since it receives synchronous HTTP requests rather than consuming from a queue.
@@ -246,7 +256,11 @@ servers listen on loopback only. Each app has its own S3 keys in its environment
 bucket ([Object store identities](network.md#object-store-identities)). The parser pods (file-enrichment, document-conversion, titus-scanner, dotnet-service) may only
 open connections inside the namespace, to the Dapr control plane and to DNS; Gotenberg only to DNS, its sidecar's
 Dapr control plane ports (sentry 50001, operator 6500, scheduler 50006: `networkPolicies.daprControlPlane.ports`)
-and the trace collector. The matrix is in the template; settings are under `networkPolicies`
+and the trace collector. archive-worker (it opens attacker-supplied archives) only to DNS, the Dapr control plane,
+PgBouncer, the object store, the sidecars it talks to and the trace collector, whatever `networkPolicies.egress`
+says ([The archive worker](network.md#the-archive-worker)). folder-watcher (with `mountedContainers.enabled`) only to DNS, the Dapr control plane, file-enrichment's
+sidecar and the trace collector ([The folder watcher](network.md#the-folder-watcher)). KEDA reaches PostgreSQL (5432) for archive-worker's
+scaler. The matrix is in the template; settings are under `networkPolicies`
 in `values.yaml` (`enabled`, the Traefik namespace, `extraIngressFrom`, `egress.extraCidrs`,
 `egress.extraRules` per app).
 
@@ -386,6 +400,8 @@ All configuration is in `k8s/helm/nemesis/values.yaml`. Key sections:
 | `nemesis.*` | URL, log level, retention defaults |
 | `autoscaling.*` | KEDA scaling thresholds and limits |
 | `fileEnrichment.*` | File enrichment replicas, resources, env vars |
+| `archiveWorker.*` | Archive worker: slots, scratch size (`scratchMb`), resources, env vars (see [Enrichment Configuration](enrichment_configuration.md#archive-worker)) |
+| `mountedContainers.*`, `folderWatcher.*` | The mounted containers folder (its PVC, `cleanupAfterProcessing`) and folder-watcher, which imports its files: one replica, settle and scan intervals, resources (see [Containers](containers.md#large-containers)) |
 | `postgres.*` | Database image, storage, max connections |
 | `pgbouncer.*` | Connection pooling image, pool size, max client connections |
 | `rabbitmq.*` | Message queue image, storage |

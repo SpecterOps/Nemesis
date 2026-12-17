@@ -18,3 +18,27 @@ scopes:
   - {{ .Values.housekeeping.dapr.appId }}
 spec:
   rules: []
+---
+{{/*
+archive-worker's policy (Compose: infra/dapr/components/workflow_access_archive_worker.yaml). The worker hosts no
+workflows; it runs the archive activities file-enrichment's workflows schedule across apps
+(libs/common/common/worker_contracts/identity.py). Only file-enrichment may schedule them, and only these, by exact
+name; nothing else is allowed. The results the worker's sidecar sends back are not checked against
+file-enrichment's own policy (above).
+*/}}
+apiVersion: dapr.io/v1alpha1
+kind: WorkflowAccessPolicy
+metadata:
+  name: archive-worker-activities
+  namespace: {{ include "nemesis.namespace" . }}
+  labels:
+    {{- include "nemesis.labels" . | nindent 4 }}
+scopes:
+  - {{ .Values.archiveWorker.dapr.appId }}
+spec:
+  rules:
+    - callers:
+        - appID: {{ .Values.fileEnrichment.dapr.appId }}
+      activities:
+        - name: worker_extract_archive_batch
+        - name: worker_list_archive

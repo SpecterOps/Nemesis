@@ -11,6 +11,7 @@ becomes TIMEOUT, and its on_timeout hook runs, only while it is still RUNNING.
 
     sweeper = WorkflowTimeoutSweeper("file_enrichment", pool, workflow_client, max_execution_time=300)
     app.state.workflow_timeout_sweeper = sweeper                  # in the lifespan
+    app.state.extra_timeout_sweepers = [other]                    # optional: more rules on the same trigger
     task = asyncio.create_task(register_timeout_job(dapr_client))
     ...
     app.include_router(timeout_job_router)
@@ -18,7 +19,7 @@ becomes TIMEOUT, and its on_timeout hook runs, only while it is still RUNNING.
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, Protocol
 
 import asyncpg
 import grpc
@@ -36,6 +37,15 @@ TIMEOUT_JOB_NAME = "workflow-timeouts"
 TIMEOUT_JOB_SCHEDULE = "@every 30s"
 # Waits between attempts to register the job while the Scheduler can't be reached
 REGISTER_RETRY_SECONDS = (1.0, 2.0, 5.0, 10.0, 30.0)
+
+
+class Sweeper(Protocol):
+    """A rule the timeout job applies: ends what is overdue under it, returns how many it ended. Workflows that run
+    under another bound than MAX_WORKFLOW_EXECUTION_TIME and are not tracked in the workflows table (file-enrichment's
+    archive imports, with their own deadline) bring their own sweeper (app.state.extra_timeout_sweepers)."""
+
+    async def sweep(self) -> int: ...
+
 
 # Called with the instance ID of each workflow this sweep marked TIMEOUT (once per workflow, across replicas)
 OnTimeout = Callable[[str], Awaitable[None]]
@@ -208,13 +218,16 @@ timeout_job_router = APIRouter(include_in_schema=False)
 
 @timeout_job_router.post(f"/job/{TIMEOUT_JOB_NAME}")
 async def run_timeout_job(request: Request) -> Response:
-    """The Scheduler's trigger (through the sidecar). Any status but 200 or 404 counts as a failed trigger."""
-    sweeper: WorkflowTimeoutSweeper | None = getattr(request.app.state, "workflow_timeout_sweeper", None)
+    """The Scheduler's trigger (through the sidecar). Any status but 200 or 404 counts as a failed trigger. Every
+    sweeper runs, even after one failed: they are independent rules."""
+    sweeper: Sweeper | None = getattr(request.app.state, "workflow_timeout_sweeper", None)
     if sweeper is None:
         return Response(status_code=503)
-    try:
-        await sweeper.sweep()
-    except Exception:
-        logger.exception(message="Workflow timeout sweep failed")
-        return Response(status_code=500)
-    return Response(status_code=200)
+    failed = False
+    for each in [sweeper, *getattr(request.app.state, "extra_timeout_sweepers", [])]:
+        try:
+            await each.sweep()
+        except Exception:
+            logger.exception(message="Workflow timeout sweep failed", sweeper=type(each).__name__)
+            failed = True
+    return Response(status_code=500 if failed else 200)

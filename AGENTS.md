@@ -191,6 +191,8 @@ docker compose logs -f web-api
 projects/           # Microservices
 ├── web_api/        # FastAPI REST gateway (port 8000)
 ├── file_enrichment/# File analysis orchestration with Dapr workflows
+├── archive_worker/ # Isolated archive/disk image extraction (Dapr activities for file_enrichment)
+├── folder_watcher/ # Imports the containers dropped into the mounted folder (via file_enrichment)
 ├── document_conversion/ # Text extraction, PDF conversion
 ├── cli/            # Command-line file submission tool
 ├── frontend/       # React web UI

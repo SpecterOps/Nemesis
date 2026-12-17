@@ -45,8 +45,7 @@ async def publish_enriched_file(ctx: WorkflowActivityContext, activity_input: st
                 data_content_type="application/json",
             )
 
-        # if this originated from a container, publish a message for the web_api to track for
-        #   large container processing
+        # A container's child: counted toward its import's progress
         if file_enriched.originating_container_id and (file_enriched.originating_container_id != uuid.UUID(int=0)):
             await publish_workflow_completion(ctx.workflow_id)
 

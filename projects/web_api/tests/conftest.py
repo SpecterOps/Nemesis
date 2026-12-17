@@ -140,16 +140,3 @@ def client(test_client, monkeypatch):
     monkeypatch.setattr(main, "connections_for", lambda principal: [])
     with signed_in_as(ADMIN):
         yield test_client
-
-
-@pytest.fixture(autouse=True)
-def scratch_root(tmp_path, monkeypatch):
-    """Container members are written to the project's scratch directory: here under tmp_path, not /tmp/nemesis."""
-    from common.scratch import project_scratch_dir
-    from web_api import large_containers
-
-    root = tmp_path / "scratch"
-    monkeypatch.setattr(
-        large_containers, "project_scratch_dir", lambda project_id: project_scratch_dir(project_id, root)
-    )
-    return root

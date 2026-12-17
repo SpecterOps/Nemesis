@@ -1,0 +1,152 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="868" viewBox="0 0 1280 868" role="img" aria-labelledby="title description">
+  <title id="title">Nemesis ingestion and enrichment</title>
+  <desc id="description">File uploads and collectors enter on the left. Container imports extract files and join the same new_file queue. Enrichment services are on the right. The bottom panels list what is stored in SeaweedFS and PostgreSQL.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 10 5 0 10z" fill="#52677e"/>
+    </marker>
+    <style>
+      text { font-family: system-ui, sans-serif; fill: #172c44; }
+      .title { font-size: 29px; font-weight: 700; }
+      .heading { font-size: 18px; font-weight: 700; }
+      .heading.mono { font-size: 17px; }
+      .area { font-size: 15px; font-weight: 700; letter-spacing: 1.4px; }
+      .body { font-size: 15px; }
+      .label { font-size: 14px; fill: #39536c; }
+      .mono { font-family: ui-monospace, monospace; }
+      .input { fill: #eaf5ff; stroke: #8bb5d8; }
+      .process { fill: #e9f7f4; stroke: #80b8ad; }
+      .queue { fill: #fff4da; stroke: #d9aa55; }
+      .storage { fill: #f0ecfb; stroke: #b3a3d5; }
+      .flow { fill: none; stroke: #52677e; stroke-width: 1.8; marker-end: url(#arrow); }
+      .return { stroke-dasharray: 5 4; }
+    </style>
+  </defs>
+
+  <rect width="1280" height="868" rx="16" fill="#f8fafc"/>
+  <text class="title" x="36" y="48">Nemesis ingestion and enrichment</text>
+  <g class="area">
+    <text x="36" y="84">INGESTION</text>
+    <text x="582" y="84">EVENT QUEUE</text>
+    <text x="770" y="84">ENRICHMENT SERVICES</text>
+  </g>
+
+  <g>
+    <rect class="input" x="36" y="104" width="230" height="253" rx="10"/>
+    <text class="heading" x="52" y="133">File uploads</text>
+    <text class="body" x="52" y="161">Web UI file or folder upload</text>
+    <text class="body" x="52" y="186">CLI submit · files or folders</text>
+    <text class="body" x="52" y="211">CLI monitor · new files</text>
+    <text class="body" x="52" y="236">Custom API clients</text>
+    <path d="M52 249H250" stroke="#a9c5dc"/>
+    <text class="label" x="52" y="272">Automated connectors</text>
+    <text class="body" x="52" y="296">Mythic · Cobalt Strike</text>
+    <text class="body" x="52" y="319">Outflank C2 · Velociraptor</text>
+
+    <rect class="input" x="301" y="149" width="244" height="112" rx="10"/>
+    <text class="heading mono" x="317" y="178">POST /api/files</text>
+    <text class="body" x="317" y="204">web-api saves bytes to S3,</text>
+    <text class="body" x="317" y="226">then publishes the object ID</text>
+    <text class="body" x="317" y="247">and submission metadata.</text>
+    <path class="flow" d="M266 205H301"/>
+    <path class="flow" d="M545 205H582"/>
+  </g>
+
+  <g>
+    <rect class="queue" x="582" y="149" width="146" height="112" rx="10"/>
+    <text class="heading mono" x="598" y="178">new_file</text>
+    <text class="body" x="598" y="204">Dapr pub/sub</text>
+    <text class="body" x="598" y="226">over RabbitMQ</text>
+    <path class="flow" d="M728 205H770"/>
+
+    <rect class="process" x="770" y="104" width="474" height="135" rx="10"/>
+    <text class="heading mono" x="786" y="133">file-enrichment</text>
+    <text class="body" x="786" y="159">Saves top-level submission metadata to PostgreSQL.</text>
+    <text class="body" x="786" y="181">Dapr workflow reads S3 bytes, hashes and identifies</text>
+    <text class="body" x="786" y="203">files, then runs applicable modules, file linking,</text>
+    <text class="body" x="786" y="225">and plaintext indexing.</text>
+
+    <path class="flow" d="M1007 239V252H884V265"/>
+    <path class="flow" d="M1007 252H1129V265"/>
+    <path class="flow" d="M1007 252V343H884V356"/>
+    <rect class="process" x="770" y="265" width="229" height="75" rx="10"/>
+    <text class="heading mono" x="786" y="293">document-conversion</text>
+    <text class="body" x="786" y="319">Text, strings and PDFs</text>
+
+    <rect class="process" x="1015" y="265" width="229" height="75" rx="10"/>
+    <text class="heading mono" x="1031" y="293">titus-scanner</text>
+    <text class="body" x="1031" y="319">Secret scanning</text>
+
+    <rect class="process" x="770" y="356" width="229" height="75" rx="10"/>
+    <text class="heading mono" x="786" y="384">dotnet-service</text>
+    <text class="body" x="786" y="410">.NET assembly analysis</text>
+
+    <rect class="process" x="1015" y="356" width="229" height="75" rx="10"/>
+    <text class="heading mono" x="1031" y="384">decompiler-service</text>
+    <text class="body" x="1031" y="410">On-demand decompilation</text>
+  </g>
+
+  <g>
+    <rect class="input" x="36" y="375" width="230" height="65" rx="10"/>
+    <text class="heading" x="52" y="400">Container upload</text>
+    <text class="label" x="52" y="423">CLI submit --container or API</text>
+    <rect class="input" x="36" y="451" width="230" height="65" rx="10"/>
+    <text class="heading" x="52" y="476">Mounted folder</text>
+    <text class="label" x="52" y="499">folder-watcher claims on disk</text>
+    <rect class="input" x="36" y="527" width="230" height="65" rx="10"/>
+    <text class="heading" x="52" y="552">Stored archive</text>
+    <text class="label" x="52" y="575">File viewer or enrichment API</text>
+    <path class="flow" d="M266 408H301"/>
+    <path class="flow" d="M266 484H301"/>
+    <path class="flow" d="M266 560H301"/>
+
+    <rect class="process" x="301" y="375" width="244" height="217" rx="10"/>
+    <text class="heading" x="317" y="404">Archive import</text>
+    <text class="body mono" x="317" y="429">POST /api/containers</text>
+    <text class="body" x="317" y="451">uses a temporary S3 object.</text>
+    <text class="body" x="317" y="476">Mounted drops use disk.</text>
+    <text class="body" x="317" y="499">Stored archives reuse S3.</text>
+    <path d="M317 513H529" stroke="#a8ccc4"/>
+    <text class="body" x="317" y="537">file-enrichment tracks</text>
+    <text class="body" x="317" y="559">imports in PostgreSQL and</text>
+    <text class="body" x="317" y="581">publishes member events.</text>
+
+    <path class="flow" d="M545 405H655V261"/>
+    <text class="label" x="666" y="375">One event</text>
+    <text class="label" x="666" y="394">per member</text>
+    <path class="flow" d="M545 479H770"/>
+    <text class="label" x="582" y="469">Dapr extraction activity</text>
+    <path class="flow return" d="M770 520H545"/>
+    <text class="label" x="582" y="545">Member IDs and details</text>
+
+    <rect class="process" x="770" y="448" width="474" height="100" rx="10"/>
+    <text class="heading mono" x="786" y="477">archive-worker</text>
+    <text class="body" x="786" y="504">Reads from S3 or the read-only claim, extracts</text>
+    <text class="body" x="786" y="526">accepted members and writes member bytes to S3.</text>
+  </g>
+
+  <g>
+    <rect class="input" x="36" y="612" width="230" height="65" rx="10"/>
+    <text class="heading" x="52" y="637">DPAPI credentials</text>
+    <text class="label" x="52" y="660">Web UI, REST API or MCP</text>
+    <path class="flow" d="M266 645H301"/>
+    <rect class="input" x="301" y="612" width="244" height="65" rx="10"/>
+    <text class="heading" x="317" y="637">web-api</text>
+    <text class="label mono" x="317" y="660">/api/dpapi/credentials</text>
+    <path class="flow" d="M545 645H770"/>
+    <text class="label" x="585" y="635">Dapr service invocation</text>
+    <rect class="process" x="770" y="612" width="474" height="65" rx="10"/>
+    <text class="heading" x="786" y="637">Project-scoped DPAPI processing</text>
+    <text class="body" x="786" y="660">Persists keys and decryption updates in PostgreSQL.</text>
+  </g>
+
+  <text class="area" x="36" y="716">PERSISTENT STORAGE</text>
+  <rect class="storage" x="36" y="732" width="588" height="110" rx="10"/>
+  <text class="heading" x="52" y="761">S3 object storage · SeaweedFS by default</text>
+  <text class="body" x="52" y="787">Original files, extracted members and transform bytes</text>
+  <text class="body mono" x="52" y="813">&lt;project_id&gt;/&lt;object_id&gt;</text>
+  <rect class="storage" x="644" y="732" width="600" height="110" rx="10"/>
+  <text class="heading" x="660" y="761">PostgreSQL</text>
+  <text class="body" x="660" y="787">File metadata, lineage, workflow and import status, plaintext,</text>
+  <text class="body" x="660" y="813">enrichments, findings, transform references and extracted records</text>
+</svg>

@@ -672,7 +672,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/UserResponse"
+                    "$ref": "#/components/schemas/AccountResponse"
                   },
                   "type": "array",
                   "title": "Response List Users Users Get"
@@ -758,7 +758,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/UserResponse"
+                  "$ref": "#/components/schemas/AccountResponse"
                 }
               }
             }
@@ -4292,7 +4292,7 @@
           "files"
         ],
         "summary": "Submit large container file for processing with optional filtering",
-        "description": "...",
+        "description": "Submit an archive (ZIP, 7z, tar) or a disk image. Its files are extracted by the archive worker\n    and each is submitted for enrichment like an uploaded file, with the container's path, `!/`, then its path inside\n    the container as its path (`C:/collect.zip!/Users/bob/notes.txt`; without a path, the file name stands for it). The response comes once extraction has ended; the\n    files' enrichment goes on after it (GET /containers/{container_id}/status follows it). If the connection drops\n    after the upload was accepted, the extraction still runs to its end.\n\n    422: the container could not be read, or is no archive or disk image. 409: the project takes no new data. 503:\n    the import could not be started now (nothing was kept: send it again).",
         "operationId": "submit_container_containers_post",
         "requestBody": {
           "content": {
@@ -5915,7 +5915,7 @@
           "agents"
         ],
         "summary": "Get an agent run",
-        "description": "One run in full (input, output, attempts, usage, error, tool calls); 404 when the caller may not see it. Needs assistants:RunAnalysis or assistants:RunTriage.",
+        "description": "One run in full (input, output, attempts, usage, error, tool calls), with what the caller may do with it now: can_cancel (it is queued or running and they hold its agent's run_permission in its project) and can_rerun (a re-run would start: the agent's run_permission and the permissions its writes need, and the agent is neither disabled nor paused); 404 when the caller may not see it. Needs assistants:RunAnalysis or assistants:RunTriage.",
         "operationId": "get_agent_run_agent_runs__run_id__get",
         "parameters": [
           {
@@ -6200,7 +6200,7 @@
           "agents"
         ],
         "summary": "Get an agent batch",
-        "description": "One batch: its selection, status, runs counted by status and its first failed runs (run id, error kind, error); 404 when the caller may not see it. Needs assistants:RunAnalysis or assistants:RunTriage.",
+        "description": "One batch: its selection, status, runs counted by status, its first failed runs (run id, error kind, error) and can_cancel (it is running or stopped and the caller holds its agent's run_permission in its project); 404 when the caller may not see it. Needs assistants:RunAnalysis or assistants:RunTriage.",
         "operationId": "get_agent_batch_agent_batches__batch_id__get",
         "parameters": [
           {
@@ -6329,28 +6329,8 @@
           "system"
         ],
         "summary": "Get the optional features",
-        "description": "Which optional parts this deployment runs: monitoring (Grafana; --monitoring, Helm's monitoring.enabled) and the LLM services (agents, chatbot, LiteLLM, Phoenix; --llm, Helm's llm.enabled). The web interface hides what isn't there.",
+        "description": "Which optional parts this deployment runs: monitoring (Grafana; --monitoring, Helm's monitoring.enabled) the LLM services (agents, chatbot, LiteLLM, Phoenix; --llm, Helm's llm.enabled) and the two ways to submit a container: the mounted folder (ENABLE_MOUNTED_CONTAINERS, Helm's mountedContainers.enabled) and uploads to POST /containers (ENABLE_CONTAINER_UPLOAD_API, Helm's webApi.env.enableContainerUploadApi). The web interface hides what isn't there.",
         "operationId": "get_features_system_features_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          }
-        }
-      }
-    },
-    "/system/container-monitor/status": {
-      "get": {
-        "tags": [
-          "system"
-        ],
-        "summary": "Container monitor status",
-        "description": "Get the status of the container file monitor",
-        "operationId": "get_container_monitor_status_system_container_monitor_status_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -6474,6 +6454,16 @@
                 "schema": {}
               }
             }
+          },
+          "504": {
+            "description": "A query ran longer than 30 seconds and was cancelled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -6484,7 +6474,7 @@
           "file-browser"
         ],
         "summary": "List one folder level of a source's file listings",
-        "description": "Immediate sub-folders (first page only) and a keyset-paged list of files directly in `path`.",
+        "description": "Immediate sub-folders (first page only) and a keyset-paged list of files directly in `path`. Files extracted from a container have its path, `!/`, then their path inside it, so a container's contents are the folder `<container path>!`: a stored archive's file row gives it as `contents_path` (the folder is then not listed beside it), and an unstored one (an uploaded or mounted container) is a folder with `container: true`. `containers` lists the containers `path` is inside, outermost first.",
         "operationId": "file_browser_children_file_browser_children_get",
         "parameters": [
           {
@@ -6582,6 +6572,16 @@
               }
             }
           },
+          "504": {
+            "description": "A query ran longer than 30 seconds and was cancelled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -6675,6 +6675,16 @@
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          },
+          "504": {
+            "description": "A query ran longer than 30 seconds and was cancelled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
               }
             }
           },
@@ -7340,6 +7350,139 @@
         "title": "AccountProjectResponse",
         "description": "A project an account reaches now."
       },
+      "AccountResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "username": {
+            "type": "string",
+            "title": "Username"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "user",
+              "service"
+            ],
+            "title": "Kind"
+          },
+          "display_name": {
+            "type": "string",
+            "title": "Display Name"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Roles",
+            "description": "The system roles the account holds now, through its own grants and its groups' (sorted names)"
+          },
+          "disabled": {
+            "type": "boolean",
+            "title": "Disabled"
+          },
+          "has_password": {
+            "type": "boolean",
+            "title": "Has Password"
+          },
+          "sso": {
+            "type": "boolean",
+            "title": "Sso"
+          },
+          "sso_pending": {
+            "type": "boolean",
+            "title": "Sso Pending",
+            "description": "Waiting for the person's first single sign-on (it has no other way in)",
+            "default": false
+          },
+          "password_must_change": {
+            "type": "boolean",
+            "title": "Password Must Change",
+            "description": "Holds a password an administrator generated: until its user chooses their own, only GET /auth/me, PUT /auth/password and POST /auth/logout answer (403 password_change_required otherwise)",
+            "default": false
+          },
+          "locked": {
+            "type": "boolean",
+            "title": "Locked"
+          },
+          "last_login_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Login At"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "permissions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Permissions",
+            "description": "The system permissions those roles give now"
+          },
+          "manageable": {
+            "type": "boolean",
+            "title": "Manageable",
+            "description": "Whether you may change, disable, delete it or reset its password: you hold every system permission its system-role grants give or will give (its own and its groups', scheduled ones too)"
+          },
+          "agent_account": {
+            "type": "boolean",
+            "title": "Agent Account",
+            "description": "The service account an agent acts as: it takes no API token"
+          },
+          "token_creatable": {
+            "type": "boolean",
+            "title": "Token Creatable",
+            "description": "Whether you may create an API token for it: a service account no agent acts as, whose system permissions and project access are within yours"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "username",
+          "kind",
+          "display_name",
+          "email",
+          "roles",
+          "disabled",
+          "has_password",
+          "sso",
+          "locked",
+          "last_login_at",
+          "created_at",
+          "permissions",
+          "manageable",
+          "agent_account",
+          "token_creatable"
+        ],
+        "title": "AccountResponse",
+        "description": "An account, with what you may do with it."
+      },
       "ActionListResponse": {
         "properties": {
           "actions": {
@@ -7607,6 +7750,10 @@
           "can_decide": {
             "type": "boolean",
             "title": "Can Decide"
+          },
+          "can_approve": {
+            "type": "boolean",
+            "title": "Can Approve"
           }
         },
         "type": "object",
@@ -7639,7 +7786,8 @@
           "error",
           "downstream_ref",
           "expires_at",
-          "can_decide"
+          "can_decide",
+          "can_approve"
         ],
         "title": "ActionResponse"
       },
@@ -9206,6 +9354,21 @@
             "title": "Permissions",
             "description": "The system permissions those roles give now"
           },
+          "manageable": {
+            "type": "boolean",
+            "title": "Manageable",
+            "description": "Whether you may change, disable, delete it or reset its password: you hold every system permission its system-role grants give or will give (its own and its groups', scheduled ones too)"
+          },
+          "agent_account": {
+            "type": "boolean",
+            "title": "Agent Account",
+            "description": "The service account an agent acts as: it takes no API token"
+          },
+          "token_creatable": {
+            "type": "boolean",
+            "title": "Token Creatable",
+            "description": "Whether you may create an API token for it: a service account no agent acts as, whose system permissions and project access are within yours"
+          },
           "password": {
             "anyOf": [
               {
@@ -9234,6 +9397,9 @@
           "last_login_at",
           "created_at",
           "permissions",
+          "manageable",
+          "agent_account",
+          "token_creatable",
           "password"
         ],
         "title": "CreatedUserResponse"
@@ -10307,6 +10473,19 @@
             "type": "string",
             "format": "date-time",
             "title": "Created At"
+          },
+          "permissions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Permissions",
+            "description": "The system permissions its system-role grants give or will give (not revoked or ended)"
+          },
+          "manageable": {
+            "type": "boolean",
+            "title": "Manageable",
+            "description": "Whether you may change its members and the identity provider group it follows, and delete it: you hold every one of those permissions"
           }
         },
         "type": "object",
@@ -10316,7 +10495,9 @@
           "description",
           "oidc_group",
           "members",
-          "created_at"
+          "created_at",
+          "permissions",
+          "manageable"
         ],
         "title": "GroupResponse"
       },
@@ -12234,120 +12415,6 @@
         "type": "object",
         "title": "UpdateUserRequest",
         "description": "Only the fields sent are changed. System roles are given and revoked under /system-access."
-      },
-      "UserResponse": {
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "title": "Id"
-          },
-          "username": {
-            "type": "string",
-            "title": "Username"
-          },
-          "kind": {
-            "type": "string",
-            "enum": [
-              "user",
-              "service"
-            ],
-            "title": "Kind"
-          },
-          "display_name": {
-            "type": "string",
-            "title": "Display Name"
-          },
-          "email": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Email"
-          },
-          "roles": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Roles",
-            "description": "The system roles the account holds now, through its own grants and its groups' (sorted names)"
-          },
-          "disabled": {
-            "type": "boolean",
-            "title": "Disabled"
-          },
-          "has_password": {
-            "type": "boolean",
-            "title": "Has Password"
-          },
-          "sso": {
-            "type": "boolean",
-            "title": "Sso"
-          },
-          "sso_pending": {
-            "type": "boolean",
-            "title": "Sso Pending",
-            "description": "Waiting for the person's first single sign-on (it has no other way in)",
-            "default": false
-          },
-          "password_must_change": {
-            "type": "boolean",
-            "title": "Password Must Change",
-            "description": "Holds a password an administrator generated: until its user chooses their own, only GET /auth/me, PUT /auth/password and POST /auth/logout answer (403 password_change_required otherwise)",
-            "default": false
-          },
-          "locked": {
-            "type": "boolean",
-            "title": "Locked"
-          },
-          "last_login_at": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Last Login At"
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Created At"
-          },
-          "permissions": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Permissions",
-            "description": "The system permissions those roles give now"
-          }
-        },
-        "type": "object",
-        "required": [
-          "id",
-          "username",
-          "kind",
-          "display_name",
-          "email",
-          "roles",
-          "disabled",
-          "has_password",
-          "sso",
-          "locked",
-          "last_login_at",
-          "created_at",
-          "permissions"
-        ],
-        "title": "UserResponse"
       },
       "ValidationError": {
         "properties": {

@@ -81,6 +81,16 @@ spec:
               value: {{ .Values.fileEnrichment.env.maxParallelWorkflows | quote }}
             - name: MAX_WORKFLOW_EXECUTION_TIME
               value: {{ .Values.fileEnrichment.env.maxWorkflowExecutionTime | quote }}
+            # Archive imports: how long one may take, the batches its workflow commits before it continues as new, how
+            # long an enrichment waits for an archive's listing, and the most a File Viewer extraction writes
+            - name: ARCHIVE_IMPORT_MAX_SECONDS
+              value: {{ .Values.fileEnrichment.env.archiveImportMaxSeconds | quote }}
+            - name: ARCHIVE_IMPORT_BATCHES_PER_RUN
+              value: {{ .Values.fileEnrichment.env.archiveImportBatchesPerRun | quote }}
+            - name: ARCHIVE_LISTING_TIMEOUT_SECONDS
+              value: {{ .Values.fileEnrichment.env.archiveListingTimeoutSeconds | quote }}
+            - name: STORED_ARCHIVE_MAX_EXTRACTED_BYTES
+              value: {{ .Values.fileEnrichment.env.storedArchiveMaxExtractedBytes | quote }}
             - name: WORKFLOW_RUNTIME_LOG_LEVEL
               value: {{ .Values.fileEnrichment.env.workflowRuntimeLogLevel | quote }}
             - name: WORKFLOW_CLIENT_LOG_LEVEL
