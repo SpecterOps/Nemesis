@@ -26,8 +26,10 @@ export const TURN_POLL_MS = 3000;
  * @property {number} sequence
  * @property {'succeeded' | 'failed'} status
  * @property {string} message what was asked
- * @property {string} reply
+ * @property {string} reply all the text of the turn (kept for older readers)
  * @property {{ id?: string, tool: string, args?: string, ok: boolean | null }[]} tools
+ * @property {({ kind: 'note', text: string } | { kind: 'tool', id?: string, tool: string, args?: string, ok: boolean | null })[]} [steps] the working notes and tool calls, in order
+ * @property {string} [answer] the text after the last tool call
  * @property {string | null} error_code
  * @property {string | null} error
  */

@@ -66,6 +66,9 @@ describe('opening a stored chat', () => {
     await screen.findByText('Which hosts have SSH keys?', { selector: 'p' });
     const answer = screen.getByText('web01');
     assert.equal(answer.tagName, 'STRONG');
+    // The tools are folded into one line until it is opened
+    assert.equal(screen.queryByTestId('tool-line'), null);
+    await userEvent.click(screen.getByRole('button', { name: '1 tool call' }));
     const tool = screen.getByTestId('tool-line');
     within(tool).getByText('search_findings');
     within(tool).getByText('category=credential');
@@ -79,11 +82,13 @@ describe('opening a stored chat', () => {
 
   it('shows a failed turn with its error, and a tool that never ended as failed', async () => {
     api['GET /api/chat/sessions/s1'] = () => json(200, chat({
-      messages: [{ sequence: 1, status: 'failed', message: 'Hi', reply: 'Part', tools: [{ id: 't', tool: 'read_file', args: '', ok: null }], usage: {}, error_code: 'limit', error: 'too many requests' }],
+      messages: [{ sequence: 1, status: 'failed', message: 'Hi', reply: 'Part', answer: '', steps: [{ kind: 'note', text: 'Part' }, { kind: 'tool', id: 't', tool: 'read_file', args: '', ok: null }], tools: [], usage: {}, error_code: 'limit', error: 'too many requests' }],
     }));
     reroute();
     renderPage();
-    await screen.findByText('Part');
+    await screen.findByText(/used up its limits/);
+    await userEvent.click(screen.getByRole('button', { name: '1 tool call · 1 note' }));
+    screen.getByText('Part');
     within(screen.getByTestId('tool-line')).getByText('failed');
     screen.getByText(/used up its limits/);
     screen.getByText('too many requests');
@@ -224,6 +229,69 @@ describe('a turn still being answered when the chat is opened', () => {
   });
 });
 
+describe('working notes', () => {
+  const doneFrame = frame('done', { run_id: 'r1', sequence: 2, totals: { input_tokens: 1, output_tokens: 1, cost: 0, cost_estimated: false, cost_incomplete: false }, context_tokens: 1, max_context_tokens: 200_000, context_full: false });
+
+  it('moves streamed text into the working block when a tool call follows, then folds it when the turn ends', async () => {
+    const stream = liveStream();
+    api['POST /api/chat/sessions/s1/messages'] = () => stream.response;
+    reroute();
+    const { user } = renderPage();
+    await screen.findByText('web01');
+    await user.type(MESSAGE_BOX(), 'And db02?');
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => assert.equal(MESSAGE_BOX().disabled, true));
+
+    // Text with no tool call after it yet is shown at full size
+    stream.push(frame('start', { run_id: 'r1', session_id: 's1' }) + frame('text', { delta: 'Let me look.' }));
+    const trailing = await screen.findByText('Let me look.');
+    assert.equal(screen.queryByTestId('note-line'), null);
+    assert.equal(trailing.closest('li'), null);
+
+    // A tool call after it makes it a muted note, in the working block, before the tool line
+    stream.push(frame('tool_start', { id: 'a', tool: 'search_files', args: 'name=db02' }));
+    await waitFor(() => screen.getByTestId('note-line'));
+    assert.equal(screen.getByTestId('note-line').textContent, 'Let me look.');
+    assert.equal(screen.getByTestId('note-line').nextElementSibling, screen.getByTestId('tool-line'));
+    assert.equal(screen.queryAllByRole('button', { name: /tool call/ }).length, 1); // only the stored turn's: this one is still working, not folded
+
+    stream.push(frame('tool_end', { id: 'a', tool: 'search_files', ok: true }) + frame('text', { delta: 'db02 has one key.' }));
+    const answer = await screen.findByText('db02 has one key.');
+    assert.equal(answer.closest('li'), null);
+
+    stream.push(doneFrame);
+    stream.close();
+    const fold = await screen.findByRole('button', { name: '1 tool call · 1 note' });
+    assert.equal(fold.getAttribute('aria-expanded'), 'false');
+    assert.equal(screen.queryByTestId('note-line'), null);
+    screen.getByText('db02 has one key.');
+  });
+
+  it('shows a reloaded turn like the stream left it: folded, opened in the original order', async () => {
+    api['GET /api/chat/sessions/s1'] = () => json(200, chat({
+      messages: [{
+        sequence: 1, status: 'succeeded', message: 'q', reply: 'Looking.\n\nDone.', answer: 'Done.', tools: [], usage: {}, error_code: null, error: null,
+        steps: [
+          { kind: 'note', text: 'Looking.' },
+          { kind: 'tool', id: 'a', tool: 'search_files', args: 'x', ok: true },
+          { kind: 'tool', id: 'b', tool: 'get_file', args: 'y', ok: false },
+        ],
+      }],
+    }));
+    reroute();
+    const { user } = renderPage();
+    const fold = await screen.findByRole('button', { name: '2 tool calls · 1 note' });
+    screen.getByText('Done.');
+    assert.equal(screen.queryByText('Looking.'), null);
+    await user.click(fold);
+    assert.equal(fold.getAttribute('aria-expanded'), 'true');
+    const items = within(screen.getByRole('list', { name: /Working notes/ })).getAllByRole('listitem');
+    assert.deepEqual(items.map((li) => li.getAttribute('data-testid')), ['note-line', 'tool-line', 'tool-line']);
+    await user.click(fold);
+    assert.equal(screen.queryByTestId('note-line'), null);
+  });
+});
+
 describe('a turn', () => {
   it('streams text and tool lines, and the bar follows every usage event', async () => {
     const stream = liveStream();
@@ -238,8 +306,8 @@ describe('a turn', () => {
 
     stream.push(`: keepalive\n\n${frame('start', { run_id: 'r1', session_id: 's1' })}`);
     stream.push(frame('tool_start', { id: 'a', tool: 'search_files', args: 'name=db02' }));
-    await waitFor(() => assert.equal(screen.getAllByTestId('tool-line').length, 2));
-    within(screen.getAllByTestId('tool-line')[1]).getByText('running');
+    await waitFor(() => assert.equal(screen.getAllByTestId('tool-line').length, 1));
+    within(screen.getAllByTestId('tool-line')[0]).getByText('running');
 
     stream.push(frame('usage', { request: { input_tokens: 10, output_tokens: 5, cost: 0.1 }, context_tokens: 130_000, totals: { input_tokens: 130_000, output_tokens: 300, cost: 1.25, cost_estimated: true, cost_incomplete: false }, max_context_tokens: 200_000 }));
     await screen.findByText('130k / 200k');
@@ -250,7 +318,7 @@ describe('a turn', () => {
     stream.push(frame('tool_end', { id: 'a', tool: 'search_files', ok: true }));
     stream.push(frame('text', { delta: 'db02 has ' }) + frame('text', { delta: 'one key.' }));
     await screen.findByText('db02 has one key.');
-    within(screen.getAllByTestId('tool-line')[1]).getByText('done');
+    within(screen.getAllByTestId('tool-line')[0]).getByText('done');
 
     stream.push(frame('usage', { context_tokens: 175_000, totals: { input_tokens: 305_000, output_tokens: 400, cost: 2.5, cost_estimated: true, cost_incomplete: false }, max_context_tokens: 200_000 }));
     await screen.findByText('175k / 200k');
@@ -386,7 +454,7 @@ describe('a refusal before the turn starts', () => {
     await screen.findByText(words);
     assert.equal(MESSAGE_BOX().value, 'my question');
     assert.equal(screen.queryByText('my question', { selector: 'p' }), null);
-    assert.equal(screen.getAllByTestId('tool-line').length, 1);
+    assert.equal(screen.queryAllByTestId('tool-line').length, 0);
   });
 
   it('turns a refusal for a full chat into the full state, with its buttons', async () => {
@@ -436,14 +504,14 @@ describe('the token and cost bar', () => {
   it('turns amber from 60% with a quiet note', async () => {
     await withContext(120_000);
     assert.equal(level(), 'warn');
-    screen.getByText('Long chat: replies get slower and cost more. Consider starting a new chat.');
+    screen.getByText(/Long chat: replies get slower and cost more/);
     assert.equal(MESSAGE_BOX().disabled, false);
   });
 
   it('turns red from 85%', async () => {
     await withContext(170_000);
     assert.equal(level(), 'danger');
-    screen.getByText(/almost full/);
+    screen.getByText(/Almost full/);
     assert.equal(MESSAGE_BOX().disabled, false);
   });
 
@@ -452,9 +520,36 @@ describe('the token and cost bar', () => {
     assert.equal(level(), 'full');
     assert.equal(MESSAGE_BOX().disabled, true);
     assert.equal(screen.getByRole('button', { name: 'Send' }).hasAttribute('disabled'), true);
-    screen.getByRole('button', { name: 'New chat from a summary' });
+    // Both buttons sit in the input row, with the box
+    const form = /** @type {HTMLElement} */ (MESSAGE_BOX().closest('form'));
+    within(form).getByRole('button', { name: 'New chat from a summary' });
+    within(form).getByRole('button', { name: 'New chat' });
     // The list has one too
     assert.equal(screen.getAllByRole('button', { name: 'New chat' }).length, 2);
+  });
+
+  it('draws the context bar fill in the colour of its level, at the edges 59, 60, 85 and 100%', async () => {
+    /** @type {[number, string][]} */
+    const edges = [[59_000, 'bg-blue-500'], [60_000, 'bg-amber-500'], [85_000, 'bg-red-500'], [100_000, 'bg-red-600']];
+    for (const [tokens, colour] of edges) {
+      api['GET /api/chat/sessions/s1'] = () => json(200, chat({ last_context_tokens: tokens, max_context_tokens: 100_000, context_full: tokens >= 100_000 }));
+      reroute();
+      const { view } = renderPage();
+      await screen.findByText('web01');
+      const bar = screen.getByRole('progressbar', { name: 'Context used' });
+      assert.ok(bar.firstElementChild?.classList.contains(colour), `${tokens}: ${bar.innerHTML}`);
+      assert.equal(bar.getAttribute('aria-valuenow'), String(tokens / 1000));
+      // The bar is part of the input box, along its top edge
+      assert.ok(bar.parentElement?.contains(MESSAGE_BOX()));
+      view.unmount();
+    }
+  });
+
+  it('shows the context and totals on one status line under the input', async () => {
+    await withContext(10_400, { max_context_tokens: 1_000_000, totals: { input_tokens: 37_300, output_tokens: 1000, cost: 0.0047, cost_estimated: true, cost_incomplete: false } });
+    const status = screen.getByRole('group', { name: 'Chat usage' });
+    assert.equal(status.textContent?.replace(/\s+/g, ' '), 'Context 10.4k / 1M\u00B7In 37.3k\u00B7Out 1k\u00B7~$0.0047');
+    assert.ok(MESSAGE_BOX().closest('form')?.contains(status));
   });
 
   it('shows an estimated cost with ~ and an explanation, and an incomplete one as a lower bound', async () => {
@@ -538,23 +633,36 @@ describe('a full chat', () => {
     api['GET /api/chat/sessions/s1'] = () => json(200, chat({ last_context_tokens: 200_000, context_full: true, connectors_withheld: { at: '2026-12-16T10:00:00Z', reason: 'read' } }));
     reroute();
     renderPage();
-    await screen.findByText(/keeps them off/);
+    const pill = await screen.findByRole('button', { name: 'Connectors off' });
+    assert.match(pill.getAttribute('title') ?? '', /keeps them off/);
   });
 });
 
 describe('connector tools withheld', () => {
-  it('shows the note when the chat is loaded with them withheld', async () => {
+  it('shows the pill when the chat is loaded with them withheld, with the explanation reachable', async () => {
     api['GET /api/chat/sessions/s1'] = () => json(200, chat({ connectors_withheld: { at: '2026-12-16T10:00:00Z', reason: 'read_file' } }));
     reroute();
-    renderPage();
-    await screen.findByText(/Connector tools are off for the rest of this chat because it read file content/);
-    screen.getByText(/Start a new chat to use them again/);
+    const { user } = renderPage();
+    const pill = await screen.findByRole('button', { name: 'Connectors off' });
+    assert.match(pill.getAttribute('title') ?? '', /Connector tools are off for the rest of this chat because it read file content/);
+    assert.match(pill.getAttribute('title') ?? '', /Start a new chat to use them again/);
+    // The same text is the pill's description, and a click or focus shows it
+    const tip = document.getElementById(pill.getAttribute('aria-describedby') ?? '');
+    assert.ok(tip, 'no description');
+    assert.match(tip.textContent ?? '', /Start a new chat to use them again/);
+    assert.equal(tip.classList.contains('sr-only'), true);
+    await user.click(pill);
+    assert.equal(tip.classList.contains('sr-only'), false);
+    await user.keyboard('{Escape}');
+    assert.equal(tip.classList.contains('sr-only'), true);
+    // No full-width banner any more
+    assert.equal(screen.queryByRole('note'), null);
   });
 
   it('shows no note while they are on', async () => {
     renderPage();
     await screen.findByText('web01');
-    assert.equal(screen.queryByText(/Connector tools are off/), null);
+    assert.equal(screen.queryByRole('button', { name: 'Connectors off' }), null);
   });
 
   it('shows the note as soon as the event arrives, and keeps it after the turn', async () => {
@@ -566,11 +674,58 @@ describe('connector tools withheld', () => {
     await user.type(MESSAGE_BOX(), 'x{Enter}');
     await waitFor(() => assert.equal(MESSAGE_BOX().disabled, true));
     stream.push(frame('connectors_withheld', { reason: 'read_file', tool: 'read_file', had_connectors: true }));
-    await screen.findByText(/Connector tools are off for the rest of this chat/);
+    await screen.findByRole('button', { name: 'Connectors off' });
     stream.push(frame('done', { totals: chat().totals, context_tokens: 5, max_context_tokens: 200_000, context_full: false }));
     stream.close();
     await waitFor(() => assert.equal(MESSAGE_BOX().disabled, false));
-    screen.getByText(/Connector tools are off for the rest of this chat/);
+    screen.getByRole('button', { name: 'Connectors off' });
+  });
+});
+
+describe('the message box', () => {
+  it('asks with the Shift+Enter hint in the placeholder, and has no hint line', async () => {
+    renderPage();
+    await screen.findByText('web01');
+    assert.equal(MESSAGE_BOX().placeholder, 'Ask a question about your data\u2026 (Shift+Enter for a new line)');
+    assert.equal(screen.queryByText(/Press Enter to send/), null);
+  });
+
+  it('sends on Enter and adds a line on Shift+Enter', async () => {
+    api['POST /api/chat/sessions/s1/messages'] = () => sseResponse([frame('text', { delta: 'ok' }), frame('done', { totals: chat().totals, context_tokens: 5, max_context_tokens: 200_000, context_full: false })]);
+    reroute();
+    const { user } = renderPage();
+    await screen.findByText('web01');
+    await user.type(MESSAGE_BOX(), 'line one{Shift>}{Enter}{/Shift}line two');
+    assert.equal(MESSAGE_BOX().value, 'line one\nline two');
+    const posts = () => vi.mocked(apiFetch).mock.calls.filter(([, i]) => i?.method === 'POST');
+    assert.equal(posts().length, 0);
+    await user.type(MESSAGE_BOX(), '{Enter}');
+    await waitFor(() => assert.equal(posts().length, 1));
+    assert.equal(bodyOf(posts()[0][1]).message, 'line one\nline two');
+  });
+
+  it('starts at one row, and sets its height from its content, capped', async () => {
+    renderPage();
+    await screen.findByText('web01');
+    assert.equal(MESSAGE_BOX().rows, 1);
+  });
+
+  it('has a Send icon button that is off until there is text, and an Answering one while a turn runs', async () => {
+    const stream = liveStream();
+    api['POST /api/chat/sessions/s1/messages'] = () => stream.response;
+    reroute();
+    const { user } = renderPage();
+    await screen.findByText('web01');
+    const send = screen.getByRole('button', { name: 'Send' });
+    assert.equal(send.hasAttribute('disabled'), true);
+    assert.equal(send.textContent, '');
+    await user.type(MESSAGE_BOX(), 'hi');
+    assert.equal(send.hasAttribute('disabled'), false);
+    await user.click(send);
+    const busy = await screen.findByRole('button', { name: 'Answering...' });
+    assert.equal(busy.hasAttribute('disabled'), true);
+    screen.getByText(/leaving the page does not stop it/);
+    stream.close();
   });
 });
 

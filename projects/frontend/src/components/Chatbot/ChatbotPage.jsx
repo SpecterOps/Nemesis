@@ -1,5 +1,5 @@
-import { Bot, Link2Off, List, Send } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { ArrowUp, Bot, Link2Off, List, Loader2 } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 
 import { Button } from '@/components/Access/shared';
@@ -12,9 +12,10 @@ import { applyStreamEvent, errorOfTurn, hasRefusalText, messagesFromTurns, refus
 import { readSse } from './chatSse.js';
 import { contextState } from './chatUsage.js';
 import ChatList from './ChatList';
-import ChatUsageBar from './ChatUsageBar';
+import ChatUsageBar, { ContextBar } from './ChatUsageBar';
 import ExampleQueries from './ExampleQueries';
 import MessageBubble from './MessageBubble';
+import { fitTextarea } from './textareaGrow.js';
 
 /** @import { ChatSession } from './chatApi.js' */
 /** @import { ChatMessage } from './chatMessages.js' */
@@ -46,7 +47,7 @@ function withUsage(session, data) {
 
 /** @param {{ context: { kind: string, id: string | number }, label: string | undefined }} props */
 const ContextLine = ({ context, label }) => (
-  <p className="text-sm text-gray-600 dark:text-gray-400">
+  <p className="text-xs text-gray-600 dark:text-gray-400">
     About {context.kind}{' '}
     {context.kind === 'file' ? (
       <Link to={`/files/${encodeURIComponent(String(context.id))}`} className="text-blue-600 dark:text-blue-400 hover:underline break-all">{label ?? context.id}</Link>
@@ -170,6 +171,11 @@ const ChatbotPage = () => {
     };
   }, [answering, session?.id]);
 
+  // The box fits its text: one line, up to a few, then it scrolls
+  useLayoutEffect(() => {
+    if (textareaRef.current) fitTextarea(textareaRef.current);
+  }, [currentMessage]);
+
   // Refocus the input after an answer
   useEffect(() => {
     if (!isStreaming && messages.length > 0) {
@@ -229,7 +235,7 @@ const ChatbotPage = () => {
       if (!response.body) throw new Error('The response had no body');
       streamStarted = true;
       setCurrentMessage('');
-      setMessages((prev) => [...prev, { role: 'user', content: message }, { role: 'assistant', content: '', tools: [] }]);
+      setMessages((prev) => [...prev, { role: 'user', content: message }, { role: 'assistant', content: '', steps: [] }]);
 
       let finished = false;
       /** @type {{ code?: string, message?: string } | null} */
@@ -331,6 +337,7 @@ const ChatbotPage = () => {
   const full = Boolean(session?.context_full) || (session ? contextState(session.last_context_tokens, session.max_context_tokens).level === 'full' : false);
   const withheld = Boolean(session?.connectors_withheld);
   const busy = isStreaming || summarizing || answering;
+  const inputOff = busy || full || loading || unavailable;
   const contextLabel = stateLabel ?? session?.context?.label;
 
   return (
@@ -341,11 +348,11 @@ const ChatbotPage = () => {
 
       <section className={`${showList ? 'hidden md:flex' : 'flex'} flex-1 min-w-0 flex-col`}>
         {/* Header */}
-        <div className="flex flex-wrap gap-3 items-center justify-between mb-4 pb-4 border-b border-gray-200 dark:border-gray-700">
+        <div className="flex flex-wrap gap-2 items-center justify-between mb-2 pb-2 border-b border-gray-200 dark:border-gray-700">
           <div className="flex items-center gap-3 min-w-0 max-w-full flex-1">
-            <Bot className="w-8 h-8 text-blue-500 shrink-0" />
+            <Bot className="w-5 h-5 text-blue-500 shrink-0" aria-hidden="true" />
             <div className="min-w-0">
-              <h1 className="text-2xl font-bold text-gray-800 dark:text-white truncate">{session?.title.trim() || 'Chatbot'}</h1>
+              <h1 className="text-lg font-semibold leading-tight text-gray-800 dark:text-white truncate">{session?.title.trim() || 'Chatbot'}</h1>
               {session?.context && <ContextLine context={session.context} label={contextLabel} />}
               {session?.from_summary && <p className="text-xs text-gray-500 dark:text-gray-400">Started from a summary of an earlier chat</p>}
             </div>
@@ -353,7 +360,7 @@ const ChatbotPage = () => {
           <button
             type="button"
             onClick={() => setShowList(true)}
-            className="md:hidden flex items-center gap-1 px-3 py-2 text-sm rounded-lg bg-gray-200 dark:bg-gray-700 text-gray-800 dark:text-gray-200"
+            className="md:hidden flex items-center gap-1 px-2.5 py-1 text-sm rounded-lg bg-gray-200 dark:bg-gray-700 text-gray-800 dark:text-gray-200"
           >
             <List className="w-4 h-4" aria-hidden="true" /> Chats
           </button>
@@ -395,58 +402,53 @@ const ChatbotPage = () => {
           </div>
         </div>
 
-        {/* Connector tools off for the rest of the chat (D5.2): stays in view */}
-        {withheld && (
-          <p role="note" className="mt-2 shrink-0 rounded-md border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-700 dark:border-gray-700 dark:bg-gray-800/60 dark:text-gray-300">
-            {WITHHELD_NOTE}
-            {full && ` ${WITHHELD_FROM_SUMMARY}`}
-          </p>
-        )}
-
-        {/* The chat's token and cost bar, above the input */}
-        {session && (
-          <div className="shrink-0 mt-2">
-            <ChatUsageBar contextTokens={session.last_context_tokens} maxContextTokens={session.max_context_tokens} totals={session.totals} />
+        {/* The input: the context bar along its top edge, the send button inside it, a status line below */}
+        <form onSubmit={handleSubmit} className="flex-shrink-0 pt-2 pb-3">
+          <div className="flex flex-wrap items-end gap-2">
+            <div className={`relative min-w-0 flex-1 basis-60 overflow-hidden rounded-lg border border-gray-300 focus-within:ring-2 focus-within:ring-blue-500 dark:border-gray-600 ${inputOff ? 'bg-gray-100 dark:bg-gray-800' : 'bg-white dark:bg-gray-700'}`}>
+              {session && <ContextBar contextTokens={session.last_context_tokens} maxContextTokens={session.max_context_tokens} />}
+              <textarea
+                ref={textareaRef}
+                value={currentMessage}
+                onChange={(e) => setCurrentMessage(e.target.value)}
+                onKeyDown={handleKeyDown}
+                placeholder={full ? 'This chat is full' : 'Ask a question about your data\u2026 (Shift+Enter for a new line)'}
+                aria-label="Message"
+                maxLength={MAX_MESSAGE_CHARS}
+                disabled={inputOff}
+                rows={1}
+                className="block w-full resize-none border-0 bg-transparent py-2.5 pl-3 pr-12 text-base leading-6 text-gray-900 placeholder-gray-500 focus:outline-none focus:ring-0 disabled:cursor-not-allowed dark:text-white dark:placeholder-gray-400"
+              />
+              <button
+                type="submit"
+                aria-label={isStreaming || answering ? 'Answering...' : 'Send'}
+                title={isStreaming || answering ? 'The chatbot is answering. Leaving the page does not stop it: the answer is kept in the chat.' : 'Send (Enter)'}
+                disabled={!currentMessage.trim() || inputOff}
+                className="absolute bottom-1.5 right-1.5 flex h-8 w-8 items-center justify-center rounded-md bg-blue-600 text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-gray-400 dark:disabled:bg-gray-600"
+              >
+                {isStreaming || answering ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <ArrowUp className="h-4 w-4" aria-hidden="true" />}
+              </button>
+            </div>
+            {full && (
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                <Button kind="primary" onClick={newChat} disabled={summarizing}>New chat</Button>
+                <span title="A summary costs one model request.">
+                  <Button onClick={() => void newChatFromSummary()} disabled={summarizing} aria-busy={summarizing}>
+                    {summarizing ? 'Summarizing...' : 'New chat from a summary'}
+                  </Button>
+                </span>
+              </div>
+            )}
           </div>
-        )}
-
-        {full && (
-          <div className="shrink-0 flex flex-wrap items-center gap-2 pb-2">
-            <Button kind="primary" onClick={newChat} disabled={summarizing}>New chat</Button>
-            <Button onClick={() => void newChatFromSummary()} disabled={summarizing} aria-busy={summarizing}>
-              {summarizing ? 'Summarizing...' : 'New chat from a summary'}
-            </Button>
-            <span className="text-xs text-gray-500 dark:text-gray-400">A summary costs one model request.</span>
-          </div>
-        )}
-
-        {/* Input form */}
-        <form onSubmit={handleSubmit} className="flex-shrink-0 pt-2 pb-4">
-          <div className="flex space-x-2">
-            <textarea
-              ref={textareaRef}
-              value={currentMessage}
-              onChange={(e) => setCurrentMessage(e.target.value)}
-              onKeyDown={handleKeyDown}
-              placeholder={full ? 'This chat is full' : 'Ask a question about your data...'}
-              aria-label="Message"
-              maxLength={MAX_MESSAGE_CHARS}
-              disabled={busy || full || loading || unavailable}
-              className="flex-1 px-4 py-3 border border-gray-300 dark:border-gray-600 rounded-lg resize-none focus:ring-2 focus:ring-blue-500 focus:border-transparent bg-white dark:bg-gray-700 text-gray-900 dark:text-white placeholder-gray-500 dark:placeholder-gray-400 disabled:bg-gray-100 dark:disabled:bg-gray-800 disabled:cursor-not-allowed"
-              rows={2}
+          {session && (
+            <ChatUsageBar
+              contextTokens={session.last_context_tokens}
+              maxContextTokens={session.max_context_tokens}
+              totals={session.totals}
+              connectorsNote={withheld ? `${WITHHELD_NOTE}${full ? ` ${WITHHELD_FROM_SUMMARY}` : ''}` : null}
+              busyNote={isStreaming || answering ? 'Answering\u2026 leaving the page does not stop it.' : null}
             />
-            <button
-              type="submit"
-              disabled={!currentMessage.trim() || busy || full || loading || unavailable}
-              className="px-6 py-3 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:bg-gray-400 disabled:cursor-not-allowed transition-colors flex items-center space-x-2"
-            >
-              <Send className="w-5 h-5" />
-              <span>{isStreaming || answering ? 'Answering...' : 'Send'}</span>
-            </button>
-          </div>
-          <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">
-            {isStreaming || answering ? 'The chatbot is answering. Leaving the page does not stop it: the answer is kept in the chat.' : 'Press Enter to send, Shift+Enter for new line'}
-          </p>
+          )}
         </form>
       </section>
     </div>

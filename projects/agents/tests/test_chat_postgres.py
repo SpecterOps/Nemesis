@@ -18,7 +18,7 @@ from typing import Any
 from uuid import UUID
 
 import pytest
-from agents import chat, connections, definitions, limits, runs
+from agents import chat, chat_steps, connections, definitions, limits, runs
 from agents.chat_turn import Chat, ChatRefused
 from agents.connections import Connection
 from common.workspaces import CONNECTORS
@@ -667,3 +667,40 @@ async def test_a_turn_is_never_recorded_into_another_users_chat(world, server):
     async with connect() as conn:
         assert await chat.record_turn(conn, world.bob, s.id, record) is None
         assert await chat.record_turn(conn, world.alice, s.id, record) == 1
+
+
+async def test_a_reloaded_turn_shows_all_its_text_and_a_failed_turn_its_segments(world, server):
+    """The stored reply of an older turn is its final answer only; the display rebuilds it from the history."""
+    from pydantic_ai.messages import ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart, UserPromptPart
+
+    await store_chatbot(world.conn)
+    c = chat_for(StreamScript("hi"), server.url)
+    s = await c.create_session(chatter(world.alice), PROJECT_A)
+    history = chat.dump_messages(
+        [
+            ModelRequest(parts=[UserPromptPart(content="PROMPT")]),
+            ModelResponse(parts=[TextPart(content="Searching."), ToolCallPart(tool_name="get_file", args={})]),
+            ModelRequest(parts=[ToolReturnPart(tool_name="get_file", content="RESULT", tool_call_id="1")]),
+            ModelResponse(parts=[TextPart(content="Done.")]),
+        ]
+    )
+
+    def record(status: str, reply: str, model_messages: list) -> chat.TurnRecord:
+        return chat.TurnRecord(
+            message="q", status=status, reply=reply, tools=[], model_messages=model_messages, usage={}, run_id=None,
+            input_tokens=1, output_tokens=1, cost=0.0, cost_estimated=False, cost_incomplete=False,
+            last_context_tokens=1,
+        )  # fmt: skip
+
+    async with connect() as conn:
+        await chat.record_turn(conn, world.alice, s.id, record("succeeded", "Done.", history))
+        await chat.record_turn(conn, world.alice, s.id, record("failed", "one\n\ntwo", []))
+        await chat.record_turn(conn, world.alice, s.id, record("succeeded", "plain", []))
+        shown = await chat.messages(conn, world.alice, s.id)
+    assert [m["reply"] for m in shown] == ["Searching.\n\nDone.", "one\n\ntwo", "plain"]
+    assert all("model_messages" not in m for m in shown)
+    async with connect() as conn:
+        with_steps = await chat.messages(conn, world.alice, s.id, steps=chat_steps.turn_steps)
+    assert [m["answer"] for m in with_steps] == ["Done.", "", "plain"]
+    assert [[x["kind"] for x in m["steps"]] for m in with_steps] == [["note", "tool"], ["note"], []]
+    assert [m["reply"] for m in with_steps] == ["Searching.\n\nDone.", "one\n\ntwo", "plain"]

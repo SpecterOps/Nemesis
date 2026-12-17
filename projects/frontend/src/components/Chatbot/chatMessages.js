@@ -3,43 +3,60 @@
 
 /**
  * A tool the chatbot called, as a line in its message: the name and a short summary of the arguments, never a result.
- * @typedef {{ id: string, tool: string, args: string, state: 'running' | 'done' | 'failed' }} ToolLine
+ * @typedef {{ kind: 'tool', id: string, tool: string, args: string, state: 'running' | 'done' | 'failed' }} ToolLine
  */
 
 /**
- * A message of the chat as shown. An assistant message has the tools it called; one that ended in an error has it.
- * PENDINGBREAK (live streams only): text came before a tool call or the end of a model request, so the next text
- * starts a new paragraph.
- * @typedef {{ role: 'user' | 'assistant', content: string, tools?: ToolLine[], error?: { message: string, detail?: string }, pendingBreak?: boolean }} ChatMessage
+ * Text the chatbot wrote before a tool call: a working note.
+ * @typedef {{ kind: 'note', text: string }} NoteLine
  */
 
 /**
- * The stored turns as the messages they show: the question, then the answer (or what the turn got to) with its tools.
- * A tool without an outcome in a stored turn was cut off with it: it shows as failed.
+ * What the chatbot did before its answer, in order: its working notes and tool calls.
+ * @typedef {NoteLine | ToolLine} Step
+ */
+
+/**
+ * A message of the chat as shown. An assistant message has STEPS (what it did before answering) and CONTENT, the
+ * answer: while streaming, the text written since the last tool call (it becomes a note if a tool call follows). One
+ * that ended in an error has it. PENDINGBREAK (live streams only): a model request ended, so the next text starts a
+ * new paragraph.
+ * @typedef {{ role: 'user' | 'assistant', content: string, steps?: Step[], error?: { message: string, detail?: string }, pendingBreak?: boolean }} ChatMessage
+ */
+
+/**
+ * The stored turns as the messages they show: the question, then the answer with the steps before it. A turn from a
+ * service without steps shows its reply as the answer and its tools as the steps. A tool without an outcome in a
+ * stored turn was cut off with it: it shows as failed.
  * @param {import('./chatApi.js').StoredTurn[]} turns
  * @returns {ChatMessage[]}
  */
 export function messagesFromTurns(turns) {
   return turns.flatMap((turn, index) => {
+    /** @type {Step[]} */
+    const steps = turn.steps
+      ? turn.steps.map((step, n) =>
+          step.kind === 'note'
+            ? { kind: 'note', text: step.text }
+            : { kind: 'tool', id: step.id ?? `${index}-${n}`, tool: step.tool, args: step.args ?? '', state: step.ok === true ? 'done' : 'failed' })
+      : (turn.tools ?? []).map((t, n) => ({
+          kind: 'tool',
+          id: t.id ?? `${index}-${n}`,
+          tool: t.tool,
+          args: t.args ?? '',
+          state: t.ok === true ? 'done' : 'failed',
+        }));
     /** @type {ChatMessage} */
-    const answer = {
-      role: 'assistant',
-      content: turn.reply ?? '',
-      tools: (turn.tools ?? []).map((t, n) => ({
-        id: t.id ?? `${index}-${n}`,
-        tool: t.tool,
-        args: t.args ?? '',
-        state: t.ok === true ? 'done' : 'failed',
-      })),
-    };
+    const answer = { role: 'assistant', content: (turn.steps ? turn.answer : turn.reply) ?? '', steps };
     if (turn.status === 'failed') answer.error = errorOfTurn(turn.error_code, turn.error ?? undefined);
     return [{ role: 'user', content: turn.message }, answer];
   });
 }
 
 /**
- * The messages after a stream event for the answer being written (the last message): its text, and its tool lines.
- * Any other event, or one without what it needs, changes nothing.
+ * The messages after a stream event for the answer being written (the last message). Text is the answer so far; a tool
+ * call after it makes that text a working note (so the answer is the text after the last tool call). Any other event,
+ * or one without what it needs, changes nothing.
  * @param {ChatMessage[]} messages
  * @param {string} event
  * @param {unknown} data
@@ -51,8 +68,8 @@ export function applyStreamEvent(messages, event, data) {
   const d = /** @type {Record<string, unknown>} */ (data);
   /** @param {ChatMessage} next */
   const replace = (next) => [...messages.slice(0, -1), next];
-  const tools = last.tools ?? [];
-  // Text of one model request and text of the next (after a tool call) are separate paragraphs
+  const steps = last.steps ?? [];
+  // Text of one model request and text of the next are separate paragraphs
   const marked = (/** @type {ChatMessage} */ next) => (next.content && !next.pendingBreak ? { ...next, pendingBreak: true } : next);
   if (event === 'text' && typeof d.delta === 'string') {
     if (d.delta === '') return messages;
@@ -64,11 +81,17 @@ export function applyStreamEvent(messages, event, data) {
     return next === last ? messages : replace(next);
   }
   if (event === 'tool_start' && typeof d.tool === 'string') {
-    const id = typeof d.id === 'string' ? d.id : `${tools.length}`;
-    return replace(marked({ ...last, tools: [...tools, { id, tool: d.tool, args: typeof d.args === 'string' ? d.args : '', state: 'running' }] }));
+    const id = typeof d.id === 'string' ? d.id : `${steps.length}`;
+    /** @type {ToolLine} */
+    const line = { kind: 'tool', id, tool: d.tool, args: typeof d.args === 'string' ? d.args : '', state: 'running' };
+    const rest = { ...last };
+    delete rest.pendingBreak;
+    // The text before this call is a working note
+    const before = last.content.trim() ? [...steps, /** @type {NoteLine} */ ({ kind: 'note', text: last.content })] : steps;
+    return replace({ ...rest, content: '', steps: [...before, line] });
   }
   if (event === 'tool_end' && typeof d.id === 'string') {
-    return replace(marked({ ...last, tools: tools.map((t) => (t.id === d.id ? { ...t, state: d.ok === true ? 'done' : 'failed' } : t)) }));
+    return replace({ ...last, steps: steps.map((t) => (t.kind === 'tool' && t.id === d.id ? { ...t, state: d.ok === true ? 'done' : 'failed' } : t)) });
   }
   return messages;
 }

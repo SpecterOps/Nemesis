@@ -105,6 +105,13 @@ conversation on the server; the Chatbot page uses the routes below.
   The chat also keeps a short `label` for it (the file's name, the finding's name) for its header, read when the chat
   is created and only if the person may see that file or finding; the model is not given it.
 
+### Working notes
+
+Text the chatbot writes before a tool call is shown as a working note: while it answers, notes and tool lines appear
+together in small muted text and the answer below at full size; when the turn ends they fold into one line (for
+example "3 tool calls · 2 notes") that opens on a click. Only the text after the last tool call is the answer, so the
+chatbot is told to put everything that matters there.
+
 ### Connector tools are withheld after reading files
 
 A user's [connectors](#connectors) are offered in a chat as tools named `<connector>_<tool>`, when the chat's project
@@ -155,7 +162,7 @@ and act on the caller's own chats only.
 |---|---|
 | `POST /chat/sessions` | `{context?: {kind: "file" \| "finding", id}, from_session?: <chat id>}`: a new chat; with `from_session`, started from a summary of that chat (one model request) |
 | `GET /chat/sessions?limit=&offset=` | the caller's chats in the project, most recently used first |
-| `GET /chat/sessions/{id}` | the chat with its `messages`, `totals`, `last_context_tokens`, `max_context_tokens`, `context_full`, `connectors_withheld` (`{at, reason}` or null) and `turn_running` (a message of it is queued or being answered). A chat opened from a page has `context: {kind, id, label}` |
+| `GET /chat/sessions/{id}` | the chat with its `messages` (each turn has `reply`, all the text it wrote, and, in order, `steps`: `{kind: "note", text}` and `{kind: "tool", id, tool, args, ok}` entries, and `answer`, the text after the last tool call, empty when the turn did not end in text), `totals`, `last_context_tokens`, `max_context_tokens`, `context_full`, `connectors_withheld` (`{at, reason}` or null) and `turn_running` (a message of it is queued or being answered). A chat opened from a page has `context: {kind, id, label}` |
 | `DELETE /chat/sessions/{id}` | deletes the chat, its messages and their runs (`409 turn_in_progress` while a turn runs) |
 | `POST /chat/sessions/{id}/messages` | `{message}`: answered as server-sent events (below) |
 

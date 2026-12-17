@@ -411,7 +411,17 @@ def test_a_chat_is_passed_through_with_its_running_turn_and_its_context_label(as
         "id": SESSION,
         "context": {"kind": "file", "id": OID, "label": "settings.ini"},
         "turn_running": True,
-        "messages": [],
+        "messages": [
+            {
+                "sequence": 1,
+                "reply": "Looking.\n\nDone.",
+                "answer": "Done.",
+                "steps": [
+                    {"kind": "note", "text": "Looking."},
+                    {"kind": "tool", "id": "t", "tool": "get_file", "args": "{}", "ok": True},
+                ],
+            }
+        ],
     }
     upstream.return_value = answer(200, chat)
     with signed_in_as(make_principal(Permission.ASSISTANTS_CHAT, projects=(ALPHA,), active_project_id=ALPHA)):

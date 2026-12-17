@@ -711,7 +711,8 @@ class Turn:
         self.info = info
         self.state = WithholdState(withheld=session.connectors_withheld)
         self.acc = Accumulated()
-        self.reply_parts: list[str] = []
+        self.reply_segments: list[list[str]] = []  # the text of each model request, as streamed
+        self._segment_open = False
         self.tools: list[dict[str, Any]] = []
         self._calls: dict[str, dict[str, Any]] = {}
 
@@ -766,7 +767,7 @@ class Turn:
         record = chat.TurnRecord(
             message=self.message,
             status="succeeded" if output is not None else "failed",
-            reply=output if output is not None else "".join(self.reply_parts),
+            reply=self._reply(output, new_messages),
             tools=self.tools,
             model_messages=chat.dump_messages(new_messages) if output is not None else [],
             usage=self.acc.usage_dict(),
@@ -883,6 +884,13 @@ class Turn:
         assert result is not None
         return result.output, result.new_messages()
 
+    def _reply(self, output: str | None, new_messages: list[Any]) -> str:
+        """The reply stored with the turn: all the text the model wrote, one segment per model request (as shown), the
+        same as chat.reply_text rebuilds from the stored messages. A failed turn keeps the text it streamed."""
+        if output is not None:
+            return chat.reply_segments(new_messages) or output
+        return "\n\n".join(s for s in ("".join(seg) for seg in self.reply_segments) if s.strip())
+
     async def _on_model_event(self, event: Any, emit: Emit) -> None:
         text = None
         if isinstance(event, PartStartEvent) and isinstance(event.part, TextPart):
@@ -890,11 +898,15 @@ class Turn:
         elif isinstance(event, PartDeltaEvent) and isinstance(event.delta, TextPartDelta):
             text = event.delta.content_delta
         if text:
-            self.reply_parts.append(text)
+            if not self._segment_open:
+                self.reply_segments.append([])
+                self._segment_open = True
+            self.reply_segments[-1].append(text)
             await emit("text", {"delta": text})
 
     async def _on_response(self, response: ModelResponse, before: float | None, emit: Emit) -> None:
         """A model request answered: what it cost and how large it was (D5.6), then the chat's running totals."""
+        self._segment_open = False  # the next text is a new segment
         cost = self.chat._cost_of(self.acc, before, response, self.info)
         self.acc.cost += cost or 0.0
         self.acc.last_context_tokens = response.usage.input_tokens

@@ -2758,7 +2758,9 @@ async def list_chat_sessions(limit: int = Query(50, ge=1, le=200), offset: int =
     tags=["chatbot"],
     summary="Get one of your chats",
     description="One of your chats with its turns, token and cost totals, size limit (max_context_tokens), "
-    "whether its connector tools are withheld, and turn_running (a message of it is still being answered). A chat "
+    "whether its connector tools are withheld, and turn_running (a message of it is still being answered). Each turn "
+    "has its reply (all the text) and, in order, its steps (the tool calls and the working notes written before them) "
+    "and its answer (the text after the last tool call). A chat "
     "opened from a file or finding has context {kind, id, label}, the label being its name. Another user's chat is "
     "not found.",
 )

@@ -60,6 +60,8 @@ system_prompt: |-
 
   Answering:
   - Report what the tools return. Be brief and factual; analyse or recommend only when asked.
+  - Put everything that matters in your final answer: text you write before a tool call is shown folded as working
+    notes. Keep such text to a short line.
   - Say which files or findings an answer comes from (path or name, with its id), and say when a result was cut
     short or has more pages.
   - If a tool returns nothing, say so; do not guess. A user only sees the projects and data their permissions allow.

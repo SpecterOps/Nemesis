@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from agents import chat, chat_turn, definitions, limits, main
+from agents import chat, chat_steps, chat_turn, definitions, limits, main
 from agents.chat_turn import WithheldConnectors, WithholdState
 from agents.definitions import DefinitionError, load_seed_files, parse_definition
 from agents.litellm_startup import LITELLM_KEY_HEADER
@@ -18,6 +18,15 @@ from common import agent_policy
 from fastapi import HTTPException
 from pg_support import principal
 from pydantic_ai import ModelRetry, RunContext
+from pydantic_ai.messages import (
+    ModelRequest,
+    ModelResponse,
+    RetryPromptPart,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai.usage import RunUsage
@@ -359,3 +368,164 @@ def test_a_session_view_carries_totals_and_the_withheld_state():
     }
     assert session().view()["connectors_withheld"] is None
     assert json.dumps(view)  # JSON as it is
+
+
+# --- the reply shown for a turn is all the text the model wrote ---
+
+
+def stored_turn(*messages: Any) -> list[Any]:
+    return chat.dump_messages(list(messages))
+
+
+TOOL_TURN = stored_turn(
+    ModelRequest(parts=[UserPromptPart(content="USER PROMPT secret")]),
+    ModelResponse(parts=[TextPart(content="I'll search."), ToolCallPart(tool_name="get_file", args={"id": "1"})]),
+    ModelRequest(parts=[ToolReturnPart(tool_name="get_file", content="TOOL RESULT secret", tool_call_id="x")]),
+    ModelResponse(parts=[TextPart(content="Found "), TextPart(content="it.")]),
+)
+
+
+def test_a_reply_is_every_responses_text_separated_by_a_blank_line():
+    assert chat.reply_text(TOOL_TURN, "Found it.") == "I'll search.\n\nFound it."
+
+
+def test_tool_results_and_prompts_never_reach_the_reply():
+    text = chat.reply_text(TOOL_TURN, "")
+    assert "secret" not in text and "get_file" not in text
+
+
+def test_a_history_without_text_or_unreadable_falls_back_to_the_stored_reply():
+    no_text = stored_turn(ModelResponse(parts=[ToolCallPart(tool_name="t", args={})]))
+    assert chat.reply_text(no_text, "stored") == "stored"
+    assert chat.reply_text([], "stored") == "stored"
+    assert chat.reply_text(None, "stored") == "stored"
+    assert chat.reply_text([{"nonsense": 1}], "stored") == "stored"
+
+
+def test_an_old_row_with_a_final_only_reply_shows_all_segments():
+    assert chat.reply_text(TOOL_TURN, "Found it.").startswith("I'll search.")
+
+
+def test_a_new_turn_stores_the_reply_as_it_is_shown():
+    turn = object.__new__(chat_turn.Turn)
+    turn.reply_segments = [["reading it."], ["The ", "end"], []]
+    messages = chat.ModelMessagesTypeAdapter.validate_python(TOOL_TURN)
+    assert turn._reply(None, []) == "reading it.\n\nThe end"
+    assert turn._reply("Found it.", messages) == "I'll search.\n\nFound it."
+    assert turn._reply("only", []) == "only"
+
+
+# --- a turn's steps (working notes and tool lines in order) and its answer ---
+
+
+def call(tool: str, args: dict[str, Any], call_id: str) -> ToolCallPart:
+    return ToolCallPart(tool_name=tool, args=args, tool_call_id=call_id)
+
+
+def result(tool: str, call_id: str, content: str = "TOOL RESULT secret") -> ModelRequest:
+    return ModelRequest(parts=[ToolReturnPart(tool_name=tool, content=content, tool_call_id=call_id)])
+
+
+def test_text_then_tool_then_text_is_a_note_a_tool_line_and_the_answer():
+    steps, answer = chat_steps.turn_steps(TOOL_TURN_IDS, [], "x", "succeeded")
+    assert steps == [
+        {"kind": "note", "text": "I'll search."},
+        {"kind": "tool", "id": "x", "tool": "get_file", "args": '{"id":"1"}', "ok": True},
+    ]
+    assert answer == "Found it."
+
+
+TOOL_TURN_IDS = stored_turn(
+    ModelRequest(parts=[UserPromptPart(content="USER PROMPT secret")]),
+    ModelResponse(parts=[TextPart(content="I'll search."), call("get_file", {"id": "1"}, "x")]),
+    result("get_file", "x"),
+    ModelResponse(parts=[TextPart(content="Found "), TextPart(content="it.")]),
+)
+
+
+def test_tool_then_tool_then_text_has_no_notes():
+    history = stored_turn(
+        ModelResponse(parts=[call("a", {}, "1")]),
+        result("a", "1"),
+        ModelResponse(parts=[call("b", {"q": "z"}, "2")]),
+        result("b", "2"),
+        ModelResponse(parts=[TextPart(content="Done.")]),
+    )
+    steps, answer = chat_steps.turn_steps(history, [], "Done.", "succeeded")
+    assert [(s["kind"], s["tool"]) for s in steps] == [("tool", "a"), ("tool", "b")]
+    assert answer == "Done."
+
+
+def test_text_only_is_just_the_answer():
+    history = stored_turn(ModelResponse(parts=[TextPart(content="Hello.")]))
+    assert chat_steps.turn_steps(history, [], "Hello.", "succeeded") == ([], "Hello.")
+
+
+def test_text_before_each_of_two_tool_responses_is_two_notes_in_order():
+    history = stored_turn(
+        ModelResponse(parts=[TextPart(content="one"), call("a", {}, "1")]),
+        result("a", "1"),
+        ModelResponse(parts=[TextPart(content="two"), call("b", {}, "2")]),
+        result("b", "2"),
+        ModelResponse(parts=[TextPart(content="end")]),
+    )
+    steps, answer = chat_steps.turn_steps(history, [], "", "succeeded")
+    assert [s.get("text") or s["tool"] for s in steps] == ["one", "a", "two", "b"]
+    assert answer == "end"
+
+
+def test_a_turn_ending_in_a_tool_call_has_no_answer_and_its_text_is_notes():
+    history = stored_turn(ModelResponse(parts=[TextPart(content="trying"), call("a", {}, "1")]))
+    steps, answer = chat_steps.turn_steps(history, [], "trying", "succeeded")
+    assert answer == ""
+    assert [s["kind"] for s in steps] == ["note", "tool"]
+    assert steps[1]["ok"] is False  # no result came
+
+
+def test_a_failed_turn_without_messages_keeps_its_streamed_text_as_a_note_and_its_stored_tools():
+    tools = [{"id": "t", "tool": "read_file", "args": "{}", "ok": None}]
+    steps, answer = chat_steps.turn_steps([], tools, "Part", "failed")
+    assert answer == ""
+    assert steps == [
+        {"kind": "note", "text": "Part"},
+        {"kind": "tool", "id": "t", "tool": "read_file", "args": "{}", "ok": None},
+    ]
+    assert chat_steps.turn_steps([], [], "", "failed") == ([], "")
+
+
+def test_tool_results_prompts_and_secrets_never_reach_the_steps():
+    history = stored_turn(
+        ModelRequest(parts=[UserPromptPart(content="USER PROMPT secret")]),
+        ModelResponse(parts=[call("submit_dpapi_credential", {"type": "password", "value": "hunter2"}, "1")]),
+        result("submit_dpapi_credential", "1"),
+        ModelResponse(parts=[TextPart(content="ok")]),
+    )
+    steps, answer = chat_steps.turn_steps(history, [], "ok", "succeeded")
+    dumped = json.dumps([steps, answer])
+    assert "hunter2" not in dumped and "secret" not in dumped
+    assert steps[0]["args"] == chat_turn.argument_summary(
+        "submit_dpapi_credential", {"type": "password", "value": "hunter2"}
+    )
+
+
+def test_a_tool_line_is_ok_from_its_return_and_failed_from_its_retry():
+    history = stored_turn(
+        ModelResponse(parts=[call("a", {}, "1"), call("b", {}, "2")]),
+        ModelRequest(
+            parts=[
+                ToolReturnPart(tool_name="a", content="r", tool_call_id="1"),
+                RetryPromptPart(content="bad", tool_name="b", tool_call_id="2"),
+            ]
+        ),
+        ModelResponse(parts=[TextPart(content="end")]),
+    )
+    steps, _ = chat_steps.turn_steps(history, [], "end", "succeeded")
+    assert [s["ok"] for s in steps] == [True, False]
+
+
+def test_an_old_row_without_readable_history_answers_with_its_reply_and_stored_tools():
+    tools = [{"id": "t", "tool": "get_file", "args": "{}", "ok": True}]
+    steps, answer = chat_steps.turn_steps([{"nonsense": 1}], tools, "stored reply", "succeeded")
+    assert answer == "stored reply"
+    assert steps == [{"kind": "tool", "id": "t", "tool": "get_file", "args": "{}", "ok": True}]
+    assert chat_steps.turn_steps(None, [], "stored reply", "succeeded") == ([], "stored reply")

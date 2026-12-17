@@ -41,6 +41,8 @@ def test_the_seeds_are_the_six_built_in_agents_with_todays_prompts_and_no_temper
     assert "data_excerpt" in prompt and "never once per row" in prompt and "get_finding" in prompt
     # Large files are searched, then read at the returned offset
     assert "pattern" in prompt and "group_by ['match']" in prompt and "next_offset" in prompt
+    # What matters goes in the final answer: text before a tool call is shown folded as working notes
+    assert "final answer" in prompt and "folded as working notes" in " ".join(prompt.split())
     for defn in SEEDS.values():
         assert definitions.definition_problems(defn.model_copy(update={"builtin": True})) == []
 

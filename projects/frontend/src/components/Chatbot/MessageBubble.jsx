@@ -1,11 +1,13 @@
-import { Bot, CheckCircle2, Loader2, User, XCircle } from 'lucide-react';
+import { useState } from 'react';
+
+import { Bot, CheckCircle2, ChevronDown, ChevronRight, Loader2, User, XCircle } from 'lucide-react';
 
 import remarkGfm from 'remark-gfm';
 
 import SafeMarkdown from '@/components/shared/SafeMarkdown';
 
 /** @import { Components } from 'react-markdown' */
-/** @import { ChatMessage, ToolLine } from './chatMessages.js' */
+/** @import { ChatMessage, Step, ToolLine } from './chatMessages.js' */
 
 const TypingIndicator = () => (
   <div className="flex space-x-1">
@@ -61,7 +63,7 @@ const markdownComponents = {
     return (
       <th
         style={style}
-        className="border border-gray-300 dark:border-gray-600 px-3 py-1.5 text-left font-semibold whitespace-nowrap"
+        className="border border-gray-300 dark:border-gray-600 px-2.5 py-1 text-left font-semibold whitespace-nowrap"
       >
         {children}
       </th>
@@ -69,7 +71,7 @@ const markdownComponents = {
   },
   td({ children, style }) {
     return (
-      <td style={style} className="border border-gray-300 dark:border-gray-600 px-3 py-1.5 align-top">
+      <td style={style} className="border border-gray-300 dark:border-gray-600 px-2.5 py-1 align-top">
         {children}
       </td>
     );
@@ -98,6 +100,54 @@ export const ToolActivity = ({ line }) => {
       {line.args && <span className="font-mono truncate min-w-0 flex-1" title={line.args}>{line.args}</span>}
       <span className={`shrink-0 ${tone}`}>{label}</span>
     </li>
+  );
+};
+
+/**
+ * What the chatbot did before its answer, in order: a note is small muted text like a tool line. While the turn is
+ * answered the list is open; after it, it folds into one line ("3 tool calls · 2 notes") that opens it again.
+ * @param {{ steps: Step[], streaming: boolean }} props
+ */
+const WorkingNotes = ({ steps, streaming }) => {
+  const [expanded, setExpanded] = useState(false);
+  const tools = steps.filter((s) => s.kind === 'tool').length;
+  const notes = steps.length - tools;
+  const label = [tools > 0 && `${tools} tool ${tools === 1 ? 'call' : 'calls'}`, notes > 0 && `${notes} ${notes === 1 ? 'note' : 'notes'}`]
+    .filter(Boolean)
+    .join(' · ');
+  const open = streaming || expanded;
+  return (
+    <div className="min-w-0 max-w-full">
+      {!streaming && (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((v) => !v)}
+          className="flex items-center gap-1 text-xs text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200"
+        >
+          {expanded ? <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" /> : <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />}
+          <span>{label}</span>
+        </button>
+      )}
+      {open && (
+        <ul aria-label="Working notes and tools used" className={`space-y-1 min-w-0 ${streaming ? '' : 'mt-1.5'}`}>
+          {steps.map((step, i) =>
+            step.kind === 'tool' ? (
+              <ToolActivity key={step.id} line={step} />
+            ) : (
+              <li
+                // eslint-disable-next-line react/no-array-index-key -- notes have no id; the list only grows at the end
+                key={`note-${i}`}
+                data-testid="note-line"
+                className="text-xs text-gray-600 dark:text-gray-400 whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+              >
+                {step.text}
+              </li>
+            ),
+          )}
+        </ul>
+      )}
+    </div>
   );
 };
 
@@ -133,10 +183,10 @@ const MessageBubble = ({ message, isStreaming }) => {
           ) : (
             // Assistant messages support markdown
             <>
-              {message.tools && message.tools.length > 0 && (
-                <ul aria-label="Tools used" className={`space-y-1 min-w-0 ${message.content ? 'mb-3' : ''}`}>
-                  {message.tools.map((line) => <ToolActivity key={line.id} line={line} />)}
-                </ul>
+              {message.steps && message.steps.length > 0 && (
+                <div className={message.content ? 'mb-3' : ''}>
+                  <WorkingNotes steps={message.steps} streaming={isStreaming} />
+                </div>
               )}
               {message.content ? (
                 <div className="prose prose-sm dark:prose-invert max-w-none min-w-0 break-words">
@@ -145,11 +195,11 @@ const MessageBubble = ({ message, isStreaming }) => {
                     {message.content}
                   </SafeMarkdown>
                 </div>
-              ) : isStreaming && !message.error && !message.tools?.some((t) => t.state === 'running') ? (
+              ) : isStreaming && !message.error && !message.steps?.some((t) => t.kind === 'tool' && t.state === 'running') ? (
                 <TypingIndicator />
               ) : null}
               {message.error && (
-                <div role="alert" className={`text-sm text-red-700 dark:text-red-300 ${message.content || message.tools?.length ? 'mt-3' : ''}`}>
+                <div role="alert" className={`text-sm text-red-700 dark:text-red-300 ${message.content || message.steps?.length ? 'mt-3' : ''}`}>
                   <p>{message.error.message}</p>
                   {message.error.detail && <p className="mt-1 text-xs opacity-80 break-words">{message.error.detail}</p>}
                 </div>

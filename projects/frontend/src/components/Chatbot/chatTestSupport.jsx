@@ -37,7 +37,7 @@ export function chat(more = {}) {
     last_context_tokens: 1000, max_context_tokens: 200_000, context_full: false, connectors_withheld: null,
     created_at: '2026-12-16T10:00:00Z', updated_at: '2026-12-16T10:00:00Z',
     messages: [
-      { sequence: 1, status: 'succeeded', message: 'Which hosts have SSH keys?', reply: 'Two hosts: **web01** and db02.', tools: [{ id: 't1', tool: 'search_findings', args: 'category=credential', ok: true }], usage: {}, error_code: null, error: null },
+      { sequence: 1, status: 'succeeded', message: 'Which hosts have SSH keys?', reply: 'Two hosts: **web01** and db02.', answer: 'Two hosts: **web01** and db02.', steps: [{ kind: 'tool', id: 't1', tool: 'search_findings', args: 'category=credential', ok: true }], tools: [{ id: 't1', tool: 'search_findings', args: 'category=credential', ok: true }], usage: {}, error_code: null, error: null },
     ],
     ...more,
   };

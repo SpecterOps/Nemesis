@@ -17,7 +17,20 @@ from uuid import UUID
 import asyncpg
 import psycopg
 import structlog
-from agents import batches, chat, chat_turn, control, definitions, dispatcher, expunge, hooks, limits, runs, wakeup
+from agents import (
+    batches,
+    chat,
+    chat_steps,
+    chat_turn,
+    control,
+    definitions,
+    dispatcher,
+    expunge,
+    hooks,
+    limits,
+    runs,
+    wakeup,
+)
 from agents.connections import Connection
 from agents.database import agents_connection_str
 from agents.helpers import get_litellm_token
@@ -1284,7 +1297,7 @@ async def _session_answer(found: chat_turn.Chat, session: chat.Session, *, with_
     answer["context_full"] = session.last_context_tokens >= answer["max_context_tokens"]
     if with_messages:
         async with _connect() as conn:
-            answer["messages"] = await chat.messages(conn, session.user_id, session.id)
+            answer["messages"] = await chat.messages(conn, session.user_id, session.id, steps=chat_steps.turn_steps)
             # A turn still being answered (the page shows "Answering..." and polls until it is done)
             answer["turn_running"] = await chat.turn_running(conn, session.user_id, session.id)
     return answer

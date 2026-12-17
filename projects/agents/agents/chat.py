@@ -31,7 +31,7 @@ from agents.settings import DEFAULT_CHAT_CONTEXT_TOKENS, LlmSettings
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
-from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter
+from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelResponse, TextPart
 
 CONTEXT_KINDS = ("file", "finding")
 # The chat's limit when the chatbot's definition sets none and LiteLLM reports no input limit for its model (D5.6); the
@@ -270,25 +270,36 @@ async def delete_session(conn: AsyncConnection, user_id: UUID, session_id: UUID)
 
 
 _MESSAGES: LiteralString = """
-    SELECT sequence, status, message, reply, tools, usage, error_code, error, run_id, created_at
+    SELECT sequence, status, message, reply, model_messages, tools, usage, error_code, error, run_id, created_at
     FROM chat_messages WHERE session_id = %s ORDER BY sequence
 """
 
 
-async def messages(conn: AsyncConnection, user_id: UUID, session_id: UUID) -> list[dict[str, Any]]:
+async def messages(
+    conn: AsyncConnection,
+    user_id: UUID,
+    session_id: UUID,
+    steps: Callable[[Any, Any, str, str], tuple[list[dict[str, Any]], str]] | None = None,
+) -> list[dict[str, Any]]:
     """The turns of USER_ID's chat SESSION_ID, in order, as they are shown: what was asked, the answer, the tools
-    called (name and a short summary of the arguments), the turn's usage, and a failed turn's error."""
+    called (name and a short summary of the arguments), the turn's usage, and a failed turn's error. `reply` is all the
+    text of the turn. With STEPS (chat_steps.turn_steps) each turn also has `steps` (its tool calls and working notes in
+    order) and `answer` (the text after the last tool call)."""
     async with as_user(conn, user_id), conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(_MESSAGES, (session_id,))
         rows = await cur.fetchall()
-    return [
-        {
-            **row,
+    turns = []
+    for row in rows:
+        turn = {
+            **{k: v for k, v in row.items() if k != "model_messages"},
+            "reply": reply_text(row["model_messages"], row["reply"]),
             "run_id": str(row["run_id"]) if row["run_id"] else None,
             "created_at": row["created_at"].isoformat(),
         }
-        for row in rows
-    ]
+        if steps is not None:
+            turn["steps"], turn["answer"] = steps(row["model_messages"], row["tools"], row["reply"], row["status"])
+        turns.append(turn)
+    return turns
 
 
 async def history(conn: AsyncConnection, user_id: UUID, session_id: UUID) -> tuple[list[ModelMessage], int]:
@@ -304,6 +315,26 @@ async def history(conn: AsyncConnection, user_id: UUID, session_id: UUID) -> tup
         if status == "succeeded":
             stored.extend(model_messages)
     return ModelMessagesTypeAdapter.validate_python(stored), len(rows)
+
+
+def reply_segments(messages: list[ModelMessage]) -> str:
+    """All the text the model wrote in MESSAGES, as the live stream shows it: one segment per model response (its text
+    parts as they are), the segments joined by a blank line, empty ones left out. Tool calls, tool results and the
+    prompts are not text the model wrote, and are never in it."""
+    segments = [
+        "".join(p.content for p in m.parts if isinstance(p, TextPart)) for m in messages if isinstance(m, ModelResponse)
+    ]
+    return "\n\n".join(s for s in segments if s.strip())
+
+
+def reply_text(stored: Any, fallback: str) -> str:
+    """The reply to show for a turn: all the text of its STORED model messages (reply_segments), or FALLBACK (the
+    stored reply) when they cannot be read or hold no text (a failed turn keeps none)."""
+    try:
+        text = reply_segments(ModelMessagesTypeAdapter.validate_python(stored or []))
+    except Exception:  # an unreadable history: show what was stored with the turn
+        return fallback
+    return text or fallback
 
 
 def dump_messages(new_messages: list[ModelMessage]) -> list[Any]:
