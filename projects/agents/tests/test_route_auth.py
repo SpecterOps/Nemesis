@@ -172,7 +172,7 @@ def test_the_other_routes_are_public_or_the_sidecars():
         for route in agents_main.app.routes
         if isinstance(route, APIRoute) and route_permissions(route) is None and route_any_permissions(route) is None
     )
-    assert undeclared == sorted(["/healthz", "/dapr/subscribe", EXPUNGE_ROUTE, *SUBSCRIPTION_ROUTES])
+    assert undeclared == sorted(["/healthz", "/metrics", "/dapr/subscribe", EXPUNGE_ROUTE, *SUBSCRIPTION_ROUTES])
 
 
 def test_there_is_no_dotnet_route():

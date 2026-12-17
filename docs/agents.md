@@ -734,6 +734,25 @@ per message (`trigger_type` `chat`) acting as the person chatting in the chat's 
 started from a run, a batch or a test run (`409`); its `max_context_tokens` limit (else the model's, else `CHAT_DEFAULT_CONTEXT_TOKENS`) caps how long a chat may get, and
 failed chat turns never trip the [breaker](#the-agent-runtime). See [Chats](chatbot.md#chats-the-chat-api).
 
+### Metrics
+
+With `--monitoring` (Helm: `monitoring.enabled`) and `--llm`, Prometheus scrapes the agents service's `GET /metrics` (port 8000, internal only, no token: agent names and counts, nothing else), and Grafana has a **Nemesis Agents** dashboard (`/grafana`, under Help for users with `system:Operate`): runs queued and running per agent, runs finished per minute by outcome and by agent, failures by class, chat turns, and a table of paused agents. They sit beside Phoenix's traces, which show what a run did; these show how many there are and how they end.
+
+| Metric | Type | Labels | What it counts |
+|---|---|---|---|
+| `nemesis_agent_runs_queued` | gauge | `agent` | Runs waiting to be claimed (a retry waiting out its backoff counts). Test runs are not counted |
+| `nemesis_agent_runs_running` | gauge | `agent` | Runs being worked on. Test runs are not counted |
+| `nemesis_agent_paused` | gauge | `agent` | 1 while the agent is paused, else 0 |
+| `nemesis_agent_paused_info` | gauge | `agent`, `reason` | 1 for each paused agent only; `reason` is `breaker` (failed runs in a row), `budget` or `manual` |
+| `nemesis_agents_globally_paused` | gauge | none | 1 while every agent is paused (`AGENTS_PAUSED` or the switch) |
+| `nemesis_agent_runs_finished_total` | counter | `agent`, `outcome`, `trigger_type`, `failure_class` | Runs that ended: `outcome` is `succeeded`, `failed`, `cancelled`, `budget_exceeded` or `skipped`; `trigger_type` is `manual`, `finding`, `file`, `batch`, `chat` or `test`; `failure_class` is `transient`, `model`, `limit`, `tool` or `internal` for a failed run, else `none` |
+| `nemesis_agent_metrics_refreshed_timestamp_seconds` | gauge | none | When the gauges were last read from the database |
+
+- The gauges are read from the database at a scrape (one grouped query, reused for 5 seconds), so every replica reports the same numbers: aggregate them with `max by (agent)`, not `sum`. The counter is per replica: `sum` it. A replica that restarts starts its counter at 0, which `rate()` and `increase()` handle.
+- A retry is not an end: the run is counted once, when it ends. A run that timed out is `failed` with `failure_class` `limit`. A run whose worker went away and had no attempt left is `failed` with `internal`. Runs cancelled in bulk (a batch cancel, a project's expunge) are counted `cancelled`.
+- Chat turns are the same counter with `trigger_type="chat"`, not a second metric, so the outcome and `failure_class` queries work for them too; the dashboard has a panel of chat turns alone, and its other rate panels include them. Test runs are labelled `test` rather than dropped: the gauges and the dashboard's panels leave them out, and a query can still ask for a draft's failures.
+- Labels are bounded: agent names are the definitions, the others are fixed sets. No run, user, project or file ID is ever a label.
+
 ## The Nemesis Web Interface
 
 ### Phoenix LLM Tracing

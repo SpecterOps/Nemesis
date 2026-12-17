@@ -28,6 +28,7 @@ from agents import (
     expunge,
     hooks,
     limits,
+    metrics,
     runs,
     wakeup,
 )
@@ -53,7 +54,8 @@ from common.settings import load_settings
 from common.workspaces import ASSISTANTS
 from dapr.ext.fastapi import DaprApp
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from prometheus_client import generate_latest
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .logger import configure_logging
@@ -1422,3 +1424,13 @@ async def health_check():
     if not healthy:
         return JSONResponse({"status": "unhealthy", "error": error}, status_code=503)
     return {"status": "healthy"}
+
+
+@app.get("/metrics")
+@public
+async def prometheus_metrics():
+    """Prometheus metrics (agents/metrics.py): runs queued and running per agent, paused agents, and runs finished by
+    outcome. Unauthenticated, like file-enrichment's: agent names and counts only, and the port is internal."""
+    if runtime is not None:
+        await metrics.refresh(runtime.connect, runtime.settings)
+    return PlainTextResponse(generate_latest(), media_type="text/plain; version=0.0.4; charset=utf-8")

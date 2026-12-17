@@ -8,6 +8,7 @@ configuration admits housekeeping."""
 from uuid import UUID
 
 import asyncpg
+from agents import metrics, runs
 from agents.database import agents_connection_str
 from common.project_expunge import asyncpg_project_state, expunge_router
 from fastapi import APIRouter
@@ -19,6 +20,7 @@ _pool: asyncpg.Pool | None = None
 _CANCEL_RUNS = """
     UPDATE agent_runs SET status = 'cancelled', finished_at = CURRENT_TIMESTAMP
     WHERE project_id = $1 AND status IN ('queued', 'running')
+    RETURNING agent_name, trigger_type
 """
 _CANCEL_BATCHES = "UPDATE agent_batches SET status = 'cancelled' WHERE project_id = $1 AND status = 'running'"
 _RUNS_LEFT = "SELECT count(*) FROM agent_runs WHERE project_id = $1 AND status IN ('queued', 'running')"
@@ -44,7 +46,8 @@ async def cancel_project_runs(project_id: UUID) -> int:
     or running (none, unless one was created meanwhile)."""
     pool = await get_pool()
     async with pool.acquire() as conn:
-        await conn.execute(_CANCEL_RUNS, project_id)
+        for cancelled in await conn.fetch(_CANCEL_RUNS, project_id):
+            metrics.record_finished(cancelled["agent_name"], runs.CANCELLED, cancelled["trigger_type"])
         await conn.execute(_CANCEL_BATCHES, project_id)
         return await conn.fetchval(_RUNS_LEFT, project_id)
 

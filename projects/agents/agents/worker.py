@@ -35,7 +35,7 @@ from uuid import UUID
 
 import psycopg
 import structlog
-from agents import limits, runs, wakeup
+from agents import limits, metrics, runs, wakeup
 from agents.definitions import AgentDefinition
 from agents.settings import RuntimeSettings
 from psycopg import AsyncConnection
@@ -374,6 +374,9 @@ class Worker:
             await cur.execute(_RECOVER)
             found = await cur.fetchall()
         rows = [(row["id"], row["agent_name"], row["status"]) for row in found]
+        for row in found:
+            if row["status"] == runs.FAILED:
+                metrics.record_finished(row["agent_name"], runs.FAILED, row["trigger_type"], limits.INTERNAL)
         for run_id, agent, status in rows:
             logger.warning("Recovered an agent run whose worker went away", run_id=run_id, agent=agent, status=status)
         if self.on_final is not None:

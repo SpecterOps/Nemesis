@@ -36,7 +36,7 @@ from typing import Annotated, Any, ClassVar, Literal, LiteralString
 from uuid import UUID
 
 import httpx
-from agents import wakeup
+from agents import metrics, wakeup
 from agents.definitions import AgentDefinition, InputKind, effective_limits
 from agents.dispatcher import FINDING_FILTER
 from agents.hooks import CancelledRun
@@ -582,7 +582,7 @@ _LOCK_BATCH: LiteralString = """
 _CANCEL_QUEUED: LiteralString = """
     UPDATE agent_runs SET status = 'cancelled', finished_at = CURRENT_TIMESTAMP
     WHERE batch_id = %(id)s AND status = 'queued'
-    RETURNING id, agent_name, definition_snapshot, project_id, finding_id, object_id
+    RETURNING id, agent_name, definition_snapshot, project_id, finding_id, object_id, trigger_type
 """
 
 
@@ -617,7 +617,10 @@ async def cancel(conn: AsyncConnection, principal: Principal, batch_id: UUID) ->
         await conn.execute("UPDATE agent_batches SET status = 'cancelled' WHERE id = %s", (batch_id,))
         async with conn.cursor(row_factory=dict_row) as cur:
             await cur.execute(_CANCEL_QUEUED, {"id": batch_id})
-            cancelled = [CancelledRun.from_row(row) for row in await cur.fetchall()]
+            rows = await cur.fetchall()
+            cancelled = [CancelledRun.from_row(row) for row in rows]
+    for row in rows:
+        metrics.record_finished(row["agent_name"], "cancelled", row["trigger_type"])
     return Cancelled(cancelled=cancelled, still_running=running)
 
 

@@ -16,6 +16,7 @@ ALL=(--set llm.enabled=true --set monitoring.enabled=true)
 
 render "$TMP/all.yaml" "${ALL[@]}"
 render "$TMP/minimal.yaml" --set monitoring.enabled=false
+render "$TMP/llm-nomon.yaml" --set llm.enabled=true --set monitoring.enabled=false
 render "$TMP/off.yaml" "${ALL[@]}" --set networkPolicies.enabled=false
 render "$TMP/no-egress.yaml" "${ALL[@]}" --set networkPolicies.egress.restrict=false
 render "$TMP/no-proxy.yaml" "${ALL[@]}" --set egressProxy.enabled=false
@@ -172,6 +173,8 @@ expected = [
     ("agents", "housekeeping", 50002),
     # observability
     ("file-enrichment", "prometheus", 9090), ("gotenberg", "prometheus", 9464), ("file-enrichment", "prometheus", 8001),
+    # agent run metrics
+    ("agents", "prometheus", 8000),
     ("otel-collector", "file-enrichment", 4317), ("otel-collector", "gotenberg", 4317), ("tempo", "otel-collector", 4317),
     ("loki", "alloy", 3100), ("loki", "grafana", 3100), ("prometheus", "grafana", 9090), ("tempo", "grafana", 3200),
     ("tempo", "prometheus", 3200), ("alloy", "prometheus", 12345),  # Alloy serves the node's host metrics
@@ -206,6 +209,21 @@ check(
 check("only seaweedfs itself reaches every seaweedfs port", {s for t, s, p in edges if t == "seaweedfs" and p is None} == {"seaweedfs"})
 dapr_pods = {labels["app.kubernetes.io/name"] for _, labels, ann, _ in pods if ann.get("dapr.io/enabled") == "true"}
 check("every Dapr pod has a sidecar policy", {t for t, _, p in edges if p == 50002} == dapr_pods)
+
+# agent run metrics: the pod is annotated for the nemesis-apps scrape job, and only Prometheus may reach /metrics
+agents_ann = next(ann for _, labels, ann, _ in pods if labels.get("app.kubernetes.io/name") == "agents")
+check(
+    "agents is annotated for Prometheus (port 8000, /metrics)",
+    agents_ann.get("prometheus.io/scrape") == "true" and agents_ann.get("prometheus.io/port") == "8000"
+    and agents_ann.get("prometheus.io/path") == "/metrics",
+)
+dash_maps = {d["metadata"]["name"] for d in kind(objs, "ConfigMap")}
+grafana = next(d for d in kind(objs, "Deployment") if d["metadata"]["name"] == "grafana")
+grafana_volumes = {v["name"] for v in grafana["spec"]["template"]["spec"]["volumes"]}
+check("the agents dashboard is a ConfigMap mounted into grafana", "grafana-dashboard-agents" in dash_maps and "dashboard-agents" in grafana_volumes)
+check("only prometheus reaches agents' app port", {s for t, s, p in edges if t == "agents" and p == 8000} == {"prometheus"})
+nomon_edges = ingress_edges(docs("llm-nomon.yaml"))
+check("without monitoring nothing opens agents' app port", not any(t == "agents" and p == 8000 for t, _, p in nomon_edges))
 
 # egress (restrict-egress-<app>; the internal DNS resolver's policies are checked in test_internal_dns_render.sh)
 def restrict_egress(objs):

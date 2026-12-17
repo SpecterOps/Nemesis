@@ -152,6 +152,9 @@ spec:
             - name: dashboard-node-exporter
               mountPath: /etc/grafana/provisioning/dashboards/node_exporter_full.json
               subPath: node_exporter_full.json
+            - name: dashboard-agents
+              mountPath: /etc/grafana/provisioning/dashboards/agents.json
+              subPath: agents.json
             - name: data
               mountPath: /var/lib/grafana
           readinessProbe:
@@ -184,6 +187,9 @@ spec:
         - name: dashboard-node-exporter
           configMap:
             name: grafana-dashboard-node-exporter
+        - name: dashboard-agents
+          configMap:
+            name: grafana-dashboard-agents
         - name: data
           persistentVolumeClaim:
             claimName: grafana-data

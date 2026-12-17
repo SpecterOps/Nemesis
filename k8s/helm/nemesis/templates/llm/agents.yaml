@@ -19,6 +19,10 @@ spec:
         {{- include "nemesis.selectorLabels" (dict "name" "agents" "context" .) | nindent 8 }}
       annotations:
         {{- include "nemesis.daprAnnotations" (dict "appId" .Values.llm.agents.dapr.appId "appPort" (toString .Values.llm.agents.appPort) "config" .Values.llm.agents.dapr.config "sidecarImage" .Values.dapr.sidecarImage "appTokenSecret" "nemesis-agents-app-token") | nindent 8 }}
+        # Agent run metrics (agents/metrics.py), scraped by the monitoring stack's nemesis-apps job
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ .Values.llm.agents.appPort | quote }}
+        prometheus.io/path: "/metrics"
     spec:
       {{- include "nemesis.podDns" $ | nindent 6 }}
       serviceAccountName: agents

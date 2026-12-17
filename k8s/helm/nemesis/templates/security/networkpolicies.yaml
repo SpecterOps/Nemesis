@@ -76,6 +76,10 @@ connectors); agents: the chatbot's calls to connectors (role connectors) */ -}}
   (dict "name" "litellm" "rules" (list (dict "traefik" true "from" (list "agents") "ports" (list 4000))))
   (dict "name" "phoenix" "rules" (list (dict "traefik" true "from" (list "agents") "ports" (list 6006))))) }}
 {{- end }}
+{{- if and $mon $llm }}
+{{- /* Prometheus scrapes the agent run metrics (/metrics on the app port) */ -}}
+{{- $matrix = append $matrix (dict "name" "agents" "rules" (list (dict "from" $prom "ports" (list $v.llm.agents.appPort)))) }}
+{{- end }}
 {{- if $mon }}
 {{- $matrix = concat $matrix (list
   (dict "name" "gotenberg" "rules" (list (dict "from" $prom "ports" (list $v.gotenberg.metricsPort))))

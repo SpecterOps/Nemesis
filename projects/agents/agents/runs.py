@@ -18,7 +18,7 @@ from decimal import Decimal
 from typing import Any, LiteralString
 from uuid import UUID
 
-from agents import wakeup
+from agents import metrics, wakeup
 from agents.definitions import AgentDefinition, DefinitionNotFound, effective_limits, load
 from agents.settings import RuntimeSettings
 from common.agent_policy import TEST_TRIGGER
@@ -200,10 +200,11 @@ _REQUEUE: LiteralString = (
 )
 
 
-async def _agent_of(conn: AsyncConnection, run_id: UUID) -> str | None:
-    cur = await conn.execute("SELECT agent_name FROM agent_runs WHERE id = %s", (run_id,))
+async def _agent_of(conn: AsyncConnection, run_id: UUID) -> tuple[str, str] | None:
+    """The run's agent and trigger type (the metrics' labels)."""
+    cur = await conn.execute("SELECT agent_name, trigger_type FROM agent_runs WHERE id = %s", (run_id,))
     row = await cur.fetchone()
-    return row[0] if row else None
+    return (row[0], row[1]) if row else None
 
 
 async def finish_run(
@@ -239,9 +240,11 @@ async def finish_run(
     async with conn.transaction():
         cur = await conn.execute(_FINISH, params)
         wrote = await cur.fetchone() is not None
-        agent = await _agent_of(conn, run_id)
-        if agent is not None:
-            await _record_spend(conn, agent, run_id, usage)
+        found = await _agent_of(conn, run_id)
+        if found is not None:
+            await _record_spend(conn, found[0], run_id, usage)
+    if wrote and found is not None:
+        metrics.record_finished(found[0], status, found[1], error_kind)
     return wrote
 
 
@@ -270,9 +273,9 @@ async def requeue_for_retry(
     async with conn.transaction():
         cur = await conn.execute(_REQUEUE, params)
         wrote = await cur.fetchone() is not None
-        agent = await _agent_of(conn, run_id)
-        if agent is not None:
-            await _record_spend(conn, agent, run_id, usage)
+        found = await _agent_of(conn, run_id)
+        if found is not None:
+            await _record_spend(conn, found[0], run_id, usage)
     return wrote
 
 
@@ -417,7 +420,7 @@ _CANCEL: LiteralString = (
       AND (NOT %(scoped)s OR """  # noqa: S608  # LiteralString parts; values are parameters
     + VISIBLE_RUN
     + """)
-    RETURNING old.status
+    RETURNING old.status, r.agent_name, r.trigger_type
 """
 )
 
@@ -431,7 +434,10 @@ async def cancel_run(conn: AsyncConnection, run_id: UUID, principal: Principal |
     async with conn.transaction():
         cur = await conn.execute(_CANCEL, params)
         row = await cur.fetchone()
-    return row[0] if row else None
+    if row is None:
+        return None
+    metrics.record_finished(row[1], CANCELLED, row[2])
+    return row[0]
 
 
 async def rerun(
