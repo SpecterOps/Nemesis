@@ -7,7 +7,7 @@ import AssistantsWarning from '@/components/shared/AssistantsWarning';
 import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useUser } from '@/contexts/UserContext';
 import { reportFailure } from '@/utils/failure';
-import { createChat, getChat, sendChatMessage } from './chatApi.js';
+import { createChat, getChat, sendChatMessage, TURN_POLL_MS } from './chatApi.js';
 import { applyStreamEvent, errorOfTurn, hasRefusalText, messagesFromTurns, refusalText } from './chatMessages.js';
 import { readSse } from './chatSse.js';
 import { contextState } from './chatUsage.js';
@@ -61,8 +61,9 @@ const ChatbotPage = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const { activeProject, projectId } = useUser();
-  // A chat opened from a page is named in the header by what the page knew (the file's name)
-  const contextLabel = /** @type {{ contextLabel?: string } | null} */ (location.state)?.contextLabel;
+  // A chat opened from a page is named in the header by what the page knew (the file's name), else by the label the
+  // service stored with the chat
+  const stateLabel = /** @type {{ contextLabel?: string } | null} */ (location.state)?.contextLabel;
 
   const [session, setSession] = useState(/** @type {ChatSession | null} */ (null));
   const [messages, setMessages] = useState(/** @type {ChatMessage[]} */ ([]));
@@ -71,6 +72,8 @@ const ChatbotPage = () => {
   const [currentMessage, setCurrentMessage] = useState('');
   const [isStreaming, setIsStreaming] = useState(false);
   const [summarizing, setSummarizing] = useState(false);
+  // A turn of the loaded chat is being answered on the server (this page isn't streaming it): read again until done
+  const [answering, setAnswering] = useState(false);
   const [error, setError] = useState(/** @type {Failure | null} */ (null));
   const [listRefresh, setListRefresh] = useState(0);
   const [showList, setShowList] = useState(false);
@@ -98,6 +101,7 @@ const ChatbotPage = () => {
     setMessages([]);
     setError(null);
     setIsStreaming(false);
+    setAnswering(false);
     setUnavailable(false);
     setShowList(false);
     if (!sessionId) {
@@ -118,6 +122,7 @@ const ChatbotPage = () => {
         heldId.current = chat.id;
         setSession(chat);
         setMessages(messagesFromTurns(chat.messages ?? []));
+        setAnswering(Boolean(chat.turn_running));
       } catch (e) {
         if (controller.signal.aborted) return;
         if (/** @type {{ code?: string }} */ (e).code === 'not_found') setUnavailable(true);
@@ -128,6 +133,42 @@ const ChatbotPage = () => {
     })();
     return () => controller.abort();
   }, [sessionId, projectId]);
+
+  // While a turn is answered elsewhere: read the chat every few seconds until it is done, then show the stored answer
+  useEffect(() => {
+    const id = session?.id;
+    if (!answering || !id) return undefined;
+    let stopped = false;
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let timer;
+    const poll = async () => {
+      try {
+        const chat = await getChat(id);
+        if (stopped || heldId.current !== id) return;
+        if (!chat.turn_running) {
+          setSession(chat);
+          setMessages(messagesFromTurns(chat.messages ?? []));
+          setAnswering(false);
+          setListRefresh((n) => n + 1);
+          return;
+        }
+      } catch (e) {
+        if (stopped) return;
+        if (/** @type {{ code?: string }} */ (e).code === 'not_found') {
+          setUnavailable(true);
+          setAnswering(false);
+          return;
+        }
+        // Anything else is a hiccup: the next read tries again
+      }
+      if (!stopped) timer = setTimeout(() => void poll(), TURN_POLL_MS);
+    };
+    timer = setTimeout(() => void poll(), TURN_POLL_MS);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [answering, session?.id]);
 
   // Refocus the input after an answer
   useEffect(() => {
@@ -145,7 +186,10 @@ const ChatbotPage = () => {
       const chat = await getChat(id);
       if (heldId.current !== id) return null;
       setSession((current) => (replace || !current ? chat : { ...chat, messages: undefined }));
-      if (replace) setMessages(messagesFromTurns(chat.messages ?? []));
+      if (replace) {
+        setMessages(messagesFromTurns(chat.messages ?? []));
+        setAnswering(Boolean(chat.turn_running));
+      }
       return chat.messages?.length ?? 0;
     } catch (e) {
       if (heldId.current === id) setError(reportFailure(e, "Couldn't reload the chat"));
@@ -284,7 +328,8 @@ const ChatbotPage = () => {
 
   const full = Boolean(session?.context_full) || (session ? contextState(session.last_context_tokens, session.max_context_tokens).level === 'full' : false);
   const withheld = Boolean(session?.connectors_withheld);
-  const busy = isStreaming || summarizing;
+  const busy = isStreaming || summarizing || answering;
+  const contextLabel = stateLabel ?? session?.context?.label;
 
   return (
     <div className="flex h-[calc(100dvh-4rem)] md:h-[calc(100vh-1rem)] max-w-7xl mx-auto px-4 pt-4 pb-2 gap-4">
@@ -398,11 +443,11 @@ const ChatbotPage = () => {
               className="px-6 py-3 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:bg-gray-400 disabled:cursor-not-allowed transition-colors flex items-center space-x-2"
             >
               <Send className="w-5 h-5" />
-              <span>{isStreaming ? 'Answering...' : 'Send'}</span>
+              <span>{isStreaming || answering ? 'Answering...' : 'Send'}</span>
             </button>
           </div>
           <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">
-            {isStreaming ? 'The chatbot is answering. Leaving the page does not stop it: the answer is kept in the chat.' : 'Press Enter to send, Shift+Enter for new line'}
+            {isStreaming || answering ? 'The chatbot is answering. Leaving the page does not stop it: the answer is kept in the chat.' : 'Press Enter to send, Shift+Enter for new line'}
           </p>
         </form>
       </section>

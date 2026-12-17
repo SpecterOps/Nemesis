@@ -1738,9 +1738,7 @@ services:
       - NEMESIS_MONITORING=${NEMESIS_MONITORING:-disabled}
       - OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://otel-collector:4317
       - OTEL_EXPORTER_OTLP_TRACES_ENDPOINT_INSECURE=true
-      # Chatbot configuration. Its data tools read as the asking user, as nemesis_api (only that user's data)
-      - NEMESIS_API_DB_PASSWORD=${NEMESIS_API_DB_PASSWORD:?NEMESIS_API_DB_PASSWORD must be set}
-      - MCP_MAX_RESULTS=${MCP_MAX_RESULTS:?MCP_MAX_RESULTS must be set}
+      # Chatbot configuration
       - CHAT_DEFAULT_CONTEXT_TOKENS=${CHAT_DEFAULT_CONTEXT_TOKENS:?CHAT_DEFAULT_CONTEXT_TOKENS must be set}
       # The proxy user the chatbot's calls to connectors leave through (role connectors, EGRESS_PROXY_CONNECTORS_ALLOW)
       - CONNECTORS_PROXY_URL=http://connectors:${EGRESS_PROXY_CONNECTORS_PASSWORD_URLENC:-${EGRESS_PROXY_CONNECTORS_PASSWORD:?EGRESS_PROXY_CONNECTORS_PASSWORD must be set}}@egress-proxy:3128

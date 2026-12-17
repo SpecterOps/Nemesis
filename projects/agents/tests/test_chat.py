@@ -93,6 +93,13 @@ def test_a_context_is_a_kind_and_an_id():
     assert chat.check_context({"kind": "finding", "id": 7}) == {"kind": "finding", "id": 7}
 
 
+def test_a_context_label_is_one_short_line_or_nothing():
+    assert chat.context_label("  settings.ini ") == "settings.ini"
+    assert chat.context_label("a\nb\tc") == "a b c"
+    assert chat.context_label("x" * 500) == "x" * (chat.MAX_LABEL_CHARS - 1) + "\u2026"
+    assert chat.context_label("   ") is None and chat.context_label(None) is None and chat.context_label(5) is None
+
+
 @pytest.mark.parametrize(
     "bad",
     [

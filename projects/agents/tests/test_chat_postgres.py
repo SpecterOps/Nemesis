@@ -18,10 +18,9 @@ from typing import Any
 from uuid import UUID
 
 import pytest
-from agents import chat, definitions, limits, runs
+from agents import chat, connections, definitions, limits, runs
 from agents.chat_turn import Chat, ChatRefused
-from agents.tasks import chatbot as old_chatbot
-from agents.tasks.chatbot import Connection
+from agents.connections import Connection
 from common.workspaces import CONNECTORS
 from mcp_support import serve
 from pg_support import (
@@ -142,10 +141,10 @@ def names(events) -> list[str]:
 @pytest.fixture
 def connector():
     """A second stand-in MCP server, as the user's connector `ext` (its tools offered as ext_<tool>)."""
-    old_chatbot.cached_settings.cache_clear()
+    connections.cached_settings.cache_clear()
     with serve() as state:
         yield state, Connection(name="ext", url=state.url, token="connector-token")
-    old_chatbot.cached_settings.cache_clear()
+    connections.cached_settings.cache_clear()
 
 
 @pytest.fixture(autouse=True)
@@ -342,7 +341,45 @@ async def test_a_chat_needs_assistants_chat_and_a_context_the_user_sees_in_its_p
         await c.create_session(alice, PROJECT_A, context={"kind": "file", "id": "nope"})
     assert e.value.status == 422
     made = await c.create_session(alice, PROJECT_A, context={"kind": "finding", "id": world.finding_a})
-    assert made.context == {"kind": "finding", "id": world.finding_a}
+    assert made.context["kind"] == "finding" and made.context["id"] == world.finding_a
+    assert made.context["label"]  # the finding's name, for the page's header after a reload
+    made = await c.create_session(alice, PROJECT_A, context={"kind": "file", "id": str(world.file_a)})
+    assert made.context == {"kind": "file", "id": str(world.file_a), "label": "secret.txt"}  # the file's name only
+    async with connect() as conn:
+        stored = await chat.get_session(conn, world.alice, made.id)
+    assert stored is not None and stored.view()["context"]["label"] == "secret.txt"
+
+
+async def test_a_context_the_user_cannot_see_is_refused_without_its_label(world, server):
+    """The label is read only after the visibility check: a file of another project, or without files:View, is a 404
+    that names no label."""
+    await store_chatbot(world.conn)
+    c = chat_for(StreamScript("hi"), server.url)
+    blind = chatter(world.alice, permissions={"assistants:Chat"})
+    with pytest.raises(ChatRefused) as e:
+        await c.create_session(blind, PROJECT_A, context={"kind": "file", "id": str(world.file_a)})
+    assert e.value.status == 404 and "secret.txt" not in str(e.value)
+    with pytest.raises(ChatRefused) as e:
+        await c.create_session(chatter(world.alice), PROJECT_A, context={"kind": "file", "id": str(world.file_b)})
+    assert e.value.status == 404 and "secret.txt" not in str(e.value)
+
+
+async def test_a_chat_with_a_turn_in_flight_says_so(world, server):
+    await store_chatbot(world.conn)
+    c = chat_for(StreamScript("hi"), server.url)
+    alice = chatter(world.alice)
+    s = await c.create_session(alice, PROJECT_A)
+    async with connect() as conn:
+        assert await chat.turn_running(conn, world.alice, s.id) is False
+    held = await c.prepare_turn(alice, s.id, "first", [])  # created running, not yet run
+    async with connect() as conn:
+        assert await chat.turn_running(conn, world.alice, s.id) is True
+        assert await chat.turn_running(conn, world.bob, s.id) is False  # nobody else's chat
+    queue = c.start(held)
+    while await asyncio.wait_for(queue.get(), timeout=30) is not None:
+        pass
+    async with connect() as conn:
+        assert await chat.turn_running(conn, world.alice, s.id) is False
 
 
 # --- refused before a turn ---

@@ -195,11 +195,15 @@ def _run_assistants(nemesis: NemesisClient, m: Markers, object_id: str) -> None:
     api, http = nemesis.config.api_url, nemesis.http
     http.post(f"{api}/agents/text_summarizer", json={"object_id": object_id}, timeout=300)
     question = f"What does {m.name}.txt from {m.host} say about {m.content}?"
+    headers = {"X-Nemesis-Project": m.project_id}
+    chat = http.post(f"{api}/chat/sessions", json={}, headers=headers, timeout=60)
+    if chat.status_code >= 400:
+        return  # chat is off or not allowed here: only the logs matter
     with http.stream(
         "POST",
-        f"{api}/chatbot/stream",
-        json={"message": question, "history": [], "use_history": False},
-        headers={"X-Nemesis-Project": m.project_id},
+        f"{api}/chat/sessions/{chat.json()['id']}/messages",
+        json={"message": question},
+        headers=headers,
         timeout=300,
     ) as response:
         for _ in response.iter_bytes():

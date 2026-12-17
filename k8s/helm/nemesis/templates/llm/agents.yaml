@@ -30,8 +30,6 @@ spec:
           ports:
             - containerPort: {{ .Values.llm.agents.appPort }}
               name: http
-            - containerPort: {{ .Values.llm.agents.mcpPort }}
-              name: mcp
           env:
             - name: APP_ID
               value: {{ .Values.llm.agents.dapr.appId | quote }}
@@ -69,8 +67,6 @@ spec:
               value: {{ .Values.llm.agents.env.budgetDuration | quote }}
             - name: TRIAGE_CONSENSUS_THRESHOLD
               value: {{ .Values.llm.agents.env.triageConsensusThreshold | quote }}
-            - name: MCP_MAX_RESULTS
-              value: {{ .Values.llm.agents.env.mcpMaxResults | quote }}
             - name: CHAT_DEFAULT_CONTEXT_TOKENS
               value: {{ .Values.llm.agents.env.chatDefaultContextTokens | quote }}
             # The agent runtime (values.yaml llm.agents.env; docs/agents.md)
@@ -126,12 +122,6 @@ spec:
                   name: nemesis-egress-proxy
                   key: connectors-url
             {{- end }}
-            # Of nemesis_api: the chatbot's data tools read as the asking user (only that user's data)
-            - name: NEMESIS_API_DB_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: nemesis-secrets
-                  key: NEMESIS_API_DB_PASSWORD
             - name: PHOENIX_ENABLED
               value: {{ .Values.llm.agents.env.phoenixEnabled | quote }}
             - name: PHOENIX_ENDPOINT
@@ -187,7 +177,4 @@ spec:
     - port: {{ .Values.llm.agents.appPort }}
       targetPort: http
       name: http
-    - port: {{ .Values.llm.agents.mcpPort }}
-      targetPort: mcp
-      name: mcp
 {{- end }}

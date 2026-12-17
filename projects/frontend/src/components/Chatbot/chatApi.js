@@ -1,6 +1,9 @@
 // The chat API (docs/chatbot.md "Chat API"): a user's own chats in the active project, kept on the server.
 import { apiFetch, readError } from '@/utils/api';
 
+/** How often a chat whose turn is still being answered (started elsewhere or before a reload) is read again */
+export const TURN_POLL_MS = 3000;
+
 /**
  * A chat as the list shows it (GET /api/chat/sessions).
  * @typedef {object} ChatSummary
@@ -35,7 +38,7 @@ import { apiFetch, readError } from '@/utils/api';
  * @property {string} id
  * @property {string} [project_id]
  * @property {string} title
- * @property {{ kind: 'file' | 'finding', id: string | number } | null} context
+ * @property {{ kind: 'file' | 'finding', id: string | number, label?: string } | null} context label: the file's or finding's name, as the service resolved it when the chat was made
  * @property {boolean} from_summary
  * @property {ChatTotals} totals
  * @property {number} last_context_tokens the size of the chat's last request
@@ -43,6 +46,7 @@ import { apiFetch, readError } from '@/utils/api';
  * @property {boolean} context_full
  * @property {{ at: string | null, reason: string | null } | null} connectors_withheld
  * @property {StoredTurn[]} [messages] only when the chat is read (not from the list or on creation)
+ * @property {boolean} [turn_running] only when the chat is read: a message of it is still being answered
  */
 
 /** A request the chat API refused: its HTTP status, its `code` (context_full, turn_in_progress, ...) and its explanation. */

@@ -24,7 +24,6 @@ def test_defaults():
     assert s.llm_email == "nemesis@local" and s.max_budget == 100 and s.budget_duration == "30d"
     assert s.litellm_api_url == "http://litellm:4000" and s.litellm_admin_key is None
     assert s.phoenix_enabled is False and s.phoenix_sql_database_url is None
-    assert s.mcp_max_results == 100 and s.nemesis_api_db_password == ""
     assert s.chat_default_context_tokens == 250_000  # as env.example sets it
     assert s.triage_consensus_threshold == 3
 
@@ -32,13 +31,11 @@ def test_defaults():
 def test_values_come_from_the_environment(monkeypatch):
     monkeypatch.setenv("MAX_BUDGET", "12.5")
     monkeypatch.setenv("PHOENIX_ENABLED", "true")
-    monkeypatch.setenv("MCP_MAX_RESULTS", "250")
     monkeypatch.setenv("TRIAGE_CONSENSUS_THRESHOLD", "5")
     monkeypatch.setenv("LITELLM_ADMIN_KEY", "sk-x")
     assert load_settings(LlmSettings).max_budget == 12.5
     assert load_settings(LlmSettings).litellm_admin_key == "sk-x"
     assert load_settings(PhoenixSettings).phoenix_enabled is True
-    assert load_settings(ChatbotSettings).mcp_max_results == 250
     assert load_settings(TaskSettings).triage_consensus_threshold == 5
 
 
@@ -54,7 +51,6 @@ def test_chat_default_context_tokens_takes_the_definitions_bounds(monkeypatch):
         (LlmSettings, "MAX_BUDGET", "lots"),
         (LlmSettings, "MAX_BUDGET", "-1"),
         (PhoenixSettings, "PHOENIX_ENABLED", "perhaps"),
-        (ChatbotSettings, "MCP_MAX_RESULTS", "0"),
         (ChatbotSettings, "CHAT_DEFAULT_CONTEXT_TOKENS", "999"),
         (ChatbotSettings, "CHAT_DEFAULT_CONTEXT_TOKENS", "10000001"),
         (ChatbotSettings, "CHAT_DEFAULT_CONTEXT_TOKENS", "big"),
@@ -69,10 +65,10 @@ def test_a_bad_value_names_its_variable(monkeypatch, settings_cls, name, value):
 
 def test_startup_hints(caplog):
     logger = logging.getLogger("test-agents-hints")
-    environ = {"MCP_MAX_RESULT": "5", "PHOENIX_ENABLED": "true", "HTTPS_PROXY": "http://p", "PHOENIX_MODEL_NAME": "m"}
+    environ = {"PHOENIX_ENABLE": "true", "HTTPS_PROXY": "http://p", "PHOENIX_MODEL_NAME": "m"}
     with caplog.at_level(logging.WARNING):
         messages = warn_unknown_env(Settings, logger, environ)
-    assert messages == ["MCP_MAX_RESULT is not read: did you mean MCP_MAX_RESULTS?"]
+    assert messages == ["PHOENIX_ENABLE is not read: did you mean PHOENIX_ENABLED?"]
 
 
 def test_agent_max_text_bytes(monkeypatch):

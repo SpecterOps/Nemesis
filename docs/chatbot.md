@@ -21,7 +21,8 @@ Chats are kept on the server (see [Chats](#chats-the-chat-api)), so a reload or 
   It starts a chat that knows which file or finding it is about (the chat's header says so); the model reads the
   content with a tool when a question needs it.
 - A message is answered even if you leave the page: the turn finishes on the server and the chat shows it when opened
-  again. While one is answering, the chat takes no other message.
+  again. While one is answering, the chat takes no other message; a chat opened while its message is still being
+  answered shows "Answering..." and reads the chat every few seconds until the answer is stored.
 
 ### The token and cost bar
 
@@ -53,15 +54,11 @@ definition: **Settings > Agents > Chatbot**.
 
 The chatbot uses a user's connectors (outside MCP servers) only when every project it reads has its **Connectors** switch on (the project's **Tools** tab, off in new projects): what is asked, and what the chatbot reads, then reaches those servers ([Data Lifecycle](data_lifecycle.md#what-leaves-nemesis)).
 
-The chatbot is part of the AI assistants tool: a user needs `assistants:Chat` in the active project, and the tool switched on for the deployment and the project (see [authentication.md](./authentication.md)). Its query tools run as the asking user, so the database shows them only what that user may read: the active project only, and in it only the data of the tools they hold read permissions for (`files:List`, `findings:List`, `credentials:ViewDpapi`, `credentials:ViewChromium`, ...). A question about data the user can't see gets no rows, not an error.
+The chatbot is part of the AI assistants tool: a user needs `assistants:Chat` in the active project, and the tool switched on for the deployment and the project (see [authentication.md](./authentication.md)). Its read tools run as the asking user, so they show only what that user may read: the active project only, and in it only the data of the tools they hold read permissions for (`files:List`, `findings:List`, `credentials:ViewDpapi`, `credentials:ViewChromium`, ...). A question about data the user can't see gets no rows, not an error.
 
 ## Connectors
 
 The chatbot can also use MCP servers outside Nemesis, as the user who is asking. An administrator adds a connector under **Settings > Connectors**, and each user connects their own account under **Settings > Connections**. While connected, the chatbot gets that server's tools (named `<connector>_<tool>`) for that user's questions, and the other system applies that user's access. See [Connectors](./authentication.md#connectors), including what to consider before adding one.
-
-## Query tools
-
-The query tools run inside the agents service, which is not reachable from outside Nemesis. Each call runs one SQL statement as the database role `nemesis_api`, named for the asking user, in a read-only transaction (the same row-level security as the web API's queries). Nemesis also has a separate [MCP server](mcp.md) at `/api/mcp` for outside AI clients; the chatbot does not use it.
 
 ## Chats (the chat API)
 
@@ -89,6 +86,8 @@ conversation on the server; the Chatbot page uses the routes below.
   timeout plus two minutes), and the chat keeps no record of that message: send it again.
 - A chat opened from a file's or a finding's page tells the model which one (kind and id), never its content: the
   model reads it with a tool when the question needs it.
+  The chat also keeps a short `label` for it (the file's name, the finding's name) for its header, read when the chat
+  is created and only if the person may see that file or finding; the model is not given it.
 
 ### Connector tools are withheld after reading files
 
@@ -140,7 +139,7 @@ and act on the caller's own chats only.
 |---|---|
 | `POST /chat/sessions` | `{context?: {kind: "file" \| "finding", id}, from_session?: <chat id>}`: a new chat; with `from_session`, started from a summary of that chat (one model request) |
 | `GET /chat/sessions?limit=&offset=` | the caller's chats in the project, most recently used first |
-| `GET /chat/sessions/{id}` | the chat with its `messages`, `totals`, `last_context_tokens`, `max_context_tokens`, `context_full` and `connectors_withheld` (`{at, reason}` or null) |
+| `GET /chat/sessions/{id}` | the chat with its `messages`, `totals`, `last_context_tokens`, `max_context_tokens`, `context_full`, `connectors_withheld` (`{at, reason}` or null) and `turn_running` (a message of it is queued or being answered). A chat opened from a page has `context: {kind, id, label}` |
 | `DELETE /chat/sessions/{id}` | deletes the chat, its messages and their runs (`409 turn_in_progress` while a turn runs) |
 | `POST /chat/sessions/{id}/messages` | `{message}`: answered as server-sent events (below) |
 

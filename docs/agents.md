@@ -13,7 +13,7 @@ Nemesis currently has the following agents:
 | Text Summarizer (`text-summarizer`)         | no                 | the person who starts it   | Summarizes a file's text                                                   |
 | Text Translator (`translator`)              | no                 | the person who starts it   | Translates a file's text to a target language                              |
 | Report Generator (`report-synthesizer`)     | no                 | the person who asks for it | Writes the AI risk assessment of a source's or the whole system's report   |
-| Chatbot                                     | no                 | the person chatting        | Chat over Nemesis data via the "Chatbot" icon (not on the runtime)         |
+| Chatbot                                     | no                 | the person chatting        | Chat over Nemesis data via the "Chatbot" icon, one run per message       |
 
 The five built-in definitions are seeded from `projects/agents/agents/builtin/*.yaml` at every start of the agents service: a built-in definition nobody has edited takes the file's version, an edited one is kept. Every run works in one project, and only while the AI assistants tool is switched on for the deployment and in that project ([Authentication](authentication.md#tool-switches)). A run started from the web interface acts as the person who started it, with the permissions they hold in the run's project (within their API token's project limit); it is refused, without a model call, if they may not open the file there. Triage acts as the `triage-agent` service account, and only in the projects where that account holds what triage needs (see [Triggers](#triggers)).
 
@@ -48,7 +48,7 @@ Saving lists every problem the service found (a 422), under the field it names, 
 
 The global pause switch is on this page too. While every agent is paused a banner says which source paused them: the `AGENTS_PAUSED` setting, the switch (with who turned it on, when and why), or both. Only `settings:Manage` can turn the switch on or off, and turning it off doesn't lift the setting: while `AGENTS_PAUSED` is set the agents stay paused, and the banner says so.
 
-The page also has the LLM usage statistics for all LLM usage across Nemesis (with `system:Read`), and the chatbot's system prompt, which is still kept apart from the definitions: **Edit**, change it and **Save** (`settings:Manage`). The other agents' prompts are part of their definitions and are edited on the Prompt tab of the agent's page (`system_prompt`, `prompt_template`).
+The page also has the LLM usage statistics for all LLM usage across Nemesis (with `system:Read`). Every agent's prompt, the chatbot's included, is part of its definition and is edited on the Prompt tab of the agent's page (`system_prompt`, `prompt_template`).
 
 ![Nemesis Agents Configuration](./images/nemesis_agents_configuration.png)
 
@@ -707,11 +707,11 @@ The `report-synthesizer` agent is used in the [Reporting](./reporting.md) interf
 
 ### Chatbot
 
-The Chatbot agent powers the "Chatbot" icon in the left navigation panel. This allows operators with `assistants:Chat` to chat over Nemesis data, powered by [query tools that run as the asking user](https://github.com/SpecterOps/Nemesis/blob/main/projects/agents/agents/mcp/tools.yaml), so it answers only from what they may read where the AI assistants are switched on ([Authentication](authentication.md#agents)).
+The Chatbot agent powers the "Chatbot" icon in the left navigation panel. This allows operators with `assistants:Chat` to chat over Nemesis data, powered by the [MCP server's](mcp.md) read tools, run as the asking user, so it answers only from what they may read where the AI assistants are switched on ([Authentication](authentication.md#agents)).
 
 ![Nemesis Chatbot](images/nemesis_chatbot.png)
 
-The new chat runs as the built-in `chatbot` definition (Settings > Agents): read-only MCP tools, no triggers, one run
+The chatbot runs as the built-in `chatbot` definition (Settings > Agents): read-only MCP tools, no triggers, one run
 per message (`trigger_type` `chat`) acting as the person chatting in the chat's project, seen only by them. It can't be
 started from a run, a batch or a test run (`409`); its `max_context_tokens` limit (else the model's, else `CHAT_DEFAULT_CONTEXT_TOKENS`) caps how long a chat may get, and
 failed chat turns never trip the [breaker](#the-agent-runtime). See [Chats](chatbot.md#chats-the-chat-api).

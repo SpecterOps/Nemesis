@@ -396,14 +396,14 @@ def test_every_required_setting_has_a_value_in_env_example():
     assert required["PROJECT_ALERT_PROVIDERS"] is False  # may be empty
 
 
-def test_the_chatbot_reads_as_its_caller_through_nemesis_api_not_a_role_of_its_own():
-    """Its data tools run as nemesis_api, named for the asking user (row-level security): no database role reads
-    every project for it."""
+def test_the_chatbot_has_no_database_role_and_no_nemesis_api_password():
+    """It reads through web-api's MCP server as the asking user: no database role reads every project for it, and
+    the agents service holds no password of nemesis_api."""
     for schema in (REPO / "infra/postgres/01-schema.sql", REPO / "k8s/helm/nemesis/files/01-schema.sql"):
         assert "chatbot_readonly" not in schema.read_text()
     assert not (REPO / "infra/postgres/03-chatbot-password.sh").exists()
     services = _services()
-    assert _env(services["agents"])["NEMESIS_API_DB_PASSWORD"].startswith("${NEMESIS_API_DB_PASSWORD:?")
+    assert "NEMESIS_API_DB_PASSWORD" not in _env(services["agents"])
     assert "CHATBOT_DB_PASSWORD" not in _env(services["postgres"])
 
 

@@ -134,6 +134,7 @@ class DeployConfig:
     # [secrets]: variable name -> value (wins over the one generated in .env)
     secrets: dict[str, str] = field(default_factory=dict)
     source: Path | None = None  # file this was loaded from
+    warnings: list[str] = field(default_factory=list)  # retired keys that were ignored
     keys: set[str] = field(default_factory=set)
 
     def layer_values(self) -> dict[str, object]:
@@ -193,7 +194,15 @@ def _load_service(data: dict, cfg: DeployConfig, path: Path | str) -> dict[str, 
             if error := registry.check(setting, value):
                 raise ConfigError(f"{path}: {setting.name} must be {error}, got {value!r}")
             cfg.service[setting.env] = value
-        rest[name] = {key: value for key, value in table.items() if key not in settings}
+        for key in table:
+            if (retired := registry.RETIRED.get((name, key))) is not None:
+                var, advice = retired
+                cfg.warnings.append(
+                    f"Warning: {path}: [{name}] {key} ({var}) is no longer read and is ignored: {advice}."
+                )
+        rest[name] = {
+            key: value for key, value in table.items() if key not in settings and (name, key) not in registry.RETIRED
+        }
     return rest
 
 
@@ -632,7 +641,6 @@ seaweedfs_metrics_url = "http://seaweedfs:9324/metrics"
 # LiteLLM's spending limit for the agents: USD per budget period
 max_budget = 100
 budget_duration = "30d"
-mcp_max_results = 100                        # results the chatbot's tools return at most
 chat_default_context_tokens = 250000          # a chat's context limit when its definition and the gateway give none
 phoenix_endpoint = "http://phoenix:6006/v1/traces"
 triage_consensus_threshold = 3               # agents that must agree on an alert's triage

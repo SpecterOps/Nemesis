@@ -10,7 +10,6 @@ import asyncio
 import re
 import time
 from contextlib import asynccontextmanager
-from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -19,18 +18,17 @@ import asyncpg
 import psycopg
 import structlog
 from agents import batches, chat, chat_turn, control, definitions, dispatcher, expunge, hooks, limits, runs, wakeup
+from agents.connections import Connection
 from agents.database import agents_connection_str
 from agents.helpers import get_litellm_token
 from agents.keys import AgentKeys, DaprKeyStore, KeyMode, key_mode
 from agents.model_manager import ModelManager
 from agents.phoenix_cost_sync import sync_pricing_to_phoenix
-from agents.prompt_manager import PromptManager
 from agents.runtime import Runtime, build_runtime
 from agents.settings import LlmSettings, PhoenixSettings, RuntimeSettings, Settings, TaskSettings, get_settings
 from agents.task_io import get_storage
-from agents.tasks.chatbot import Connection
 from agents.worker import connect_with
-from common.auth.access import switched_on_psycopg, tool_off_in
+from common.auth.access import switched_on_psycopg
 from common.auth.deps import Authenticator, any_project, bind_caller, internal, public, require, require_any
 from common.auth.permissions import Permission
 from common.auth.principal import Principal
@@ -40,7 +38,7 @@ from common.env_hints import warn_unknown_env
 from common.helpers import as_uuid
 from common.queues import ALERTING_FINDING_ALERT_TOPIC, MCP_ACTION_DECIDED_TOPIC, WORKFLOW_MONITOR_COMPLETED_TOPIC
 from common.settings import load_settings
-from common.workspaces import ASSISTANTS, CONNECTORS
+from common.workspaces import ASSISTANTS
 from dapr.ext.fastapi import DaprApp
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -127,8 +125,6 @@ async def lifespan(app: FastAPI):
         )
         logger.info("Agent LiteLLM keys", mode=mode.value)
         await _chatbot_model(token)
-
-        PromptManager.initialize()  # the chatbot's prompt
 
         # The storage client reads its S3 credentials from Dapr (blocking): once, here, not on a run's first read
         storage = get_storage()
@@ -363,18 +359,6 @@ async def get_agents_metadata():
             }
             for d in defns
         ]
-        if not any(d.name == definitions.CHATBOT for d in defns):  # the old chatbot's entry until it is seeded
-            agents.append(
-                {
-                    "name": "chatbot",
-                    "agent_name": "chatbot",
-                    "description": "Conversational interface for querying Nemesis data via MCP",
-                    "agent_type": "llm_based",
-                    "has_prompt": True,
-                    "enabled": True,
-                    "builtin": True,
-                }
-            )
         return {"agents": agents, "total_count": len(agents), "timestamp": datetime.now(UTC).isoformat()}
     except Exception as e:
         logger.exception(message="Error getting agent metadata")
@@ -1257,44 +1241,6 @@ async def run_report_generator(request: dict, principal: Principal = Depends(req
         await asyncio.sleep(REPORT_POLL_SECONDS)
 
 
-def _connectors_off(project_ids: list[UUID]) -> bool:
-    """Whether the chatbot must leave the user's connectors out: no project to read, or one of PROJECT_IDS has its
-    connectors switched off (common.workspaces.CONNECTORS). Unknown counts as off."""
-    if not project_ids:
-        return True
-    try:
-        with psycopg.connect(agents_connection_str()) as conn:
-            return bool(tool_off_in(conn, CONNECTORS.name, project_ids))
-    except Exception as e:
-        logger.warning("Could not read the connectors switch: leaving connectors out", error=type(e).__name__)
-        return True
-
-
-@app.post("/agents/chatbot/stream")
-async def chatbot_stream_endpoint(request: dict, principal: Principal = Depends(require(Permission.ASSISTANTS_CHAT))):
-    """Stream chatbot responses for interactive querying. Its data tools read as the caller (chatbot_stream), so it
-    answers only from what the caller may read, in the projects where they may chat."""
-    try:
-        from agents.tasks.chatbot import ChatbotRequest, chatbot_stream
-
-        # Parse and validate request
-        chatbot_request = ChatbotRequest(**request)
-
-        # Its tools read only the projects where the caller may chat: those where the AI assistants are on (an
-        # assistants permission counts only there). Without an active project the caller's other projects stay out.
-        chatting = replace(principal, token_project_ids=principal.projects_with(Permission.ASSISTANTS_CHAT))
-        # The user's connectors only where every project read has its connectors switched on (web-api checks too)
-        if chatbot_request.connections and await asyncio.to_thread(
-            _connectors_off, list(chatting.token_project_ids or ())
-        ):
-            chatbot_request.connections = []
-        return await chatbot_stream(chatbot_request, chatting)
-
-    except Exception as e:
-        logger.exception(message="Error in chatbot streaming")
-        return {"success": False, "error": str(e)}
-
-
 # --- the chat (plan §10, docs/chatbot.md "Chat API"): a user's own chats, each in one project, a run per turn ---
 
 Chats = Depends(require(Permission.ASSISTANTS_CHAT))
@@ -1339,6 +1285,8 @@ async def _session_answer(found: chat_turn.Chat, session: chat.Session, *, with_
     if with_messages:
         async with _connect() as conn:
             answer["messages"] = await chat.messages(conn, session.user_id, session.id)
+            # A turn still being answered (the page shows "Answering..." and polls until it is done)
+            answer["turn_running"] = await chat.turn_running(conn, session.user_id, session.id)
     return answer
 
 

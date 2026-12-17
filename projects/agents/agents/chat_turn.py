@@ -37,13 +37,13 @@ from uuid import UUID
 import psycopg
 import structlog
 from agents import chat, definitions, limits, runs
+from agents.connections import Connection, connection_toolsets
 from agents.definitions import AgentDefinition, effective_limits
 from agents.helpers import CostMeter
 from agents.keys import ledger_spend
 from agents.model_manager import ModelManager
 from agents.runner import LostRun, ModelFactory, ModelKeys, default_model_factory
 from agents.settings import ChatbotSettings, LlmSettings, RuntimeSettings
-from agents.tasks.chatbot import Connection, connection_toolsets
 from agents.toolsets import RunTools, mask_arguments, mint_run_token
 from agents.untrusted import PREAMBLE, data_block
 from agents.worker import ClaimedRun, Connect
@@ -533,7 +533,9 @@ class Chat:
 
     async def check_context(self, principal: Principal, project_id: UUID, raw: Any) -> dict[str, Any] | None:
         """A new chat's page context, checked (ChatRefused 422), and seen by PRINCIPAL in PROJECT_ID (404 otherwise, as
-        for one that doesn't exist): a file needs files:View there, a finding findings:View."""
+        for one that doesn't exist): a file needs files:View there, a finding findings:View. The stored context also
+        carries a short `label` (the file's name, the finding's name) read only after that check passed, so the page
+        can still say what the chat is about after a reload."""
         try:
             context = chat.check_context(raw)
         except ValueError as e:
@@ -541,15 +543,22 @@ class Chat:
         if context is None:
             return None
         if context["kind"] == "file":
-            query, permission = "SELECT project_id FROM files_enriched WHERE object_id = %s", Permission.FILES_VIEW
+            query, permission = (
+                "SELECT project_id, file_name FROM files_enriched WHERE object_id = %s",
+                Permission.FILES_VIEW,
+            )
         else:
-            query, permission = "SELECT project_id FROM findings WHERE finding_id = %s", Permission.FINDINGS_VIEW
+            query, permission = (
+                "SELECT project_id, finding_name FROM findings WHERE finding_id = %s",
+                Permission.FINDINGS_VIEW,
+            )
         async with self.connect() as conn:
             cur = await conn.execute(query, (context["id"],))
             row = await cur.fetchone()
         if row is None or row[0] != project_id or not principal.has_in(project_id, permission):
             raise ChatRefused(404, "not_found", f"The {context['kind']} {context['id']} was not found in the project")
-        return context
+        label = chat.context_label(row[1])
+        return {**context, "label": label} if label else context
 
     async def create_session(
         self, principal: Principal, project_id: UUID, *, context: Any = None, from_session: UUID | None = None

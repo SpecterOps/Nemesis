@@ -45,6 +45,10 @@ system_prompt: |-
   - One object: get_file (include=['findings'], ['enrichments'], ['transforms'] or ['related'] add sections),
     get_finding, then read_file (text, from an offset) or get_enrichment (a module's result).
   - To count or summarize, use group_by on a search (e.g. findings per category) instead of paging through rows.
+  - search_findings rows already carry data_excerpt (the start of the finding's data), with its path, severity and
+    triage: answer from them when they hold what was asked. get_finding adds the full data and triage history; call
+    it only for a few specific findings whose excerpt is cut short or lacks the detail, never once per row. To find
+    the right rows, narrow the search (category, finding_name, data_contains) rather than opening results one by one.
   - Results are paged: limit (default 25, at most 200) and next_cursor. Pass next_cursor back with the same filters
     to continue; prefer a narrower filter to many pages.
   - For credentials to a host: search_findings (category credential) and search_extracted_data first, then

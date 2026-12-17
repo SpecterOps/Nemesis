@@ -85,6 +85,7 @@ class DeploySettings(LayeredSettings):
 
     _sources: dict[str, str] = PrivateAttr(default_factory=dict)
     _files: list[Path] = PrivateAttr(default_factory=list)
+    _warnings: list[str] = PrivateAttr(default_factory=list)
 
     @property
     def sources(self) -> dict[str, str]:
@@ -95,6 +96,11 @@ class DeploySettings(LayeredSettings):
     def files(self) -> list[Path]:
         """The config files read, lowest precedence first."""
         return self._files
+
+    @property
+    def warnings(self) -> list[str]:
+        """Notices from reading the config files (retired keys that were ignored), for the caller to print."""
+        return self._warnings
 
     @property
     def source(self) -> str | None:
@@ -199,6 +205,7 @@ def load_effective_config(
     settings, sources = DeploySettings.from_layers(layers, flag_values)
     settings._sources = sources
     settings._files = [cfg.source for cfg in files if cfg.source is not None]
+    settings._warnings = [w for cfg in files for w in cfg.warnings]
     return settings, project
 
 

@@ -1,16 +1,15 @@
-"""The chatbot's toolsets for the asking user's connectors (agents.tasks.chatbot.connection_toolsets)."""
+"""The toolsets for the asking user's connectors (agents.connections.connection_toolsets)."""
 
 import asyncio
 import threading
 import time
-import uuid
 from contextlib import AsyncExitStack
 
 import httpx
 import pytest
 import uvicorn
-from agents.tasks import chatbot
-from agents.tasks.chatbot import ChatbotRequest, Connection, _connector_http_client_factory, connection_toolsets
+from agents import connections
+from agents.connections import Connection, _connector_http_client_factory, connection_toolsets
 from mcp.server.fastmcp import FastMCP
 from pydantic import ValidationError
 from pydantic_ai import Agent
@@ -23,9 +22,9 @@ URL = "https://mcp.example.test/mcp"
 @pytest.fixture(autouse=True)
 def no_proxy_setting(monkeypatch):
     monkeypatch.delenv("CONNECTORS_PROXY_URL", raising=False)
-    chatbot.cached_settings.cache_clear()
+    connections.cached_settings.cache_clear()
     yield
-    chatbot.cached_settings.cache_clear()
+    connections.cached_settings.cache_clear()
 
 
 # --- the HTTP client -----------------------------------------------------------------------------------------
@@ -46,10 +45,10 @@ def test_the_transports_timeout_is_kept_when_it_gives_one():
 
 def test_requests_go_through_the_connectors_proxy_when_one_is_set(monkeypatch):
     monkeypatch.setenv("CONNECTORS_PROXY_URL", "http://connectors:secret@egress-proxy:3128")
-    chatbot.cached_settings.cache_clear()
+    connections.cached_settings.cache_clear()
     seen = []
-    real = chatbot._connector_http_client_factory
-    monkeypatch.setattr(chatbot, "_connector_http_client_factory", lambda proxy: seen.append(proxy) or real(proxy))
+    real = connections._connector_http_client_factory
+    monkeypatch.setattr(connections, "_connector_http_client_factory", lambda proxy: seen.append(proxy) or real(proxy))
 
     async def run():
         async with AsyncExitStack() as stack:
@@ -127,7 +126,7 @@ def test_the_model_gets_a_connectors_tools_under_its_name_called_with_the_users_
 def test_a_connector_that_refuses_the_token_is_left_out_and_the_others_still_work(mcp_server, monkeypatch):
     base, _ = mcp_server
     logged = []
-    monkeypatch.setattr(chatbot.logger, "warning", lambda *args, **kwargs: logged.append((args, kwargs)))
+    monkeypatch.setattr(connections.logger, "warning", lambda *args, **kwargs: logged.append((args, kwargs)))
 
     async def run():
         async with AsyncExitStack() as stack:
@@ -160,30 +159,7 @@ def test_a_redirect_to_another_origin_is_not_followed_so_the_token_stays_with_th
     assert seen == []  # nothing, and so no token, was sent to where the redirect led
 
 
-# --- the request ---------------------------------------------------------------------------------------------
-
-
-def test_a_request_has_no_connections_unless_given():
-    assert ChatbotRequest(message="hi").connections == []
-
-
-def test_a_connections_token_does_not_appear_when_the_request_is_printed():
-    request = ChatbotRequest(message="hi", connections=[{"name": "graph", "url": URL, "token": "user-token"}])
-    assert "user-token" not in repr(request) and "user-token" not in str(request.model_dump())
-
-
 @pytest.mark.parametrize("name", ["", "Graph", "a b", "-x", "x" * 65])
 def test_a_connection_name_must_be_usable_as_a_tool_prefix(name):
     with pytest.raises(ValidationError):
         Connection(name=name, url=URL, token="t")
-
-
-# --- the request ----------------------------------------------------------------------------------------------
-
-
-def test_web_api_names_the_project_id_in_the_request():
-    project_id = uuid.uuid4()
-    assert ChatbotRequest(message="hi", project_id=str(project_id)).project_id == project_id
-    assert ChatbotRequest(message="hi").project_id is None
-    with pytest.raises(ValidationError):
-        ChatbotRequest(message="hi", project_id="alpha")

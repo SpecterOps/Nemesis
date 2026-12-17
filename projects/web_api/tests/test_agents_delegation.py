@@ -2,7 +2,6 @@
 
 import json
 from unittest.mock import AsyncMock, MagicMock
-from uuid import UUID
 
 import httpx
 import pytest
@@ -151,108 +150,10 @@ def test_no_call_to_the_agents_service_bypasses_the_delegated_token():
     source = Path(main.__file__).read_text()
     assert source.count("invoke/agents/") == 1  # the definition of AGENTS_APP_URL
     # ... which is used by AGENTS_URL and by _agents_call (which adds the token for _agents_request and the control
-    # routes), and AGENTS_URL by the streaming chatbot (next to its own _agents_headers call); the chat's message
-    # stream builds its URL from AGENTS_APP_URL, next to its own _agents_headers call
+    # routes); the chat's message stream builds its URL from AGENTS_APP_URL, next to its own _agents_headers call
     assert source.count("AGENTS_APP_URL}") == 3
-    assert source.count("AGENTS_URL}") == 1
+    assert source.count("AGENTS_URL}") == 0
     assert source.count("_http_request(") == 3  # its definition, _dapr_request and _agents_call
-
-
-# --- the chatbot ---------------------------------------------------------------------------------------------
-
-
-def test_the_chatbot_needs_assistants_chat_in_a_project_the_request_reaches(as_user, pool, upstream):
-    """Its tools read as the caller, under the caller's grants: a token limited to a project where the assistants
-    are not granted (or switched off) can't use it."""
-    who = make_principal(
-        Permission.ASSISTANTS_CHAT,
-        credential=TokenKind.API,
-        token_project_ids=(UUID("00000000-0000-0000-0000-0000000000ee"),),
-    )
-    with signed_in_as(who):
-        response = as_user.post("/chatbot/stream", json={"message": "hi"})
-    assert response.status_code == 403 and "assistants:Chat" in response.json()["detail"]
-    pool.cursor.execute.assert_not_called()
-
-
-def test_the_chatbot_stream_goes_out_as_the_caller(as_user, pool, monkeypatch):
-    seen = {}
-
-    class FakeStream:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *exc):
-            return False
-
-        def raise_for_status(self):
-            return None
-
-        async def aiter_bytes(self):
-            yield b"hello"
-
-    class FakeClient:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *exc):
-            return False
-
-        def stream(self, method, url, **kwargs):
-            seen.update(url=url, headers=kwargs["headers"], body=kwargs["json"])
-            return FakeStream()
-
-    mine = [{"name": "graph", "url": "https://mcp.example.test/mcp", "token": "user-token"}]
-    asked_for = []
-    monkeypatch.setattr(main.httpx, "AsyncClient", FakeClient)
-    monkeypatch.setattr(main, "connections_for", lambda principal: asked_for.append(principal) or mine)
-    caller = make_principal(Permission.ASSISTANTS_CHAT)
-    with signed_in_as(caller):
-        # Connections named in the request are not used: only the caller's own, as stored, go to the agents
-        theirs = [{"name": "x", "url": "https://attacker.example.test", "token": "t"}]
-        response = as_user.post("/chatbot/stream", json={"message": "hi", "connections": theirs})
-    assert asked_for == [caller] and seen["body"]["connections"] == mine
-    assert response.status_code == 200 and response.text == "hello"
-    assert seen["url"] == f"{main.AGENTS_URL}/chatbot/stream"
-    assert token_hash(seen["headers"]["Authorization"].split(" ")[1]) == stored_token(pool)[0]
-
-
-@pytest.mark.parametrize("active", [None, ALPHA])
-def test_the_chatbot_answers_from_the_callers_active_project(as_user, pool, monkeypatch, active):
-    """The agents get the project the web interface works in, never one named in the request body."""
-    seen = {}
-
-    class FakeStream:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *exc):
-            return False
-
-        def raise_for_status(self):
-            return None
-
-        async def aiter_bytes(self):
-            yield b"ok"
-
-    class FakeClient:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *exc):
-            return False
-
-        def stream(self, method, url, **kwargs):
-            seen["body"] = kwargs["json"]
-            return FakeStream()
-
-    monkeypatch.setattr(main.httpx, "AsyncClient", FakeClient)
-    monkeypatch.setattr(main, "connections_for", lambda principal: [])
-    caller = make_principal(Permission.ASSISTANTS_CHAT, projects=(ALPHA,), active_project_id=active)
-    with signed_in_as(caller):
-        response = as_user.post("/chatbot/stream", json={"message": "hi", "project_id": str(UUID(int=0xBE7A))})
-    assert response.status_code == 200
-    assert seen["body"]["project_id"] == (str(active) if active else None)
 
 
 # --- the control surface (plan §11) is forwarded as the caller, and its answers pass through ------------------
@@ -503,6 +404,19 @@ def test_each_chat_route_goes_out_as_the_caller_with_the_active_project(
     token = headers["Authorization"].split(" ")[1]
     assert token_kind(token) is TokenKind.DELEGATED
     assert stored_token(pool) == (token_hash(token), who.user_id, "agents", [ALPHA])
+
+
+def test_a_chat_is_passed_through_with_its_running_turn_and_its_context_label(as_user, pool, upstream):
+    chat = {
+        "id": SESSION,
+        "context": {"kind": "file", "id": OID, "label": "settings.ini"},
+        "turn_running": True,
+        "messages": [],
+    }
+    upstream.return_value = answer(200, chat)
+    with signed_in_as(make_principal(Permission.ASSISTANTS_CHAT, projects=(ALPHA,), active_project_id=ALPHA)):
+        response = as_user.get(f"/chat/sessions/{SESSION}")
+    assert response.status_code == 200 and response.json() == chat
 
 
 @pytest.mark.parametrize("path", ["/chat/sessions", f"/chat/sessions/{SESSION}", f"/chat/sessions/{SESSION}/messages"])

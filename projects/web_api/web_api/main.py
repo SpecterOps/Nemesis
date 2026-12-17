@@ -111,7 +111,6 @@ from web_api.large_containers import (
 from web_api.mcp.expiry import periodic_expiry
 from web_api.mcp.routes import router as mcp_actions_router
 from web_api.mcp.server import create_mcp
-from web_api.models.requests import ChatbotRequest
 from web_api.models.responses import (
     ContainerStatusResponse,
     ContainerSubmissionResponse,
@@ -2696,71 +2695,6 @@ def _chat_connections(principal: Principal) -> list[dict[str, str]]:
     return connections_for(principal)
 
 
-@app.post(
-    "/chatbot/stream",
-    dependencies=[Depends(require(Permission.ASSISTANTS_CHAT)), Depends(require_llm)],
-    tags=["chatbot"],
-    summary="Stream chatbot responses",
-    description="Stream interactive chatbot responses for querying Nemesis data",
-)
-async def chatbot_stream(
-    request: ChatbotRequest = Body(..., description="Chatbot request with message and conversation history"),
-):
-    """
-    Stream chatbot responses via Dapr to agents service.
-    Uses HTTP streaming to provide real-time token-by-token responses.
-    """
-    # The chatbot's tools read as the caller (the delegated token carries this request's project limit), so each
-    # answer is built only from data the caller may read, per project and tool
-    try:
-        url = f"{AGENTS_URL}/chatbot/stream"
-        # Minted before the response starts: the generator below runs after this handler has returned
-        agents_headers = await asyncio.to_thread(_agents_headers)
-        # The caller's own connections to other systems (renewing tokens that ran out): never taken from the request
-        body = {**request.model_dump(), "connections": await asyncio.to_thread(_chat_connections, caller())}
-        # The Nemesis data tools answer from the active project only (all of the user's data without one)
-        active = caller().active_project_id
-        body["project_id"] = str(active) if active is not None else None
-
-        logger.debug("Proxying chatbot request to agents service", message_length=len(request.message))
-
-        async def stream_proxy():
-            """Generator function that streams chunks from agents service."""
-            try:
-                async with httpx.AsyncClient() as client:
-                    async with client.stream(
-                        "POST",
-                        url,
-                        json=body,
-                        headers=agents_headers,
-                        timeout=120.0,
-                    ) as response:
-                        response.raise_for_status()
-                        async for chunk in response.aiter_bytes():
-                            if chunk:
-                                yield chunk
-            except httpx.HTTPStatusError as e:
-                logger.exception("HTTP error from agents service", status_code=e.response.status_code)
-                error_msg = f"\n\n[Error: Agents service returned {e.response.status_code}]"
-                yield error_msg.encode()
-            except httpx.TimeoutException:
-                logger.exception("Timeout streaming from agents service")
-                yield b"\n\n[Error: Request timeout]"
-            except Exception as e:
-                logger.exception("Error in stream proxy")
-                error_msg = f"\n\n[Error: {str(e)}]"
-                yield error_msg.encode()
-
-        return StreamingResponse(
-            stream_proxy(),
-            media_type="text/plain",
-        )
-
-    except Exception as e:
-        logger.exception(message="Error initiating chatbot stream")
-        raise HTTPException(status_code=500, detail=str(e)) from e
-
-
 # --- the chat (plan §10, docs/chatbot.md "Chat API"): the caller's own chats, each in one project ----------------
 # Forwarded to the agents service as the caller (a delegated token limited as this request is), which checks
 # assistants:Chat in the chat's project and answers 404 for any chat not the caller's own.
@@ -2823,8 +2757,10 @@ async def list_chat_sessions(limit: int = Query(50, ge=1, le=200), offset: int =
     dependencies=CHAT_DEPENDENCIES,
     tags=["chatbot"],
     summary="Get one of your chats",
-    description="One of your chats with its turns, token and cost totals, size limit (max_context_tokens) and "
-    "whether its connector tools are withheld. Another user's chat is not found.",
+    description="One of your chats with its turns, token and cost totals, size limit (max_context_tokens), "
+    "whether its connector tools are withheld, and turn_running (a message of it is still being answered). A chat "
+    "opened from a file or finding has context {kind, id, label}, the label being its name. Another user's chat is "
+    "not found.",
 )
 async def get_chat_session(session_id: UUID = Path(..., description="The chat's ID")):
     return await _agents_forward("GET", f"/chat/sessions/{session_id}")

@@ -286,7 +286,6 @@ llm:
       tag: latest
     replicas: 1
     appPort: 8000
-    mcpPort: 5000
     dapr:
       appId: agents
       config: agents-config
@@ -297,7 +296,6 @@ llm:
       maxBudget: "100"
       budgetDuration: 30d
       triageConsensusThreshold: "3"
-      mcpMaxResults: "100"
       # A chat's context limit when the chatbot's definition and the gateway give none (1000 to 10000000)
       chatDefaultContextTokens: "250000"
       # The agent runtime (env.example and docs/agents.md; not active until the agents are ported to it)

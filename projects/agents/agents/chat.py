@@ -137,6 +137,20 @@ def check_context(raw: Any) -> dict[str, Any] | None:
     raise ValueError(f"context kind must be one of {', '.join(CONTEXT_KINDS)}")
 
 
+MAX_LABEL_CHARS = 120
+
+
+def context_label(name: Any) -> str | None:
+    """A short label for a chat's page context (a file's or finding's name): one line, at most MAX_LABEL_CHARS;
+    None when there is none."""
+    if not isinstance(name, str):
+        return None
+    label = " ".join(name.split())
+    if len(label) > MAX_LABEL_CHARS:
+        label = label[: MAX_LABEL_CHARS - 1] + "…"
+    return label or None
+
+
 _INSERT_SESSION: LiteralString = (
     """
     INSERT INTO chat_sessions (user_id, project_id, agent_name, title, context, from_session_id, summary,
@@ -205,6 +219,24 @@ async def list_sessions(
         )
         rows = await cur.fetchall()
     return [_session(row) for row in rows]
+
+
+# A turn of the chat SESSION waiting or running (a chat's turn is created running; queued is for completeness)
+TURN_IN_FLIGHT: LiteralString = """
+    EXISTS (SELECT 1 FROM agent_runs r WHERE r.trigger_type = 'chat' AND r.status IN ('queued', 'running')
+            AND r.input ->> 'session_id' = %(session)s)
+"""
+
+
+async def turn_running(conn: AsyncConnection, user_id: UUID, session_id: UUID) -> bool:
+    """Whether a turn of USER_ID's chat SESSION_ID is queued or running."""
+    async with as_user(conn, user_id):
+        cur = await conn.execute("SELECT id FROM chat_sessions WHERE id = %s AND user_id = %s", (session_id, user_id))
+        if await cur.fetchone() is None:  # not this user's chat
+            return False
+        cur = await conn.execute("SELECT " + TURN_IN_FLIGHT, {"session": str(session_id)})  # noqa: S608
+        row = await cur.fetchone()
+    return bool(row and row[0])
 
 
 # A turn of the chat SESSION in flight: its run, running (the turn's input names its chat)

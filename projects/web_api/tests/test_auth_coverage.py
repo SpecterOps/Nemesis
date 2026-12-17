@@ -238,7 +238,6 @@ def test_data_wiping_and_account_routes_need_their_own_permissions():
     # Reading a file's content needs files:View; saving it (download=true or a name) files:Download as well, checked
     # in the file's own project by the handler
     assert declared[("GET", "/files/{object_id}")] == {Permission.FILES_VIEW}
-    assert declared[("POST", "/chatbot/stream")] == {Permission.ASSISTANTS_CHAT}
     # the chat: the caller's own chats (the agents service checks assistants:Chat in the chat's project too)
     for chat_route in (
         ("POST", "/chat/sessions"),

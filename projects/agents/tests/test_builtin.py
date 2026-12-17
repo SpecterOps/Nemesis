@@ -36,6 +36,9 @@ def test_the_seeds_are_the_six_built_in_agents_with_todays_prompts_and_no_temper
     assert SEEDS["text-summarizer"].prompt_template == "Please summarize this text:\n\n{content}"
     assert SEEDS["report-synthesizer"].run_permission == "reports:Generate"
     assert SEEDS["chatbot"].run_permission == "assistants:Chat" and SEEDS["chatbot"].triggers == []
+    # A search's rows carry data_excerpt: the chatbot answers from them and opens a finding only for a few
+    prompt = SEEDS["chatbot"].system_prompt
+    assert "data_excerpt" in prompt and "never once per row" in prompt and "get_finding" in prompt
     for defn in SEEDS.values():
         assert definitions.definition_problems(defn.model_copy(update={"builtin": True})) == []
 

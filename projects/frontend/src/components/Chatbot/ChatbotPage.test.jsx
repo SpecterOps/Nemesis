@@ -5,10 +5,11 @@ import assert from 'node:assert/strict';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import { beforeEach, describe, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, vi } from 'vitest';
 
 import { apiFetch } from '@/utils/api';
 import { bodyOf, chat, frame, json, liveStream, routeApi, sseResponse, summary } from './chatTestSupport.jsx';
+import { TURN_POLL_MS } from './chatApi.js';
 import ChatbotPage from './ChatbotPage';
 
 vi.mock('@/utils/api', async (importOriginal) => ({ ...(await importOriginal()), apiFetch: vi.fn() }));
@@ -137,11 +138,89 @@ describe('opening a stored chat', () => {
     screen.getByText('A FILE');
   });
 
+  it('names the page by the label the service stored, after a reload (no page state)', async () => {
+    api['GET /api/chat/sessions/s1'] = () => json(200, chat({ context: { kind: 'file', id: 'f-1', label: 'settings.ini' } }));
+    reroute();
+    renderPage();
+    await screen.findByText(/About file/);
+    screen.getByRole('link', { name: 'settings.ini' });
+  });
+
+  it('names a finding by its stored label', async () => {
+    api['GET /api/chat/sessions/s1'] = () => json(200, chat({ context: { kind: 'finding', id: 7, label: 'Git credentials' } }));
+    reroute();
+    renderPage();
+    await screen.findByText('Git credentials');
+  });
+
   it('names a context without a given name by its id', async () => {
     api['GET /api/chat/sessions/s1'] = () => json(200, chat({ context: { kind: 'finding', id: 42 } }));
     reroute();
     renderPage();
     await screen.findByText('#42');
+  });
+});
+
+describe('a turn still being answered when the chat is opened', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('shows Answering with the input off, reads the chat every few seconds, then shows the stored answer', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let reads = 0;
+    api['GET /api/chat/sessions/s1'] = () => {
+      reads += 1;
+      return json(200, reads < 3 ? chat({ turn_running: true, messages: [] }) : chat({ turn_running: false }));
+    };
+    reroute();
+    renderPage();
+    await screen.findByRole('button', { name: /Answering/ });
+    assert.equal(MESSAGE_BOX().disabled, true);
+    assert.equal(reads, 1);
+    await vi.advanceTimersByTimeAsync(TURN_POLL_MS);
+    assert.equal(reads, 2);
+    screen.getByRole('button', { name: /Answering/ });
+    await vi.advanceTimersByTimeAsync(TURN_POLL_MS);
+    await screen.findByText('Two hosts:', { exact: false });
+    await waitFor(() => assert.equal(screen.queryByRole('button', { name: /Answering/ }), null));
+    assert.equal(MESSAGE_BOX().disabled, false);
+    await vi.advanceTimersByTimeAsync(TURN_POLL_MS * 3);
+    assert.equal(reads, 3); // it stopped reading
+  });
+
+  it('keeps reading through a failed read, and stops for a chat that is gone', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const answers = [chat({ turn_running: true, messages: [] }), null, json(404, { detail: 'gone', code: 'not_found' })];
+    let reads = 0;
+    api['GET /api/chat/sessions/s1'] = () => {
+      const next = answers[Math.min(reads, answers.length - 1)];
+      reads += 1;
+      return next === null ? json(500, { detail: 'down' }) : next instanceof Response ? next : json(200, next);
+    };
+    reroute();
+    renderPage();
+    await screen.findByRole('button', { name: /Answering/ });
+    await vi.advanceTimersByTimeAsync(TURN_POLL_MS);
+    assert.equal(reads, 2); // the 500 did not end it
+    await vi.advanceTimersByTimeAsync(TURN_POLL_MS);
+    await screen.findByText(/This chat isn.t available/);
+    await vi.advanceTimersByTimeAsync(TURN_POLL_MS * 3);
+    assert.equal(reads, 3);
+  });
+
+  it('does not poll a chat with no turn running', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let reads = 0;
+    api['GET /api/chat/sessions/s1'] = () => {
+      reads += 1;
+      return json(200, chat({ turn_running: false }));
+    };
+    reroute();
+    renderPage();
+    await screen.findByText('web01');
+    await vi.advanceTimersByTimeAsync(TURN_POLL_MS * 2);
+    assert.equal(reads, 1);
   });
 });
 

@@ -1,7 +1,7 @@
 # MCP Server
 
 !!! info "What is available"
-    The **read tools** are available. So are seven **write tools** (`triage_finding`, `tag_file`, `create_finding`, `add_transform`, `run_enrichment`, `submit_dpapi_credential`, `start_decompile`), which outside clients have only while `MCP_ENABLE_WRITE_TOOLS` is on (Nemesis's own agents use them as their definitions allow either way) and go through the **approval queue** (with `get_action`, the `/api/mcp-actions` routes and the MCP Actions page in the web interface). With the LLM services configured (`--llm`), **agent control** is available too: the write tool `run_agent` and the `agents` reference topic. Three [prompts](#prompts) (slash commands in clients that show them) are available. Every tool, option and setting below that is not available yet is marked **Planned**. The chatbot does not use this server yet; it still uses its own query tools (see [Replacing the chatbot's old tools](#replacing-the-chatbots-old-tools)).
+    The **read tools** are available. So are seven **write tools** (`triage_finding`, `tag_file`, `create_finding`, `add_transform`, `run_enrichment`, `submit_dpapi_credential`, `start_decompile`), which outside clients have only while `MCP_ENABLE_WRITE_TOOLS` is on (Nemesis's own agents use them as their definitions allow either way) and go through the **approval queue** (with `get_action`, the `/api/mcp-actions` routes and the MCP Actions page in the web interface). With the LLM services configured (`--llm`), **agent control** is available too: the write tool `run_agent` and the `agents` reference topic. Three [prompts](#prompts) (slash commands in clients that show them) are available. Every tool, option and setting below that is not available yet is marked **Planned**. The [chatbot](chatbot.md) uses its read tools (its former query tools are listed under [Replacing the chatbot's old tools](#replacing-the-chatbots-old-tools)).
 
 Nemesis serves a [Model Context Protocol](https://modelcontextprotocol.io) server so that an AI client (Claude Code, Claude Desktop, or an agent you wrote) can search and read the data in Nemesis. It is part of `web_api`, so it is always on and does not need the `--llm` profile.
 
@@ -587,8 +587,6 @@ Set these like any other Nemesis setting: in `nemesis.toml` with the [`nemesis` 
 | `MCP_MAX_ZIP_BYTES` | `mcp_max_zip_bytes` | `webApi.env.mcpMaxZipBytes` | `209715200` (200 MiB) | The largest zip whose members `read_file` lists and reads, 1 to 4294967296; a larger one is refused with a pointer to its download. See [Zip members](#zip-members) |
 | `MCP_OUTPUT_CHAR_BUDGET` | `mcp_output_char_budget` | `webApi.env.mcpOutputCharBudget` | `20000` | Size cap for one tool response, in characters. A value under 1000 counts as 1000 |
 
-(`MCP_MAX_RESULTS` is a different setting: it belongs to the chatbot.)
-
 ## Rate limit
 
 In the Docker Compose deployment, Traefik applies a per-client request limit to the whole Nemesis entry point, `/api/mcp` included (`infra/traefik/config/auth.yml`). The defaults are an average of 100 requests a second with a burst of 200, read from `TRAEFIK_RATE_LIMIT_AVERAGE` and `TRAEFIK_RATE_LIMIT_BURST` in Traefik's environment. The production Compose file does not set these, so the defaults apply; the development override raises them. The Helm chart has no rate-limit setting, so none is configured for Kubernetes by this chart.
@@ -617,7 +615,7 @@ So a polling client or a few tool calls in a row are far inside the default. A b
 
 ## Replacing the chatbot's old tools
 
-The chatbot still uses its own 19 query tools (`projects/agents/agents/mcp/tools.yaml`, run inside the agents service as the asking user) until a later phase moves it onto this server; the table shows the call that replaces each. Differences that apply to all of them: the old tools took an `active_project` the server set (here: pass `project`, or send `X-Nemesis-Project`); they returned up to 1,000 rows (here: at most 200 per page, then `next_cursor`); and their text filters were `LIKE` patterns in which `%` was a wildcard (here: contains, wildcards literal). `agent_id` is an exact match here.
+The chatbot used to have its own 19 query tools, which ran inside the agents service; it now uses this server's read tools. The table shows the call that replaced each. Differences that apply to all of them: the old tools took an `active_project` the server set (here: pass `project`, or send `X-Nemesis-Project`); they returned up to 1,000 rows (here: at most 200 per page, then `next_cursor`); and their text filters were `LIKE` patterns in which `%` was a wildcard (here: contains, wildcards literal). `agent_id` is an exact match here.
 
 | Old tool | Replacement | What differs |
 |---|---|---|

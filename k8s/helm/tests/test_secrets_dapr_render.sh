@@ -128,8 +128,8 @@ check("alerting gets NEMESIS_ALERTING_DB_PASSWORD from the secret, and not the o
       from_secret(alerting_env, "NEMESIS_ALERTING_DB_PASSWORD")
       and not {"POSTGRES_USER", "POSTGRES_PASSWORD", "HASURA_ADMIN_SECRET"} & set(alerting_env))
 agents_env = env_of(full, "Deployment", "agents", "agents")
-check("agents (the chatbot's data tools) gets NEMESIS_API_DB_PASSWORD from the secret (not a literal)",
-      from_secret(agents_env, "NEMESIS_API_DB_PASSWORD"))
+check("agents has no NEMESIS_API_DB_PASSWORD (the chatbot reads through web-api's MCP server, not the database as the user)",
+      "NEMESIS_API_DB_PASSWORD" not in agents_env)
 check("agents has no POSTGRES_* login in its environment (it logs in as nemesis_agents, through Dapr)",
       not {"POSTGRES_USER", "POSTGRES_PASSWORD", "NEMESIS_AGENTS_DB_PASSWORD"} & set(agents_env))
 pgbouncer = annotations(find(full, "Deployment", "pgbouncer"))

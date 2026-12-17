@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A chat withholds the user's connector tools once it reads content from files or findings, for the rest of the chat and in a chat started from its summary ([docs](docs/chatbot.md#connector-tools-are-withheld-after-reading-files))
 - The chatbot's `max_context_tokens` limit (default: the model's input limit from LiteLLM, else `CHAT_DEFAULT_CONTEXT_TOKENS`): a chat that reached it takes no more messages (`409 context_full`); start a new chat, or one from a summary of it
 - `CHAT_DEFAULT_CONTEXT_TOKENS` (default 250000; `[llm] chat_default_context_tokens`; Helm `llm.agents.env.chatDefaultContextTokens`): a chat's context limit when the chatbot's definition sets none and the LiteLLM gateway reports no input limit for its model; the chatbot's Limits tab shows the limit in effect ([docs](docs/chatbot.md#how-long-a-chat-may-get))
+- `GET /api/chat/sessions/{id}` says whether a message is still being answered (`turn_running`), and a chat opened from a file or finding keeps its name (`context.label`), so the Chatbot page shows "Answering..." and the answer after a reload, and names the file or finding in its header
 - `CHAT_RETENTION_DAYS` (default 90; `0` keeps chats): housekeeping deletes chats, and the agent runs of their turns, that long after their last message ([docs](docs/housekeeping.md))
 - CLI is a pip package, `specterops-nemesis` (Python 3.13+), with one `nemesis` command
 - `nemesis start/stop/clean/status/logs` replace `tools/nemesis-ctl.sh`, with `--wait` and CPU-sized file-enrichment replicas
@@ -176,6 +177,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `tools/tests` scripts, `/llm_enrichments` route, `file_enriched` topic, unused env vars, unrouted Agents and Titus pages
 - The old external `/mcp` endpoint and `tools/mcp_bridge.py` (replaced by the MCP server at `/api/mcp`)
 - `CHATBOT_DB_PASSWORD`, the `chatbot_readonly` database role and genai-toolbox: the chatbot's data tools run in the agents service as the asking user
+- `POST /api/chatbot/stream` (and the agents service's `/agents/chatbot/stream`): the chatbot is answered through the stored chats (`/api/chat/sessions`); its 19 SQL query tools (`agents/mcp/tools.yaml`), the `agent_prompts` prompt manager and the `use_history` and `temperature` request fields go with it
+- `MCP_MAX_RESULTS` (`[llm] mcp_max_results`, Helm `llm.agents.env.mcpMaxResults`; the CLI ignores the key in an old `nemesis.toml` with a warning) and Helm's `llm.agents.mcpPort`: nothing reads them. The agents service no longer takes `NEMESIS_API_DB_PASSWORD`
 - Self-declared username and free-text project prompt in the UI
 - HTTP basic auth at the proxy, with `BASIC_AUTH_USERS` and Helm's `credentials.basicAuthUsers`
 - Jupyter (the `jupyter` profile, `JUPYTER_PASSWORD`, its egress-proxy role); see [Scripting](docs/scripting.md) instead
