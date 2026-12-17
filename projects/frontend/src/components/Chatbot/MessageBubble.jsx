@@ -1,10 +1,9 @@
-import { Bot, User } from 'lucide-react';
+import { Bot, CheckCircle2, Loader2, User, XCircle } from 'lucide-react';
 
 import SafeMarkdown from '@/components/shared/SafeMarkdown';
 
 /** @import { Components } from 'react-markdown' */
-
-/** One chat turn, as stored in localStorage and sent back as history. @typedef {{ role: 'user' | 'assistant', content: string }} ChatMessage */
+/** @import { ChatMessage, ToolLine } from './chatMessages.js' */
 
 const TypingIndicator = () => (
   <div className="flex space-x-1">
@@ -57,6 +56,29 @@ const markdownComponents = {
   },
 };
 
+const TOOL_STATE = {
+  running: { Icon: Loader2, label: 'running', tone: 'text-blue-600 dark:text-blue-400', spin: true },
+  done: { Icon: CheckCircle2, label: 'done', tone: 'text-green-600 dark:text-green-400', spin: false },
+  failed: { Icon: XCircle, label: 'failed', tone: 'text-red-600 dark:text-red-400', spin: false },
+};
+
+/**
+ * One tool the chatbot called: its name, a short summary of the arguments and whether it is running, done or failed.
+ * A tool's result is never shown.
+ * @param {{ line: ToolLine }} props
+ */
+export const ToolActivity = ({ line }) => {
+  const { Icon, label, tone, spin } = TOOL_STATE[line.state];
+  return (
+    <li className="flex items-center gap-2 text-xs text-gray-600 dark:text-gray-400 min-w-0" data-testid="tool-line">
+      <Icon className={`w-3.5 h-3.5 shrink-0 ${tone} ${spin ? 'animate-spin' : ''}`} aria-hidden="true" />
+      <span className="font-mono font-medium text-gray-800 dark:text-gray-200">{line.tool}</span>
+      {line.args && <span className="font-mono truncate" title={line.args}>{line.args}</span>}
+      <span className={`shrink-0 ${tone}`}>{label}</span>
+    </li>
+  );
+};
+
 /** @param {{ message: ChatMessage, isStreaming: boolean }} props */
 const MessageBubble = ({ message, isStreaming }) => {
   const isUser = message.role === 'user';
@@ -89,6 +111,11 @@ const MessageBubble = ({ message, isStreaming }) => {
           ) : (
             // Assistant messages support markdown
             <>
+              {message.tools && message.tools.length > 0 && (
+                <ul aria-label="Tools used" className={`space-y-1 ${message.content ? 'mb-3' : ''}`}>
+                  {message.tools.map((line) => <ToolActivity key={line.id} line={line} />)}
+                </ul>
+              )}
               {message.content ? (
                 <div className="prose prose-sm dark:prose-invert max-w-none">
                   {/* The shared markdown rules: no raw HTML, no external images, safe links */}
@@ -96,9 +123,15 @@ const MessageBubble = ({ message, isStreaming }) => {
                     {message.content}
                   </SafeMarkdown>
                 </div>
-              ) : isStreaming ? (
+              ) : isStreaming && !message.error && !message.tools?.some((t) => t.state === 'running') ? (
                 <TypingIndicator />
               ) : null}
+              {message.error && (
+                <div role="alert" className={`text-sm text-red-700 dark:text-red-300 ${message.content || message.tools?.length ? 'mt-3' : ''}`}>
+                  <p>{message.error.message}</p>
+                  {message.error.detail && <p className="mt-1 text-xs opacity-80 break-words">{message.error.detail}</p>}
+                </div>
+              )}
             </>
           )}
         </div>

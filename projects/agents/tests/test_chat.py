@@ -188,11 +188,58 @@ def test_the_smallest_input_limit_and_dearest_price_of_the_alias_count():
     assert chat.parse_model_info("default", "not json") == chat.ModelInfo()
 
 
-def test_the_chat_limit_is_the_definitions_then_the_models_then_200000():
+def test_the_chat_limit_is_the_definitions_then_the_models_then_the_setting():
     assert chat.context_limit(CHATBOT, chat.ModelInfo(max_input_tokens=128_000)) == 128_000
-    assert chat.context_limit(CHATBOT, chat.ModelInfo()) == chat.DEFAULT_MAX_CONTEXT_TOKENS == 200_000
+    assert chat.context_limit(CHATBOT, chat.ModelInfo()) == chat.DEFAULT_MAX_CONTEXT_TOKENS == 250_000
+    assert chat.context_limit(CHATBOT, chat.ModelInfo(), 300_000) == 300_000  # CHAT_DEFAULT_CONTEXT_TOKENS
+    assert chat.context_limit(CHATBOT, chat.ModelInfo(max_input_tokens=128_000), 300_000) == 128_000  # gateway wins
     capped = parse_definition(chatbot(limits={"max_context_tokens": 40_000}))
-    assert chat.context_limit(capped, chat.ModelInfo(max_input_tokens=128_000)) == 40_000
+    assert chat.context_limit(capped, chat.ModelInfo(max_input_tokens=128_000), 300_000) == 40_000
+
+
+def test_the_chat_limit_says_where_it_comes_from():
+    capped = parse_definition(chatbot(limits={"max_context_tokens": 40_000}))
+    assert chat.context_limit_source(capped, chat.ModelInfo(max_input_tokens=1), 9_000) == (40_000, "definition")
+    assert chat.context_limit_source(CHATBOT, chat.ModelInfo(max_input_tokens=128_000), 9_000) == (128_000, "gateway")
+    assert chat.context_limit_source(CHATBOT, chat.ModelInfo(), 9_000) == (9_000, "setting")
+
+
+@pytest.mark.asyncio
+async def test_the_agents_page_gets_the_effective_context_limit_and_its_inputs():
+    from agents.settings import ChatbotSettings
+
+    async def no_model_info(_model):
+        return chat.ModelInfo()
+
+    async def gateway_info(_model):
+        return chat.ModelInfo(max_input_tokens=1_000_000)
+
+    def turn(info):
+        return chat_turn.Chat(
+            None,  # ty: ignore[invalid-argument-type]
+            None,  # ty: ignore[invalid-argument-type]
+            None,  # ty: ignore[invalid-argument-type]
+            chatbot_settings=ChatbotSettings(chat_default_context_tokens=123_000),
+            model_info=info,
+        )
+
+    assert await turn(no_model_info).context_limit_view(CHATBOT) == {
+        "tokens": 123_000,
+        "source": "setting",
+        "model_input_tokens": None,
+        "default_tokens": 123_000,
+    }
+    assert await turn(gateway_info).context_limit_view(CHATBOT) == {
+        "tokens": 1_000_000,
+        "source": "gateway",
+        "model_input_tokens": 1_000_000,
+        "default_tokens": 123_000,
+    }
+    capped = parse_definition(chatbot(limits={"max_context_tokens": 40_000}))
+    view = await turn(gateway_info).context_limit_view(capped)
+    assert view["tokens"] == 40_000 and view["source"] == "definition" and view["model_input_tokens"] == 1_000_000
+    assert await turn(gateway_info).max_context_tokens(CHATBOT) == 1_000_000
+    assert await turn(no_model_info).max_context_tokens(CHATBOT) == 123_000
 
 
 @pytest.mark.asyncio

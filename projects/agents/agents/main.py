@@ -455,17 +455,20 @@ async def _views(conn, names: list[str]) -> list[dict[str, Any]]:
         except definitions.DefinitionError as e:
             views.append(control.invalid_definition_view(row, e))
             continue
-        views.append(
-            await control.definition_view(
-                conn,
-                defn,
-                rt.settings,
-                pause=pause,
-                counts=counts[name],
-                dispatch=rt.dispatcher.dispatch_status(name),
-                keys=rt.keys,
-            )
+        view = await control.definition_view(
+            conn,
+            defn,
+            rt.settings,
+            pause=pause,
+            counts=counts[name],
+            dispatch=rt.dispatcher.dispatch_status(name),
+            keys=rt.keys,
         )
+        found = getattr(rt, "chat", None)  # (a test's stand-in runtime has none)
+        if name == definitions.CHATBOT and found is not None:
+            # What the Limits tab shows beside the context limit field (the model's info is cached)
+            view["effective"]["context_limit"] = await found.context_limit_view(defn)
+        views.append(view)
     return views
 
 
@@ -1330,7 +1333,7 @@ async def _session_answer(found: chat_turn.Chat, session: chat.Session, *, with_
         defn = await definitions.load(conn, definitions.CHATBOT)
     answer = session.view()
     answer["max_context_tokens"] = (
-        await found.max_context_tokens(defn) if defn is not None else chat.DEFAULT_MAX_CONTEXT_TOKENS
+        await found.max_context_tokens(defn) if defn is not None else found.default_context_tokens()
     )
     answer["context_full"] = session.last_context_tokens >= answer["max_context_tokens"]
     if with_messages:

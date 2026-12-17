@@ -42,7 +42,7 @@ from agents.helpers import CostMeter
 from agents.keys import ledger_spend
 from agents.model_manager import ModelManager
 from agents.runner import LostRun, ModelFactory, ModelKeys, default_model_factory
-from agents.settings import LlmSettings, RuntimeSettings
+from agents.settings import ChatbotSettings, LlmSettings, RuntimeSettings
 from agents.tasks.chatbot import Connection, connection_toolsets
 from agents.toolsets import RunTools, mask_arguments, mint_run_token
 from agents.untrusted import PREAMBLE, data_block
@@ -243,6 +243,7 @@ class Chat:
         mcp_transport: Any = None,
         enforce_budget: bool = False,
         llm: LlmSettings | None = None,
+        chatbot_settings: ChatbotSettings | None = None,
         model_info: Callable[[str], Awaitable[chat.ModelInfo]] | None = None,
     ):
         self.connect = connect
@@ -252,6 +253,7 @@ class Chat:
         self.mcp_transport = mcp_transport
         self.enforce_budget = enforce_budget
         self._llm = llm
+        self._chatbot_settings = chatbot_settings
         self._model_info = model_info
         self.tasks: set[asyncio.Task[None]] = set()
 
@@ -259,6 +261,12 @@ class Chat:
         if self._llm is None:
             self._llm = load_settings(LlmSettings)
         return self._llm
+
+    def default_context_tokens(self) -> int:
+        """CHAT_DEFAULT_CONTEXT_TOKENS: the limit when neither the definition nor the gateway gives one."""
+        if self._chatbot_settings is None:
+            self._chatbot_settings = load_settings(ChatbotSettings)
+        return self._chatbot_settings.chat_default_context_tokens
 
     async def model_info(self, model: str) -> chat.ModelInfo:
         if self._model_info is not None:
@@ -311,7 +319,20 @@ class Chat:
         return defn
 
     async def max_context_tokens(self, defn: AgentDefinition) -> int:
-        return chat.context_limit(defn, await self.model_info(defn.model))
+        return chat.context_limit(defn, await self.model_info(defn.model), self.default_context_tokens())
+
+    async def context_limit_view(self, defn: AgentDefinition) -> dict[str, Any]:
+        """What the agents page shows of the chatbot's context limit: the effective one and its source, the gateway's
+        input limit (None: it reports none) and the CHAT_DEFAULT_CONTEXT_TOKENS setting."""
+        info = await self.model_info(defn.model)
+        default = self.default_context_tokens()
+        tokens, source = chat.context_limit_source(defn, info, default)
+        return {
+            "tokens": tokens,
+            "source": source,
+            "model_input_tokens": info.max_input_tokens,
+            "default_tokens": default,
+        }
 
     # --- the run of a turn or a summary ---
 
@@ -460,7 +481,7 @@ class Chat:
         async with self.connect() as conn:
             defn = await self.chatbot(conn)
             info = await self.model_info(defn.model)
-            limit = chat.context_limit(defn, info)
+            limit = chat.context_limit(defn, info, self.default_context_tokens())
             if session.last_context_tokens >= limit:
                 raise ChatRefused(
                     409,

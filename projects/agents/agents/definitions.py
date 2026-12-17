@@ -29,7 +29,7 @@ from uuid import UUID
 
 import yaml
 from agents import hooks
-from agents.settings import BUDGET_DURATION_PATTERN, RuntimeSettings
+from agents.settings import BUDGET_DURATION_PATTERN, MAX_CONTEXT_TOKENS, MIN_CONTEXT_TOKENS, RuntimeSettings
 from common import agent_policy
 from common.agent_policy import MCP_SERVERS, NEMESIS_SERVER, WritePolicy
 from common.auth.agent_accounts import ACTIVE_TOKEN, AGENT_ACCOUNTS_LOCK
@@ -52,8 +52,6 @@ NAME_PATTERN = r"^[a-z0-9][a-z0-9_-]*$"
 # never by a trigger, a start request, a batch or a test run. It is read-only (D5.1): its toolsets name read tools
 # only, and it writes nothing (chatbot_problems)
 CHATBOT = "chatbot"
-# The context window the chatbot's max_context_tokens may be set to
-MIN_CONTEXT_TOKENS, MAX_CONTEXT_TOKENS = 1_000, 10_000_000
 TRANSFORM_TYPE_PATTERN = r"^[a-z0-9][a-z0-9_]*$"
 
 

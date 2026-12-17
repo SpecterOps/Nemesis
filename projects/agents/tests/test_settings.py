@@ -25,6 +25,7 @@ def test_defaults():
     assert s.litellm_api_url == "http://litellm:4000" and s.litellm_admin_key is None
     assert s.phoenix_enabled is False and s.phoenix_sql_database_url is None
     assert s.mcp_max_results == 100 and s.nemesis_api_db_password == ""
+    assert s.chat_default_context_tokens == 250_000  # as env.example sets it
     assert s.triage_consensus_threshold == 3
 
 
@@ -41,6 +42,12 @@ def test_values_come_from_the_environment(monkeypatch):
     assert load_settings(TaskSettings).triage_consensus_threshold == 5
 
 
+def test_chat_default_context_tokens_takes_the_definitions_bounds(monkeypatch):
+    for value in (1_000, 10_000_000):
+        monkeypatch.setenv("CHAT_DEFAULT_CONTEXT_TOKENS", str(value))
+        assert load_settings(ChatbotSettings).chat_default_context_tokens == value
+
+
 @pytest.mark.parametrize(
     ("settings_cls", "name", "value"),
     [
@@ -48,6 +55,9 @@ def test_values_come_from_the_environment(monkeypatch):
         (LlmSettings, "MAX_BUDGET", "-1"),
         (PhoenixSettings, "PHOENIX_ENABLED", "perhaps"),
         (ChatbotSettings, "MCP_MAX_RESULTS", "0"),
+        (ChatbotSettings, "CHAT_DEFAULT_CONTEXT_TOKENS", "999"),
+        (ChatbotSettings, "CHAT_DEFAULT_CONTEXT_TOKENS", "10000001"),
+        (ChatbotSettings, "CHAT_DEFAULT_CONTEXT_TOKENS", "big"),
         (TaskSettings, "TRIAGE_CONSENSUS_THRESHOLD", "three"),
     ],
 )

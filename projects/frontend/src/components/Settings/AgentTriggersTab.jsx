@@ -83,6 +83,15 @@ const AgentTriggersTab = ({ draft, onChange, problems, isNew, idPrefix }) => {
   const problemsFor = (/** @type {string} */ field) => [...formProblems.filter((p) => p.field === field).map((p) => p.message), ...(problems[field] ?? [])];
   const addable = TRIGGER_TYPES.filter((type) => !hasTrigger(type));
 
+  if (draft.name === 'chatbot') {
+    return (
+      <section className={BLOCK} aria-label="Triggers block">
+        <h3 className={BLOCK_TITLE}>Triggers</h3>
+        <p className={HELP}>The chatbot runs only from a chat, one run per message: it takes no triggers and no service account.</p>
+      </section>
+    );
+  }
+
   return (
     <div className="grid gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
       <section className={BLOCK} aria-label="Triggers block">

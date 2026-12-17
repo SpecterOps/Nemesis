@@ -6,19 +6,48 @@ The `Chatbot` icon on the left navigation bar is dynamically enabled when the `-
 
 In order to use the Chatbot, see [agents.md](./agents.md) on configuring LLM functionionality.
 
-Once enabled, the Chatbot interface allows operators to chat over Nemesis data, powered by [query tools](https://github.com/SpecterOps/Nemesis/blob/main/projects/agents/agents/mcp/tools.yaml).
+Once enabled, the Chatbot interface allows operators to chat over Nemesis data, powered by the [MCP server's](mcp.md) read tools.
 
 ![Nemesis Chatbot](images/nemesis_chatbot.png)
 
-History is automatically preserved and used when conversing with the chatbot - this will increase the number of tokens (tracked at the top of the page along with cost) used but allow for multi-turn conversations. You can clear the history with the "Clear History" button - a warning will also show when the conversation passes 50k tokens:
+Chats are kept on the server (see [Chats](#chats-the-chat-api)), so a reload or another browser shows them again:
 
-![Nemesis Chatbot Token Warning](images/nemesis_chatbot_token_warning.png)
+- **Chats list** (the panel on the left): your chats in the active project, most recently used first; **New chat**
+  starts an empty one (it is created with its first message), and the trash icon on a chat deletes it after asking.
+  Opening a chat puts its id in the address (`/chatbot/<id>`). Changing the active project shows that project's chats.
+- **Tool lines**: while the chatbot looks things up, each tool it calls shows as a line in its answer with the tool's
+  name, a short summary of the arguments, and whether it is running, done or failed. Results are never shown there.
+- **Ask the chatbot**: the file page and a finding's details have this button for those who may chat in the project.
+  It starts a chat that knows which file or finding it is about (the chat's header says so); the model reads the
+  content with a tool when a question needs it.
+- A message is answered even if you leave the page: the turn finishes on the server and the chat shows it when opened
+  again. While one is answering, the chat takes no other message.
 
-## Settings
+### The token and cost bar
 
-The Settings gear icon at the top of the page allows you to modify the temperature, system prompt, and/or whether to use the conversation history:
+The bar above the input shows the size of the chat's last request against the limit (`142k / 200k`, with a thin
+progress bar) and the chat's totals: input tokens, output tokens and cost. It updates after each model request while an
+answer is written. A cost marked `~` is estimated from the model's price (the gateway reported none); `+` or "some
+requests unpriced" means some requests have no known price, so the real cost is higher.
 
-![Nemesis Chatbot Settings](images/nemesis_chatbot_settings.png)
+| Context used | The bar |
+|---|---|
+| under 60% | blue |
+| from 60% | amber, with a note: long chats make replies slower and costlier |
+| from 85% | red |
+| 100% | the chat takes no more messages: **New chat**, or **New chat from a summary** (one model request) |
+
+The warning is about the size of the context, not the totals: every message re-sends the whole chat, so the totals grow
+fast in a long chat. Nothing is trimmed or summarized behind your back.
+
+### Connectors off in a chat
+
+When the chat reads content from files or findings, a note under the messages says that connector tools are off for the
+rest of the chat, and why ([details](#connector-tools-are-withheld-after-reading-files)). Start a new chat to use them
+again; a new chat from a summary of that chat keeps them off.
+
+The chatbot's system prompt and its limits (including the context limit, `max_context_tokens`) are part of its
+definition: **Settings > Agents > Chatbot**.
 
 ## Access
 
@@ -36,9 +65,8 @@ The query tools run inside the agents service, which is not reachable from outsi
 
 ## Chats (the chat API)
 
-The chatbot is being rebuilt on the [agent runtime](agents.md#the-agent-runtime) and the [MCP server](mcp.md). The new
-chat keeps each conversation on the server; the Chatbot page still uses the old `/api/chatbot/stream` route until it
-moves to the routes below.
+The chatbot runs on the [agent runtime](agents.md#the-agent-runtime) and the [MCP server](mcp.md). It keeps each
+conversation on the server; the Chatbot page uses the routes below.
 
 ### How a chat works
 
@@ -85,7 +113,11 @@ read such text, it can't be trusted with tools that reach outside Nemesis.
 
 Every message sends the whole chat so far to the model. The chatbot's `max_context_tokens` limit (Settings > Agents >
 Chatbot > Limits) caps the size of one request; without it, the model's input limit as LiteLLM reports it (this needs
-`LITELLM_ADMIN_KEY`), else 200,000 tokens. Once the chat's last request reached it, a new message is refused
+`LITELLM_ADMIN_KEY`), else the `CHAT_DEFAULT_CONTEXT_TOKENS` setting (250,000 by default; 1,000 to 10,000,000;
+`nemesis.toml` `[llm] chat_default_context_tokens`, `llm.agents.env.chatDefaultContextTokens` in the Helm values). The
+Limits tab shows the value in effect as the field's placeholder, and the agents service reports it as
+`effective.context_limit` (`tokens`, `source`: `definition`, `gateway` or `setting`; `model_input_tokens`;
+`default_tokens`) on the chatbot's definition (`GET /agents/definitions/chatbot`). Once the chat's last request reached it, a new message is refused
 (`409 context_full`): start a new chat, or a new chat from a summary of this one. A summary is one model request,
 counted and costed as a run of the chatbot.
 

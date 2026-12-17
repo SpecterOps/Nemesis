@@ -5,7 +5,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Button, cellClass, headClass, inputClass, labelClass, linkClass, NoMatches, Panel, SearchBox, useSearch } from '@/components/Access/shared';
 import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useUser } from '@/contexts/UserContext';
-import { apiFetch, apiJson } from '@/utils/api';
+import { apiJson } from '@/utils/api';
 import { reportFailure } from '@/utils/failure';
 
 import { agentState, failuresShort, pauseBanner, spendShort, triggerSummary } from '../agentSettings.js';
@@ -17,159 +17,6 @@ import { agentState, failuresShort, pauseBanner, spendShort, triggerSummary } fr
  * LLM spend totals (from /api/agents/spend-data)
  * @typedef {{ sum: { spend?: number, total_tokens?: number, prompt_tokens?: number, completion_tokens?: number }, count?: number }} SpendData
  */
-
-/** The chatbot's prompt is the one still kept apart from the definitions (agent_prompts) */
-const CHATBOT = 'chatbot';
-
-/**
- * The chatbot's system prompt, with an editor for those who may change settings. (The other agents' prompts are
- * part of their definitions, edited above.)
- * @param {{ editable: boolean }} props
- */
-const ChatbotPromptCard = ({ editable }) => {
-  const [editing, setEditing] = useState(false);
-  const [prompt, setPrompt] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState(/** @type {Failure | null} */ (null));
-
-  /** @returns {Promise<string>} */
-  const fetchCurrentPrompt = async () => {
-    const query = {
-      query: `
-        query GetAgentPrompt($name: String!) {
-          agent_prompts_by_pk(name: $name) {
-            name
-            description
-            prompt
-            enabled
-          }
-        }
-      `,
-      variables: { name: CHATBOT }
-    };
-
-    const response = await apiFetch('/hasura/v1/graphql', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(query)
-    });
-
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const result = await response.json();
-    if (result.errors) throw new Error(result.errors[0].message);
-
-    return result.data.agent_prompts_by_pk?.prompt || '';
-  };
-
-  /** @param {string} text */
-  const savePrompt = async (text) => {
-    const mutation = {
-      query: `
-        mutation UpsertAgentPrompt($name: String!, $prompt: String!, $description: String) {
-          insert_agent_prompts_one(
-            object: {
-              name: $name,
-              prompt: $prompt,
-              description: $description,
-              enabled: true
-            },
-            on_conflict: {
-              constraint: agent_prompts_pkey,
-              update_columns: [prompt, description, updated_at]
-            }
-          ) {
-            name
-          }
-        }
-      `,
-      variables: {
-        name: CHATBOT,
-        prompt: text,
-        description: 'Conversational interface for querying Nemesis data via MCP'
-      }
-    };
-
-    const response = await apiFetch('/hasura/v1/graphql', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(mutation)
-    });
-
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const result = await response.json();
-    if (result.errors) throw new Error(result.errors[0].message);
-  };
-
-  const edit = async () => {
-    try {
-      setLoading(true);
-      setPrompt(await fetchCurrentPrompt());
-      setEditing(true);
-      setError(null);
-    } catch (err) {
-      setError(reportFailure(err, "Couldn't load the prompt of the chatbot"));
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const save = async () => {
-    try {
-      setSaving(true);
-      await savePrompt(prompt);
-      setEditing(false);
-      setPrompt('');
-      setError(null);
-    } catch (err) {
-      setError(reportFailure(err, "Couldn't save the prompt of the chatbot"));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 p-4 space-y-3">
-      <div className="flex items-center gap-2">
-        <Bot className="h-5 w-5 text-blue-500 flex-shrink-0" aria-hidden="true" />
-        <div className="min-w-0 flex-1">
-          <h4 className="text-sm font-semibold text-gray-900 dark:text-gray-100">Chatbot prompt</h4>
-          <p className="text-xs text-gray-500 dark:text-gray-400">The system prompt of the chatbot</p>
-        </div>
-        {editable && (
-          <Button size="sm" kind="primary" disabled={editing || loading || saving} onClick={() => void edit()}>Edit</Button>
-        )}
-      </div>
-      {error && <ErrorNotice message={error.message} details={error.details} onDismiss={() => setError(null)} />}
-      {editing && (
-        <div className="space-y-3 border-t border-gray-200 dark:border-gray-700 pt-4">
-          <div>
-            <label htmlFor="agent-prompt-chatbot" className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">
-              System Prompt
-            </label>
-            <textarea
-              id="agent-prompt-chatbot"
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              className="w-full h-48 p-2 text-sm border border-gray-300 dark:border-gray-600 rounded resize-none focus:ring-2 focus:ring-blue-500 focus:border-transparent bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-              placeholder="Enter the system prompt for the chatbot..."
-            />
-          </div>
-          <div className="flex gap-2 justify-end">
-            <Button size="sm" onClick={() => { setEditing(false); setPrompt(''); setError(null); }} disabled={saving}>Cancel</Button>
-            <Button size="sm" kind="primary" onClick={() => void save()} disabled={saving || !prompt.trim()}>
-              {saving ? 'Saving...' : 'Save'}
-            </Button>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-};
 
 /**
  * The global pause: a banner while it is on, saying which source paused the agents, and for holders of
@@ -399,10 +246,6 @@ const AgentsSection = () => {
         {canManage && views.length === 0 && !loading && (
           <Button icon={Plus} onClick={() => void navigate('/settings/agents/new')}>New agent</Button>
         )}
-      </Panel>
-
-      <Panel icon={Bot} title="Chatbot" description="The chatbot's prompt is edited here; the agents' prompts are part of their definitions, edited on each agent's page">
-        <ChatbotPromptCard editable={canManage} />
       </Panel>
 
       {canReadSystem && (

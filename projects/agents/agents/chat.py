@@ -21,21 +21,22 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
-from typing import Any, LiteralString
+from typing import Any, Literal, LiteralString
 from uuid import UUID
 
 import httpx
 from agents.definitions import AgentDefinition
 from agents.litellm_startup import litellm_auth_headers
-from agents.settings import LlmSettings
+from agents.settings import DEFAULT_CHAT_CONTEXT_TOKENS, LlmSettings
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter
 
 CONTEXT_KINDS = ("file", "finding")
-# The chat's limit when the chatbot's definition sets none and LiteLLM reports no input limit for its model (D5.6)
-DEFAULT_MAX_CONTEXT_TOKENS = 200_000
+# The chat's limit when the chatbot's definition sets none and LiteLLM reports no input limit for its model (D5.6); the
+# deployment's CHAT_DEFAULT_CONTEXT_TOKENS (ChatbotSettings) sets it
+DEFAULT_MAX_CONTEXT_TOKENS = DEFAULT_CHAT_CONTEXT_TOKENS
 MAX_MESSAGE_CHARS = 32_000  # one message a user sends
 TITLE_CHARS = 80  # a chat's title: the start of its first message
 MAX_SESSIONS_LISTED = 200
@@ -443,9 +444,19 @@ async def model_info(model: str, llm: LlmSettings, http: HttpFactory | None = No
     return info
 
 
-def context_limit(defn: AgentDefinition, info: ModelInfo) -> int:
-    """The chat's limit on the size of one model request (D5.6): the chatbot's max_context_tokens, else the model's
-    input limit as LiteLLM reports it, else DEFAULT_MAX_CONTEXT_TOKENS."""
+def context_limit_source(
+    defn: AgentDefinition, info: ModelInfo, default: int = DEFAULT_MAX_CONTEXT_TOKENS
+) -> tuple[int, Literal["definition", "gateway", "setting"]]:
+    """The chat's limit on the size of one model request (D5.6) and where it comes from: the chatbot's
+    max_context_tokens ("definition"), else the model's input limit as LiteLLM reports it ("gateway"), else DEFAULT
+    (the CHAT_DEFAULT_CONTEXT_TOKENS setting: "setting")."""
     if defn.limits.max_context_tokens is not None:
-        return defn.limits.max_context_tokens
-    return info.max_input_tokens or DEFAULT_MAX_CONTEXT_TOKENS
+        return defn.limits.max_context_tokens, "definition"
+    if info.max_input_tokens:
+        return info.max_input_tokens, "gateway"
+    return default, "setting"
+
+
+def context_limit(defn: AgentDefinition, info: ModelInfo, default: int = DEFAULT_MAX_CONTEXT_TOKENS) -> int:
+    """The chat's limit on the size of one model request (context_limit_source's number)."""
+    return context_limit_source(defn, info, default)[0]

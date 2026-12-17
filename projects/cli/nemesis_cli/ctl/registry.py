@@ -114,6 +114,7 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("LLM_MAX_BUDGET", "llm", "max_budget", NUMBER),
     Setting("LLM_BUDGET_DURATION", "llm", "budget_duration", TEXT),
     Setting("MCP_MAX_RESULTS", "llm", "mcp_max_results", INT, minimum=1),
+    Setting("CHAT_DEFAULT_CONTEXT_TOKENS", "llm", "chat_default_context_tokens", INT, minimum=1000, maximum=10_000_000),
     Setting("PHOENIX_ENDPOINT", "llm", "phoenix_endpoint", TEXT),
     Setting("TRIAGE_CONSENSUS_THRESHOLD", "llm", "triage_consensus_threshold", INT, minimum=1),
     Setting("AWS_REGION_NAME", "llm", "aws_region", TEXT),

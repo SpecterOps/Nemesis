@@ -105,7 +105,7 @@ const NavItem = ({ item, isCollapsed, onClose }) => {
 
   const itemPath = item.path.split('?')[0];
   const isActive = location.pathname === itemPath
-    || (['/settings', '/upload', '/agent-runs'].includes(itemPath) && location.pathname.startsWith(`${itemPath}/`))
+    || (['/settings', '/upload', '/agent-runs', '/chatbot'].includes(itemPath) && location.pathname.startsWith(`${itemPath}/`))
     // The batches belong to the Agent Runs entry
     || (itemPath === '/agent-runs' && (location.pathname === '/agent-batches' || location.pathname.startsWith('/agent-batches/')));
   const isFindingsItem = item.id === 'findings';
@@ -548,6 +548,7 @@ const Shell = () => {
                     <Route path="/yara-rules" element={<Needs path="/yara-rules" what="YARA rules"><YaraRulesManager /></Needs>} />
                     <Route path="/containers" element={<MovedTo path="/upload/containers" />} />
                     <Route path="/chatbot" element={<LlmOnly><Needs path="/chatbot" what="the chatbot"><ChatbotPage /></Needs></LlmOnly>} />
+                    <Route path="/chatbot/:sessionId" element={<LlmOnly><Needs path="/chatbot" what="the chatbot"><ChatbotPage /></Needs></LlmOnly>} />
                     <Route path="/agent-runs" element={<LlmOnly><Needs path="/agent-runs" what="agent runs"><AgentRunsPage /></Needs></LlmOnly>} />
                     <Route path="/agent-runs/:runId" element={<LlmOnly><Needs path="/agent-runs" what="agent runs"><AgentRunDetail /></Needs></LlmOnly>} />
                     <Route path="/agent-batches" element={<LlmOnly><Needs path="/agent-runs" what="agent batches"><AgentBatchesPage /></Needs></LlmOnly>} />

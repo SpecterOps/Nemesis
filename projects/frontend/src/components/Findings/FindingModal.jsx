@@ -1,3 +1,4 @@
+import AskChatbotButton from '@/components/Chatbot/AskChatbotButton';
 import MarkdownRenderer from '@/components/shared/MarkdownRenderer';
 import { WrapText } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -87,6 +88,10 @@ const FindingModal = ({
                 {canOpenFile ? 'Press → to view the file, ← or Esc to go back.' : 'Press ← or Esc to go back.'}
               </p>
               <div className="flex items-center space-x-2">
+                {/* A chat about this finding (only for those who may chat, where the LLM services run) */}
+                {Number.isInteger(Number(finding.finding_id)) && (
+                  <AskChatbotButton kind="finding" id={Number(finding.finding_id)} label={`#${finding.finding_id} ${finding.finding_name ?? ''}`.trim()} className="!py-1" />
+                )}
                 {/* Word Wrap Toggle Button */}
                 <button
                   onClick={() => setWordWrapEnabled(!wordWrapEnabled)}

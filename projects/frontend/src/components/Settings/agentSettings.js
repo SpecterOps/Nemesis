@@ -11,10 +11,18 @@ import { apiFetch, readError } from '@/utils/api';
  */
 
 /**
+ * The chatbot's context limit in effect (only on its view): `tokens` from `source` ('definition': its own limit;
+ * 'gateway': the model's input limit; 'setting': CHAT_DEFAULT_CONTEXT_TOKENS), the gateway's limit (null: it reports
+ * none) and the setting.
+ * @typedef {{ tokens: number, source: 'definition' | 'gateway' | 'setting', model_input_tokens: number | null,
+ *   default_tokens: number }} ContextLimit
+ */
+
+/**
  * @typedef {object} DefinitionView
  * @property {AgentDefinition} definition
  * @property {{ write_policy: Record<string, string>, write_permissions: string[], limits?: unknown, budget?: unknown,
- *   receives_untrusted_content?: boolean } | null} effective null for a stored definition that no longer passes
+ *   receives_untrusted_content?: boolean, context_limit?: ContextLimit } | null} effective null for a stored definition that no longer passes
  * @property {{ enabled: boolean | null, paused_reason: string | null, global_pause: string | null, runnable: boolean,
  *   dispatch: { can_dispatch: boolean, reason: string | null, created: number, checked_at: string } | null }} status
  * @property {{ spent: number | string | null, max_budget: number | string | null, budget_duration: string | null,

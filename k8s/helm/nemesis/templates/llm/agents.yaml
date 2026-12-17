@@ -71,6 +71,8 @@ spec:
               value: {{ .Values.llm.agents.env.triageConsensusThreshold | quote }}
             - name: MCP_MAX_RESULTS
               value: {{ .Values.llm.agents.env.mcpMaxResults | quote }}
+            - name: CHAT_DEFAULT_CONTEXT_TOKENS
+              value: {{ .Values.llm.agents.env.chatDefaultContextTokens | quote }}
             # The agent runtime (values.yaml llm.agents.env; docs/agents.md)
             - name: AGENTS_PAUSED
               value: {{ .Values.llm.agents.env.agentsPaused | quote }}

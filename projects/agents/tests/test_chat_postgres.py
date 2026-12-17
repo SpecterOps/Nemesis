@@ -189,7 +189,7 @@ async def test_a_turn_streams_and_is_stored_as_a_run_of_the_person_chatting(worl
     usage = events[1][1]
     assert set(usage) == {"request", "context_tokens", "totals", "max_context_tokens"}
     assert set(usage["request"]) == {"input_tokens", "output_tokens", "cost"}
-    assert usage["max_context_tokens"] == 200_000
+    assert usage["max_context_tokens"] == 250_000
     assert "".join(d["delta"] for n, d in events if n == "text") == "The file is a.txt"
     done = events[-1][1]
     assert done["run_id"] == str(run_id) and done["sequence"] == 1 and done["context_full"] is False

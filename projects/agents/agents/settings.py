@@ -37,8 +37,17 @@ class PhoenixSettings(ServiceSettings):
     phoenix_sql_database_url: str | None = None
 
 
+# The context window a chat's limit may be (the chatbot definition's limits.max_context_tokens has the same bounds)
+MIN_CONTEXT_TOKENS, MAX_CONTEXT_TOKENS = 1_000, 10_000_000
+DEFAULT_CHAT_CONTEXT_TOKENS = 250_000
+
+
 class ChatbotSettings(ServiceSettings):
     mcp_max_results: PositiveInt = 100
+    # A chat's context limit when the chatbot's definition sets none and the gateway reports no input limit for its model
+    chat_default_context_tokens: Annotated[int, Field(ge=MIN_CONTEXT_TOKENS, le=MAX_CONTEXT_TOKENS)] = (
+        DEFAULT_CHAT_CONTEXT_TOKENS
+    )
     # Of nemesis_api, the database role the chatbot's data tools read as (only what the asking user may read).
     # Required by the chatbot.
     nemesis_api_db_password: str = ""

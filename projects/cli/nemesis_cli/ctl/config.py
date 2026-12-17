@@ -633,6 +633,7 @@ seaweedfs_metrics_url = "http://seaweedfs:9324/metrics"
 max_budget = 100
 budget_duration = "30d"
 mcp_max_results = 100                        # results the chatbot's tools return at most
+chat_default_context_tokens = 250000          # a chat's context limit when its definition and the gateway give none
 phoenix_endpoint = "http://phoenix:6006/v1/traces"
 triage_consensus_threshold = 3               # agents that must agree on an alert's triage
 aws_region = "us-east-1"                     # Bedrock models' region (credentials: [secrets])

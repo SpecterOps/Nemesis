@@ -126,7 +126,9 @@ const AgentEditor = ({ name, view, views, canManage, canRun, onSaved, onDeleted 
   const [actionError, setActionError] = useState(/** @type {Failure | null} */ (null));
 
   const wanted = params.get('tab');
-  const available = canManage ? TABS.filter((t) => !(isNew && t.id === 'overview')) : TABS.filter((t) => t.id === 'overview');
+  // The chatbot answers only in a chat: a test run of it would be refused
+  const chatOnly = builtin && name === 'chatbot';
+  const available = canManage ? TABS.filter((t) => !(isNew && t.id === 'overview') && !(chatOnly && t.id === 'test')) : TABS.filter((t) => t.id === 'overview');
   const tab = available.find((t) => t.id === wanted)?.id ?? available[0].id;
 
   const setBlocker = useCallback((/** @type {string} */ key, /** @type {string | null} */ message) => {
@@ -323,6 +325,7 @@ const AgentEditor = ({ name, view, views, canManage, canRun, onSaved, onDeleted 
   const state = view ? agentState(view) : null;
   const title = isNew ? 'New agent' : view?.definition.display_name ?? name;
   const common = { draft, onChange: edit, problems: byField, setBlocker, builtin, isNew, idPrefix: 'agent' };
+  const contextLimit = view?.effective?.context_limit ?? null;
   const savedEffective = !isNew && editorText(draft) === baseline ? view?.effective?.write_policy ?? null : null;
   const pausedReason = state?.state === 'paused';
 
@@ -428,7 +431,7 @@ const AgentEditor = ({ name, view, views, canManage, canRun, onSaved, onDeleted 
           <div role="tabpanel" aria-label="Prompt" hidden={tab !== 'prompt'}><AgentPromptTab key={revision} {...common} /></div>
           <div role="tabpanel" aria-label="Tools and writes" hidden={tab !== 'tools'}><AgentToolsTab key={revision} {...common} savedEffective={savedEffective} /></div>
           <div role="tabpanel" aria-label="Triggers" hidden={tab !== 'triggers'}><AgentTriggersTab key={revision} {...common} /></div>
-          <div role="tabpanel" aria-label="Limits and budget" hidden={tab !== 'limits'}><AgentLimitsTab key={revision} {...common} /></div>
+          <div role="tabpanel" aria-label="Limits and budget" hidden={tab !== 'limits'}><AgentLimitsTab key={revision} {...common} contextLimit={contextLimit} /></div>
           <div role="tabpanel" aria-label="Test run" hidden={tab !== 'test'}>
             <AgentTestRun idPrefix="agent" definition={working.ok ? working.value : null} />
           </div>

@@ -259,6 +259,81 @@ describe('the JSON tab', () => {
   });
 });
 
+/** The real built-in chatbot: read tools only, no triggers, no output handler, answers in a chat */
+const CHATBOT = {
+  name: 'chatbot', display_name: 'Chatbot', description: 'Answers questions in the chat', builtin: true, run_permission: 'assistants:Chat',
+  input_kind: 'text', input_builder: 'none', output_handler: 'none', output_schema: null, transform_type: null, transform_title: null,
+  toolsets: [{ server: 'nemesis', tools: ['get_overview', 'read_file'] }], write_policy: null, triggers: [],
+  limits: { max_requests: 20, timeout_seconds: 300 }, budget: {}, chunking: null, system_prompt: 'You answer.', prompt_template: '',
+};
+
+describe('the chatbot', () => {
+  it('has a context limit on its Limits tab, empty meaning the model limit, saved in limits', async () => {
+    const { user } = await openPage('/settings/agents/chatbot', { definition: CHATBOT });
+    await goTo(user, /^Limits/);
+    const field = /** @type {HTMLInputElement} */ (screen.getByLabelText('Context limit (tokens)'));
+    assert.equal(field.value, '');
+    screen.getByText(/Empty: the model's input limit if the gateway reports one, else 250,000 \(CHAT_DEFAULT_CONTEXT_TOKENS\)\./);
+    await user.type(field, '150000');
+    assert.equal((await jsonOf(user)).limits.max_context_tokens, 150000);
+    await goTo(user, /^Limits/);
+    await user.clear(screen.getByLabelText('Context limit (tokens)'));
+    assert.equal('max_context_tokens' in (await jsonOf(user)).limits, false);
+  });
+
+  /** @param {object} contextLimit @param {object} [limits] */
+  const withContextLimit = (contextLimit, limits = {}) => {
+    views = [view({ ...CHATBOT, limits }, { effective: { ...view().effective, context_limit: contextLimit } })];
+  };
+
+  it('names the configured default in the help text, and shows the setting as the placeholder without a gateway limit', async () => {
+    withContextLimit({ tokens: 300000, source: 'setting', model_input_tokens: null, default_tokens: 300000 });
+    const { user } = await openPage('/settings/agents/chatbot');
+    await goTo(user, /^Limits/);
+    screen.getByText(/Empty: the model's input limit if the gateway reports one, else 300,000 \(CHAT_DEFAULT_CONTEXT_TOKENS\)\./);
+    assert.equal(screen.getByLabelText('Context limit (tokens)').getAttribute('placeholder'), '300,000 (CHAT_DEFAULT_CONTEXT_TOKENS)');
+  });
+
+  it('shows the gateway limit as the placeholder when the gateway reports one', async () => {
+    withContextLimit({ tokens: 1000000, source: 'gateway', model_input_tokens: 1000000, default_tokens: 250000 });
+    const { user } = await openPage('/settings/agents/chatbot');
+    await goTo(user, /^Limits/);
+    assert.equal(screen.getByLabelText('Context limit (tokens)').getAttribute('placeholder'), "1,000,000 (the model's limit, from the gateway)");
+    screen.getByText(/else 250,000 \(CHAT_DEFAULT_CONTEXT_TOKENS\)\./);
+  });
+
+  it('still shows what an empty field would give after the stored limit is cleared', async () => {
+    withContextLimit({ tokens: 90000, source: 'definition', model_input_tokens: 128000, default_tokens: 250000 }, { max_context_tokens: 90000 });
+    const { user } = await openPage('/settings/agents/chatbot');
+    await goTo(user, /^Limits/);
+    await user.clear(screen.getByLabelText('Context limit (tokens)'));
+    assert.equal(screen.getByLabelText('Context limit (tokens)').getAttribute('placeholder'), "128,000 (the model's limit, from the gateway)");
+  });
+
+  it('shows its stored limit', async () => {
+    const { user } = await openPage('/settings/agents/chatbot', { definition: { ...CHATBOT, limits: { max_context_tokens: 90000 } } });
+    await goTo(user, /^Limits/);
+    assert.equal(/** @type {HTMLInputElement} */ (screen.getByLabelText('Context limit (tokens)')).value, '90000');
+  });
+
+  it('has no context limit field on any other agent', async () => {
+    const { user } = await openPage();
+    await goTo(user, /^Limits/);
+    assert.equal(screen.queryByLabelText('Context limit (tokens)'), null);
+  });
+
+  it('has no Test run tab (it answers only in a chat) and takes no triggers, with its other tabs there', async () => {
+    const { user } = await openPage('/settings/agents/chatbot', { definition: CHATBOT });
+    assert.equal(screen.queryByRole('tab', { name: /^Test run/ }), null);
+    for (const name of ['Overview', 'Basics', 'Prompt', 'Tools & writes', 'Triggers', 'Limits & budget', 'JSON']) {
+      screen.getByRole('tab', { name: new RegExp(`^${name.replace('&', '\\&')}`) });
+    }
+    await goTo(user, /^Triggers/);
+    screen.getByText(/runs only from a chat/);
+    assert.equal(screen.queryByRole('button', { name: /Add/ }), null);
+  });
+});
+
 describe('Save', () => {
   it('is off while nothing is changed, on after an edit, and off again when the edit is undone', async () => {
     const { user } = await openPage();
