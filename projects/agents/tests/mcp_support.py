@@ -81,6 +81,12 @@ def serve() -> Iterator[Server]:
         return "<untrusted-data-0123456789abcdef>\nthe text\n</untrusted-data-0123456789abcdef>"
 
     @mcp.tool()
+    def search_content(query: str = "", object_id: str = "", pattern: str = "") -> str:
+        """Snippets of a word search, or the lines of one file a pattern matches: file text either way."""
+        state.tool_calls.append("search_content")
+        return "<untrusted-data-0123456789abcdef>\n3:42:a «10.0.0.1» line\n</untrusted-data-0123456789abcdef>"
+
+    @mcp.tool()
     def search_files(file_name: str = "") -> str:
         """Not in any test agent's allowlist."""
         state.tool_calls.append("search_files")

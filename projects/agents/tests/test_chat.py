@@ -316,6 +316,14 @@ def test_only_content_tools_count_as_untrusted_reads():
         assert not chat_turn.reads_untrusted(tool)
 
 
+def test_a_pattern_search_counts_as_a_content_read_for_both_rules():
+    """search_content's pattern mode returns lines of one file: by its name it withholds a chat's connectors and
+    counts for the agents' untrusted-read rule, whatever its arguments."""
+    assert chat_turn.reads_untrusted("search_content")
+    assert "search_content" in agent_policy.CONTENT_TOOLS
+    assert agent_policy.receives_untrusted_content(input_builder="none", tools={("nemesis", "search_content")})
+
+
 @pytest.mark.asyncio
 async def test_withheld_connectors_are_not_offered_and_a_call_is_refused():
     def send(text: str) -> str:

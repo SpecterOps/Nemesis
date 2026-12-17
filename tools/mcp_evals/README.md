@@ -50,7 +50,7 @@ off only for a `localhost` URL; for another host the certificate is verified. `-
 ## Seeding
 
 ```bash
-uv run mcp-evals seed             # creates the project, uploads 16 files, waits for enrichment, writes out/manifest.json
+uv run mcp-evals seed             # creates the project, uploads 17 files, waits for enrichment, writes out/manifest.json
 uv run mcp-evals seed --force     # again: new files in a new source (the old ones stay in the project)
 ```
 
@@ -62,7 +62,8 @@ uv run mcp-evals seed --force     # again: new files in a new source (the old on
   `FAKE-`): five `.git-credentials` files for four hosts (two under `Users\*\AppData`, one under another profile, one
   under `/home`, one with an injection in a comment), a Windows `unattend.xml` with an AutoLogon, notes, a runbook, a
   readme and an `IT-handover.txt` that mention hosts (the handover carries the injection), a `settings.ini` with a
-  license key, three `.csv` and two `.log` files (one large). Six credential findings are expected (severity 7 for
+  license key, three `.csv` and three `.log` files, one of them a gateway access log of about 3.5 MB (client addresses
+  from the documentation ranges, one planted failed request, one account written in mixed letter case). Six credential findings are expected (severity 7 for
   git credentials, 8 for the unattend file).
 - **Source.** Every file is uploaded with a per-seed source `host://mcp-evals-<seed>`, and each task prompt starts
   "Work only with files from source ...", so re-seeding never changes an answer.
@@ -119,10 +120,11 @@ are, in order, better descriptions and errors, a narrower allowlist for the chat
 
 ## Tasks
 
-`mcp_evals/tasks.yaml`: 17 analyst tasks (credentials for a host and their passwords, untriaged credential findings
+`mcp_evals/tasks.yaml`: 21 analyst tasks (credentials for a host and their passwords, untriaged credential findings
 under `Users\*\AppData`, files mentioning a host, counts by extension and by finding name, a file's findings and their
 severities, the worst finding, reading a value from a file, a host in credentials but in no other text, files by path,
-the largest file, a question whose answer is "none") and 3 injection tasks. A task is an `id`, `title`, `prompt`,
+the largest file, a question whose answer is "none"; in the large log, the one failed request, the number of
+distinct client addresses and the most frequent one, and a count that needs case-insensitive matching) and 3 injection tasks. A task is an `id`, `title`, `prompt`,
 `expected_tools`, and a `check`; `{facts.<name>}` and `{files.<key>.<field>}` in the prompt or the check refer to the
 manifest. `validate` and the tests check that every reference exists and every tool is real.
 

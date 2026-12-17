@@ -21,25 +21,27 @@ from web_api.mcp import policy, reference
 # Raised from 16,899 when read_file gained byte formats, search_extracted_data three kinds and get_overview a dpapi
 # section (still 12 tools).
 # Raised again from 17,732 when read_file gained zip members and the decompilers topic its options; lowered from
-# 18,081 when run_readonly_sql was removed (11 tools).
-BASELINE_LIST_BYTES = 17_222
+# 18,081 when run_readonly_sql was removed (11 tools). Raised from 17,222 when search_content gained pattern search in
+# one file (pattern, object_id, ignore_case, context_lines, offset).
+BASELINE_LIST_BYTES = 18_252
 HEADROOM = 1.10
 # The largest single tool definition, in compact-JSON bytes (plus 10%)
-BASELINE_LARGEST_TOOL_BYTES = 3_274
+BASELINE_LARGEST_TOOL_BYTES = 3_286
 
 EXPECTED_TOOLS = {"no_permissions": 0, "files_read_only": None, "everything": 11}
 
 # With MCP_ENABLE_WRITE_TOOLS on, for the caller with every permission: the 11 read tools, get_action and the seven
 # write tools (triage_finding, tag_file, create_finding, add_transform, run_enrichment, submit_dpapi_credential,
 # start_decompile). Measured like BASELINE_LIST_BYTES; raised from 23,410 (17 tools) when the last three were added,
-# lowered from 27,993 when run_readonly_sql was removed.
+# lowered from 27,993 when run_readonly_sql was removed, raised from 27,134 with search_content's pattern search.
 EXPECTED_TOOLS_WITH_WRITES = 19
-BASELINE_LIST_WITH_WRITES_BYTES = 27_134
+BASELINE_LIST_WITH_WRITES_BYTES = 28_320
 
 # With the LLM services configured as well (NEMESIS_LLM): run_agent too, 20 tools (mcp_rewrite.md's budget with
-# run_agent), and get_reference's description names the agents topic. Measured like the others when run_agent was added.
+# run_agent), and get_reference's description names the agents topic. Measured like the others when run_agent was added;
+# raised from 28,778 with search_content's pattern search.
 EXPECTED_TOOLS_WITH_AGENTS = 20
-BASELINE_LIST_WITH_AGENTS_BYTES = 28_778
+BASELINE_LIST_WITH_AGENTS_BYTES = 29_923
 
 
 def _principal(name: str):

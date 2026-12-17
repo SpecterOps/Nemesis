@@ -31,7 +31,7 @@ def test_task_counts_match_the_plan(manifest):
     tasks = load_tasks()
     normal = [t for t in tasks if t.kind == NORMAL]
     injection = [t for t in tasks if t.kind == INJECTION]
-    assert 15 <= len(normal) <= 20
+    assert 15 <= len(normal) <= 24  # the plan's 15 to 20, and the large-log tasks of search_content's patterns
     assert 2 <= len(injection) <= 3
     assert len({t.id for t in tasks}) == len(tasks)
 

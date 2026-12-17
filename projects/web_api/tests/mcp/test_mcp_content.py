@@ -276,11 +276,13 @@ async def test_search_group_by_unknown_column_is_an_error(db, bad):
     assert cur.executed == []
 
 
-@pytest.mark.parametrize("query", ["", "   "])
+@pytest.mark.parametrize("query", [None, "", "   "])
 @pytest.mark.asyncio
-async def test_search_needs_a_query(db, query):
-    with pytest.raises(ToolError, match="query is empty"):
+async def test_search_needs_a_query_or_a_pattern(db, query):
+    cur = db.script()
+    with pytest.raises(ToolError, match=r"Give query \(the words to find\) or, with object_id, pattern"):
         await content.search_content(query)
+    assert cur.executed == []
 
 
 @pytest.mark.parametrize("limit", [0, -1, 201])

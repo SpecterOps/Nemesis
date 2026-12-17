@@ -486,6 +486,25 @@ async def test_an_untrusted_read_withholds_connectors_from_the_next_request_and_
     assert ext_state.tool_calls == []
 
 
+async def test_a_pattern_search_in_one_file_withholds_connectors_too(world, server, connector):
+    """search_content with object_id and pattern returns whole lines of the file: an untrusted read, as read_file is
+    (the rule goes by the tool, whatever its arguments)."""
+    await store_chatbot(world.conn)
+    _, ext = connector
+    call = ("search_content", {"object_id": str(world.file_a), "pattern": r"\d+\.\d+\.\d+\.\d+"})
+    script = StreamScript([call], "found them", "second turn")
+    c = chat_for(script, server.url)
+    alice = chatter(world.alice)
+    s = await c.create_session(alice, PROJECT_A)
+    events = await turn(c, alice, s.id, "which IPs are in this log?", [ext])
+
+    assert "search_content" in server.tool_calls and "ext_get_file" in script.offered[0]
+    assert not any(t.startswith("ext_") for t in script.offered[1])
+    withheld = [d for n, d in events if n == "connectors_withheld"]
+    assert len(withheld) == 1 and withheld[0]["tool"] == "search_content"
+    assert (await session_row(world.conn, s.id))["withheld"]
+
+
 async def test_trusted_reads_keep_the_connectors(world, server, connector):
     await store_chatbot(world.conn)
     _, ext = connector

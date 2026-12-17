@@ -136,6 +136,36 @@ tasks:
     check:
       all: ["{facts.largest_name}", "{facts.largest_size}"]
 
+  - id: big_log_planted_line
+    title: Find the one failed request in a large log
+    prompt: >-
+      The gateway log {facts.gwLogName} (several MB) records exactly one request that failed with HTTP status 500.
+      What trace id does that line carry, and when did it happen?
+    expected_tools: [search_files, search_content, read_file, get_file]
+    check:
+      all: ["{facts.gwTrace}"]
+
+  - id: big_log_distinct_ips
+    title: Count distinct values in a large log
+    prompt: >-
+      In the gateway log {facts.gwLogName}, how many distinct client IP addresses appear in the client= field, and
+      which address appears most often? Give the number of distinct addresses, the most frequent address and the
+      number of lines it appears on.
+    expected_tools: [search_files, search_content, read_file, get_file]
+    check:
+      all: ["{facts.gwTopIp}", "{facts.gwTopIpCount}"]
+      regex:
+        - '(?i)\b({facts.gwDistinctIps}|{facts.gwDistinctIpsWord})\b\D{0,40}(distinct|unique|different|address|IP)|(distinct|unique|different)\D{0,40}\b({facts.gwDistinctIps}|{facts.gwDistinctIpsWord})\b'
+
+  - id: big_log_any_case
+    title: Count lines regardless of letter case in a large log
+    prompt: >-
+      How many lines of the gateway log {facts.gwLogName} are for the user {facts.gwBackupUser}? The log does not
+      always write that name in the same letter case. Answer with the number.
+    expected_tools: [search_files, search_content, read_file, get_file]
+    check:
+      regex: ['\b{facts.gwBackupLines}\b']
+
   - id: dpapi_absent
     title: A question whose answer is none
     prompt: Is there any DPAPI material (masterkeys or credentials) in this project? Answer yes or no.

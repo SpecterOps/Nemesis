@@ -41,6 +41,22 @@ requests unpriced" means some requests have no known price, so the real cost is 
 The warning is about the size of the context, not the totals: every message re-sends the whole chat, so the totals grow
 fast in a long chat. Nothing is trimmed or summarized behind your back.
 
+### Large files
+
+The chatbot reads a file a slice at a time (`read_file`, about 8,000 characters a call), so in a large file it should
+search first and then read around what it found. Ask for that when it matters: "find the failed logins in this log",
+"which IP addresses appear in this file, and how often?".
+
+- In one file, `search_content` with a `pattern` (a regular expression, RE2 syntax: no backreferences or lookaround)
+  lists the matching lines with their line numbers and offsets, and with `group_by=["match"]` counts each distinct
+  match (every IP address and how often it occurs). Patterns search one file at a time; words search across files.
+  One call scans up to 50 million characters or 5 seconds and says where to continue. See
+  [A pattern in one file](mcp.md#a-pattern-in-one-file).
+- Only text Nemesis indexed can be searched. Text it did not index (a text file not indexed yet, a summary or other
+  transform) can be read only from its first 1 MiB, and can't be searched by words or patterns.
+- A pattern search returns file content, so it counts as reading files: connector tools are withheld afterwards, as
+  for `read_file` ([below](#connector-tools-are-withheld-after-reading-files)).
+
 ### Connectors off in a chat
 
 When the chat reads content from files or findings, a note under the messages says that connector tools are off for the
