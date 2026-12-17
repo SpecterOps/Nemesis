@@ -71,10 +71,6 @@ describe('formatCost', () => {
     assert.equal(formatCost(1234.5), '$1,234.50');
   });
 
-  it('shows less than a cent as such', () => {
-    assert.equal(formatCost(0.004), '<$0.01');
-  });
-
   it('marks an estimate with ~', () => {
     assert.equal(formatCost(3.91, { estimated: true }), '~$3.91');
   });
@@ -82,5 +78,25 @@ describe('formatCost', () => {
   it('says unknown when there is no cost', () => {
     assert.equal(formatCost(null), 'unknown');
     assert.equal(formatCost(undefined), 'unknown');
+  });
+});
+
+describe('formatCost under a cent', () => {
+  it('shows two significant digits', () => {
+    assert.equal(formatCost(0.0043), '$0.0043');
+    assert.equal(formatCost(0.00004), '$0.000040');
+    assert.equal(formatCost(0.0043, { estimated: true }), '~$0.0043');
+  });
+
+  it('keeps cents and larger amounts, and zero', () => {
+    assert.equal(formatCost(0.012), '$0.01');
+    assert.equal(formatCost(0.01), '$0.01');
+    assert.equal(formatCost(0), '$0.00');
+    assert.equal(formatCost(0, { estimated: true }), '~$0.00');
+    assert.equal(formatCost(3.91, { estimated: true }), '~$3.91');
+  });
+
+  it('never rounds a sub-cent amount up past a cent', () => {
+    assert.equal(formatCost(0.009996), '$0.01');
   });
 });

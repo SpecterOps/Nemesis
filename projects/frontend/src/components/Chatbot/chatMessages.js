@@ -8,7 +8,9 @@
 
 /**
  * A message of the chat as shown. An assistant message has the tools it called; one that ended in an error has it.
- * @typedef {{ role: 'user' | 'assistant', content: string, tools?: ToolLine[], error?: { message: string, detail?: string } }} ChatMessage
+ * PENDINGBREAK (live streams only): text came before a tool call or the end of a model request, so the next text
+ * starts a new paragraph.
+ * @typedef {{ role: 'user' | 'assistant', content: string, tools?: ToolLine[], error?: { message: string, detail?: string }, pendingBreak?: boolean }} ChatMessage
  */
 
 /**
@@ -50,15 +52,23 @@ export function applyStreamEvent(messages, event, data) {
   /** @param {ChatMessage} next */
   const replace = (next) => [...messages.slice(0, -1), next];
   const tools = last.tools ?? [];
+  // Text of one model request and text of the next (after a tool call) are separate paragraphs
+  const marked = (/** @type {ChatMessage} */ next) => (next.content && !next.pendingBreak ? { ...next, pendingBreak: true } : next);
   if (event === 'text' && typeof d.delta === 'string') {
-    return replace({ ...last, content: last.content + d.delta });
+    if (d.delta === '') return messages;
+    const { pendingBreak, ...rest } = last;
+    return replace({ ...rest, content: pendingBreak && last.content ? `${last.content}\n\n${d.delta}` : last.content + d.delta });
+  }
+  if (event === 'usage') {
+    const next = marked(last);
+    return next === last ? messages : replace(next);
   }
   if (event === 'tool_start' && typeof d.tool === 'string') {
     const id = typeof d.id === 'string' ? d.id : `${tools.length}`;
-    return replace({ ...last, tools: [...tools, { id, tool: d.tool, args: typeof d.args === 'string' ? d.args : '', state: 'running' }] });
+    return replace(marked({ ...last, tools: [...tools, { id, tool: d.tool, args: typeof d.args === 'string' ? d.args : '', state: 'running' }] }));
   }
   if (event === 'tool_end' && typeof d.id === 'string') {
-    return replace({ ...last, tools: tools.map((t) => (t.id === d.id ? { ...t, state: d.ok === true ? 'done' : 'failed' } : t)) });
+    return replace(marked({ ...last, tools: tools.map((t) => (t.id === d.id ? { ...t, state: d.ok === true ? 'done' : 'failed' } : t)) }));
   }
   return messages;
 }

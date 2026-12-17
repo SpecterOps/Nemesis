@@ -41,14 +41,25 @@ export function formatTokens(tokens) {
 }
 
 /**
- * A cost in dollars: $3.91, $0.00, under a cent as <$0.01; `~` before an estimate.
+ * A cost under a cent to two significant digits in plain decimals (0.0043, 0.000041).
+ * @param {number} cost
+ */
+function smallCost(cost) {
+  const digits = Math.min(12, 1 - Math.floor(Math.log10(cost)));
+  const text = cost.toFixed(digits);
+  // Rounding can carry up to a cent (0.00996): show it as one
+  return Number(text) >= 0.01 ? '0.01' : text;
+}
+
+/**
+ * A cost in dollars: $3.91, $0.00, under a cent with two significant digits ($0.0043); `~` before an estimate.
  * @param {number | null | undefined} cost
  * @param {{ estimated?: boolean }} [options]
  */
 export function formatCost(cost, { estimated = false } = {}) {
   if (cost === null || cost === undefined || !Number.isFinite(cost)) return 'unknown';
   const shown = cost > 0 && cost < 0.01
-    ? '<$0.01'
+    ? `$${smallCost(cost)}`
     : `$${cost.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   return estimated ? `~${shown}` : shown;
 }

@@ -239,6 +239,8 @@ const ChatbotPage = () => {
         if (event === 'text' || event === 'tool_start' || event === 'tool_end') {
           setMessages((prev) => applyStreamEvent(prev, event, data));
         } else if (event === 'usage') {
+          // A usage event ends a model request: the next text is a new paragraph
+          setMessages((prev) => applyStreamEvent(prev, event, data));
           setSession((s) => (s ? withUsage(s, data) : s));
         } else if (event === 'connectors_withheld') {
           const reason = /** @type {{ reason?: unknown } | null} */ (data)?.reason;
@@ -340,15 +342,11 @@ const ChatbotPage = () => {
       <section className={`${showList ? 'hidden md:flex' : 'flex'} flex-1 min-w-0 flex-col`}>
         {/* Header */}
         <div className="flex flex-wrap gap-3 items-center justify-between mb-4 pb-4 border-b border-gray-200 dark:border-gray-700">
-          <div className="flex items-center space-x-3 min-w-0">
+          <div className="flex items-center gap-3 min-w-0 max-w-full flex-1">
             <Bot className="w-8 h-8 text-blue-500 shrink-0" />
             <div className="min-w-0">
               <h1 className="text-2xl font-bold text-gray-800 dark:text-white truncate">{session?.title.trim() || 'Chatbot'}</h1>
-              {session?.context ? (
-                <ContextLine context={session.context} label={contextLabel} />
-              ) : (
-                <p className="text-sm text-gray-600 dark:text-gray-400">Query Nemesis data with natural language</p>
-              )}
+              {session?.context && <ContextLine context={session.context} label={contextLabel} />}
               {session?.from_summary && <p className="text-xs text-gray-500 dark:text-gray-400">Started from a summary of an earlier chat</p>}
             </div>
           </div>
@@ -362,7 +360,7 @@ const ChatbotPage = () => {
         </div>
 
         {/* Scrollable content */}
-        <div className="flex-1 overflow-y-auto space-y-4 min-h-0">
+        <div className="flex-1 overflow-y-auto overflow-x-hidden space-y-4 min-h-0 min-w-0">
           {/* What the chatbot leaves out: it reads only what the user may read in the project */}
           <AssistantsWarning missing={activeProject?.assistants_missing ?? []} what="The chatbot" />
 

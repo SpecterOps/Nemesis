@@ -15,6 +15,26 @@ describe('applyStreamEvent', () => {
     assert.equal(START[1].content, '');
   });
 
+  it('starts a new paragraph for text after a tool call or a finished model request', () => {
+    let m = applyStreamEvent(START, 'text', { delta: 'Before.' });
+    m = applyStreamEvent(m, 'tool_start', { id: 'a', tool: 't', args: '' });
+    m = applyStreamEvent(m, 'tool_end', { id: 'a', ok: true });
+    m = applyStreamEvent(m, 'text', { delta: 'After' });
+    m = applyStreamEvent(m, 'text', { delta: ' more.' });
+    assert.equal(m[1].content, 'Before.\n\nAfter more.');
+    assert.equal(m[1].pendingBreak, undefined);
+    m = applyStreamEvent(m, 'usage', {});
+    m = applyStreamEvent(m, 'text', { delta: 'Third.' });
+    assert.equal(m[1].content, 'Before.\n\nAfter more.\n\nThird.');
+  });
+
+  it('adds no break before the first text, even after tools', () => {
+    let m = applyStreamEvent(START, 'tool_start', { id: 'a', tool: 't', args: '' });
+    m = applyStreamEvent(m, 'tool_end', { id: 'a', ok: true });
+    m = applyStreamEvent(m, 'text', { delta: 'First.' });
+    assert.equal(m[1].content, 'First.');
+  });
+
   it('adds a running tool line, then ends it as done or failed by id', () => {
     let m = applyStreamEvent(START, 'tool_start', { id: 'a', tool: 'search_files', args: 'x' });
     m = applyStreamEvent(m, 'tool_start', { id: 'b', tool: 'read_file', args: '' });
@@ -43,6 +63,11 @@ describe('messagesFromTurns', () => {
   it('turns each stored turn into a question and an answer with its tools', () => {
     const m = messagesFromTurns([{ sequence: 1, status: 'succeeded', message: 'q', reply: 'a', tools: [{ id: 't', tool: 'read_file', args: 'p', ok: true }], error_code: null, error: null }]);
     assert.deepEqual(m, [{ role: 'user', content: 'q' }, { role: 'assistant', content: 'a', tools: [{ id: 't', tool: 'read_file', args: 'p', state: 'done' }] }]);
+  });
+
+  it('shows the stored reply as it is (the service keeps one string per turn)', () => {
+    const [, answer] = messagesFromTurns([{ sequence: 1, status: 'succeeded', message: 'q', reply: 'One.\n\nTwo.', tools: [], error_code: null, error: null }]);
+    assert.equal(answer.content, 'One.\n\nTwo.');
   });
 
   it('marks a failed turn with its error, and a tool without an outcome as failed', () => {
