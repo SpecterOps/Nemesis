@@ -39,6 +39,8 @@ def test_the_seeds_are_the_six_built_in_agents_with_todays_prompts_and_no_temper
     # A search's rows carry data_excerpt: the chatbot answers from them and opens a finding only for a few
     prompt = SEEDS["chatbot"].system_prompt
     assert "data_excerpt" in prompt and "never once per row" in prompt and "get_finding" in prompt
+    # Large files are searched, then read at the returned offset
+    assert "pattern" in prompt and "group_by ['match']" in prompt and "next_offset" in prompt
     for defn in SEEDS.values():
         assert definitions.definition_problems(defn.model_copy(update={"builtin": True})) == []
 

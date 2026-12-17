@@ -179,6 +179,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The old external `/mcp` endpoint and `tools/mcp_bridge.py` (replaced by the MCP server at `/api/mcp`)
 - `CHATBOT_DB_PASSWORD`, the `chatbot_readonly` database role and genai-toolbox: the chatbot's data tools run in the agents service as the asking user
 - `POST /api/chatbot/stream` (and the agents service's `/agents/chatbot/stream`): the chatbot is answered through the stored chats (`/api/chat/sessions`); its 19 SQL query tools (`agents/mcp/tools.yaml`), the `agent_prompts` prompt manager and the `use_history` and `temperature` request fields go with it
+- The `agent_prompts` table (and its GraphQL table): nothing has read it since the old chatbot went. An existing database keeps it until a clean
 - `MCP_MAX_RESULTS` (`[llm] mcp_max_results`, Helm `llm.agents.env.mcpMaxResults`; the CLI ignores the key in an old `nemesis.toml` with a warning) and Helm's `llm.agents.mcpPort`: nothing reads them. The agents service no longer takes `NEMESIS_API_DB_PASSWORD`
 - Self-declared username and free-text project prompt in the UI
 - HTTP basic auth at the proxy, with `BASIC_AUTH_USERS` and Helm's `credentials.basicAuthUsers`

@@ -305,7 +305,7 @@ def test_the_agents_role_is_granted_only_its_tables_its_reads_and_its_functions(
         "USAGE ON SCHEMA auth",
         (
             "SELECT, INSERT, UPDATE, DELETE ON agent_definitions, agent_runs, agent_batches, agent_spend, "
-            "agent_global_pause, agent_prompts"
+            "agent_global_pause"
         ),
         "USAGE ON SEQUENCE agent_spend_id_seq",
         "SELECT, INSERT, UPDATE, DELETE ON chat_sessions, chat_messages",

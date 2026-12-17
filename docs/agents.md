@@ -614,7 +614,7 @@ volume is first created. The service reads it through its Dapr sidecar.
 What the role may do (`infra/postgres/01-schema.sql`, "THE AGENTS SERVICE"):
 
 - **The agents' own tables** (`agent_definitions`, `agent_runs`, `agent_batches`, `agent_spend`,
-  `agent_global_pause`, `agent_prompts`): everything.
+  `agent_global_pause`): everything.
 - **Read** what the dispatcher, the input builders, the access check before them and the triage consensus read:
   projects, files (`files_enriched`), their `transforms`, findings and their triage history, of the MCP actions
   only whether an action was an agent's, and of the enrichment `workflows` only a file's id, status, start and run

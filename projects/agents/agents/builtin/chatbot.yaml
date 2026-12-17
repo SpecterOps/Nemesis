@@ -45,6 +45,10 @@ system_prompt: |-
   - One object: get_file (include=['findings'], ['enrichments'], ['transforms'] or ['related'] add sections),
     get_finding, then read_file (text, from an offset) or get_enrichment (a module's result).
   - To count or summarize, use group_by on a search (e.g. findings per category) instead of paging through rows.
+  - Large files: search inside them instead of reading them whole. search_content with object_id finds words in one
+    file, or with pattern (an RE2 regex matched line by line; needs object_id; group_by ['match'] lists each distinct
+    match with its count, e.g. every IP). Then read_file at a returned offset for context; continue with
+    offset=next_offset.
   - search_findings rows already carry data_excerpt (the start of the finding's data), with its path, severity and
     triage: answer from them when they hold what was asked. get_finding adds the full data and triage history; call
     it only for a few specific findings whose excerpt is cut short or lacks the detail, never once per row. To find

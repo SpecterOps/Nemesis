@@ -737,19 +737,6 @@ CREATE OR REPLACE TRIGGER yara_rules_ruleset_delete
 
 
 -----------------------
--- Agent Prompts
------------------------
-CREATE TABLE IF NOT EXISTS agent_prompts (
-    name VARCHAR(255) NOT NULL PRIMARY KEY,
-    description TEXT,
-    prompt TEXT NOT NULL,
-    enabled BOOLEAN NOT NULL DEFAULT true,
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-);
-
-
------------------------
 -- Symbol stores (PDB symbol servers, SYMSRV layout) the decompiler service queries, one row each, lowest
 -- priority first. Seeded by name from SYMBOL_STORES at decompiler service start; edited on the Settings page.
 -- auth_secret is write-only for the UI (not selectable by the operator role, see Hasura metadata).
@@ -954,11 +941,6 @@ CREATE OR REPLACE TRIGGER update_yara_rules_updated_at
     FOR EACH ROW
     WHEN ((OLD.name, OLD.content, OLD.source, OLD.enabled, OLD.alert_enabled)
           IS DISTINCT FROM (NEW.name, NEW.content, NEW.source, NEW.enabled, NEW.alert_enabled))
-    EXECUTE FUNCTION update_updated_at_column();
-
-CREATE OR REPLACE TRIGGER update_agent_prompts_updated_at
-    BEFORE UPDATE ON agent_prompts
-    FOR EACH ROW
     EXECUTE FUNCTION update_updated_at_column();
 
 CREATE OR REPLACE TRIGGER update_agent_definitions_updated_at
@@ -2579,7 +2561,7 @@ GRANT USAGE ON SCHEMA auth TO nemesis_agents;
 
 -- The agents' own tables
 GRANT SELECT, INSERT, UPDATE, DELETE
-    ON agent_definitions, agent_runs, agent_batches, agent_spend, agent_global_pause, agent_prompts TO nemesis_agents;
+    ON agent_definitions, agent_runs, agent_batches, agent_spend, agent_global_pause TO nemesis_agents;
 GRANT USAGE ON SEQUENCE agent_spend_id_seq TO nemesis_agents;
 DO $$
 DECLARE

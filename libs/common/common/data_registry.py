@@ -105,7 +105,6 @@ _GLOBAL = (
     "file_tags",
     "yara_rules",
     "yara_ruleset",
-    "agent_prompts",
     # The agents themselves, what each spent and the global pause: no project's data
     "agent_definitions",
     "agent_spend",

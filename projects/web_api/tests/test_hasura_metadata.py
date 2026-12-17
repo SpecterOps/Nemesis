@@ -61,10 +61,6 @@ TABLES: dict[str, tuple[str, dict[str, Permission | tuple[Permission, ...] | Non
         "global",
         {"select": (P.FILES_VIEW, P.YARA_MANAGE), "insert": P.YARA_MANAGE, "update": P.YARA_MANAGE},
     ),
-    "public.agent_prompts": (
-        "global",
-        {"select": (P.ASSISTANTS_CHAT, P.SETTINGS_MANAGE), "insert": P.SETTINGS_MANAGE, "update": P.SETTINGS_MANAGE},
-    ),
     "public.projects": ("projects", {"select": None}),
     "public.symbol_stores": (
         "global",

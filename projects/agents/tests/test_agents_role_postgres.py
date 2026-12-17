@@ -85,7 +85,6 @@ READABLE = [
     "SELECT count(*) FROM agent_batches",
     "SELECT count(*) FROM agent_spend",
     "SELECT count(*) FROM agent_global_pause",
-    "SELECT count(*) FROM agent_prompts",
 ]
 
 
@@ -144,13 +143,12 @@ WRITABLE_AGENT_TABLES = [
     "agent_batches",
     "agent_spend",
     "agent_global_pause",
-    "agent_prompts",
 ]
 
 
 @pytest.mark.parametrize("table", WRITABLE_AGENT_TABLES)
 async def test_it_writes_the_agents_tables(world, table):
-    key = "name" if table in ("agent_definitions", "agent_prompts") else "id"
+    key = "name" if table == "agent_definitions" else "id"
     for statement in (
         f"UPDATE {table} SET {key} = {key} WHERE false",  # noqa: S608  # fixed table names
         f"DELETE FROM {table} WHERE false",  # noqa: S608
