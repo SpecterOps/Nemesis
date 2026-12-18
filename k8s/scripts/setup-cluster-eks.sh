@@ -12,7 +12,7 @@ NODE_TYPE="${NODE_TYPE:-m7i.xlarge}"
 NODE_COUNT="${NODE_COUNT:-1}"
 NODE_MIN="${NODE_MIN:-1}"
 NODE_MAX="${NODE_MAX:-4}"
-EKS_VERSION="${EKS_VERSION:-1.35}"
+EKS_VERSION="${EKS_VERSION:-1.36}"
 NAMESPACE="${NAMESPACE:-nemesis}"
 
 # --managed-data: S3, RDS and IAM roles from k8s/aws/managed-data.cfn.yaml (docs/eks.md)
@@ -500,7 +500,7 @@ install_keda() {
     helm install keda kedacore/keda \
         --namespace keda \
         --create-namespace \
-        --version 2.21.1 \
+        --version 2.21.2 \
         --wait
 
     log "KEDA installed"

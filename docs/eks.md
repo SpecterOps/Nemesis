@@ -188,7 +188,7 @@ NODE_TYPE=m7i.2xlarge \
 NODE_COUNT=3 \
 NODE_MIN=3 \
 NODE_MAX=6 \
-EKS_VERSION=1.31 \
+EKS_VERSION=1.35 \
 ./k8s/scripts/setup-cluster-eks.sh
 ```
 
@@ -200,7 +200,7 @@ EKS_VERSION=1.31 \
 | `NODE_COUNT` | `1` | Initial node count |
 | `NODE_MIN` | `1` | Minimum nodes (auto-scaling) |
 | `NODE_MAX` | `4` | Maximum nodes (auto-scaling) |
-| `EKS_VERSION` | `1.35` | Kubernetes version |
+| `EKS_VERSION` | `1.36` | Kubernetes version (KEDA 2.21 supports 1.34 - 1.36) |
 
 ## Networking and Access
 

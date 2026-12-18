@@ -285,6 +285,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Helm render tests for the EKS IAM and RDS modes (`k8s/helm/tests/test_aws_render.sh`)
 - cfn-lint runs on the CloudFormation templates in `k8s/aws` as a pre-commit hook and in CI
 - Render and compose tests check each component's database role and password, and the IAM roles' database users in `k8s/aws/managed-data.cfn.yaml`
+- KEDA 2.21.2 on Kubernetes 1.36: the k3d and k3s scripts pin k3s v1.36.8 (`K3S_IMAGE`, `K3S_VERSION`), EKS defaults to 1.36
 
 ## [2.2.3]
 

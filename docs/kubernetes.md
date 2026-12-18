@@ -185,7 +185,9 @@ Both `setup-cluster-k3d.sh` and `setup-cluster-k3s.sh` install the same Helm com
 
 - **Traefik** (Helm chart v43.0.0, Traefik v3.8.0) — reverse proxy with TLS termination
 - **Dapr** (Helm chart v1.19.3) — sidecar injection, pub/sub, workflows, secrets
-- **KEDA** (Helm chart v2.21.1) — event-driven autoscaling from RabbitMQ queue depth (and PostgreSQL for archive-worker)
+- **KEDA** (Helm chart v2.21.2) — event-driven autoscaling from RabbitMQ queue depth (and PostgreSQL for archive-worker)
+
+Both run Kubernetes v1.36 (k3s v1.36.8+k3s1; `K3S_IMAGE` for k3d, `K3S_VERSION` for k3s), the newest minor KEDA 2.21 supports.
 
 All versions are pinned for reproducibility.
 
