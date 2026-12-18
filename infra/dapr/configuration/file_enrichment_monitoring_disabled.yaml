@@ -12,7 +12,8 @@ spec:
     configuration:
       format: "{appid}:50050"
   # The secrets API (what the app reads through its sidecar) is limited to these; components still
-  # resolve their own secretKeyRefs. Every other secret is refused.
+  # resolve their own secretKeyRefs. Every other secret is refused. POSTGRES_USER and POSTGRES_PASSWORD are this app's
+  # own database role (compose.yaml gives its sidecar no other's, nor the owner's).
   secrets:
     scopes:
       - storeName: nemesis-secret-store

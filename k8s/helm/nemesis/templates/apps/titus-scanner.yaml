@@ -18,9 +18,10 @@ spec:
       labels:
         {{- include "nemesis.selectorLabels" (dict "name" "titus-scanner" "context" .) | nindent 8 }}
       annotations:
-        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.titusScanner.dapr.appId "appPort" (toString .Values.titusScanner.port) "config" .Values.titusScanner.dapr.config "sidecarImage" .Values.dapr.sidecarImage "maxConcurrency" (toString .Values.titusScanner.dapr.maxConcurrency)) | nindent 8 }}
+        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.titusScanner.dapr.appId "appPort" (toString .Values.titusScanner.port) "config" .Values.titusScanner.dapr.config "sidecarImage" .Values.dapr.sidecarImage "rdsCa" (include "nemesis.rds" .) "maxConcurrency" (toString .Values.titusScanner.dapr.maxConcurrency)) | nindent 8 }}
     spec:
       {{- include "nemesis.podDns" $ | nindent 6 }}
+      {{- with include "nemesis.awsPodSecurityContext" (dict "context" $ "name" "titus-scanner") }}{{ . | nindent 6 }}{{- end }}
       serviceAccountName: titus-scanner
       automountServiceAccountToken: false
       containers:
@@ -95,7 +96,8 @@ spec:
           resources:
             {{- toYaml .Values.titusScanner.resources | nindent 12 }}
       volumes:
-        {{- include "nemesis.daprSecretsVolume" . | nindent 8 }}
+        {{- include "nemesis.daprSecretsVolume" (dict "context" . "app" "titus-scanner") | nindent 8 }}
+        {{- with include "nemesis.rdsCaVolume" . }}{{ . | nindent 8 }}{{- end }}
 ---
 apiVersion: v1
 kind: Service

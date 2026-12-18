@@ -35,6 +35,9 @@ Options:
   --values FILE  Additional values file
   --set KEY=VAL  Override a specific value
   --dry-run      Render templates without deploying
+  --allow-volume-removal
+                 Go ahead with an upgrade that removes volume claims from the release (and their data), as
+                 switching it from the bundled PostgreSQL or SeaweedFS to RDS or S3 does
   -h, --help     Show this help
 
 Examples:
@@ -58,6 +61,7 @@ BUILD=false
 MONITORING=false
 LLM=false
 DRY_RUN=false
+ALLOW_VOLUME_REMOVAL=false
 EXTRA_VALUES=()
 EXTRA_SETS=()
 
@@ -67,12 +71,49 @@ while [[ $# -gt 0 ]]; do
         --monitoring) MONITORING=true; shift ;;
         --llm) LLM=true; shift ;;
         --dry-run) DRY_RUN=true; shift ;;
+        --allow-volume-removal) ALLOW_VOLUME_REMOVAL=true; shift ;;
         --values) EXTRA_VALUES+=("$2"); shift 2 ;;
         --set) EXTRA_SETS+=("$2"); shift 2 ;;
         -h|--help) usage ;;
         *) error "Unknown option: $1"; usage ;;
     esac
 done
+
+# Names of the PersistentVolumeClaims in a rendered manifest (stdin), one per line
+pvc_names() {
+    awk '
+        /^---/ { kind = ""; meta = 0; next }
+        /^kind:/ { kind = $2 }
+        /^metadata:/ { meta = 1; next }
+        /^[^ #]/ { meta = 0 }
+        meta && /^  name:/ && kind == "PersistentVolumeClaim" { gsub(/"/, "", $2); print $2; meta = 0 }
+    ' | sort -u
+}
+
+# An upgrade that drops a volume claim from the release deletes it, and with a Delete reclaim policy (the EKS gp3
+# class) the data on it: switching a release from the bundled PostgreSQL or SeaweedFS to RDS or S3 does exactly that.
+# Refuse unless the operator asked for it. Arguments: the values arguments of the helm command.
+refuse_volume_removal() {
+    helm status "$RELEASE_NAME" --namespace "$NAMESPACE" &>/dev/null || return 0  # a first install removes nothing
+    local current new removed
+    current=$(helm get manifest "$RELEASE_NAME" --namespace "$NAMESPACE" | pvc_names)
+    if ! new=$(helm template "$RELEASE_NAME" "$CHART_DIR" --namespace "$NAMESPACE" "$@" | pvc_names); then
+        error "Could not render the chart to compare its volumes with the release's."
+        exit 1
+    fi
+    removed=$(comm -23 <(echo "$current") <(echo "$new") | sed '/^$/d')
+    [[ -z "$removed" ]] && return 0
+    if [[ "$ALLOW_VOLUME_REMOVAL" == "true" ]]; then
+        warn "This upgrade removes these volume claims, and their data unless the volumes are retained:"
+        while IFS= read -r pvc; do warn "  ${pvc}"; done <<< "$removed"
+        return 0
+    fi
+    error "This upgrade would remove volume claims of release '${RELEASE_NAME}', deleting their data:"
+    while IFS= read -r pvc; do error "  ${pvc}"; done <<< "$removed"
+    error "Nothing is migrated when a release changes its database or object store (storage.backend, postgres.mode)."
+    error "Install into a fresh namespace instead, or pass --allow-volume-removal to go ahead."
+    exit 1
+}
 
 do_install() {
     # Verify namespace exists (created by setup-cluster-k3d.sh or setup-cluster-k3s.sh)
@@ -107,39 +148,43 @@ do_install() {
     local -a HELM_CMD=(
         helm upgrade --install "$RELEASE_NAME" "$CHART_DIR"
         --namespace "$NAMESPACE"
-        -f "${CHART_DIR}/values.yaml"
     )
+    # The values arguments, also used to render the chart for the volume check below
+    local -a VALUE_ARGS=(-f "${CHART_DIR}/values.yaml")
 
     # Use dev values (local registry/containerd) when building locally
     if [[ "$BUILD" == "true" ]]; then
         if [[ "${BUILD_TARGET:-k3d}" == "k3s" ]]; then
-            HELM_CMD+=(-f "${CHART_DIR}/values-dev-k3s.yaml")
+            VALUE_ARGS+=(-f "${CHART_DIR}/values-dev-k3s.yaml")
         else
-            HELM_CMD+=(-f "${CHART_DIR}/values-dev.yaml")
+            VALUE_ARGS+=(-f "${CHART_DIR}/values-dev.yaml")
         fi
     fi
 
     # Optional stack toggles
     if [[ "$MONITORING" == "true" ]]; then
-        HELM_CMD+=(--set "monitoring.enabled=true")
+        VALUE_ARGS+=(--set "monitoring.enabled=true")
     fi
     if [[ "$LLM" == "true" ]]; then
-        HELM_CMD+=(--set "llm.enabled=true")
+        VALUE_ARGS+=(--set "llm.enabled=true")
     fi
 
     # Extra values files
     for f in "${EXTRA_VALUES[@]+"${EXTRA_VALUES[@]}"}"; do
-        HELM_CMD+=(-f "$f")
+        VALUE_ARGS+=(-f "$f")
     done
 
     # Extra --set overrides
     for s in "${EXTRA_SETS[@]+"${EXTRA_SETS[@]}"}"; do
-        HELM_CMD+=(--set "$s")
+        VALUE_ARGS+=(--set "$s")
     done
+
+    HELM_CMD+=("${VALUE_ARGS[@]}")
 
     if [[ "$DRY_RUN" == "true" ]]; then
         HELM_CMD+=(--dry-run --debug)
     else
+        refuse_volume_removal "${VALUE_ARGS[@]}"
         HELM_CMD+=(--wait --timeout 10m)
     fi
 

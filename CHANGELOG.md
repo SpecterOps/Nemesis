@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Prometheus alerts when housekeeping's cleanup has stalled or its status can't be read (`infra/prometheus/alerts.yml`); housekeeping serves the cleanup's freshness at `/metrics` and `/cleanup-status`, judged by each replica's own `CLEANUP_SCHEDULE`, and `k8s/scripts/verify.sh` checks it
 - CLI is a pip package, `specterops-nemesis` (Python 3.13+), with one `nemesis` command
 - `nemesis start/stop/clean/status/logs` replace `tools/nemesis-ctl.sh`, with `--wait` and CPU-sized file-enrichment replicas
 - `start`, `stop` and `clean` (CLI and `nemesis-ctl.sh`) take service names to act on only those and their Dapr sidecars, e.g. `start prod --build frontend`
@@ -92,9 +93,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Helm: archive-worker scales from zero with KEDA on the archive work waiting in PostgreSQL (`autoscaling.archiveWorker`), read as the `nemesis_keda` login (`credentials.kedaDbPassword`, generated)
 - The mounted containers folder is watched by a new `folder-watcher` service (one instance; no database, object store or internet access), which submits each file to file-enrichment as an import: `[processing] cleanup_mounted_containers` and `mounted_container_settle_seconds` (`CLEANUP_CONTAINERS_AFTER_PROCESSING`, `MOUNTED_CONTAINER_SETTLE_SECONDS`), `FOLDER_WATCHER_APP_API_TOKEN` (Helm `folderWatcher`, `credentials.folderWatcherAppApiToken`) ([docs](docs/containers.md#large-containers), [isolation](docs/network.md#the-folder-watcher))
 - Archive import settings: `[archive] import_max_seconds`, `import_batches_per_run`, `listing_timeout_seconds` and `stored_max_extracted_bytes` (`ARCHIVE_IMPORT_MAX_SECONDS`, `ARCHIVE_IMPORT_BATCHES_PER_RUN`, `ARCHIVE_LISTING_TIMEOUT_SECONDS`, `STORED_ARCHIVE_MAX_EXTRACTED_BYTES`; Helm `fileEnrichment.env`) ([docs](docs/enrichment_configuration.md#archive-worker))
+- Helm on EKS: Amazon S3 and RDS for PostgreSQL without static AWS secrets, each service with its own IAM role (IRSA) and RDS IAM authentication (`storage.s3.auth: iam`, `postgres.mode: rds`, `aws.*`); `setup-cluster-eks.sh --managed-data` creates the bucket, database, STS endpoint and roles (CloudFormation) and writes their values; a full teardown keeps the data, and `deploy.sh install` refuses an upgrade that removes a volume claim without `--allow-volume-removal` ([docs](docs/eks.md#optional-aws-managed-services))
 
 ### Changed
 
+- housekeeping's Dapr sidecar no longer loads the state store or the workflow access policy (it runs no workflows); on EKS its IAM role can no longer connect as `nemesis_dapr`
+- One cleanup runs at a time across housekeeping replicas and rolling updates; a wipe waits for a run in progress. On Kubernetes housekeeping connects to PostgreSQL directly, not through PgBouncer, so its locks hold
 - The Dashboard is every user's landing page: it always shows the active project's phase and dates, and each other part (files, findings, workflows, queues) only with its permission, and the MCP Actions entry in the navigation counts the actions waiting; `GET /api/reports/dashboard-stats` answers with `files:List` or `findings:List`
 - The default token limit of one agent run is 300,000 (`AGENT_MAX_TOTAL_TOKENS`, was 1,000,000); set it in `[llm] agent_max_total_tokens` or per agent with `limits.max_total_tokens`
 - The web interface explains errors in plain words, with the underlying error under **Details**, and logs them to the browser console; web-api logs failed AI and decompiler requests. A failed download, AI action or decompilation can be dismissed
@@ -193,6 +197,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A file link with a placeholder (Chrome's `<WINDOWS_SECURITY_IDENTIFIER>` masterkey) stayed **Needs Collection** when the file it names was listed at the same time
 - File Browser: with row-level security every folder read all of the source's listings (seconds per folder at a million files), and a folder with thousands of sub-folders or containers timed out; a folder now reads only its own rows from an index (`file_listings.parent_path`)
 - File Browser: a slow query kept running in PostgreSQL after the request gave up; its queries are now read-only and cancelled after 30 seconds, answered with a 504 that the page shows
+- web-api could open a second database pool when its first requests arrived together, dropping one with its connections still open (a `ConnectionPool.__del__` traceback in the log); it now makes one
 - A credential the credential analyzer found could be alerted a second time when its file was enriched again; its finding is now marked as alerted when it is created, and its triage alerts it
 - A finding an agent had already been run on by hand, in a rerun or in a batch was triggered again; a run of any kind now keeps the agent's finding trigger from starting another
 - The built-in agents asked for a temperature of 0.2 or 0.3, which current Claude models refuse (a 400: only their default is accepted); they now send none, and a definition sets one only for a model that takes it
@@ -223,6 +228,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- `setup-cluster-eks.sh` turns on NetworkPolicy enforcement in the VPC CNI add-on and verifies it; the chart's network policies were ignored on the clusters it created
 - No default credentials: secrets are generated on first start; requests are rate-limited
 - Per-deployment self-signed TLS certificate; TLS 1.2 forward-secret AEAD ciphers only
 - Dapr sidecars need the API token; apps read only their own secrets
@@ -241,6 +247,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The API's database role reads container imports (`container_processing`) only: file-enrichment alone writes them
 - The alerting service logs in to the database as `nemesis_alerting` (`NEMESIS_ALERTING_DB_PASSWORD`, generated), which may only read what an alert says, of projects whose alerts are on; it no longer holds the Hasura admin secret or the database owner's password
 - No service holds the Hasura admin secret any more: only Hasura has it; LLM triage reads and writes the database directly
+- Every component logs in to the database as its own role, never as the owner `nemesis`, and holds only its own password: new generated settings `NEMESIS_<NAME>_DB_PASSWORD` for `WEB`, `ENRICHMENT`, `CONVERSION`, `DECOMPILER`, `HOUSEKEEPING`, `AGENTS`, `HASURA`, `LITELLM`, `PHOENIX`, `DAPR`, `EXPORTER` and `PGBOUNCER` (Helm `credentials.<name>DbPassword`); only the postgres container gets the owner's password. PgBouncer's `auth_user` is `nemesis_pgbouncer`, the Dapr state store logs in as `nemesis_dapr` with its tables in the schema `dapr` in every mode, and each Helm Dapr app mounts its own secrets file ([docs](docs/database_roles.md))
+- EKS with RDS: each IAM role may log in only as its service's own database user; titus-scanner and dotnet-service, and the sidecars that don't load the state store, no longer reach the database
 - Stored files are encrypted with a key per project (S3 SSE-C), kept wrapped by `NEMESIS_SECRETS_KEY` and destroyed when the project's data is deleted; an external object store must support SSE-C
 - Internal routes of agents, file-enrichment, document-conversion, decompiler-service and housekeeping (`/trigger-cleanup`) require each service's own sidecar token: `AGENTS_APP_API_TOKEN`, `FILE_ENRICHMENT_APP_API_TOKEN`, `DOCUMENT_CONVERSION_APP_API_TOKEN`, `DECOMPILER_APP_API_TOKEN`, `HOUSEKEEPING_APP_API_TOKEN` (generated; Helm `credentials.<service>AppApiToken`)
 - Dead-lettered queue messages are dropped after 7 days
@@ -274,6 +282,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - archive-worker's image is built in CI and by the k3d/k3s scripts; tests check its isolation in Compose and Helm
 - folder-watcher's image is built in CI and by the k3d/k3s scripts, and is in dependabot's projects; tests check its isolation, its Dapr access (file-enrichment's `/imports` routes only) and that every service invocation in the code is allowed and every allowed one is called
 - A database-backed test checks that the File Browser's lookups stay index conditions under row-level security (`NEMESIS_TEST_POSTGRES_URL`, `NEMESIS_TEST_POSTGRES_API_URL`)
+- Helm render tests for the EKS IAM and RDS modes (`k8s/helm/tests/test_aws_render.sh`)
+- cfn-lint runs on the CloudFormation templates in `k8s/aws` as a pre-commit hook and in CI
+- Render and compose tests check each component's database role and password, and the IAM roles' database users in `k8s/aws/managed-data.cfn.yaml`
 
 ## [2.2.3]
 

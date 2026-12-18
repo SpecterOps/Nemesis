@@ -29,6 +29,11 @@ func main() {
 
 	// Configure structured logging
 	initLogging(cfg.LogLevel)
+	// The message names the setting, never its value
+	if err := cfg.Validate(); err != nil {
+		slog.Error("Invalid configuration", "reason", err.Error())
+		os.Exit(1)
+	}
 
 	// Secret validation reaches the internet only through the egress proxy; set it up before any HTTP client runs
 	proxied, err := config.ApplyValidationProxy(cfg, os.Setenv)
@@ -100,19 +105,23 @@ func main() {
 
 	// Initialize S3 storage client
 	mc, err := s3client.New(s3client.Options{
-		Endpoint:  cfg.S3Endpoint,
-		AccessKey: cfg.S3AccessKey,
-		SecretKey: cfg.S3SecretKey,
-		Bucket:    cfg.S3Bucket,
-		Region:    cfg.S3Region,
-		ProxyURL:  cfg.S3ProxyURL,
+		Endpoint:             cfg.S3Endpoint,
+		Auth:                 cfg.S3Auth,
+		AccessKey:            cfg.S3AccessKey,
+		SecretKey:            cfg.S3SecretKey,
+		WebIdentityTokenFile: cfg.AWSWebIdentityTokenFile,
+		RoleARN:              cfg.AWSRoleARN,
+		STSRegion:            cfg.AWSRegion,
+		Bucket:               cfg.S3Bucket,
+		Region:               cfg.S3Region,
+		ProxyURL:             cfg.S3ProxyURL,
 	})
 	if err != nil {
 		slog.Error("Failed to initialize S3 client", "error_class", logsafe.ErrorClass(err))
 		os.Exit(1)
 	}
 	slog.Info("S3 client initialized", "endpoint", cfg.S3Endpoint, "bucket", cfg.S3Bucket,
-		"via_proxy", cfg.S3ProxyURL != "")
+		"via_proxy", cfg.S3ProxyURL != "", "auth", cfg.S3Auth)
 
 	// Downloads left by a crash: every project's scratch directory goes
 	if err := s3client.RemoveScratch(s3client.ScratchRoot); err != nil {

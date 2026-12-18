@@ -5,11 +5,19 @@ metadata:
   namespace: {{ include "nemesis.namespace" . }}
   labels:
     {{- include "nemesis.labels" . | nindent 4 }}
+  {{- if include "nemesis.rds" . }}
+  # postgres.mode "rds": only the db-init hook Job reads it (templates/jobs/db-init.yaml), so it is a hook too: hooks
+  # run before the release's other objects exist
+  annotations:
+    {{- include "nemesis.dbInitHookAnnotations" (dict "weight" "-10") | nindent 4 }}
+  {{- end }}
 data:
   01-schema.sql: |-
 {{ .Files.Get "files/01-schema.sql" | indent 4 }}
   02-seed.sql: |-
 {{ .Files.Get "files/02-seed.sql" | indent 4 }}
+  03-bundled.sh: |-
+{{ .Files.Get "files/03-bundled.sh" | indent 4 }}
   04-api-password.sh: |-
 {{ .Files.Get "files/04-api-password.sh" | indent 4 }}
   {{- if include "nemesis.archiveWorkerAutoscaled" . }}
@@ -17,3 +25,7 @@ data:
   05-keda-role.sh: |-
 {{ .Files.Get "files/05-keda-role.sh" | indent 4 }}
   {{- end }}
+  litellm-database.sql.in: |-
+{{ .Files.Get "files/litellm-database.sql.in" | indent 4 }}
+  phoenix-database.sql.in: |-
+{{ .Files.Get "files/phoenix-database.sql.in" | indent 4 }}

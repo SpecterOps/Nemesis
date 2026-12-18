@@ -14,8 +14,6 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-import asyncpg
-import psycopg
 import structlog
 from agents import batches, control, definitions, expunge, hooks, limits, runs, wakeup
 from agents.helpers import get_litellm_token
@@ -32,7 +30,8 @@ from common.auth.deps import Authenticator, bind_caller, internal, public, requi
 from common.auth.permissions import Permission
 from common.auth.principal import Principal
 from common.auth.tokens import AGENTS_AUDIENCE
-from common.db import get_postgres_connection_str
+from common.db import asyncpg_connect, get_postgres_connection_str, with_database
+from common.db import connect as pg_connect
 from common.env_hints import warn_unknown_env
 from common.helpers import as_uuid
 from common.queues import ALERTING_FINDING_ALERT_TOPIC, MCP_ACTION_DECIDED_TOPIC, WORKFLOW_MONITOR_COMPLETED_TOPIC
@@ -157,7 +156,7 @@ async def lifespan(app: FastAPI):
 # carrying out (common.auth.store.mint_delegated_token). A call without one is refused, so reaching this service on
 # the internal network gives access to nothing; each route then checks that user's permissions and projects itself.
 # The pub/sub routes are @internal: only this service's Dapr sidecar (APP_API_TOKEN) may call them.
-authenticator = Authenticator(lambda: psycopg.connect(get_postgres_connection_str()), audience=AGENTS_AUDIENCE)
+authenticator = Authenticator(lambda: pg_connect(get_postgres_connection_str()), audience=AGENTS_AUDIENCE)
 
 app = FastAPI(lifespan=lifespan, dependencies=[Depends(authenticator), Depends(bind_caller)])
 dapr_app = DaprApp(app)
@@ -366,21 +365,11 @@ async def get_agents_metadata():
 async def get_llm_spend_data():
     """Get LiteLLM spend and token usage data."""
     try:
-        postgres_connection_url = get_postgres_connection_str()
-        # Modify connection URL to connect to litellm database instead of enrichment
-        litellm_connection_string = postgres_connection_url.replace("/enrichment", "/litellm")
-
-        conn = await asyncpg.connect(litellm_connection_string)
+        # LiteLLM's database, as the service's own role: it may only call nemesis.spend_totals there
+        # (infra/postgres/litellm-database.sql.in)
+        conn = await asyncpg_connect(with_database(get_postgres_connection_str(), "litellm"))
         try:
-            query = """
-                SELECT
-                    COALESCE(SUM(spend), 0) as total_spend,
-                    COALESCE(SUM(total_tokens), 0) as total_tokens,
-                    COALESCE(SUM(prompt_tokens), 0) as total_prompt_tokens,
-                    COALESCE(SUM(completion_tokens), 0) as total_completion_tokens,
-                    COUNT(*) as total_requests
-                FROM "LiteLLM_SpendLogs"
-            """
+            query = "SELECT * FROM nemesis.spend_totals()"
             result = await conn.fetchrow(query)
             if result is None:
                 raise RuntimeError("No spend data")
@@ -1003,7 +992,7 @@ def _connectors_off(project_ids: list[UUID]) -> bool:
     if not project_ids:
         return True
     try:
-        with psycopg.connect(get_postgres_connection_str()) as conn:
+        with pg_connect(get_postgres_connection_str()) as conn:
             return bool(tool_off_in(conn, CONNECTORS.name, project_ids))
     except Exception as e:
         logger.warning("Could not read the connectors switch: leaving connectors out", error=type(e).__name__)

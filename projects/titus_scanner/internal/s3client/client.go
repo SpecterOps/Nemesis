@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/minio/minio-go/v7"
-	"github.com/minio/minio-go/v7/pkg/credentials"
 	"github.com/minio/minio-go/v7/pkg/encrypt"
 	"github.com/specterops/nemesis/titus-scanner/internal/objectkeys"
 )
@@ -49,16 +48,26 @@ var (
 // Options holds configuration for connecting to S3-compatible storage.
 type Options struct {
 	// Endpoint is a URL: http:// or https://, a host and an optional port (no path)
-	Endpoint  string
+	Endpoint string
+	// Auth is AuthStatic (AccessKey and SecretKey; the default when empty) or AuthIAM (WebIdentityTokenFile,
+	// RoleARN and STSRegion)
+	Auth      string
 	AccessKey string
 	SecretKey string
-	Bucket    string
+	// AuthIAM: the role assumed with the token in WebIdentityTokenFile, through the STS endpoint of STSRegion
+	WebIdentityTokenFile string
+	RoleARN              string
+	STSRegion            string
+	Bucket               string
 	// Region is the signing region (AWS: the bucket's region); empty lets the client ask the store
 	Region string
 	// ProxyURL (http://user:password@host:port) reaches an external store through the egress proxy's storage
 	// listener; empty connects directly. The process-wide HTTP(S)_PROXY (the Titus validation proxy) is never
 	// used for storage.
 	ProxyURL string
+
+	// stsEndpoint replaces the regional STS endpoint (tests)
+	stsEndpoint string
 }
 
 // Client wraps an S3-compatible client with the configured bucket name.
@@ -84,6 +93,10 @@ func New(opts Options) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	creds, err := newCredentials(opts)
+	if err != nil {
+		return nil, err
+	}
 	transport, err := minio.DefaultTransport(useSSL)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create S3 transport: %w", err)
@@ -98,7 +111,7 @@ func New(opts Options) (*Client, error) {
 	}
 
 	client, err := minio.New(endpoint, &minio.Options{
-		Creds:     credentials.NewStaticV4(opts.AccessKey, opts.SecretKey, ""),
+		Creds:     creds,
 		Secure:    useSSL,
 		Region:    opts.Region,
 		Transport: transport,

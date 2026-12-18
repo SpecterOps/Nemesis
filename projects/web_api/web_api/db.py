@@ -5,10 +5,12 @@ Two pools, for two kinds of work:
 - user_db(): what a request handler uses for the caller's data. Its connections log in as `nemesis_api`
   and see only the rows of the caller's projects (common.auth.scoped); a query made without naming a caller sees
   nothing.
-- get_db_pool(): the database owner, which sees everything. Only for the service's own work, where there is no
-  caller's data to protect: accounts and sessions, startup, health checks, cleanup, the container monitor.
+- get_db_pool(): web-api's own role (nemesis_web), which sees every row of what it is granted. Only for the
+  service's own work, where there is no caller's data to protect: accounts and sessions, startup, health checks,
+  cleanup, the container monitor.
 """
 
+import threading
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import replace
@@ -16,7 +18,8 @@ from typing import Any
 
 from common.auth.deps import caller
 from common.auth.scoped import ScopedPool, scoped_connection_str
-from common.db import get_postgres_connection_str
+from common.db import get_postgres_connection_str, pool_kwargs
+from common.db_auth import rds_iam_enabled
 from psycopg import Connection
 from psycopg.rows import TupleRow
 from psycopg_pool import ConnectionPool
@@ -29,25 +32,39 @@ Connect = Callable[[], AbstractContextManager[Any]]
 
 _db_pool: ConnectionPool[Connection[TupleRow]] | None = None
 _scoped_pool: ConnectionPool[Connection[TupleRow]] | None = None
+# Handlers run in worker threads and the first requests come in together: without it two of them could each make a
+# pool, and the one that loses is dropped with its connections and worker threads still open
+_pool_lock = threading.Lock()
 
 
 def get_db_pool() -> ConnectionPool[Connection[TupleRow]]:
     global _db_pool
     if _db_pool is None:
-        _db_pool = ConnectionPool(get_postgres_connection_str(), min_size=1, max_size=5)
+        with _pool_lock:
+            if _db_pool is None:
+                conninfo = get_postgres_connection_str()
+                _db_pool = ConnectionPool(conninfo, kwargs=pool_kwargs(conninfo), min_size=1, max_size=5)
     return _db_pool
 
 
 def _get_scoped_pool() -> ConnectionPool[Connection[TupleRow]]:
     global _scoped_pool
     if _scoped_pool is None:
+        with _pool_lock:
+            if _scoped_pool is None:
+                _scoped_pool = _new_scoped_pool()
+    return _scoped_pool
+
+
+def _new_scoped_pool() -> ConnectionPool[Connection[TupleRow]]:
+    """The pool of nemesis_api (see user_db)."""
+    password = None  # with RDS IAM authentication nemesis_api logs in with a token (common.db_auth)
+    if not rds_iam_enabled():
         password = get_settings().nemesis_api_db_password
         if not password:
             raise RuntimeError("NEMESIS_API_DB_PASSWORD is not set: web-api can't read data for its callers")
-        _scoped_pool = ConnectionPool(
-            scoped_connection_str(get_postgres_connection_str(), password), min_size=1, max_size=5
-        )
-    return _scoped_pool
+    conninfo = scoped_connection_str(get_postgres_connection_str(), password)
+    return ConnectionPool(conninfo, kwargs=pool_kwargs(conninfo), min_size=1, max_size=5)
 
 
 def user_db() -> ScopedPool:

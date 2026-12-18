@@ -113,3 +113,42 @@ async def test_the_pool_logs_in_as_nemesis_alerting(monkeypatch):
         "enrichment",
     )
     monkeypatch.setattr(database, "_pool", None)
+
+
+@pytest.fixture
+def rds_iam(monkeypatch):
+    from common.settings import cached_settings
+
+    cached_settings.cache_clear()
+    monkeypatch.setattr(database, "_pool", None)
+    monkeypatch.setenv("POSTGRES_AUTH", "rds-iam")
+    monkeypatch.setenv("POSTGRES_HOST", "nemesis.abc123.eu-west-1.rds.amazonaws.com")
+    monkeypatch.setenv("POSTGRES_PORT", "5432")
+    monkeypatch.setenv("POSTGRES_DB", "enrichment")
+    monkeypatch.setenv("POSTGRES_PARAMETERS", "sslmode=verify-full&sslrootcert=/etc/nemesis/rds-ca/bundle.pem")
+    monkeypatch.delenv("NEMESIS_ALERTING_DB_PASSWORD", raising=False)
+    monkeypatch.delenv("POSTGRES_USER", raising=False)
+    yield
+    monkeypatch.setattr(database, "_pool", None)
+    cached_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_with_rds_iam_the_pool_logs_in_as_nemesis_alerting_with_tokens_over_tls(rds_iam, monkeypatch):
+    import common.db as common_db
+    import common.db_auth as db_auth
+
+    db_auth.clear_token_cache()
+    made = []
+    monkeypatch.setattr(db_auth, "new_rds_auth_token", lambda h, p, u: made.append((h, p, u)) or "token")
+    create = AsyncMock(return_value=object())
+    monkeypatch.setattr(common_db.asyncpg, "create_pool", create)
+    await database._get_pool()
+    (dsn,), kwargs = create.await_args
+    assert dsn == (
+        "postgresql://nemesis_alerting@nemesis.abc123.eu-west-1.rds.amazonaws.com:5432/enrichment"
+        "?sslmode=verify-full&sslrootcert=/etc/nemesis/rds-ca/bundle.pem"
+    )
+    assert await kwargs["password"]() == "token"
+    assert made == [("nemesis.abc123.eu-west-1.rds.amazonaws.com", 5432, "nemesis_alerting")]
+    db_auth.clear_token_cache()

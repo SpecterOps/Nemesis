@@ -15,7 +15,6 @@ metadata:
 scopes:
   - {{ .Values.fileEnrichment.dapr.appId }}
   - {{ .Values.documentConversion.dapr.appId }}
-  - {{ .Values.housekeeping.dapr.appId }}
 spec:
   rules: []
 ---

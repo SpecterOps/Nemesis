@@ -6,7 +6,8 @@ Opt-in: set NEMESIS_DPAPI_TEST_POSTGRES_DSN to a throwaway database with infra/p
         -v $PWD/infra/postgres/01-schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro postgres:18
     NEMESIS_DPAPI_TEST_POSTGRES_DSN=postgresql://postgres:pw@127.0.0.1:55432/postgres
 
-Every test works in its own random project and deletes its rows afterwards.
+With NEMESIS_DPAPI_TEST_SERVICE_DSN as well (nemesis_enrichment's URL), the repositories run as file-enrichment's
+own role. Every test works in its own random project and deletes its rows afterwards.
 """
 
 import base64
@@ -26,19 +27,24 @@ from tests.test_masterkey_merge import MASTERKEY_BYTES, MASTERKEY_GUID
 
 DSN = os.environ.get("NEMESIS_DPAPI_TEST_POSTGRES_DSN")
 pytestmark = pytest.mark.skipif(not DSN, reason="set NEMESIS_DPAPI_TEST_POSTGRES_DSN to run against Postgres")
+# file-enrichment's own login role for the code under test (NEMESIS_DPAPI_TEST_SERVICE_DSN); the owner's when not given
+SERVICE_DSN = os.environ.get("NEMESIS_DPAPI_TEST_SERVICE_DSN") or DSN
 
 
 @pytest_asyncio.fixture
 async def pool():
     import asyncpg
 
-    pool = await asyncpg.create_pool(DSN, min_size=1, max_size=4)
+    pool = await asyncpg.create_pool(SERVICE_DSN, min_size=1, max_size=4)
     yield pool
     await pool.close()
 
 
-async def _new_project(pool):
-    """A new project's id, its dpapi rows deleted after."""
+async def _new_project():
+    """A new project's id (made by the owner), its dpapi rows deleted after."""
+    import asyncpg
+
+    pool = await asyncpg.create_pool(DSN, min_size=1, max_size=1)
     async with pool.acquire() as conn:
         project_id = await conn.fetchval(
             "INSERT INTO projects (name) VALUES ($1) RETURNING id", f"pgtest-{uuid4().hex[:12]}"
@@ -47,17 +53,18 @@ async def _new_project(pool):
     async with pool.acquire() as conn:
         for table in ("dpapi.masterkeys", "dpapi.domain_backup_keys", "dpapi.system_credentials"):
             await conn.execute(f"DELETE FROM {table} WHERE project_id = $1", project_id)
+    await pool.close()
 
 
 @pytest_asyncio.fixture
-async def project_id(pool):
-    async for project_id in _new_project(pool):
+async def project_id():
+    async for project_id in _new_project():
         yield project_id
 
 
 @pytest_asyncio.fixture
-async def other_project_id(pool):
-    async for project_id in _new_project(pool):
+async def other_project_id():
+    async for project_id in _new_project():
         yield project_id
 
 

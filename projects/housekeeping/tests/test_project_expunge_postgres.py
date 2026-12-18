@@ -4,6 +4,8 @@ Run with a throwaway database named "enrichment" that has infra/postgres/01-sche
     docker run -d --rm --name hk-test-pg -e POSTGRES_PASSWORD=test -e POSTGRES_DB=enrichment -p 127.0.0.1:55432:5432 \
         -v "$PWD/infra/postgres/01-schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro" postgres:18.7
     NEMESIS_HOUSEKEEPING_TEST_POSTGRES_DSN=postgresql://postgres:test@127.0.0.1:55432/enrichment uv run pytest -q
+Set NEMESIS_HOUSEKEEPING_TEST_SERVICE_DSN as well (nemesis_housekeeping's URL, once it has a password) to run
+housekeeping's own queries as its role.
 
 The services, RabbitMQ and the object store are stood in for; the steps, the run record and the tables are real.
 """
@@ -21,6 +23,8 @@ import pytest_asyncio
 from common.project_expunge import ExpungeResult
 
 DSN = os.getenv("NEMESIS_HOUSEKEEPING_TEST_POSTGRES_DSN")
+# Housekeeping's own connection string (nemesis_housekeeping) for the code under test; the owner's when not given
+SERVICE_DSN = os.getenv("NEMESIS_HOUSEKEEPING_TEST_SERVICE_DSN") or DSN
 pytestmark = pytest.mark.skipif(not DSN, reason="NEMESIS_HOUSEKEEPING_TEST_POSTGRES_DSN not set")
 
 NOW = datetime.now(UTC)
@@ -44,7 +48,7 @@ async def pool(monkeypatch):
         test_ids = "project_id IN (SELECT id FROM projects WHERE name LIKE 'hk-test-%')"
         await conn.execute(f"DELETE FROM dpapi.domain_backup_keys WHERE {test_ids}")  # noqa: S608  # constant
         await conn.execute(f"DELETE FROM project_keys WHERE {test_ids}")  # noqa: S608  # constant
-        await conn.execute("DELETE FROM dapr_state WHERE key LIKE 'hk-test-%'")
+        await conn.execute("DELETE FROM dapr.dapr_state WHERE key LIKE 'hk-test-%'")
         await conn.execute(f"DELETE FROM files WHERE {test_ids}")  # noqa: S608  # constant
         await conn.execute("DELETE FROM projects WHERE name LIKE 'hk-test-%'")  # its expunge runs go with it
         for name, ended_days_ago, retention in ((DUE, 10, 5), (EXTENDED, 10, 30), (LIVE, -30, 5)):
@@ -74,7 +78,7 @@ async def pool(monkeypatch):
             )
             # A workflow's state, under a key that carries the project's id
             await conn.execute(
-                "INSERT INTO dapr_state (key, value) VALUES ($1, $2)",
+                "INSERT INTO dapr.dapr_state (key, value) VALUES ($1, $2)",
                 f"hk-test-wf||ENRICH.{project_id}.x||state",
                 b"{}",
             )
@@ -83,17 +87,23 @@ async def pool(monkeypatch):
     storage.project_has_objects.return_value = False
     monkeypatch.setattr(hk, "invoke_expunge", lambda app_id, project_id, port: ExpungeResult())
     monkeypatch.setattr(hk, "_management", AsyncMock(return_value=NoQueues()))
-    monkeypatch.setattr(
-        hk,
-        "get_settings",
-        lambda: SimpleNamespace(llm_enabled=False, enable_mounted_containers=False, dapr_http_port=3500),
-    )
+    settings = hk.get_settings().model_dump()  # the defaults, CLEANUP_SCHEDULE "*/5 * * * *" among them
+    overrides = {"llm_enabled": False, "enable_mounted_containers": False, "dapr_http_port": 3500}
+    monkeypatch.setattr(hk, "get_settings", lambda: SimpleNamespace(**{**settings, **overrides}))
     monkeypatch.setattr(hk, "OBJECT_SETTLE_SECONDS", 0)
-    monkeypatch.setattr(hk, "db_pool", pool)
+    # A run holds up to three at once: the cleanup lock, a project's lock and its work
+    service = await asyncpg.create_pool(SERVICE_DSN, min_size=1, max_size=4)
+    monkeypatch.setattr(hk, "db_pool", service)
     monkeypatch.setattr(hk, "storage", storage)
     monkeypatch.setattr(hk, "is_initialized", True)
     yield pool
+    await service.close()
     await pool.close()
+
+
+async def clear_status(pool) -> None:
+    async with pool.acquire() as conn:
+        await conn.execute("DELETE FROM housekeeping_status")
 
 
 async def snapshot(pool) -> dict[str, tuple]:
@@ -105,7 +115,7 @@ async def snapshot(pool) -> dict[str, tuple]:
                    (SELECT count(*) FROM files f WHERE f.project_id = p.id) AS files,
                    (SELECT count(*) FROM dpapi.domain_backup_keys k WHERE k.project_id = p.id) AS keys,
                    (SELECT count(*) FROM project_keys o WHERE o.project_id = p.id) AS object_keys,
-                   (SELECT count(*) FROM dapr_state d WHERE d.key LIKE '%' || p.id::text || '%') AS workflow_state
+                   (SELECT count(*) FROM dapr.dapr_state d WHERE d.key LIKE '%' || p.id::text || '%') AS workflow_state
             FROM projects p WHERE name LIKE 'hk-test-%'
             """
         )
@@ -216,3 +226,44 @@ async def test_all_mode_deletes_every_projects_data_and_keeps_the_projects(pool,
     await hk.run_cleanup_job(wipe_all=True)
     # The projects go on, with their keys (workflow state is the workflow owners' to clear)
     assert await snapshot(pool) == dict.fromkeys((DUE, EXTENDED, LIVE), ("active", 0, 0, 1, 1))
+
+
+@pytest.mark.asyncio
+async def test_a_run_while_another_replica_holds_the_cleanup_lock_skips_its_turn(pool):
+    await clear_status(pool)
+    before = await snapshot(pool)
+    async with pool.acquire() as other_replica:
+        assert await other_replica.fetchval("SELECT pg_try_advisory_lock($1, $2)", *hk.CLEANUP_LOCK)
+        try:
+            await hk.run_cleanup_job()
+        finally:
+            await other_replica.execute("SELECT pg_advisory_unlock($1, $2)", *hk.CLEANUP_LOCK)
+    assert await snapshot(pool) == before  # DUE is still there
+    async with pool.acquire() as conn:
+        assert await conn.fetchval("SELECT count(*) FROM housekeeping_status") == 0
+
+
+@pytest.mark.asyncio
+async def test_a_run_records_its_success_and_the_status_reads_fresh(pool):
+    await clear_status(pool)
+    await hk.note_run("registered")
+    await hk.run_cleanup_job()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow("SELECT * FROM housekeeping_status")
+        # The lock is free again for the next run, whichever replica it is
+        assert await conn.fetchval("SELECT pg_try_advisory_lock($1, $2)", *hk.CLEANUP_LOCK)
+        await conn.execute("SELECT pg_advisory_unlock($1, $2)", *hk.CLEANUP_LOCK)
+    assert row["last_succeeded_at"] >= row["last_started_at"] >= row["first_seen_at"]
+    status = await hk.cleanup_status()
+    assert status["stale"] is False and status["age_seconds"] < 60
+    assert status["stale_after_seconds"] == int(hk.stale_after("*/5 * * * *").total_seconds())
+
+    # A replica starting later leaves the record as it is
+    await hk.note_run("registered")
+    async with pool.acquire() as conn:
+        assert dict(await conn.fetchrow("SELECT * FROM housekeeping_status")) == dict(row)
+
+    # Its last success long ago: stale, as the alert and verify.sh see it
+    async with pool.acquire() as conn:
+        await conn.execute("UPDATE housekeeping_status SET last_succeeded_at = now() - interval '1 day'")
+    assert (await hk.cleanup_status())["stale"] is True

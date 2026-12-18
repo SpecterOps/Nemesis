@@ -176,7 +176,7 @@ Options:
 | Secrets | `.env` file + `secretstores.local.env` | K8s Secrets (env and a mounted `secrets.json`) + `secretstores.local.file`; no pod reads the Kubernetes API for secrets |
 | Reverse proxy | Traefik container with file-provider routes (infra/traefik/config/routes.yml) | Traefik with IngressRoute CRDs |
 | Autoscaling | Manual `docker compose up --scale` | KEDA ScaledObjects on RabbitMQ queue depth (archive-worker: on PostgreSQL, from zero) |
-| Connection pooling | Per-service pools only | PgBouncer (transaction mode) between services and PostgreSQL |
+| Connection pooling | Per-service pools only | PgBouncer (transaction mode) between services and PostgreSQL; per-pod pools only with RDS (`postgres.mode: rds`) |
 | Service discovery | Docker DNS | K8s Service DNS |
 
 ### What the Setup Scripts Install
@@ -243,7 +243,12 @@ PgBouncer sits between all services (including Dapr sidecars) and PostgreSQL, mu
 - **Max client connections:** 500 (configurable in `values.yaml`)
 - **Default pool size:** 20 real PostgreSQL connections
 
-All services connect to `pgbouncer:5432` instead of `postgres:5432`. The `postgres` service remains unchanged and is only accessed by PgBouncer directly.
+All services connect to `pgbouncer:5432` instead of `postgres:5432`. The `postgres` service remains unchanged and is only accessed by PgBouncer directly (and by LiteLLM, Phoenix and postgres-exporter, for their own databases and statistics, and by housekeeping, whose cleanup locks are session advisory locks that transaction pooling would break).
+
+Every component logs in as its own database role, with its own password (`credentials.*DbPassword`, generated on install), never as the owner `nemesis`, whose password only the `postgres` pod gets: see [Database roles](database_roles.md). PgBouncer itself holds one password, its `auth_user`'s (`nemesis_pgbouncer`, the only entry in its `userlist.txt`), and looks up the other roles' through `auth_query = SELECT * FROM pgbouncer.user_lookup($1)`, run in the main database (`auth_dbname`); with `llm.enabled` it also serves the `litellm` database, for the agents' spend totals. Each Dapr app's sidecar mounts its own secrets file (`nemesis-dapr-secrets-<app>`) with its app's role only; the state store logs in as `nemesis_dapr`, its tables in the schema `dapr`, and only the sidecars of file-enrichment, document-conversion and agents load it.
+
+With `postgres.mode: rds` (EKS, [AWS Managed Services](eks.md#optional-aws-managed-services)) neither PostgreSQL nor
+PgBouncer is deployed: the services and their sidecars connect straight to RDS with IAM tokens, each with its own pool.
 
 ### Network Policies and Service Accounts
 
@@ -281,7 +286,8 @@ helm upgrade nemesis ./k8s/helm/nemesis --namespace nemesis --reuse-values \
 ```
 
 The policies need a CNI that enforces them: k3s/k3d (built-in kube-router) does by default; on EKS enable
-network policy in the VPC CNI add-on (`enableNetworkPolicy: "true"`), otherwise they are silently ignored.
+network policy in the VPC CNI add-on (`enableNetworkPolicy: "true"`; `setup-cluster-eks.sh` does, and verifies it),
+otherwise they are silently ignored.
 
 Every pod except Prometheus (which discovers pods through a namespaced Role) and the internal DNS resolver (below)
 runs with `automountServiceAccountToken: false`, and each Dapr app has its own ServiceAccount with no RBAC. Dapr
@@ -298,8 +304,11 @@ NetworkPolicies say about direct connections. The chart therefore runs its own r
 
 - A CoreDNS (`coredns/coredns`, pinned) whose Corefile answers only cluster names, with the `kubernetes` plugin:
   Services of the release namespace and of `internalDns.namespaces` (default `dapr-system`, whose sentry, operator
-  and scheduler the Dapr sidecars dial) and reverse lookups. There is no `forward`: every other name gets `REFUSED`
-  at once (and is logged by the resolver, so a pod trying to resolve the internet shows up in its log).
+  and scheduler the Dapr sidecars dial) and reverse lookups. There is no general `forward`: every other name gets
+  `REFUSED` at once (and is logged by the resolver, so a pod trying to resolve the internet shows up in its log).
+  The one exception is EKS with IAM roles or RDS (`storage.s3.auth: iam`, `postgres.mode: rds`): exactly the
+  regional STS name and the database's endpoint are forwarded to `internalDns.upstreamServers` (the VPC resolver),
+  which the resolver may then reach on port 53 ([Network](network.md#aws-iam-roles-and-rds-eks)).
 - Every Nemesis pod except the egress proxy uses it: `dnsPolicy: None` with a `dnsConfig` naming its Service
   address, the search domains `<namespace>.svc.cluster.local svc.cluster.local cluster.local` and `ndots:5` (the
   Dapr sidecars share their pod's DNS, so they resolve `dapr-sentry.dapr-system.svc.cluster.local` and the others
@@ -307,7 +316,9 @@ NetworkPolicies say about direct connections. The chart therefore runs its own r
 - With `networkPolicies.enabled`, the restricted pods may send DNS only to the resolver pods, and every other pod may
   reach anything except port 53 and DNS only through the resolver; so only the egress proxy (and the cluster's own
   components) query kube-dns. The resolver itself reaches only the Kubernetes API server
-  (`internalDns.apiServer.cidrs`/`ports`, default any address on 443 and 6443; narrow it to your API server).
+  (`internalDns.apiServer.cidrs`/`ports`, default any address on 443 and 6443; narrow it to your API server), and
+  its upstream servers, if any. The `db-init` Job of `postgres.mode: rds` runs before the resolver exists on a first
+  install, so it uses the cluster DNS, with a policy of its own (DNS, the STS endpoint and the database only).
 - RBAC: the `kubernetes` plugin lists and watches Services, EndpointSlices and Namespaces cluster-wide even when
   `namespaces` limits the names it answers (it builds its caches with `NamespaceAll`), so a namespaced Role can't
   serve it. Its ServiceAccount gets a ClusterRole with `list`/`watch` on exactly those three resources (no Secrets,
@@ -410,7 +421,7 @@ All configuration is in `k8s/helm/nemesis/values.yaml`. Key sections:
 
 ### PostgreSQL Connection Tuning
 
-All services connect through **PgBouncer** in transaction pooling mode, which multiplexes many client connections onto a small pool of real PostgreSQL connections. This prevents connection exhaustion during autoscaling.
+All services but housekeeping connect through **PgBouncer** in transaction pooling mode, which multiplexes many client connections onto a small pool of real PostgreSQL connections. This prevents connection exhaustion during autoscaling.
 
 Key settings (configurable in `values.yaml` under `pgbouncer`):
 
@@ -470,7 +481,7 @@ Update queue names in the `autoscaling.*` section of `values.yaml` if names diff
 
 If you see `FATAL: sorry, too many clients already` in PostgreSQL logs:
 
-1. Check PgBouncer stats: `kubectl exec deployment/pgbouncer -n nemesis -- env PGPASSWORD="$(kubectl get secret nemesis-secrets -n nemesis -o jsonpath='{.data.POSTGRES_PASSWORD}' | base64 -d)" psql -U nemesis -h 127.0.0.1 -p 5432 pgbouncer -c "SHOW POOLS;"`
+1. Check PgBouncer stats (as its `stats_users` member, `nemesis_pgbouncer`): `kubectl exec deployment/pgbouncer -n nemesis -- env PGPASSWORD="$(kubectl get secret nemesis-secrets -n nemesis -o jsonpath='{.data.NEMESIS_PGBOUNCER_DB_PASSWORD}' | base64 -d)" psql -U nemesis_pgbouncer -h 127.0.0.1 -p 5432 pgbouncer -c "SHOW POOLS;"`
 2. Check PostgreSQL connections: `kubectl exec deployment/postgres -n nemesis -- psql -U nemesis -d enrichment -c "SELECT count(*) FROM pg_stat_activity;"`
 3. Check per-service pool stats: port-forward to file-enrichment and hit `/system/pool-stats`
 4. Tune PgBouncer: increase `pgbouncer.defaultPoolSize` in `values.yaml` (adds more real PostgreSQL connections)

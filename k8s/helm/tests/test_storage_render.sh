@@ -175,8 +175,9 @@ check("lan: Loki keeps its logs on its own volume", "object_store: filesystem" i
 
 # --- AWS (https, default port) and explicit destinations ---
 aws = env(docs("aws.yaml"), "egress-proxy")
-check("aws: https without a port allows 443 on the endpoint's host",
-      (aws["EGRESS_PROXY_STORAGE_ALLOW"], aws["EGRESS_PROXY_STORAGE_PORTS"]) == ("s3.us-east-1.amazonaws.com", "443"))
+check("aws: https without a port allows 443 on the endpoint's host and the bucket's virtual host",
+      (aws["EGRESS_PROXY_STORAGE_ALLOW"], aws["EGRESS_PROXY_STORAGE_PORTS"])
+      == ("s3.us-east-1.amazonaws.com,files.s3.us-east-1.amazonaws.com", "443"))
 custom = env(docs("custom.yaml"), "egress-proxy")
 check("custom: egressProxy.allow.storage and storagePorts win",
       (custom["EGRESS_PROXY_STORAGE_ALLOW"], custom["EGRESS_PROXY_STORAGE_PORTS"]) == ("minio1.corp.example,minio2.corp.example", "9000,9001"))

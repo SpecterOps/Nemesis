@@ -92,7 +92,7 @@ class InputError(Exception):
 
 @dataclass
 class HookContext:
-    """What hooks reach: the database (the owner's connections, which row-level security doesn't filter, so the runner
+    """What hooks reach: the database (the service's own connections, which row-level security doesn't filter, so the runner
     has already checked the run's principal may see what the run is about), the storage client and the settings."""
 
     connect: Callable[[], "AbstractAsyncContextManager[AsyncConnection]"]

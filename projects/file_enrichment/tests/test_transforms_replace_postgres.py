@@ -20,6 +20,8 @@ with patch("common.storage.StorageS3", MagicMock()):
 PROJECT_ID = uuid.UUID("00000000-0000-0000-0000-0000000000f3")
 DSN = os.getenv("NEMESIS_TEST_POSTGRES_DSN")
 pytestmark = pytest.mark.skipif(not DSN, reason="NEMESIS_TEST_POSTGRES_DSN not set")
+# The service's own login role for the code under test (NEMESIS_TEST_POSTGRES_SERVICE_DSN); the owner's when not given
+SERVICE_DSN = os.getenv("NEMESIS_TEST_POSTGRES_SERVICE_DSN") or DSN
 
 
 async def add_file(pool, object_id):
@@ -41,13 +43,15 @@ async def add_file(pool, object_id):
 async def env(monkeypatch):
     pool = await asyncpg.create_pool(DSN, min_size=1, max_size=4)
     storage = MagicMock(delete_object=AsyncMock())
-    monkeypatch.setattr(global_vars, "asyncpg_pool", pool)
+    service = await asyncpg.create_pool(SERVICE_DSN, min_size=1, max_size=4)
+    monkeypatch.setattr(global_vars, "asyncpg_pool", service)
     monkeypatch.setattr(global_vars, "storage", storage)
     object_id = uuid.uuid4()
     await add_file(pool, object_id)
     yield pool, storage, object_id
     async with pool.acquire() as conn:
         await conn.execute("DELETE FROM files_enriched WHERE project_id = '00000000-0000-0000-0000-0000000000f3'")
+    await service.close()
     await pool.close()
 
 

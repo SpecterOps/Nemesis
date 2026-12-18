@@ -1,0 +1,39 @@
+-- Run inside the phoenix database, as a role that may act as nemesis_phoenix (03-bundled.sh with the bundled server,
+-- common.db_bootstrap on Amazon RDS), whenever the database is set up; changes nothing when run again. Not run by
+-- the postgres image itself (it runs only *.sql and *.sh files).
+--
+-- Phoenix's tables are nemesis_phoenix's: it creates them at its start. Nobody else may use the public schema. The
+-- agents service (nemesis_agents) writes one thing, the price of its model, through the function below, which runs as
+-- nemesis_phoenix (its tables don't exist yet when this runs, and a grant on them would reach every Phoenix table).
+SET ROLE nemesis_phoenix;
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+CREATE SCHEMA IF NOT EXISTS nemesis;
+REVOKE ALL ON SCHEMA nemesis FROM PUBLIC;
+GRANT USAGE ON SCHEMA nemesis TO nemesis_agents;
+
+-- Model MODEL_NAME (provider litellm, matched by its exact name) costs INPUT_RATE per prompt token and OUTPUT_RATE per
+-- completion token: Phoenix's generative_models and token_prices, the model created when missing and its prices
+-- replaced. Returns the model's id. (The agents service's sync of LiteLLM's pricing at its start.)
+CREATE OR REPLACE FUNCTION nemesis.set_model_pricing(model_name text, input_rate double precision,
+                                                     output_rate double precision)
+RETURNS bigint
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+    model bigint;
+BEGIN
+    SELECT m.id INTO model FROM public.generative_models m WHERE m.name = model_name AND m.deleted_at IS NULL;
+    IF model IS NULL THEN
+        INSERT INTO public.generative_models (name, name_pattern, provider, is_built_in, created_at, updated_at)
+        VALUES (model_name, model_name, 'litellm', false, now(), now())
+        RETURNING id INTO model;
+    ELSE
+        DELETE FROM public.token_prices p WHERE p.model_id = model;
+    END IF;
+    INSERT INTO public.token_prices (model_id, token_type, is_prompt, base_rate, customization)
+    VALUES (model, 'input', true, input_rate, NULL), (model, 'output', false, output_rate, NULL);
+    RETURN model;
+END
+$$;
+REVOKE ALL ON FUNCTION nemesis.set_model_pricing(text, double precision, double precision) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION nemesis.set_model_pricing(text, double precision, double precision) TO nemesis_agents;
+RESET ROLE;

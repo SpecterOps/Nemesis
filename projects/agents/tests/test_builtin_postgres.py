@@ -19,16 +19,18 @@ from agents.runner import Runner
 from agents.runtime import build_runtime
 from agents.worker import RunOutcome, Worker
 from pg_support import (
-    DSN,
     PROJECT_A,
     PROJECT_B,
     PROJECT_NAMES,
+    SERVICE_DSN,
     add_account,
     add_finding,
     close_project,
     connect,
     needs_postgres,
     settings,
+    setup,
+    sql,
 )
 from pydantic_ai.exceptions import ModelHTTPError
 from runner_support import FakeKeys, Model, claimed
@@ -90,7 +92,7 @@ def text(monkeypatch):
 
 def runner_for(model: Model, storage: Any = None, **cfg) -> Runner:
     s = settings(**cfg)
-    ctx = HookContext(connect=connect, conninfo=DSN or "", storage=storage or FakeStorage(), settings=s)
+    ctx = HookContext(connect=connect, conninfo=SERVICE_DSN or "", storage=storage or FakeStorage(), settings=s)
     return Runner(connect, s, FakeKeys(), ctx, model_factory=model.factory)
 
 
@@ -224,6 +226,7 @@ async def test_a_finding_without_a_summary_is_not_triaged_without_a_model_call(w
     )
 
 
+@setup
 async def add_triage(conn, finding_id: int, value: str, *, automated=True, action_agent: str | None | bool = False):
     action_id = None
     if action_agent is not False:
@@ -663,7 +666,7 @@ async def test_the_credential_analyzer_writes_todays_transform_and_finding(world
         assert len(await transforms(world.conn, world.file_a)) == 1
         assert len(await llm_findings(world.conn, world.file_a)) == 1
     finally:
-        await world.conn.execute("DELETE FROM findings WHERE origin_name = 'credential_analyzer'")
+        await sql(world.conn, "DELETE FROM findings WHERE origin_name = 'credential_analyzer'")
 
 
 async def test_no_credentials_writes_the_report_and_no_finding(world, text, storage):
@@ -731,7 +734,7 @@ async def test_the_runtime_seeds_starts_runs_and_stops(world, text, storage):
     model = Model(lambda n, info: {"summary": "s"})
     rt = build_runtime(
         settings(),
-        DSN or "",
+        SERVICE_DSN or "",
         storage,
         FakeKeys(),
         enforce_budget=False,

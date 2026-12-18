@@ -14,6 +14,8 @@ from common.workspaces import ALERTS, CONNECTORS, SECRET_VALIDATION, SWITCHES
 from web_api.auth import projects
 
 OWNER_URL = os.environ.get("NEMESIS_TEST_POSTGRES_URL")
+# web-api's own role (nemesis_web) when NEMESIS_TEST_POSTGRES_SERVICE_DSN names it, else the owner
+SERVICE_URL = os.environ.get("NEMESIS_TEST_POSTGRES_SERVICE_DSN") or OWNER_URL
 
 pytestmark = pytest.mark.skipif(not OWNER_URL, reason="set NEMESIS_TEST_POSTGRES_URL to run")
 
@@ -54,7 +56,7 @@ def owner():
 
 def _switched_on(tool: str, project_id: uuid.UUID) -> bool:
     async def ask() -> bool:
-        conn = await asyncpg.connect(OWNER_URL)
+        conn = await asyncpg.connect(SERVICE_URL)
         try:
             return await switched_on(conn, tool, project_id)
         finally:

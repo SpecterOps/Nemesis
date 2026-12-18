@@ -90,6 +90,15 @@ exclude = '^nemesis\.toml\.example$'
 id = "tombi-lint"
 
 [[repos]]
+repo = "https://github.com/aws-cloudformation/cfn-lint"
+rev = "v1.63.0"
+
+[[repos.hooks]]
+id = "cfn-lint"
+# CloudFormation templates (the EKS managed data stack): resource schemas, references, unused parameters
+files = '^k8s/aws/.*\.cfn\.yaml$'
+
+[[repos]]
 repo = "local"
 
 [[repos.hooks]]

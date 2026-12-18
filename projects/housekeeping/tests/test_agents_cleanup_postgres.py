@@ -3,6 +3,8 @@
 Run with a throwaway database named "enrichment" that has infra/postgres/01-schema.sql loaded (see
 test_dpapi_cleanup_postgres.py), e.g.
     NEMESIS_HOUSEKEEPING_TEST_POSTGRES_DSN=postgresql://postgres:test@127.0.0.1:55432/enrichment uv run pytest -q
+Set NEMESIS_HOUSEKEEPING_TEST_SERVICE_DSN as well (nemesis_housekeeping's URL, once it has a password) to run
+housekeeping's own queries as its role.
 The cleanups work on the whole tables, so don't point it at a database whose agent rows you want to keep.
 
 Runs, batches and actions are project data as well: they go with their project (the last tests here).
@@ -19,6 +21,8 @@ import pytest
 import pytest_asyncio
 
 DSN = os.getenv("NEMESIS_HOUSEKEEPING_TEST_POSTGRES_DSN")
+# Housekeeping's own connection string (nemesis_housekeeping) for the code under test; the owner's when not given
+SERVICE_DSN = os.getenv("NEMESIS_HOUSEKEEPING_TEST_SERVICE_DSN") or DSN
 pytestmark = pytest.mark.skipif(not DSN, reason="NEMESIS_HOUSEKEEPING_TEST_POSTGRES_DSN not set")
 
 NOW = datetime.now(UTC)
@@ -54,8 +58,11 @@ async def pool(monkeypatch):
             NOW - timedelta(days=1),
             NOW + timedelta(days=30),
         )
-    monkeypatch.setattr(hk, "db_pool", pool)
+    # A run holds up to three at once: the cleanup lock, a project's lock and its work
+    service = await asyncpg.create_pool(SERVICE_DSN, min_size=1, max_size=4)
+    monkeypatch.setattr(hk, "db_pool", service)
     yield Db(pool, project_id)
+    await service.close()
     await pool.close()
 
 

@@ -19,9 +19,9 @@ from common.auth.tokens import TokenKind
 from fastapi import Request
 from fastapi.testclient import TestClient
 from pg_support import (
-    DSN,
     PROJECT_A,
     PROJECT_B,
+    SERVICE_DSN,
     add_file,
     add_finding,
     add_user,
@@ -99,7 +99,7 @@ async def world(monkeypatch):
         finding_a, finding_b = await add_finding(conn, file_a), await add_finding(conn, file_b)
         cfg = settings()
         monkeypatch.setattr(agents_main, "_connect", connect)
-        monkeypatch.setattr(agents_main, "get_postgres_connection_str", lambda: DSN)
+        monkeypatch.setattr(agents_main, "get_postgres_connection_str", lambda: SERVICE_DSN)
         monkeypatch.setattr(
             agents_main,
             "runtime",

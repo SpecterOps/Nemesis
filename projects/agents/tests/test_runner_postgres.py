@@ -11,11 +11,11 @@ from agents.hooks import HookContext
 from agents.run_access import RunRefused, check_run_access, project_limit, required_permissions
 from agents.runner import Runner
 from pg_support import (
-    DSN,
     EVERYTHING,
     PROJECT_A,
     PROJECT_B,
     PROJECT_NAMES,
+    SERVICE_DSN,
     add_account,
     add_finding,
     add_role,
@@ -28,6 +28,7 @@ from pg_support import (
     revoke,
     set_tool,
     settings,
+    sql,
 )
 from runner_support import FakeKeys, Model, claimed
 
@@ -58,7 +59,7 @@ def leased(monkeypatch):
 
 def runner_for(model: Model, **cfg) -> Runner:
     cfg_settings = settings(**cfg)
-    ctx = HookContext(connect=connect, conninfo=DSN or "", storage=object(), settings=cfg_settings)
+    ctx = HookContext(connect=connect, conninfo=SERVICE_DSN or "", storage=object(), settings=cfg_settings)
     return Runner(connect, cfg_settings, FakeKeys(), ctx, model_factory=model.factory)
 
 
@@ -326,10 +327,10 @@ async def test_file_text_without_text_skips_the_run_without_a_call(world, monkey
 
 async def test_finding_summary_falls_back_to_raw_data_and_skips_a_finding_with_neither(world, reads):
     plain = await add_finding(world.conn, world.file_a, summary=None)
-    await world.conn.execute("UPDATE findings SET raw_data = '{}' WHERE finding_id = %s", (plain,))
+    await sql(world.conn, "UPDATE findings SET raw_data = '{}' WHERE finding_id = %s", (plain,))
     outcome = await runner_for(Model()).execute(finding_run(world.alice, project_id=PROJECT_A, finding_id=plain))
     assert (outcome.status, outcome.error) == (runs.SKIPPED, "No summary available")  # raw_data is {}: nothing
-    await world.conn.execute('UPDATE findings SET raw_data = \'{"match": "AKIA123"}\' WHERE finding_id = %s', (plain,))
+    await sql(world.conn, 'UPDATE findings SET raw_data = \'{"match": "AKIA123"}\' WHERE finding_id = %s', (plain,))
     model = Model()
     outcome = await runner_for(model).execute(finding_run(world.alice, project_id=PROJECT_A, finding_id=plain))
     assert outcome.status == runs.SUCCEEDED and "AKIA123" in model.prompts()[0]

@@ -73,7 +73,13 @@ check_keda() {
 
 check_services() {
     echo "=== Services ==="
-    local expected_services=(postgres rabbitmq hasura web-api file-enrichment document-conversion frontend gotenberg)
+    local expected_services=(rabbitmq hasura web-api file-enrichment document-conversion frontend gotenberg)
+    # The bundled database, unless the services use RDS (POSTGRES_AUTH=rds-iam on web-api)
+    if kubectl get deploy web-api -n "$NAMESPACE" -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="POSTGRES_AUTH")].value}' 2>/dev/null | grep -qx rds-iam; then
+        pass "RDS (postgres.mode=rds): no PostgreSQL or PgBouncer expected"
+    else
+        expected_services+=(postgres)
+    fi
     # The bundled object store, unless the services use an external one (STORAGE_BACKEND=s3 on web-api)
     if kubectl get deploy web-api -n "$NAMESPACE" -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="STORAGE_BACKEND")].value}' 2>/dev/null | grep -qx s3; then
         pass "External object store (storage.backend=s3): no SeaweedFS expected"
@@ -110,6 +116,33 @@ check_health_endpoints() {
         pass "web-api /api/healthz responds"
     else
         warn_ "web-api /api/healthz not reachable (may need more startup time)"
+    fi
+
+    kill "$pf_pid" 2>/dev/null || true
+    wait "$pf_pid" 2>/dev/null || true
+    echo ""
+}
+
+check_cleanup() {
+    echo "=== Housekeeping Cleanup ==="
+
+    # housekeeping has no Service (callers reach it through Dapr): forward to its Deployment
+    local pf_pid="" status
+    kubectl port-forward deploy/housekeeping 18001:8000 -n "$NAMESPACE" &>/dev/null &
+    pf_pid=$!
+    sleep 3
+
+    if status=$(curl -s --fail-with-body --max-time 5 "http://localhost:18001/cleanup-status"); then
+        # Fresh until its last success (or, before any, housekeeping's first start) is older than stale_after_seconds
+        if python3 -c 'import json,sys; sys.exit(1 if json.load(sys.stdin)["stale"] else 0)' <<<"$status"; then
+            pass "cleanup is running on schedule"
+        else
+            fail "cleanup has stalled (housekeeping's /cleanup-status): $status"
+        fi
+    elif [[ -n "$status" ]]; then
+        fail "housekeeping can't read its cleanup status: $status"
+    else
+        warn_ "housekeeping /cleanup-status not reachable (may need more startup time)"
     fi
 
     kill "$pf_pid" 2>/dev/null || true
@@ -182,6 +215,7 @@ main() {
     check_mounted_containers
     check_ingress
     check_health_endpoints
+    check_cleanup
 
     echo "============================================"
     echo -e "  Results: ${GREEN}$PASS passed${NC}, ${RED}$FAIL failed${NC}, ${YELLOW}$WARN warnings${NC}"

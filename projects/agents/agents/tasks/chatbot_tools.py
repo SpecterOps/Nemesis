@@ -19,12 +19,13 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-import psycopg
 import structlog
 import yaml
 from common.auth.principal import Principal
 from common.auth.scoped import scoped_connection_str, set_caller
+from common.db import connect as pg_connect
 from common.db import get_postgres_connection_str
+from common.db_auth import rds_iam_enabled
 from common.helpers import jsonable
 from pydantic_ai import FunctionToolset, ModelRetry, Tool
 
@@ -116,11 +117,15 @@ def run_statement(connect: Connect, principal: Principal, statement: str, params
 
 
 def scoped_connect(password: str) -> Connect:
-    """Connections as nemesis_api (one transaction each, committed or rolled back when the block ends)."""
+    """Connections as nemesis_api (one transaction each, committed or rolled back when the block ends). PASSWORD is
+    nemesis_api's; with RDS IAM authentication there is none and each connection logs in with a token."""
+    if rds_iam_enabled():
+        conninfo = scoped_connection_str(get_postgres_connection_str(), None)
+        return lambda: pg_connect(conninfo)
     if not password:
         raise RuntimeError("NEMESIS_API_DB_PASSWORD is not set: the chatbot can't read data for its callers")
     conninfo = scoped_connection_str(get_postgres_connection_str(), password)
-    return lambda: psycopg.connect(conninfo)
+    return lambda: pg_connect(conninfo)
 
 
 def nemesis_data_toolset(

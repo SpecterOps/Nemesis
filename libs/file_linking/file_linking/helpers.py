@@ -8,7 +8,7 @@ file relationships they discover during analysis.
 from uuid import UUID
 
 import asyncpg
-from common.db import get_postgres_connection_str
+from common.db import create_pool, get_postgres_connection_str
 from common.logger import get_logger
 
 from .rules_engine import FileLinkingEngine
@@ -74,7 +74,7 @@ async def add_file_linkings(
                 "add_file_linkings called without connection_pool, creating temporary connection. "
                 "Consider passing a connection pool for better performance."
             )
-            temp_pool = await asyncpg.create_pool(
+            temp_pool = await create_pool(
                 get_postgres_connection_str(),
                 min_size=1,
                 max_size=2,

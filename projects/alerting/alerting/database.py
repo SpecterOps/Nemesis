@@ -12,7 +12,8 @@ from typing import Any
 
 import asyncpg
 from alerting.settings import AlertingDbSettings
-from common.db import skip_session_reset
+from common.db import create_pool, skip_session_reset
+from common.db_auth import rds_iam_enabled, rds_iam_url
 from common.logger import get_logger
 from common.projects import parse_project_id
 from common.settings import DbPoolSettings, load_settings
@@ -28,19 +29,27 @@ async def _get_pool() -> Any:
     global _pool
     async with _pool_lock:
         if _pool is None:
+            sizes = load_settings(DbPoolSettings)
+            options = {
+                "min_size": sizes.db_pool_min_size,
+                "max_size": sizes.db_pool_max_size,
+                "reset": skip_session_reset,
+            }
+            if rds_iam_enabled():
+                # No password: each connection logs in with an RDS IAM token for nemesis_alerting, over the TLS
+                # POSTGRES_PARAMETERS asks for (common.db_auth)
+                _pool = await create_pool(rds_iam_url(user=ROLE), **options)
+                return _pool
             db = load_settings(AlertingDbSettings)
             if not db.nemesis_alerting_db_password:
                 raise RuntimeError("NEMESIS_ALERTING_DB_PASSWORD is not set: alerting can't read the database")
-            sizes = load_settings(DbPoolSettings)
             _pool = await asyncpg.create_pool(
                 host=db.postgres_host,
                 port=db.postgres_port,
                 user=ROLE,
                 password=db.nemesis_alerting_db_password,
                 database=db.postgres_db,
-                min_size=sizes.db_pool_min_size,
-                max_size=sizes.db_pool_max_size,
-                reset=skip_session_reset,
+                **options,
             )
     return _pool
 

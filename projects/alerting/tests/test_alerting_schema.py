@@ -26,7 +26,7 @@ needs_postgres = pytest.mark.skipif(not DSN, reason="NEMESIS_TEST_POSTGRES_DSN n
 
 @pytest.mark.skipif(not SCHEMA.is_file(), reason="not in a Nemesis checkout")
 def test_the_switch_is_the_alerts_tool():
-    section = SCHEMA.read_text().split("-- THE ALERTING SERVICE", 1)[1].split("-- MCP ACTIONS", 1)[0]
+    section = SCHEMA.read_text().split("-- THE ALERTING SERVICE", 1)[1].split("-- WHO MAY DO WHAT", 1)[0]
     assert set(re.findall(r"\.tool = '([^']+)'", section)) == {ALERTS.name}
 
 
@@ -92,10 +92,10 @@ async def db():
 async def test_the_role_reads_no_table(db):
     _, role, _, _ = db
     for table in (
-        "projects",
+        "public.projects",
         "auth.project_alert_settings",
-        "findings",
-        "files_feedback",
+        "public.findings",
+        "public.files_feedback",
         "auth.project_alert_destinations",
         "auth.deployment_alert_destinations",
     ):

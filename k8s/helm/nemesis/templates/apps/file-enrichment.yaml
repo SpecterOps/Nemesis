@@ -18,12 +18,13 @@ spec:
       labels:
         {{- include "nemesis.selectorLabels" (dict "name" "file-enrichment" "context" .) | nindent 8 }}
       annotations:
-        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.fileEnrichment.dapr.appId "appPort" (toString .Values.fileEnrichment.port) "config" .Values.fileEnrichment.dapr.config "sidecarImage" .Values.dapr.sidecarImage "appTokenSecret" "nemesis-file-enrichment-app-token" "maxRequestSizeMB" "1024" "logLevel" .Values.fileEnrichment.dapr.logLevel) | nindent 8 }}
+        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.fileEnrichment.dapr.appId "appPort" (toString .Values.fileEnrichment.port) "config" .Values.fileEnrichment.dapr.config "sidecarImage" .Values.dapr.sidecarImage "rdsCa" (include "nemesis.rds" .) "appTokenSecret" "nemesis-file-enrichment-app-token" "maxRequestSizeMB" "1024" "logLevel" .Values.fileEnrichment.dapr.logLevel) | nindent 8 }}
         prometheus.io/scrape: "true"
         prometheus.io/port: {{ .Values.fileEnrichment.port | quote }}
         prometheus.io/path: "/metrics"
     spec:
       {{- include "nemesis.podDns" $ | nindent 6 }}
+      {{- with include "nemesis.awsPodSecurityContext" (dict "context" $ "name" "file-enrichment") }}{{ . | nindent 6 }}{{- end }}
       serviceAccountName: file-enrichment
       automountServiceAccountToken: false
       initContainers:
@@ -107,7 +108,7 @@ spec:
             - name: {{ $name }}
               value: {{ $value | quote }}
             {{- end }}
-            {{- include "nemesis.postgresEnv" . | nindent 12 }}
+            {{- include "nemesis.postgresEnv" (dict "context" . "name" "ENRICHMENT") | nindent 12 }}
             {{- include "nemesis.s3Env" (dict "context" . "service" "file-enrichment") | nindent 12 }}
             {{- include "nemesis.rabbitmqEnv" . | nindent 12 }}
           readinessProbe:
@@ -124,14 +125,18 @@ spec:
             periodSeconds: 15
           resources:
             {{- toYaml .Values.fileEnrichment.resources | nindent 12 }}
-          {{- if eq (toString .Values.fileEnrichment.env.enablePiiDetection) "true" }}
+          {{- if or (eq (toString .Values.fileEnrichment.env.enablePiiDetection) "true") (include "nemesis.rds" .) }}
           volumeMounts:
+            {{- if eq (toString .Values.fileEnrichment.env.enablePiiDetection) "true" }}
             - name: pii-model
               mountPath: /models
               readOnly: true
+            {{- end }}
+            {{- with include "nemesis.rdsCaVolumeMount" . }}{{ . | nindent 12 }}{{- end }}
           {{- end }}
       volumes:
-        {{- include "nemesis.daprSecretsVolume" . | nindent 8 }}
+        {{- include "nemesis.daprSecretsVolume" (dict "context" . "app" "file-enrichment") | nindent 8 }}
+        {{- with include "nemesis.rdsCaVolume" . }}{{ . | nindent 8 }}{{- end }}
         {{- if eq (toString .Values.fileEnrichment.env.enablePiiDetection) "true" }}
         - name: pii-model
           emptyDir:

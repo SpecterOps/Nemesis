@@ -366,13 +366,16 @@ def test_the_global_pause_switch_is_one_row(db):
     refused(db, CheckViolation, "INSERT INTO agent_global_pause (id, paused) VALUES (2, true)")
 
 
-def test_the_agent_tables_have_row_level_security_and_no_policy(db):
+def test_the_agent_tables_are_seen_only_by_the_services_that_use_them(db):
+    """Row-level security on, the one policy naming the services' roles, and nothing for nemesis_api."""
     rows = db.execute(
-        "SELECT c.relname, c.relrowsecurity, (SELECT count(*) FROM pg_policy p WHERE p.polrelid = c.oid) "
-        "FROM pg_class c WHERE c.relname = ANY(%s) AND c.relnamespace = 'public'::regnamespace",
+        "SELECT c.relname, c.relrowsecurity, array_agg(p.polname ORDER BY p.polname), "
+        "bool_or('nemesis_api'::regrole = ANY (p.polroles)), has_table_privilege('nemesis_api', c.oid, 'SELECT') "
+        "FROM pg_class c LEFT JOIN pg_policy p ON p.polrelid = c.oid "
+        "WHERE c.relname = ANY(%s) AND c.relnamespace = 'public'::regnamespace GROUP BY c.oid, c.relname",
         (list(AGENT_TABLES),),
     ).fetchall()
-    assert sorted(rows) == sorted((t, True, 0) for t in AGENT_TABLES)
+    assert sorted(rows) == sorted((t, True, ["service_access"], False, False) for t in AGENT_TABLES)
 
 
 # --- the project role Agent: given to the agents' account in every project, once --------------------------------------

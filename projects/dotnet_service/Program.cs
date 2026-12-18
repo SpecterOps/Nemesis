@@ -26,6 +26,9 @@ S3StorageService.RemoveScratch();
 
 var app = builder.Build();
 
+// Storage settings (S3_AUTH, the keys or the pod's web identity) fail now, at startup, not at the first request
+app.Services.GetRequiredService<S3StorageService>();
+
 // Configure the HTTP request pipeline
 app.UseRouting();
 app.UseCloudEvents();

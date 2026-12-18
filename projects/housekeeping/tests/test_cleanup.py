@@ -267,8 +267,16 @@ async def test_cancelling_workflows_asks_every_service_then_clears_the_dapr_stat
         "agents",
     ]
     assert all(c[1:] == (PROJECT_ID,) for c in services.calls)
-    (_, args) = next(e for e in conn.executed if e[0].startswith("DELETE FROM dapr_state"))
+    (_, args) = next(e for e in conn.executed if e[0].startswith("DELETE FROM dapr.dapr_state WHERE"))
     assert args == (f"%{PROJECT_ID}%",)
+
+
+@pytest.mark.asyncio
+async def test_the_state_is_checked_in_daprs_own_schema(conn, settings, monkeypatch):
+    # Dapr writes to dapr.dapr_state; an unqualified name would be another (or no) table
+    conn.fetchval_results = {"FROM dapr.dapr_state WHERE": True}
+    assert await hk.dapr_state_rows(PROJECT_ID)
+    assert conn.sql("SELECT EXISTS (SELECT 1 FROM dapr.dapr_state WHERE key LIKE $1)")
 
 
 @pytest.mark.asyncio
@@ -276,7 +284,7 @@ async def test_workflows_left_keep_the_step_open(conn, settings, monkeypatch):
     Services(monkeypatch, {"file-enrichment": ExpungeResult(workflows=2)})
     with pytest.raises(hk.WorkflowsRemain):
         await hk.step_cancel_workflows(PROJECT_ID)
-    assert not conn.sql("DELETE FROM dapr_state")
+    assert not conn.sql("DELETE FROM dapr.dapr_state")
 
 
 @pytest.mark.asyncio
@@ -388,7 +396,7 @@ async def test_verification_lists_every_table_and_store_with_something_left(conn
     Services(monkeypatch, {"agents": ExpungeResult(scratch=True)})
     monkeypatch.setattr(hk, "_management", AsyncMock(return_value=FakeQueues([QueueInfo("dlq-q", 1, 0)], {"dlq-q": 1})))
     storage.project_has_objects.return_value = True
-    conn.fetchval_results = {"FROM findings WHERE": True, "FROM dapr_state": True}
+    conn.fetchval_results = {"FROM findings WHERE": True, "FROM dapr.dapr_state": True}
     left = await hk.stores_with_data(PROJECT_ID)
     assert left == ["findings", "objects", "workflow_state", "queues", "scratch"]
     with pytest.raises(hk.DataRemains):
@@ -774,3 +782,177 @@ async def test_spend_failure_returns_false(conn):
     conn.fail_on = "FROM agent_definitions"
     assert await hk.trim_agent_spend() is False
     assert not conn.sql("DELETE FROM agent_spend")  # nothing deleted without knowing the budgets
+
+
+# --- one run at a time, and its record ---
+
+GLOBAL_LOCK = "pg_try_advisory_lock($1, $2)"
+
+
+@pytest.fixture
+def schedule():
+    """The default CLEANUP_SCHEDULE, which the thresholds below assume."""
+    assert hk.get_settings().cleanup_schedule == "*/5 * * * *"
+
+
+def status_writes(conn):
+    return [(sql, args) for sql, args in conn.executed if "INSERT INTO housekeeping_status" in sql]
+
+
+@pytest.mark.parametrize(
+    ("schedule_", "stale"),
+    [
+        ("*/5 * * * *", timedelta(minutes=15) + hk.STALE_GRACE),
+        ("0 3 * * *", timedelta(days=3) + hk.STALE_GRACE),
+        # Twice a day, unevenly: the longest gap (17:00 to 09:00) counts
+        ("0 9,17 * * *", timedelta(hours=48) + hk.STALE_GRACE),
+    ],
+)
+def test_cleanup_goes_stale_after_three_of_its_longest_intervals_and_the_grace(schedule_, stale):
+    assert hk.stale_after(schedule_, datetime(2026, 6, 1, 12, tzinfo=UTC)) == stale
+
+
+@pytest.mark.asyncio
+async def test_a_run_takes_the_global_lock_records_its_start_and_success_and_releases_it(conn, storage, schedule):
+    await hk.run_cleanup_job()
+    assert conn.sql(GLOBAL_LOCK)
+    writes = status_writes(conn)
+    assert ["last_started_at" in w[0] for w in writes] == [True, False]
+    assert (
+        "VALUES (TRUE, now()) ON CONFLICT (id) DO UPDATE SET last_succeeded_at = EXCLUDED.last_succeeded_at"
+        in (writes[1][0])
+    )
+    assert writes[1][1] == ()
+    assert conn.sql("pg_advisory_unlock($1, $2)")
+
+
+@pytest.mark.asyncio
+async def test_a_scheduled_run_skips_its_turn_while_another_replica_holds_the_lock(conn, storage, monkeypatch):
+    conn.fetchval_results = {GLOBAL_LOCK: False, "pg_try_advisory_lock": True}
+    claim = AsyncMock()
+    monkeypatch.setattr(hk, "claim_due_projects", claim)
+    await hk.run_cleanup_job()
+    claim.assert_not_called()
+    assert not status_writes(conn)  # a skipped turn is neither a success nor a failure
+    assert not conn.sql("pg_advisory_unlock($1, $2)")  # it never held the lock
+
+
+@pytest.mark.asyncio
+async def test_a_wipe_waits_for_the_run_in_progress_instead_of_skipping(conn, storage, schedule, monkeypatch):
+    answers = iter([False, False, True])
+    plain = conn.fetchval
+
+    async def fetchval(sql, *args):
+        if GLOBAL_LOCK in sql:
+            conn._record(sql, args)
+            return next(answers)
+        return await plain(sql, *args)
+
+    monkeypatch.setattr(conn, "fetchval", fetchval)
+    monkeypatch.setattr(hk, "CLEANUP_LOCK_RETRY_SECONDS", 0)
+    await hk.run_cleanup_job(wipe_all=True)
+    assert len(conn.sql(GLOBAL_LOCK)) == 3
+    storage.delete_objects_modified_before.assert_awaited_once()
+    assert "last_succeeded_at" in status_writes(conn)[-1][0]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_run_records_the_kind_of_error_and_still_releases_the_lock(conn, storage, schedule):
+    conn.fail_on = "UPDATE projects"
+    await hk.run_cleanup_job()
+    sql, args = status_writes(conn)[-1]
+    assert "last_failed_at = EXCLUDED.last_failed_at, last_error_class = EXCLUDED.last_error_class" in sql
+    assert args == ("RuntimeError",)  # the class, never the message
+    assert not any("last_succeeded_at" in s for s, _ in status_writes(conn))
+    assert conn.sql("pg_advisory_unlock($1, $2)")
+
+
+@pytest.mark.asyncio
+async def test_a_status_that_cant_be_written_does_not_stop_the_cleanup(conn, storage, schedule, monkeypatch):
+    conn.fail_on = "housekeeping_status"
+    warned = []
+    monkeypatch.setattr(hk.logger, "warning", lambda *a, **k: warned.append(k.get("run_event")))
+    await hk.run_cleanup_job(wipe_all=True)
+    storage.delete_objects_modified_before.assert_awaited_once()
+    assert warned == ["started", "succeeded"]
+
+
+@pytest.mark.asyncio
+async def test_registering_at_startup_makes_the_row_and_leaves_one_already_there(conn):
+    await hk.note_run("registered")
+    ((sql, args),) = status_writes(conn)
+    assert "INSERT INTO housekeeping_status (id) VALUES (TRUE) ON CONFLICT (id) DO NOTHING" in sql
+    assert args == ()
+
+
+# The default schedule's threshold (*/5: three intervals plus the grace)
+DEFAULT_STALE = 4500
+
+
+def _status_row(succeeded_ago, first_seen_ago=100_000):
+    now = datetime(2026, 6, 1, 12, tzinfo=UTC)
+    return {
+        "first_seen_at": now - timedelta(seconds=first_seen_ago),
+        "last_started_at": now,
+        "last_succeeded_at": None if succeeded_ago is None else now - timedelta(seconds=succeeded_ago),
+        "last_failed_at": None,
+        "last_error_class": None,
+        "now": now,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("row", "age", "stale"),
+    [
+        (_status_row(succeeded_ago=60), 60, False),
+        (_status_row(succeeded_ago=DEFAULT_STALE), DEFAULT_STALE, False),
+        (_status_row(succeeded_ago=DEFAULT_STALE + 1), DEFAULT_STALE + 1, True),
+        # Never succeeded: counted from housekeeping's first start
+        (_status_row(succeeded_ago=None, first_seen_ago=300), 300, False),
+        (_status_row(succeeded_ago=None, first_seen_ago=DEFAULT_STALE + 1), DEFAULT_STALE + 1, True),
+    ],
+)
+async def test_cleanup_status_is_stale_once_the_last_success_is_older_than_the_threshold(
+    conn, schedule, row, age, stale
+):
+    conn.fetchrow_result = row
+    status = await hk.cleanup_status()
+    assert (status["age_seconds"], status["stale"]) == (age, stale)
+    assert status["stale_after_seconds"] == DEFAULT_STALE
+
+
+@pytest.mark.asyncio
+async def test_each_replica_judges_staleness_by_its_own_schedule(conn, monkeypatch):
+    """The threshold isn't stored: a replica on a daily schedule doesn't call a 2-hour-old success stale because
+    another replica runs every five minutes, nor the other way round."""
+    daily = hk.get_settings().model_copy(update={"cleanup_schedule": "0 3 * * *"})
+    monkeypatch.setattr(hk, "get_settings", lambda: daily)
+    conn.fetchrow_result = _status_row(succeeded_ago=2 * 3600)
+    status = await hk.cleanup_status()
+    assert status["stale_after_seconds"] == int((timedelta(days=3) + hk.STALE_GRACE).total_seconds())
+    assert status["stale"] is False
+
+
+@pytest.mark.asyncio
+async def test_cleanup_status_without_a_row_is_an_error(conn):
+    conn.fetchrow_result = None
+    with pytest.raises(LookupError):
+        await hk.cleanup_status()
+
+
+@pytest.mark.asyncio
+async def test_metrics_report_the_age_and_the_threshold(conn, schedule):
+    conn.fetchrow_result = _status_row(succeeded_ago=120)
+    response = await hk.metrics()
+    body = response.body.decode()
+    assert response.status_code == 200
+    assert "nemesis_housekeeping_cleanup_age_seconds 120.0" in body
+    assert "nemesis_housekeeping_cleanup_stale_after_seconds 4500.0" in body
+
+
+@pytest.mark.asyncio
+async def test_metrics_and_status_fail_rather_than_report_old_values_when_the_database_cant_be_read(conn):
+    conn.fail_on = "housekeeping_status"
+    assert (await hk.metrics()).status_code == 503
+    assert (await hk.get_cleanup_status()).status_code == 503

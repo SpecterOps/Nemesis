@@ -2,8 +2,8 @@
 
 from typing import Any
 
-import psycopg
 import structlog
+from common.db import connect as pg_connect
 from common.db import get_postgres_connection_str
 
 logger = structlog.get_logger(__name__)
@@ -39,7 +39,7 @@ class PromptManager:
         """Get a database connection."""
         if not self.is_available():
             raise RuntimeError("PromptManager not initialized or PostgreSQL connection string unavailable")
-        return psycopg.connect(self._postgres_connection_string)
+        return pg_connect(self._postgres_connection_string)
 
     def get_prompt(self, agent_name: str) -> dict[str, Any] | None:
         """Get agent prompt from database.

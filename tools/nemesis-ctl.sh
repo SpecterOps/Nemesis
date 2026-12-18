@@ -239,6 +239,9 @@ source "${SCRIPT_DIR}/lib/dapr_pki.sh"
 EGRESS_PROXY_PASSWORDS=(EGRESS_PROXY_LLM_PASSWORD EGRESS_PROXY_ALERTING_PASSWORD EGRESS_PROXY_TITUS_PASSWORD
   EGRESS_PROXY_SYMBOLS_PASSWORD EGRESS_PROXY_SSO_PASSWORD EGRESS_PROXY_CONNECTORS_PASSWORD
   EGRESS_PROXY_STORAGE_PASSWORD)
+# The database roles' passwords compose puts in a postgresql:// URL (like nemesis_cli/ctl/compose.py DB_URL_PASSWORDS)
+DB_URL_PASSWORDS=(NEMESIS_AGENTS_DB_PASSWORD NEMESIS_HASURA_DB_PASSWORD NEMESIS_LITELLM_DB_PASSWORD
+  NEMESIS_PHOENIX_DB_PASSWORD NEMESIS_DAPR_DB_PASSWORD NEMESIS_EXPORTER_DB_PASSWORD)
 # The bundled SeaweedFS's compose profile: start runs it only for STORAGE_BACKEND=seaweedfs (export_storage_environment);
 # stop and clean always include it, so its containers and volume go whichever backend was used
 STORAGE_SEAWEEDFS=true
@@ -277,7 +280,7 @@ if [ "$ACTION" = "start" ]; then
   [ "$(printf '%s' "$mounted_containers" | tr '[:upper:]' '[:lower:]')" = "true" ] || MOUNTED_CONTAINERS=false
   warn_if_env_file_shared "$ENV_FILE"
   export_url_encoded_credentials "$ENV_FILE" POSTGRES_USER POSTGRES_PASSWORD RABBITMQ_USER RABBITMQ_PASSWORD \
-    "${EGRESS_PROXY_PASSWORDS[@]}" || exit 1
+    "${EGRESS_PROXY_PASSWORDS[@]}" "${DB_URL_PASSWORDS[@]}" || exit 1
   # A self-signed certificate per deployment (none ships with Nemesis); your own server.crt/server.key is kept
   ensure_tls_certificate infra/traefik/certs "$ENV_FILE" || exit 1
   export_tls_certificate_fingerprint infra/traefik/certs

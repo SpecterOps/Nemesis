@@ -3,11 +3,10 @@
 import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager
 
-import asyncpg
 import document_conversion.global_vars as global_vars
 import jpype
 from common.auth.deps import require_sidecar
-from common.db import get_postgres_connection_str, skip_session_reset
+from common.db import create_pool, get_postgres_connection_str, skip_session_reset
 from common.env_hints import warn_unknown_env
 from common.logger import WORKFLOW_CLIENT_LOG_LEVEL, get_logger
 from common.queues import DOCUMENT_CONVERSION_INPUT_TOPIC, DOCUMENT_CONVERSION_PUBSUB
@@ -74,7 +73,7 @@ async def lifespan(app: FastAPI):
         stack.callback(close_tika)
 
         # Initialize database pool
-        global_vars.asyncpg_pool = await asyncpg.create_pool(
+        global_vars.asyncpg_pool = await create_pool(
             postgres_connection_string,
             min_size=max_parallel_workflows,
             max_size=(3 * max_parallel_workflows),

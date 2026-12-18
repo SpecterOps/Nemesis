@@ -1908,7 +1908,7 @@ async def report_storage_at_startup() -> bool:
     except Exception as e:
         logger.exception(
             "The external object store isn't usable: check S3_ENDPOINT, S3_BUCKET (it must already exist), S3_REGION, "
-            "S3_ACCESS_KEY/S3_SECRET_KEY and EGRESS_PROXY_STORAGE_ALLOW",
+            "S3_ACCESS_KEY/S3_SECRET_KEY (or with S3_AUTH=iam the pod's IAM role) and EGRESS_PROXY_STORAGE_ALLOW",
             endpoint=settings.s3_endpoint,
             bucket=settings.s3_bucket,
             error=str(e) or type(e).__name__,

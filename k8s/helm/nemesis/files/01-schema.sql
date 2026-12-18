@@ -1,5 +1,44 @@
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
+-- Hasura refuses to start without pgcrypto, and its role may not create extensions
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+-----------------------
+-- LOGIN ROLES
+-----------------------
+-- Every object below is owned by nemesis, and no service logs in as it: each logs in as its own role, granted only
+-- what its code does (WHO MAY DO WHAT, at the end of this file; docs/database_roles.md has the matrix and the reasons).
+-- The roles have no password here (so they can't log in): 04-api-password.sh sets each from
+-- NEMESIS_<NAME>_DB_PASSWORD. On Amazon RDS common.db_bootstrap creates them first, with rds_iam and no password.
+-- postgres-exporter's and PgBouncer's roles exist only with the bundled server (03-bundled.sh).
+DO $$
+DECLARE
+    r text;
+BEGIN
+    FOREACH r IN ARRAY ARRAY[
+        'nemesis_web', 'nemesis_api', 'nemesis_enrichment', 'nemesis_conversion', 'nemesis_decompiler',
+        'nemesis_housekeeping', 'nemesis_agents', 'nemesis_alerting', 'nemesis_hasura', 'nemesis_litellm',
+        'nemesis_phoenix', 'nemesis_dapr'
+    ] LOOP
+        IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = r) THEN
+            EXECUTE format('CREATE USER %I', r);
+        END IF;
+    END LOOP;
+END
+$$;
+
+-- Only the roles granted CONNECT below reach this database (not LiteLLM's and Phoenix's), and only nemesis creates
+-- objects in it: no role may create a schema, a temporary table or anything in public, and only the roles granted
+-- USAGE at the end of this file may use public.
+REVOKE ALL ON DATABASE enrichment FROM PUBLIC;
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+GRANT CONNECT ON DATABASE enrichment TO nemesis_web, nemesis_api, nemesis_enrichment, nemesis_conversion,
+    nemesis_decompiler, nemesis_housekeeping, nemesis_agents, nemesis_alerting, nemesis_hasura, nemesis_dapr;
+
+-- Hasura's metadata (hdb_catalog), which it fills in itself at its first start: the schema is its role's, so Hasura
+-- needs no right to create anything in the database. nemesis is a member of nemesis_hasura only to make it (on RDS
+-- common.db_bootstrap grants it).
+CREATE SCHEMA IF NOT EXISTS hdb_catalog AUTHORIZATION nemesis_hasura;
 
 -----------------------
 -- PROJECTS
@@ -182,9 +221,9 @@ CREATE TABLE IF NOT EXISTS files_feedback (
 -- Every write an MCP client asks for (docs/mcp.md, "Write tools and approval"), whatever became of it: run at once,
 -- queued for a person to approve or reject, or refused. The caller is copied onto the row (who, with which kind of
 -- credential and its project limit, through which client), with the one project everything the call names is in.
--- Only web-api's MCP server (web_api/mcp/actions.py) reads and writes it, as the owner, with the caller and project
--- filters in its own queries: no other role is granted anything on it (see the end of this file), and it is not
--- tracked in Hasura.
+-- Only web-api's MCP server (web_api/mcp/actions.py) writes it, as nemesis_web, with the caller and project filters in
+-- its own queries; the agents read whether a run's actions were decided, and housekeeping clears old content. No
+-- other role is granted anything on it (WHO MAY DO WHAT, at the end of this file), and it is not tracked in Hasura.
 -- Project data like the rest (the arguments hold what the caller wrote about the project's files): deleted with the
 -- project's raw data, after the triage entries that point at it (findings_triage_history.action_id), and closed with
 -- the project. Its other ids (user, file, finding) are a record, not foreign keys: like the usernames in
@@ -371,7 +410,7 @@ BEGIN
     WHERE finding_id = NEW.finding_id AND (triage_id IS NULL OR triage_id < NEW.id);
     RETURN NULL;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp;
 
 CREATE OR REPLACE TRIGGER findings_triage_history_set_latest
     AFTER INSERT ON findings_triage_history
@@ -383,7 +422,7 @@ BEGIN
     SELECT path INTO NEW.file_path FROM files_enriched WHERE object_id = NEW.object_id;
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp;
 
 CREATE OR REPLACE TRIGGER findings_set_file_path
     BEFORE INSERT OR UPDATE OF object_id ON findings
@@ -394,7 +433,7 @@ BEGIN
     UPDATE findings SET file_path = NEW.path WHERE object_id = NEW.object_id;
     RETURN NULL;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp;
 
 CREATE OR REPLACE TRIGGER files_enriched_propagate_path
     AFTER UPDATE OF path ON files_enriched
@@ -412,7 +451,7 @@ BEGIN
     END IF;
     RETURN NULL;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp;
 
 CREATE OR REPLACE TRIGGER findings_count_insert_delete
     AFTER INSERT OR DELETE ON findings
@@ -446,9 +485,10 @@ $$;
 -- AGENTS
 -----------------------
 -- The agents runtime (projects/agents): agents defined as data, and a record of every run, which is also the queue
--- the runtime's workers claim from. Only the runtime reads and writes these tables, as the owner; housekeeping deletes
--- old rows, and a project's runs and batches with the project. No other role is granted anything on them (see the end
--- of this file) and Hasura does not track them: they hold model input and output of every project.
+-- the runtime's workers claim from. Only the runtime (nemesis_agents) writes these tables; housekeeping deletes old
+-- rows, and a project's runs and batches with the project, and web-api reads the definitions. No other role is granted
+-- anything on them (WHO MAY DO WHAT, at the end of this file) and Hasura does not track them: they hold model input and
+-- output of every project.
 
 -- One agent. Built-in rows are seeded from the runtime's own definitions; on start, a built-in row nobody has edited
 -- (updated_by NULL) takes the current seed, and an edited one is kept.
@@ -730,7 +770,7 @@ BEGIN
     END IF;
     RETURN NULL;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp;
 
 CREATE OR REPLACE TRIGGER yara_rules_ruleset_insert
     AFTER INSERT ON yara_rules REFERENCING NEW TABLE AS new_rules
@@ -746,7 +786,7 @@ CREATE OR REPLACE TRIGGER yara_rules_ruleset_delete
 -- still holds its data. Nothing while there are no seed rules, so a project created before file enrichment first
 -- stored them gets them later. A rule the project already has by that name is kept. Returns how many projects.
 CREATE OR REPLACE FUNCTION seed_yara_rules(p uuid DEFAULT NULL) RETURNS integer
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE
     seeded_count integer;
 BEGIN
@@ -774,7 +814,7 @@ $$;
 
 -- A new project starts with its rule set and a copy of the seed rules
 CREATE OR REPLACE FUNCTION start_project_yara_ruleset() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
     INSERT INTO yara_rulesets (project_id) VALUES (NEW.id) ON CONFLICT (project_id) DO NOTHING;
     PERFORM seed_yara_rules(NEW.id);
@@ -1084,9 +1124,14 @@ CREATE INDEX IF NOT EXISTS idx_workflows_running_start ON workflows(start_time, 
 -----------------------
 -- DAPR State Store
 -----------------------
--- Dapr state store table for workflow state management
+-- The tables of Dapr's PostgreSQL state store (v2, tablePrefix dapr.dapr_, metadataTableName dapr.dapr_metadata):
+-- workflow state. Every sidecar logs in as nemesis_dapr, which owns the schema dapr and the tables and nothing else.
+-- They are made here to get the autovacuum settings below; Dapr's own migrations then add their index and row_id
+-- column. housekeeping reads and deletes the rows of an expunged project's workflows (WHO MAY DO WHAT, at the end of
+-- this file). nemesis is a member of nemesis_dapr only to make them (on RDS common.db_bootstrap grants it).
+CREATE SCHEMA IF NOT EXISTS dapr AUTHORIZATION nemesis_dapr;
 -- This table experiences high churn with frequent inserts and deletes
-CREATE TABLE IF NOT EXISTS dapr_state (
+CREATE TABLE IF NOT EXISTS dapr.dapr_state (
     key TEXT PRIMARY KEY,
     value BYTEA NOT NULL,
     etag UUID NOT NULL DEFAULT gen_random_uuid(),
@@ -1095,23 +1140,22 @@ CREATE TABLE IF NOT EXISTS dapr_state (
     expires_at TIMESTAMP WITH TIME ZONE
 );
 
--- Index for expiration-based queries
-CREATE INDEX IF NOT EXISTS dapr_state_expires_at_idx ON dapr_state(expires_at);
-
 -- Dapr metadata table
-CREATE TABLE IF NOT EXISTS dapr_metadata (
+CREATE TABLE IF NOT EXISTS dapr.dapr_metadata (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
 
 -- Configure aggressive autovacuum for dapr_state due to high insert/delete churn
 -- This prevents table bloat during bursty workloads
-ALTER TABLE dapr_state SET (
+ALTER TABLE dapr.dapr_state SET (
     autovacuum_vacuum_scale_factor = 0.02,      -- Vacuum when 2% of rows change (default: 20%)
     autovacuum_vacuum_cost_delay = 2,            -- Aggressive vacuuming with minimal delay
     autovacuum_vacuum_cost_limit = 2000,         -- Allow more vacuum work per round (default: 200)
     autovacuum_analyze_scale_factor = 0.05       -- Update statistics when 5% of rows change
 );
+ALTER TABLE dapr.dapr_state OWNER TO nemesis_dapr;
+ALTER TABLE dapr.dapr_metadata OWNER TO nemesis_dapr;
 
 
 -----------------------
@@ -1173,13 +1217,6 @@ CREATE TABLE IF NOT EXISTS archive_worker_requests (
     project_id UUID NOT NULL REFERENCES projects(id),
     expires_at TIMESTAMP WITH TIME ZONE NOT NULL
 );
-
-
--- Create phoenix database
-CREATE DATABASE phoenix;
-
--- Create litellm database
-CREATE DATABASE litellm;
 
 
 -----------------------
@@ -1464,7 +1501,7 @@ CREATE INDEX IF NOT EXISTS idx_archive_worker_requests_expires ON archive_worker
 -- waiting for it. An autoscaler polls it (0: the worker may scale to zero). SECURITY DEFINER, so a login granted only
 -- EXECUTE on it can call it and reads nothing else.
 CREATE OR REPLACE FUNCTION public.archive_worker_demand() RETURNS integer
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
     SELECT (
         (SELECT count(*) FROM public.container_processing cp
          WHERE cp.status IN ('submitted', 'processing', 'extracting')
@@ -1904,7 +1941,7 @@ BEGIN
             g.starts_at, g.ends_at, g.retention_access);
     RETURN NULL;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp;
 
 CREATE OR REPLACE TRIGGER record_grant_event
     AFTER INSERT OR DELETE OR UPDATE OF role_id, starts_at, ends_at, retention_access, revoked_at ON auth.grants
@@ -1947,7 +1984,7 @@ CREATE TABLE IF NOT EXISTS auth.project_tools (
 );
 -- Where a project's finding alerts go instead of the deployment's destination: an Apprise URL built by web-api from an
 -- allowed provider (common.project_alerts). Write-only: it holds the provider's credentials, so no API role reads
--- it; web-api writes it and the alerting service reads it, both as the owner.
+-- it; web-api writes it (nemesis_web) and the alerting service reads it through alerting.alert_destination.
 CREATE TABLE IF NOT EXISTS auth.project_alert_destinations (
     project_id UUID NOT NULL PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
     apprise_url TEXT NOT NULL CHECK (length(apprise_url) BETWEEN 1 AND 8192),
@@ -1955,7 +1992,8 @@ CREATE TABLE IF NOT EXISTS auth.project_alert_destinations (
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 -- No alert goes out once a project's data is being deleted: its destination (the provider's credentials) goes then
-CREATE OR REPLACE FUNCTION auth.drop_alert_destination() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION auth.drop_alert_destination() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
     DELETE FROM auth.project_alert_destinations WHERE project_id = NEW.id;
     RETURN NULL;
@@ -1964,7 +2002,7 @@ DROP TRIGGER IF EXISTS drop_alert_destination ON projects;
 CREATE TRIGGER drop_alert_destination AFTER UPDATE OF state ON projects
     FOR EACH ROW WHEN (NEW.state <> 'active') EXECUTE FUNCTION auth.drop_alert_destination();
 -- Which of a project's findings are alerted on (its Tools tab; common.alert_filters.AlertFilters): no row, the
--- defaults. web-api writes it and the alerting service reads it, both as the owner.
+-- defaults. web-api writes it (nemesis_web) and the alerting service reads it through alerting.alert_settings.
 CREATE TABLE IF NOT EXISTS auth.project_alert_settings (
     project_id UUID NOT NULL PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
     minimum_severity INTEGER NOT NULL DEFAULT 4 CHECK (minimum_severity BETWEEN 0 AND 10),
@@ -2138,21 +2176,13 @@ $$;
 -- Without nemesis.user_id (not set, or the transaction that set it has ended) no row is visible: a query that
 -- forgets to say who is asking gets nothing, not everything.
 --
--- The services of the processing pipeline connect as the database owner, which these policies don't apply to.
--- The role has no password here (so it can't log in): 04-api-password.sh sets one from NEMESIS_API_DB_PASSWORD.
-DO $$
-BEGIN
-    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'nemesis_api') THEN
-        CREATE USER nemesis_api;
-    END IF;
-END
-$$;
+-- The other services' roles see every row of the tables they are granted (WHO MAY DO WHAT, at the end of this file).
 
 -- The projects where the caller holds PERMISSION now (any permission when NULL), as an array: the rule of
 -- auth.project_access, within the caller's token limit. SECURITY DEFINER: nemesis_api can't read the auth schema
 -- itself.
 CREATE OR REPLACE FUNCTION auth.current_projects(wanted text DEFAULT NULL) RETURNS uuid[]
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
     -- An unset setting reads as NULL or '' (after a transaction that set it): both mean "not given"
     SELECT COALESCE(array_agg(DISTINCT pa.project_id), '{}')
     FROM auth.project_access pa,
@@ -2167,7 +2197,6 @@ REVOKE ALL ON FUNCTION auth.current_projects(text) FROM PUBLIC;
 GRANT USAGE ON SCHEMA auth TO nemesis_api;
 GRANT EXECUTE ON FUNCTION auth.current_projects(text) TO nemesis_api;
 
-GRANT CONNECT ON DATABASE enrichment TO nemesis_api;
 GRANT USAGE ON SCHEMA public, chromium, dpapi TO nemesis_api;
 
 -- Every table of project data, with the tool permission that reads it: a row is visible (and, where web-api writes
@@ -2241,9 +2270,6 @@ CREATE INDEX IF NOT EXISTS idx_transforms_transform_object_id ON transforms (tra
 -- can be added (the MCP server's tag_file adds the names it tags a file with, as the web interface does)
 GRANT SELECT, INSERT ON file_tags TO nemesis_api;
 
--- Sequences of the tables above (INSERT needs them)
-GRANT USAGE ON ALL SEQUENCES IN SCHEMA public, chromium, dpapi TO nemesis_api;
-
 
 -----------------------
 -- PROJECT DATA: every row names its project, and a closed project takes no more
@@ -2268,6 +2294,18 @@ CREATE TABLE IF NOT EXISTS project_expunge_runs (
     PRIMARY KEY (project_id, stage)
 );
 
+-- Housekeeping's cleanup runs, in one row: when the last one started, succeeded and failed (the kind of error only).
+-- Housekeeping makes the row at startup, so a cleanup that never succeeds goes stale too. Its /metrics and
+-- /cleanup-status read it, each replica judging staleness by its own CLEANUP_SCHEDULE.
+CREATE TABLE IF NOT EXISTS housekeeping_status (
+    id BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (id),
+    first_seen_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_started_at TIMESTAMP WITH TIME ZONE,
+    last_succeeded_at TIMESTAMP WITH TIME ZONE,
+    last_failed_at TIMESTAMP WITH TIME ZONE,
+    last_error_class TEXT
+);
+
 -- The key each project's stored objects are encrypted with (S3 SSE-C, AES-256), wrapped with a key derived from
 -- NEMESIS_SECRETS_KEY (common/object_keys.py); only web-api unwraps it. Created with the project's first upload.
 -- Deleting the row is what makes the project's objects unreadable, wherever a copy of them is kept (crypto-erasure):
@@ -2285,14 +2323,14 @@ BEGIN
     NEW.project_id := (SELECT fe.project_id FROM files_enriched fe WHERE fe.object_id = NEW.object_id);
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp;
 
 CREATE OR REPLACE FUNCTION set_project_from_finding() RETURNS trigger AS $$
 BEGIN
     NEW.project_id := (SELECT f.project_id FROM findings f WHERE f.finding_id = NEW.finding_id);
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp;
 
 -- The fence: once housekeeping has claimed a project (projects.state is no longer 'active'), nothing can add or
 -- change its data, so work that was still running can't put back what was deleted. A project that has only ended
@@ -2373,23 +2411,14 @@ $$;
 -- projects whose alerts may go out now (alerting.alerts_on). Feedback and LLM triage entries of a project whose
 -- alerts are off are marked handled and never handed over; those of a closed project are left for its deletion.
 -- 'alerts' is common.workspaces.ALERTS (projects/alerting/tests/test_alerting_schema.py checks it).
--- The role has no password here (so it can't log in): 04-api-password.sh sets one from NEMESIS_ALERTING_DB_PASSWORD.
-DO $$
-BEGIN
-    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'nemesis_alerting') THEN
-        CREATE USER nemesis_alerting;
-    END IF;
-END
-$$;
 CREATE SCHEMA IF NOT EXISTS alerting;
 REVOKE ALL ON SCHEMA alerting FROM PUBLIC;
-GRANT CONNECT ON DATABASE enrichment TO nemesis_alerting;
 GRANT USAGE ON SCHEMA alerting TO nemesis_alerting;
 
 -- Whether alerts may go out for project P: switched on for the deployment and in the project, and the project still
 -- holds its data (the rule of common.auth.access.switched_on)
 CREATE OR REPLACE FUNCTION alerting.alerts_on(p uuid) RETURNS boolean
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
     SELECT COALESCE((SELECT ts.enabled FROM auth.tool_settings ts WHERE ts.tool = 'alerts'), FALSE)
        AND COALESCE((SELECT pt.enabled FROM auth.project_tools pt WHERE pt.project_id = p AND pt.tool = 'alerts'), FALSE)
        AND COALESCE((SELECT pr.state = 'active' FROM projects pr WHERE pr.id = p), FALSE)
@@ -2397,19 +2426,19 @@ $$;
 
 -- The name of project P, for an alert's text; NULL unless its alerts may go out
 CREATE OR REPLACE FUNCTION alerting.project_name(p uuid) RETURNS text
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
     SELECT pr.name FROM projects pr WHERE pr.id = p AND alerting.alerts_on(p)
 $$;
 
 -- The Apprise URL project P's finding alerts go to instead of the deployment's destination; NULL when it has none
 CREATE OR REPLACE FUNCTION alerting.alert_destination(p uuid) RETURNS text
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
     SELECT d.apprise_url FROM auth.project_alert_destinations d WHERE d.project_id = p
 $$;
 
 -- The Apprise URL the deployment's alerts of PURPOSE ('alerts' or 'feedback') go to; NULL when none is set
 CREATE OR REPLACE FUNCTION alerting.deployment_destination(purpose text) RETURNS text
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
     SELECT d.apprise_url FROM auth.deployment_alert_destinations d WHERE d.purpose = deployment_destination.purpose
 $$;
 
@@ -2417,7 +2446,7 @@ $$;
 CREATE OR REPLACE FUNCTION alerting.alert_settings(p uuid)
 RETURNS TABLE (minimum_severity integer, category_excluded text[], category_included text[],
                file_path_excluded_regex text[], file_path_included_regex text[], llm_triage_values_to_alert text[])
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
     SELECT s.minimum_severity, s.category_excluded, s.category_included, s.file_path_excluded_regex,
            s.file_path_included_regex, s.llm_triage_values_to_alert
     FROM auth.project_alert_settings s WHERE s.project_id = p
@@ -2427,7 +2456,7 @@ $$;
 CREATE OR REPLACE FUNCTION alerting.pending_feedback(max_rows integer)
 RETURNS TABLE (object_id uuid, project_id uuid, username text, missing_parser boolean, missing_file_viewer boolean,
                sensitive_info_not_detected boolean)
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
 #variable_conflict use_column
 BEGIN
     UPDATE files_feedback ff SET alert_sent = true
@@ -2446,7 +2475,7 @@ $$;
 
 -- Marks the feedback on file OBJECT alerted on; false when there was none pending
 CREATE OR REPLACE FUNCTION alerting.mark_feedback_sent(object uuid) RETURNS boolean
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
     UPDATE files_feedback ff SET alert_sent = true
     WHERE ff.object_id = object AND ff.alert_sent = false AND alerting.alerts_on(ff.project_id);
@@ -2459,7 +2488,7 @@ $$;
 CREATE OR REPLACE FUNCTION alerting.claim_triaged_findings(max_rows integer)
 RETURNS TABLE (triage_id bigint, finding_id bigint, value text, confidence real, finding_name text,
                object_id uuid, category text, severity integer, origin_name text, file_path text, project_id uuid)
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
 #variable_conflict use_column
 BEGIN
     RETURN QUERY
@@ -2486,7 +2515,7 @@ $$;
 CREATE OR REPLACE FUNCTION alerting.untriaged_finding(fid bigint)
 RETURNS TABLE (finding_id bigint, finding_name text, category text, severity integer, origin_name text,
                raw_data jsonb, object_id uuid, file_path text, project_id uuid)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
     SELECT f.finding_id, f.finding_name::text, f.category::text, f.severity, f.origin_name::text,
            CASE WHEN jsonb_typeof(f.raw_data -> 'match') = 'object' THEN
                jsonb_build_object('match', jsonb_strip_nulls(jsonb_build_object(
@@ -2514,28 +2543,202 @@ GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA alerting TO nemesis_alerting;
 
 
 -----------------------
--- MCP ACTIONS AND AGENTS: THE OWNER ONLY
+-- WHO MAY DO WHAT
 -----------------------
--- mcp_actions (above) is read and written by web-api's MCP server as the owner, which row-level security does not
--- apply to. Row-level security is on with no policy, and every other role loses whatever it was given, so a role
--- that is ever granted the table by mistake still reads no row. Last in this file, after the grants on every
--- sequence above.
-ALTER TABLE mcp_actions ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON mcp_actions FROM PUBLIC, nemesis_api, nemesis_alerting;
-REVOKE ALL ON SEQUENCE mcp_actions_id_seq FROM PUBLIC, nemesis_api, nemesis_alerting;
+-- Each service's login role is granted what its code does, and nothing else: docs/database_roles.md has the matrix
+-- and the reason for each grant, and libs/common/tests/test_database_roles_postgres.py fails when the two differ.
+-- Every table, view, sequence and function is nemesis's; no runtime role owns, creates or alters anything here but
+-- nemesis_dapr (the dapr schema) and nemesis_hasura (hdb_catalog). Triggers that change other tables run as their
+-- owner (SECURITY DEFINER), so a role writing a table needs no rights on what its triggers keep in step.
+-- Last in this file: it names every table above.
 
--- The agents' tables (AGENTS, above) the same way: the runtime and housekeeping use them as the owner. They hold model
--- input and output of every project, so the API's role may not read them.
-ALTER TABLE agent_definitions ENABLE ROW LEVEL SECURITY;
-ALTER TABLE agent_runs ENABLE ROW LEVEL SECURITY;
-ALTER TABLE agent_batches ENABLE ROW LEVEL SECURITY;
-ALTER TABLE agent_spend ENABLE ROW LEVEL SECURITY;
-ALTER TABLE agent_global_pause ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON agent_definitions, agent_runs, agent_batches, agent_spend, agent_global_pause
-    FROM PUBLIC, nemesis_api, nemesis_alerting;
-REVOKE ALL ON SEQUENCE agent_spend_id_seq FROM PUBLIC, nemesis_api, nemesis_alerting;
+GRANT USAGE ON SCHEMA public TO nemesis_web, nemesis_enrichment, nemesis_conversion, nemesis_decompiler,
+    nemesis_housekeeping, nemesis_agents, nemesis_hasura;
+GRANT USAGE ON SCHEMA auth TO nemesis_web, nemesis_enrichment, nemesis_agents, nemesis_hasura;
+GRANT USAGE ON SCHEMA chromium, dpapi TO nemesis_enrichment, nemesis_housekeeping, nemesis_hasura;
+GRANT USAGE ON SCHEMA dapr TO nemesis_housekeeping;
+-- housekeeping: an expunged project's workflow state
+GRANT SELECT, DELETE ON dapr.dapr_state TO nemesis_housekeeping;
 
--- archive_worker_requests (interactive archive reads waiting for the archive worker) the same way: web-api and
--- file-enrichment write it through their owner connections; no user reads it.
-ALTER TABLE archive_worker_requests ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON archive_worker_requests FROM PUBLIC, nemesis_api, nemesis_alerting;
+-- web-api outside a request (nemesis_web): accounts, sign-in, grants, projects and their settings, the MCP actions,
+-- the imports it reports and releases object keys for, its requests to the archive worker, the object keys, and the
+-- deletion of every workflow row in a full wipe
+GRANT SELECT, INSERT, UPDATE ON projects, mcp_actions TO nemesis_web;
+GRANT SELECT ON project_lifecycle, project_expunge_runs, agent_definitions, container_processing TO nemesis_web;
+GRANT SELECT, INSERT, DELETE ON archive_worker_requests TO nemesis_web;
+GRANT SELECT, INSERT ON project_keys TO nemesis_web;
+GRANT DELETE ON workflows TO nemesis_web;
+GRANT SELECT, INSERT, UPDATE, DELETE ON auth.users, auth.roles, auth.grants, auth.groups, auth.cli_codes,
+    auth.project_alert_destinations, auth.deployment_alert_destinations, auth.connectors, auth.user_connections
+    TO nemesis_web;
+GRANT SELECT, INSERT, UPDATE ON auth.api_tokens, auth.cli_logins, auth.tool_settings, auth.project_tools,
+    auth.project_alert_settings TO nemesis_web;
+GRANT SELECT, INSERT, UPDATE, DELETE ON auth.login_failures TO nemesis_web;
+GRANT SELECT, INSERT, DELETE ON auth.role_permissions, auth.group_members, auth.sessions, auth.delegated_tokens,
+    auth.cli_access_tokens, auth.oidc_logins, auth.sso_codes, auth.operations_passes, auth.connector_logins
+    TO nemesis_web;
+GRANT SELECT ON auth.grant_events, auth.project_access, auth.effective_grants, auth.effective_system_grants,
+    auth.user_permissions TO nemesis_web;
+
+-- file-enrichment (nemesis_enrichment): the pipeline's results, the imports of archives and disk images it runs and
+-- its listing requests to the archive worker, the file-linking tables, workflow tracking, YARA rule sets, Chromium
+-- and DPAPI data
+GRANT SELECT, INSERT, UPDATE ON container_processing TO nemesis_enrichment;
+GRANT SELECT, INSERT, DELETE ON archive_worker_requests TO nemesis_enrichment;
+GRANT SELECT, INSERT, UPDATE ON files, files_enriched, enrichments, findings, workflows, file_listings,
+    file_linkings, chromium.history, chromium.downloads, chromium.state_keys, chromium.chrome_keys, chromium.logins,
+    chromium.cookies, dpapi.masterkeys, dpapi.domain_backup_keys TO nemesis_enrichment;
+GRANT SELECT, INSERT, UPDATE, DELETE ON transforms, yara_seed_rules TO nemesis_enrichment;
+GRANT SELECT, INSERT, DELETE ON plaintext_content TO nemesis_enrichment;
+GRANT SELECT, INSERT ON dpapi.system_credentials TO nemesis_enrichment;
+GRANT SELECT, UPDATE ON yara_rules, yara_rulesets TO nemesis_enrichment;
+GRANT SELECT ON projects, auth.tool_settings, auth.project_tools TO nemesis_enrichment;
+
+-- document-conversion (nemesis_conversion): the transforms it makes and its workflows
+GRANT SELECT ON files_enriched, projects TO nemesis_conversion;
+-- (ON CONFLICT names columns: reading them is part of an insert that skips duplicates)
+GRANT INSERT, SELECT (object_id, transform_object_id) ON transforms TO nemesis_conversion;
+GRANT SELECT, INSERT, UPDATE ON workflows TO nemesis_conversion;
+
+-- decompiler-service (nemesis_decompiler): its symbol stores, and the progress of the transforms it makes
+GRANT SELECT, INSERT, UPDATE ON symbol_stores TO nemesis_decompiler;
+GRANT SELECT ON files_enriched, enrichments, projects TO nemesis_decompiler;
+GRANT SELECT, UPDATE ON transforms TO nemesis_decompiler;
+
+-- housekeeping (nemesis_housekeeping): deletes the data of expired and expunged projects (each table of project
+-- data, which it also vacuums: MAINTAIN) and their workflows' state, claims projects for expunging, and trims the
+-- agents' and MCP actions' old rows. No DDL.
+GRANT SELECT, UPDATE ON projects TO nemesis_housekeeping;
+GRANT SELECT ON project_lifecycle, agent_definitions TO nemesis_housekeeping;
+GRANT SELECT, INSERT, UPDATE ON project_expunge_runs TO nemesis_housekeeping;
+GRANT SELECT, INSERT, UPDATE ON housekeeping_status TO nemesis_housekeeping;
+GRANT SELECT, DELETE, MAINTAIN ON agent_runs, agent_batches, findings, findings_triage_history, mcp_actions,
+    yara_rules, enrichments, plaintext_content, files_feedback, files_view_history, workflows, container_processing,
+    archive_worker_requests, chromium.history, chromium.downloads, chromium.logins, chromium.cookies, chromium.chrome_keys,
+    chromium.state_keys, dpapi.masterkeys, dpapi.domain_backup_keys, dpapi.system_credentials, file_listings,
+    file_linkings, transforms, files_enriched, files TO nemesis_housekeeping;
+GRANT UPDATE ON mcp_actions TO nemesis_housekeeping;
+GRANT SELECT, DELETE ON project_keys, agent_spend TO nemesis_housekeeping;
+
+-- agents (nemesis_agents): the agents runtime's tables, what its runs read and write (files, findings, triage,
+-- transforms), and the accounts and grants a request or a run is authenticated and checked with
+GRANT SELECT, INSERT, UPDATE, DELETE ON agent_definitions, transforms TO nemesis_agents;
+GRANT SELECT, INSERT, UPDATE ON agent_runs, agent_batches, agent_global_pause, agent_prompts TO nemesis_agents;
+GRANT SELECT, INSERT ON agent_spend, findings, findings_triage_history TO nemesis_agents;
+GRANT SELECT ON files, files_enriched, projects, mcp_actions TO nemesis_agents;
+GRANT SELECT, UPDATE ON auth.api_tokens, auth.cli_logins TO nemesis_agents;
+GRANT SELECT ON auth.users, auth.roles, auth.sessions, auth.delegated_tokens, auth.cli_access_tokens,
+    auth.tool_settings, auth.project_tools, auth.project_access, auth.effective_system_grants, auth.user_permissions
+    TO nemesis_agents;
+
+-- Hasura (nemesis_hasura): the tables infra/hasura/metadata tracks, read; written only in the columns its insert
+-- and update permissions name (its role `user` is the only one any client uses)
+GRANT SELECT ON document_search_results, container_processing, workflows, enrichments, files, file_tags,
+    files_enriched, files_feedback, files_view_history, findings, findings_triage_history, plaintext_content,
+    transforms, yara_rules, agent_prompts, symbol_stores, file_linkings, file_listings, chromium.history,
+    chromium.downloads, chromium.logins, chromium.cookies, chromium.state_keys, chromium.chrome_keys,
+    dpapi.masterkeys, dpapi.system_credentials, dpapi.domain_backup_keys, projects, auth.project_access,
+    auth.user_permissions TO nemesis_hasura;
+GRANT INSERT (tag_name) ON file_tags TO nemesis_hasura;
+GRANT UPDATE (file_tags) ON files_enriched TO nemesis_hasura;
+GRANT INSERT (comments, missing_file_viewer, missing_parser, object_id, sensitive_info_not_detected, automated,
+    username), UPDATE (comments, missing_file_viewer, missing_parser, sensitive_info_not_detected, automated, username)
+    ON files_feedback TO nemesis_hasura;
+GRANT INSERT (object_id, automated, username) ON files_view_history TO nemesis_hasura;
+GRANT INSERT (finding_id, value, automated, username) ON findings_triage_history TO nemesis_hasura;
+GRANT INSERT (content, enabled, name, project_id, source), UPDATE (content, enabled, updated_at) ON yara_rules
+    TO nemesis_hasura;
+GRANT INSERT (description, enabled, name, prompt), UPDATE (description, prompt, updated_at) ON agent_prompts
+    TO nemesis_hasura;
+GRANT INSERT (auth_secret, auth_type, enabled, name, priority, url),
+    UPDATE (auth_secret, auth_type, enabled, priority, url), DELETE ON symbol_stores TO nemesis_hasura;
+GRANT DELETE ON file_linkings TO nemesis_hasura;
+
+-- A sequence is used by whoever may insert into its table
+DO $$
+DECLARE
+    r record;
+BEGIN
+    FOR r IN
+        SELECT DISTINCT g.grantee, seq.oid::regclass AS seq
+        FROM information_schema.role_table_grants g
+        JOIN pg_catalog.pg_class t ON t.oid = format('%I.%I', g.table_schema, g.table_name)::regclass
+        JOIN pg_catalog.pg_depend d ON d.refobjid = t.oid AND d.classid = 'pg_class'::regclass AND d.deptype IN ('a', 'i')
+        JOIN pg_catalog.pg_class seq ON seq.oid = d.objid AND seq.relkind = 'S'
+        WHERE g.privilege_type = 'INSERT' AND g.grantee LIKE 'nemesis\_%'
+    LOOP
+        EXECUTE format('GRANT USAGE ON SEQUENCE %s TO %I', r.seq, r.grantee);
+    END LOOP;
+    -- Column-level INSERT (Hasura's) counts too
+    FOR r IN
+        SELECT DISTINCT g.grantee, seq.oid::regclass AS seq
+        FROM information_schema.column_privileges g
+        JOIN pg_catalog.pg_class t ON t.oid = format('%I.%I', g.table_schema, g.table_name)::regclass
+        JOIN pg_catalog.pg_depend d ON d.refobjid = t.oid AND d.classid = 'pg_class'::regclass AND d.deptype IN ('a', 'i')
+        JOIN pg_catalog.pg_class seq ON seq.oid = d.objid AND seq.relkind = 'S'
+        WHERE g.privilege_type = 'INSERT' AND g.grantee LIKE 'nemesis\_%'
+    LOOP
+        EXECUTE format('GRANT USAGE ON SEQUENCE %s TO %I', r.seq, r.grantee);
+    END LOOP;
+END
+$$;
+
+-- Row-level security: the services see every row of the tables they are granted (one policy per table, naming
+-- exactly those roles; nemesis_api keeps its own policies above). A role granted nothing on a table sees no row of it
+-- even if it is ever given one by mistake: only the roles named here are in its policy.
+DO $$
+DECLARE
+    t regclass;
+    roles text;
+BEGIN
+    FOR t, roles IN SELECT * FROM (VALUES
+        ('projects'::regclass, 'nemesis_web, nemesis_enrichment, nemesis_conversion, nemesis_decompiler, '
+                               'nemesis_housekeeping, nemesis_agents, nemesis_hasura'),
+        ('files'::regclass, 'nemesis_enrichment, nemesis_housekeeping, nemesis_agents, nemesis_hasura'),
+        ('files_enriched'::regclass, 'nemesis_enrichment, nemesis_conversion, nemesis_decompiler, '
+                                     'nemesis_housekeeping, nemesis_agents, nemesis_hasura'),
+        ('container_processing'::regclass, 'nemesis_web, nemesis_enrichment, nemesis_housekeeping, nemesis_hasura'),
+        ('archive_worker_requests'::regclass, 'nemesis_web, nemesis_enrichment, nemesis_housekeeping'),
+        ('workflows'::regclass, 'nemesis_web, nemesis_enrichment, nemesis_conversion, nemesis_housekeeping, '
+                                'nemesis_hasura'),
+        ('file_listings'::regclass, 'nemesis_enrichment, nemesis_housekeeping, nemesis_hasura'),
+        ('file_linkings'::regclass, 'nemesis_enrichment, nemesis_housekeeping, nemesis_hasura'),
+        ('files_view_history'::regclass, 'nemesis_housekeeping, nemesis_hasura'),
+        ('files_feedback'::regclass, 'nemesis_housekeeping, nemesis_hasura'),
+        ('enrichments'::regclass, 'nemesis_enrichment, nemesis_decompiler, nemesis_housekeeping, nemesis_hasura'),
+        ('transforms'::regclass, 'nemesis_enrichment, nemesis_conversion, nemesis_decompiler, nemesis_housekeeping, '
+                                 'nemesis_agents, nemesis_hasura'),
+        ('plaintext_content'::regclass, 'nemesis_enrichment, nemesis_housekeeping, nemesis_hasura'),
+        ('findings'::regclass, 'nemesis_enrichment, nemesis_housekeeping, nemesis_agents, nemesis_hasura'),
+        ('findings_triage_history'::regclass, 'nemesis_housekeeping, nemesis_agents, nemesis_hasura'),
+        ('yara_rules'::regclass, 'nemesis_enrichment, nemesis_housekeeping, nemesis_hasura'),
+        ('chromium.history'::regclass, 'nemesis_enrichment, nemesis_housekeeping, nemesis_hasura'),
+        ('chromium.downloads'::regclass, 'nemesis_enrichment, nemesis_housekeeping, nemesis_hasura'),
+        ('chromium.logins'::regclass, 'nemesis_enrichment, nemesis_housekeeping, nemesis_hasura'),
+        ('chromium.cookies'::regclass, 'nemesis_enrichment, nemesis_housekeeping, nemesis_hasura'),
+        ('chromium.state_keys'::regclass, 'nemesis_enrichment, nemesis_housekeeping, nemesis_hasura'),
+        ('chromium.chrome_keys'::regclass, 'nemesis_enrichment, nemesis_housekeeping, nemesis_hasura'),
+        ('dpapi.masterkeys'::regclass, 'nemesis_enrichment, nemesis_housekeeping, nemesis_hasura'),
+        ('dpapi.domain_backup_keys'::regclass, 'nemesis_enrichment, nemesis_housekeeping, nemesis_hasura'),
+        ('dpapi.system_credentials'::regclass, 'nemesis_enrichment, nemesis_housekeeping, nemesis_hasura'),
+        ('mcp_actions'::regclass, 'nemesis_web, nemesis_housekeeping, nemesis_agents'),
+        ('agent_definitions'::regclass, 'nemesis_web, nemesis_housekeeping, nemesis_agents'),
+        ('agent_runs'::regclass, 'nemesis_housekeeping, nemesis_agents'),
+        ('agent_batches'::regclass, 'nemesis_housekeeping, nemesis_agents'),
+        ('agent_spend'::regclass, 'nemesis_housekeeping, nemesis_agents'),
+        ('agent_global_pause'::regclass, 'nemesis_agents')
+    ) AS rules
+    LOOP
+        EXECUTE format('ALTER TABLE %s ENABLE ROW LEVEL SECURITY', t);
+        EXECUTE format('DROP POLICY IF EXISTS service_access ON %s', t);
+        EXECUTE format('CREATE POLICY service_access ON %s FOR ALL TO %s USING (true) WITH CHECK (true)', t, roles);
+    END LOOP;
+END
+$$;
+
+-- The functions that run as their owner (SECURITY DEFINER) are called by the roles named here only. Trigger functions
+-- are left out: a trigger runs its function whoever fired it, and nobody can call one directly.
+-- (archive_worker_demand() is called by no service: on Kubernetes KEDA's own login, nemesis_keda, is granted it)
+REVOKE ALL ON FUNCTION seed_yara_rules(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION seed_yara_rules(uuid) TO nemesis_enrichment;
+GRANT EXECUTE ON FUNCTION auth.current_projects(text) TO nemesis_web, nemesis_agents;

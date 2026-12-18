@@ -157,6 +157,9 @@ class StorageSettings(ServiceSettings):
     s3_region: str = "us-east-1"  # the signing region (AWS: the bucket's region)
     s3_bucket: str = "files"
     s3_proxy_url: str = ""  # http://user:password@host:port, or empty for a direct connection
+    # static: the service's own keys below. iam (Kubernetes on EKS): no keys; the pod's IAM role (IRSA web identity,
+    # common.aws_auth) signs the requests
+    s3_auth: Literal["static", "iam"] = "static"
     # This service's own keys (the bundled store gives each service an identity with only the access it needs)
     s3_access_key: str = ""
     s3_secret_key: str = Field(default="", repr=False)
@@ -182,6 +185,11 @@ class StorageSettings(ServiceSettings):
                 raise ValueError("must be empty or an http:// proxy URL")
             url.port  # noqa: B018
         return value
+
+    @field_validator("s3_auth", mode="before")
+    @classmethod
+    def _auth(cls, value: object) -> object:
+        return value.strip().lower() if isinstance(value, str) else value
 
     @field_validator("s3_region", "s3_bucket")
     @classmethod
@@ -246,6 +254,11 @@ CONTAINER_ONLY: dict[str, str] = {
             "RABBITMQ_PASSWORD",
             "RABBITMQ_CONNECTION_STRING",
         ),
-        "secret or connection setting read from Dapr's secret store",
+        "secret or connection setting read from Dapr's secret store (with POSTGRES_AUTH=rds-iam: by common.db_auth)",
     ),  # fmt: skip
+    "POSTGRES_AUTH": "how the services log in to PostgreSQL, read by common.db_auth (Kubernetes with RDS only)",
+    **dict.fromkeys(
+        ("AWS_REGION", "AWS_ROLE_ARN", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_STS_REGIONAL_ENDPOINTS"),
+        "the pod's AWS web identity (IRSA), read by common.aws_auth and botocore",
+    ),
 }

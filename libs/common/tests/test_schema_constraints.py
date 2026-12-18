@@ -206,15 +206,23 @@ def test_mcp_actions_statuses_policies_and_caller_kinds_are_checked():
     )
 
 
-def test_mcp_actions_has_row_level_security_no_policy_and_no_grant_but_the_owners():
-    assert "ALTER TABLE mcp_actions ENABLE ROW LEVEL SECURITY;" in SCHEMA
-    assert not re.search(r"CREATE POLICY \w+ ON mcp_actions\b", SCHEMA)
-    assert not re.search(r"GRANT [^;]*\bON (TABLE )?mcp_actions\b", SCHEMA)
-    revoke = "REVOKE ALL ON mcp_actions FROM PUBLIC, nemesis_api, nemesis_alerting;"
-    revoke_sequence = "REVOKE ALL ON SEQUENCE mcp_actions_id_seq FROM PUBLIC, nemesis_api, nemesis_alerting;"
-    # after every blanket grant (ALL TABLES / ALL SEQUENCES) that could have reached it
-    last_grant = max(m.start() for m in re.finditer(r"GRANT [^;]* ON ALL (TABLES|SEQUENCES) IN SCHEMA", SCHEMA))
-    assert SCHEMA.index(revoke) > last_grant and SCHEMA.index(revoke_sequence) > last_grant
+def service_policies() -> dict[str, set[str]]:
+    """{table: the roles of its service_access policy (every row)}, from WHO MAY DO WHAT."""
+    section = SCHEMA.split("-- WHO MAY DO WHAT", 1)[1]
+    found: dict[str, set[str]] = {}
+    for table, roles in re.findall(r"\('([a-z_.]+)'::regclass, ((?:'[a-z_, ]+'\s*)+)\)", section):
+        found[table] = {r.strip() for r in "".join(re.findall(r"'([^']*)'", roles)).split(",")}
+    return found
+
+
+def test_mcp_actions_is_seen_by_the_services_that_use_it_and_never_through_the_api_role():
+    """web-api outside a request (its MCP server), housekeeping and the agents service; not nemesis_api."""
+    assert service_policies()["mcp_actions"] == {"nemesis_web", "nemesis_housekeeping", "nemesis_agents"}
+    assert not re.search(r"CREATE POLICY \w+ ON mcp_actions\b", SCHEMA)  # only the service_access loop
+    grants = re.findall(r"GRANT [^;]*\bON [^;]*\bmcp_actions\b[^;]* TO ([^;]*);", SCHEMA)
+    assert {r.strip() for g in grants for r in g.split(",")} == {
+        "nemesis_web", "nemesis_housekeeping", "nemesis_agents"
+    }  # fmt: skip
 
 
 def test_a_triage_entry_points_at_the_mcp_action_that_wrote_it():
@@ -227,11 +235,9 @@ def test_a_triage_entry_points_at_the_mcp_action_that_wrote_it():
 def test_the_alerting_role_is_granted_only_its_functions():
     """nemesis_alerting (the alerting service) reads and writes through the alerting schema's functions only."""
     grants = re.findall(r"GRANT ([^;]*) TO nemesis_alerting;", SCHEMA)
-    assert grants == [
-        "CONNECT ON DATABASE enrichment",
-        "USAGE ON SCHEMA alerting",
-        "EXECUTE ON ALL FUNCTIONS IN SCHEMA alerting",
-    ]
+    assert grants == ["USAGE ON SCHEMA alerting", "EXECUTE ON ALL FUNCTIONS IN SCHEMA alerting"]
+    mentioned = re.findall(r"GRANT ([^;]*?) TO ([^;]*\bnemesis_alerting\b[^;]*);", SCHEMA)
+    assert [what for what, _ in mentioned] == ["CONNECT ON DATABASE enrichment", *grants]
     assert "REVOKE ALL ON ALL FUNCTIONS IN SCHEMA alerting FROM PUBLIC;" in SCHEMA
     functions = re.findall(
         r"CREATE OR REPLACE FUNCTION alerting\.\w+\([^)]*\)[^$]*?SECURITY DEFINER SET search_path", SCHEMA
@@ -244,9 +250,12 @@ def test_nemesis_api_may_add_tag_names():
 
 
 def test_no_role_reads_every_project():
-    """The chatbot reads as its caller (nemesis_api); no read-all policy or role of its own comes back."""
+    """The chatbot reads as its caller (nemesis_api); no read-all policy or role of its own comes back. The services'
+    own roles see every row of what they are granted (service_access), and nemesis_api is not one of them."""
     assert "chatbot_readonly" not in SCHEMA and "chatbot_read_all" not in SCHEMA
-    assert not re.search(r"USING \(true\)", SCHEMA)
+    read_all = re.findall(r"CREATE POLICY (\w+) ON [^;]*USING \(true\)", SCHEMA)
+    assert read_all == ["service_access"]
+    assert all("nemesis_api" not in roles for roles in service_policies().values())
 
 
 # --- the agents' tables: the owner only ------------------------------------------------------------------------------
@@ -308,18 +317,16 @@ def test_an_action_points_at_its_run_and_outlives_it():
     assert "content_expired_at" in table_columns("mcp_actions")
 
 
-def test_the_agent_tables_have_row_level_security_no_policy_and_no_grant_but_the_owners():
-    last_grant = max(m.start() for m in re.finditer(r"GRANT [^;]* ON ALL (TABLES|SEQUENCES) IN SCHEMA", SCHEMA))
+def test_the_agent_tables_are_the_runtimes_and_housekeepings_only():
+    """They hold model input and output of every project: the agents service and housekeeping (web-api reads which
+    accounts the definitions name), never nemesis_api."""
+    policies = service_policies()
     for table in AGENT_TABLES:
-        assert f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;" in SCHEMA
         assert not re.search(rf"CREATE POLICY \w+ ON {table}\b", SCHEMA)
-        assert not re.search(rf"GRANT [^;]*\bON (TABLE )?[^;]*\b{table}\b", SCHEMA), table
-    revoke = (
-        "REVOKE ALL ON agent_definitions, agent_runs, agent_batches, agent_spend, agent_global_pause\n"
-        "    FROM PUBLIC, nemesis_api, nemesis_alerting;"
-    )
-    revoke_sequence = "REVOKE ALL ON SEQUENCE agent_spend_id_seq FROM PUBLIC, nemesis_api, nemesis_alerting;"
-    assert SCHEMA.index(revoke) > last_grant and SCHEMA.index(revoke_sequence) > last_grant
+        assert "nemesis_agents" in policies[table], table
+        grants = re.findall(rf"GRANT [^;]*\bON [^;]*\b{table}\b[^;]* TO ([^;]*);", SCHEMA)
+        roles = {r.strip() for g in grants for r in g.split(",")}
+        assert roles == policies[table] and "nemesis_api" not in roles, table
 
 
 def test_the_global_agent_pause_is_one_row():

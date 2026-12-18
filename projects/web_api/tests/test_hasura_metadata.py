@@ -258,23 +258,30 @@ def test_tables_the_database_filters_by_project_are_filtered_here_too_with_the_s
 
 
 def test_every_project_data_table_is_filtered_by_the_database():
-    """Every table the data registry calls project data has a row-level security rule, or is the owner's only:
-    row-level security on with no policy, and nothing granted to the API's roles (mcp_actions, read by web-api's
-    owner connection after its own checks; the agents' runs and batches, read by the agents service the same way;
-    archive_worker_requests, written by web-api's and file-enrichment's owner connections)."""
+    """Every table the data registry calls project data has a row-level security rule, or is the services' only:
+    row-level security on, a policy only for the services' own roles, and nothing granted to the API's roles
+    (mcp_actions, read by web-api's own role after its own checks; the agents' runs and batches, read by the agents
+    service the same way; archive_worker_requests, written by web-api and file-enrichment)."""
     from common.data_registry import project_tables
 
     rules = database_rules()
     sql = SCHEMA.read_text()
-    # The tables a REVOKE takes from the API's roles: "REVOKE ALL ON a, b\n    FROM PUBLIC, nemesis_api, ..."
-    revoked = {
-        name.strip()
-        for tables in re.findall(r"REVOKE ALL ON ((?:(?!SEQUENCE)[^;])+?)\s+FROM PUBLIC, nemesis_api\b", sql)
-        for name in tables.split(",")
+
+    def granted_to_the_api(table: str) -> bool:
+        grants = re.findall(rf"GRANT [^;]*\bON [^;]*\b{re.escape(table)}\b[^;]* TO ([^;]*);", sql)
+        return any("nemesis_api" in roles or "nemesis_alerting" in roles for roles in grants)
+
+    services_only = {
+        t
+        for t in project_tables()
+        if f"('{t}'::regclass, 'nemesis_" in sql.split("-- WHO MAY DO WHAT", 1)[1]
+        and not granted_to_the_api(t)
+        and (t if "." in t else f"public.{t}") not in rules
     }
-    owner_only = {t for t in project_tables() if f"ALTER TABLE {t} ENABLE ROW LEVEL SECURITY;" in sql and t in revoked}
-    assert owner_only == {"mcp_actions", "agent_runs", "agent_batches", "archive_worker_requests"}
-    missing = [t for t in project_tables() if (t if "." in t else f"public.{t}") not in rules and t not in owner_only]
+    assert services_only == {"mcp_actions", "agent_runs", "agent_batches", "archive_worker_requests"}
+    missing = [
+        t for t in project_tables() if (t if "." in t else f"public.{t}") not in rules and t not in services_only
+    ]
     assert missing == []
 
 

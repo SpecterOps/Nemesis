@@ -1,7 +1,7 @@
 """The hooks only the built-in agents use (plan §13), registered by name when this module is imported, and the Pydantic
 classes their outputs are (through `x-nemesis-output-type` in their seeds' output_schema).
 
-Each keeps what the agent it replaces wrote (Phase 1: direct writes as the database owner, not through Hasura or MCP;
+Each keeps what the agent it replaces wrote (Phase 1: direct writes as the service's own role, not through Hasura or MCP;
 Phase 3 moves them to MCP tools):
 
 - `finding-validator`: builder `finding_triage` (the finding's summary, or the consensus of the file's other findings
@@ -53,6 +53,7 @@ from agents.schemas import (
 from agents.settings import TaskSettings
 from agents.triage_text import fit_triage_text
 from common.auth.permissions import Permission
+from common.db import connect as pg_connect
 from common.helpers import jsonb_dumps
 from common.models import FileObject, FindingCategory, FindingOrigin, FindingTriageCancelled, Transform
 from common.queues import ALERTING_PUBSUB, ALERTING_TRIAGE_CANCELLED_TOPIC
@@ -365,7 +366,7 @@ def _store_credentials(
     conninfo: str, object_id: UUID, module_name: str, transform: Transform, finding: tuple | None
 ) -> list[UUID]:
     """The transform (in place of this agent's earlier one) and the finding, in one transaction."""
-    with psycopg.connect(conninfo) as conn, conn.transaction():
+    with pg_connect(conninfo) as conn, conn.transaction():
         replaced = replace_module_transforms_psycopg(conn, object_id, module_name, [transform])
         if finding is not None:
             conn.execute(_INSERT_FINDING, finding)
@@ -418,7 +419,7 @@ async def credential_analysis(run: "ClaimedRun", output: Any, ctx: HookContext) 
     replaced = await asyncio.to_thread(_store_credentials, ctx.conninfo, object_id, module_name, transform, finding)
     if replaced:
         await delete_unused_transform_files_psycopg(
-            lambda: psycopg.connect(ctx.conninfo), ctx.storage, replaced, run.project_id
+            lambda: pg_connect(ctx.conninfo), ctx.storage, replaced, run.project_id
         )
     return {
         "handler": "credential_analysis",

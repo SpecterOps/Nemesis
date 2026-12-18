@@ -28,6 +28,8 @@ from file_enrichment_modules.yara.yara_manager import YaraRuleManager
 
 DSN = os.getenv("NEMESIS_TEST_POSTGRES_DSN")
 pytestmark = pytest.mark.skipif(not DSN, reason="NEMESIS_TEST_POSTGRES_DSN not set")
+# The service's own login role for the code under test (NEMESIS_TEST_POSTGRES_SERVICE_DSN); the owner's when not given
+SERVICE_DSN = os.getenv("NEMESIS_TEST_POSTGRES_SERVICE_DSN") or DSN
 
 GOOD = "rule ruleset_test_good { condition: true }"
 BAD = "rule ruleset_test_bad { condition: not_declared_anywhere }"
@@ -53,7 +55,7 @@ async def conn():
 
 @pytest_asyncio.fixture
 async def pool():
-    p = await asyncpg.create_pool(DSN, min_size=1, max_size=2)
+    p = await asyncpg.create_pool(SERVICE_DSN, min_size=1, max_size=2)
     yield p
     await p.close()
 

@@ -16,9 +16,10 @@ spec:
       labels:
         {{- include "nemesis.selectorLabels" (dict "name" "decompiler-service" "context" .) | nindent 8 }}
       annotations:
-        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.decompilerService.dapr.appId "appPort" (toString .Values.decompilerService.port) "config" .Values.decompilerService.dapr.config "sidecarImage" .Values.dapr.sidecarImage "appTokenSecret" "nemesis-decompiler-app-token") | nindent 8 }}
+        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.decompilerService.dapr.appId "appPort" (toString .Values.decompilerService.port) "config" .Values.decompilerService.dapr.config "sidecarImage" .Values.dapr.sidecarImage "rdsCa" (include "nemesis.rds" .) "appTokenSecret" "nemesis-decompiler-app-token") | nindent 8 }}
     spec:
       {{- include "nemesis.podDns" $ | nindent 6 }}
+      {{- with include "nemesis.awsPodSecurityContext" (dict "context" $ "name" "decompiler-service") }}{{ . | nindent 6 }}{{- end }}
       serviceAccountName: decompiler-service
       automountServiceAccountToken: false
       containers:
@@ -62,7 +63,7 @@ spec:
               value: /var/cache/decompiler/pdb
             - name: DECOMPILER_PDB_CACHE_MB
               value: {{ .Values.decompilerService.env.pdbCacheMb | quote }}
-            {{- include "nemesis.postgresEnv" . | nindent 12 }}
+            {{- include "nemesis.postgresEnv" (dict "context" . "name" "DECOMPILER") | nindent 12 }}
             {{- include "nemesis.s3Env" (dict "context" . "service" "decompiler") | nindent 12 }}
             # Symbol stores are reached only through the egress proxy (role symbols)
             {{- include "nemesis.egressProxyEnv" (dict "context" . "role" "symbols") | nindent 12 }}
@@ -83,8 +84,10 @@ spec:
           volumeMounts:
             - name: pdb-cache
               mountPath: /var/cache/decompiler/pdb
+            {{- with include "nemesis.rdsCaVolumeMount" . }}{{ . | nindent 12 }}{{- end }}
       volumes:
-        {{- include "nemesis.daprSecretsVolume" . | nindent 8 }}
+        {{- include "nemesis.daprSecretsVolume" (dict "context" . "app" "decompiler-service") | nindent 8 }}
+        {{- with include "nemesis.rdsCaVolume" . }}{{ . | nindent 8 }}{{- end }}
         # The PDB cache: its limit plus room for one PDB being added before eviction
         - name: pdb-cache
           emptyDir:

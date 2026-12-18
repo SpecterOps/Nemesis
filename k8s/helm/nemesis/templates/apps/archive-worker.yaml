@@ -3,7 +3,9 @@ archive-worker (projects/archive_worker): parses archives and disk images for fi
 Dapr workflow activities across apps; web-api invokes its interactive ZIP reads. It is assumed compromised by any file
 it parses, so its pod holds nothing worth taking: no database, broker or secret store credentials in the app container
 (its sidecar's secrets file holds the state store's connection alone), S3 keys that may only read and write objects,
-its own app token. Its NetworkPolicies (templates/security/networkpolicies.yaml) let the pod reach only what it or its
+its own app token. On EKS (storage.s3.auth "iam", postgres.mode "rds") there are no keys and no connection secret: the pod's
+IAM role may read and write objects and, for the sidecar's state store, connect to the database as nemesis_dapr; the
+app container shares that role with the sidecar (docs/network.md). Its NetworkPolicies (templates/security/networkpolicies.yaml) let the pod reach only what it or its
 sidecar needs. No Service: nothing calls the app but its sidecar.
 */ -}}
 {{- $v := .Values.archiveWorker }}
@@ -28,13 +30,15 @@ spec:
         {{- include "nemesis.selectorLabels" (dict "name" "archive-worker" "context" .) | nindent 8 }}
       annotations:
         {{- /* Activity inputs and results, and the interactive reads (at most 8 MiB of member data), are far smaller than 32 MB */}}
-        {{- include "nemesis.daprAnnotations" (dict "appId" $v.dapr.appId "appPort" (toString $v.port) "config" $v.dapr.config "sidecarImage" .Values.dapr.sidecarImage "appTokenSecret" "nemesis-archive-worker-app-token" "maxRequestSizeMB" "32") | nindent 8 }}
+        {{- include "nemesis.daprAnnotations" (dict "appId" $v.dapr.appId "appPort" (toString $v.port) "config" $v.dapr.config "sidecarImage" .Values.dapr.sidecarImage "rdsCa" (include "nemesis.rds" .) "appTokenSecret" "nemesis-archive-worker-app-token" "maxRequestSizeMB" "32") | nindent 8 }}
     spec:
       {{- include "nemesis.podDns" $ | nindent 6 }}
       serviceAccountName: archive-worker
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: {{ $v.terminationGracePeriodSeconds }}
-      # Non-root (the image's nemesis user), RuntimeDefault seccomp, for the Dapr sidecar too
+      # Non-root (the image's nemesis user), RuntimeDefault seccomp, for the Dapr sidecar too. fsGroup also lets both
+      # read the projected web identity token when the pod assumes an IAM role (as nemesis.awsPodSecurityContext does
+      # for the other pods)
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -129,11 +133,11 @@ spec:
               readOnly: true
             {{- end }}
       volumes:
-        # The sidecar's secrets file (dapr.io/volume-mounts): the state store's connection alone, not
-        # nemesis-dapr-secrets. The app container doesn't mount it
-        - name: dapr-secrets
-          secret:
-            secretName: nemesis-archive-worker-dapr-secrets
+        # The sidecar's secrets file (dapr.io/volume-mounts): the state store's connection alone. The app container
+        # doesn't mount it
+        {{- include "nemesis.daprSecretsVolume" (dict "context" . "app" "archive-worker") | nindent 8 }}
+        {{- /* postgres.mode "rds": the RDS CAs, for the sidecar's state store alone (the app has no database login) */}}
+        {{- with include "nemesis.rdsCaVolume" . }}{{ . | nindent 8 }}{{- end }}
         # Scratch (SCRATCH_DIR): the extracted members of the running batches until they are uploaded. On the node's
         # disk; the pod is evicted past the limit
         - name: scratch

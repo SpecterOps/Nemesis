@@ -15,7 +15,8 @@ through the egress proxy, which allows only the destinations you list.
 Services on `internal` reach each other on any port, but nothing off the host, including DNS. Most internal
 services require credentials (database, broker and S3 passwords, the Dapr API token). The Dapr sidecars and the
 Scheduler accept only mTLS connections from each other, with certificates from Dapr's Sentry (see
-[Dapr sidecar identities](#dapr-sidecar-identities)). SeaweedFS serves only S3, which needs keys (see
+[Dapr sidecar identities](#dapr-sidecar-identities)). Each component logs in to PostgreSQL as its own role and holds
+only that role's password; only the `postgres` container has the owner's (see [Database roles](database_roles.md)). SeaweedFS serves only S3, which needs keys (see
 [Object store identities](#object-store-identities)), and its metrics on the network. The apps' own HTTP ports
 (web-api, file-enrichment and the others) don't require credentials yet.
 
@@ -97,6 +98,10 @@ in the bucket.
 environment and no others; no Dapr sidecar holds S3 keys. With an external store (`STORAGE_BACKEND=s3`) every service
 uses the store's own keys: give Nemesis keys limited to its bucket.
 
+On EKS with `storage.s3.auth: iam` (Kubernetes only) there are no keys at all: each service's ServiceAccount assumes
+its own IAM role, allowed the same actions on the bucket's objects (archive-worker's without deleting) plus
+`s3:ListBucket` (without it a missing object answers 403, not 404), and nothing else (`k8s/aws/managed-data.cfn.yaml`; see [EKS](eks.md#optional-aws-managed-services)).
+
 ## The archive worker
 
 archive-worker opens archives and disk images for file-enrichment (which schedules its extraction and listing
@@ -110,7 +115,7 @@ parsing code, so the worker gets as little as possible to abuse:
   sidecars of web-api, file-enrichment and its own replicas on 50002, and the trace collector with monitoring.
 - **Credentials**: the app holds only its own S3 keys (read and write; no list), the Dapr API token and its app
   token. Its sidecar holds only the state store's connection URL (`POSTGRES_STATESTORE_URL`; on Kubernetes its own
-  `nemesis-archive-worker-dapr-secrets`), its secrets API allows no secret, and it loads only the workflow state
+  `nemesis-dapr-secrets-archive-worker`), its secrets API allows no secret, and it loads only the workflow state
   store, the secret store that resolves it and its workflow access policy: no pub/sub, no other state store.
 - **Dapr API**: the sidecar serves only `healthz`, `invoke` (to fetch project keys from web-api) and `lock`; the
   workflow API is off. The workflow engine's own gRPC service, which the worker's activities stream over, is not
@@ -128,7 +133,13 @@ What it can still reach, network-wise, without credentials for it:
   proxy password, except the `storage` user's with an external store).
 - Both: its sidecar shares its network namespace (Compose `network_mode`, Kubernetes the pod), so code in the app
   can reach anything the sidecar may, PostgreSQL through PgBouncer included. The sidecar's environment (the state
-  store's credential, the database owner's today) is out of the app's reach unless it escapes its container.
+  store's credential, `nemesis_dapr`'s, which owns only the workflow state) is out of the app's reach unless it escapes its container.
+- EKS with `postgres.mode: rds`: there is no such credential to keep from the app. The pod's IAM role may mint a
+  login token for `nemesis_dapr`, the app container shares the pod's identity with the sidecar, and the pod may reach
+  the database's subnets instead of PgBouncer, so a compromised worker could read and write the workflow state (of
+  every app that keeps it there), though nothing else in the database. With `storage.s3.auth: iam` the role, like the
+  other services', also has `s3:ListBucket`, so it could list the bucket's object keys, which its keys in the bundled
+  store can't. In both the pod also reaches the STS endpoint on 443.
 
 ## The folder watcher
 
@@ -163,7 +174,7 @@ Seven roles may use the proxy. Each client logs in as its own role:
 | `symbols` | decompiler-service (PDBs from symbol stores) | `msdl.microsoft.com` and its Azure blob download shards, exactly those that exist (a regex: `vsblobprodscussu1shard1`-`24`, `vsblobprodscussu5shard1`-`90`); Microsoft's public store is enabled by default. With `nemesis start` and `[symbols]` stores: their hosts |
 | `sso` | web-api (the single sign-on provider: its metadata, signing keys and token endpoint; only with `OIDC_ISSUER_URL` set) | nothing |
 | `connectors` | web-api (a connector's OAuth requests: its metadata, client registration and token endpoint) and agents (the chatbot's calls to the connectors' MCP servers) | nothing |
-| `storage` | every service that reads or writes files, for an external object store (`STORAGE_BACKEND=s3`; not used with the bundled SeaweedFS) | the host and port of `S3_ENDPOINT` |
+| `storage` | every service that reads or writes files, for an external object store (`STORAGE_BACKEND=s3`; not used with the bundled SeaweedFS) | the host and port of `S3_ENDPOINT`; for an Amazon S3 endpoint also the bucket's virtual host (`<bucket>.s3.<region>.amazonaws.com`) |
 
 The proxy always refuses:
 
@@ -294,6 +305,30 @@ egressProxy:
 
 `egressProxy.enabled: false` removes the proxy and lets its former clients reach the internet directly.
 archive-worker and folder-watcher never get internet access, whatever these settings say.
+
+### AWS IAM roles and RDS (EKS)
+
+With `storage.s3.auth: iam` or `postgres.mode: rds` ([EKS](eks.md#optional-aws-managed-services)) the pods that assume
+an IAM role get their credentials from STS, and the database's clients reach RDS, both inside the VPC and both
+narrowly:
+
+- **DNS**: the internal resolver forwards exactly two names to the VPC resolver (`internalDns.upstreamServers`): the
+  regional STS endpoint (`sts.<region>.amazonaws.com`, which the STS interface endpoint's private DNS answers) and the
+  database's endpoint (`postgres.rds.host`). Every other external name is still refused.
+- **NetworkPolicies**: the pods with a role may reach the STS endpoint's addresses (`aws.stsEndpointCidrs`) on 443;
+  the database's clients (the services that log in to it and their Dapr sidecars, Hasura, LiteLLM, Phoenix and the
+  `db-init` Job) may reach the database's subnets (`postgres.rds.cidrs`) on its port. titus-scanner and dotnet-service
+  never log in to the database (their sidecars don't load the state store) and don't reach it. Nothing broader is
+  opened.
+- **IAM**: each pod's role may log in (`rds-db:connect`) only as its own database user ([Database roles](database_roles.md)),
+  plus `nemesis_api` for web-api and agents and `nemesis_dapr` for the pods whose sidecar loads the state store
+  (file-enrichment, document-conversion, archive-worker, agents; [archive-worker](#the-archive-worker)'s role only as
+  `nemesis_dapr`). folder-watcher has no role. Only
+  `db-init`'s role may log in as the master user; none as the owner, `nemesis`.
+- **Proxy**: `NO_PROXY` adds the STS endpoint, so a service with `HTTPS_PROXY` (alerting, LiteLLM) gets its credentials
+  directly. S3 still goes through the `storage` role.
+- **TLS**: the database requires TLS (`rds.force_ssl`) and every client verifies its certificate against the RDS
+  bundle (`sslmode=verify-full`).
 
 ## How it works
 
