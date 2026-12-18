@@ -5,10 +5,10 @@ import functools
 from typing import LiteralString
 from uuid import UUID
 
-import psycopg
 import structlog
 from agents.errors import TransientError
 from agents.settings import TaskSettings
+from common.db import aconnect as pg_aconnect
 from common.settings import load_settings
 from common.storage import StorageS3
 
@@ -48,7 +48,7 @@ async def read_text_content(storage: StorageS3, conninfo: str, object_id: UUID) 
     be read) its extracted_text transform. "" when it has neither, or the file is gone: there is no text, and the run
     is skipped. TextUnavailable when the database or storage fails: that is not "no text", and the run is retried."""
     try:
-        async with await psycopg.AsyncConnection.connect(conninfo) as conn:
+        async with await pg_aconnect(conninfo) as conn:
             cur = await conn.execute(_TEXT_SOURCES, (object_id,))
             row = await cur.fetchone()
     except Exception as e:

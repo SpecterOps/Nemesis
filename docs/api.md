@@ -31,7 +31,7 @@ The batches the caller may see (their projects', the active project's in the web
 
 Get an agent batch
 
-One batch: its selection, status, runs counted by status and its first failed runs (run id, error kind, error); 404 when the caller may not see it. Needs assistants:RunAnalysis or assistants:RunTriage.
+One batch: its selection, status, runs counted by status, its first failed runs (run id, error kind, error) and can_cancel (it is running or stopped and the caller holds its agent's run_permission in its project); 404 when the caller may not see it. Needs assistants:RunAnalysis or assistants:RunTriage.
 
 **Parameters:**
 
@@ -79,7 +79,7 @@ The runs the caller may see, newest first: those in their projects (the active p
 
 Get an agent run
 
-One run in full (input, output, attempts, usage, error, tool calls); 404 when the caller may not see it. Needs assistants:RunAnalysis or assistants:RunTriage.
+One run in full (input, output, attempts, usage, error, tool calls), with what the caller may do with it now: can_cancel (it is queued or running and they hold its agent's run_permission in its project) and can_rerun (a re-run would start: not a test run or chat turn, the agent's run_permission and the permissions its writes need, and the agent is neither disabled nor paused); 404 when the caller may not see it. Needs assistants:RunAnalysis or assistants:RunTriage.
 
 **Parameters:**
 
@@ -211,6 +211,18 @@ Clear the agent's pause (after failed runs in a row, or a spent budget); `resume
 
 ---
 
+### `POST /agents/file-trigger-preview`
+
+Preview a file trigger
+
+Body `{"trigger": {"mime_types": [...], "extensions": [...], "tags": [...], "has_findings": null}, "agent": optional name}`. How many files the trigger would have matched in the last 24 hours and 7 days (files that arrived then and finished their enrichment), in the projects the request reaches where the caller holds files:View (the active project when one is selected, else every project of theirs). 422 for a trigger without a mime_types, extensions or tags filter. Needs settings:Manage.
+
+**Request Body:** JSON object
+
+**Returns:** 200 on success
+
+---
+
 ### `GET /agents/pause`
 
 Get the global agent pause
@@ -230,6 +242,18 @@ Body `{"paused": true, "reason": "..."}`. While on, no agent run starts; queued 
 **Request Body:** JSON object
 
 **Returns:** 200 on success
+
+---
+
+### `POST /agents/test-runs`
+
+Test-run a draft agent definition
+
+Body `{"definition": {...}, "input": {...}, "project": optional project id, "wait_seconds": optional, at most 60}`. Runs the draft (saved or not; it is not saved) once, as the caller, as the agent would run except that no write runs without approval (the draft's `auto` writes become `approve`; `deny` stays): an agent run with trigger_type `test` under the draft's name. 422 lists every problem of a draft that couldn't be saved (`problems`), or a bad input; 403 when the caller lacks, in the run's project, the draft's run_permission or a permission its writes need, or the AI assistants are off there; 409 while every agent is paused. Needs settings:Manage.
+
+**Request Body:** JSON object
+
+**Returns:** 201 on success
 
 ---
 
@@ -262,30 +286,6 @@ Body `{"input": {...}, "wait_seconds": optional, at most 60}`. The input is what
 **Request Body:** JSON object
 
 **Returns:** 201 on success
-
----
-
-### `POST /agents/test-runs`
-
-Test-run a draft agent definition
-
-Body `{"definition": {...}, "input": {...}, "project": optional project id, "wait_seconds": optional, at most 60}`. Runs the draft (saved or not; it is not saved) once, as the caller, as the agent would run except that no write runs without approval (the draft's `auto` writes become `approve`; `deny` stays): an agent run with trigger_type `test` under the draft's name. 422 lists every problem of a draft that couldn't be saved (`problems`), or a bad input; 403 when the caller lacks, in the run's project, the draft's run_permission or a permission its writes need, or the AI assistants are off there; 409 while every agent is paused. Needs settings:Manage.
-
-**Request Body:** JSON object
-
-**Returns:** 201 on success
-
----
-
-### `POST /agents/file-trigger-preview`
-
-Preview a file trigger
-
-Body `{"trigger": {"mime_types": [...], "extensions": [...], "tags": [...], "has_findings": null}, "agent": optional name}`. How many files the trigger would have matched in the last 24 hours and 7 days (files that arrived then and finished their enrichment), in the projects the request reaches where the caller holds files:View (the active project when one is selected, else every project of theirs). 422 for a trigger without a mime_types, extensions or tags filter. Needs settings:Manage.
-
-**Request Body:** JSON object
-
-**Returns:** 200 on success
 
 ---
 
@@ -762,6 +762,80 @@ Revoke a user's API token
 ---
 
 
+## Chatbot
+
+### `GET /chat/sessions`
+
+List your chats
+
+Your chats in the project you work in, the most recently used first.
+
+**Parameters:**
+
+- `limit` (integer, optional):
+- `offset` (integer, optional):
+
+**Returns:** 200 on success
+
+---
+
+### `POST /chat/sessions`
+
+Start a chat
+
+A new chat in the project you work in, opened from a file's or finding's page (context: kind and id) or from a summary of another of your chats (from_session: one model request). A chat started from a summary of one whose connector tools were withheld starts with them withheld.
+
+**Request Body:** `NewChatRequest` (JSON)
+
+**Returns:** 201 on success
+
+---
+
+### `DELETE /chat/sessions/{session_id}`
+
+Delete one of your chats
+
+Deletes the chat, its turns and their agent runs. 409 while a turn of it is running.
+
+**Parameters:**
+
+- `session_id` (string, **required**): The chat's ID
+
+**Returns:** 200 on success
+
+---
+
+### `GET /chat/sessions/{session_id}`
+
+Get one of your chats
+
+One of your chats with its turns, token and cost totals, size limit (max_context_tokens), whether its connector tools are withheld, and turn_running (a message of it is still being answered). Each turn has its reply (all the text) and, in order, its steps (the tool calls and the working notes written before them) and its answer (the text after the last tool call). A chat opened from a file or finding has context {kind, id, label}, the label being its name. Another user's chat is not found.
+
+**Parameters:**
+
+- `session_id` (string, **required**): The chat's ID
+
+**Returns:** 200 on success
+
+---
+
+### `POST /chat/sessions/{session_id}/messages`
+
+Send a message in one of your chats
+
+Answers as server-sent events: start, text, tool_start, tool_end, usage (after each model request), connectors_withheld, then done or error (docs/chatbot.md). Refused before any stream with {detail, code}: 404 not_found, 409 context_full, turn_in_progress, unavailable or budget_exceeded, 429 busy.
+
+**Parameters:**
+
+- `session_id` (string, **required**): The chat's ID
+
+**Request Body:** `ChatMessageRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+
 ## Connectors
 
 ### `GET /connectors`
@@ -978,7 +1052,7 @@ Bulk enrichment cannot be stopped once tasks are published
 
 List one folder level of a source's file listings
 
-Immediate sub-folders (first page only) and a keyset-paged list of files directly in `path`.
+Immediate sub-folders (first page only) and a keyset-paged list of files directly in `path`. Files extracted from a container have its path, `!/`, then their path inside it, so a container's contents are the folder `<container path>!`: a stored archive's file row gives it as `contents_path` (the folder is then not listed beside it), and an unstored one (an uploaded or mounted container) is a folder with `container: true`. `containers` lists the containers `path` is inside, outermost first.
 
 **Parameters:**
 
@@ -1028,7 +1102,14 @@ Each project's sources in file_listings with their total and per-status listing 
 
 Submit large container file for processing with optional filtering
 
-...
+Submit an archive (ZIP, 7z, tar) or a disk image. Its files are extracted by the archive worker
+    and each is submitted for enrichment like an uploaded file, with the container's path, `!/`, then its path inside
+    the container as its path (`C:/collect.zip!/Users/bob/notes.txt`; without a path, the file name stands for it). The response comes once extraction has ended; the
+    files' enrichment goes on after it (GET /containers/{container_id}/status follows it). If the connection drops
+    after the upload was accepted, the extraction still runs to its end.
+
+    422: the container could not be read, or is no archive or disk image. 409: the project takes no new data. 503:
+    the import could not be started now (nothing was kept: send it again).
 
 **Request Body:** See OpenAPI spec for details
 
@@ -1963,21 +2044,11 @@ Wipe the deployment: the housekeeping service deletes every file and database en
 
 ---
 
-### `GET /system/container-monitor/status`
-
-Container monitor status
-
-Get the status of the container file monitor
-
-**Returns:** 200 on success
-
----
-
 ### `GET /system/features`
 
 Get the optional features
 
-Which optional parts this deployment runs: monitoring (Grafana; --monitoring, Helm's monitoring.enabled) and the LLM services (agents, chatbot, LiteLLM, Phoenix; --llm, Helm's llm.enabled). The web interface hides what isn't there.
+Which optional parts this deployment runs: monitoring (Grafana; --monitoring, Helm's monitoring.enabled) the LLM services (agents, chatbot, LiteLLM, Phoenix; --llm, Helm's llm.enabled) and the two ways to submit a container: the mounted folder (ENABLE_MOUNTED_CONTAINERS, Helm's mountedContainers.enabled) and uploads to POST /containers (ENABLE_CONTAINER_UPLOAD_API, Helm's webApi.env.enableContainerUploadApi). The web interface hides what isn't there.
 
 **Returns:** 200 on success
 

@@ -31,8 +31,11 @@ from typing import Any
 from common.settings import CONTAINER_ONLY, env_name
 from pydantic_settings import BaseSettings
 
-# Helm values rendering every optional component (the same flags as k8s/helm/tests/*_render.sh)
-HELM_RENDER_ARGS = ("--set", "llm.enabled=true", "--set", "monitoring.enabled=true")
+# Helm values rendering every optional component (the same flags as k8s/helm/tests/*_render.sh): the LLM services,
+# monitoring and the mounted folder (folder-watcher)
+HELM_RENDER_ARGS = (
+    "--set", "llm.enabled=true", "--set", "monitoring.enabled=true", "--set", "mountedContainers.enabled=true",
+)  # fmt: skip
 FROM_SECRET = object()  # a Helm variable set with valueFrom (a secret or field reference)
 _DEFAULT = re.compile(r"^\$\{(\w+):?-([^${}]*)\}$")  # ${NAME:-default} / ${NAME-default}, the whole value
 # Values each deployment chooses for itself (compose: a port per service; Helm: one per pod; monitoring and the LLM

@@ -24,14 +24,18 @@ For a general overview of the Nemesis project structure, see the [overview](over
 
 ## Data Ingestion
 
-Once Nemesis is running, data first needs to be ingested into the platform. Ingestion into Nemesis can occur in multiple ways, including:
+You can send files to Nemesis in several ways.
 
 * [Auto-ingesting data from C2 platforms](#nemesis-c2-connector-setup), including Mythic, Cobalt Strike and Outflank C2.
+* [Forwarding collected files from Velociraptor](https://github.com/SpecterOps/Nemesis/tree/main/projects/velociraptor_connector).
 * [Manually uploading files on the "File Upload" page in the Nemesis Dashboard UI.](#manual-file-upload)
 * [Using the CLI tool](./cli.md) to:
     * [submit individual files or entire folders/subfolders](./cli.md#file-submission)
     * [monitor a folder for new files and auto-submit them](./cli.md#folder-monitoring).
 * Writing custom tools to interact with [Nemesis's API](#api-documentation).
+* [Importing archives or disk images](containers.md) through the API or the server's mounted container folder.
+
+The [ingestion and enrichment diagram](overview.md#ingestion-and-enrichment) shows what Nemesis saves and how it analyzes each file.
 
 ### Nemesis C2 Connector Setup
 

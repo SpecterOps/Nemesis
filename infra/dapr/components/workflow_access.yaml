@@ -3,6 +3,7 @@
 # start, read, signal, pause, terminate, purge or rerun them, or schedule their activities. Dapr denies whatever a
 # loaded policy's rules don't allow, and these rules allow nothing; an app's calls on its own workflows are always
 # allowed. The caller's app ID comes from its sidecar's mTLS certificate.
+# archive-worker, which runs activities file-enrichment schedules, has its own (workflow_access_archive_worker.yaml).
 apiVersion: dapr.io/v1alpha1
 kind: WorkflowAccessPolicy
 metadata:
@@ -10,6 +11,5 @@ metadata:
 scopes:
   - file-enrichment
   - document-conversion
-  - housekeeping
 spec:
   rules: []

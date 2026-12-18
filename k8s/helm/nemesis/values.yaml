@@ -28,6 +28,8 @@ credentials:
   admin:
     user: nemesis
     password: ""
+  # The database's owner, the bundled PostgreSQL's bootstrap user: only the postgres pod gets its password. Every
+  # component logs in as its own role (the *DbPassword settings below; docs/database_roles.md)
   postgres:
     user: nemesis
     password: ""
@@ -42,16 +44,27 @@ credentials:
   s3:
     accessKey: nemesis
     secretKey: ""
-  # Password of nemesis_api, the Postgres role web-api runs each request's queries as, and the chatbot (llm.enabled)
-  # its data tools (it sees only the rows the signed-in user can access)
+  # Password of nemesis_api, the Postgres role web-api runs each request's queries as, and its MCP tools (the chatbot's
+  # and the agents', llm.enabled) theirs: it sees only the rows the signed-in user can access
   apiDbPassword: ""
   # Password of nemesis_alerting, the Postgres role the alerting service logs in as (it reads only what an alert says,
   # of the projects whose alerts are on). Leave empty to generate one on install (kept across upgrades)
   alertingDbPassword: ""
-  # Password of nemesis_agents, the Postgres role the agents service (llm.enabled) logs in as (it writes only the
-  # agents' own tables: every other change an agent makes goes through web-api's MCP tools). Leave empty to generate
-  # one on install (kept across upgrades)
-  agentsDbPassword: ""
+  # Passwords of the database roles the other components log in as (bundled PostgreSQL; none with postgres.mode "rds",
+  # where each logs in with an IAM token for its own role). Each pod gets only its own; the postgres pod all of them.
+  # Leave empty to generate them on install (kept across upgrades)
+  webDbPassword: ""           # nemesis_web: web-api
+  enrichmentDbPassword: ""    # nemesis_enrichment: file-enrichment
+  conversionDbPassword: ""    # nemesis_conversion: document-conversion
+  decompilerDbPassword: ""    # nemesis_decompiler: decompiler-service
+  housekeepingDbPassword: ""  # nemesis_housekeeping: housekeeping
+  agentsDbPassword: ""        # nemesis_agents: agents (llm.enabled; its other writes go through MCP)
+  hasuraDbPassword: ""        # nemesis_hasura: Hasura
+  litellmDbPassword: ""       # nemesis_litellm: LiteLLM (llm.enabled)
+  phoenixDbPassword: ""       # nemesis_phoenix: Phoenix (llm.enabled)
+  daprDbPassword: ""          # nemesis_dapr: the Dapr sidecars' state store
+  exporterDbPassword: ""      # nemesis_exporter: postgres-exporter (monitoring.enabled)
+  pgbouncerDbPassword: ""     # nemesis_pgbouncer: PgBouncer's auth_user, which looks up the other roles' passwords
   # Key web-api encrypts the connectors' stored credentials with (tokens, client secrets). Leave empty to generate
   # one on install (kept across upgrades). Never change it once connectors are set up: their credentials become
   # unreadable and each one has to be connected again
@@ -73,6 +86,13 @@ credentials:
   decompilerAppApiToken: ""
   # Token housekeeping's sidecar presents to housekeeping (stored in the nemesis-housekeeping-app-token Secret; generated when empty)
   housekeepingAppApiToken: ""
+  # Token archive-worker's sidecar presents to archive-worker (stored in the nemesis-archive-worker-app-token Secret; generated when empty)
+  archiveWorkerAppApiToken: ""
+  # Token folder-watcher's sidecar presents to folder-watcher (stored in the nemesis-folder-watcher-app-token Secret; generated when empty; only with mountedContainers.enabled)
+  folderWatcherAppApiToken: ""
+  # Password of nemesis_keda, the Postgres role KEDA logs in as to scale archive-worker (autoscaling.archiveWorker): it
+  # may only call public.archive_worker_demand(). Leave empty to generate one on install (kept across upgrades)
+  kedaDbPassword: ""
   # The one LiteLLM key of the agents' "single" key mode (llm.agents.env.agentLitellmKeyMode), e.g. for a remote
   # LiteLLM (llm.agents.env.litellmApiUrl). Not generated: empty unless set
   litellmApiKey: ""
@@ -156,6 +176,40 @@ nemesis:
   # Days a chat (and the agent runs of its turns) is kept after its last message; 0 keeps it until the project's data is
   # deleted
   chatRetentionDays: "90"
+
+# ============================================
+# AWS (EKS only): IAM roles instead of keys and passwords (docs/eks.md)
+# ============================================
+# Used when storage.s3.auth is "iam" or postgres.mode is "rds": each workload's ServiceAccount maps to its own IAM role
+# through IAM roles for service accounts (IRSA), and the pods sign their S3 requests and RDS logins with that role's
+# temporary credentials. setup-cluster-eks.sh --managed-data provisions the roles and writes these values.
+aws:
+  # The region of the bucket, the database and the STS endpoint, e.g. "us-east-1"
+  region: ""
+  # The STS interface VPC endpoint's addresses (e.g. ["10.0.12.34/32", "10.0.45.67/32"]): the pods that assume a role
+  # may reach them on 443 (networkPolicies). Required with networkPolicies.enabled
+  stsEndpointCidrs: []
+  # The IAM role each ServiceAccount assumes (annotation eks.amazonaws.com/role-arn), by workload. Each needs a trust
+  # policy for system:serviceaccount:<namespace>:<name> on the cluster's OIDC provider. Required for the workloads the
+  # mode uses: the S3 clients with storage.s3.auth "iam", the database clients with postgres.mode "rds" (all but
+  # titus-scanner and dotnet-service, which never log in to the database). Each database client's role may log in only
+  # as its own database user (k8s/aws/managed-data.cfn.yaml; docs/database_roles.md)
+  roleArns:
+    web-api: ""
+    file-enrichment: ""
+    document-conversion: ""
+    archive-worker: ""
+    titus-scanner: ""
+    dotnet-service: ""
+    decompiler-service: ""
+    housekeeping: ""
+    alerting: ""
+    agents: ""
+    hasura: ""
+    litellm: ""
+    phoenix: ""
+    # The schema bootstrap Job (postgres.mode "rds"): the only role that may log in as the database's master user
+    db-init: ""
 
 # ============================================
 # Monitoring Stack
@@ -374,10 +428,41 @@ llm:
 # PostgreSQL
 # ============================================
 postgres:
+  # "bundled": the PostgreSQL below, behind PgBouncer. "rds" (EKS only): an Amazon RDS for PostgreSQL instance, which
+  # every client logs in to with short-lived IAM tokens (no passwords; aws.roleArns). Neither PostgreSQL, PgBouncer nor
+  # postgres-exporter is deployed then, and a Job (db-init) creates the roles and the schema before the services
+  # start. Nothing is migrated between them: switch on a fresh install
+  mode: bundled
+  rds:
+    # The instance's endpoint and port
+    host: ""
+    port: "5432"
+    # The DB subnet group's CIDRs (the instance's address may move within them on failover): the database clients may
+    # reach them on the port above (networkPolicies). Required with networkPolicies.enabled
+    cidrs: []
+    # The RDS certificate authorities (PEM) the clients verify the server with (sslmode=verify-full), e.g. the
+    # region's bundle from https://truststore.pki.rds.amazonaws.com/<region>/<region>-bundle.pem
+    caBundle: ""
+    # The schema bootstrap Job (db-init), a Helm pre-install/pre-upgrade hook: creates the roles (the owner nemesis,
+    # which no workload logs in as, and each component's own: docs/database_roles.md), the databases and the schema,
+    # idempotently
+    bootstrap:
+      # The instance's master user, which must authenticate with IAM (no password): the bootstrap makes it a member
+      # of nemesis, which has rds_iam, and RDS then refuses that user's password
+      user: nemesis_admin
+    # The image the bootstrap Job and Hasura's token writer run (python -m common.db_bootstrap and
+    # python -m common.rds_token_writer): a first-party Python image with libs/common
+    image:
+      registry: ""
+      repository: housekeeping
+      tag: latest
+    # Hasura reads its database URL, with a fresh IAM token, from a file its token writer rewrites this often: 30 to
+    # 840 seconds (tokens last 15 minutes)
+    tokenRefreshSeconds: "600"
   image:
     repository: postgres
     tag: "18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328"
-  # User/password sourced from credentials.postgres above — these are for non-secret config only
+  # The owner's user/password: credentials.postgres above; these are for non-secret config only
   database: enrichment
   port: "5432"
   parameters: "sslmode=disable"
@@ -464,6 +549,9 @@ storage:
     region: us-east-1
     # The bucket for Nemesis's files: the bundled store creates it; on an external store it must already exist
     bucket: files
+    # backend "s3": how the services authenticate. "static": the keys in credentials.s3. "iam" (Amazon S3 on EKS): each
+    # service's IAM role (aws.roleArns), no keys anywhere
+    auth: static
 
 # The bundled object store (storage.backend "seaweedfs")
 seaweedfs:
@@ -568,8 +656,10 @@ dapr:
 # Mounted Containers (large file processing)
 # ============================================
 mountedContainers:
-  enabled: false  # mount the folder, and process the containers dropped into it (ENABLE_MOUNTED_CONTAINERS)
-  cleanupAfterProcessing: true  # delete source files after processing (false = move to completed/)
+  # Run folder-watcher on the folder, which imports the containers dropped into it (ENABLE_MOUNTED_CONTAINERS)
+  enabled: false
+  # A container whose extraction succeeded is deleted (false: moved to completed/<project id>/)
+  cleanupAfterProcessing: true
   storage:
     size: 100Gi        # formality — EFS is elastic
     storageClass: "efs-sc"
@@ -610,7 +700,8 @@ webApi:
     mcpInlineTextChars: "16000"
     mcpMaxTransformBytes: "104857600"
     mcpUploadTtlSeconds: "900"
-    # The largest zip whose members read_file lists and reads (1 to 4294967296, default 200 MiB)
+    # The largest zip whose members read_file lists and reads (1 to 4294967296, default 200 MiB); archive-worker
+    # opens the zip, so it is passed to it (ZIP_MAX_ARCHIVE_BYTES), not to web-api
     mcpMaxZipBytes: "209715200"
   resources:
     requests:
@@ -652,6 +743,13 @@ fileEnrichment:
     maxWorkflowExecutionTime: "300"
     workflowRuntimeLogLevel: WARNING
     workflowClientLogLevel: WARNING
+    # Archive imports: the seconds one may take in all, the extraction batches its workflow commits before it
+    # continues as new (1 to 1000), the seconds an enrichment waits for an archive's member listing (10 to 240), and
+    # the most bytes a File Viewer extraction ("Extract / Process Container Contents") writes
+    archiveImportMaxSeconds: "21600"
+    archiveImportBatchesPerRun: "20"
+    archiveListingTimeoutSeconds: "120"
+    storedArchiveMaxExtractedBytes: "1073741824"
   # Other file-enrichment settings as NAME: value, e.g. parser limits (see docs/enrichment_configuration.md):
   #   LSASS_PARSE_TIMEOUT_SECONDS: "150"
   #   DPAPI_MAX_MASTERKEY_ITERATIONS: "100000"
@@ -696,6 +794,77 @@ documentConversion:
     limits:
       cpu: "2"
       memory: 4Gi
+
+# Parses archives and disk images for file-enrichment (projects/archive_worker). It is assumed compromised by any file
+# it parses: no database, broker or secret store access, its own S3 identity (read and write only), and a NetworkPolicy
+# that lets its pod reach only what it needs (templates/security/networkpolicies.yaml). KEDA scales it from zero
+# (autoscaling.archiveWorker).
+archiveWorker:
+  image:
+    registry: ""
+    repository: archive-worker
+    tag: latest
+  # Without autoscaling (autoscaling.enabled or autoscaling.archiveWorker.enabled false)
+  replicas: 1
+  port: 8000
+  dapr:
+    appId: archive-worker
+    config: archive-worker-config
+  env:
+    # Extraction batches one replica runs at once, interactive ZIP reads (MCP's read_file) at once besides them, and
+    # the seconds a read waits for its slot (at most 30) before it is refused as busy
+    batchSlots: "3"
+    interactiveSlots: "1"
+    interactiveWaitSeconds: "5"
+    # The seconds one interactive ZIP read may take in all (at most 50); the largest ZIP it opens is
+    # webApi.env.mcpMaxZipBytes
+    zipCallSeconds: "30"
+    # Extracted members a batch uploads at once (1 to 16), and the bytes they may hold in scratch together
+    memberUploadConcurrency: "4"
+    memberUploadWindowBytes: "1073741824"
+  # Scratch space (MiB, an emptyDir on the node's disk; the pod is evicted past it): batchSlots x
+  # memberUploadWindowBytes plus headroom
+  scratchMb: 3584
+  # Other archive-worker settings as NAME: value, e.g. its ranged-read cache:
+  #   RANGED_READ_BLOCK_BYTES: "4194304"
+  #   RANGED_READ_CACHED_BLOCKS: "8"
+  extraEnv: {}
+  # Time a stopping replica gets to finish (an unfinished batch is retried by file-enrichment's workflow)
+  terminationGracePeriodSeconds: 60
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+
+# Imports the containers dropped into the mounted folder (projects/folder_watcher), only with
+# mountedContainers.enabled. Exactly one replica (Recreate: two never overlap, or both would claim the same files). It
+# holds no database, broker, object store or secret store credentials, and its NetworkPolicy lets its pod reach only
+# its sidecar's peers (templates/security/networkpolicies.yaml).
+folderWatcher:
+  image:
+    registry: ""
+    repository: folder-watcher
+    tag: latest
+  port: 8000
+  dapr:
+    appId: folder-watcher
+    config: folder-watcher-config
+  env:
+    # Seconds a dropped file's size and modification time must stay the same before it is claimed (1 to 3600), between
+    # passes over the folder (1 to 600), and one call to file-enrichment's import routes (1 to 120)
+    settleSeconds: "60"
+    scanIntervalSeconds: "10"
+    coordinatorTimeoutSeconds: "30"
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
 
 titusScanner:
   image:
@@ -898,7 +1067,8 @@ egressProxy:
     # no connector is reachable
     connectors: ""
     # An external object store (storage.backend "s3"): exact host names or IPv4 addresses only (default: the endpoint's
-    # host)
+    # host; for an Amazon S3 endpoint, s3.<region>.amazonaws.com, also the bucket's virtual host,
+    # <bucket>.s3.<region>.amazonaws.com, which the clients address)
     storage: ""
   # Never reached by the proxy's NetworkPolicy (the proxy refuses these resolved addresses itself as well)
   blockedCidrs:
@@ -944,6 +1114,10 @@ internalDns:
   # Other namespaces whose names it answers: the Dapr control plane (sentry, operator, placement, scheduler) that the
   # sidecars dial
   namespaces: [dapr-system]
+  # With storage.s3.auth "iam" or postgres.mode "rds", it also forwards exactly two names upstream, to these resolvers
+  # (e.g. the VPC's resolver, its CIDR's base address + 2): sts.<aws.region>.amazonaws.com and postgres.rds.host.
+  # Required then
+  upstreamServers: []
   # Its route to the Kubernetes API server (the kubernetes plugin watches Services, EndpointSlices and Namespaces):
   # narrow the CIDRs to the API server's addresses where they are known
   apiServer:
@@ -1032,6 +1206,21 @@ autoscaling:
     queueLength: "5"
     queueName: "dotnet-dotnet_input"
 
+  # archive-worker scales on demand from zero: KEDA's postgresql scaler calls public.archive_worker_demand() (the
+  # imports and interactive ZIP reads that need a worker; more than 0 starts one) as nemesis_keda, which may call
+  # only that function (credentials.kedaDbPassword). Set minReplicas to 1 to keep a replica for interactive reads.
+  archiveWorker:
+    enabled: true
+    minReplicas: 0
+    maxReplicas: 3
+    pollingInterval: 15
+    # Demand per replica: KEDA runs ceil(demand / targetDemand) replicas
+    targetDemand: "1"
+    # Seconds without demand before the last replica goes (KEDA's cooldownPeriod), and before a replica is removed
+    # while others stay (the HPA's scale-down window): long, so a long import's batches are not cut short
+    cooldownPeriod: 600
+    scaleDownStabilization: 600
+
   # Gotenberg uses CPU-based scaling (not queue-based) since it receives
   # synchronous HTTP requests for LibreOffice PDF conversions.
   gotenberg:
@@ -1071,7 +1260,7 @@ networkPolicies:
   #   - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}
   #   - ipBlock: {cidr: 10.0.0.0/8}
   extraIngressFrom: []
-  # KEDA's operator reads RabbitMQ queue lengths over AMQP
+  # KEDA's operator reads RabbitMQ queue lengths over AMQP, and archive-worker's demand from Postgres
   keda:
     namespaceSelector:
       matchLabels:

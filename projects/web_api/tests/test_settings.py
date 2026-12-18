@@ -5,8 +5,8 @@ from common.env_hints import service_env_hints
 from common.settings import SettingsError, load_settings
 from web_api.settings import DiskSpaceSettings, Settings
 
-NAMES = ("DEFAULT_RAW_RETENTION_DAYS", "MOUNTED_CONTAINER_PATH",
-         "CLEANUP_CONTAINERS_AFTER_PROCESSING", "DISK_SPACE_ALERTS_ENABLED", "DISK_SPACE_ALERT_THRESHOLD_PERCENT")  # fmt: skip
+NAMES = ("DEFAULT_RAW_RETENTION_DAYS", "ENABLE_MOUNTED_CONTAINERS", "DISK_SPACE_ALERTS_ENABLED",
+         "DISK_SPACE_ALERT_THRESHOLD_PERCENT")  # fmt: skip
 
 
 @pytest.fixture(autouse=True)
@@ -17,15 +17,13 @@ def clean(monkeypatch):
 
 def test_defaults():
     s = load_settings(Settings)
-    assert (s.mounted_container_path, s.cleanup_containers_after_processing) == ("/mounted-containers", True)
+    # The mounted folder is off unless the deployment turns it on; uploads to the API are on
+    assert (s.enable_mounted_containers, s.enable_container_upload_api) == (False, True)
     assert s.default_raw_retention_days == 90
-    assert s.temp_container_path == "/tmp/containers"
-
-
-@pytest.mark.parametrize(("value", "expected"), [("/mnt/c/", "/mnt/c"), ("/mnt/c", "/mnt/c"), ("/", "/")])
-def test_one_mounted_container_path_without_a_trailing_slash(monkeypatch, value, expected):
-    monkeypatch.setenv("MOUNTED_CONTAINER_PATH", value)
-    assert load_settings(Settings).mounted_container_path == expected
+    # The mounted folder is the folder watcher's: web-api has no setting for its path or what is done with its files
+    assert not {"mounted_container_path", "cleanup_containers_after_processing", "temp_container_path"} & set(
+        Settings.model_fields
+    )
 
 
 @pytest.mark.parametrize(
@@ -34,7 +32,7 @@ def test_one_mounted_container_path_without_a_trailing_slash(monkeypatch, value,
         ("DEFAULT_RAW_RETENTION_DAYS", "soon"),
         ("DEFAULT_RAW_RETENTION_DAYS", "0"),
         ("DEFAULT_RAW_RETENTION_DAYS", "366"),
-        ("CLEANUP_CONTAINERS_AFTER_PROCESSING", "perhaps"),
+        ("ENABLE_MOUNTED_CONTAINERS", "perhaps"),
     ],
 )
 def test_a_bad_value_names_its_variable(monkeypatch, name, value):

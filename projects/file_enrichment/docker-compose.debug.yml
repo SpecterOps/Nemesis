@@ -44,8 +44,11 @@ services:
 
     network_mode: !reset null # Its own network namespace instead of the (isolated) app's
     networks:
-      # The sidecar stands in for file-enrichment: other sidecars reach it as file-enrichment:50050
+      # The sidecar stands in for file-enrichment: other sidecars reach it as file-enrichment:50050 (archive-worker's
+      # on `archive`, folder-watcher's on `watcher`)
       internal: { aliases: [file-enrichment] }
+      archive: { aliases: [file-enrichment] }
+      watcher: { aliases: [file-enrichment] }
       dev-host: {}
     extra_hosts:
       - "host.docker.internal:host-gateway"

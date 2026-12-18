@@ -440,7 +440,7 @@ def test_browse_a_folder_lists_folders_first_then_files(server_client, tokens, m
     _folder_sql, folder_params = cur.executed[2]
     assert folder_params["project_id"] == ALPHA and folder_params["lower"] == "a/b/"
     files_sql, files_params = cur.executed[3]
-    assert 'file_listing_parent(fl.path) COLLATE "C" = %(p2)s' in files_sql
+    assert "fl.parent_path = %(p2)s" in files_sql
     assert files_params["p0"] == ALPHA and files_params["p1"] == "host://WS01" and files_params["p2"] == "a/b"
     assert "LEFT JOIN files_enriched fe" in files_sql and "ORDER BY fl.path ASC, fl.listing_id ASC" in files_sql
 

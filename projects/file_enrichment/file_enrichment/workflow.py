@@ -23,6 +23,8 @@ from .activities import (
     publish_findings_alerts,
     run_enrichment_modules,
 )
+from .activities.archive_listing import LISTING_MODULE_KEY
+from .import_workflow import finish_archive_listing, schedule_archive_listing
 
 logger = get_logger(__name__)
 
@@ -118,7 +120,7 @@ def enrichment_pipeline_workflow(ctx: wf.DaprWorkflowContext, file_dict: dict):
     start_time = ctx.current_utc_datetime
 
     try:
-        yield ctx.call_activity(get_basic_analysis, input=file_dict)
+        basic = yield ctx.call_activity(get_basic_analysis, input=file_dict)
         if not ctx.is_replaying:
             logger.debug(
                 "get_basic_analysis complete",
@@ -139,7 +141,17 @@ def enrichment_pipeline_workflow(ctx: wf.DaprWorkflowContext, file_dict: dict):
                 ctx.call_activity(handle_file_if_plaintext, input=jsonable({"object_id": object_id})),
             ),
         ]
+        listing = None
+        if (basic or {}).get("is_container"):
+            # The "container" module (an archive's listing) runs on the archive worker
+            listing, listing_wait = schedule_archive_listing(ctx, object_id)
+            enrichment_tasks.append(("archive_listing", listing_wait))
         results, failed = yield from _await_each(ctx, enrichment_tasks, object_id)
+        if listing is not None and "archive_listing" in results:
+            try:
+                results["archive_listing"] = yield from finish_archive_listing(ctx, listing, results["archive_listing"])
+            except TaskFailedError:
+                failed.append("archive_listing")
 
         if not ctx.is_replaying:
             for name, r in results.items():
@@ -260,9 +272,14 @@ def single_enrichment_workflow(ctx: wf.DaprWorkflowContext, workflow_input: dict
         )
 
     try:
-        results = yield ctx.call_activity(
-            run_enrichment_modules, input=jsonable({"object_id": object_id, "modules": [enrichment_name]})
-        )
+        if enrichment_name == LISTING_MODULE_KEY:
+            listing, listing_wait = schedule_archive_listing(ctx, object_id)
+            winner = yield listing_wait
+            results = yield from finish_archive_listing(ctx, listing, winner)
+        else:
+            results = yield ctx.call_activity(
+                run_enrichment_modules, input=jsonable({"object_id": object_id, "modules": [enrichment_name]})
+            )
     except TaskFailedError as e:
         if not ctx.is_replaying:
             logger.exception(

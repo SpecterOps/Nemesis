@@ -42,6 +42,8 @@ ops_a=(
   "activity||handle_file_if_plaintext"
   "activity||publish_enriched_file"
   "activity||publish_findings_alerts"
+  "orchestration||archive_import_workflow"
+  "orchestration||archive_listing_workflow"
 )
 
 # --- service=file_enrichment: spans inside run_enrichment_modules
@@ -50,7 +52,6 @@ ops_b=(
   "run_enrichment_modules"
   "download_file"
   "determine_modules_to_process"
-  "enrichment.container"
   "enrichment.dotnet"
   "enrichment.dpapi_blob"
   "enrichment.exif_metadata"

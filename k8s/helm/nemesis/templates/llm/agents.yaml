@@ -18,13 +18,14 @@ spec:
       labels:
         {{- include "nemesis.selectorLabels" (dict "name" "agents" "context" .) | nindent 8 }}
       annotations:
-        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.llm.agents.dapr.appId "appPort" (toString .Values.llm.agents.appPort) "config" .Values.llm.agents.dapr.config "sidecarImage" .Values.dapr.sidecarImage "appTokenSecret" "nemesis-agents-app-token") | nindent 8 }}
+        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.llm.agents.dapr.appId "appPort" (toString .Values.llm.agents.appPort) "config" .Values.llm.agents.dapr.config "sidecarImage" .Values.dapr.sidecarImage "rdsCa" (include "nemesis.rds" .) "appTokenSecret" "nemesis-agents-app-token") | nindent 8 }}
         # Agent run metrics (agents/metrics.py), scraped by the monitoring stack's nemesis-apps job
         prometheus.io/scrape: "true"
         prometheus.io/port: {{ .Values.llm.agents.appPort | quote }}
         prometheus.io/path: "/metrics"
     spec:
       {{- include "nemesis.podDns" $ | nindent 6 }}
+      {{- with include "nemesis.awsPodSecurityContext" (dict "context" $ "name" "agents") }}{{ . | nindent 6 }}{{- end }}
       serviceAccountName: agents
       automountServiceAccountToken: false
       containers:
@@ -144,10 +145,13 @@ spec:
             - name: NEMESIS_MONITORING
               value: "disabled"
             {{- end }}
-            # No POSTGRES_* login: it logs in to the database (and to Phoenix's and LiteLLM's) as nemesis_agents, with
-            # the password its Dapr secret scope allows (NEMESIS_AGENTS_DB_PASSWORD; agents/database.py). No RabbitMQ
-            # login either: only its sidecar uses pub/sub
+            # Its own role, nemesis_agents, in the database and in Phoenix's and LiteLLM's (agents/database.py). No
+            # RabbitMQ login: only its sidecar uses pub/sub
+            {{- include "nemesis.postgresEnv" (dict "context" . "name" "AGENTS") | nindent 12 }}
             {{- include "nemesis.s3Env" (dict "context" . "service" "agents") | nindent 12 }}
+          volumeMounts:
+            {{- include "nemesis.daprSecretsVolumeMount" . | nindent 12 }}
+            {{- with include "nemesis.rdsCaVolumeMount" . }}{{ . | nindent 12 }}{{- end }}
           readinessProbe:
             httpGet:
               path: /healthz
@@ -163,9 +167,8 @@ spec:
           resources:
             {{- toYaml .Values.llm.agents.resources | nindent 12 }}
       volumes:
-        # The sidecar's secrets file (dapr.io/volume-mounts): agents' own, without the owner's login
-        # (nemesis-dapr-secrets-agents in secrets.yaml); the app container mounts none
-        {{- include "nemesis.daprSecretsVolume" (dict "secretName" "nemesis-dapr-secrets-agents") | nindent 8 }}
+        {{- include "nemesis.daprSecretsVolume" (dict "context" . "app" "agents") | nindent 8 }}
+        {{- with include "nemesis.rdsCaVolume" . }}{{ . | nindent 8 }}{{- end }}
 ---
 apiVersion: v1
 kind: Service

@@ -3,9 +3,8 @@ from functools import lru_cache
 from uuid import UUID
 
 import asyncpg
-import psycopg
 from async_lru import alru_cache
-from common.db import get_postgres_connection_str
+from common.db import connect, get_postgres_connection_str
 from common.helpers import require_uuid
 from common.models import FileEnriched
 
@@ -101,7 +100,7 @@ def get_file_enriched(object_id: UUID) -> FileEnriched:
     """
     require_uuid(object_id)
     try:
-        with psycopg.connect(get_postgres_connection_str()) as conn:
+        with connect(get_postgres_connection_str()) as conn:
             with conn.cursor() as cur:
                 cur.execute(_FILE_ENRICHED_SELECT_QUERY_PSYCHOPG, (object_id,))
 

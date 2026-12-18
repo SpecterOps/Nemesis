@@ -1,12 +1,13 @@
 """Tests for /files and /containers upload handling in web_api.main (#11, #166, #167, #172)."""
 
 import asyncio
+import hashlib
 import json
 import uuid
-from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import ClassVar
 from unittest.mock import AsyncMock
-from uuid import UUID
 
 import pytest
 import web_api.main as main
@@ -135,7 +136,6 @@ class TestUploadFile:
 
 class TestSubmitFile:
     def test_missing_object_returns_400(self, mock_storage):
-        import asyncio
 
         from common.models import File as FileModel
 
@@ -153,12 +153,6 @@ class TestSubmitFile:
         assert exc.value.status_code == 400
 
 
-@pytest.fixture
-def temp_container_dir(tmp_path, monkeypatch):
-    monkeypatch.setenv("TEMP_CONTAINER_PATH", str(tmp_path))
-    return tmp_path
-
-
 def _post_container(client, filename="../../evil.zip", metadata=None):
     return client.post(
         "/containers",
@@ -167,198 +161,177 @@ def _post_container(client, filename="../../evil.zip", metadata=None):
     )
 
 
+def _row(status="extracted", outcome="succeeded", error=None, files=1, size=10, failed=0):
+    return main.containers.ImportRow(status, outcome, error, files, size, failed)
+
+
+@pytest.fixture
+def imports(monkeypatch, upload_storage):
+    """The coordinator and the import's row: imports.submitted holds each POST /imports body, imports.row is what the
+    row reads once the extraction ended."""
+    state = SimpleNamespace(submitted=[], row=_row(), deleted=[], exists=False)
+
+    async def submit(body):
+        state.submitted.append(body)
+        state.exists = True
+
+    async def wait(import_id):
+        assert str(import_id) == state.submitted[-1]["import_id"]
+        return state.row
+
+    monkeypatch.setattr(main.containers, "submit_import", AsyncMock(side_effect=submit))
+    monkeypatch.setattr(main.containers, "wait_for_extraction", wait)
+    monkeypatch.setattr(main.containers, "read_import", lambda import_id: _row() if state.exists else None)
+    monkeypatch.setattr(
+        main, "_delete_orphaned_object", AsyncMock(side_effect=lambda oid, pid: state.deleted.append(oid))
+    )
+    state.storage = upload_storage
+    return state
+
+
 class TestSubmitContainer:
-    def test_temp_path_ignores_client_filename_and_path_is_normalized(self, client, temp_container_dir, monkeypatch):
-        seen = {}
-
-        async def fake_process(container_id, file_path: Path, metadata):
-            seen["path"] = file_path
-            seen["exists"] = file_path.exists()
-            seen["content"] = file_path.read_bytes()
-            seen["metadata"] = metadata
-            seen["container_id"] = container_id
-            return {"estimated_files": 1, "estimated_size": 10}
-
-        monkeypatch.setattr(main.container_processor, "process_container_from_path", fake_process)
+    def test_the_upload_is_staged_and_imported_with_its_normalized_path(self, client, imports):
         response = _post_container(client)
         assert response.status_code == 200
-        assert seen["path"] == temp_container_dir / f"{seen['container_id']}.bin"
-        assert seen["exists"] and seen["content"] == b"PK\x03\x04data"
-        assert seen["metadata"]["filename"] == "evil.zip" or seen["metadata"]["filename"].endswith("evil.zip")
-        assert seen["metadata"]["path"] == "/C:/Users/bob/evil.zip"
-        # temp file cleaned up
-        assert list(temp_container_dir.iterdir()) == []
+        (body,) = imports.submitted
+        assert body["kind"] == "upload" and body["object_id"] == str(OBJECT_ID)
+        assert body["path"] == "/C:/Users/bob/evil.zip"
+        assert body["original_filename"].endswith("evil.zip") and body["original_size"] == 8
+        assert body["archive_sha256"] == hashlib.sha256(b"PK\x03\x04data").hexdigest()
+        assert body["project_id"] == str(TEST_PROJECT)
+        assert response.json()["container_id"] == body["import_id"]
+        imports.storage.upload_uploadfile.assert_awaited_once()
+        assert imports.deleted == []  # the import deletes its upload when it ends
 
-    def test_partial_temp_file_removed_when_copy_fails(self, client, temp_container_dir, monkeypatch):
-        def failing_copy(file, dest_path):
-            with open(dest_path, "wb") as f:
-                f.write(b"partial")
-            raise OSError("disk full")
+    def test_filters_travel_with_the_import_and_come_back_in_the_answer(self, client, imports):
+        filters = {"include": ["*.txt"], "exclude": ["*.tmp"], "pattern_type": "glob"}
+        response = _post_container(client, metadata=_metadata(path="/a.zip", file_filters=filters))
+        assert imports.submitted[0]["file_filters"] == filters
+        assert response.json()["filter_config"] == {
+            "pattern_type": "glob",
+            "include_patterns": ["*.txt"],
+            "exclude_patterns": ["*.tmp"],
+            "filters_enabled": True,
+        }
 
-        process = AsyncMock()
-        monkeypatch.setattr(main, "_copy_upload_to_path", failing_copy)
-        monkeypatch.setattr(main.container_processor, "process_container_from_path", process)
+    def test_a_storage_failure_imports_nothing(self, client, imports):
+        imports.storage.upload_uploadfile.side_effect = RuntimeError("disk full")
         response = _post_container(client)
-        assert response.status_code == 500
-        assert list(temp_container_dir.iterdir()) == []
-        process.assert_not_called()
+        assert response.status_code == 503
+        assert imports.submitted == []
 
-    def test_temp_file_removed_when_processing_fails(self, client, temp_container_dir, monkeypatch):
-        async def boom(*args):
-            raise RuntimeError("extract failed")
+    def test_a_closed_project_in_storage_is_409(self, client, imports):
+        imports.storage.upload_uploadfile.side_effect = main.ProjectClosedError("closed")
+        assert _post_container(client).status_code == 409
 
-        monkeypatch.setattr(main.container_processor, "process_container_from_path", boom)
+    def test_an_import_that_did_not_start_deletes_the_staged_upload(self, client, imports, monkeypatch):
+        monkeypatch.setattr(main.containers, "submit_import", AsyncMock(side_effect=main.containers.ImportNotStarted))
         response = _post_container(client)
-        assert response.status_code == 500
-        assert list(temp_container_dir.iterdir()) == []
+        assert response.status_code == 503
+        assert imports.deleted == [OBJECT_ID]
 
-    def test_progress_cleaned_up_after_extraction(self, client, temp_container_dir, monkeypatch):
-        tracker = main.container_processor.progress_tracker
+    def test_a_refused_import_answers_as_the_coordinator_did(self, client, imports, monkeypatch):
+        refusal = main.containers.ImportRefused(409, "The project takes no new data")
+        monkeypatch.setattr(main.containers, "submit_import", AsyncMock(side_effect=refusal))
+        response = _post_container(client)
+        assert response.status_code == 409 and response.json()["detail"] == "The project takes no new data"
+        assert imports.deleted == [OBJECT_ID]
 
-        async def fake_process(container_id, file_path, metadata):
-            tracker.initialize(container_id, 1, 1)
-            fake_process.cid = container_id
-            return {"estimated_files": 1, "estimated_size": 1}
+    def test_an_import_that_started_after_all_keeps_its_upload(self, client, imports, monkeypatch):
+        async def lost_answer(body):
+            imports.exists = True
+            raise main.containers.ImportNotStarted
 
-        monkeypatch.setattr(main.container_processor, "process_container_from_path", fake_process)
-        assert _post_container(client).status_code == 200
-        assert tracker.get_progress(fake_process.cid) is None
+        monkeypatch.setattr(main.containers, "submit_import", AsyncMock(side_effect=lost_answer))
+        assert _post_container(client).status_code == 503
+        assert imports.deleted == []
 
-    def test_long_filename_rejected(self, client, temp_container_dir, monkeypatch):
-        process = AsyncMock()
-        monkeypatch.setattr(main.container_processor, "process_container_from_path", process)
+    def test_long_filename_rejected(self, client, imports):
         response = _post_container(client, filename="a" * 300 + ".zip")
         assert response.status_code == 400
-        process.assert_not_called()
+        assert imports.submitted == [] and imports.storage.upload_uploadfile.await_count == 0
 
-    def test_validation_error_returns_400(self, client, temp_container_dir):
+    def test_a_path_too_long_for_an_import_is_rejected(self, client, imports):
+        response = _post_container(client, metadata=_metadata(path="/" + "d" * 5000 + "/a.zip"))
+        assert response.status_code == 400 and imports.submitted == []
+
+    def test_validation_error_returns_400(self, client, imports):
         response = _post_container(client, metadata=json.dumps({"path": "/x"}))
         assert response.status_code == 400
 
+    def test_without_a_path_the_file_name_is_the_containers_path(self, client, imports):
+        assert _post_container(client, metadata=_metadata(path="")).status_code == 200
+        assert imports.submitted[0]["path"] == imports.submitted[0]["original_filename"]
+        assert imports.submitted[0]["path"].endswith("evil.zip")
 
-class TestContainerProgressEviction:
-    def test_evicts_only_stale_entries(self):
-        tracker = main.container_processor.progress_tracker
-        tracker.initialize(UUID("00000000-0000-0000-0000-0000000000a1"), 1, 1)
-        tracker.initialize(UUID("00000000-0000-0000-0000-0000000000a2"), 1, 1)
-        tracker.get_progress(UUID("00000000-0000-0000-0000-0000000000a1"))["started_at"] = datetime.now(
-            UTC
-        ) - timedelta(days=8)
-        try:
-            assert main._evict_stale_container_progress() == 1
-            assert tracker.get_progress(UUID("00000000-0000-0000-0000-0000000000a1")) is None
-            assert tracker.get_progress(UUID("00000000-0000-0000-0000-0000000000a2")) is not None
-        finally:
-            tracker.cleanup(UUID("00000000-0000-0000-0000-0000000000a1"))
-            tracker.cleanup(UUID("00000000-0000-0000-0000-0000000000a2"))
-
-    def test_status_poll_cleans_up_finished_container(self, client, monkeypatch):
-        tracker = main.container_processor.progress_tracker
-        tracker.initialize(UUID("00000000-0000-0000-0000-0000000000c1"), 1, 1)
-        status = {
-            "status": "workflows_complete",
-            "workflows_total": 1,
-            "workflows_completed": 1,
-            "workflows_failed": 0,
-            "total_bytes_extracted": 1,
-            "total_bytes_processed": 1,
-            "processing_started_at": None,
-        }
-        monkeypatch.setattr(main.container_processor, "get_container_status", lambda cid: status)
-        response = client.get("/containers/00000000-0000-0000-0000-0000000000c1/status")
-        assert response.status_code == 200
-        assert response.json()["progress_percent_files"] == 100
-        assert tracker.get_progress(UUID("00000000-0000-0000-0000-0000000000c1")) is None
-
-    def test_status_poll_keeps_extracting_container(self, client, monkeypatch):
-        tracker = main.container_processor.progress_tracker
-        tracker.initialize(UUID("00000000-0000-0000-0000-0000000000c2"), 2, 2)
-        tracker.update_file_progress(UUID("00000000-0000-0000-0000-0000000000c2"), "a.txt", 1)
-        status = {
-            "status": "extracting",
-            "workflows_total": 0,
-            "workflows_completed": 0,
-            "workflows_failed": 0,
-            "total_bytes_extracted": 0,
-            "total_bytes_processed": 0,
-            "processing_started_at": None,
-        }
-        monkeypatch.setattr(main.container_processor, "get_container_status", lambda cid: status)
-        try:
-            response = client.get("/containers/00000000-0000-0000-0000-0000000000c2/status")
-            assert response.json()["current_file"] == "a.txt"
-            assert tracker.get_progress(UUID("00000000-0000-0000-0000-0000000000c2")) is not None
-        finally:
-            tracker.cleanup(UUID("00000000-0000-0000-0000-0000000000c2"))
-
-    def test_status_unknown_container_404(self, client, monkeypatch):
-        monkeypatch.setattr(main.container_processor, "get_container_status", lambda cid: None)
-        assert client.get("/containers/00000000-0000-0000-0000-0000000000ff/status").status_code == 404
+    def test_uri_path_left_unchanged(self, client, imports):
+        assert _post_container(client, metadata=_metadata(path="smb://host/share/a.zip")).status_code == 200
+        assert imports.submitted[0]["path"] == "smb://host/share/a.zip"
 
 
-class TestSubmitContainerErrorMapping:
-    def test_metadata_error_returns_400(self, client, temp_container_dir, monkeypatch):
-        async def bad_metadata(*args):
-            raise main.ContainerMetadataError("Container metadata field 'project' is required")
-
-        monkeypatch.setattr(main.container_processor, "process_container_from_path", bad_metadata)
-        response = _post_container(client)
-        assert response.status_code == 400
-        assert "project" in response.json()["detail"]
-        assert list(temp_container_dir.iterdir()) == []
-
-    def test_extraction_error_returns_422(self, client, temp_container_dir, monkeypatch):
-        async def unreadable(*args):
-            raise main.ContainerExtractionError("Could not read ZIP file: bad header")
-
-        monkeypatch.setattr(main.container_processor, "process_container_from_path", unreadable)
-        response = _post_container(client)
-        assert response.status_code == 422
-        assert "Could not read ZIP file" in response.json()["detail"]
-        assert list(temp_container_dir.iterdir()) == []
-
-    def test_partial_extraction_reported(self, client, temp_container_dir, monkeypatch):
-        monkeypatch.setattr(
-            main.container_processor,
-            "process_container_from_path",
-            AsyncMock(
-                return_value={
-                    "estimated_files": 3,
-                    "estimated_size": 30,
-                    "success": False,
-                    "error_message": "2 file(s)/filesystem(s) failed to extract",
-                }
-            ),
-        )
-        response = _post_container(client)
-        assert response.status_code == 200
-        body = response.json()
-        assert body["success"] is False
-        assert body["error_message"] == "2 file(s)/filesystem(s) failed to extract"
-        assert "failed or was partial" in body["message"]
-        assert body["estimated_files"] == 3 and body["estimated_size"] == 30
-
-    def test_successful_extraction_keeps_original_shape(self, client, temp_container_dir, monkeypatch):
-        monkeypatch.setattr(
-            main.container_processor,
-            "process_container_from_path",
-            AsyncMock(return_value={"estimated_files": 1, "estimated_size": 1, "success": True, "error_message": None}),
-        )
+class TestSubmitContainerOutcome:
+    def test_success_keeps_the_original_shape(self, client, imports):
         body = _post_container(client).json()
         assert body["message"] == "Files extracted from container and processing initiated"
         assert body["success"] is True and body["error_message"] is None
         assert {"container_id", "estimated_files", "estimated_size", "filter_config"} <= body.keys()
+        assert (body["estimated_files"], body["estimated_size"]) == (1, 10)
 
-    def test_uri_path_left_unchanged(self, client, temp_container_dir, monkeypatch):
-        seen = {}
+    @pytest.mark.parametrize("outcome", ["partial", "failed", "timed_out"])
+    def test_a_partial_or_failed_extraction_is_reported(self, client, imports, outcome):
+        imports.row = _row("failed", outcome, "2 file(s) could not be extracted", files=3, size=30)
+        body = _post_container(client).json()
+        assert body["success"] is False
+        assert body["error_message"] == "2 file(s) could not be extracted"
+        assert "failed or was partial" in body["message"]
+        assert body["estimated_files"] == 3 and body["estimated_size"] == 30
 
-        async def fake_process(cid, path, metadata):
-            seen.update(metadata)
-            return {"estimated_files": 0, "estimated_size": 0}
+    def test_an_unreadable_container_is_422(self, client, imports):
+        imports.row = _row("failed", "unreadable", "The container could not be read (corrupt)", files=0)
+        response = _post_container(client)
+        assert response.status_code == 422
+        assert "could not be read (corrupt)" in response.json()["detail"]
 
-        monkeypatch.setattr(main.container_processor, "process_container_from_path", fake_process)
-        assert _post_container(client, metadata=_metadata(path="smb://host/share/a.zip")).status_code == 200
-        assert seen["path"] == "smb://host/share/a.zip"
+    def test_an_upload_that_is_no_archive_is_422(self, client, imports):
+        message = "The file is not an archive or disk image that can be extracted"
+        imports.row = _row("failed", "not_archive", message, files=0)
+        response = _post_container(client)
+        assert response.status_code == 422
+        assert message in response.json()["detail"]
+
+    def test_an_import_deleted_with_its_project_is_409(self, client, imports):
+        imports.row = None
+        assert _post_container(client).status_code == 409
+
+
+class TestContainerStatus:
+    STATUS: ClassVar[dict] = {
+        "status": "extracting",
+        "workflows_total": 4,
+        "workflows_completed": 1,
+        "workflows_failed": 1,
+        "total_bytes_extracted": 100,
+        "total_bytes_processed": 25,
+        "processing_started_at": datetime(2026, 12, 16, tzinfo=UTC),
+        "error_message": None,
+    }
+
+    def test_status_is_read_from_the_imports_row(self, client, monkeypatch):
+        monkeypatch.setattr(main.containers, "container_status", lambda cid: self.STATUS)
+        body = client.get("/containers/00000000-0000-0000-0000-0000000000c1/status").json()
+        assert body["status"] == "extracting" and body["progress_percent_files"] == 50
+        assert body["progress_percent_bytes"] == 25 and body["started_at"].startswith("2026-12-16")
+        assert body["current_file"] is None
+
+    def test_a_failed_import_says_why(self, client, monkeypatch):
+        status = self.STATUS | {"status": "failed", "error_message": "The container could not be read (corrupt)"}
+        monkeypatch.setattr(main.containers, "container_status", lambda cid: status)
+        body = client.get("/containers/00000000-0000-0000-0000-0000000000c1/status").json()
+        assert body["error"] == "The container could not be read (corrupt)"
+
+    def test_status_unknown_container_404(self, client, monkeypatch):
+        monkeypatch.setattr(main.containers, "container_status", lambda cid: None)
+        assert client.get("/containers/00000000-0000-0000-0000-0000000000ff/status").status_code == 404
 
 
 class TestUploadTimesAndRejections:
@@ -489,14 +462,11 @@ class TestWithoutContainerUploadApi:
     def api_off(self, switches):
         switches(api=False, mounted=True)
 
-    def test_a_container_submission_is_not_found(self, client, temp_container_dir, monkeypatch):
-        process = AsyncMock()
-        monkeypatch.setattr(main.container_processor, "process_container_from_path", process)
+    def test_a_container_submission_is_not_found(self, client, imports):
         response = _post_container(client)
         assert response.status_code == 404
         assert "ENABLE_CONTAINER_UPLOAD_API" in response.json()["detail"]
-        process.assert_not_called()
-        assert list(temp_container_dir.iterdir()) == []
+        assert imports.submitted == [] and imports.storage.upload_uploadfile.await_count == 0
 
     def test_the_body_is_not_read(self, test_client, monkeypatch):
         from auth_helpers import make_principal, signed_in_as
@@ -513,30 +483,17 @@ class TestWithoutContainerUploadApi:
     def test_files_are_still_uploaded(self, client, upload_storage, submit_mock):
         assert _post_file(client, _metadata()).status_code == 200
 
-    def test_the_mounted_folder_routes_stay(self, client, monkeypatch):
-        monkeypatch.setattr(
-            main, "get_monitor", lambda: type("M", (), {"get_status": lambda self: {"running": True}})()
-        )
-        assert client.get("/system/container-monitor/status").json() == {"running": True}
-
 
 class TestWithoutMountedContainers:
-    """ENABLE_MOUNTED_CONTAINERS=false: the container monitor's status answers 404; uploads to the API stay."""
+    """ENABLE_MOUNTED_CONTAINERS=false (no folder watcher): uploads to the API stay."""
 
     @pytest.fixture(autouse=True)
     def mounted_off(self, switches):
         switches(api=True, mounted=False)
 
-    def test_the_monitor_status_is_not_found(self, client):
-        response = client.get("/system/container-monitor/status")
-        assert response.status_code == 404
-        assert "ENABLE_MOUNTED_CONTAINERS" in response.json()["detail"]
-
-    def test_a_container_is_still_submitted(self, client, temp_container_dir, monkeypatch):
-        process = AsyncMock(return_value={"estimated_files": 1, "estimated_size": 10})
-        monkeypatch.setattr(main.container_processor, "process_container_from_path", process)
+    def test_a_container_is_still_submitted(self, client, imports):
         assert _post_container(client).status_code == 200
-        process.assert_awaited_once()
+        assert len(imports.submitted) == 1
 
 
 class TestWithoutEitherWay:
@@ -550,40 +507,7 @@ class TestWithoutEitherWay:
     @pytest.mark.parametrize(("api", "mounted"), [(True, False), (False, True)])
     def test_a_container_status_is_served_while_either_is_on(self, client, switches, monkeypatch, api, mounted):
         switches(api=api, mounted=mounted)
-        status = {
-            "status": "extracting",
-            "workflows_total": 0,
-            "workflows_completed": 0,
-            "workflows_failed": 0,
-            "total_bytes_extracted": 0,
-            "total_bytes_processed": 0,
-            "processing_started_at": None,
-        }
-        monkeypatch.setattr(main.container_processor, "get_container_status", lambda cid: status)
+        status = TestContainerStatus.STATUS | {"processing_started_at": None}
+        monkeypatch.setattr(main.containers, "container_status", lambda cid: status)
         response = client.get(STATUS_PATH)
         assert response.status_code == 200 and response.json()["status"] == "extracting"
-
-
-class TestStartContainerMonitor:
-    def test_not_started_while_the_mounted_folder_is_off(self, monkeypatch):
-        start = AsyncMock()
-        monkeypatch.setattr(main, "start_monitor", start)
-        monkeypatch.setattr(main, "mounted_containers_enabled", lambda: False)
-        assert asyncio.run(main.start_container_monitor()) == (None, False)
-        start.assert_not_called()
-
-    def test_started_while_the_mounted_folder_is_on(self, monkeypatch, tmp_path):
-        start = AsyncMock()
-        monkeypatch.setattr(main, "start_monitor", start)
-        monkeypatch.setattr(main, "mounted_containers_enabled", lambda: True)
-        monkeypatch.setattr(main, "CONTAINER_MONITOR_LOCK", str(tmp_path / "lock"))
-        lock_file, started = asyncio.run(main.start_container_monitor())
-        assert started and lock_file is not None
-        lock_file.close()
-        start.assert_awaited_once()
-
-    def test_a_failed_start_is_logged_and_releases_the_lock(self, monkeypatch, tmp_path):
-        monkeypatch.setattr(main, "start_monitor", AsyncMock(side_effect=RuntimeError("boom")))
-        monkeypatch.setattr(main, "mounted_containers_enabled", lambda: True)
-        monkeypatch.setattr(main, "CONTAINER_MONITOR_LOCK", str(tmp_path / "lock"))
-        assert asyncio.run(main.start_container_monitor()) == (None, False)

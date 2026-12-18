@@ -648,23 +648,23 @@ What the role may do (`infra/postgres/01-schema.sql`, "THE AGENTS SERVICE"):
   - `agents.approved_run_agent_action`: whether a `run_agent` action a person approved is the one web-api says
     started a run (a yes or no; it reads nothing else of the MCP actions).
 - **Phoenix's and LiteLLM's databases** (on the same server, holding no Nemesis data): it may connect and call one
-  function in each, and read or write none of their tables. `agents.set_model_pricing` in Phoenix's sets the price
+  function in each, and read or write none of their tables. `nemesis.set_model_pricing` in Phoenix's sets the price
   per token of the `default` model alias, so that Phoenix shows what each traced call cost (the pricing sync, at the
-  service's start); it only ever writes its own `litellm` model entry, never a built-in one. `agents.spend_totals` in
+  service's start); it only ever writes its own `litellm` model entry, never a built-in one. `nemesis.spend_totals` in
   LiteLLM's returns the sums the settings page shows (`GET /api/agents/spend-data`): spend, tokens and requests, no
   log, key or setting. Phoenix and LiteLLM create their tables at their first start; the functions are created with
-  the schema and find the tables when called. No other limited role may connect to these two databases.
+  their databases (as `nemesis_phoenix` and `nemesis_litellm`, which own them) and find the tables when called. No other limited role may connect to these two databases.
 
 Minting a run's token means the service can act as any user, so it stays as trusted as web-api. What the role takes
 away is every way to change Nemesis data other than the MCP tools: a built-in agent's writes are bound by its
 definition's write policy and the approval queue.
 
-The service never holds the database owner's login. Neither its container nor its Dapr sidecar gets
-`POSTGRES_USER`/`POSTGRES_PASSWORD` or a URL built from them, and its Dapr secret scope allows only
-`NEMESIS_AGENTS_DB_PASSWORD` and where the database is (`POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`,
-`POSTGRES_PARAMETERS`). Its sidecar loads no state store (the agents run no Dapr workflows). On Kubernetes its sidecar
-reads a secrets file of its own (`nemesis-dapr-secrets-agents`), not the one the other services share, and it reaches
-Postgres only through pgbouncer, which routes Phoenix's and LiteLLM's databases for it.
+The service never holds the database owner's login, nor another role's: its `POSTGRES_USER` and `POSTGRES_PASSWORD`
+are `nemesis_agents` and `NEMESIS_AGENTS_DB_PASSWORD` (or an IAM token for `nemesis_agents` on RDS), and its Dapr secret
+scope allows only that login and where the database is. Its sidecar loads no state store (the agents run no Dapr
+workflows). On Kubernetes, like every Dapr app, its sidecar reads a secrets file of its own
+(`nemesis-dapr-secrets-agents`), and it reaches Postgres only through pgbouncer, which routes Phoenix's and LiteLLM's
+databases for it.
 
 What else the service reaches: the object store (reading file text for its builders), web-api's MCP server, LiteLLM,
 Phoenix (traces), the egress proxy (the chatbot's connectors), and pub/sub, where each component limits it to the

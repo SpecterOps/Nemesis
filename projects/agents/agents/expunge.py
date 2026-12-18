@@ -10,6 +10,7 @@ from uuid import UUID
 import asyncpg
 from agents import metrics, runs
 from agents.database import agents_connection_str
+from common.db import create_pool
 from common.project_expunge import asyncpg_project_state, expunge_router
 from fastapi import APIRouter
 
@@ -30,7 +31,7 @@ async def get_pool() -> asyncpg.Pool:
     """A small pool for the route, opened on first use (agents otherwise reads the database through psycopg)."""
     global _pool
     if _pool is None:
-        _pool = await asyncpg.create_pool(agents_connection_str(), min_size=0, max_size=2)
+        _pool = await create_pool(agents_connection_str(), min_size=0, max_size=2)
     return _pool
 
 

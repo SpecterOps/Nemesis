@@ -2,6 +2,9 @@ global:
   scrape_interval: 15s
   evaluation_interval: 15s
 
+rule_files:
+  - alerts.yml
+
 scrape_configs:
   - job_name: 'traefik'
     metrics_path: '/metrics'
@@ -58,13 +61,19 @@ scrape_configs:
   #   static_configs:
   #     - targets: ['hasura:8080']
 
-  # Only file-enrichment serves app metrics (DB pool gauges). The other services have no /metrics
+  # file-enrichment serves app metrics (DB pool gauges), housekeeping its cleanup's freshness. The others have no /metrics
   # route; their Dapr sidecars (network_mode: service:<app>) serve Dapr metrics on <app>:9090:
   # pub/sub, service invocation, workflow and activity counts/latency.
   - job_name: 'nemesis-file-enrichment'
     metrics_path: '/metrics'
     static_configs:
       - targets: ['file-enrichment:8001']
+
+  # The freshness of housekeeping's cleanup (housekeeping_status, read at each scrape; alerts.yml)
+  - job_name: 'nemesis-housekeeping'
+    metrics_path: '/metrics'
+    static_configs:
+      - targets: ['housekeeping:8000']
 
   - job_name: 'dapr-sidecars'
     metrics_path: '/metrics'
@@ -78,6 +87,8 @@ scrape_configs:
           - 'titus-scanner:9090'
           - 'dotnet-service:9090'
           - 'gotenberg:9090'
+          - 'archive-worker:9090' # shares the archive network with Prometheus
+          - 'folder-watcher:9090' # shares the watcher network; only with the mounted folder on
           - 'agents:9090' # only with the llm profile
 
   # Agent run metrics: runs queued and running per agent, paused agents, runs finished by outcome (only with the llm

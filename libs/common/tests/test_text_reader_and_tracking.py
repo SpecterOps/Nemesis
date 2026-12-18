@@ -3,6 +3,7 @@
 import io
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
+from uuid import UUID
 
 import pytest
 from common.helpers import create_text_reader
@@ -85,3 +86,45 @@ async def test_update_status_propagates_db_errors():
     conn.execute.side_effect = RuntimeError("db down")
     with pytest.raises(RuntimeError):
         await service.update_status("wf-1", WorkflowStatus.RUNNING)
+
+
+# --- WorkflowTrackingService.admit_submission (admission dedupe on new_file) ---
+
+OBJECT = UUID("a0000000-0000-4000-8000-0000000000aa")
+PROJECT = UUID("a0000000-0000-4000-8000-0000000000bb")
+SUBMISSION = UUID("a0000000-0000-4000-8000-0000000000cc")
+
+
+def test_submission_instance_id_is_stable_and_carries_the_project():
+    service, _ = make_service()
+    first = service.submission_instance_id(OBJECT, PROJECT, SUBMISSION)
+    assert first == service.submission_instance_id(OBJECT, PROJECT, SUBMISSION)
+    assert first == f"file_enrichment.{PROJECT}.{SUBMISSION.hex}.{OBJECT}"
+
+
+@pytest.mark.asyncio
+async def test_first_delivery_of_a_submission_is_admitted():
+    service, conn = make_service()
+    conn.fetchval = AsyncMock(return_value=True)
+    instance_id, existing = await service.admit_submission(OBJECT, PROJECT, SUBMISSION)
+    assert existing is None
+    sql, *args = conn.fetchval.await_args.args
+    assert "ON CONFLICT (wf_id) DO NOTHING" in sql
+    assert args[0] == instance_id and args[2] == WorkflowStatus.SCHEDULED and args[4] == PROJECT
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [WorkflowStatus.RUNNING, WorkflowStatus.COMPLETED, WorkflowStatus.SCHEDULED])
+async def test_a_repeated_submission_reports_its_workflow(status):
+    service, conn = make_service()
+    conn.fetchval = AsyncMock(side_effect=[None, status.value])
+    _, existing = await service.admit_submission(OBJECT, PROJECT, SUBMISSION)
+    assert existing == status
+
+
+@pytest.mark.asyncio
+async def test_admission_propagates_db_errors():
+    service, conn = make_service()
+    conn.fetchval = AsyncMock(side_effect=RuntimeError("db down"))
+    with pytest.raises(RuntimeError):
+        await service.admit_submission(OBJECT, PROJECT, SUBMISSION)

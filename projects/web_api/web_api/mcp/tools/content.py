@@ -10,7 +10,6 @@ import base64
 import codecs
 import io
 import re
-import zipfile
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from typing import Annotated, Any
@@ -20,10 +19,20 @@ from common.auth.deps import caller
 from common.auth.permissions import Permission
 from common.helpers import create_text_reader
 from common.logger import get_logger
-from common.settings import SettingsError, load_settings
 from common.storage import StorageS3
+from common.worker_contracts.archive import ArchiveCallError, ZipListEntry
+from common.worker_contracts.limits import (
+    MAX_MEMBER_PATH_CHARS,
+    ZIP_MAX_DIRECTORY_BYTES,
+    ZIP_MAX_FETCH_BYTES,
+    ZIP_MAX_MEMBER_SCAN_BYTES,
+    ZIP_MAX_MEMBERS,
+    ZIP_READ_MAX_BYTES,
+)
+from common.worker_contracts.limits import ZIP_LIST_MAX as LIMITS_ZIP_LIST_MAX
 from pydantic import Field
-from web_api.mcp import linescan, zipread
+from web_api.mcp import archive_reads, linescan
+from web_api.mcp.archive_reads import DOWNLOAD_HINT
 from web_api.mcp.db import MAX_GROUPS, Order, SortKey, clamp_limit, fetch_page, group_counts, read_connection
 from web_api.mcp.filters import (
     CONTENT,
@@ -54,7 +63,6 @@ from web_api.mcp.formatting import (
     render_rows,
 )
 from web_api.mcp.server import NemesisMcp
-from web_api.settings import McpSettings
 
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -972,76 +980,128 @@ async def _bytes_result(
 
 
 # --- read_file: zip members ---------------------------------------------------------------------------------------
+# The archive worker parses the zip (web_api.mcp.archive_reads); this formats what it answers.
 
-DEFAULT_MAX_ZIP_BYTES = 200 * 1024 * 1024  # MCP_MAX_ZIP_BYTES's default
-ZIP_LIST_MAX = 1000  # members one listing shows at most
+ZIP_LIST_MAX = LIMITS_ZIP_LIST_MAX  # members one listing shows at most
+MAX_MEMBER_TEXT_BYTES = ZIP_READ_MAX_BYTES  # a member read as text: its first bytes only
+MAX_MEMBER_SCAN_BYTES = ZIP_MAX_MEMBER_SCAN_BYTES  # the worker decompresses at most this much of a member per call
+_EOCD_SIGNATURE = b"PK\x05\x06"
+_EOCD_SEARCH = 65_535 + 22  # the end-of-central-directory record and its comment are in the last this many bytes
 _LIST_RESERVE = 400  # the listing's header lines and notes
 _LIST_NOTE = (
     "Lines: the member's size in bytes (uncompressed), how it is stored (stored, deflate, bzip2, lzma, directory, "
     "encrypted, or an unreadable method), its path. offset, length and next_offset count members. "
     "read_file(object_id=…, member=<path as listed>) reads one (format text, hex, base64 or strings)."
 )
+_NOT_A_ZIP = "That object is not a zip archive, so it has no members: leave member out."
+_NO_MEMBER = (
+    'No member of this zip has that path. List them with read_file(object_id=…) or member="", and pass a path '
+    "exactly as listed."
+)
+_METHOD = re.compile(r"method_(\d+)")
 
 
-def _max_zip_bytes() -> int:
-    """MCP_MAX_ZIP_BYTES (validated at startup; a bad value met later falls back to the default)."""
-    try:
-        return load_settings(McpSettings).mcp_max_zip_bytes
-    except SettingsError:
-        return DEFAULT_MAX_ZIP_BYTES
+_NOT_DECRYPTED = "(format='hex' without member reads the zip's own bytes.)"
+_SLOWER = "Read a smaller slice (length) or an earlier offset."
 
 
-@dataclass(frozen=True)
-class _Zip:
-    archive: zipfile.ZipFile
-    reader: zipread.RangedReader
+def _too_large(error: ArchiveCallError, zip_size: int | None) -> str:
+    if error.reason == "archive_bytes":
+        size = f"{zip_size} bytes" if zip_size is not None else "larger than allowed"
+        limit = f"of {error.max_archive_bytes} bytes " if error.max_archive_bytes is not None else ""
+        return (
+            f"This zip is {size}, over this server's limit {limit}(MCP_MAX_ZIP_BYTES) for listing and reading members."
+        )
+    if error.reason == "directory":
+        counts = [f"{error.members} members"] if error.members is not None else []
+        counts += [f"{error.directory_bytes} bytes"] if error.directory_bytes is not None else []
+        stated = f"{', '.join(counts)}; " if counts else ""
+        return (
+            f"This zip's directory is too large to read here ({stated}the limits are {ZIP_MAX_MEMBERS} members and "
+            f"{ZIP_MAX_DIRECTORY_BYTES} bytes)."
+        )
+    if error.reason == "fetch_bytes":
+        return (
+            f"Reading this would fetch more than {ZIP_MAX_FETCH_BYTES} bytes of the zip in one call, so the call "
+            f"stopped. {_SLOWER}"
+        )
+    return "This zip is too large to read here (its size or its directory is over this server's limits)."
 
 
-async def _open_zip(oid: UUID, project_id: UUID) -> _Zip:
-    """The zip OID holds, read through ranged reads of object storage (zipread). Only called once the row check has
-    passed. Raises zipread.NotAZip when its content is not a zip, and a ToolError for one this server won't read."""
+def _refused(error: ArchiveCallError, offset: int = 0, zip_size: int | None = None) -> ToolError:
+    """The tool's message for the archive worker's refusal ERROR. Only its code and typed numbers are used, with what
+    web-api knows itself (the zip's size from its own metadata, the shared limits, the request's offset): never text
+    from the worker."""
+    if error.code == "too_large":
+        return ToolError(f"{_too_large(error, zip_size)} {DOWNLOAD_HINT}")
+    if error.code == "unsupported":
+        if error.reason == "directory_member":
+            return ToolError("That member is a directory: list the zip to see the files in it.")
+        method = f" (method {error.method})" if error.method is not None else ""
+        return ToolError(
+            f"That member is compressed with a method this server can't read{method}. {DOWNLOAD_HINT} {_NOT_DECRYPTED}"
+        )
+    if error.code == "timed_out":
+        took = f"longer than {error.call_seconds} seconds" if error.call_seconds is not None else "too long"
+        return ToolError(f"Reading this zip took {took}, so the call stopped. {_SLOWER} {DOWNLOAD_HINT}")
+    messages = {
+        "not_a_zip": _NOT_A_ZIP,
+        "corrupt": f"This zip or member is damaged or not a valid zip (its directory or data does not read back). "
+        f"{DOWNLOAD_HINT}",
+        "encrypted": f"That member is encrypted; members are not decrypted here. {DOWNLOAD_HINT} {_NOT_DECRYPTED}",
+        "not_found": _NO_MEMBER,
+        "out_of_range": f"offset {offset} is past the first {MAX_MEMBER_SCAN_BYTES} bytes of this compressed member, "
+        f"the most one call decompresses. {DOWNLOAD_HINT}",
+    }
+    return ToolError(messages.get(error.code, archive_reads.UNAVAILABLE))
+
+
+async def _zip_size(oid: UUID, project_id: UUID) -> int | None:
+    """The object's size if it ends like a zip (its end-of-central-directory signature in its last bytes), else None:
+    only then is the archive worker asked. A signature check, not a parse."""
     size = await _object_size(oid, project_id)
-    loop = asyncio.get_running_loop()
-    deadline = zipread.now() + zipread.CALL_SECONDS
-
-    def fetch(offset: int, length: int) -> bytes:
-        # On the worker thread zipfile runs on: the ranged read itself runs on the event loop, as every other read
-        future = asyncio.run_coroutine_threadsafe(_object_bytes(oid, offset, length, project_id), loop)
-        try:
-            return future.result(timeout=max(deadline - zipread.now(), 0.1))
-        except TimeoutError:
-            future.cancel()
-            reader.check_time()
-            raise ToolError(_STORAGE_ERROR) from None
-
-    reader = zipread.RangedReader(size, fetch, deadline)
-    archive = await asyncio.to_thread(zipread.open_zip, reader, _max_zip_bytes())
-    return _Zip(archive, reader)
+    if size < 22:
+        return None
+    start = max(size - _EOCD_SEARCH, 0)
+    return size if _EOCD_SIGNATURE in await _object_bytes(oid, start, size - start, project_id) else None
 
 
-def _listing_lines(found: _Zip, offset: int, most: int) -> tuple[list[str], int]:
-    entries = zipread.members(found.archive)
-    room = max(max_length() - _LIST_RESERVE, 100)
+def _listing_lines(entries: list[ZipListEntry], room: int) -> tuple[list[str], bool]:
     lines: list[str] = []
     used = 0
-    for member in entries[offset : offset + most]:
-        line = f"{member.size}\t{member.kind}\t{member.shown}"
+    truncated = False
+    for entry in entries:
+        kind = _METHOD.sub(r"method \1", entry.kind)
+        line = f"{entry.size}\t{kind}\t{entry.path}"
         if lines and used + len(line) + 1 > room:
             break
         lines.append(line)
         used += len(line) + 1
-    return lines, len(entries)
+        truncated = truncated or entry.path_truncated
+    return lines, truncated
 
 
-async def _zip_listing(oid: UUID, found: _Zip, offset: int, length: int | None) -> str:
+async def _zip_listing(oid: UUID, project_id: UUID, offset: int, length: int | None) -> str:
     """One page of the zip's member listing: OFFSET is the index of the first member (central-directory order),
     LENGTH the most members (at most ZIP_LIST_MAX; fewer when the output budget is reached)."""
     notes = [_LIST_NOTE]
     if length is not None and length > ZIP_LIST_MAX:
         notes.append(f"length clamped to {ZIP_LIST_MAX} members; continue with next_offset.")
     most = min(length or ZIP_LIST_MAX, ZIP_LIST_MAX)
-    lines, total = await asyncio.to_thread(_listing_lines, found, offset, most)
+    try:
+        page = await archive_reads.zip_list(project_id, oid, offset, most)
+    except archive_reads.ArchiveRefusal as refusal:
+        if refusal.code != "out_of_range":
+            raise
+        # Past the last member: say where the listing ends, as for any other offset past the end
+        page = await archive_reads.zip_list(project_id, oid, 0, 1)
+        past_end(offset, page.total_members, "member listing")
+        raise
+    total = page.total_members
     past_end(offset, total, "member listing")
+    lines, truncated = _listing_lines(page.entries, max(max_length() - _LIST_RESERVE, 100))
+    if truncated:
+        notes.append("Some paths are cut at their first 4096 characters; such a member can't be read by its path here.")
     end = offset + len(lines)
     meta = {
         "object_id": oid,
@@ -1053,22 +1113,34 @@ async def _zip_listing(oid: UUID, found: _Zip, offset: int, length: int | None) 
     return render(meta, "\n".join(lines), notes=notes, hint='read_file(object_id=…, member="", offset=…)')
 
 
-async def _member_text(
-    oid: UUID, found: _Zip, info: zipfile.ZipInfo, offset: int, length: int, notes: list[str]
-) -> str:
+async def _member_bytes(oid: UUID, project_id: UUID, member: str, start: int, count: int) -> bytes:
+    """COUNT bytes of the member from START, in as many reads as the worker's answer size needs."""
+    parts: list[bytes] = []
+    while count > 0:
+        answer = await archive_reads.zip_read(project_id, oid, member, start, min(count, ZIP_READ_MAX_BYTES))
+        if not answer.data:
+            break
+        parts.append(answer.data)
+        start += len(answer.data)
+        count -= len(answer.data)
+    return b"".join(parts)
+
+
+async def _member_text(oid: UUID, project_id: UUID, member: str, offset: int, length: int) -> str:
     if length > max_length():
         raise ToolError(f"length is at most {max_length()} characters; read the rest with offset.")
-    want = min(int(info.file_size), zipread.MAX_MEMBER_TEXT_BYTES)
-    data = await asyncio.to_thread(zipread.member_bytes, found.archive, info, found.reader, 0, want)
+    answer = await archive_reads.zip_read(project_id, oid, member, 0, MAX_MEMBER_TEXT_BYTES)
+    notes = _same_name_note(answer.same_name_count)
+    data = answer.data
     encoding = _text_encoding(data)
     if encoding is None:
         raise ToolError("That member is not text: read it with format='strings' or 'hex' (with the same member).")
     with create_text_reader(io.BytesIO(data)) as reader:
         text = reader.read().replace("\x00", "").removeprefix("﻿")
     past_end(offset, len(text), "text")
-    if info.file_size > zipread.MAX_MEMBER_TEXT_BYTES:
+    if answer.declared_size > MAX_MEMBER_TEXT_BYTES:
         notes.append(
-            f"Only the first {zipread.MAX_MEMBER_TEXT_BYTES} bytes of this member are read as text; total_length counts "
+            f"Only the first {MAX_MEMBER_TEXT_BYTES} bytes of this member are read as text; total_length counts "
             "those. Read further with format='hex', 'base64' or 'strings'."
         )
     piece = text[offset : offset + length]
@@ -1084,18 +1156,21 @@ async def _member_text(
     return render(meta, piece, notes=notes, hint=f"read_file(object_id=…, member=…, offset={end})")
 
 
-async def _read_member(oid: UUID, found: _Zip, member: str, fmt: str, offset: int, length: int | None) -> str:
-    info, same = zipread.find_member(found.archive, member)
-    zipread.check_member(info)
-    notes: list[str] = []
-    if same > 1:
-        notes.append(f"{same} members have this path; the last of them in the zip's directory is read.")
+def _same_name_note(same: int) -> list[str]:
+    return [f"{same} members have this path; the last of them in the zip's directory is read."] if same > 1 else []
+
+
+async def _read_member(oid: UUID, project_id: UUID, member: str, fmt: str, offset: int, length: int | None) -> str:
+    if len(member) > MAX_MEMBER_PATH_CHARS or "\x00" in member:
+        raise ToolError(_NO_MEMBER)  # no member's path is that long, or holds NUL
     if fmt == "text":
-        return await _member_text(
-            oid, found, info, offset, min(DEFAULT_LENGTH, max_length()) if length is None else length, notes
-        )
-    total = zipread.readable_size(info)
-    if total < info.file_size:
+        text_length = min(DEFAULT_LENGTH, max_length()) if length is None else length
+        return await _member_text(oid, project_id, member, offset, text_length)
+    # Its sizes first (one byte of it): where it ends, and how far one call may read into it
+    probe = await archive_reads.zip_read(project_id, oid, member, 0, 1)
+    notes = _same_name_note(probe.same_name_count)
+    total = probe.member_size
+    if total < probe.declared_size:
         notes.append(
             f"Only the first {total} bytes of this compressed member can be read here (reaching further means "
             "decompressing everything before it); total_length counts those."
@@ -1103,12 +1178,12 @@ async def _read_member(oid: UUID, found: _Zip, member: str, fmt: str, offset: in
     past_end(offset, total, "member")
 
     async def read(start: int, count: int) -> bytes:
-        return await asyncio.to_thread(zipread.member_bytes, found.archive, info, found.reader, start, count)
+        return await _member_bytes(oid, project_id, member, start, count)
 
     meta: dict[str, Any] = {
         "object_id": oid,
         "format": fmt,
-        "member_size": int(info.file_size),
+        "member_size": probe.declared_size,
         "total_length": total,
         "offset": offset,
     }
@@ -1123,35 +1198,38 @@ async def _read_zip(oid: UUID, fmt: str, offset: int, length: int | None, member
             "member=\"\" lists a zip's members and takes no format. Give a member's path to read it in that format, or "
             "leave member out to read the zip's own bytes."
         )
-    # Before storage: only a visible file's or transform's object is read
+    # Before storage and the worker: only a visible file's or transform's object is read
     project_id = await asyncio.to_thread(_check_visible, oid)
+    zip_size = await _zip_size(oid, project_id)
+    if zip_size is None:
+        raise ToolError(_NOT_A_ZIP)
     try:
-        found = await _open_zip(oid, project_id)
-    except zipread.NotAZip:
-        raise ToolError("That object is not a zip archive, so it has no members: leave member out.") from None
-    try:
-        if member == "":
-            return await _zip_listing(oid, found, offset, length)
-        return await _read_member(oid, found, member, fmt, offset, length)
-    finally:
-        found.archive.close()
+        async with archive_reads.demand(project_id):
+            if member == "":
+                return await _zip_listing(oid, project_id, offset, length)
+            return await _read_member(oid, project_id, member, fmt, offset, length)
+    except archive_reads.ArchiveRefusal as refusal:
+        raise _refused(refusal.error, offset, zip_size) from None
 
 
 async def _listing_instead(oid: UUID, project_id: UUID, offset: int, length: int | None) -> str | None:
     """format=text found no text in OID (of a file in PROJECT, already checked): its member listing if it is a zip
-    (decided by its content), else None (the text error stands). A zip this server won't read says why
-    (zipread.ZipRefused); anything else that goes wrong looking (not a zip, a damaged one, an object missing from
-    storage, storage unreachable) leaves the text error."""
+    (decided by its content), else None (the text error stands). A zip that can't be listed here says why (too large,
+    too slow, the worker not up yet); not a zip after all, or a damaged one, leaves the text error, as does storage
+    that can't be read."""
     try:
-        found = await _open_zip(oid, project_id)
-    except zipread.ZipRefused:
-        raise
-    except (zipread.NotAZip, ToolError):
+        zip_size = await _zip_size(oid, project_id)
+    except ToolError:
+        return None
+    if zip_size is None:
         return None
     try:
-        return await _zip_listing(oid, found, offset, length)
-    finally:
-        found.archive.close()
+        async with archive_reads.demand(project_id):
+            return await _zip_listing(oid, project_id, offset, length)
+    except archive_reads.ArchiveRefusal as refusal:
+        if refusal.code in ("not_a_zip", "corrupt", "not_found"):
+            return None
+        raise _refused(refusal.error, offset, zip_size) from None
 
 
 READ_DESCRIPTION = (

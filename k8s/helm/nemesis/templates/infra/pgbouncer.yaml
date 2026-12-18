@@ -1,7 +1,10 @@
+{{- /* The bundled PostgreSQL (postgres.mode "bundled"); not deployed for RDS */ -}}
+{{- if not (include "nemesis.rds" .) -}}
 ---
 # CloudNativePG's pgbouncer image has no entrypoint script: it runs pgbouncer with the mounted
-# pgbouncer.ini. Only the Postgres admin account is in userlist.txt; other roles (e.g.
-# nemesis_api) are looked up in Postgres through auth_user and pgbouncer's default auth_query.
+# pgbouncer.ini. Only its own auth_user, nemesis_pgbouncer, is in userlist.txt; it logs in to look up the other roles'
+# password hashes through pgbouncer.user_lookup (auth_query), the one thing it may do. The owner is in neither: no client
+# logs in through PgBouncer as the owner, and the console has no admin user.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -12,11 +15,12 @@ metadata:
 data:
   pgbouncer.ini: |
     [databases]
-    {{ .Values.postgres.database }} = host=postgres port={{ .Values.postgres.port }} auth_user={{ .Values.credentials.postgres.user }}
+    {{ .Values.postgres.database }} = host=postgres port={{ .Values.postgres.port }} auth_user={{ include "nemesis.dbRole" (dict "context" . "name" "PGBOUNCER") }}
     {{- if .Values.llm.enabled }}
-    ; The agents service reaches Phoenix's and LiteLLM's databases here too, as nemesis_agents (one function in each)
-    phoenix = host=postgres port={{ .Values.postgres.port }} auth_user={{ .Values.credentials.postgres.user }}
-    litellm = host=postgres port={{ .Values.postgres.port }} auth_user={{ .Values.credentials.postgres.user }}
+    ; Phoenix's and LiteLLM's databases, for the agents service (as nemesis_agents, one function in each); Phoenix and
+    ; LiteLLM themselves connect to PostgreSQL directly
+    phoenix = host=postgres port={{ .Values.postgres.port }} auth_user={{ include "nemesis.dbRole" (dict "context" . "name" "PGBOUNCER") }}
+    litellm = host=postgres port={{ .Values.postgres.port }} auth_user={{ include "nemesis.dbRole" (dict "context" . "name" "PGBOUNCER") }}
     {{- end }}
 
     [pgbouncer]
@@ -25,7 +29,12 @@ data:
     unix_socket_dir =
     auth_type = scram-sha-256
     auth_file = /etc/pgbouncer/auth/userlist.txt
-    admin_users = {{ .Values.credentials.postgres.user }}
+    ; run as auth_user in the main database (auth_dbname), where the init scripts create the function, whichever
+    ; database the client asks for
+    auth_query = SELECT * FROM pgbouncer.user_lookup($1)
+    auth_dbname = {{ .Values.postgres.database }}
+    ; the console's read-only SHOW commands (SHOW POOLS, docs/kubernetes.md); no admin user
+    stats_users = {{ include "nemesis.dbRole" (dict "context" . "name" "PGBOUNCER") }}
     pool_mode = {{ .Values.pgbouncer.poolMode }}
     max_client_conn = {{ int .Values.pgbouncer.maxClientConn }}
     default_pool_size = {{ int .Values.pgbouncer.defaultPoolSize }}
@@ -48,7 +57,7 @@ type: Opaque
 stringData:
   {{- /* userlist.txt quotes both fields; a double quote inside is written twice */}}
   userlist.txt: |
-    "{{ .Values.credentials.postgres.user | replace "\"" "\"\"" }}" "{{ include "nemesis.postgresPassword" . | replace "\"" "\"\"" }}"
+    "{{ include "nemesis.dbRole" (dict "context" . "name" "PGBOUNCER") }}" "{{ include "nemesis.dbPassword" (dict "context" . "name" "PGBOUNCER") | replace "\"" "\"\"" }}"
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -69,11 +78,13 @@ spec:
         {{- include "nemesis.selectorLabels" (dict "name" "pgbouncer" "context" .) | nindent 8 }}
       annotations:
         dapr.io/enabled: "false"
-        # Restart on config/credential changes (nemesis_api's password: auth_query lookups)
-        checksum/config: {{ printf "%s-%s-%s-%s" .Values.postgres.database .Values.credentials.postgres.user (include "nemesis.postgresPassword" .) (toYaml .Values.pgbouncer) | sha256sum }}
-        checksum/api: {{ include "nemesis.apiDbPassword" . | sha256sum }}
-        checksum/alerting: {{ include "nemesis.alertingDbPassword" . | sha256sum }}
-        checksum/agents: {{ include "nemesis.agentsDbPassword" . | sha256sum }}
+        # Restart on config/credential changes (its own password, and the roles' passwords its auth_query looks up)
+        {{- $passwords := list }}
+        {{- range $name := include "nemesis.dbRoles" . | fromJson | keys | sortAlpha }}
+        {{- $passwords = append $passwords (include "nemesis.dbPassword" (dict "context" $ "name" $name)) }}
+        {{- end }}
+        checksum/config: {{ printf "%s-%s" .Values.postgres.database (toYaml .Values.pgbouncer) | sha256sum }}
+        checksum/passwords: {{ join "\n" $passwords | sha256sum }}
     spec:
       {{- include "nemesis.podDns" $ | nindent 6 }}
       automountServiceAccountToken: false
@@ -142,3 +153,4 @@ spec:
     - port: 5432
       targetPort: pgbouncer
       name: pgbouncer
+{{ end }}

@@ -31,8 +31,13 @@ spec:
               FAIL=$((FAIL + 1))
             fi
           }
+          {{- if include "nemesis.rds" . }}
+
+          check "PostgreSQL (RDS)"    {{ .Values.postgres.rds.host }} {{ .Values.postgres.rds.port }}
+          {{- else }}
 
           check "PostgreSQL"          postgres            5432
+          {{- end }}
           check "RabbitMQ AMQP"       rabbitmq            5672
           check "RabbitMQ Management" rabbitmq            15672
           {{- if eq .Values.storage.backend "seaweedfs" }}

@@ -8,6 +8,7 @@ from uuid import UUID
 import asyncpg
 from common.helpers import get_drive_from_path
 from common.logger import get_logger
+from common.models2.api import is_known_source
 from common.state_helpers import get_file_enriched_async
 from common.storage import StorageMinio
 from file_linking import add_file_linking
@@ -57,18 +58,23 @@ _STATE_KEY_UPDATE = ",\n                    ".join(
 )
 
 
-# Upsert of one profile's state keys; each decrypted key survives a re-ingest that can't decrypt it (audit #26)
+# Upsert of one profile's state keys; each decrypted key survives a re-ingest that can't decrypt it (audit #26). A
+# profile is its user and browser, or, when the path names no user (e.g. inside a container), its Local State's path:
+# the same file ingested again updates its row, and profiles of unknown users stay apart (audit #120).
 STATE_KEYS_UPSERT_SQL = f"""
 INSERT INTO chromium.state_keys
-(originating_object_id, agent_id, source, project_id, username, browser,
+(originating_object_id, agent_id, source, project_id, username, browser, local_state_path,
  key_masterkey_guid, key_bytes_enc, key_bytes_dec, key_is_decrypted,
  app_bound_key_enc, app_bound_key_system_masterkey_guid,
  app_bound_key_user_masterkey_guid, app_bound_key_system_dec, app_bound_key_user_dec,
  app_bound_key_dec, app_bound_key_is_decrypted)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
-ON CONFLICT (project_id, source, username, browser) WHERE source <> 'unknown://unknown'
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+ON CONFLICT (project_id, source, username, browser, (CASE WHEN username IS NULL THEN local_state_path END))
+    WHERE source <> 'unknown://unknown'
 DO UPDATE SET
+    local_state_path = EXCLUDED.local_state_path,
 {_STATE_KEY_UPDATE}
+RETURNING id
 """  # noqa: S608  # constant SQL fragments
 
 
@@ -419,7 +425,8 @@ async def _insert_state_keys(
         async with asyncpg_pool.acquire() as conn:
             insert_sql = STATE_KEYS_UPSERT_SQL
 
-            await conn.execute(
+            # The row inserted or updated (its username is NULL when the path names no profile, e.g. in a container)
+            result = await conn.fetchrow(
                 insert_sql,
                 file_enriched.object_id,
                 file_enriched.agent_id,
@@ -427,6 +434,7 @@ async def _insert_state_keys(
                 file_enriched.project_id,
                 username,
                 browser,
+                file_enriched.path,
                 key_masterkey_guid,
                 key_bytes_enc,
                 key_bytes_dec,
@@ -439,17 +447,8 @@ async def _insert_state_keys(
                 app_bound_key_dec,
                 app_bound_key_is_decrypted,
             )
-
-            # Get the inserted state key ID
-            result = await conn.fetchrow(
-                """SELECT id FROM chromium.state_keys
-                   WHERE project_id = $1 AND source = $2 AND source <> 'unknown://unknown' AND username = $3 AND browser = $4""",
-                state_key_project,
-                file_enriched.source,
-                username,
-                browser,
-            )
-            if result:
+            # A row of an unknown source is never linked to (nor merged with) other rows
+            if result and is_known_source(file_enriched.source):
                 state_key_id = result["id"]
 
                 logins_updated = await conn.execute(

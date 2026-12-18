@@ -12,6 +12,7 @@ from housekeeping.settings import Settings
 def clean(monkeypatch):
     monkeypatch.delenv("CLEANUP_SCHEDULE", raising=False)
     monkeypatch.delenv("DEFAULT_EXPIRATION_DAYS", raising=False)
+    monkeypatch.delenv("ENABLE_MOUNTED_CONTAINERS", raising=False)
     monkeypatch.delenv("CHAT_RETENTION_DAYS", raising=False)
 
 
@@ -19,6 +20,7 @@ def test_defaults():
     s = load_settings(Settings)
     assert s.cleanup_schedule == "*/5 * * * *"  # as compose and Helm set it
     assert s.default_expiration_days == 100  # as env.example sets it
+    assert s.enable_mounted_containers is False  # as env.example and Helm set it: no folder-watcher to ask
     assert s.chat_retention_days == 90  # as env.example sets it
 
 

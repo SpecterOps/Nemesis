@@ -1,3 +1,5 @@
+{{- /* The bundled PostgreSQL (postgres.mode "bundled"); not deployed for RDS */ -}}
+{{- if not (include "nemesis.rds" .) -}}
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -80,23 +82,23 @@ spec:
                 secretKeyRef:
                   name: nemesis-secrets
                   key: POSTGRES_PASSWORD
-            # 04-api-password.sh sets the passwords of nemesis_api (web-api's project-limited role),
-            # nemesis_alerting (the alerting service's) and nemesis_agents (the agents service's) from them
-            - name: NEMESIS_API_DB_PASSWORD
+            # The owner (POSTGRES_USER) is the bootstrap user only: no other pod gets its password. The init scripts
+            # set each component's own role's password from these (docs/database_roles.md); only Postgres holds them all
+            {{- range $name := include "nemesis.dbRoles" . | fromJson | keys | sortAlpha }}
+            - name: NEMESIS_{{ $name }}_DB_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: nemesis-secrets
-                  key: NEMESIS_API_DB_PASSWORD
-            - name: NEMESIS_ALERTING_DB_PASSWORD
+                  key: NEMESIS_{{ $name }}_DB_PASSWORD
+            {{- end }}
+            {{- if include "nemesis.archiveWorkerAutoscaled" . }}
+            # 05-keda-role.sh creates nemesis_keda (KEDA's role for archive-worker's scaler) with it
+            - name: NEMESIS_KEDA_DB_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: nemesis-secrets
-                  key: NEMESIS_ALERTING_DB_PASSWORD
-            - name: NEMESIS_AGENTS_DB_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: nemesis-secrets
-                  key: NEMESIS_AGENTS_DB_PASSWORD
+                  key: NEMESIS_KEDA_DB_PASSWORD
+            {{- end }}
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql
@@ -154,3 +156,4 @@ spec:
     - port: 5432
       targetPort: postgres
       name: postgres
+{{ end }}

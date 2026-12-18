@@ -53,6 +53,10 @@ umask 077
   service titus Read
   printf ',\n'
   service housekeeping List Write # lists and deletes expired files, never reads them
+  printf ',\n'
+  # Reads the archives it parses and writes the members it extracts, never lists; SeaweedFS has no action that writes
+  # without deleting (Write covers both)
+  service archive-worker Read Write
   printf '\n]}\n'
 } > /etc/seaweedfs/s3.json
 

@@ -9,7 +9,7 @@ taking those permissions: adding or removing a member, changing which provider g
 the caller to hold every permission its system-role grants give (not revoked or ended, scheduled ones included), as
 giving the grants themselves does. Groups that hold only project grants are managed with groups:Manage alone.
 
-Functions take a psycopg connection of the database owner (one transaction per call).
+Functions take a psycopg connection of web-api's own pool (get_db_pool; one transaction per call).
 """
 
 from typing import Any

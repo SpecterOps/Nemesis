@@ -141,16 +141,16 @@ def test_bad_project_dir_is_rejected(tmp_path, checkout):
 @pytest.mark.parametrize(
     ("action", "deployment", "expected_env", "expected_argv"),
     [
-        ("start", Deployment("prod"), {}, ["--profile", "seaweedfs", "--profile", "pii", "--profile", "ocr", "-f", "compose.yaml", "up", "-d", "--remove-orphans"]),
-        ("start", Deployment("prod", build=True), {}, ["--profile", "seaweedfs", "--profile", "pii", "--profile", "ocr", "-f", "compose.yaml", "-f", "compose.prod.build.yaml", "up", "--build", "-d", "--remove-orphans"]),
-        ("start", Deployment("dev"), {}, ["--profile", "seaweedfs", "--profile", "pii", "--profile", "ocr", "up", "--build", "-d", "--remove-orphans"]),
+        ("start", Deployment("prod"), {}, ["--profile", "seaweedfs", "--profile", "pii", "--profile", "ocr", "--profile", "mounted-containers", "-f", "compose.yaml", "up", "-d", "--remove-orphans"]),
+        ("start", Deployment("prod", build=True), {}, ["--profile", "seaweedfs", "--profile", "pii", "--profile", "ocr", "--profile", "mounted-containers", "-f", "compose.yaml", "-f", "compose.prod.build.yaml", "up", "--build", "-d", "--remove-orphans"]),
+        ("start", Deployment("dev"), {}, ["--profile", "seaweedfs", "--profile", "pii", "--profile", "ocr", "--profile", "mounted-containers", "up", "--build", "-d", "--remove-orphans"]),
         (
             "stop",
             Deployment("prod", frozenset({"llm", "monitoring"}), settings_env={"PHOENIX_ENABLED": "false"}),
             {"NEMESIS_MONITORING": "enabled", "NEMESIS_LLM": "enabled", "PHOENIX_ENABLED": "false"},
-            ["--profile", "monitoring", "--profile", "llm", "--profile", "seaweedfs", "--profile", "pii", "--profile", "ocr", "-f", "compose.yaml", "down", "--remove-orphans"],
+            ["--profile", "monitoring", "--profile", "llm", "--profile", "seaweedfs", "--profile", "pii", "--profile", "ocr", "--profile", "mounted-containers", "-f", "compose.yaml", "down", "--remove-orphans"],
         ),
-        ("clean", Deployment("dev", frozenset({"llm"})), {"NEMESIS_LLM": "enabled"}, ["--profile", "llm", "--profile", "seaweedfs", "--profile", "pii", "--profile", "ocr", "down", "--volumes", "--remove-orphans"]),
+        ("clean", Deployment("dev", frozenset({"llm"})), {"NEMESIS_LLM": "enabled"}, ["--profile", "llm", "--profile", "seaweedfs", "--profile", "pii", "--profile", "ocr", "--profile", "mounted-containers", "down", "--volumes", "--remove-orphans"]),
     ],
 )  # fmt: skip
 def test_compose_command(action, deployment, expected_env, expected_argv):
@@ -179,6 +179,8 @@ def test_stop_uses_config_profiles_and_flags_override(checkout, calls, monkeypat
         "pii",
         "--profile",
         "ocr",
+        "--profile",
+        "mounted-containers",
         "-f",
         "compose.yaml",
         "down",
@@ -201,6 +203,8 @@ def test_cli_environment_overrides_config(checkout, calls):
         "pii",
         "--profile",
         "ocr",
+        "--profile",
+        "mounted-containers",
         "down",
         "--volumes",
         "--remove-orphans",
@@ -331,6 +335,8 @@ def test_status_and_logs(checkout, calls):
         "pii",
         "--profile",
         "ocr",
+        "--profile",
+        "mounted-containers",
         "-f",
         "compose.yaml",
         "ps",
@@ -346,6 +352,8 @@ def test_status_and_logs(checkout, calls):
         "pii",
         "--profile",
         "ocr",
+        "--profile",
+        "mounted-containers",
         "logs",
         "-f",
         "--tail",
@@ -654,7 +662,18 @@ def test_dry_run_shows_the_watcher_without_starting_it(checkout, calls, spawned)
 
 DEFINED = ["postgres", "web-api", "web-api-dapr", "file-enrichment", "file-enrichment-dapr", "file-enrichment-2",
            "file-enrichment-2-dapr", "frontend", "scheduler", "scheduler-init"]  # fmt: skip
-BASE = ["--profile", "seaweedfs", "--profile", "pii", "--profile", "ocr", "-f", "compose.yaml"]
+BASE = [
+    "--profile",
+    "seaweedfs",
+    "--profile",
+    "pii",
+    "--profile",
+    "ocr",
+    "--profile",
+    "mounted-containers",
+    "-f",
+    "compose.yaml",
+]
 
 
 @pytest.mark.parametrize(
@@ -745,12 +764,12 @@ def test_service_names_follow_the_environment_or_stand_alone(checkout, calls, co
     result = invoke("stop", "web-api", "--project-dir", str(checkout))
     assert result.exit_code == 0, result.output
     # No ENVIRONMENT: the settings' (dev: no -f), and the first argument is a service
-    assert calls[-1][0] == ["docker", "compose", *BASE[:6], "down", "web-api", "web-api-dapr"]
+    assert calls[-1][0] == ["docker", "compose", *BASE[:8], "down", "web-api", "web-api-dapr"]
     assert "Services: web-api, web-api-dapr" in result.output
     result = invoke("stop", "prod", "--project-dir", str(checkout), "frontend")
     assert result.exit_code == 0, result.output
     assert calls[-1][0] == ["docker", "compose", *BASE, "down", "frontend"]
-    assert compose_config == [["docker", "compose", *BASE[:6], "config", "--services"],
+    assert compose_config == [["docker", "compose", *BASE[:8], "config", "--services"],
                               ["docker", "compose", *BASE, "config", "--services"]]  # fmt: skip
 
 

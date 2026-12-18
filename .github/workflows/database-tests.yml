@@ -1,9 +1,10 @@
 name: Database Tests
 
 # Each project's tests, with the ones that need a real PostgreSQL running instead of skipping: row-level security and
-# the MCP server's tools (web_api), the agents service's tables and policies, housekeeping's deletes, alerting's schema
-# and the shared library's stores. The database is a throwaway service container loaded with
-# infra/postgres/01-schema.sql; its passwords are literals that exist only for this job.
+# the MCP server's tools (web_api), the agents service's tables and policies, housekeeping's deletes, alerting's
+# schema, the import services' stores and the shared library's. The database is a throwaway server started from
+# infra/postgres as Compose starts it (the schema, the LLM databases and every role's password); its passwords are
+# literals that exist only for this job. Each suite's service-side queries log in as the role its service uses.
 #
 # Those tests skip themselves when their NEMESIS_*_POSTGRES_* variable is not set. NEMESIS_TEST_POSTGRES_REQUIRED=1
 # with the plugin tools/pytest_postgres_required.py turns such a skip into a failure, and fails a project that has
@@ -17,6 +18,8 @@ on:
       - 'projects/agents/**'
       - 'projects/housekeeping/**'
       - 'projects/alerting/**'
+      - 'projects/file_enrichment/**'
+      - 'projects/document_conversion/**'
       - 'libs/**'
       - 'infra/postgres/**'
       - 'tools/pytest_postgres_required.py'
@@ -27,6 +30,8 @@ on:
       - 'projects/agents/**'
       - 'projects/housekeeping/**'
       - 'projects/alerting/**'
+      - 'projects/file_enrichment/**'
+      - 'projects/document_conversion/**'
       - 'libs/**'
       - 'infra/postgres/**'
       - 'tools/pytest_postgres_required.py'
@@ -44,47 +49,49 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # impacket, pytsk3 and unicodecsv are built from source; the same packages the web_api image installs
+          # impacket, pytsk3 and unicodecsv are built from source; the same packages the web_api image installs.
+          # service-role: nemesis_<service-role>, the role the project's service logs in as (NEMESIS_TEST_POSTGRES_SERVICE_DSN)
           - project: web_api
             directory: projects/web_api
             system-packages: true
+            service-role: web
           - project: agents
             directory: projects/agents
           - project: housekeeping
             directory: projects/housekeeping
           - project: alerting
             directory: projects/alerting
+          - project: file_enrichment
+            directory: projects/file_enrichment
+            service-role: enrichment
+          - project: document_conversion
+            directory: projects/document_conversion
+            service-role: conversion
           - project: common
             directory: libs/common
-    services:
-      postgres:
-        # The image compose.yaml runs, pinned to the same digest (keep the two in step: Dependabot updates compose.yaml)
-        image: postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
-        env:
-          POSTGRES_USER: nemesis
-          POSTGRES_PASSWORD: owner-test-pw
-          # The schema's grants name this database
-          POSTGRES_DB: enrichment
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U nemesis -d enrichment"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
+            service-role: enrichment
+            bootstrap: true
+          - project: file_enrichment_modules
+            directory: libs/file_enrichment_modules
+            service-role: enrichment
+          - project: file_linking
+            directory: libs/file_linking
+          - project: nemesis_dpapi
+            directory: libs/nemesis_dpapi
     env:
-      PGHOST: localhost
-      PGPORT: '5432'
-      PGUSER: nemesis
-      PGPASSWORD: owner-test-pw
-      PGDATABASE: enrichment
-      # Every suite reads the variables it knows and ignores the rest: the database owner's, and nemesis_api's
+      # The image compose.yaml runs, pinned to the same digest (keep the two in step: Dependabot updates compose.yaml)
+      POSTGRES_IMAGE: postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+      # Every suite reads the variables it knows and ignores the rest: the database owner's, nemesis_api's and the
+      # roles the services log in as (each role's password is <role>-test-pw, set by 04-api-password.sh)
       NEMESIS_TEST_POSTGRES_URL: postgresql://nemesis:owner-test-pw@localhost:5432/enrichment
       NEMESIS_TEST_POSTGRES_API_URL: postgresql://nemesis_api:api-test-pw@localhost:5432/enrichment
       NEMESIS_TEST_POSTGRES_DSN: postgresql://nemesis:owner-test-pw@localhost:5432/enrichment
       NEMESIS_AGENTS_TEST_POSTGRES_DSN: postgresql://nemesis:owner-test-pw@localhost:5432/enrichment
       NEMESIS_ALERTING_TEST_POSTGRES_DSN: postgresql://nemesis:owner-test-pw@localhost:5432/enrichment
       NEMESIS_HOUSEKEEPING_TEST_POSTGRES_DSN: postgresql://nemesis:owner-test-pw@localhost:5432/enrichment
+      NEMESIS_HOUSEKEEPING_TEST_SERVICE_DSN: postgresql://nemesis_housekeeping:housekeeping-test-pw@localhost:5432/enrichment
+      NEMESIS_DPAPI_TEST_POSTGRES_DSN: postgresql://nemesis:owner-test-pw@localhost:5432/enrichment
+      NEMESIS_DPAPI_TEST_SERVICE_DSN: postgresql://nemesis_enrichment:enrichment-test-pw@localhost:5432/enrichment
       # A skipped database test is a failure (tools/pytest_postgres_required.py)
       NEMESIS_TEST_POSTGRES_REQUIRED: '1'
     defaults:
@@ -102,11 +109,43 @@ jobs:
             libpq-dev libtsk-dev build-essential gcc g++ make \
             autoconf automake libtool pkg-config python3-dev
 
-      # psql loads the schema below
-      - name: Install the PostgreSQL client
+      # As compose.yaml starts it: the image's entrypoint runs infra/postgres's init scripts on the empty data
+      # directory (a service container can't mount them), then restarts the server
+      - name: Start PostgreSQL
+        working-directory: .
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends postgresql-client
+          args=()
+          for name in WEB API ENRICHMENT CONVERSION DECOMPILER HOUSEKEEPING AGENTS ALERTING HASURA LITELLM PHOENIX \
+                      DAPR EXPORTER PGBOUNCER; do
+            args+=(-e "NEMESIS_${name}_DB_PASSWORD=${name,,}-test-pw")
+          done
+          docker run -d --name postgres -p 127.0.0.1:5432:5432 -e POSTGRES_USER=nemesis \
+            -e POSTGRES_PASSWORD=owner-test-pw -e POSTGRES_DB=enrichment "${args[@]}" \
+            -v "$PWD/infra/postgres:/docker-entrypoint-initdb.d:ro" "$POSTGRES_IMAGE" \
+            -c shared_preload_libraries=pg_stat_statements
+          for _ in $(seq 1 120); do
+            if docker logs postgres 2>&1 | grep -q 'PostgreSQL init process complete' \
+               && docker exec postgres pg_isready -U nemesis -d enrichment -h 127.0.0.1 >/dev/null; then
+              exit 0
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' postgres)" != true ]; then break; fi
+            sleep 1
+          done
+          docker logs postgres
+          exit 1
+
+      # common.db_bootstrap against a server where it is not a superuser: a role standing in for RDS's master user
+      # (test_db_bootstrap.py)
+      - name: Start the bootstrap PostgreSQL
+        if: matrix.bootstrap
+        run: |
+          docker run -d --name pg-bootstrap -p 127.0.0.1:5433:5432 -e POSTGRES_PASSWORD=super-test-pw "$POSTGRES_IMAGE"
+          until docker exec pg-bootstrap pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1; do sleep 1; done
+          docker exec pg-bootstrap psql -v ON_ERROR_STOP=1 -U postgres -c "CREATE ROLE rds_iam" \
+            -c "CREATE ROLE master LOGIN PASSWORD 'master-test-pw' CREATEROLE CREATEDB" \
+            -c "GRANT rds_iam TO master WITH ADMIN OPTION"
+          docker exec pg-bootstrap psql -v ON_ERROR_STOP=1 -U postgres -d template1 -c "CREATE EXTENSION pg_stat_statements"
+          echo "NEMESIS_TEST_POSTGRES_BOOTSTRAP_DSN=postgresql://master:master-test-pw@localhost:5433/postgres" >> "$GITHUB_ENV"
 
       - name: Set up uv
         uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
@@ -117,15 +156,11 @@ jobs:
           uv python install 3.13
           uv sync --frozen --group dev
 
-      # The roles' passwords are set by init scripts the service container cannot run; set them here instead
-      - name: Load the database schema
-        working-directory: .
-        run: |
-          psql -q -v ON_ERROR_STOP=1 -f infra/postgres/01-schema.sql
-          psql -q -v ON_ERROR_STOP=1 -c "ALTER ROLE nemesis_api WITH PASSWORD 'api-test-pw'; ALTER ROLE nemesis_alerting WITH PASSWORD 'alert-test-pw'; ALTER ROLE nemesis_agents WITH PASSWORD 'agents-test-pw';"
-
       # -rs lists every skip and its reason; the plugin fails a skipped database test
       - name: Tests
         env:
           PYTHONPATH: ${{ github.workspace }}/tools
+          NEMESIS_TEST_POSTGRES_SERVICE_DSN: >-
+            ${{ matrix.service-role
+            && format('postgresql://nemesis_{0}:{0}-test-pw@localhost:5432/enrichment', matrix.service-role) || '' }}
         run: uv run pytest tests -q -rs -p no:cacheprovider -p pytest_postgres_required

@@ -153,7 +153,7 @@ async def _handle_file_event(event: dict[str, Any], span: Span) -> dict[str, str
         logger.info("Project is closed; not processing its file", object_id=file.object_id)
         return SUCCESS
 
-    async def schedule() -> str:
+    async def schedule() -> str | None:
         await save_file_message(file)
         assert global_vars.workflow_manager is not None
         return await global_vars.workflow_manager.run_workflow(file)
@@ -175,8 +175,9 @@ async def project_is_open(project_id: UUID) -> bool:
     return await _project_gate.is_open(project_id)
 
 
-async def schedule_in_slot(schedule: Callable[[], Awaitable[str]], object_id: UUID) -> dict[str, str]:
-    """Take a workflow slot, run `schedule` (which schedules a workflow and returns its instance ID) and keep the slot
+async def schedule_in_slot(schedule: Callable[[], Awaitable[str | None]], object_id: UUID) -> dict[str, str]:
+    """Take a workflow slot, run `schedule` (which schedules a workflow and returns its instance ID, or None when it
+    started none) and keep the slot
     until that workflow finishes; returns the Dapr pub/sub status for the message. Shared by every subscription that
     starts enrichment workflows, so together they never run more than MAX_PARALLEL_WORKFLOWS per replica."""
     if workflow_slots is None:
@@ -205,6 +206,11 @@ async def schedule_in_slot(schedule: Callable[[], Awaitable[str]], object_id: UU
         logger.exception(message="Error scheduling workflow; asking for redelivery", object_id=object_id)
         await asyncio.sleep(ERROR_RETRY_DELAY_SECONDS)
         return RETRY
+
+    if instance_id is None:
+        # Nothing was started (a submission already admitted): the message is done
+        workflow_slots.release()
+        return SUCCESS
 
     task = asyncio.create_task(_hold_slot_untraced(instance_id))
     slot_holders.add(task)

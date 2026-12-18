@@ -1,0 +1,33 @@
+-- Run inside the litellm database, as a role that may act as nemesis_litellm (03-bundled.sh with the bundled server,
+-- common.db_bootstrap on Amazon RDS), whenever the database is set up; changes nothing when run again. Not run by
+-- the postgres image itself (it runs only *.sql and *.sh files).
+--
+-- LiteLLM's tables are nemesis_litellm's: it creates them at its start. Nobody else may use the public schema. The
+-- agents service (nemesis_agents) reads one thing, the spend totals: through the function below, which runs as
+-- nemesis_litellm (its tables don't exist yet when this runs, and a grant on them would reach every LiteLLM table:
+-- keys, credentials, settings).
+SET ROLE nemesis_litellm;
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+CREATE SCHEMA IF NOT EXISTS nemesis;
+REVOKE ALL ON SCHEMA nemesis FROM PUBLIC;
+GRANT USAGE ON SCHEMA nemesis TO nemesis_agents;
+
+-- What every request through LiteLLM cost and used, summed (the agents service's GET /agents/spend-data). Only the
+-- sums: nemesis_agents reads no log, key or setting of LiteLLM. Zeros until LiteLLM has made its tables.
+CREATE OR REPLACE FUNCTION nemesis.spend_totals(
+    OUT total_spend double precision, OUT total_tokens bigint, OUT total_prompt_tokens bigint,
+    OUT total_completion_tokens bigint, OUT total_requests bigint)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+    SELECT COALESCE(SUM(s.spend), 0), COALESCE(SUM(s.total_tokens), 0), COALESCE(SUM(s.prompt_tokens), 0),
+           COALESCE(SUM(s.completion_tokens), 0), COUNT(*)
+    INTO total_spend, total_tokens, total_prompt_tokens, total_completion_tokens, total_requests
+    FROM public."LiteLLM_SpendLogs" s;
+EXCEPTION WHEN undefined_table THEN
+    -- LiteLLM has not made its tables yet: nothing spent
+    total_spend := 0; total_tokens := 0; total_prompt_tokens := 0; total_completion_tokens := 0; total_requests := 0;
+END
+$$;
+REVOKE ALL ON FUNCTION nemesis.spend_totals() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION nemesis.spend_totals() TO nemesis_agents;
+RESET ROLE;

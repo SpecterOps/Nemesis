@@ -6,7 +6,6 @@ import functools
 import json
 from typing import ClassVar
 from unittest.mock import AsyncMock, MagicMock
-from uuid import UUID
 
 import httpx
 import pytest
@@ -387,69 +386,6 @@ class TestSourceSynthesisDateFilters:
         assert get_report.call_args.args[2:] == (None, None)
 
 
-def _completion_event(data: dict) -> dict:
-    return {
-        "data": data,
-        "datacontenttype": "application/json",
-        "id": "1",
-        "pubsubname": main.WORKFLOW_MONITOR_PUBSUB,
-        "source": "test",
-        "specversion": "1.0",
-        "topic": main.WORKFLOW_MONITOR_COMPLETED_TOPIC,
-        "traceid": "",
-        "traceparent": "",
-        "tracestate": "",
-        "type": "com.dapr.event.sent",
-    }
-
-
-COMPLETION_ROUTE = f"/events/{main.WORKFLOW_MONITOR_PUBSUB}/{main.WORKFLOW_MONITOR_COMPLETED_TOPIC}"
-
-
-class TestWorkflowCompletion:
-    def test_updates_progress_and_cleans_up(self, client, monkeypatch):
-        update = MagicMock(return_value=True)
-        cleanup = MagicMock()
-        monkeypatch.setattr(main.container_processor, "update_container_workflow_progress", update)
-        monkeypatch.setattr(main.container_processor.progress_tracker, "cleanup", cleanup)
-        data = {
-            "object_id": "00000000-0000-0000-0000-00000000000a",
-            "originating_container_id": "00000000-0000-0000-0000-00000000000c",
-            "completed": True,
-            "file_size": 5,
-        }
-
-        response = client.post(COMPLETION_ROUTE, json=_completion_event(data))
-        assert response.status_code == 200
-        update.assert_called_once_with(
-            UUID("00000000-0000-0000-0000-00000000000c"), file_size=5, increment_completed=True, increment_failed=False
-        )
-        cleanup.assert_any_call(UUID("00000000-0000-0000-0000-00000000000c"))
-
-    def test_missing_fields_skips_update(self, client, monkeypatch):
-        update = MagicMock()
-        monkeypatch.setattr(main.container_processor, "update_container_workflow_progress", update)
-        response = client.post(
-            COMPLETION_ROUTE, json=_completion_event({"object_id": "00000000-0000-0000-0000-00000000000a"})
-        )
-        assert response.status_code == 200
-        update.assert_not_called()
-
-    def test_db_error_is_swallowed(self, client, monkeypatch):
-        update = MagicMock(side_effect=RuntimeError("db down"))
-        monkeypatch.setattr(main.container_processor, "update_container_workflow_progress", update)
-        data = {
-            "object_id": "00000000-0000-0000-0000-00000000000a",
-            "originating_container_id": "00000000-0000-0000-0000-00000000000c",
-            "completed": False,
-        }
-        response = client.post(COMPLETION_ROUTE, json=_completion_event(data))
-        assert response.status_code == 200
-        update.assert_called_once_with(
-            UUID("00000000-0000-0000-0000-00000000000c"), file_size=0, increment_completed=False, increment_failed=True
-        )
-
-
 PROJECT_A = "00000000-0000-0000-0000-0000000000a1"
 
 
@@ -462,7 +398,17 @@ class TestDpapiCredentials:
         http_mock.return_value = _response(json_body={"status": "success"})
         response = client.post("/dpapi/credentials", json={**self.BODY, "project_id": PROJECT_A})
         assert response.status_code == 200
-        assert str(http_mock.await_args.kwargs["json_body"]["project_id"]) == PROJECT_A
+        json_body = http_mock.await_args.kwargs["json_body"]
+        # Sent to file-enrichment as JSON: the project as its text, nothing JSON can't encode
+        assert json_body["project_id"] == PROJECT_A
+        assert json.loads(json.dumps(json_body)) == json_body
+
+    def test_password_credential_is_forwarded_as_json(self, client, http_mock):
+        http_mock.return_value = _response(json_body={"status": "success"})
+        body = {"type": "password", "value": "pw", "user_sid": "S-1-5-21-1-2-3-1001", "project_id": PROJECT_A}
+        response = client.post("/dpapi/credentials", json=body)
+        assert response.status_code == 200
+        assert http_mock.await_args.kwargs["json_body"] == body
 
     @pytest.mark.parametrize(
         "body", [BODY, {**BODY, "project_id": ""}, {**BODY, "project_id": "proj-a"}, {**BODY, "project": PROJECT_A}]

@@ -12,8 +12,9 @@ variable "VERSION_JSON" {
 }
 
 group "default" {
-  targets = ["agents", "alerting", "cli", "decompiler-service", "document-conversion", "dotnet-service",
-  "file-enrichment", "frontend", "housekeeping", "ocr-languages", "pii-model", "titus-scanner", "web-api"]
+  targets = ["agents", "alerting", "archive-worker", "cli", "decompiler-service", "document-conversion",
+  "dotnet-service", "file-enrichment", "folder-watcher", "frontend", "housekeeping", "ocr-languages", "pii-model",
+  "titus-scanner", "web-api"]
 }
 
 # CI's docker/metadata-action fills this in with the tags and labels (its bake file); empty locally
@@ -51,6 +52,16 @@ target "agents" {
 target "alerting" {
   inherits   = ["_python"]
   dockerfile = "projects/alerting/Dockerfile"
+}
+
+target "archive-worker" {
+  inherits   = ["_python"]
+  dockerfile = "projects/archive_worker/Dockerfile"
+}
+
+target "folder-watcher" {
+  inherits   = ["_python"]
+  dockerfile = "projects/folder_watcher/Dockerfile"
 }
 
 target "cli" {

@@ -68,13 +68,6 @@ Namespace
 {{- end }}
 
 {{/*
-PostgreSQL connection string
-*/}}
-{{- define "nemesis.postgresConnectionString" -}}
-{{ include "nemesis.postgresUrl" (dict "context" . "host" "pgbouncer" "database" .Values.postgres.database "parameters" true) }}
-{{- end }}
-
-{{/*
 Percent-encode a value for the user or password part of a URL ("p@ss word" -> "p%40ss%20word").
 urlquery writes a space as "+", which libpq and amqp clients would read as a literal plus.
 */}}
@@ -83,11 +76,61 @@ urlquery writes a space as "+", which libpq and amqp clients would read as a lit
 {{- end }}
 
 {{/*
-postgresql:// URL with encoded credentials. dict: context, host, database, parameters (bool)
+The database roles the components log in as, by the NAME of their password setting (NEMESIS_<NAME>_DB_PASSWORD), as
+JSON. The owner (credentials.postgres.user) is the bundled PostgreSQL's bootstrap user only: no other component logs
+in as it (docs/database_roles.md).
+*/}}
+{{- define "nemesis.dbRoles" -}}
+{{- dict
+  "WEB" "nemesis_web"
+  "API" "nemesis_api"
+  "ENRICHMENT" "nemesis_enrichment"
+  "CONVERSION" "nemesis_conversion"
+  "DECOMPILER" "nemesis_decompiler"
+  "HOUSEKEEPING" "nemesis_housekeeping"
+  "AGENTS" "nemesis_agents"
+  "ALERTING" "nemesis_alerting"
+  "HASURA" "nemesis_hasura"
+  "LITELLM" "nemesis_litellm"
+  "PHOENIX" "nemesis_phoenix"
+  "DAPR" "nemesis_dapr"
+  "EXPORTER" "nemesis_exporter"
+  "PGBOUNCER" "nemesis_pgbouncer" | toJson -}}
+{{- end }}
+
+{{/* The database role of a NAME in nemesis.dbRoles (fails on any other). dict: context, name */}}
+{{- define "nemesis.dbRole" -}}
+{{- $roles := include "nemesis.dbRoles" .context | fromJson -}}
+{{- if not (hasKey $roles .name) }}{{ fail (printf "nemesis.dbRole: unknown database role %q" .name) }}{{ end -}}
+{{- index $roles .name -}}
+{{- end }}
+
+{{/*
+The password of a database role (bundled PostgreSQL only), NEMESIS_<NAME>_DB_PASSWORD in nemesis-secrets: credentials.<name>DbPassword
+(name in lower case), generated when empty. dict: context, name (a NAME in nemesis.dbRoles)
+*/}}
+{{- define "nemesis.dbPassword" -}}
+{{- $role := include "nemesis.dbRole" . -}}
+{{- $key := printf "%sDbPassword" (lower .name) -}}
+{{- include "nemesis.generatedSecret" (dict "context" .context "name" (printf "NEMESIS_%s_DB_PASSWORD" .name) "value" (index .context.Values.credentials $key | default "") "path" (printf "credentials.%s" $key)) -}}
+{{- end }}
+
+{{/*
+postgresql:// URL of the bundled PostgreSQL, as a component's own role, with encoded credentials. dict: context, name
+(its NAME in nemesis.dbRoles), host, database, parameters (bool)
 */}}
 {{- define "nemesis.postgresUrl" -}}
 {{- $v := .context.Values -}}
-postgresql://{{ include "nemesis.urlEncode" $v.credentials.postgres.user }}:{{ include "nemesis.urlEncode" (include "nemesis.postgresPassword" .context) }}@{{ .host }}:{{ $v.postgres.port }}/{{ .database }}{{ if .parameters }}?{{ $v.postgres.parameters }}{{ end }}
+postgresql://{{ include "nemesis.dbRole" . }}:{{ include "nemesis.urlEncode" (include "nemesis.dbPassword" .) }}@{{ .host }}:{{ $v.postgres.port }}/{{ .database }}{{ if .parameters }}?{{ $v.postgres.parameters }}{{ end }}
+{{- end }}
+
+{{/*
+A passwordless postgresql:// URL of the RDS instance (postgres.mode "rds"), as a component's own role, with TLS verified
+against the RDS CAs: the client adds an IAM token. dict: context, name (its NAME in nemesis.dbRoles), database
+*/}}
+{{- define "nemesis.rdsUrl" -}}
+{{- $v := .context.Values -}}
+postgresql://{{ include "nemesis.dbRole" . }}@{{ $v.postgres.rds.host }}:{{ $v.postgres.rds.port }}/{{ .database }}?{{ include "nemesis.rdsParameters" .context }}
 {{- end }}
 
 {{/*
@@ -100,8 +143,9 @@ amqp://{{ include "nemesis.urlEncode" .Values.credentials.rabbitmq.user }}:{{ in
 {{/*
 Common Dapr annotations for a service
 Usage: {{ include "nemesis.daprAnnotations" (dict "appId" "web-api" "appPort" "8000" "config" "dapr-config" "maxRequestSize" "1Gi") }}
-Pass "mountSecrets" false to keep the Dapr secrets file out of the sidecar, and "appTokenSecret" the Secret whose
-token the sidecar presents to its app (web-api and agents check one, each its own).
+Pass "mountSecrets" false to keep the Dapr secrets file out of the sidecar, "appTokenSecret" the Secret whose
+token the sidecar presents to its app (web-api and agents check one, each its own), and "rdsCa" (include
+"nemesis.rds" .) for an app whose sidecar loads the state store (it mounts the RDS CAs then).
 */}}
 {{- define "nemesis.daprAnnotations" -}}
 dapr.io/enabled: "true"
@@ -125,8 +169,12 @@ dapr.io/app-token-secret: {{ .appTokenSecret | quote }}
 dapr.io/sidecar-listen-addresses: "[::1],127.0.0.1"
 # Secrets come from the local-file store; the built-in Kubernetes store would need an API token and RBAC
 dapr.io/disable-builtin-k8s-secret-store: "true"
-{{- if ne (toString .mountSecrets) "false" }}
-dapr.io/volume-mounts: "dapr-secrets:/dapr/secrets"
+{{- $mounts := list }}
+{{- if ne (toString .mountSecrets) "false" }}{{ $mounts = append $mounts "dapr-secrets:/dapr/secrets" }}{{ end }}
+{{- /* postgres.mode "rds": the state store verifies the database's certificate against the RDS CAs */}}
+{{- if .rdsCa }}{{ $mounts = append $mounts (printf "rds-ca:%s" (include "nemesis.rdsCaDir" .)) }}{{ end }}
+{{- if $mounts }}
+dapr.io/volume-mounts: {{ join "," $mounts | quote }}
 {{- end }}
 dapr.io/sidecar-cpu-request: {{ .sidecarCpuRequest | default "50m" | quote }}
 dapr.io/sidecar-memory-request: {{ .sidecarMemoryRequest | default "64Mi" | quote }}
@@ -138,27 +186,49 @@ dapr.io/app-max-concurrency: {{ .maxConcurrency | quote }}
 {{- end }}
 
 {{/*
-Common environment variables for services that need DB access
+Environment variables for a service that logs in to the database, as its own role. dict: context, name (its NAME in
+nemesis.dbRoles), direct (optional: the bundled PostgreSQL itself, not PgBouncer: an app in
+nemesis.postgresDirectApps)
 */}}
 {{- define "nemesis.postgresEnv" -}}
+{{- $role := include "nemesis.dbRole" . -}}
+{{- $name := .name -}}
+{{- $direct := .direct -}}
+{{- with .context -}}
+{{- if include "nemesis.rds" . -}}
+# RDS (postgres.mode "rds"): no password; the service logs in as {{ $role }} with an IAM token its IAM role may mint
+# for that database user only (common.db)
+- name: POSTGRES_AUTH
+  value: "rds-iam"
 - name: POSTGRES_USER
-  valueFrom:
-    secretKeyRef:
-      name: nemesis-secrets
-      key: POSTGRES_USER
+  value: {{ $role | quote }}
+- name: POSTGRES_HOST
+  value: {{ .Values.postgres.rds.host | quote }}
+- name: POSTGRES_PORT
+  value: {{ .Values.postgres.rds.port | quote }}
+- name: POSTGRES_DB
+  value: {{ .Values.postgres.database | quote }}
+- name: POSTGRES_PARAMETERS
+  value: {{ include "nemesis.rdsParameters" . | quote }}
+{{- else -}}
+# Its own role and password (never the owner's)
+- name: POSTGRES_USER
+  value: {{ $role | quote }}
 - name: POSTGRES_PASSWORD
   valueFrom:
     secretKeyRef:
       name: nemesis-secrets
-      key: POSTGRES_PASSWORD
+      key: NEMESIS_{{ $name }}_DB_PASSWORD
 - name: POSTGRES_HOST
-  value: "pgbouncer"
+  value: {{ ternary "postgres" "pgbouncer" (eq (toString $direct) "true") | quote }}
 - name: POSTGRES_PORT
-  value: {{ .Values.postgres.port | quote }}
+  value: {{ ternary "5432" (toString .Values.postgres.port) (eq (toString $direct) "true") | quote }}
 - name: POSTGRES_DB
   value: {{ .Values.postgres.database | quote }}
 - name: POSTGRES_PARAMETERS
   value: {{ .Values.postgres.parameters | quote }}
+{{- end }}
+{{- end }}
 {{- end }}
 
 {{/*
@@ -166,16 +236,17 @@ The services with their own identity in the bundled SeaweedFS (files/seaweedfs-e
 the actions it needs), as JSON
 */}}
 {{- define "nemesis.s3Services" -}}
-{{- list "web-api" "file-enrichment" "document-conversion" "agents" "decompiler" "dotnet" "titus" "housekeeping" | toJson -}}
+{{- list "web-api" "file-enrichment" "document-conversion" "agents" "decompiler" "dotnet" "titus" "housekeeping" "archive-worker" | toJson -}}
 {{- end }}
 
 {{/*
 nemesis-secrets' entries for each service's S3 keys, S3_ACCESS_KEY_<NAME> and S3_SECRET_KEY_<NAME>. The bundled
 SeaweedFS: the service's own identity, access key "<accessKey>-<service>" and secret key the SHA-256 (hex) of
 "<service>:<secretKey>" (the entrypoint derives the same), so no service holds the admin key or another service's.
-An external store: its own keys, the same for every service.
+An external store: its own keys, the same for every service. With storage.s3.auth "iam": none (IAM roles).
 */}}
 {{- define "nemesis.s3ServiceKeys" -}}
+{{- if not (include "nemesis.s3Iam" .) -}}
 {{- $access := .Values.credentials.s3.accessKey -}}
 {{- $secret := include "nemesis.s3SecretKey" . -}}
 {{- range include "nemesis.s3Services" . | fromJsonArray }}
@@ -186,6 +257,7 @@ S3_SECRET_KEY_{{ $suffix }}: {{ printf "%s:%s" . $secret | sha256sum | quote }}
 {{- else }}
 S3_ACCESS_KEY_{{ $suffix }}: {{ $access | quote }}
 S3_SECRET_KEY_{{ $suffix }}: {{ $secret | quote }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -200,6 +272,11 @@ nemesis.s3Services). dict: context, service
 {{- fail (printf "nemesis.s3Env: %q is not in nemesis.s3Services" .service) -}}
 {{- end -}}
 {{- with .context -}}
+{{- if include "nemesis.s3Iam" . -}}
+# No keys: the service signs its requests with its IAM role (aws.roleArns)
+- name: S3_AUTH
+  value: "iam"
+{{- else -}}
 - name: S3_ACCESS_KEY
   valueFrom:
     secretKeyRef:
@@ -210,6 +287,7 @@ nemesis.s3Services). dict: context, service
     secretKeyRef:
       name: nemesis-secrets
       key: S3_SECRET_KEY_{{ $suffix }}
+{{- end }}
 - name: STORAGE_BACKEND
   value: {{ .Values.storage.backend | quote }}
 - name: S3_ENDPOINT
@@ -226,7 +304,195 @@ nemesis.s3Services). dict: context, service
       name: nemesis-egress-proxy
       key: storage-url
 {{- end }}
+{{- with include "nemesis.awsEnv" . }}
+{{ . }}
 {{- end }}
+{{- end }}
+{{- end }}
+
+{{/*
+"true" when the services authenticate to the object store with IAM roles (storage.s3.auth "iam"), else empty
+*/}}
+{{- define "nemesis.s3Iam" -}}
+{{- if eq (toString (.Values.storage.s3.auth | default "static")) "iam" }}true{{ end -}}
+{{- end }}
+
+{{/* "true" with postgres.mode "rds" (Amazon RDS, IAM authentication), else empty */}}
+{{- define "nemesis.rds" -}}
+{{- if eq (toString (.Values.postgres.mode | default "bundled")) "rds" }}true{{ end -}}
+{{- end }}
+
+{{/* "true" when any workload assumes an IAM role (storage.s3.auth "iam" or postgres.mode "rds"), else empty */}}
+{{- define "nemesis.awsMode" -}}
+{{- if or (include "nemesis.s3Iam" .) (include "nemesis.rds" .) }}true{{ end -}}
+{{- end }}
+
+{{/* Where the database clients find the RDS certificate authorities (the rds-ca ConfigMap) */}}
+{{- define "nemesis.rdsCaDir" -}}/etc/nemesis/rds-ca{{- end }}
+
+{{/* POSTGRES_PARAMETERS on RDS: TLS, verifying the server's certificate and name against the RDS CAs */}}
+{{- define "nemesis.rdsParameters" -}}
+sslmode=verify-full&sslrootcert={{ include "nemesis.rdsCaDir" . }}/bundle.pem
+{{- end }}
+
+{{/*
+The workloads that log in to the database, by component name, as a JSON list: as their own role (nemesis.dbRoles) or,
+for the sidecars that load the Dapr state store (nemesis.daprStateStoreApps), as nemesis_dapr. Not the bundled
+database's own PgBouncer and postgres-exporter.
+*/}}
+{{- define "nemesis.dbClients" -}}
+{{- $names := list "web-api" "file-enrichment" "document-conversion" "decompiler-service" "alerting" "housekeeping" "hasura" "archive-worker" -}}
+{{- if .Values.llm.enabled }}{{ $names = concat $names (list "agents" "litellm" "phoenix") }}{{ end -}}
+{{- $names | toJson -}}
+{{- end }}
+
+{{/*
+The apps that log in to the bundled PostgreSQL directly, not through PgBouncer, as JSON: housekeeping, whose cleanup
+locks are session advisory locks that transaction pooling would take and release on different server connections. Its
+Dapr secrets file (secrets.yaml), its env (nemesis.postgresEnv "direct") and the network policies follow this list.
+*/}}
+{{- define "nemesis.postgresDirectApps" -}}
+{{- list "housekeeping" | toJson -}}
+{{- end }}
+
+{{/*
+The Dapr apps whose sidecars load the state store (component statestore, as nemesis_dapr), by component name, as JSON:
+the apps that run workflows or their activities (archive-worker runs file-enrichment's). Not agents, which runs no
+workflows and keeps its LiteLLM keys in its own table. Compose mounts it into the same sidecars.
+*/}}
+{{- define "nemesis.daprStateStoreApps" -}}
+{{- list "file-enrichment" "document-conversion" "archive-worker" | toJson -}}
+{{- end }}
+
+{{/*
+The workloads that assume an IAM role, by ServiceAccount name, as a JSON list: the object store's clients with
+storage.s3.auth "iam"; the database's clients (nemesis.dbClients) and the bootstrap Job with postgres.mode "rds".
+Gotenberg and folder-watcher (no object store, no database) never have one.
+*/}}
+{{- define "nemesis.awsWorkloads" -}}
+{{- $llm := .Values.llm.enabled -}}
+{{- $names := list -}}
+{{- if include "nemesis.s3Iam" . -}}
+{{- $names = concat $names (list "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "housekeeping" "archive-worker") -}}
+{{- if $llm }}{{ $names = append $names "agents" }}{{ end -}}
+{{- end -}}
+{{- if include "nemesis.rds" . -}}
+{{- $names = concat $names (include "nemesis.dbClients" . | fromJsonArray) (list "db-init") -}}
+{{- end -}}
+{{- $names | uniq | sortAlpha | toJson -}}
+{{- end }}
+
+{{/* "true" when the workload (dict: context, name) assumes an IAM role, else empty */}}
+{{- define "nemesis.awsWorkload" -}}
+{{- if has .name (include "nemesis.awsWorkloads" .context | fromJsonArray) }}true{{ end -}}
+{{- end }}
+
+{{/*
+AWS_REGION and regional STS for a container whose pod assumes an IAM role (nothing otherwise). The IRSA webhook adds
+AWS_ROLE_ARN and AWS_WEB_IDENTITY_TOKEN_FILE. Usage: under a container's env, {{- include "nemesis.awsEnv" . | nindent 12 }}
+(where it is never empty; nemesis.s3Env includes it)
+*/}}
+{{- define "nemesis.awsEnv" -}}
+{{- if include "nemesis.awsMode" . -}}
+- name: AWS_REGION
+  value: {{ .Values.aws.region | quote }}
+- name: AWS_STS_REGIONAL_ENDPOINTS
+  value: "regional"
+{{- end -}}
+{{- end }}
+
+{{/*
+Pod securityContext of a pod that assumes an IAM role: the group that may read the projected web identity token
+(every container runs with it, the app, its Dapr sidecar and init containers). Nothing otherwise.
+Usage: {{- with include "nemesis.awsPodSecurityContext" (dict "context" $ "name" "web-api") }}{{ . | nindent 6 }}{{ end }}
+*/}}
+{{- define "nemesis.awsPodSecurityContext" -}}
+{{- if include "nemesis.awsWorkload" . -}}
+securityContext:
+  fsGroup: 1000
+  fsGroupChangePolicy: OnRootMismatch
+{{- end -}}
+{{- end }}
+
+{{/* The rds-ca volume (postgres.mode "rds"; nothing otherwise). Usage: {{- with include "nemesis.rdsCaVolume" . }}{{ . | nindent 8 }}{{ end }} */}}
+{{- define "nemesis.rdsCaVolume" -}}
+{{- if include "nemesis.rds" . -}}
+- name: rds-ca
+  configMap:
+    name: rds-ca
+{{- end -}}
+{{- end }}
+
+{{/* Its mount, for a database client's container. Usage: as nemesis.rdsCaVolume, under volumeMounts */}}
+{{- define "nemesis.rdsCaVolumeMount" -}}
+{{- if include "nemesis.rds" . -}}
+- name: rds-ca
+  mountPath: {{ include "nemesis.rdsCaDir" . }}
+  readOnly: true
+{{- end -}}
+{{- end }}
+
+{{/*
+Fails the render when the AWS modes (storage.s3.auth "iam", postgres.mode "rds") lack a value they need. Included
+once, by templates/secrets.yaml.
+*/}}
+{{- define "nemesis.validateAws" -}}
+{{- $auth := toString (.Values.storage.s3.auth | default "static") -}}
+{{- if not (has $auth (list "static" "iam")) -}}
+{{- fail (printf "storage.s3.auth must be static or iam, got %q" $auth) -}}
+{{- end -}}
+{{- $mode := toString (.Values.postgres.mode | default "bundled") -}}
+{{- if not (has $mode (list "bundled" "rds")) -}}
+{{- fail (printf "postgres.mode must be bundled or rds, got %q" $mode) -}}
+{{- end -}}
+{{- if and (eq $auth "iam") (ne .Values.storage.backend "s3") -}}
+{{- fail "storage.s3.auth=iam needs storage.backend=s3 (Amazon S3)" -}}
+{{- end -}}
+{{- if include "nemesis.awsMode" . -}}
+{{- $what := ternary "storage.s3.auth=iam" "postgres.mode=rds" (eq $auth "iam") -}}
+{{- if not (regexMatch "^[a-z]{2}(-[a-z]+)+-[0-9]+$" (toString .Values.aws.region)) -}}
+{{- fail (printf "aws.region (e.g. us-east-1) is required for %s, got %q" $what (toString .Values.aws.region)) -}}
+{{- end -}}
+{{- range $name := include "nemesis.awsWorkloads" . | fromJsonArray -}}
+{{- $arn := index ($.Values.aws.roleArns | default dict) $name | default "" | toString -}}
+{{- if not (regexMatch "^arn:aws[a-z-]*:iam::[0-9]{12}:role/.+" $arn) -}}
+{{- fail (printf "aws.roleArns.%s (the IAM role of the %s ServiceAccount) is required for %s, got %q" $name $name $what $arn) -}}
+{{- end -}}
+{{- end -}}
+{{- if and .Values.networkPolicies.enabled (not .Values.aws.stsEndpointCidrs) -}}
+{{- fail "aws.stsEndpointCidrs (the STS VPC endpoint's addresses) is required with networkPolicies.enabled" -}}
+{{- end -}}
+{{- if and .Values.internalDns.enabled (not .Values.internalDns.upstreamServers) -}}
+{{- fail "internalDns.upstreamServers (the resolver for the STS and RDS names, e.g. the VPC's) is required with internalDns.enabled" -}}
+{{- end -}}
+{{- range .Values.internalDns.upstreamServers -}}
+{{- if not (regexMatch "^[0-9]{1,3}([.][0-9]{1,3}){3}$" (toString .)) -}}
+{{- fail (printf "internalDns.upstreamServers: %q is not an IPv4 address" (toString .)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if include "nemesis.rds" . -}}
+{{- if include "nemesis.archiveWorkerAutoscaled" . -}}
+{{- fail "autoscaling.archiveWorker.enabled is not supported with postgres.mode=rds (KEDA's PostgreSQL scaler logs in with a password): set it to false and run archive-worker with archiveWorker.replicas" -}}
+{{- end -}}
+{{- $rds := .Values.postgres.rds -}}
+{{- if not (regexMatch "^[A-Za-z0-9.-]+$" (toString $rds.host)) -}}
+{{- fail (printf "postgres.rds.host (the instance's endpoint) is required for postgres.mode=rds, got %q" (toString $rds.host)) -}}
+{{- end -}}
+{{- if not (contains "BEGIN CERTIFICATE" (toString $rds.caBundle)) -}}
+{{- fail "postgres.rds.caBundle (the RDS certificate authorities, PEM) is required for postgres.mode=rds" -}}
+{{- end -}}
+{{- if and .Values.networkPolicies.enabled (not $rds.cidrs) -}}
+{{- fail "postgres.rds.cidrs (the DB subnet group's CIDRs) is required for postgres.mode=rds with networkPolicies.enabled" -}}
+{{- end -}}
+{{- $refresh := toString $rds.tokenRefreshSeconds -}}
+{{- if or (not (regexMatch "^[0-9]+$" $refresh)) (lt (atoi $refresh) 30) (gt (atoi $refresh) 840) -}}
+{{- fail (printf "postgres.rds.tokenRefreshSeconds must be 30 to 840 (tokens last 15 minutes), got %q" $refresh) -}}
+{{- end -}}
+{{- if not $rds.bootstrap.user -}}
+{{- fail "postgres.rds.bootstrap.user (the instance's master user) is required for postgres.mode=rds" -}}
+{{- end -}}
+{{- end -}}
 {{- end }}
 
 {{/*
@@ -246,7 +512,7 @@ http://seaweedfs:8333
 {{- if eq (include "nemesis.storageHost" (dict "endpoint" $endpoint)) "seaweedfs" -}}
 {{- fail "storage.backend=s3 is an external store: set storage.s3.endpoint to its URL" -}}
 {{- end -}}
-{{- if not .Values.credentials.s3.secretKey -}}
+{{- if and (not .Values.credentials.s3.secretKey) (not (include "nemesis.s3Iam" .)) -}}
 {{- fail "credentials.s3.secretKey (the external store's secret key) is required for storage.backend=s3" -}}
 {{- end -}}
 {{- trimSuffix "/" $endpoint -}}
@@ -266,10 +532,19 @@ http://seaweedfs:8333
 {{- if $port }}{{ $port }}{{ else if hasPrefix "https://" .endpoint }}443{{ else }}80{{ end -}}
 {{- end }}
 
-{{/* The storage role's destinations (egressProxy.allow.storage, else the endpoint's host); empty for the bundled store */}}
+{{/*
+The storage role's destinations (egressProxy.allow.storage, else the endpoint's host); empty for the bundled store. An
+Amazon S3 endpoint (s3.<region>.amazonaws.com) also gets the bucket's virtual host, <bucket>.s3.<region>.amazonaws.com,
+which the clients address
+*/}}
 {{- define "nemesis.storageAllow" -}}
 {{- if eq .Values.storage.backend "s3" -}}
-{{- .Values.egressProxy.allow.storage | default (include "nemesis.storageHost" (dict "endpoint" (include "nemesis.storageEndpoint" .))) -}}
+{{- $host := include "nemesis.storageHost" (dict "endpoint" (include "nemesis.storageEndpoint" .)) -}}
+{{- $default := $host -}}
+{{- if regexMatch "^s3[.-]([a-z0-9-]+[.])?amazonaws[.]com$" $host -}}
+{{- $default = printf "%s,%s.%s" $host (lower .Values.storage.s3.bucket) $host -}}
+{{- end -}}
+{{- .Values.egressProxy.allow.storage | default $default -}}
 {{- end -}}
 {{- end }}
 
@@ -307,9 +582,23 @@ Init container that waits for PostgreSQL to be ready.
 Usage: {{ include "nemesis.waitForPostgres" . | nindent 8 }}
 */}}
 {{- define "nemesis.waitForPostgres" -}}
+{{- if include "nemesis.rds" . -}}
+{{- include "nemesis.waitForRds" . -}}
+{{- else -}}
 - name: wait-for-postgres
   image: busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
   command: ['sh', '-c', 'until nc -z postgres 5432; do echo "Waiting for PostgreSQL..."; sleep 2; done']
+{{- end -}}
+{{- end }}
+
+{{/*
+Init container that waits for the RDS instance (postgres.mode "rds"). Its schema exists already: the db-init hook Job
+creates it before the release's workloads.
+*/}}
+{{- define "nemesis.waitForRds" -}}
+- name: wait-for-postgres
+  image: busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
+  command: ['sh', '-c', {{ printf `until nc -z %s %s; do echo "Waiting for PostgreSQL (RDS)..."; sleep 2; done` .Values.postgres.rds.host (toString .Values.postgres.rds.port) | squote }}]
 {{- end }}
 
 {{/*
@@ -327,9 +616,13 @@ Init container that waits for PgBouncer to be ready.
 Usage: {{ include "nemesis.waitForPgbouncer" . | nindent 8 }}
 */}}
 {{- define "nemesis.waitForPgbouncer" -}}
+{{- if include "nemesis.rds" . -}}
+{{- include "nemesis.waitForRds" . -}}
+{{- else -}}
 - name: wait-for-pgbouncer
   image: busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
   command: ['sh', '-c', 'until nc -z pgbouncer 5432; do echo "Waiting for PgBouncer..."; sleep 2; done']
+{{- end -}}
 {{- end }}
 
 {{/*
@@ -342,13 +635,17 @@ Usage: include in pod spec under initContainers
 {{- end }}
 
 {{/*
-Volume definition for Dapr secrets file (the sidecar mounts it: dapr.io/volume-mounts in nemesis.daprAnnotations).
-Usage: include in pod spec under volumes; pass (dict "secretName" ...) for a file of the app's own (agents)
+Volume of an app's own Dapr secrets file (nemesis-dapr-secrets-<app>: templates/secrets.yaml), which its sidecar's
+secret store reads: no app's sidecar holds another app's database password. dict: context, app (component name)
+Usage: include in pod spec under volumes
 */}}
 {{- define "nemesis.daprSecretsVolume" -}}
+{{- if not (has .app (include "nemesis.daprSecretApps" .context | fromJsonArray)) -}}
+{{- fail (printf "nemesis.daprSecretsVolume: %q is not in nemesis.daprSecretApps" .app) -}}
+{{- end -}}
 - name: dapr-secrets
   secret:
-    secretName: {{ (and (kindIs "map" .) .secretName) | default "nemesis-dapr-secrets" }}
+    secretName: nemesis-dapr-secrets-{{ .app }}
 {{- end }}
 
 {{/*
@@ -453,9 +750,27 @@ it so credentials LiteLLM already encrypted stay readable; a fresh install gets 
 {{- end }}
 
 {{/*
+The Dapr apps with a secrets file of their own (nemesis-dapr-secrets-<app>), by component name, as JSON: every Dapr app
+but gotenberg and folder-watcher (which loads no component). archive-worker's holds the state store's connection alone
+*/}}
+{{- define "nemesis.daprSecretApps" -}}
+{{- $names := list "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "alerting" "housekeeping" "archive-worker" -}}
+{{- if .Values.llm.enabled }}{{ $names = append $names "agents" }}{{ end -}}
+{{- $names | toJson -}}
+{{- end }}
+
+{{/*
+The database role (its NAME in nemesis.dbRoles) an app's own code logs in as through the secrets its sidecar serves
+(common.db), by component name, as JSON. Apps not listed read no database credentials through Dapr.
+*/}}
+{{- define "nemesis.daprDbRoles" -}}
+{{- dict "web-api" "WEB" "file-enrichment" "ENRICHMENT" "document-conversion" "CONVERSION" "decompiler-service" "DECOMPILER" "housekeeping" "HOUSEKEEPING" "agents" "AGENTS" | toJson -}}
+{{- end }}
+
+{{/*
 Dapr app IDs allowed to load the secret store. Every Dapr app except gotenberg, which renders attacker-influenced HTML
-and must not reach secrets. agents' sidecar reads its own secrets file (nemesis-dapr-secrets-agents), without the
-owner's login.
+and must not reach secrets. archive-worker loads it for its workflow state store only: its pod mounts its own secrets
+file (the state store's connection alone) and its secrets API serves nothing.
 */}}
 {{- define "nemesis.daprSecretScopes" -}}
 - {{ .Values.webApi.dapr.appId }}
@@ -467,23 +782,8 @@ owner's login.
 - {{ .Values.alerting.dapr.appId }}
 - {{ .Values.housekeeping.dapr.appId }}
 - {{ .Values.llm.agents.dapr.appId }}
+- {{ .Values.archiveWorker.dapr.appId }}
 {{- end }}
-
-{{/*
-Dapr app IDs allowed to load the state store (its connection string is the owner's login): those of
-nemesis.daprSecretScopes but agents, which runs no workflows and keeps its LiteLLM keys in its own table.
-*/}}
-{{- define "nemesis.daprStateStoreScopes" -}}
-- {{ .Values.webApi.dapr.appId }}
-- {{ .Values.fileEnrichment.dapr.appId }}
-- {{ .Values.documentConversion.dapr.appId }}
-- {{ .Values.titusScanner.dapr.appId }}
-- {{ .Values.dotnetService.dapr.appId }}
-- {{ .Values.decompilerService.dapr.appId }}
-- {{ .Values.alerting.dapr.appId }}
-- {{ .Values.housekeeping.dapr.appId }}
-{{- end }}
-
 
 {{/*
 A generated credential. dict: context, name (the key in the "secret" Secret, default nemesis-secrets), value (the
@@ -539,21 +839,6 @@ every template gets the same value.
 {{- include "nemesis.generatedSecret" (dict "context" . "name" "S3_SECRET_KEY" "value" .Values.credentials.s3.secretKey "path" "credentials.s3.secretKey" "publicDefaults" (list "Qwerty12345")) -}}
 {{- end }}
 
-{{/* Password of nemesis_api, the Postgres role web-api runs a request's queries as (credentials.apiDbPassword) */}}
-{{- define "nemesis.apiDbPassword" -}}
-{{- include "nemesis.generatedSecret" (dict "context" . "name" "NEMESIS_API_DB_PASSWORD" "value" .Values.credentials.apiDbPassword "path" "credentials.apiDbPassword") -}}
-{{- end }}
-
-{{/* Password of nemesis_alerting, the Postgres role the alerting service logs in as (credentials.alertingDbPassword) */}}
-{{- define "nemesis.alertingDbPassword" -}}
-{{- include "nemesis.generatedSecret" (dict "context" . "name" "NEMESIS_ALERTING_DB_PASSWORD" "value" .Values.credentials.alertingDbPassword "path" "credentials.alertingDbPassword") -}}
-{{- end }}
-
-{{/* Password of nemesis_agents, the Postgres role the agents service logs in as (credentials.agentsDbPassword) */}}
-{{- define "nemesis.agentsDbPassword" -}}
-{{- include "nemesis.generatedSecret" (dict "context" . "name" "NEMESIS_AGENTS_DB_PASSWORD" "value" .Values.credentials.agentsDbPassword "path" "credentials.agentsDbPassword") -}}
-{{- end }}
-
 {{/* Key web-api encrypts the connectors' stored credentials with (credentials.secretsKey; generated when empty) */}}
 {{- define "nemesis.secretsKey" -}}
 {{- include "nemesis.generatedSecret" (dict "context" . "name" "NEMESIS_SECRETS_KEY" "value" .Values.credentials.secretsKey "path" "credentials.secretsKey") -}}
@@ -592,6 +877,26 @@ every template gets the same value.
 {{/* Token decompiler-service's sidecar presents to decompiler-service (credentials.decompilerAppApiToken), in the nemesis-decompiler-app-token Secret */}}
 {{- define "nemesis.decompilerAppApiToken" -}}
 {{- include "nemesis.generatedSecret" (dict "context" . "secret" "nemesis-decompiler-app-token" "name" "token" "value" .Values.credentials.decompilerAppApiToken "path" "credentials.decompilerAppApiToken") -}}
+{{- end }}
+
+{{/* Token archive-worker's sidecar presents to archive-worker (credentials.archiveWorkerAppApiToken), in the nemesis-archive-worker-app-token Secret */}}
+{{- define "nemesis.archiveWorkerAppApiToken" -}}
+{{- include "nemesis.generatedSecret" (dict "context" . "secret" "nemesis-archive-worker-app-token" "name" "token" "value" .Values.credentials.archiveWorkerAppApiToken "path" "credentials.archiveWorkerAppApiToken") -}}
+{{- end }}
+
+{{/* Password of nemesis_keda, the Postgres role KEDA scales archive-worker with (credentials.kedaDbPassword) */}}
+{{- define "nemesis.kedaDbPassword" -}}
+{{- include "nemesis.generatedSecret" (dict "context" . "name" "NEMESIS_KEDA_DB_PASSWORD" "value" .Values.credentials.kedaDbPassword "path" "credentials.kedaDbPassword") -}}
+{{- end }}
+
+{{/* Whether KEDA scales archive-worker (and so needs nemesis_keda and its access to Postgres) */}}
+{{- define "nemesis.archiveWorkerAutoscaled" -}}
+{{- if and .Values.autoscaling.enabled .Values.autoscaling.archiveWorker.enabled }}true{{ end -}}
+{{- end }}
+
+{{/* Token folder-watcher's sidecar presents to folder-watcher (credentials.folderWatcherAppApiToken), in the nemesis-folder-watcher-app-token Secret */}}
+{{- define "nemesis.folderWatcherAppApiToken" -}}
+{{- include "nemesis.generatedSecret" (dict "context" . "secret" "nemesis-folder-watcher-app-token" "name" "token" "value" .Values.credentials.folderWatcherAppApiToken "path" "credentials.folderWatcherAppApiToken") -}}
 {{- end }}
 
 {{/* Token housekeeping's sidecar presents to housekeeping (credentials.housekeepingAppApiToken), in the nemesis-housekeeping-app-token Secret */}}
@@ -639,8 +944,8 @@ Compose's infra/dapr/configuration/ files list the same.
 */}}
 {{- define "nemesis.daprInvokeCallers" -}}
 {{- dict
-  "web-api" (list "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "agents" "housekeeping")
-  "file-enrichment" (list "web-api" "housekeeping")
+  "web-api" (list "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "agents" "housekeeping" "archive-worker")
+  "file-enrichment" (list "web-api" "housekeeping" "folder-watcher")
   "document-conversion" (list "housekeeping")
   "titus-scanner" (list)
   "dotnet-service" (list)
@@ -648,24 +953,51 @@ Compose's infra/dapr/configuration/ files list the same.
   "alerting" (list)
   "housekeeping" (list "web-api")
   "gotenberg" (list "web-api" "file-enrichment" "document-conversion")
-  "agents" (list "web-api" "alerting" "housekeeping") | toJson -}}
+  "agents" (list "web-api" "alerting" "housekeeping")
+  "archive-worker" (list "web-api")
+  "folder-watcher" (list "housekeeping") | toJson -}}
 {{- end }}
 
 {{/*
-Callers that may invoke only some routes of a callee: callee -> caller -> the route (POST), as JSON. Every other caller
-in nemesis.daprInvokeCallers may call any route. The services fetch their projects' object keys from web-api
-(common/object_keys.py); housekeeping asks each service to drop an expunged project's data (common/project_expunge.py).
-Compose's infra/dapr/configuration/ files list the same.
+Workflow activity calls across apps: callee -> the apps whose workflows schedule its activities, as JSON. Their
+sidecars reach the callee's on the internal gRPC port, and the callee's sidecar sends the results back to theirs
+(templates/security/networkpolicies.yaml); the callee's WorkflowAccessPolicy names the activities
+(templates/dapr/workflow-access-policy.yaml).
+*/}}
+{{- define "nemesis.daprActivityCallers" -}}
+{{- dict "archive-worker" (list "file-enrichment") | toJson -}}
+{{- end }}
+
+{{/*
+Callers that may invoke only some routes of a callee: callee -> caller -> the route or routes, as JSON. Every other
+caller in nemesis.daprInvokeCallers may call any route. The services fetch their projects' object keys from web-api
+(common/object_keys.py); housekeeping asks each service to drop an expunged project's data (common/project_expunge.py);
+web-api asks archive-worker for interactive ZIP reads (MCP); folder-watcher submits and follows its imports on
+file-enrichment. Compose's infra/dapr/configuration/ files list the same.
 */}}
 {{- define "nemesis.daprInvokeOperations" -}}
 {{- $keys := "/internal/object-keys" -}}
 {{- $expunge := "/internal/projects/expunge" -}}
+{{- $imports := "/imports" -}}
+{{- $zip := list "/internal/zip/list" "/internal/zip/read" -}}
 {{- dict
-  "web-api" (dict "file-enrichment" $keys "document-conversion" $keys "titus-scanner" $keys "dotnet-service" $keys "decompiler-service" $keys "agents" $keys "housekeeping" $expunge)
-  "file-enrichment" (dict "housekeeping" $expunge)
+  "web-api" (dict "file-enrichment" $keys "document-conversion" $keys "titus-scanner" $keys "dotnet-service" $keys "decompiler-service" $keys "agents" $keys "housekeeping" $expunge "archive-worker" $keys)
+  "archive-worker" (dict "web-api" $zip)
+  "folder-watcher" (dict "housekeeping" $expunge)
+  "file-enrichment" (dict "housekeeping" $expunge "folder-watcher" $imports)
   "document-conversion" (dict "housekeeping" $expunge)
   "decompiler-service" (dict "housekeeping" $expunge)
   "agents" (dict "housekeeping" $expunge) | toJson -}}
+{{- end }}
+
+{{/*
+The HTTP verbs a limited route of nemesis.daprInvokeOperations admits, as JSON; every other route admits POST alone.
+Dapr matches an operation's name as a path prefix, and the first rule on a path ends the search: /imports covers
+POST /imports, GET /imports/{id} and GET /imports/project-state/{id} (a separate /imports/* rule would never be
+reached).
+*/}}
+{{- define "nemesis.daprInvokeVerbs" -}}
+{{- dict "/imports" (list "GET" "POST") | toJson -}}
 {{- end }}
 
 {{/* Each Dapr app's component name -> its Dapr app ID (the values' dapr.appId; gotenberg's is fixed), as JSON */}}
@@ -680,7 +1012,9 @@ Compose's infra/dapr/configuration/ files list the same.
   "alerting" .Values.alerting.dapr.appId
   "housekeeping" .Values.housekeeping.dapr.appId
   "gotenberg" "gotenberg"
-  "agents" .Values.llm.agents.dapr.appId | toJson -}}
+  "agents" .Values.llm.agents.dapr.appId
+  "archive-worker" .Values.archiveWorker.dapr.appId
+  "folder-watcher" .Values.folderWatcher.dapr.appId | toJson -}}
 {{- end }}
 
 {{/*
@@ -693,6 +1027,7 @@ Usage: under a Configuration's spec, {{- include "nemesis.daprAccessControl" (di
 {{- $callers := include "nemesis.daprInvokeCallers" .context | fromJson -}}
 {{- $operations := include "nemesis.daprInvokeOperations" .context | fromJson -}}
 {{- $appIds := include "nemesis.daprAppIds" .context | fromJson -}}
+{{- $verbs := include "nemesis.daprInvokeVerbs" .context | fromJson -}}
 {{- /* caller app ID -> the routes it may call ("*": any) */ -}}
 {{- $allowed := dict -}}
 {{- range $app := .apps }}
@@ -701,7 +1036,8 @@ Usage: under a Configuration's spec, {{- include "nemesis.daprAccessControl" (di
 {{- $id := index $appIds $caller -}}
 {{- $routes := get $allowed $id | default list -}}
 {{- $route := get $limited $caller | default "*" -}}
-{{- $_ := set $allowed $id (append $routes $route | uniq | sortAlpha) -}}
+{{- $more := ternary $route (list $route) (kindIs "slice" $route) -}}
+{{- $_ := set $allowed $id (concat $routes $more | uniq | sortAlpha) -}}
 {{- end }}
 {{- end -}}
 accessControl:
@@ -721,7 +1057,7 @@ accessControl:
       operations:
         {{- range $routes }}
         - name: {{ . }}
-          httpVerb: ["POST"]
+          httpVerb: {{ get $verbs . | default (list "POST") | toJson }}
           action: allow
         {{- end }}
       {{- end }}
@@ -729,9 +1065,17 @@ accessControl:
   {{- end }}
 {{- end }}
 
-{{/* Secrets the shared libraries read through Dapr: Postgres (common.db). The S3 keys are in each app's environment */}}
+{{/*
+Secrets the shared libraries read through Dapr: Postgres (common.db), the app's own role (nemesis.daprDbRoles). The S3
+keys are in each app's environment. None with postgres.mode "rds": the services read the database's coordinates from
+their environment and log in with IAM tokens
+*/}}
 {{- define "nemesis.daprDbSecrets" -}}
+{{- if include "nemesis.rds" . -}}
+{{- list | toJson -}}
+{{- else -}}
 {{- list "POSTGRES_USER" "POSTGRES_PASSWORD" "POSTGRES_HOST" "POSTGRES_PORT" "POSTGRES_DB" "POSTGRES_PARAMETERS" | toJson -}}
+{{- end -}}
 {{- end }}
 
 {{/*
@@ -756,7 +1100,9 @@ Hosts never sent through the egress proxy: loopback (each app's Dapr sidecar, gR
 every Nemesis service
 */}}
 {{- define "nemesis.noProxy" -}}
-{{- $names := list "localhost" "127.0.0.1" "::1" ".svc" ".cluster.local" "egress-proxy" "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "alerting" "housekeeping" "gotenberg" "frontend" "agents" "litellm" "phoenix" "hasura" "postgres" "pgbouncer" "rabbitmq" "seaweedfs" "otel-collector" "tempo" "loki" "alloy" "grafana" "prometheus" "postgres-exporter" -}}
+{{- $names := list "localhost" "127.0.0.1" "::1" ".svc" ".cluster.local" "egress-proxy" "web-api" "file-enrichment" "archive-worker" "folder-watcher" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "alerting" "housekeeping" "gotenberg" "frontend" "agents" "litellm" "phoenix" "hasura" "postgres" "pgbouncer" "rabbitmq" "seaweedfs" "otel-collector" "tempo" "loki" "alloy" "grafana" "prometheus" "postgres-exporter" -}}
+{{- /* IAM roles: STS is reached directly, through its VPC endpoint (never the egress proxy) */ -}}
+{{- if include "nemesis.awsMode" . }}{{ $names = append $names (printf "sts.%s.amazonaws.com" .Values.aws.region) }}{{ end -}}
 {{- join "," $names -}}
 {{- end }}
 
@@ -865,4 +1211,56 @@ else to the cluster DNS (networkPolicies.dns). Usage, under a NetworkPolicy's eg
     - protocol: TCP
       port: 53
 {{- end -}}
+{{- end }}
+
+{{/*
+Annotations of the db-init hook's objects (postgres.mode "rds"): created before every install and upgrade, ahead of the
+release's other objects, by weight (dict: weight), and removed once the Job succeeded
+*/}}
+{{- define "nemesis.dbInitHookAnnotations" -}}
+helm.sh/hook: pre-install,pre-upgrade
+helm.sh/hook-weight: {{ .weight | quote }}
+helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+{{- end }}
+
+{{/*
+Hasura's RDS token writer (postgres.mode "rds"): python -m common.rds_token_writer in the first-party image
+postgres.rds.image writes a postgresql:// URL (as nemesis_hasura, a fresh IAM token, TLS verified against the RDS CAs) to a file
+Hasura reads; "once" for the init container, else it rewrites it every postgres.rds.tokenRefreshSeconds.
+dict: context, name, once (bool), dir (the shared volume's mount path), file (the URL file)
+*/}}
+{{- define "nemesis.rdsTokenWriter" -}}
+{{- $c := .context -}}
+- name: {{ .name }}
+  image: {{ include "nemesis.image" (dict "image" $c.Values.postgres.rds.image "context" $c) }}
+  imagePullPolicy: {{ $c.Values.global.imagePullPolicy }}
+  command: ["python", "-m", "common.rds_token_writer"{{ if .once }}, "--once"{{ end }}]
+  env:
+    - name: RDS_TOKEN_URL_FILE
+      value: {{ .file | quote }}
+    - name: RDS_TOKEN_REFRESH_SECONDS
+      value: {{ $c.Values.postgres.rds.tokenRefreshSeconds | quote }}
+    {{- include "nemesis.postgresEnv" (dict "context" $c "name" "HASURA") | nindent 4 }}
+    {{- include "nemesis.awsEnv" $c | nindent 4 }}
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    readOnlyRootFilesystem: true
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop: ["ALL"]
+    seccompProfile:
+      type: RuntimeDefault
+  volumeMounts:
+    - name: database-url
+      mountPath: {{ .dir }}
+    {{- include "nemesis.rdsCaVolumeMount" $c | nindent 4 }}
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 256Mi
 {{- end }}

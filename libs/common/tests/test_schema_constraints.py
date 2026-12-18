@@ -8,6 +8,7 @@ from common.models import FindingCategory, FindingOrigin
 
 REPO = Path(__file__).resolve().parents[3]
 SCHEMA = (REPO / "infra/postgres/01-schema.sql").read_text()
+SCHEMA_DIR = REPO / "infra/postgres"
 HELM_SCHEMA = REPO / "k8s/helm/nemesis/files/01-schema.sql"
 
 
@@ -54,6 +55,18 @@ def test_triage_values_checked_on_history_and_denormalized_copy():
     assert "NOT NULL" not in triage_value  # NULL until first triage
 
 
+def test_one_extraction_of_a_stored_file_runs_at_a_time():
+    """file-enrichment's start_stored_import relies on this index (by name) to turn a second concurrent request into
+    the running extraction; it covers exactly the statuses in which the worker still has work."""
+    index = re.search(
+        r"CREATE UNIQUE INDEX IF NOT EXISTS idx_container_processing_stored_active ON container_processing "
+        r"\(source_object_id\)\s+WHERE import_kind = 'stored_object' AND status IN \(([^)]*)\);",
+        SCHEMA,
+    )
+    assert index is not None
+    assert index.group(1) == "'submitted', 'processing', 'extracting'"
+
+
 def test_container_processing_constraints():
     columns = table_columns("container_processing")
     assert check_values(columns["status"]) == {
@@ -64,9 +77,26 @@ def test_container_processing_constraints():
         "workflows_complete",
         "failed",
     }
-    assert check_values(columns["container_type"]) == {"zip", "dd_image"}
+    # check_values reads identifiers only; '7z' starts with a digit
+    assert check_values(columns["container_type"]) == {"zip", "tar", "dd_image", "unknown"}
+    assert "'7z'" in columns["container_type"]
+    assert check_values(columns["import_kind"]) == {"upload", "mounted", "stored_object"}
+    assert check_values(columns["outcome"]) == {
+        "succeeded",
+        "partial",
+        "empty",
+        "unreadable",
+        "not_archive",
+        "timed_out",
+        "failed",
+        "refused",
+    }
     for column in (
         "agent_id",
+        "deadline",
+        "batches_committed",
+        "members_failed",
+        "members_skipped",
         "total_files_extracted",
         "total_bytes_extracted",
         "workflows_completed",
@@ -75,6 +105,28 @@ def test_container_processing_constraints():
         "total_bytes_processed",
     ):
         assert "NOT NULL" in columns[column], column
+
+
+def test_archive_worker_demand_is_a_safe_security_definer():
+    match = re.search(
+        r"CREATE OR REPLACE FUNCTION public\.archive_worker_demand\(\) RETURNS integer\n(.*?)\n\$\$;", SCHEMA, re.S
+    )
+    assert match, "archive_worker_demand() not found"
+    header = match.group(1).splitlines()[0]
+    assert "SECURITY DEFINER" in header and "SET search_path = pg_catalog, public" in header
+    assert "REVOKE ALL ON FUNCTION public.archive_worker_demand() FROM PUBLIC;" in SCHEMA
+
+
+def test_archive_worker_work_is_indexed_by_project():
+    # Counted by archive_worker_demand() and looked up per project by web-api's object key route
+    assert re.search(
+        r"ON container_processing \(project_id, deadline\)\s+WHERE status IN \('submitted', 'processing', 'extracting'\)",
+        SCHEMA,
+    )
+    assert "ON archive_worker_requests (project_id, expires_at)" in SCHEMA
+    columns = table_columns("archive_worker_requests")
+    assert "NOT NULL REFERENCES projects(id)" in columns["project_id"]
+    assert "NOT NULL" in columns["expires_at"]
 
 
 def test_masterkey_type_required_and_checked():
@@ -155,18 +207,23 @@ def test_mcp_actions_statuses_policies_and_caller_kinds_are_checked():
     )
 
 
-def test_mcp_actions_has_row_level_security_and_no_grant_but_the_owners_and_what_the_agents_read():
-    assert "ALTER TABLE mcp_actions ENABLE ROW LEVEL SECURITY;" in SCHEMA
-    assert not re.search(r"CREATE POLICY \w+ ON mcp_actions\b", SCHEMA)
-    # nemesis_agents (its own policies, a loop over table names) reads whether an action was an agent's, nothing more
-    assert re.findall(r"GRANT [^;]*\bON (?:TABLE )?mcp_actions\b[^;]*;", SCHEMA) == [
-        "GRANT SELECT (id, agent_name) ON mcp_actions TO nemesis_agents;"
-    ]
-    revoke = "REVOKE ALL ON mcp_actions FROM PUBLIC, nemesis_api, nemesis_alerting;"
-    revoke_sequence = "REVOKE ALL ON SEQUENCE mcp_actions_id_seq FROM PUBLIC, nemesis_api, nemesis_alerting;"
-    # after every blanket grant (ALL TABLES / ALL SEQUENCES) that could have reached it
-    last_grant = max(m.start() for m in re.finditer(r"GRANT [^;]* ON ALL (TABLES|SEQUENCES) IN SCHEMA", SCHEMA))
-    assert SCHEMA.index(revoke) > last_grant and SCHEMA.index(revoke_sequence) > last_grant
+def service_policies() -> dict[str, set[str]]:
+    """{table: the roles of its service_access policy (every row)}, from WHO MAY DO WHAT."""
+    section = SCHEMA.split("-- WHO MAY DO WHAT", 1)[1]
+    found: dict[str, set[str]] = {}
+    for table, roles in re.findall(r"\('([a-z_.]+)'::regclass, ((?:'[a-z_, ]+'\s*)+)\)", section):
+        found[table] = {r.strip() for r in "".join(re.findall(r"'([^']*)'", roles)).split(",")}
+    return found
+
+
+def test_mcp_actions_is_seen_by_the_services_that_use_it_and_never_through_the_api_role():
+    """web-api outside a request (its MCP server), housekeeping and the agents service; not nemesis_api."""
+    assert service_policies()["mcp_actions"] == {"nemesis_web", "nemesis_housekeeping", "nemesis_agents"}
+    assert not re.search(r"CREATE POLICY \w+ ON mcp_actions\b", SCHEMA)  # only the service_access loop
+    grants = re.findall(r"GRANT [^;]*\bON [^;]*\bmcp_actions\b[^;]* TO ([^;]*);", SCHEMA)
+    assert {r.strip() for g in grants for r in g.split(",")} == {
+        "nemesis_web", "nemesis_housekeeping", "nemesis_agents"
+    }  # fmt: skip
 
 
 def test_a_triage_entry_points_at_the_mcp_action_that_wrote_it():
@@ -179,11 +236,9 @@ def test_a_triage_entry_points_at_the_mcp_action_that_wrote_it():
 def test_the_alerting_role_is_granted_only_its_functions():
     """nemesis_alerting (the alerting service) reads and writes through the alerting schema's functions only."""
     grants = re.findall(r"GRANT ([^;]*) TO nemesis_alerting;", SCHEMA)
-    assert grants == [
-        "CONNECT ON DATABASE enrichment",
-        "USAGE ON SCHEMA alerting",
-        "EXECUTE ON ALL FUNCTIONS IN SCHEMA alerting",
-    ]
+    assert grants == ["USAGE ON SCHEMA alerting", "EXECUTE ON ALL FUNCTIONS IN SCHEMA alerting"]
+    mentioned = re.findall(r"GRANT ([^;]*?) TO ([^;]*\bnemesis_alerting\b[^;]*);", SCHEMA)
+    assert [what for what, _ in mentioned] == ["CONNECT ON DATABASE enrichment", *grants]
     assert "REVOKE ALL ON ALL FUNCTIONS IN SCHEMA alerting FROM PUBLIC;" in SCHEMA
     functions = re.findall(
         r"CREATE OR REPLACE FUNCTION alerting\.\w+\([^)]*\)[^$]*?SECURITY DEFINER SET search_path", SCHEMA
@@ -195,14 +250,13 @@ def test_nemesis_api_may_add_tag_names():
     assert "GRANT SELECT, INSERT ON file_tags TO nemesis_api;" in SCHEMA
 
 
-def test_no_role_reads_every_project_but_the_agents_service():
-    """The chatbot reads as its caller (nemesis_api); no read-all policy or role of its own comes back. The one role
-    shown every row of what it reads is nemesis_agents: the agent runtime checks a run's principal before it reads
-    (projects/agents/agents/run_access.py)."""
+def test_no_role_reads_every_project():
+    """The chatbot reads as its caller (nemesis_api); no read-all policy or role of its own comes back. The services'
+    own roles see every row of what they are granted (service_access), and nemesis_api is not one of them."""
     assert "chatbot_readonly" not in SCHEMA and "chatbot_read_all" not in SCHEMA
-    read_all = re.findall(r"'CREATE POLICY agents_service ON %s FOR (\w+) TO (\w+) USING \(true\)", SCHEMA)
-    assert read_all == [("ALL", "nemesis_agents"), ("SELECT", "nemesis_agents")]
-    assert len(re.findall(r"USING \(true\)", SCHEMA)) == 2
+    read_all = re.findall(r"CREATE POLICY (\w+) ON [^;]*USING \(true\)", SCHEMA)
+    assert read_all == ["service_access"]
+    assert all("nemesis_api" not in roles for roles in service_policies().values())
 
 
 # --- the agents' tables: the owner only ------------------------------------------------------------------------------
@@ -271,19 +325,16 @@ def test_an_action_points_at_its_run_and_outlives_it():
     assert "content_expired_at" in table_columns("mcp_actions")
 
 
-def test_the_agent_tables_have_row_level_security_and_no_grant_but_the_owners_and_the_agents_services():
-    last_grant = max(m.start() for m in re.finditer(r"GRANT [^;]* ON ALL (TABLES|SEQUENCES) IN SCHEMA", SCHEMA))
+def test_the_agent_tables_are_the_runtimes_and_housekeepings_only():
+    """They hold model input and output of every project: the agents service and housekeeping (web-api reads which
+    accounts the definitions name), never nemesis_api."""
+    policies = service_policies()
     for table in AGENT_TABLES:
-        assert f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;" in SCHEMA
         assert not re.search(rf"CREATE POLICY \w+ ON {table}\b", SCHEMA)
-        grants = re.findall(rf"GRANT [^;]*\bON (?:TABLE )?[^;]*\b{table}\b[^;]*;", SCHEMA)
-        assert grants and all(g.endswith(" TO nemesis_agents;") for g in grants), table
-    revoke = (
-        "REVOKE ALL ON agent_definitions, agent_runs, agent_batches, agent_spend, agent_global_pause, agent_litellm_keys\n"
-        "    FROM PUBLIC, nemesis_api, nemesis_alerting;"
-    )
-    revoke_sequence = "REVOKE ALL ON SEQUENCE agent_spend_id_seq FROM PUBLIC, nemesis_api, nemesis_alerting;"
-    assert SCHEMA.index(revoke) > last_grant and SCHEMA.index(revoke_sequence) > last_grant
+        assert "nemesis_agents" in policies[table], table
+        grants = re.findall(rf"GRANT [^;]*\bON [^;]*\b{table}\b[^;]* TO ([^;]*);", SCHEMA)
+        roles = {r.strip() for g in grants for r in g.split(",")}
+        assert roles == policies[table] and "nemesis_api" not in roles, table
 
 
 def test_the_global_agent_pause_is_one_row():
@@ -304,19 +355,16 @@ def test_agent_definitions_keep_their_updated_at():
 
 
 def test_the_agents_role_is_granted_only_its_tables_its_reads_and_its_functions():
-    """nemesis_agents (the agents service) writes the agents' tables and nothing else but through the agents schema's
-    two functions (projects/agents/tests/test_agents_role_postgres.py checks each against a database)."""
-    grants = [" ".join(g.split()) for g in re.findall(r"GRANT ([^;]*) TO nemesis_agents;", SCHEMA)]
+    """nemesis_agents (the agents service) writes the agents' tables and the chats, and nothing else but through the
+    agents schema's functions (docs/database_roles.md; libs/common/tests/test_database_roles_postgres.py and
+    projects/agents/tests/test_agents_role_postgres.py check each against a database)."""
+    section = SCHEMA[SCHEMA.index("-- WHO MAY DO WHAT") :]
+    grants = [" ".join(g.split()) for g in re.findall(r"GRANT ([^;]*) TO nemesis_agents;", section)]
     assert grants == [
-        "CONNECT ON DATABASE enrichment",
-        "USAGE ON SCHEMA auth",
         (
             "SELECT, INSERT, UPDATE, DELETE ON agent_definitions, agent_runs, agent_batches, agent_spend, "
-            "agent_global_pause, agent_litellm_keys"
+            "agent_global_pause, agent_litellm_keys, chat_sessions, chat_messages"
         ),
-        "USAGE ON SEQUENCE agent_spend_id_seq",
-        "SELECT, INSERT, UPDATE, DELETE ON chat_sessions, chat_messages",
-        "USAGE ON SEQUENCE chat_messages_id_seq",
         "SELECT ON projects, files_enriched, findings, findings_triage_history, transforms",
         "SELECT (id, agent_name) ON mcp_actions",
         "SELECT (object_id, status, start_time, runtime_seconds) ON workflows",
@@ -327,34 +375,32 @@ def test_the_agents_role_is_granted_only_its_tables_its_reads_and_its_functions(
         ),
         "SELECT (id, user_id, expires_at, revoked_at) ON auth.api_tokens",
         "SELECT, INSERT, DELETE ON auth.delegated_tokens",
-        "EXECUTE ON FUNCTION auth.current_projects(text)",
-        "USAGE ON SCHEMA agents",
-        "EXECUTE ON ALL FUNCTIONS IN SCHEMA agents",
-        # Phoenix's and LiteLLM's databases: connecting, and the one function of each (the agents schema there)
-        "CONNECT ON DATABASE phoenix, litellm",
-        "USAGE ON SCHEMA agents",
-        "EXECUTE ON ALL FUNCTIONS IN SCHEMA agents",
-        "USAGE ON SCHEMA agents",
-        "EXECUTE ON ALL FUNCTIONS IN SCHEMA agents",
     ]
     # No role is given BYPASSRLS (the schema only mentions it in comments)
     assert not re.search(r"^[^-\n]*BYPASSRLS", SCHEMA, re.MULTILINE)
-    # Granted after the revokes above, which name the other roles
-    assert SCHEMA.index("GRANT CONNECT ON DATABASE enrichment TO nemesis_agents;") > SCHEMA.index(
-        "REVOKE ALL ON SEQUENCE agent_spend_id_seq FROM PUBLIC, nemesis_api, nemesis_alerting;"
-    )
+    # It writes no project data as itself: findings, triage entries and transforms go through web-api's MCP tools
+    for table in ("findings", "findings_triage_history", "transforms", "files", "files_enriched"):
+        written = re.findall(
+            rf"GRANT [^;]*\b(?:INSERT|UPDATE|DELETE)\b[^;]* ON [^;]*\b{table}\b[^;]* TO ([^;]*);", SCHEMA
+        )
+        assert not any("nemesis_agents" in roles for roles in written), table
 
 
-# The enrichment database's part of the schema file; the rest runs in Phoenix's and LiteLLM's databases (\connect)
-ENRICHMENT = SCHEMA[: SCHEMA.index("\\connect phoenix")]
+def test_the_schema_file_makes_no_database_and_never_changes_database():
+    """common.db_bootstrap runs it in one transaction (on RDS): no CREATE DATABASE, no psql \\connect. The litellm
+    and phoenix databases and their functions are 03-bundled.sh's and common.db_bootstrap's."""
+    code = re.sub(r"--[^\n]*", "", SCHEMA)
+    assert not re.search(r"\bCREATE\s+DATABASE\b", code, re.IGNORECASE)
+    assert not re.search(r"^\\\w+", code, re.MULTILINE)
 
 
 def test_the_agents_schema_holds_four_security_definer_functions_for_the_agents_role_only():
-    assert "REVOKE ALL ON SCHEMA agents FROM PUBLIC;" in ENRICHMENT
-    assert "REVOKE ALL ON ALL FUNCTIONS IN SCHEMA agents FROM PUBLIC;" in ENRICHMENT
+    assert "REVOKE ALL ON SCHEMA agents FROM PUBLIC;" in SCHEMA
+    assert "GRANT USAGE ON SCHEMA agents TO nemesis_agents;" in SCHEMA
     functions = re.findall(
-        r"CREATE OR REPLACE FUNCTION (agents\.\w+)\([^)]*\)[^$]*?SECURITY DEFINER SET search_path = pg_catalog, public",
-        ENRICHMENT,
+        r"CREATE OR REPLACE FUNCTION (agents\.\w+)\([^)]*\)[^$]*?SECURITY DEFINER "
+        r"SET search_path = pg_catalog, public, pg_temp AS",
+        SCHEMA,
     )
     assert functions == [
         "agents.record_triage_failure",
@@ -362,27 +408,25 @@ def test_the_agents_schema_holds_four_security_definer_functions_for_the_agents_
         "agents.approved_run_agent_action",
         "agents.waiting_action_counts",
     ]
-    assert len(re.findall(r"CREATE OR REPLACE FUNCTION agents\.", ENRICHMENT)) == 4
+    assert len(re.findall(r"CREATE OR REPLACE FUNCTION agents\.", SCHEMA)) == 4
     # Revoked and granted after all are defined, so ALL FUNCTIONS reaches them
-    last = ENRICHMENT.index("CREATE OR REPLACE FUNCTION agents.waiting_action_counts")
-    assert ENRICHMENT.index("REVOKE ALL ON ALL FUNCTIONS IN SCHEMA agents FROM PUBLIC;") > last
-    assert ENRICHMENT.index("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA agents TO nemesis_agents;") > last
+    last = SCHEMA.index("CREATE OR REPLACE FUNCTION agents.waiting_action_counts")
+    assert SCHEMA.index("REVOKE ALL ON ALL FUNCTIONS IN SCHEMA agents FROM PUBLIC;") > last
+    assert SCHEMA.index("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA agents TO nemesis_agents;") > last
 
 
 def test_phoenixs_and_litellms_databases_give_the_agents_role_one_function_each():
     """The agents service reaches them as nemesis_agents (no owner's login): projects/agents/tests/
-    test_owner_free_databases_postgres.py runs both functions. Last in the file, since \\connect changes database."""
-    tail = SCHEMA[SCHEMA.index("REVOKE CONNECT, TEMPORARY ON DATABASE phoenix, litellm FROM PUBLIC;") :]
-    assert "GRANT CONNECT ON DATABASE phoenix, litellm TO nemesis_agents;" in tail
-    assert re.findall(r"^\\connect (\w+)$", SCHEMA, re.M) == ["phoenix", "litellm"]
-    phoenix = tail[tail.index("\\connect phoenix") : tail.index("\\connect litellm")]
-    litellm = tail[tail.index("\\connect litellm") :]
-    for part, function in ((phoenix, "agents.set_model_pricing"), (litellm, "agents.spend_totals")):
-        assert re.findall(r"CREATE OR REPLACE FUNCTION (agents\.\w+)\(", part) == [function]
-        assert "SECURITY DEFINER SET search_path = pg_catalog, public" in part
-        assert part.index("REVOKE ALL ON ALL FUNCTIONS IN SCHEMA agents FROM PUBLIC;") > part.index(function)
-        assert part.index("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA agents TO nemesis_agents;") > part.index(function)
-        assert "REVOKE ALL ON SCHEMA agents FROM PUBLIC;" in part
+    test_owner_free_databases_postgres.py runs both functions. Each runs as its database's own role."""
+    for database, function in (("phoenix", "nemesis.set_model_pricing"), ("litellm", "nemesis.spend_totals")):
+        part = (SCHEMA_DIR / f"{database}-database.sql.in").read_text(encoding="utf-8")
+        assert part.index(f"SET ROLE nemesis_{database};") < part.index(function)
+        assert re.findall(r"CREATE OR REPLACE FUNCTION (nemesis\.\w+)\(", part) == [function]
+        assert "SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS" in part
+        assert re.search(rf"REVOKE ALL ON FUNCTION {re.escape(function)}\([^)]*\) FROM PUBLIC;", part)
+        assert re.search(rf"GRANT EXECUTE ON FUNCTION {re.escape(function)}\([^)]*\) TO nemesis_agents;", part)
+        assert "REVOKE ALL ON SCHEMA public FROM PUBLIC;" in part
+        assert "REVOKE ALL ON SCHEMA nemesis FROM PUBLIC;" in part
         # No table of Phoenix's or LiteLLM's is granted to anyone
         assert not re.search(r"GRANT [^;]* ON (TABLE|ALL TABLES)", part)
 
@@ -423,16 +467,15 @@ def test_a_run_records_its_failure_entry():
 
 def test_the_chats_are_the_users_own_for_the_agents_role_and_closed_to_every_other():
     """nemesis_agents sees a chat only in a transaction that names its user (nemesis.chat_user_id); its messages only
-    with it. No other role is granted the tables, and they are revoked after the blanket grants."""
-    last_grant = max(m.start() for m in re.finditer(r"GRANT [^;]* ON ALL (TABLES|SEQUENCES) IN SCHEMA", SCHEMA))
+    with it. Housekeeping deletes them; no other role is granted the tables."""
+    policies = service_policies()
     for table in ("chat_sessions", "chat_messages"):
-        assert f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;" in SCHEMA
-        grants = re.findall(rf"GRANT [^;]*\bON (?:TABLE )?[^;]*\b{table}\b[^;]*;", SCHEMA)
-        assert grants and all(g.endswith(" TO nemesis_agents;") for g in grants), table
-        policies = re.findall(rf"CREATE POLICY (\w+) ON {table} FOR (\w+) TO (\w+)", SCHEMA)
-        assert policies == [("chat_owner", "ALL", "nemesis_agents")], table
-    revoke = "REVOKE ALL ON chat_sessions, chat_messages FROM PUBLIC, nemesis_api, nemesis_alerting;"
-    assert SCHEMA.index(revoke) > last_grant
+        grants = re.findall(rf"GRANT [^;]*\bON [^;]*\b{table}\b[^;]* TO ([^;]*);", SCHEMA)
+        assert {r.strip() for g in grants for r in g.split(",")} == {"nemesis_agents", "nemesis_housekeeping"}, table
+        assert policies[table] == {"nemesis_housekeeping"}, table
+        assert re.findall(rf"CREATE POLICY (\w+) ON {table} FOR (\w+) TO (\w+)", SCHEMA) == [
+            ("chat_owner", "ALL", "nemesis_agents")
+        ], table
     owner = "user_id = NULLIF(current_setting('nemesis.chat_user_id', true), '')::uuid"
     sessions = SCHEMA[SCHEMA.index("CREATE POLICY chat_owner ON chat_sessions") :]
     sessions = sessions[: sessions.index(";")]

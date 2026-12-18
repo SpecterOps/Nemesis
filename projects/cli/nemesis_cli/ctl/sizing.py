@@ -118,5 +118,9 @@ def render_override(project_dir: Path, replicas: int, *, build: bool) -> str:
             "      scheduler: { condition: service_started }",
             "      rabbitmq: { condition: service_healthy }",
             f'    network_mode: "service:{app}"',
+            # The address the other sidecars reach this replica's workflow actors at: its own service name, not
+            # file-enrichment's (which Docker DNS answers with the first replica's address; see web-api-dapr)
+            "    environment:",
+            f"      DAPR_HOST_IP: {app}",
         ]
     return "\n".join(lines) + "\n"

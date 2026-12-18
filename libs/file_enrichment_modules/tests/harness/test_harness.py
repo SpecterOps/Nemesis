@@ -359,20 +359,20 @@ class TestModuleTestHarness:
     def test_create_module_sync_patches_storage_during_init(self):
         """Modules that build StorageMinio in __init__ must get the mock, not a Dapr-backed client."""
         import common.storage
-        import file_enrichment_modules.container.analyzer as container_mod
-        from file_enrichment_modules.container.analyzer import ContainerAnalyzer
+        import file_enrichment_modules.ccache.analyzer as module_mod
+        from file_enrichment_modules.ccache.analyzer import CcacheAnalyzer
 
         real_definition = common.storage.StorageMinio
-        real_import_site = container_mod.StorageMinio
+        real_import_site = module_mod.StorageMinio
         harness = ModuleTestHarness()
 
-        module = harness.create_module_sync(ContainerAnalyzer)
+        module = harness.create_module_sync(CcacheAnalyzer)
 
         assert module.storage is harness.storage
         assert module.asyncpg_pool is harness.pool
         # Patches are only active during construction
         assert common.storage.StorageMinio is real_definition
-        assert container_mod.StorageMinio is real_import_site
+        assert module_mod.StorageMinio is real_import_site
 
     def test_create_module_sync_without_storage_import(self):
         """A module that never imported StorageMinio is created without patch errors."""

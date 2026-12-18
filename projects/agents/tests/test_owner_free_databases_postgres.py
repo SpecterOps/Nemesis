@@ -1,12 +1,13 @@
-"""The agents service needs no owner's login (infra/postgres/01-schema.sql, "THE AGENTS SERVICE" and "... IN
-PHOENIX'S AND LITELLM'S DATABASES"), against a real Postgres (pg_support.py says how to run it):
+"""The agents service needs no owner's login (docs/database_roles.md; infra/postgres/01-schema.sql and
+infra/postgres/phoenix-database.sql.in, litellm-database.sql.in), against a real Postgres set up the bundled way, with
+03-bundled.sh's litellm and phoenix databases (pg_support.py says how to run it):
 
 - its LiteLLM keys are in its own table (agent_litellm_keys, keys.PostgresKeyStore), which no other limited role reads;
 - the Phoenix pricing sync and the spend page reach Phoenix's and LiteLLM's databases as nemesis_agents, which may only
   call one function in each: no table of theirs is readable or writable by it.
 
-Phoenix and LiteLLM make their tables at their first start, so the tests make the columns those functions use, as the
-owner, and drop them afterwards (only those they made). The functions were also run against the tables Phoenix 22.1.0
+Phoenix and LiteLLM make their tables at their first start, as their own roles (nemesis_phoenix, nemesis_litellm), so
+the tests make the columns those functions use as those roles, and drop them afterwards (only those they made). The functions were also run against the tables Phoenix 22.1.0
 and LiteLLM 1.111.0 create."""
 
 from contextlib import asynccontextmanager
@@ -78,7 +79,7 @@ async def test_an_empty_key_name_is_refused(keys_table):
         await PostgresKeyStore(lambda: DSN).save(" ", "sk-x")
 
 
-# --- Phoenix's database: agents.set_model_pricing only ---
+# --- Phoenix's database: nemesis.set_model_pricing only ---
 
 PHOENIX_TABLES = """
 CREATE TABLE IF NOT EXISTS generative_models (
@@ -109,6 +110,7 @@ CREATE TABLE IF NOT EXISTS token_prices (
 async def phoenix():
     """The owner's connection to Phoenix's database, with the two tables the function writes (as Phoenix makes them)."""
     async with connect(in_database(OWNER_DSN, "phoenix")) as conn:
+        await conn.execute("SET ROLE nemesis_phoenix")  # Phoenix's tables are its role's
         cur = await conn.execute("SELECT to_regclass('public.generative_models') IS NULL")
         made = (await cur.fetchone())[0]
         await conn.execute(PHOENIX_TABLES)
@@ -149,7 +151,7 @@ async def test_the_pricing_function_never_touches_a_built_in_model(phoenix):
         "('agents-test-builtin', 'x', 'openai', TRUE)"
     )
     async with connect(in_database(DSN, "phoenix")) as conn:
-        await conn.execute("SELECT agents.set_model_pricing('agents-test-builtin', 1e-6, 2e-6)")
+        await conn.execute("SELECT nemesis.set_model_pricing('agents-test-builtin', 1e-6, 2e-6)")
     cur = await phoenix.execute(
         "SELECT provider, is_built_in FROM generative_models WHERE name = 'agents-test-builtin'"
     )
@@ -172,16 +174,17 @@ async def test_the_pricing_function_never_touches_a_built_in_model(phoenix):
 async def test_the_pricing_function_refuses_bad_input(phoenix, name, input_cost, output_cost):
     async with connect(in_database(DSN, "phoenix")) as conn:
         with pytest.raises(psycopg.errors.InvalidParameterValue):
-            await conn.execute("SELECT agents.set_model_pricing(%s, %s, %s)", (name, input_cost, output_cost))
+            await conn.execute("SELECT nemesis.set_model_pricing(%s, %s, %s)", (name, input_cost, output_cost))
 
 
 async def test_nemesis_agents_reads_and_writes_no_table_of_phoenixs(phoenix):
     async with connect(in_database(DSN, "phoenix")) as conn:
         for statement in (
-            "SELECT count(*) FROM generative_models",
-            "SELECT count(*) FROM token_prices",
-            "DELETE FROM token_prices",
-            "UPDATE generative_models SET name = 'x'",
+            # Named with their schema: public is closed to it, so a bare name isn't even found
+            "SELECT count(*) FROM public.generative_models",
+            "SELECT count(*) FROM public.token_prices",
+            "DELETE FROM public.token_prices",
+            "UPDATE public.generative_models SET name = 'x'",
         ):
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
                 await conn.execute(statement)
@@ -189,13 +192,14 @@ async def test_nemesis_agents_reads_and_writes_no_table_of_phoenixs(phoenix):
             await conn.execute("CREATE TABLE public.agents_test_planted (id int)")
 
 
-# --- LiteLLM's database: agents.spend_totals only ---
+# --- LiteLLM's database: nemesis.spend_totals only ---
 
 
 @pytest_asyncio.fixture
 async def litellm():
     """The owner's connection to LiteLLM's database, with no spend log table (as before LiteLLM's first start)."""
     async with connect(in_database(OWNER_DSN, "litellm")) as conn:
+        await conn.execute("SET ROLE nemesis_litellm")  # LiteLLM's tables are its role's
         cur = await conn.execute("""SELECT to_regclass('public."LiteLLM_SpendLogs"') IS NULL""")
         if not (await cur.fetchone())[0]:
             pytest.skip("LiteLLM's tables exist in this database: the test would change its spend log")
@@ -230,7 +234,7 @@ async def test_spend_totals_as_nemesis_agents(litellm):
     }
     async with connect(url) as conn:
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
-            await conn.execute('SELECT api_key FROM "LiteLLM_SpendLogs"')
+            await conn.execute('SELECT api_key FROM public."LiteLLM_SpendLogs"')
 
 
 async def test_spend_data_reports_an_error_when_the_database_refuses(litellm):
@@ -250,12 +254,14 @@ async def test_only_nemesis_agents_of_the_limited_roles_connects(database):
             cur = await conn.execute("SELECT has_database_privilege(%s, %s, 'CONNECT')", (role, database))
             assert (await cur.fetchone())[0] is expected, role
     async with connect(in_database(OWNER_DSN, database)) as conn:
+        # regprocedure leaves out a schema on the search path, and the owner's "$user" schema is nemesis
+        await conn.execute("SET search_path = pg_catalog")
         cur = await conn.execute(
             "SELECT p.oid::regprocedure::text FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
-            "WHERE has_function_privilege('nemesis_agents', p.oid, 'EXECUTE') AND n.nspname = 'agents'"
+            "WHERE has_function_privilege('nemesis_agents', p.oid, 'EXECUTE') AND n.nspname = 'nemesis'"
         )
         expected = {
-            "phoenix": ["agents.set_model_pricing(text,double precision,double precision)"],
-            "litellm": ["agents.spend_totals()"],
+            "phoenix": ["nemesis.set_model_pricing(text,double precision,double precision)"],
+            "litellm": ["nemesis.spend_totals()"],
         }
         assert [r[0] for r in await cur.fetchall()] == expected[database]

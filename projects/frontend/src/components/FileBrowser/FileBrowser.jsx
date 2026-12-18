@@ -1,14 +1,17 @@
 import { apiJson } from '@/utils/api';
 import { reportFailure } from '@/utils/failure';
-import ErrorNotice from '@/components/shared/ErrorNotice';
+import ErrorNotice, { noticeActionClass } from '@/components/shared/ErrorNotice';
+import { containerName } from '@/utils/containerPath';
 import {
   AlertTriangle,
+  Archive,
   ArrowLeft,
   CheckCircle,
   ChevronRight,
   Clock,
   File,
   Folder,
+  FolderOpen,
   FolderTree,
   HardDrive,
   Home,
@@ -17,6 +20,7 @@ import {
   XCircle
 } from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 
 /**
  * Status badge component
@@ -99,9 +103,13 @@ const SourceCard = ({ projectId, source, totalFiles, statusCounts, onSourceClick
 };
 
 // Breadcrumb navigation
-/** @param {{currentPath: string, onNavigate: (path: string) => void}} props */
-const Breadcrumb = ({ currentPath, onNavigate }) => {
+/**
+ * The containers' contents folders are shown as their archive (an archive icon and its name, without the "!").
+ * @param {{currentPath: string, containers: ContainerInfo[], onNavigate: (path: string) => void}} props
+ */
+const Breadcrumb = ({ currentPath, containers, onNavigate }) => {
   const pathParts = currentPath ? currentPath.split('/').filter(Boolean) : [];
+  const containerPaths = new Set(containers.map((c) => c.path));
 
   return (
     <div className="flex items-center space-x-1 text-sm text-gray-600 dark:text-gray-400 mb-4">
@@ -116,16 +124,19 @@ const Breadcrumb = ({ currentPath, onNavigate }) => {
       {pathParts.map((part, index) => {
         const partialPath = pathParts.slice(0, index + 1).join('/');
         const isLast = index === pathParts.length - 1;
+        const isContainer = containerPaths.has(partialPath);
 
         return (
           <React.Fragment key={partialPath}>
             <ChevronRight className="w-4 h-4" />
             <button
               onClick={() => !isLast && onNavigate(partialPath)}
-              className={`hover:text-blue-600 dark:hover:text-blue-400 ${isLast ? 'text-gray-900 dark:text-gray-100 font-medium' : ''
+              title={isContainer ? `Contents of the archive ${containerName(part)}` : undefined}
+              className={`flex items-center hover:text-blue-600 dark:hover:text-blue-400 ${isLast ? 'text-gray-900 dark:text-gray-100 font-medium' : ''
                 }`}
             >
-              {part}
+              {isContainer && <Archive className="w-4 h-4 mr-1 text-amber-500" aria-label="archive" />}
+              {isContainer ? containerName(part) : part}
             </button>
           </React.Fragment>
         );
@@ -135,10 +146,15 @@ const Breadcrumb = ({ currentPath, onNavigate }) => {
 };
 
 // File/Folder item component
+// A container shows as its archive: a folder entry for one that is not stored (an uploaded or mounted container),
+// or the archive's own file row, with a button into its contents, when it was stored
 /** @param {{item: BrowserItem, onItemClick: (path: string) => void, onFileClick: (objectId: string) => void}} props */
 const FileItem = ({ item, onItemClick, onFileClick }) => {
   const isFile = item.item_type === 'file';
-  const Icon = isFile ? File : Folder;
+  const isContainer = !isFile && item.container === true;
+  /** @type {string | undefined} */
+  const contentsPath = isFile && typeof item.contents_path === 'string' ? item.contents_path : undefined;
+  const Icon = isContainer || contentsPath ? Archive : isFile ? File : Folder;
 
   const handleClick = () => {
     if (isFile && item.status === 'collected' && item.object_id) {
@@ -161,16 +177,57 @@ const FileItem = ({ item, onItemClick, onFileClick }) => {
       `}
     >
       <div className="flex items-center space-x-3 min-w-0 flex-1">
-        <Icon className={`w-5 h-5 ${isFile ? 'text-gray-500' : 'text-blue-500'} flex-shrink-0`} />
+        <Icon className={`w-5 h-5 ${isContainer || contentsPath ? 'text-amber-500' : isFile ? 'text-gray-500' : 'text-blue-500'} flex-shrink-0`} />
         <span className="text-sm text-gray-900 dark:text-gray-100 truncate" title={item.name}>
-          {item.name}
+          {isContainer ? containerName(item.name) : item.name}
         </span>
+        {isContainer && (
+          <span className="text-xs text-amber-700 dark:text-amber-400 whitespace-nowrap">archive · extracted contents</span>
+        )}
       </div>
 
-      {isFile && <StatusBadge status={item.status} />}
+      <div className="flex items-center space-x-3">
+        {contentsPath && (
+          <button
+            type="button"
+            onClick={(e) => { e.stopPropagation(); onItemClick(contentsPath); }}
+            onKeyDown={(e) => e.stopPropagation()}
+            className="flex items-center px-2 py-1 text-xs rounded-md bg-amber-50 text-amber-800 hover:bg-amber-100 dark:bg-amber-900/30 dark:text-amber-300 dark:hover:bg-amber-900/50"
+          >
+            <FolderOpen className="w-3 h-3 mr-1" />
+            Browse contents
+          </button>
+        )}
+        {isFile && <StatusBadge status={item.status} />}
+      </div>
     </div>
   );
 };
+
+// Shown inside a container: what the listed files are, and the archive's own file when it was stored
+/** @param {{container: ContainerInfo, onOpenFile: (objectId: string) => void}} props */
+const ContainerNotice = ({ container, onOpenFile }) => (
+  <div
+    role="note"
+    className="flex items-center justify-between px-3 py-2 text-sm rounded-md border border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-900/20 dark:text-amber-200"
+  >
+    <span className="flex items-center min-w-0">
+      <Archive className="w-4 h-4 mr-2 flex-shrink-0" />
+      <span className="truncate">
+        Inside the archive <span className="font-medium">{container.name}</span>: these files were extracted from it.
+      </span>
+    </span>
+    {container.object_id && (
+      <button
+        type="button"
+        onClick={() => container.object_id && onOpenFile(container.object_id)}
+        className="ml-3 whitespace-nowrap text-blue-700 dark:text-blue-300 hover:underline"
+      >
+        Open the archive file
+      </button>
+    )}
+  </div>
+);
 
 // Simple file path item for collection list view
 /** @param {{pathData: CollectionPath}} props */
@@ -274,14 +331,20 @@ const Pager = ({ start, count, total, canPrev, canNext, onPrev, onNext, noun = '
 /** @typedef {{projectId: string, source: string, totalFiles: number, statusCounts: Record<string, number>}} SourceSummary */
 /** A folder or file entry as /file-browser/children returns it, plus item_type. @typedef {Record<string, any>} BrowserItem */
 /** @typedef {{requiredBy: string, requiredByObjectId: string | null, reason: string}} CollectionLinking */
+/** A container the current folder is inside (its contents folder, its name, its stored file). @typedef {{path: string, name: string, object_id: string | null}} ContainerInfo */
 /** A path to collect as /file-browser/collection returns it. @typedef {{path: string, linkings: CollectionLinking[]}} CollectionPath */
 
 const FileBrowser = () => {
+  // The URL names the folder shown (project, source, path): links (a container's contents from the Containers page)
+  // open it, and a reload keeps it
+  const [searchParams, setSearchParams] = useSearchParams();
   const [sources, setSources] = useState(/** @type {SourceSummary[]} */ ([]));
   // A source is a host within one project: the same name in two projects is two sources (the project by id)
-  const [selectedProject, setSelectedProject] = useState(/** @type {string | null} */ (null));
-  const [selectedSource, setSelectedSource] = useState(/** @type {string | null} */ (null));
-  const [currentPath, setCurrentPath] = useState('');
+  const [selectedProject, setSelectedProject] = useState(/** @type {string | null} */ (
+    searchParams.get('project') && searchParams.get('source') ? searchParams.get('project') : null));
+  const [selectedSource, setSelectedSource] = useState(/** @type {string | null} */ (
+    searchParams.get('project') && searchParams.get('source') ? searchParams.get('source') : null));
+  const [currentPath, setCurrentPath] = useState(selectedSource ? searchParams.get('path') ?? '' : '');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
   const [searchTerm, setSearchTerm] = useState('');
@@ -294,6 +357,8 @@ const FileBrowser = () => {
   const [files, setFiles] = useState(/** @type {BrowserItem[]} */ ([]));
   const [totalFiles, setTotalFiles] = useState(0);
   const [nextCursor, setNextCursor] = useState(/** @type {string | null} */ (null));
+  // The containers the current folder is inside, outermost first
+  const [containers, setContainers] = useState(/** @type {ContainerInfo[]} */ ([]));
   // cursorStack[i] = cursor used to load page i (null for the first page)
   const [cursorStack, setCursorStack] = useState(/** @type {(string | null)[]} */ ([null]));
 
@@ -310,6 +375,18 @@ const FileBrowser = () => {
     return controller;
   };
   useEffect(() => () => requestRef.current?.abort(), []);
+
+  useEffect(() => {
+    /** @type {Record<string, string>} */
+    const wanted = {};
+    if (selectedProject !== null && selectedSource) {
+      wanted.project = selectedProject;
+      wanted.source = selectedSource;
+      if (currentPath) wanted.path = currentPath;
+    }
+    const current = Object.fromEntries(searchParams);
+    if (JSON.stringify(current) !== JSON.stringify(wanted)) setSearchParams(wanted, { replace: true });
+  }, [selectedProject, selectedSource, currentPath, searchParams, setSearchParams]);
 
   // Back to the first page (of files or of collection paths)
   const resetPaging = () => {
@@ -361,6 +438,7 @@ const FileBrowser = () => {
         setFoldersTruncated(data.folders_truncated);
       }
       setFiles(data.files.map((/** @type {BrowserItem} */ f) => ({ ...f, item_type: 'file' })));
+      setContainers(Array.isArray(data.containers) ? data.containers : []);
       setTotalFiles(data.total_files);
       setNextCursor(data.next_cursor);
     } catch (err) {
@@ -417,6 +495,7 @@ const FileBrowser = () => {
     setTotalFiles(0);
     setNextCursor(null);
     setFoldersTruncated(false);
+    setContainers([]);
   };
 
   /** @param {string} projectId @param {string} source */
@@ -464,7 +543,12 @@ const FileBrowser = () => {
   if (error) {
     return (
       <div className="space-y-6 p-6">
-        <ErrorNotice message={error.message} details={error.details} />
+        <ErrorNotice message={error.message} details={error.details}>
+          {/* The failed folder stays in the URL (a reload retries it): offer a way out */}
+          {selectedSource && (
+            <button type="button" className={noticeActionClass} onClick={handleBackToSources}>Back to sources</button>
+          )}
+        </ErrorNotice>
       </div>
     );
   }
@@ -564,8 +648,12 @@ const FileBrowser = () => {
             <div className="p-4 border-b border-gray-200 dark:border-gray-700">
               <Breadcrumb
                 currentPath={currentPath}
+                containers={containers}
                 onNavigate={navigateTo}
               />
+              {containers.length > 0 && (
+                <ContainerNotice container={containers[containers.length - 1]} onOpenFile={handleFileClick} />
+              )}
             </div>
           )}
 

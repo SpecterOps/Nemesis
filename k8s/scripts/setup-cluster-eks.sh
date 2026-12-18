@@ -12,7 +12,18 @@ NODE_TYPE="${NODE_TYPE:-m7i.xlarge}"
 NODE_COUNT="${NODE_COUNT:-1}"
 NODE_MIN="${NODE_MIN:-1}"
 NODE_MAX="${NODE_MAX:-4}"
-EKS_VERSION="${EKS_VERSION:-1.35}"
+EKS_VERSION="${EKS_VERSION:-1.36}"
+NAMESPACE="${NAMESPACE:-nemesis}"
+
+# --managed-data: S3, RDS and IAM roles from k8s/aws/managed-data.cfn.yaml (docs/eks.md)
+MANAGED_DATA=false
+MANAGED_DATA_STACK="${MANAGED_DATA_STACK:-${CLUSTER_NAME}-managed-data}"
+MANAGED_DATA_BUCKET="${MANAGED_DATA_BUCKET:-}"            # default: <cluster>-files-<account>-<region>
+MANAGED_DATA_SUBNET_IDS="${MANAGED_DATA_SUBNET_IDS:-}"    # comma-separated; default: the cluster VPC's private subnets
+DB_INSTANCE_CLASS="${DB_INSTANCE_CLASS:-db.m7g.large}"
+DB_ALLOCATED_STORAGE="${DB_ALLOCATED_STORAGE:-200}"
+DB_MULTI_AZ="${DB_MULTI_AZ:-false}"
+DB_MAX_CONNECTIONS="${DB_MAX_CONNECTIONS:-1000}"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -88,6 +99,46 @@ create_cluster() {
         --managed
 
     log "EKS cluster created"
+}
+
+# The chart's NetworkPolicies do nothing unless the VPC CNI enforces them, and it does not by default
+enable_network_policies() {
+    log "Enabling NetworkPolicy enforcement in the VPC CNI..."
+    local config='{"enableNetworkPolicy":"true"}'
+    if aws eks describe-addon --cluster-name "$CLUSTER_NAME" --addon-name vpc-cni --region "$AWS_REGION" &>/dev/null; then
+        local current
+        current=$(aws eks describe-addon --cluster-name "$CLUSTER_NAME" --addon-name vpc-cni --region "$AWS_REGION" \
+            --query 'addon.configurationValues' --output text)
+        if [[ "$current" == *'"enableNetworkPolicy":"true"'* || "$current" == *'"enableNetworkPolicy": "true"'* ]]; then
+            warn "VPC CNI addon already enforces NetworkPolicies, skipping"
+        else
+            if [[ -n "$current" && "$current" != "None" ]]; then
+                error "The VPC CNI addon has its own configuration: ${current}"
+                error "Add \"enableNetworkPolicy\": \"true\" to it (aws eks update-addon), then rerun."
+                exit 1
+            fi
+            aws eks update-addon --cluster-name "$CLUSTER_NAME" --addon-name vpc-cni --region "$AWS_REGION" \
+                --configuration-values "$config" --resolve-conflicts PRESERVE >/dev/null
+        fi
+    else
+        # A self-managed VPC CNI (older eksctl): the managed addon takes it over
+        aws eks create-addon --cluster-name "$CLUSTER_NAME" --addon-name vpc-cni --region "$AWS_REGION" \
+            --configuration-values "$config" --resolve-conflicts OVERWRITE >/dev/null
+    fi
+    aws eks wait addon-active --cluster-name "$CLUSTER_NAME" --addon-name vpc-cni --region "$AWS_REGION"
+    kubectl rollout status daemonset/aws-node -n kube-system --timeout=300s
+
+    # Verify rather than trust the setting: the node agent must run with enforcement on, and its CRD must exist
+    local agent_args
+    agent_args=$(kubectl get daemonset aws-node -n kube-system \
+        -o jsonpath='{.spec.template.spec.containers[?(@.name=="aws-eks-nodeagent")].args}')
+    if [[ "$agent_args" != *"enable-network-policy=true"* ]] \
+        || ! kubectl get crd policyendpoints.networking.k8s.aws &>/dev/null; then
+        error "The VPC CNI is not enforcing NetworkPolicies (node agent args: ${agent_args:-none})."
+        error "Nemesis's network policies would be ignored; fix the vpc-cni addon before deploying."
+        exit 1
+    fi
+    log "NetworkPolicy enforcement is on"
 }
 
 install_ebs_csi_driver() {
@@ -449,7 +500,7 @@ install_keda() {
     helm install keda kedacore/keda \
         --namespace keda \
         --create-namespace \
-        --version 2.21.1 \
+        --version 2.21.2 \
         --wait
 
     log "KEDA installed"
@@ -593,6 +644,218 @@ create_tls_secret() {
     log "TLS secret created with self-signed cert"
 }
 
+usage() {
+    echo "Usage: $0 [--managed-data]"
+    echo ""
+    echo "Options:"
+    echo "  --managed-data  Also deploy the S3 bucket, the RDS database and the IAM roles (k8s/aws/managed-data.cfn.yaml)"
+    echo "                  into the cluster's VPC, and write their Helm values to"
+    echo "                  k8s/helm/nemesis/values-eks-managed-data.yaml. Rerunnable: it updates the stack."
+    echo ""
+    echo "Environment (with --managed-data): MANAGED_DATA_STACK, MANAGED_DATA_BUCKET, MANAGED_DATA_SUBNET_IDS,"
+    echo "  DB_INSTANCE_CLASS, DB_ALLOCATED_STORAGE, DB_MULTI_AZ, DB_MAX_CONNECTIONS"
+}
+
+# The private IPv4 addresses of an interface VPC endpoint, as a YAML flow list of /32 CIDRs
+endpoint_cidrs() {
+    local endpoint_id=$1 eni_ids ips
+    eni_ids=$(aws ec2 describe-vpc-endpoints --region "$AWS_REGION" --vpc-endpoint-ids "$endpoint_id" \
+        --query 'VpcEndpoints[0].NetworkInterfaceIds' --output text)
+    # shellcheck disable=SC2086  # one argument per interface
+    ips=$(aws ec2 describe-network-interfaces --region "$AWS_REGION" --network-interface-ids $eni_ids \
+        --query 'NetworkInterfaces[].PrivateIpAddress' --output text)
+    # shellcheck disable=SC2086  # one /32 per address
+    yaml_list "$(printf '%s/32 ' $ips)"
+}
+
+# Whitespace-separated words as a YAML flow list of quoted strings
+yaml_list() {
+    local out="" word
+    for word in $1; do out="${out:+$out, }\"${word}\""; done
+    echo "[${out}]"
+}
+
+# The interface endpoint for a service in the VPC (empty if none)
+find_endpoint() {
+    local vpc_id=$1 service=$2
+    aws ec2 describe-vpc-endpoints --region "$AWS_REGION" \
+        --filters "Name=vpc-id,Values=${vpc_id}" "Name=service-name,Values=com.amazonaws.${AWS_REGION}.${service}" \
+                  "Name=vpc-endpoint-state,Values=available,pending" \
+        --query 'VpcEndpoints[0].VpcEndpointId' --output text 2>/dev/null | sed 's/^None$//'
+}
+
+stack_output() {
+    local key=$1
+    aws cloudformation describe-stacks --region "$AWS_REGION" --stack-name "$MANAGED_DATA_STACK" \
+        --query "Stacks[0].Outputs[?OutputKey=='${key}'].OutputValue" --output text | sed 's/^None$//'
+}
+
+deploy_managed_data() {
+    local template="${K8S_DIR}/aws/managed-data.cfn.yaml"
+    local values_file="${K8S_DIR}/helm/nemesis/values-eks-managed-data.yaml"
+
+    if ! command -v curl &>/dev/null; then
+        error "Missing required tool for --managed-data: curl"
+        exit 1
+    fi
+
+    log "Deploying managed data services (stack '${MANAGED_DATA_STACK}')..."
+    local account_id vpc_id cluster_sg oidc_issuer oidc_provider vpc_cidr
+    account_id=$(aws sts get-caller-identity --query Account --output text)
+    vpc_id=$(aws eks describe-cluster --name "$CLUSTER_NAME" --region "$AWS_REGION" \
+        --query 'cluster.resourcesVpcConfig.vpcId' --output text)
+    cluster_sg=$(aws eks describe-cluster --name "$CLUSTER_NAME" --region "$AWS_REGION" \
+        --query 'cluster.resourcesVpcConfig.clusterSecurityGroupId' --output text)
+    oidc_issuer=$(aws eks describe-cluster --name "$CLUSTER_NAME" --region "$AWS_REGION" \
+        --query 'cluster.identity.oidc.issuer' --output text)
+    oidc_provider="${oidc_issuer#https://}"
+    if ! aws iam list-open-id-connect-providers --query 'OpenIDConnectProviderList[].Arn' --output text \
+            | tr '\t' '\n' | grep -q "oidc-provider/${oidc_provider}$"; then
+        error "The cluster's OIDC provider is not registered in IAM (IRSA). Run:"
+        error "  eksctl utils associate-iam-oidc-provider --cluster ${CLUSTER_NAME} --region ${AWS_REGION} --approve"
+        exit 1
+    fi
+
+    # The private subnets: eksctl tags them for internal load balancers
+    local subnet_ids
+    if [[ -n "$MANAGED_DATA_SUBNET_IDS" ]]; then
+        subnet_ids="${MANAGED_DATA_SUBNET_IDS//,/ }"
+    else
+        subnet_ids=$(aws ec2 describe-subnets --region "$AWS_REGION" \
+            --filters "Name=vpc-id,Values=${vpc_id}" "Name=tag:kubernetes.io/role/internal-elb,Values=1" \
+            --query 'Subnets[].SubnetId' --output text)
+    fi
+    # shellcheck disable=SC2206  # one element per subnet
+    local subnets=($subnet_ids)
+    if [[ ${#subnets[@]} -lt 2 ]]; then
+        error "Found ${#subnets[@]} private subnet(s) in ${vpc_id}; the database needs two Availability Zones."
+        error "Set MANAGED_DATA_SUBNET_IDS=subnet-a,subnet-b to choose them."
+        exit 1
+    fi
+
+    local bucket="${MANAGED_DATA_BUCKET:-${CLUSTER_NAME}-files-${account_id}-${AWS_REGION}}"
+    bucket=$(echo "$bucket" | tr '[:upper:]' '[:lower:]')
+
+    # An STS endpoint the VPC already has (not this stack's) is reused
+    local create_sts=true existing_sts stack_sts=""
+    existing_sts=$(find_endpoint "$vpc_id" sts)
+    if aws cloudformation describe-stacks --region "$AWS_REGION" --stack-name "$MANAGED_DATA_STACK" &>/dev/null; then
+        stack_sts=$(stack_output StsEndpointId)
+    fi
+    if [[ -n "$existing_sts" && "$existing_sts" != "$stack_sts" ]]; then
+        warn "Reusing the VPC's STS endpoint ${existing_sts} (it needs private DNS and to accept 443 from the cluster)"
+        create_sts=false
+    fi
+
+    log "  VPC:      ${vpc_id} (cluster security group ${cluster_sg})"
+    log "  Subnets:  ${subnets[*]}"
+    log "  Bucket:   ${bucket}"
+    log "  Database: ${DB_INSTANCE_CLASS}, ${DB_ALLOCATED_STORAGE} GiB, multi-AZ ${DB_MULTI_AZ}"
+    warn "Creating the database takes 10-20 minutes..."
+
+    aws cloudformation deploy \
+        --region "$AWS_REGION" \
+        --stack-name "$MANAGED_DATA_STACK" \
+        --template-file "$template" \
+        --capabilities CAPABILITY_IAM \
+        --no-fail-on-empty-changeset \
+        --tags "nemesis:cluster=${CLUSTER_NAME}" \
+        --parameter-overrides \
+            "ClusterName=${CLUSTER_NAME}" \
+            "VpcId=${vpc_id}" \
+            "PrivateSubnetIds=$(IFS=,; echo "${subnets[*]}")" \
+            "ClusterSecurityGroupId=${cluster_sg}" \
+            "OidcProvider=${oidc_provider}" \
+            "Namespace=${NAMESPACE}" \
+            "BucketName=${bucket}" \
+            "CreateStsEndpoint=${create_sts}" \
+            "DbInstanceClass=${DB_INSTANCE_CLASS}" \
+            "DbAllocatedStorage=${DB_ALLOCATED_STORAGE}" \
+            "DbMultiAz=${DB_MULTI_AZ}" \
+            "DbMaxConnections=${DB_MAX_CONNECTIONS}"
+    log "Stack '${MANAGED_DATA_STACK}' is up to date"
+
+    # --- What the chart needs: addresses the network policies allow, the resolver, the CA bundle ---
+    local sts_endpoint sts_cidrs db_cidrs resolver ca_bundle
+    sts_endpoint=$(stack_output StsEndpointId)
+    sts_endpoint="${sts_endpoint:-$existing_sts}"
+    sts_cidrs=$(endpoint_cidrs "$sts_endpoint")
+    # The database may move within its subnets (failover, maintenance)
+    db_cidrs=$(yaml_list "$(aws ec2 describe-subnets --region "$AWS_REGION" --subnet-ids "${subnets[@]}" \
+        --query 'Subnets[].CidrBlock' --output text)")
+    # The VPC's resolver: its primary CIDR's base address plus two
+    vpc_cidr=$(aws ec2 describe-vpcs --region "$AWS_REGION" --vpc-ids "$vpc_id" --query 'Vpcs[0].CidrBlock' --output text)
+    local a b c d n
+    IFS=. read -r a b c d <<< "${vpc_cidr%/*}"
+    n=$(( (a << 24) + (b << 16) + (c << 8) + d + 2 ))
+    resolver="$(( (n >> 24) & 255 )).$(( (n >> 16) & 255 )).$(( (n >> 8) & 255 )).$(( n & 255 ))"
+    ca_bundle=$(curl -fsSL "https://truststore.pki.rds.amazonaws.com/${AWS_REGION}/${AWS_REGION}-bundle.pem")
+    if [[ "$ca_bundle" != *"BEGIN CERTIFICATE"* ]]; then
+        error "Could not download the RDS CA bundle for ${AWS_REGION}"
+        exit 1
+    fi
+
+    local ca_bundle_indented
+    ca_bundle_indented=$(while IFS= read -r line; do echo "      ${line}"; done <<< "$ca_bundle")
+
+    cat > "$values_file" <<EOF
+# Managed data services (stack ${MANAGED_DATA_STACK}): S3 and RDS with IAM roles, no static AWS secrets.
+# Generated by setup-cluster-eks.sh --managed-data on $(date -u +"%Y-%m-%d %H:%M:%S UTC"); rerun it to refresh.
+# Use with: ./k8s/scripts/deploy.sh install --values k8s/helm/nemesis/values-eks.yaml \\
+#             --values k8s/helm/nemesis/values-eks-managed-data.yaml
+
+aws:
+  region: "${AWS_REGION}"
+  stsEndpointCidrs: ${sts_cidrs}
+  roleArns:
+    web-api: "$(stack_output WebApiRoleArn)"
+    file-enrichment: "$(stack_output FileEnrichmentRoleArn)"
+    document-conversion: "$(stack_output DocumentConversionRoleArn)"
+    archive-worker: "$(stack_output ArchiveWorkerRoleArn)"
+    titus-scanner: "$(stack_output TitusScannerRoleArn)"
+    dotnet-service: "$(stack_output DotnetServiceRoleArn)"
+    decompiler-service: "$(stack_output DecompilerServiceRoleArn)"
+    housekeeping: "$(stack_output HousekeepingRoleArn)"
+    alerting: "$(stack_output AlertingRoleArn)"
+    agents: "$(stack_output AgentsRoleArn)"
+    hasura: "$(stack_output HasuraRoleArn)"
+    litellm: "$(stack_output LitellmRoleArn)"
+    phoenix: "$(stack_output PhoenixRoleArn)"
+    db-init: "$(stack_output BootstrapRoleArn)"
+
+storage:
+  backend: s3
+  s3:
+    auth: iam
+    endpoint: "https://s3.${AWS_REGION}.amazonaws.com"
+    region: "${AWS_REGION}"
+    bucket: "$(stack_output BucketName)"
+
+postgres:
+  mode: rds
+  rds:
+    host: "$(stack_output DatabaseHost)"
+    port: "$(stack_output DatabasePort)"
+    cidrs: ${db_cidrs}
+    bootstrap:
+      user: "$(stack_output DatabaseMasterUsername)"
+    caBundle: |
+${ca_bundle_indented}
+
+# The VPC resolver answers for the STS endpoint's and the database's names
+internalDns:
+  upstreamServers: ["${resolver}"]
+
+# KEDA's PostgreSQL scaler logs in with a password, and with IAM authentication the database has none: archive-worker
+# runs archiveWorker.replicas replicas instead of scaling on demand
+autoscaling:
+  archiveWorker:
+    enabled: false
+EOF
+
+    log "Wrote ${values_file}"
+}
+
 configure_values_file() {
     local values_file="${K8S_DIR}/helm/nemesis/values-eks.yaml"
 
@@ -710,6 +973,14 @@ EOF
 }
 
 main() {
+    for arg in "$@"; do
+        case "$arg" in
+            --managed-data) MANAGED_DATA=true ;;
+            -h|--help) usage; exit 0 ;;
+            *) error "Unknown option: ${arg}"; usage; exit 1 ;;
+        esac
+    done
+
     echo "============================================"
     echo "  Nemesis K8s Cluster Setup (EKS)"
     echo "============================================"
@@ -717,6 +988,7 @@ main() {
 
     check_prerequisites
     create_cluster
+    enable_network_policies
     install_ebs_csi_driver
     install_efs_csi_driver
     install_traefik
@@ -726,6 +998,9 @@ main() {
     create_namespace
     create_tls_secret
     configure_values_file
+    if [[ "$MANAGED_DATA" == "true" ]]; then
+        deploy_managed_data
+    fi
 
     echo ""
     log "Setup complete!"
@@ -736,7 +1011,12 @@ main() {
     fi
     echo "Next steps:"
     echo "  1. Deploy Nemesis:"
-    echo "     ./k8s/scripts/deploy.sh install --values k8s/helm/nemesis/values-eks.yaml"
+    if [[ "$MANAGED_DATA" == "true" ]]; then
+        echo "     ./k8s/scripts/deploy.sh install --values k8s/helm/nemesis/values-eks.yaml \\"
+        echo "       --values k8s/helm/nemesis/values-eks-managed-data.yaml"
+    else
+        echo "     ./k8s/scripts/deploy.sh install --values k8s/helm/nemesis/values-eks.yaml"
+    fi
     echo "  2. Verify deployment:"
     echo "     ./k8s/scripts/verify.sh"
     echo "  3. Sign in as the admin (user nemesis); the password is generated on install:"
@@ -749,6 +1029,9 @@ main() {
     echo ""
     echo "To tear down (avoid surprise AWS charges!):"
     echo "  ./k8s/scripts/teardown-cluster-eks.sh"
+    if [[ "$MANAGED_DATA" == "true" ]]; then
+        echo "  The bucket and the database are kept: removing their data is a separate procedure (docs/eks.md)"
+    fi
     echo ""
 }
 

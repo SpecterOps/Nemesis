@@ -10,8 +10,8 @@ act with that account's role in every project it reaches. So:
   (agents.revoke_agent_account_tokens() in infra/postgres/01-schema.sql: its role, nemesis_agents, may update no token
   itself; the function names triage-agent as BUILTIN_AGENT_ACCOUNT does).
 
-The checks run under one advisory lock (web-api's as the database owner, the agents service's as nemesis_agents), so
-a token can't be created for an account while a definition naming it is being saved.
+The checks run with the services' own roles (web-api's nemesis_web, the agents service's nemesis_agents), under
+one advisory lock, so a token can't be created for an account while a definition naming it is being saved.
 """
 
 from typing import LiteralString

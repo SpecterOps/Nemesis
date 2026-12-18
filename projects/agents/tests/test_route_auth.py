@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID
 
 import agents.main as agents_main
+import psycopg
 import pytest
 from agents.definitions import AgentDefinition, load_seed_files
 from common.auth.deps import route_any_permissions, route_permissions, unprotected_routes
@@ -196,7 +197,7 @@ def _guarded_routes():
 @pytest.mark.parametrize("route", _guarded_routes(), ids=lambda r: f"{','.join(sorted(r.methods))} {r.path}")
 def test_every_route_refuses_an_anonymous_caller(monkeypatch, spawned, route):
     connect = MagicMock()
-    monkeypatch.setattr(agents_main.psycopg, "connect", connect)
+    monkeypatch.setattr(psycopg, "connect", connect)
     opened = MagicMock()
     monkeypatch.setattr(agents_main, "_connect", opened)
     with calling_as(None) as client:
@@ -271,7 +272,7 @@ def test_the_service_accepts_tokens_minted_for_it():
 @pytest.mark.parametrize("path", [*FILE_ROUTES, "/agents/report_generator", "/chat/sessions"])
 def test_a_call_without_a_token_is_refused_before_anything_runs(monkeypatch, spawned, path):
     connect = MagicMock()
-    monkeypatch.setattr(agents_main.psycopg, "connect", connect)
+    monkeypatch.setattr(psycopg, "connect", connect)
     with calling_as(None) as client:
         assert client.post(path, json={"object_id": OID}).status_code == 401
     connect.assert_not_called()  # not even a lookup: there was no token to look up

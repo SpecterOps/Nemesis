@@ -272,6 +272,9 @@ class File(NemesisModel):
     access_time: UTCDatetime | None = None
     modification_time: UTCDatetime | None = None
     security_info: SecurityInfo | None = None
+    # Stable across a redelivery or a repeated publish of the same submission (an archive member: the contracts'
+    # archive_submission_id): file-enrichment admits each submission ID once. None: every message is a new one.
+    submission_id: UUID | None = None
 
     @field_validator("nesting_level")
     @classmethod

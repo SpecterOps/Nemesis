@@ -8,39 +8,108 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Http;
 using System.Threading.Tasks;
 
 namespace ILSpyDecompilerService
 {
     public class S3StorageService
     {
-        private readonly IMinioClient _minioClient;
         private readonly ILogger<S3StorageService> _logger;
         private readonly string _bucketName;
+        private readonly string _host;
+        private readonly bool _secure;
+        private readonly string? _region;
+        private readonly WebProxy? _proxy;
+
+        // S3_AUTH=static: one client for the service's life
+        private readonly IMinioClient? _staticClient;
+
+        // S3_AUTH=iam: a client per set of temporary credentials. Minio 7.0.0 cannot refresh a session token in a built
+        // client (its credentials-provider path updates only the access and secret key, on shared mutable state), so each
+        // set gets its own client, all sharing one connection pool (and the S3_PROXY_URL proxy).
+        private readonly WebIdentityCredentialsProvider? _webIdentity;
+        private readonly HttpMessageHandler? _iamS3Handler;
+        private volatile CredentialedClient? _iamClient;
+
+        private sealed record CredentialedClient(SessionCredentials Credentials, IMinioClient Client);
 
         public S3StorageService(ILogger<S3StorageService> logger)
+            : this(logger, Environment.GetEnvironmentVariable)
+        {
+        }
+
+        /// <summary>The service configured from <paramref name="env"/>; STS is reached through
+        /// <paramref name="stsHandler"/> when given (tests).</summary>
+        public S3StorageService(ILogger<S3StorageService> logger, Func<string, string?> env,
+            HttpMessageHandler? stsHandler = null, TimeProvider? clock = null)
         {
             _logger = logger;
 
-            var endpoint = Environment.GetEnvironmentVariable("S3_ENDPOINT") ?? throw new InvalidOperationException("S3_ENDPOINT environment variable is required");
-            var accessKey = Environment.GetEnvironmentVariable("S3_ACCESS_KEY") ?? throw new InvalidOperationException("S3_ACCESS_KEY environment variable is required");
-            var secretKey = Environment.GetEnvironmentVariable("S3_SECRET_KEY") ?? throw new InvalidOperationException("S3_SECRET_KEY environment variable is required");
-            _bucketName = Environment.GetEnvironmentVariable("S3_BUCKET") ?? throw new InvalidOperationException("S3_BUCKET environment variable is required");
+            var endpoint = env("S3_ENDPOINT") ?? throw new InvalidOperationException("S3_ENDPOINT environment variable is required");
+            _bucketName = env("S3_BUCKET") ?? throw new InvalidOperationException("S3_BUCKET environment variable is required");
+            var mode = S3Auth.ParseMode(env("S3_AUTH"));
 
-            var (host, secure) = ParseEndpoint(endpoint);
-            var builder = new MinioClient()
-                .WithEndpoint(host)
-                .WithCredentials(accessKey, secretKey)
-                .WithSSL(secure);
+            (_host, _secure) = ParseEndpoint(endpoint);
             // The signing region (AWS: the bucket's region)
-            var region = Environment.GetEnvironmentVariable("S3_REGION");
-            if (!string.IsNullOrWhiteSpace(region))
-                builder = builder.WithRegion(region.Trim());
+            var region = env("S3_REGION");
+            _region = string.IsNullOrWhiteSpace(region) ? null : region.Trim();
             // An external store is reached through the egress proxy's storage listener (set by the start scripts)
-            var proxy = StorageProxy(Environment.GetEnvironmentVariable("S3_PROXY_URL"));
-            if (proxy != null)
-                builder = builder.WithProxy(proxy);
-            _minioClient = builder.Build();
+            _proxy = StorageProxy(env("S3_PROXY_URL"));
+
+            if (mode == S3AuthMode.Static)
+            {
+                var accessKey = env("S3_ACCESS_KEY");
+                var secretKey = env("S3_SECRET_KEY");
+                if (string.IsNullOrEmpty(accessKey))
+                    throw new InvalidOperationException("S3_ACCESS_KEY environment variable is required (S3_AUTH=static)");
+                if (string.IsNullOrEmpty(secretKey))
+                    throw new InvalidOperationException("S3_SECRET_KEY environment variable is required (S3_AUTH=static)");
+                var builder = NewClientBuilder().WithCredentials(accessKey, secretKey);
+                if (_proxy != null)
+                    builder = builder.WithProxy(_proxy);
+                _staticClient = builder.Build();
+            }
+            else
+            {
+                _webIdentity = WebIdentityCredentialsProvider.FromEnvironment(env, logger, stsHandler, clock);
+                // The same handler Minio would make for itself: the proxy when S3_PROXY_URL is set
+                _iamS3Handler = _proxy != null ? new HttpClientHandler { Proxy = _proxy } : new HttpClientHandler();
+                _logger.LogInformation("S3 authenticates with the IAM role in AWS_ROLE_ARN (STS at {StsHost})",
+                    _webIdentity.StsEndpoint.Host);
+            }
+        }
+
+        public S3AuthMode AuthMode => _webIdentity == null ? S3AuthMode.Static : S3AuthMode.Iam;
+
+        private IMinioClient NewClientBuilder()
+        {
+            var builder = new MinioClient().WithEndpoint(_host).WithSSL(_secure);
+            if (_region != null)
+                builder = builder.WithRegion(_region);
+            return builder;
+        }
+
+        /// <summary>The client to make the next request with: with S3_AUTH=iam, one holding current credentials.</summary>
+        public async ValueTask<IMinioClient> ClientAsync()
+        {
+            if (_staticClient != null)
+                return _staticClient;
+
+            var credentials = await _webIdentity!.GetCredentialsAsync();
+            var current = _iamClient;
+            if (current != null && ReferenceEquals(current.Credentials, credentials))
+                return current.Client;
+
+            // Minio's Build sets the HttpClient's timeout and headers, so each client gets a new HttpClient on the shared
+            // handler. Replaced clients are not disposed: requests may still be running on them.
+            var client = NewClientBuilder()
+                .WithCredentials(credentials.AccessKey, credentials.SecretKey)
+                .WithSessionToken(credentials.SessionToken)
+                .WithHttpClient(new HttpClient(_iamS3Handler!, disposeHandler: false))
+                .Build();
+            _iamClient = new CredentialedClient(credentials, client);
+            return client;
         }
 
         /// <summary>S3_ENDPOINT (an http:// or https:// URL with a host and optional port) as the host[:port] the client
@@ -156,7 +225,7 @@ namespace ILSpyDecompilerService
                     .WithServerSideEncryption(new SSEC(key.Key))
                     .WithFile(tempFilePath);
 
-                await _minioClient.GetObjectAsync(getObjectArgs);
+                await (await ClientAsync()).GetObjectAsync(getObjectArgs);
 
                 _logger.LogInformation("Downloaded object {ObjectId} of project {ProjectId}", objectId, key.ProjectId);
                 return tempFilePath;
@@ -183,7 +252,7 @@ namespace ILSpyDecompilerService
                     .WithFileName(filePath)
                     .WithContentType("application/zip");
 
-                await _minioClient.PutObjectAsync(putObjectArgs);
+                await (await ClientAsync()).PutObjectAsync(putObjectArgs);
 
                 _logger.LogInformation("Uploaded object {ObjectId} of project {ProjectId}", newObjectId, key.ProjectId);
                 return newObjectId;

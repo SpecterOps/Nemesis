@@ -1,0 +1,786 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Nemesis on EKS without static AWS secrets: the file bucket (S3), the database (RDS for PostgreSQL with IAM
+  authentication), an STS interface endpoint, and one IAM role per Nemesis ServiceAccount (IRSA). Deployed into the
+  cluster's VPC by k8s/scripts/setup-cluster-eks.sh --managed-data, which writes the Helm values from its outputs.
+  The bucket and the database are retained when the stack is deleted: removing their data is a separate, deliberate
+  procedure (docs/eks.md).
+
+Parameters:
+  ClusterName:
+    Type: String
+    Description: The EKS cluster's name (used in descriptions and tags)
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: The cluster's VPC
+  PrivateSubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: The VPC's private subnets (at least two Availability Zones) for the database and the endpoints
+  ClusterSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: The cluster security group (the nodes' and so the pods'); the only source the database and endpoints accept
+  OidcProvider:
+    Type: String
+    Description: The cluster's OIDC issuer without https:// (oidc.eks.<region>.amazonaws.com/id/<id>)
+    AllowedPattern: "^oidc\\.eks\\.[a-z0-9-]+\\.amazonaws\\.com(\\.cn)?/id/[A-Za-z0-9]+$"
+  Namespace:
+    Type: String
+    Default: nemesis
+    Description: The Kubernetes namespace of the Nemesis release (the roles trust only its ServiceAccounts)
+  BucketName:
+    Type: String
+    Description: The file bucket's name (globally unique)
+    AllowedPattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+  CreateStsEndpoint:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: Create the STS interface endpoint ("false" when the VPC already has one with private DNS)
+  DbInstanceClass:
+    Type: String
+    Default: db.m7g.large
+    Description: The database instance class
+  DbEngineVersion:
+    Type: String
+    Default: "18"
+    Description: The PostgreSQL major (or major.minor) version; the bundled PostgreSQL is 18
+  DbParameterGroupFamily:
+    Type: String
+    Default: postgres18
+    Description: The parameter group family matching DbEngineVersion
+  DbAllocatedStorage:
+    Type: Number
+    Default: 200
+    MinValue: 20
+    Description: The database storage in GiB (gp3)
+  DbMaxAllocatedStorage:
+    Type: Number
+    Default: 1000
+    Description: The storage autoscaling limit in GiB
+  DbMultiAz:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: A standby in a second Availability Zone
+  DbBackupRetentionDays:
+    Type: Number
+    Default: 7
+    MinValue: 1
+    MaxValue: 35
+    Description: Days of automated backups (point-in-time recovery)
+  DbMaxConnections:
+    Type: Number
+    Default: 1000
+    MinValue: 100
+    Description: >-
+      max_connections. Without a pooler every pod holds its own connections: its pool (DB_POOL_MAX, 20) and its Dapr
+      sidecar's state store pool (maxConns, 20), about 45 per Dapr pod. At the KEDA maxima (file-enrichment and
+      document-conversion 5 each, titus-scanner 5, dotnet-service 3) and one replica of the others, with Hasura,
+      LiteLLM and Phoenix, that is about 930. Raise it with the replica maxima; the instance's memory bounds it.
+  DbMasterUsername:
+    Type: String
+    Default: nemesis_admin
+    AllowedPattern: "^[a-z][a-z0-9_]{0,62}$"
+    Description: >-
+      The master user, which only the bootstrap Job (db-init) uses. It logs in with IAM database authentication; no
+      password exists
+
+Conditions:
+  CreateSts: !Equals [!Ref CreateStsEndpoint, "true"]
+  MultiAz: !Equals [!Ref DbMultiAz, "true"]
+
+Resources:
+  # ---------------------------------------------------------------- the file bucket
+  # Private, TLS only, no versioning (a deleted file is gone, as with the bundled store). Nemesis encrypts each file with
+  # its own key (SSE-C), which new buckets block by default: the encryption configuration allows it explicitly
+  FilesBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Ref BucketName
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+            BlockedEncryptionTypes:
+              EncryptionType:
+                - NONE
+      LifecycleConfiguration:
+        Rules:
+          - Id: abort-incomplete-multipart-uploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 1
+      Tags:
+        - Key: nemesis:cluster
+          Value: !Ref ClusterName
+
+  FilesBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref FilesBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: TlsOnly
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !Sub "arn:${AWS::Partition}:s3:::${FilesBucket}"
+              - !Sub "arn:${AWS::Partition}:s3:::${FilesBucket}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  # ---------------------------------------------------------------- the database
+  DatabaseSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: !Sub "Nemesis ${ClusterName}: the database's private subnets"
+      SubnetIds: !Ref PrivateSubnetIds
+
+  DatabaseSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: !Sub "Nemesis ${ClusterName}: PostgreSQL from the cluster only"
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - Description: The cluster's nodes and pods
+          IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          SourceSecurityGroupId: !Ref ClusterSecurityGroupId
+      SecurityGroupEgress:
+        - Description: Nothing (a placeholder that matches no traffic replaces the default allow-all rule)
+          IpProtocol: icmp
+          FromPort: 252
+          ToPort: 86
+          CidrIp: 127.0.0.1/32
+
+  # The bundled PostgreSQL's settings, with TLS required
+  DatabaseParameterGroup:
+    Type: AWS::RDS::DBParameterGroup
+    Properties:
+      Description: !Sub "Nemesis ${ClusterName}: PostgreSQL settings"
+      Family: !Ref DbParameterGroupFamily
+      Parameters:
+        max_connections: !Ref DbMaxConnections
+        rds.force_ssl: "1"
+        shared_preload_libraries: pg_stat_statements
+        pg_stat_statements.track: all
+        tcp_keepalives_idle: "5"
+        tcp_keepalives_interval: "2"
+        tcp_keepalives_count: "3"
+        # Errors are logged without their DETAIL and without the failing statement: the log holds no project data
+        log_error_verbosity: terse
+        log_min_error_statement: panic
+
+  # Retained when the stack is deleted, snapshotted when an update replaces it; deletion protection on
+  Database:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      Engine: postgres
+      EngineVersion: !Ref DbEngineVersion
+      DBInstanceClass: !Ref DbInstanceClass
+      DBName: enrichment
+      MasterUsername: !Ref DbMasterUsername
+      MasterUserAuthenticationType: iam-db-auth
+      EnableIAMDatabaseAuthentication: true
+      AllocatedStorage: !Ref DbAllocatedStorage
+      MaxAllocatedStorage: !Ref DbMaxAllocatedStorage
+      StorageType: gp3
+      StorageEncrypted: true
+      MultiAZ: !If [MultiAz, true, false]
+      DBSubnetGroupName: !Ref DatabaseSubnetGroup
+      VPCSecurityGroups:
+        - !Ref DatabaseSecurityGroup
+      DBParameterGroupName: !Ref DatabaseParameterGroup
+      PubliclyAccessible: false
+      BackupRetentionPeriod: !Ref DbBackupRetentionDays
+      CopyTagsToSnapshot: true
+      DeletionProtection: true
+      AutoMinorVersionUpgrade: true
+      Tags:
+        - Key: nemesis:cluster
+          Value: !Ref ClusterName
+
+  # ---------------------------------------------------------------- endpoints
+  # The pods reach STS (and Secrets Manager) inside the VPC: their network policies allow these addresses only
+  EndpointSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: !Sub "Nemesis ${ClusterName}: HTTPS to the interface endpoints from the cluster only"
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - Description: The cluster's nodes and pods
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          SourceSecurityGroupId: !Ref ClusterSecurityGroupId
+      SecurityGroupEgress:
+        - Description: Nothing (a placeholder that matches no traffic replaces the default allow-all rule)
+          IpProtocol: icmp
+          FromPort: 252
+          ToPort: 86
+          CidrIp: 127.0.0.1/32
+
+  StsEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: CreateSts
+    Properties:
+      VpcId: !Ref VpcId
+      VpcEndpointType: Interface
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.sts"
+      PrivateDnsEnabled: true
+      SubnetIds: !Ref PrivateSubnetIds
+      SecurityGroupIds:
+        - !Ref EndpointSecurityGroup
+
+  # ---------------------------------------------------------------- IAM roles (IRSA)
+  # One role per ServiceAccount, each trusting only system:serviceaccount:<Namespace>:<name> on the cluster's OIDC
+  # provider. Object actions on the bucket's objects as the bundled store's identities (infra/seaweedfs/entrypoint.sh);
+  # rds-db:connect only for the database user the service logs in as (its own role: docs/database_roles.md), plus
+  # nemesis_api for web-api and nemesis_dapr for the pods whose Dapr sidecar loads the state store
+  # (file-enrichment, document-conversion, archive-worker). No role but db-init's may log in as the owner, nemesis.
+  # web-api: Uploads, downloads and deletes files; lists the bucket to delete all files
+  WebApiRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: !Sub "Nemesis ${ClusterName}: the web-api ServiceAccount"
+      AssumeRolePolicyDocument: !Sub |
+        {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Effect": "Allow",
+            "Principal": {"Federated": "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/${OidcProvider}"},
+            "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {"StringEquals": {
+              "${OidcProvider}:sub": "system:serviceaccount:${Namespace}:web-api",
+              "${OidcProvider}:aud": "sts.amazonaws.com"
+            }}
+          }]
+        }
+      Policies:
+        - PolicyName: nemesis
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                  - s3:AbortMultipartUpload
+                  - s3:ListMultipartUploadParts
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${FilesBucket}/*"
+              # HeadObject on a missing key answers 404 (not 403) only with s3:ListBucket
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${FilesBucket}"
+              - Effect: Allow
+                Action: rds-db:connect
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_web"
+                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_api"
+
+  # file-enrichment: Reads and writes files
+  FileEnrichmentRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: !Sub "Nemesis ${ClusterName}: the file-enrichment ServiceAccount"
+      AssumeRolePolicyDocument: !Sub |
+        {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Effect": "Allow",
+            "Principal": {"Federated": "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/${OidcProvider}"},
+            "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {"StringEquals": {
+              "${OidcProvider}:sub": "system:serviceaccount:${Namespace}:file-enrichment",
+              "${OidcProvider}:aud": "sts.amazonaws.com"
+            }}
+          }]
+        }
+      Policies:
+        - PolicyName: nemesis
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                  - s3:AbortMultipartUpload
+                  - s3:ListMultipartUploadParts
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${FilesBucket}/*"
+              # HeadObject on a missing key answers 404 (not 403) only with s3:ListBucket
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${FilesBucket}"
+              - Effect: Allow
+                Action: rds-db:connect
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_enrichment"
+                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_dapr"
+
+  # document-conversion: Reads and writes files
+  DocumentConversionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: !Sub "Nemesis ${ClusterName}: the document-conversion ServiceAccount"
+      AssumeRolePolicyDocument: !Sub |
+        {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Effect": "Allow",
+            "Principal": {"Federated": "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/${OidcProvider}"},
+            "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {"StringEquals": {
+              "${OidcProvider}:sub": "system:serviceaccount:${Namespace}:document-conversion",
+              "${OidcProvider}:aud": "sts.amazonaws.com"
+            }}
+          }]
+        }
+      Policies:
+        - PolicyName: nemesis
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                  - s3:AbortMultipartUpload
+                  - s3:ListMultipartUploadParts
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${FilesBucket}/*"
+              # HeadObject on a missing key answers 404 (not 403) only with s3:ListBucket
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${FilesBucket}"
+              - Effect: Allow
+                Action: rds-db:connect
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_conversion"
+                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_dapr"
+
+  # archive-worker: Reads the archives it parses and writes the members it extracts, never deletes; no database user of
+  # its own, only nemesis_dapr for its sidecar's workflow state store. The app container shares the pod's role
+  ArchiveWorkerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: !Sub "Nemesis ${ClusterName}: the archive-worker ServiceAccount"
+      AssumeRolePolicyDocument: !Sub |
+        {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Effect": "Allow",
+            "Principal": {"Federated": "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/${OidcProvider}"},
+            "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {"StringEquals": {
+              "${OidcProvider}:sub": "system:serviceaccount:${Namespace}:archive-worker",
+              "${OidcProvider}:aud": "sts.amazonaws.com"
+            }}
+          }]
+        }
+      Policies:
+        - PolicyName: nemesis
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:AbortMultipartUpload
+                  - s3:ListMultipartUploadParts
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${FilesBucket}/*"
+              # HeadObject on a missing key answers 404 (not 403) only with s3:ListBucket
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${FilesBucket}"
+              - Effect: Allow
+                Action: rds-db:connect
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_dapr"
+
+  # titus-scanner: Reads files; never the database
+  TitusScannerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: !Sub "Nemesis ${ClusterName}: the titus-scanner ServiceAccount"
+      AssumeRolePolicyDocument: !Sub |
+        {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Effect": "Allow",
+            "Principal": {"Federated": "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/${OidcProvider}"},
+            "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {"StringEquals": {
+              "${OidcProvider}:sub": "system:serviceaccount:${Namespace}:titus-scanner",
+              "${OidcProvider}:aud": "sts.amazonaws.com"
+            }}
+          }]
+        }
+      Policies:
+        - PolicyName: nemesis
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${FilesBucket}/*"
+              # HeadObject on a missing key answers 404 (not 403) only with s3:ListBucket
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${FilesBucket}"
+
+  # dotnet-service: Reads and writes files; never the database
+  DotnetServiceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: !Sub "Nemesis ${ClusterName}: the dotnet-service ServiceAccount"
+      AssumeRolePolicyDocument: !Sub |
+        {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Effect": "Allow",
+            "Principal": {"Federated": "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/${OidcProvider}"},
+            "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {"StringEquals": {
+              "${OidcProvider}:sub": "system:serviceaccount:${Namespace}:dotnet-service",
+              "${OidcProvider}:aud": "sts.amazonaws.com"
+            }}
+          }]
+        }
+      Policies:
+        - PolicyName: nemesis
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                  - s3:AbortMultipartUpload
+                  - s3:ListMultipartUploadParts
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${FilesBucket}/*"
+              # HeadObject on a missing key answers 404 (not 403) only with s3:ListBucket
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${FilesBucket}"
+
+  # decompiler-service: Reads and writes files
+  DecompilerServiceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: !Sub "Nemesis ${ClusterName}: the decompiler-service ServiceAccount"
+      AssumeRolePolicyDocument: !Sub |
+        {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Effect": "Allow",
+            "Principal": {"Federated": "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/${OidcProvider}"},
+            "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {"StringEquals": {
+              "${OidcProvider}:sub": "system:serviceaccount:${Namespace}:decompiler-service",
+              "${OidcProvider}:aud": "sts.amazonaws.com"
+            }}
+          }]
+        }
+      Policies:
+        - PolicyName: nemesis
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                  - s3:AbortMultipartUpload
+                  - s3:ListMultipartUploadParts
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${FilesBucket}/*"
+              # HeadObject on a missing key answers 404 (not 403) only with s3:ListBucket
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${FilesBucket}"
+              - Effect: Allow
+                Action: rds-db:connect
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_decompiler"
+
+  # housekeeping: Lists and deletes expired files, never reads them
+  HousekeepingRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: !Sub "Nemesis ${ClusterName}: the housekeeping ServiceAccount"
+      AssumeRolePolicyDocument: !Sub |
+        {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Effect": "Allow",
+            "Principal": {"Federated": "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/${OidcProvider}"},
+            "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {"StringEquals": {
+              "${OidcProvider}:sub": "system:serviceaccount:${Namespace}:housekeeping",
+              "${OidcProvider}:aud": "sts.amazonaws.com"
+            }}
+          }]
+        }
+      Policies:
+        - PolicyName: nemesis
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:DeleteObject
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${FilesBucket}/*"
+              # HeadObject on a missing key answers 404 (not 403) only with s3:ListBucket
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${FilesBucket}"
+              - Effect: Allow
+                Action: rds-db:connect
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_housekeeping"
+
+  # alerting: No files; its own database user
+  AlertingRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: !Sub "Nemesis ${ClusterName}: the alerting ServiceAccount"
+      AssumeRolePolicyDocument: !Sub |
+        {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Effect": "Allow",
+            "Principal": {"Federated": "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/${OidcProvider}"},
+            "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {"StringEquals": {
+              "${OidcProvider}:sub": "system:serviceaccount:${Namespace}:alerting",
+              "${OidcProvider}:aud": "sts.amazonaws.com"
+            }}
+          }]
+        }
+      Policies:
+        - PolicyName: nemesis
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: rds-db:connect
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_alerting"
+
+  # agents: Reads and writes files
+  AgentsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: !Sub "Nemesis ${ClusterName}: the agents ServiceAccount"
+      AssumeRolePolicyDocument: !Sub |
+        {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Effect": "Allow",
+            "Principal": {"Federated": "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/${OidcProvider}"},
+            "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {"StringEquals": {
+              "${OidcProvider}:sub": "system:serviceaccount:${Namespace}:agents",
+              "${OidcProvider}:aud": "sts.amazonaws.com"
+            }}
+          }]
+        }
+      Policies:
+        - PolicyName: nemesis
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                  - s3:AbortMultipartUpload
+                  - s3:ListMultipartUploadParts
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${FilesBucket}/*"
+              # HeadObject on a missing key answers 404 (not 403) only with s3:ListBucket
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${FilesBucket}"
+              - Effect: Allow
+                Action: rds-db:connect
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_agents"
+
+  # hasura: No files: the database only
+  HasuraRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: !Sub "Nemesis ${ClusterName}: the hasura ServiceAccount"
+      AssumeRolePolicyDocument: !Sub |
+        {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Effect": "Allow",
+            "Principal": {"Federated": "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/${OidcProvider}"},
+            "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {"StringEquals": {
+              "${OidcProvider}:sub": "system:serviceaccount:${Namespace}:hasura",
+              "${OidcProvider}:aud": "sts.amazonaws.com"
+            }}
+          }]
+        }
+      Policies:
+        - PolicyName: nemesis
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: rds-db:connect
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_hasura"
+
+  # litellm: No files: its database only
+  LitellmRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: !Sub "Nemesis ${ClusterName}: the litellm ServiceAccount"
+      AssumeRolePolicyDocument: !Sub |
+        {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Effect": "Allow",
+            "Principal": {"Federated": "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/${OidcProvider}"},
+            "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {"StringEquals": {
+              "${OidcProvider}:sub": "system:serviceaccount:${Namespace}:litellm",
+              "${OidcProvider}:aud": "sts.amazonaws.com"
+            }}
+          }]
+        }
+      Policies:
+        - PolicyName: nemesis
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: rds-db:connect
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_litellm"
+
+  # phoenix: No files: its database only
+  PhoenixRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: !Sub "Nemesis ${ClusterName}: the phoenix ServiceAccount"
+      AssumeRolePolicyDocument: !Sub |
+        {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Effect": "Allow",
+            "Principal": {"Federated": "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/${OidcProvider}"},
+            "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {"StringEquals": {
+              "${OidcProvider}:sub": "system:serviceaccount:${Namespace}:phoenix",
+              "${OidcProvider}:aud": "sts.amazonaws.com"
+            }}
+          }]
+        }
+      Policies:
+        - PolicyName: nemesis
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: rds-db:connect
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_phoenix"
+
+  # db-init: the schema bootstrap Job, the only one that may log in as the master user
+  BootstrapRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: !Sub "Nemesis ${ClusterName}: the db-init ServiceAccount (schema bootstrap)"
+      AssumeRolePolicyDocument: !Sub |
+        {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Effect": "Allow",
+            "Principal": {"Federated": "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/${OidcProvider}"},
+            "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {"StringEquals": {
+              "${OidcProvider}:sub": "system:serviceaccount:${Namespace}:db-init",
+              "${OidcProvider}:aud": "sts.amazonaws.com"
+            }}
+          }]
+        }
+      Policies:
+        - PolicyName: nemesis
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: rds-db:connect
+                Resource: !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/${DbMasterUsername}"
+
+Outputs:
+  Region:
+    Value: !Ref AWS::Region
+  BucketName:
+    Value: !Ref FilesBucket
+  DatabaseHost:
+    Value: !GetAtt Database.Endpoint.Address
+  DatabasePort:
+    Value: !GetAtt Database.Endpoint.Port
+  DatabaseResourceId:
+    Value: !GetAtt Database.DbiResourceId
+  DatabaseMasterUsername:
+    Value: !Ref DbMasterUsername
+  StsEndpointId:
+    Condition: CreateSts
+    Value: !Ref StsEndpoint
+  WebApiRoleArn:
+    Value: !GetAtt WebApiRole.Arn
+  FileEnrichmentRoleArn:
+    Value: !GetAtt FileEnrichmentRole.Arn
+  DocumentConversionRoleArn:
+    Value: !GetAtt DocumentConversionRole.Arn
+  ArchiveWorkerRoleArn:
+    Value: !GetAtt ArchiveWorkerRole.Arn
+  TitusScannerRoleArn:
+    Value: !GetAtt TitusScannerRole.Arn
+  DotnetServiceRoleArn:
+    Value: !GetAtt DotnetServiceRole.Arn
+  DecompilerServiceRoleArn:
+    Value: !GetAtt DecompilerServiceRole.Arn
+  HousekeepingRoleArn:
+    Value: !GetAtt HousekeepingRole.Arn
+  AlertingRoleArn:
+    Value: !GetAtt AlertingRole.Arn
+  AgentsRoleArn:
+    Value: !GetAtt AgentsRole.Arn
+  HasuraRoleArn:
+    Value: !GetAtt HasuraRole.Arn
+  LitellmRoleArn:
+    Value: !GetAtt LitellmRole.Arn
+  PhoenixRoleArn:
+    Value: !GetAtt PhoenixRole.Arn
+  BootstrapRoleArn:
+    Value: !GetAtt BootstrapRole.Arn

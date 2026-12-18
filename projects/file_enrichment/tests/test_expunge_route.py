@@ -26,9 +26,10 @@ PROJECT_ID = uuid4()
 
 
 class FakeConn:
-    def __init__(self, state: str | None, wf_ids: list[str]):
+    def __init__(self, state: str | None, wf_ids: list[str], import_wf_ids: list[str] | None = None):
         self.state = state
         self.wf_ids = wf_ids
+        self.import_wf_ids = import_wf_ids or []
         self.fetched: list[tuple] = []
 
     async def fetchrow(self, query, *args):
@@ -41,6 +42,8 @@ class FakeConn:
         return row and row["state"]
 
     async def fetch(self, query, *args):
+        if "container_processing" in query:
+            return [{"workflow_id": wf_id} for wf_id in self.import_wf_ids]
         self.fetched.append(args)
         return [{"wf_id": wf_id} for wf_id in self.wf_ids]
 
@@ -84,8 +87,8 @@ class FakeWorkflowClient:
 
 @pytest.fixture
 def make_client(monkeypatch, tmp_path):
-    def make(state: str | None, wf_ids: list[str], failing: set[str] = frozenset()):
-        conn = FakeConn(state, wf_ids)
+    def make(state: str | None, wf_ids: list[str], failing: set[str] = frozenset(), import_wf_ids=None):
+        conn = FakeConn(state, wf_ids, import_wf_ids)
         workflows = FakeWorkflowClient(failing)
         monkeypatch.setattr(global_vars, "asyncpg_pool", FakePool(conn))
         monkeypatch.setattr(global_vars, "async_workflow_client", workflows)
@@ -138,6 +141,19 @@ def test_a_closed_projects_workflows_are_cancelled_and_scratch_removed(make_clie
     assert conn.fetched == [(PROJECT_ID, ["file_enrichment.%"])]
 
 
+def test_a_closed_projects_imports_are_cancelled_too(make_client):
+    client, _conn, workflows = make_client("expunging_raw", ["file_enrichment.a"], import_wf_ids=["archive_import.p.i"])
+    assert post(client) == (200, {"workflows": 0, "scratch": False})
+    assert workflows.purged == ["file_enrichment.a", "archive_import.p.i"]
+
+
+def test_an_import_that_could_not_be_purged_is_reported(make_client):
+    client, _conn, _workflows = make_client(
+        "expunging_raw", [], failing={"archive_import.p.i"}, import_wf_ids=["archive_import.p.i"]
+    )
+    assert post(client) == (200, {"workflows": 1, "scratch": False})
+
+
 def test_what_could_not_be_purged_is_reported(make_client):
     client, _conn, _workflows = make_client(
         "expunging_raw", ["file_enrichment.a", "file_enrichment.b"], failing={"file_enrichment.b"}
@@ -166,11 +182,12 @@ def test_the_route_is_mounted_on_the_service():
 def test_cancel_uses_the_service_pool(monkeypatch):
     cancel = AsyncMock(return_value=0)
     monkeypatch.setattr(expunge, "cancel_project_workflows", cancel)
-    monkeypatch.setattr(global_vars, "asyncpg_pool", "pool")
+    pool = FakePool(FakeConn("expunging_raw", []))
+    monkeypatch.setattr(global_vars, "asyncpg_pool", pool)
     monkeypatch.setattr(global_vars, "async_workflow_client", "client")
 
     assert asyncio.run(expunge.cancel_workflows(PROJECT_ID)) == 0
-    cancel.assert_awaited_once_with("pool", "client", PROJECT_ID, ["file_enrichment"])
+    cancel.assert_awaited_once_with(pool, "client", PROJECT_ID, ["file_enrichment"])
 
 
 @pytest.fixture

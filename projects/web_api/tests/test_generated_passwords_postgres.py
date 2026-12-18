@@ -17,6 +17,8 @@ from fastapi import HTTPException
 from web_api.auth import service
 
 OWNER_URL = os.environ.get("NEMESIS_TEST_POSTGRES_URL")
+# web-api's own role (nemesis_web) when NEMESIS_TEST_POSTGRES_SERVICE_DSN names it, else the owner
+SERVICE_URL = os.environ.get("NEMESIS_TEST_POSTGRES_SERVICE_DSN") or OWNER_URL
 
 pytestmark = pytest.mark.skipif(not OWNER_URL, reason="set NEMESIS_TEST_POSTGRES_URL to run")
 
@@ -26,7 +28,7 @@ NEW_PASSWORD = "a password of my own"
 @pytest.fixture
 def db():
     tag = uuid.uuid4().hex[:8]
-    with psycopg.connect(OWNER_URL, autocommit=True) as conn:
+    with psycopg.connect(SERVICE_URL, autocommit=True) as conn:
         admin_id = conn.execute(
             "WITH u AS (INSERT INTO auth.users (username) VALUES (%s) RETURNING id), "
             "g AS (INSERT INTO auth.grants (user_id, role_id, role_kind) "

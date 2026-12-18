@@ -11,7 +11,7 @@
 # compose.yaml's --app-id values; the Scheduler's identity. Dapr's self-hosted defaults: namespace "default", trust
 # domain "public" for apps and "localhost" for the control plane.
 DAPR_PKI_APP_IDS=(web-api file-enrichment document-conversion titus-scanner dotnet-service decompiler-service alerting
-  housekeeping gotenberg agents)
+  housekeeping gotenberg agents archive-worker folder-watcher)
 DAPR_PKI_SCHEDULER_ID="spiffe://localhost/ns/default/dapr-scheduler"
 DAPR_PKI_SENTRY_ID="spiffe://localhost/ns/default/dapr-sentry"
 DAPR_PKI_RENEW_WITHIN_SECONDS=$((30 * 24 * 3600))

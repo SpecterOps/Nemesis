@@ -4,6 +4,26 @@ The goal of Nemesis is to create an extensible file-processing system for
 Adversary Simulation operations which takes files collected from C2 agents and
 provides automated analysis and assists with triage.
 
+## Ingestion and Enrichment
+
+Nemesis saves files to S3, then queues them for analysis. PostgreSQL holds file details, searchable text, and findings. Files created during analysis, such as PDF previews, also go to S3.
+
+[![Files enter on the left, pass through a queue, and reach analysis services on the right. Extracted files join the same queue. Web API forwards DPAPI credentials to file-enrichment for decryption.](images/ingestion-enrichment.svg)](images/ingestion-enrichment.svg)
+
+| How data arrives | What gets saved |
+| --- | --- |
+| Web upload, `nemesis submit` or `nemesis monitor`, custom API client, or automated connector | The file goes to S3. A folder dropped into the web UI is uploaded as a ZIP. |
+| Archive or disk image uploaded through the container API or `nemesis submit --container` | `web-api` saves the original temporarily in S3 and asks `file-enrichment` to start the import. The import removes the temporary copy when it finishes. |
+| Archive or disk image copied into the server's drop folder | Nemesis imports it automatically. The original stays on disk during extraction, then the watcher deletes or moves it. |
+| Archive extracted from the file viewer or enrichment API | The original stays in S3. Nemesis adds an extraction report to the file. |
+| DPAPI credentials sent through the web UI, REST API, or MCP | `web-api` checks that the caller can submit credentials for the selected project, then forwards them to `file-enrichment`. That container decrypts project data such as Chrome cookies and saved logins, and saves applicable keys and decryption updates to PostgreSQL. |
+
+Across all three archive routes, extracted files go to S3 and join the analysis queue. PostgreSQL records the import status. See [Container Processing](containers.md) and [DPAPI Analysis](dpapi.md) for details.
+
+During enrichment, `dotnet-service` checks .NET assemblies for deserialization risks and uses ILSpy to decompile them to C#. `decompiler-service` decompiles native PE, ELF, and Mach-O binaries on request.
+
+Nemesis accepts Windows account passwords, NTLM hashes, SHA-1 and PBKDF2 credential keys, domain backup keys, decrypted DPAPI master keys, `DPAPI_SYSTEM` secrets, and Chromium app-bound keys for DPAPI decryption. [DPAPI credential types](mcp.md#submit_dpapi_credential)
+
 ## Project Structure
 
 - **./docs/** - Documentation that's published to the GitHub page
@@ -60,6 +80,8 @@ Nemesis uses in two specific places/services. First, in the [file_enrichment](ht
 
 The [document_conversion](https://github.com/SpecterOps/Nemesis/tree/main/projects/document_conversion/document_conversion/main.py) project also implements a Dapr workflow in the **document_conversion_workflow()** function to handle converting documents and extracting text. This is broken out into a separate project as it's a time-consuming task.
 
+Archives and disk images are opened by the [archive_worker](https://github.com/SpecterOps/Nemesis/tree/main/projects/archive_worker) project, which runs no workflows of its own: file_enrichment's workflows schedule its activities across apps, and a workflow access policy lets only file_enrichment schedule them. It runs in its own locked-down container (see [Network Isolation](network.md#the-archive-worker)). file_enrichment also coordinates archive imports (`archive_import_workflow`): an upload to `POST /containers` (staged by web_api) or a file dropped into the mounted folder, claimed by the [folder_watcher](https://github.com/SpecterOps/Nemesis/tree/main/projects/folder_watcher) project (see [Containers](containers.md#large-containers)).
+
 ## Secrets
 
 Nemesis uses the [Dapr Secrets management](https://docs.dapr.io/developing-applications/building-blocks/secrets/secrets-overview/) building block to protect secrets internally (like PostgreSQL connection parameters). Currently the [Local environment variables](https://docs.dapr.io/reference/components-reference/supported-secret-stores/envvar-secret-store/) component is used. These secrets are also referenced within some Dapr files such as [pubsub.yaml](https://github.com/SpecterOps/Nemesis/tree/main/infra/dapr/components/pubsub.yaml).
@@ -68,7 +90,7 @@ This reason for using this abstraction is so alternative secret management syste
 
 ![Dapr Secrets](images/dapr-secrets-overview-cloud-stores.png)
 
-Each service can read only the secrets it needs: every app's Dapr configuration (`infra/dapr/configuration/`, and the `Configuration` objects of the Helm chart) sets [secret scopes](https://docs.dapr.io/developing-applications/building-blocks/secrets/secrets-scopes/) that deny every secret except the ones that app reads (components such as the pub/sub and state store still resolve their own). The agents service reads no owner's credential at all: it logs in to Postgres as its own role, and its sidecar holds no owner's login and loads no state store; the pub/sub components limit it to the topics it uses ([Database access](agents.md#database-access)). The Dapr sidecars only accept calls that carry the Dapr API token (`DAPR_API_TOKEN`, generated like the other secrets), and their API listens on the loopback interface only, so other containers can't reach it. The Dapr SDKs send the token from the `DAPR_API_TOKEN` environment variable; code that calls a sidecar's HTTP API directly adds the `dapr-api-token` header with `common.dapr_auth.dapr_api_headers()`. The sidecars call each other over mTLS, each with a certificate for its own app ID only (see [Network Isolation and the Egress Proxy](network.md#dapr-sidecar-identities)).
+Each service can read only the secrets it needs: every app's Dapr configuration (`infra/dapr/configuration/`, and the `Configuration` objects of the Helm chart) sets [secret scopes](https://docs.dapr.io/developing-applications/building-blocks/secrets/secrets-scopes/) that deny every secret except the ones that app reads (components such as the pub/sub and state store still resolve their own). No service but Postgres holds the owner's credential: each logs in as its own role ([Database roles](database_roles.md)). The agents service's sidecar loads no state store, and the pub/sub components limit it to the topics it uses ([Database access](agents.md#database-access)). The Dapr sidecars only accept calls that carry the Dapr API token (`DAPR_API_TOKEN`, generated like the other secrets), and their API listens on the loopback interface only, so other containers can't reach it. The Dapr SDKs send the token from the `DAPR_API_TOKEN` environment variable; code that calls a sidecar's HTTP API directly adds the `dapr-api-token` header with `common.dapr_auth.dapr_api_headers()`. The sidecars call each other over mTLS, each with a certificate for its own app ID only (see [Network Isolation and the Egress Proxy](network.md#dapr-sidecar-identities)).
 
 An example of retrieving secrets is in [libs/common/common/db.py](https://github.com/SpecterOps/Nemesis/blob/main/libs/common/common/db.py) which retrieves individual PostgreSQL connection parameters (`POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_PARAMETERS`) and constructs the connection string.
 

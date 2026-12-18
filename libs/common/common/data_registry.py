@@ -73,6 +73,8 @@ _PROJECT_DATA = (
     _raw("files_view_history", ProjectFrom.FILE),
     _raw("workflows"),
     _raw("container_processing"),
+    # Pending archive-worker requests (only which project has one, until when)
+    _raw("archive_worker_requests"),
     _raw("chromium.history"),
     _raw("chromium.downloads"),
     _raw("chromium.logins"),  # logins and cookies before the state keys they refer to
@@ -116,10 +118,12 @@ _GLOBAL = (
     "agent_litellm_keys",
     "auth.deployment_alert_destinations",
     "symbol_stores",
+    # When housekeeping's cleanup last ran: no project's data
+    "housekeeping_status",
     # Dapr's own tables. dapr_state holds workflow state, which does contain project data: it is declared as a store
     # (STORES, workflow state), found by the project's ID in its keys.
-    "dapr_state",
-    "dapr_metadata",
+    "dapr.dapr_state",
+    "dapr.dapr_metadata",
     "auth.roles",
     "auth.role_permissions",
     "auth.groups",

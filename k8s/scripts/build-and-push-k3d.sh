@@ -22,6 +22,8 @@ error() { echo -e "${RED}[-]${NC} $*" >&2; }
 SERVICES=(
     "web-api:projects/web_api/Dockerfile:."
     "file-enrichment:projects/file_enrichment/Dockerfile:."
+    "archive-worker:projects/archive_worker/Dockerfile:."
+    "folder-watcher:projects/folder_watcher/Dockerfile:."
     "document-conversion:projects/document_conversion/Dockerfile:."
     "titus-scanner:projects/titus_scanner/Dockerfile:."
     "dotnet-service:projects/dotnet_service/Dockerfile:."

@@ -4,6 +4,7 @@ import asyncio
 import uuid
 from unittest.mock import AsyncMock, MagicMock
 
+import psycopg
 import pytest
 from agents import limits, task_io
 from agents.errors import TransientError
@@ -33,7 +34,7 @@ class _FakeConnection:
 @pytest.fixture
 def fake_db(monkeypatch):
     conn = _FakeConnection()
-    monkeypatch.setattr(task_io.psycopg.AsyncConnection, "connect", AsyncMock(return_value=conn))
+    monkeypatch.setattr(psycopg.AsyncConnection, "connect", AsyncMock(return_value=conn))
     monkeypatch.setenv("AGENT_MAX_TEXT_BYTES", "1234")
     return conn
 
@@ -103,9 +104,7 @@ def test_a_storage_failure_raises_and_is_transient(fake_db):
 
 
 def test_a_database_failure_raises_and_is_transient(monkeypatch):
-    monkeypatch.setattr(
-        task_io.psycopg.AsyncConnection, "connect", AsyncMock(side_effect=OSError("connection refused"))
-    )
+    monkeypatch.setattr(psycopg.AsyncConnection, "connect", AsyncMock(side_effect=OSError("connection refused")))
     with pytest.raises(task_io.TextUnavailable) as caught:
         read(_storage())
     assert limits.classify(caught.value).kind == limits.TRANSIENT

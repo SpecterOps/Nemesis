@@ -1,0 +1,26 @@
+# Nemesis alert rules. Prometheus evaluates them (its Alerts page; Grafana shows them too): connect an Alertmanager to
+# be notified. The Helm chart serves a copy (k8s/helm/nemesis/files/prometheus-alerts.yml), kept identical.
+groups:
+  - name: nemesis-housekeeping
+    rules:
+      # housekeeping_status (housekeeping's /metrics): retention and project expunges stop with cleanup
+      - alert: NemesisCleanupStalled
+        expr: max(nemesis_housekeeping_cleanup_age_seconds) > max(nemesis_housekeeping_cleanup_stale_after_seconds)
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: Housekeeping's cleanup has not succeeded for longer than three schedule intervals plus an hour
+          description: >-
+            Projects past their retention are not being expunged. See housekeeping's log and its /cleanup-status
+            (last_error_class names the kind of the last failure).
+      - alert: NemesisCleanupStatusMissing
+        expr: absent(nemesis_housekeeping_cleanup_age_seconds)
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: Housekeeping's cleanup status can't be read
+          description: >-
+            Housekeeping is down, can't be scraped, or can't read housekeeping_status: whether cleanup runs is
+            unknown.

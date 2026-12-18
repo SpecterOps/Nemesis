@@ -222,6 +222,21 @@ def database_rules() -> dict[str, str]:
     return {name if "." in name else f"public.{name}": permission for name, permission in rules.items()}
 
 
+def database_writable() -> dict[str, bool]:
+    """The table -> writable flag of the same loop: whether the API's role may write the table at all."""
+    rules = re.findall(r"\('([\w.]+)'::regclass, '[\w:]+', (true|false)\)", SCHEMA.read_text())
+    return {name if "." in name else f"public.{name}": flag == "true" for name, flag in rules}
+
+
+def test_the_api_role_reads_container_processing_only():
+    """file-enrichment, the archive import's coordinator, alone writes container_processing (as the database owner):
+    web-api reads it to wait for an upload's extraction, and writes it nowhere."""
+    assert database_writable()["public.container_processing"] is False
+    web_api = Path(__file__).resolve().parents[1] / "web_api"
+    writes = re.compile(r"(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+container_processing\b", re.IGNORECASE)
+    assert [str(f) for f in web_api.rglob("*.py") if writes.search(f.read_text())] == []
+
+
 def test_tables_the_database_filters_by_project_are_filtered_here_too_with_the_same_permission():
     """infra/postgres/01-schema.sql lists the tables that hold a project's data, each with the permission that reads
     it (row-level security, for the REST API). The same tables must be project-scoped here, read with the same
@@ -239,23 +254,38 @@ def test_tables_the_database_filters_by_project_are_filtered_here_too_with_the_s
 
 
 def test_every_project_data_table_is_filtered_by_the_database():
-    """Every table the data registry calls project data has a row-level security rule, or is the owner's only:
-    row-level security on with no policy, and nothing granted to the API's roles (mcp_actions, read by web-api's
-    owner connection after its own checks; the agents' runs and batches, read by the agents service the same way; the
-    chats, which only the agents service reads, each user's own by its policies there)."""
+    """Every table the data registry calls project data has a row-level security rule, or is the services' only:
+    row-level security on, a policy only for the services' own roles, and nothing granted to the API's roles
+    (mcp_actions, read by web-api's own role after its own checks; the agents' runs and batches, read by the agents
+    service the same way; archive_worker_requests, written by web-api and file-enrichment; the chats, which only the
+    agents service reads, each user's own by its policy there, and housekeeping deletes)."""
     from common.data_registry import project_tables
 
     rules = database_rules()
     sql = SCHEMA.read_text()
-    # The tables a REVOKE takes from the API's roles: "REVOKE ALL ON a, b\n    FROM PUBLIC, nemesis_api, ..."
-    revoked = {
-        name.strip()
-        for tables in re.findall(r"REVOKE ALL ON ((?:(?!SEQUENCE)[^;])+?)\s+FROM PUBLIC, nemesis_api\b", sql)
-        for name in tables.split(",")
+
+    def granted_to_the_api(table: str) -> bool:
+        grants = re.findall(rf"GRANT [^;]*\bON [^;]*\b{re.escape(table)}\b[^;]* TO ([^;]*);", sql)
+        return any("nemesis_api" in roles or "nemesis_alerting" in roles for roles in grants)
+
+    services_only = {
+        t
+        for t in project_tables()
+        if f"('{t}'::regclass, 'nemesis_" in sql.split("-- WHO MAY DO WHAT", 1)[1]
+        and not granted_to_the_api(t)
+        and (t if "." in t else f"public.{t}") not in rules
     }
-    owner_only = {t for t in project_tables() if f"ALTER TABLE {t} ENABLE ROW LEVEL SECURITY;" in sql and t in revoked}
-    assert owner_only == {"mcp_actions", "agent_runs", "agent_batches", "chat_sessions", "chat_messages"}
-    missing = [t for t in project_tables() if (t if "." in t else f"public.{t}") not in rules and t not in owner_only]
+    assert services_only == {
+        "mcp_actions",
+        "agent_runs",
+        "agent_batches",
+        "archive_worker_requests",
+        "chat_sessions",
+        "chat_messages",
+    }
+    missing = [
+        t for t in project_tables() if (t if "." in t else f"public.{t}") not in rules and t not in services_only
+    ]
     assert missing == []
 
 

@@ -9,7 +9,6 @@ import asyncio
 from dataclasses import dataclass, field
 from typing import Any
 
-import psycopg
 import structlog
 from agents import definitions
 from agents.chat_turn import Chat
@@ -18,6 +17,7 @@ from agents.hooks import HookContext
 from agents.runner import ModelFactory, ModelKeys, Runner, default_model_factory
 from agents.settings import RuntimeSettings
 from agents.worker import TICK_SECONDS, Connect, Worker, connect_with
+from common.db import aconnect as pg_aconnect
 
 logger = structlog.get_logger(module=__name__)
 
@@ -68,7 +68,7 @@ class Runtime:
             return False, "The agent run worker is not running"
         try:
             async with asyncio.timeout(HEALTH_TIMEOUT_SECONDS):
-                async with await psycopg.AsyncConnection.connect(
+                async with await pg_aconnect(
                     self.conninfo, autocommit=True, connect_timeout=int(HEALTH_TIMEOUT_SECONDS)
                 ) as conn:
                     await conn.execute("SELECT 1")

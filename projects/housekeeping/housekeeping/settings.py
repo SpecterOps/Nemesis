@@ -22,6 +22,8 @@ class Settings(LoggingSettings, TracingSettings, DaprSettings, DbPoolSettings, S
     # project's data is deleted
     chat_retention_days: NonNegativeInt = 90
     cleanup_schedule: str = "*/5 * * * *"  # crontab: when the cleanup runs
+    # The deployment runs the folder watcher (the mounted container folder): it is asked to drop a project's files too
+    enable_mounted_containers: bool = False
 
     @field_validator("cleanup_schedule")
     @classmethod

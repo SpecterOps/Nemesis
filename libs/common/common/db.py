@@ -1,14 +1,32 @@
+"""Connections to Nemesis's database for its own services.
+
+How they log in is POSTGRES_AUTH (common.db_auth): with a password from Dapr's secret store (the default), or with
+RDS IAM tokens. Open connections through the helpers here, never with the driver directly, so both work:
+
+    psycopg:      connect(conninfo), await aconnect(conninfo), ConnectionPool(conninfo, kwargs=pool_kwargs(conninfo))
+    asyncpg:      await create_pool(dsn, ...), await asyncpg_connect(dsn), await create_connection_pool(dapr_client)
+
+In `rds-iam` mode a connection string names no password and each new connection gets a token for its user.
+"""
+
 import asyncio
 import time
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from functools import lru_cache
-from urllib.parse import quote
+from typing import TYPE_CHECKING, Any
+from urllib.parse import quote, urlsplit, urlunsplit
 
 import asyncpg
+from common.db_auth import async_password, password_kwargs, rds_iam_enabled, rds_iam_url
 from common.settings import DbPoolSettings, load_settings
 from dapr.aio.clients import DaprClient as AsyncDaprClient
 from dapr.clients import DaprClient
 from prometheus_client import Gauge, Histogram
+
+# psycopg needs libpq, which only the images of the services that use it carry: imported where it is used
+if TYPE_CHECKING:
+    import psycopg
 
 _DAPR__DAPR_SECRET_STORE_NAME = "nemesis-secret-store"
 
@@ -23,10 +41,6 @@ DB_POOL_ACQUIRE_SECONDS = Histogram(
     "Time spent waiting to acquire a connection from the pool",
     buckets=(0.001, 0.005, 0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0),
 )
-
-
-# Where the database is (every service's, from the Dapr secret store); who logs in comes on top
-_LOCATION_SECRETS = ("POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_DB", "POSTGRES_PARAMETERS")
 
 
 def _fetch_secrets(keys: tuple[str, ...], dapr_client: DaprClient | None) -> dict[str, str]:
@@ -64,23 +78,29 @@ def _connection_str(user: str, password: str, secrets: dict[str, str], database:
 
 @lru_cache(maxsize=1)
 def get_postgres_connection_str(dapr_client: DaprClient | None = None) -> str:
-    """Get PostgreSQL connection string from Dapr secrets by building it from individual parameters (the database
-    owner's login: POSTGRES_USER and POSTGRES_PASSWORD)."""
-    secrets = _fetch_secrets(("POSTGRES_USER", "POSTGRES_PASSWORD", *_LOCATION_SECRETS), dapr_client)
+    """The connection string of the service's own login role (POSTGRES_USER): built from Dapr's secret store (each
+    service's names its own role and password), or in `rds-iam` mode from the environment, without a password (connect
+    with the helpers below). with_database() names another database on the same server with the same login."""
+    if rds_iam_enabled():
+        return rds_iam_url()
+    secrets = _fetch_secrets(
+        ("POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_DB", "POSTGRES_PARAMETERS"),
+        dapr_client,
+    )
+    if not secrets["POSTGRES_PASSWORD"]:
+        raise ValueError(f"POSTGRES_PASSWORD is empty: {secrets['POSTGRES_USER']} can't log in to the database")
     return _connection_str(secrets["POSTGRES_USER"], secrets["POSTGRES_PASSWORD"], secrets)
 
 
-def get_role_connection_str(
-    role: str, password_secret: str, dapr_client: DaprClient | None = None, *, database: str | None = None
-) -> str:
-    """The connection string of a service that logs in as a role of its own: ROLE, with the password in the Dapr
-    secret PASSWORD_SECRET, at the database the other POSTGRES_* secrets name, or at DATABASE on the same server
-    (never the owner's login). ValueError when a secret can't be read or the password is empty (the role then has none
-    and can't log in)."""
-    secrets = _fetch_secrets((password_secret, *_LOCATION_SECRETS), dapr_client)
-    if not secrets[password_secret]:
-        raise ValueError(f"{password_secret} is empty: {role} can't log in to the database")
-    return _connection_str(role, secrets[password_secret], secrets, database)
+def with_database(url: str, database: str) -> str:
+    """URL (postgresql://user[:password]@host:port/db?parameters) naming DATABASE instead of its own: the same login,
+    server and parameters, e.g. a service's own role in the litellm database."""
+    parts = urlsplit(url)
+    if parts.scheme not in ("postgresql", "postgres") or not parts.netloc:
+        raise ValueError("Expected a postgresql://user[:password]@host connection string")
+    if not database or "/" in database:
+        raise ValueError("Expected a database name")
+    return urlunsplit(parts._replace(path="/" + quote(database, safe="")))
 
 
 async def skip_session_reset(conn: asyncpg.Connection) -> None:
@@ -96,7 +116,56 @@ async def skip_session_reset(conn: asyncpg.Connection) -> None:
     """
 
 
+# --- connecting ---
+
+
+def connect(conninfo: str, **kwargs: Any) -> "psycopg.Connection[Any]":
+    """psycopg.connect, logged in as CONNINFO's user (in `rds-iam` mode with a token)."""
+    kwargs.update(password_kwargs(conninfo))
+    import psycopg
+
+    return psycopg.connect(conninfo, **kwargs)
+
+
+async def aconnect(conninfo: str, **kwargs: Any) -> "psycopg.AsyncConnection[Any]":
+    """psycopg.AsyncConnection.connect, logged in as CONNINFO's user (in `rds-iam` mode with a token)."""
+    if rds_iam_enabled():
+        kwargs.update(await asyncio.to_thread(password_kwargs, conninfo))
+    import psycopg
+
+    return await psycopg.AsyncConnection.connect(conninfo, **kwargs)
+
+
+def pool_kwargs(conninfo: str, **kwargs: Any) -> Callable[[], dict[str, Any]]:
+    """`kwargs=` for a psycopg_pool pool of CONNINFO: called for every new connection, so in `rds-iam` mode each
+    gets a current token. KWARGS are passed on to every connection."""
+    return lambda: {**kwargs, **password_kwargs(conninfo)}
+
+
+async def create_pool(dsn: str, **kwargs: Any) -> asyncpg.Pool:
+    """asyncpg.create_pool for DSN (a postgresql:// URL); in `rds-iam` mode every new connection gets a token."""
+    password = async_password(dsn)
+    if password is not None:
+        kwargs["password"] = password
+    return await asyncpg.create_pool(dsn, **kwargs)
+
+
+async def asyncpg_connect(dsn: str, **kwargs: Any) -> asyncpg.Connection:
+    """asyncpg.connect for DSN (a postgresql:// URL), with a token in `rds-iam` mode."""
+    password = async_password(dsn)
+    if password is not None:
+        kwargs["password"] = password
+    return await asyncpg.connect(dsn, **kwargs)
+
+
 async def create_connection_pool(dapr_client: AsyncDaprClient):
+    """An asyncpg pool of the service's own login role (DB_POOL_MIN_SIZE / DB_POOL_MAX_SIZE connections)."""
+    pool_settings = load_settings(DbPoolSettings)  # DB_POOL_MIN_SIZE, DB_POOL_MAX_SIZE
+    max_size, min_size = pool_settings.db_pool_max_size, pool_settings.db_pool_min_size
+    if rds_iam_enabled():
+        # The URL carries POSTGRES_PARAMETERS (sslmode, sslrootcert), which asyncpg applies
+        return await create_pool(rds_iam_url(), min_size=min_size, max_size=max_size, reset=skip_session_reset)
+
     _DAPR_SECRET_STORE_NAME = "nemesis-secret-store"
     postgres_user = (await dapr_client.get_secret(store_name=_DAPR_SECRET_STORE_NAME, key="POSTGRES_USER")).secret[
         "POSTGRES_USER"
@@ -113,9 +182,6 @@ async def create_connection_pool(dapr_client: AsyncDaprClient):
     postgres_db = (await dapr_client.get_secret(store_name=_DAPR_SECRET_STORE_NAME, key="POSTGRES_DB")).secret[
         "POSTGRES_DB"
     ]
-
-    pool_settings = load_settings(DbPoolSettings)  # DB_POOL_MIN_SIZE, DB_POOL_MAX_SIZE
-    max_size, min_size = pool_settings.db_pool_max_size, pool_settings.db_pool_min_size
 
     return await asyncpg.create_pool(
         host=postgres_host,

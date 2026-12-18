@@ -1,5 +1,5 @@
 """web-api's settings (environment variables). The service's are read once at import (a bad value stops it, naming
-the variable); TEMP_CONTAINER_PATH and the disk-space alert settings are read per request. The lifespan logs hints
+the variable); the disk-space alert settings are read per request. The lifespan logs hints
 for mistyped names."""
 
 from typing import Annotated, Literal
@@ -27,10 +27,6 @@ class DiskSpaceSettings(ServiceSettings):
     disk_space_alerts_enabled: str = "true"
     disk_space_alert_threshold_percent: str = "5"
     seaweedfs_metrics_url: str = DEFAULT_METRICS_URL
-
-
-class UploadSettings(ServiceSettings):
-    temp_container_path: str = "/tmp/containers"  # where uploaded containers are staged
 
 
 class AuthSettings(ServiceSettings):
@@ -128,9 +124,6 @@ class McpSettings(ServiceSettings):
     # add_transform with upload=true: the most bytes one upload may hold, and how long its single-use URL lasts
     mcp_max_transform_bytes: Annotated[int, Field(ge=1, le=1_073_741_824)] = 104_857_600
     mcp_upload_ttl_seconds: Annotated[int, Field(ge=60, le=86_400)] = 900
-    # read_file on a zip (its member listing, a member's content): the largest zip it opens; larger ones are refused
-    # (download them from the web interface). A zip's own bytes are read whatever its size.
-    mcp_max_zip_bytes: Annotated[int, Field(ge=1, le=4_294_967_296)] = 209_715_200
     # The most characters one tool result holds (long text is cut with a marker that says how to read the rest)
     # (never under 1000: a smaller value counts as 1000)
     mcp_output_char_budget: int = 20_000
@@ -150,7 +143,6 @@ class Settings(
     DbPoolSettings,
     StorageSettings,
     DiskSpaceSettings,
-    UploadSettings,
     AuthSettings,
     ConnectorSettings,
     McpSettings,
@@ -158,16 +150,10 @@ class Settings(
     # A new project keeps its data this long after its end date, unless it is created with its own value: no longer
     # than its retained data is kept (365 days)
     default_raw_retention_days: int = Field(90, ge=1, le=365)
-    mounted_container_path: str = "/mounted-containers"  # large containers dropped here are processed
-    cleanup_containers_after_processing: bool = True
-    # The two ways to submit a container: the mounted folder (off: no container monitor) and POST /containers (off: 404)
-    enable_mounted_containers: bool = True
+    # The two ways to submit a container: the mounted folder (the folder watcher runs; web-api only reports it) and
+    # POST /containers (off: 404)
+    enable_mounted_containers: bool = False
     enable_container_upload_api: bool = True
-
-    @field_validator("mounted_container_path")
-    @classmethod
-    def _no_trailing_slash(cls, value: str) -> str:
-        return value.rstrip("/") or "/"
 
 
 def get_settings() -> Settings:

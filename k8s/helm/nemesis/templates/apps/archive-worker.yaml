@@ -1,0 +1,155 @@
+{{- /*
+archive-worker (projects/archive_worker): parses archives and disk images for file-enrichment, which schedules its
+Dapr workflow activities across apps; web-api invokes its interactive ZIP reads. It is assumed compromised by any file
+it parses, so its pod holds nothing worth taking: no database, broker or secret store credentials in the app container
+(its sidecar's secrets file holds the state store's connection alone), S3 keys that may only read and write objects,
+its own app token. On EKS (storage.s3.auth "iam", postgres.mode "rds") there are no keys and no connection secret: the pod's
+IAM role may read and write objects and, for the sidecar's state store, connect to the database as nemesis_dapr; the
+app container shares that role with the sidecar (docs/network.md). Its NetworkPolicies (templates/security/networkpolicies.yaml) let the pod reach only what it or its
+sidecar needs. No Service: nothing calls the app but its sidecar.
+*/ -}}
+{{- $v := .Values.archiveWorker }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: archive-worker
+  namespace: {{ include "nemesis.namespace" . }}
+  labels:
+    {{- include "nemesis.labels" . | nindent 4 }}
+    {{- include "nemesis.selectorLabels" (dict "name" "archive-worker" "context" .) | nindent 4 }}
+spec:
+  {{- if not (include "nemesis.archiveWorkerAutoscaled" .) }}
+  replicas: {{ $v.replicas }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "nemesis.selectorLabels" (dict "name" "archive-worker" "context" .) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "nemesis.selectorLabels" (dict "name" "archive-worker" "context" .) | nindent 8 }}
+      annotations:
+        {{- /* Activity inputs and results, and the interactive reads (at most 8 MiB of member data), are far smaller than 32 MB */}}
+        {{- include "nemesis.daprAnnotations" (dict "appId" $v.dapr.appId "appPort" (toString $v.port) "config" $v.dapr.config "sidecarImage" .Values.dapr.sidecarImage "rdsCa" (include "nemesis.rds" .) "appTokenSecret" "nemesis-archive-worker-app-token" "maxRequestSizeMB" "32") | nindent 8 }}
+    spec:
+      {{- include "nemesis.podDns" $ | nindent 6 }}
+      serviceAccountName: archive-worker
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: {{ $v.terminationGracePeriodSeconds }}
+      # Non-root (the image's nemesis user), RuntimeDefault seccomp, for the Dapr sidecar too. fsGroup also lets both
+      # read the projected web identity token when the pod assumes an IAM role (as nemesis.awsPodSecurityContext does
+      # for the other pods)
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: archive-worker
+          image: {{ include "nemesis.image" (dict "image" $v.image "context" .) }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          # Read-only root filesystem, no capabilities, no privilege gain: it writes only to the volumes below
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - containerPort: {{ $v.port }}
+              name: http
+          env:
+            - name: APP_ID
+              value: {{ $v.dapr.appId | quote }}
+            - name: DAPR_GRPC_PORT
+              value: "50001"
+            # The sidecar's HTTP API, where the worker asks web-api for a project's object key
+            - name: DAPR_HTTP_PORT
+              value: "3500"
+            {{- include "nemesis.daprApiTokenEnv" . | nindent 12 }}
+            # What the sidecar presents on the calls it makes to this app (web-api's ZIP reads; dapr.io/app-token-secret)
+            - name: APP_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: nemesis-archive-worker-app-token
+                  key: token
+            - name: LOG_LEVEL
+              value: {{ .Values.nemesis.logLevel | quote }}
+            - name: NEMESIS_MONITORING
+              value: {{ ternary "enabled" "disabled" .Values.monitoring.enabled | quote }}
+            - name: WORKFLOW_RUNTIME_LOG_LEVEL
+              value: {{ .Values.fileEnrichment.env.workflowRuntimeLogLevel | quote }}
+            - name: WORKFLOW_CLIENT_LOG_LEVEL
+              value: {{ .Values.fileEnrichment.env.workflowClientLogLevel | quote }}
+            - name: ARCHIVE_BATCH_SLOTS
+              value: {{ $v.env.batchSlots | quote }}
+            - name: ARCHIVE_INTERACTIVE_SLOTS
+              value: {{ $v.env.interactiveSlots | quote }}
+            - name: ARCHIVE_INTERACTIVE_WAIT_SECONDS
+              value: {{ $v.env.interactiveWaitSeconds | quote }}
+            - name: ZIP_CALL_SECONDS
+              value: {{ $v.env.zipCallSeconds | quote }}
+            # MCP's read_file limit (web-api's MCP_MAX_ZIP_BYTES)
+            - name: ZIP_MAX_ARCHIVE_BYTES
+              value: {{ .Values.webApi.env.mcpMaxZipBytes | quote }}
+            - name: MEMBER_UPLOAD_CONCURRENCY
+              value: {{ $v.env.memberUploadConcurrency | quote }}
+            - name: MEMBER_UPLOAD_WINDOW_BYTES
+              value: {{ $v.env.memberUploadWindowBytes | quote }}
+            - name: SCRATCH_DIR
+              value: /tmp/nemesis
+            - name: CLAIMS_DIR
+              value: /mounted-containers/.claims
+            {{- range $name, $value := $v.extraEnv }}
+            - name: {{ $name }}
+              value: {{ $value | quote }}
+            {{- end }}
+            {{- include "nemesis.s3Env" (dict "context" . "service" "archive-worker") | nindent 12 }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 15
+          resources:
+            {{- toYaml $v.resources | nindent 12 }}
+          volumeMounts:
+            - name: scratch
+              mountPath: /tmp/nemesis
+            - name: tmp
+              mountPath: /tmp
+            {{- if .Values.mountedContainers.enabled }}
+            # The mounted folder (folder-watcher's), read-only: the worker reads a claimed container from the claims
+            # folder (CLAIMS_DIR) and never changes it
+            - name: mounted-containers
+              mountPath: /mounted-containers
+              readOnly: true
+            {{- end }}
+      volumes:
+        # The sidecar's secrets file (dapr.io/volume-mounts): the state store's connection alone. The app container
+        # doesn't mount it
+        {{- include "nemesis.daprSecretsVolume" (dict "context" . "app" "archive-worker") | nindent 8 }}
+        {{- /* postgres.mode "rds": the RDS CAs, for the sidecar's state store alone (the app has no database login) */}}
+        {{- with include "nemesis.rdsCaVolume" . }}{{ . | nindent 8 }}{{- end }}
+        # Scratch (SCRATCH_DIR): the extracted members of the running batches until they are uploaded. On the node's
+        # disk; the pod is evicted past the limit
+        - name: scratch
+          emptyDir:
+            sizeLimit: {{ printf "%dMi" (int $v.scratchMb) }}
+        # Other libraries' temporary files
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+        {{- if .Values.mountedContainers.enabled }}
+        - name: mounted-containers
+          persistentVolumeClaim:
+            claimName: mounted-containers
+            readOnly: true
+        {{- end }}

@@ -16,9 +16,10 @@ spec:
       labels:
         {{- include "nemesis.selectorLabels" (dict "name" "web-api" "context" .) | nindent 8 }}
       annotations:
-        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.webApi.dapr.appId "appPort" (toString .Values.webApi.port) "config" .Values.webApi.dapr.config "sidecarImage" .Values.dapr.sidecarImage "maxRequestSizeMB" "1024" "appTokenSecret" "nemesis-dapr-app-token") | nindent 8 }}
+        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.webApi.dapr.appId "appPort" (toString .Values.webApi.port) "config" .Values.webApi.dapr.config "sidecarImage" .Values.dapr.sidecarImage "rdsCa" (include "nemesis.rds" .) "maxRequestSizeMB" "1024" "appTokenSecret" "nemesis-dapr-app-token") | nindent 8 }}
     spec:
       {{- include "nemesis.podDns" $ | nindent 6 }}
+      {{- with include "nemesis.awsPodSecurityContext" (dict "context" $ "name" "web-api") }}{{ . | nindent 6 }}{{- end }}
       serviceAccountName: web-api
       automountServiceAccountToken: false
       initContainers:
@@ -57,12 +58,14 @@ spec:
               value: {{ join "," .Values.alerting.env.projectProviders | quote }}
             - name: PROJECT_ALERT_SERVERS
               value: {{ .Values.alerting.env.projectServers | toJson | quote }}
+            {{- if not (include "nemesis.rds" .) }}
             # Password of nemesis_api, the database role a request's queries run as
             - name: NEMESIS_API_DB_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: nemesis-secrets
                   key: NEMESIS_API_DB_PASSWORD
+            {{- end }}
             - name: MCP_ENABLE_WRITE_TOOLS
               value: {{ .Values.webApi.env.mcpEnableWriteTools | quote }}
             - name: MCP_OUTPUT_CHAR_BUDGET
@@ -81,9 +84,6 @@ spec:
               value: {{ .Values.webApi.env.mcpMaxTransformBytes | quote }}
             - name: MCP_UPLOAD_TTL_SECONDS
               value: {{ .Values.webApi.env.mcpUploadTtlSeconds | quote }}
-            # The largest zip whose members read_file lists and reads
-            - name: MCP_MAX_ZIP_BYTES
-              value: {{ .Values.webApi.env.mcpMaxZipBytes | quote }}
             - name: NEMESIS_LOCAL_LOGIN
               value: {{ .Values.auth.localLogin | quote }}
             - name: NEMESIS_SESSION_TTL_HOURS
@@ -157,16 +157,12 @@ spec:
               value: {{ .Values.webApi.env.seaweedfsMetricsUrl | quote }}
             - name: ENABLE_CONTAINER_UPLOAD_API
               value: {{ .Values.webApi.env.enableContainerUploadApi | quote }}
-            # The mounted folder's containers are processed only where the chart mounts it
+            # Whether folder-watcher runs (the mounted folder): web-api only reports it
             - name: ENABLE_MOUNTED_CONTAINERS
               value: {{ .Values.mountedContainers.enabled | quote }}
-            {{- include "nemesis.postgresEnv" . | nindent 12 }}
+            {{- include "nemesis.postgresEnv" (dict "context" . "name" "WEB") | nindent 12 }}
             {{- include "nemesis.s3Env" (dict "context" . "service" "web-api") | nindent 12 }}
             {{- include "nemesis.rabbitmqEnv" . | nindent 12 }}
-            {{- if .Values.mountedContainers.enabled }}
-            - name: CLEANUP_CONTAINERS_AFTER_PROCESSING
-              value: {{ .Values.mountedContainers.cleanupAfterProcessing | quote }}
-            {{- end }}
           # /healthz needs no credentials (/system/health needs system:Read)
           readinessProbe:
             httpGet:
@@ -182,18 +178,13 @@ spec:
             periodSeconds: 15
           resources:
             {{- toYaml .Values.webApi.resources | nindent 12 }}
-          {{- if .Values.mountedContainers.enabled }}
+          {{- if include "nemesis.rds" . }}
           volumeMounts:
-            - name: mounted-containers
-              mountPath: /mounted-containers
+            {{- include "nemesis.rdsCaVolumeMount" . | nindent 12 }}
           {{- end }}
       volumes:
-        {{- include "nemesis.daprSecretsVolume" . | nindent 8 }}
-        {{- if .Values.mountedContainers.enabled }}
-        - name: mounted-containers
-          persistentVolumeClaim:
-            claimName: mounted-containers
-        {{- end }}
+        {{- include "nemesis.daprSecretsVolume" (dict "context" . "app" "web-api") | nindent 8 }}
+        {{- with include "nemesis.rdsCaVolume" . }}{{ . | nindent 8 }}{{- end }}
 ---
 apiVersion: v1
 kind: Service

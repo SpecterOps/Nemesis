@@ -14,8 +14,6 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-import asyncpg
-import psycopg
 import structlog
 from agents import (
     batches,
@@ -47,6 +45,8 @@ from common.auth.deps import Authenticator, any_project, bind_caller, internal, 
 from common.auth.permissions import Permission
 from common.auth.principal import Principal
 from common.auth.tokens import AGENTS_AUDIENCE, TokenKind
+from common.db import asyncpg_connect
+from common.db import connect as pg_connect
 from common.env_hints import warn_unknown_env
 from common.helpers import as_uuid
 from common.queues import ALERTING_FINDING_ALERT_TOPIC, MCP_ACTION_DECIDED_TOPIC, WORKFLOW_MONITOR_COMPLETED_TOPIC
@@ -173,7 +173,7 @@ async def lifespan(app: FastAPI):
 # The pub/sub routes are @internal: only this service's Dapr sidecar (APP_API_TOKEN) may call them. It takes delegated
 # tokens only (no user's own token): nemesis_agents reads no other kind's table.
 authenticator = Authenticator(
-    lambda: psycopg.connect(agents_connection_str()), audience=AGENTS_AUDIENCE, kinds=(TokenKind.DELEGATED,)
+    lambda: pg_connect(agents_connection_str()), audience=AGENTS_AUDIENCE, kinds=(TokenKind.DELEGATED,)
 )
 
 app = FastAPI(lifespan=lifespan, dependencies=[Depends(authenticator), Depends(bind_caller)])
@@ -390,12 +390,13 @@ async def get_agents_metadata():
 async def get_llm_spend_data():
     """Get LiteLLM spend and token usage data."""
     try:
-        # LiteLLM's own database, as nemesis_agents: only the sums, through agents.spend_totals (database.py)
-        conn = await asyncpg.connect(litellm_connection_str())
+        # LiteLLM's own database, as nemesis_agents: only the sums, through nemesis.spend_totals
+        # (infra/postgres/litellm-database.sql.in). With RDS IAM authentication the URL names no password
+        conn = await asyncpg_connect(litellm_connection_str())
         try:
             result = await conn.fetchrow(
                 "SELECT total_spend, total_tokens, total_prompt_tokens, total_completion_tokens, total_requests "
-                "FROM agents.spend_totals()"
+                "FROM nemesis.spend_totals()"
             )
             if result is None:
                 raise RuntimeError("No spend data")

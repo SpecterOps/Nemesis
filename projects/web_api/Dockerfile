@@ -5,12 +5,10 @@ ARG PYTHON_BASE_PROD_IMAGE=nemesis-python-base-prod
 # Build tools and the locked dependency manifest (shared by dev and bundle)
 ########################
 FROM ${PYTHON_BASE_DEV_IMAGE} AS base
-# pytsk3 ships only as an sdist and builds its bundled Sleuth Kit with autotools
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     apt-get update && \
-    apt-get install -y --no-install-recommends \
-        libpq5 build-essential autoconf automake libtool pkg-config
+    apt-get install -y --no-install-recommends libpq5 build-essential
 WORKDIR /src/projects/web_api
 COPY projects/web_api/pyproject.toml projects/web_api/uv.lock ./
 
@@ -50,11 +48,9 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # Production
 ########################
 FROM ${PYTHON_BASE_PROD_IMAGE} AS prod
-# /mounted-containers: the default MOUNTED_CONTAINER_PATH is a named volume, which takes this directory's owner
 RUN apt-get update && \
     apt-get install -y --no-install-recommends libpq5 && \
-    rm -rf /var/lib/apt/lists/* && \
-    install -d -o nemesis -g nemesis /mounted-containers
+    rm -rf /var/lib/apt/lists/*
 COPY --from=bundle /venv /venv
 
 # uvicorn reads its settings from UVICORN_* (override any of them at run time)

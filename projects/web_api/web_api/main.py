@@ -1,16 +1,15 @@
 import asyncio
-import fcntl
+import hashlib
 import importlib.metadata
 import json
 import ntpath
 import os
 import re
-import shutil
 import time
 import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path as PathLib
 from typing import Annotated, Any, Literal
 from urllib.parse import urlencode, urlparse
@@ -43,7 +42,6 @@ from common.models import (
     DECOMPILATION_QUEUED_STALE_SECONDS,
     DECOMPILATION_RUNNING_STALE_SECONDS,
     BulkEnrichmentEvent,
-    CloudEvent,
     DecompileRequest,
     DecompilerTransform,
     DecompileStart,
@@ -74,22 +72,19 @@ from common.queues import (
     FILES_BULK_ENRICHMENT_TASK_TOPIC,
     FILES_NEW_FILE_TOPIC,
     FILES_PUBSUB,
-    WORKFLOW_MONITOR_COMPLETED_TOPIC,
-    WORKFLOW_MONITOR_PUBSUB,
 )
 from common.settings import StorageSettings, load_settings
 from common.storage import StorageS3, set_default_keyring
 from common.tracing import setup_tracing
 from common.workspaces import ASSISTANTS, CONNECTORS
 from dapr.aio.clients import DaprClient
-from dapr.ext.fastapi import DaprApp
 from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Path, Query, Request, UploadFile
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
-from web_api import image_preview
+from web_api import containers, image_preview, object_key_scope
 from web_api.auth import devseed, sso
 from web_api.auth import service as auth_service
 from web_api.auth.deps import authenticator, mcp_authenticator
@@ -98,16 +93,10 @@ from web_api.auth.routes import check_sso_at_startup, sso_config
 from web_api.auth.routes import router as auth_router
 from web_api.connectors.routes import connections_for
 from web_api.connectors.routes import router as connectors_router
-from web_api.container_monitor import get_monitor, remove_project_containers, start_monitor, stop_monitor
 from web_api.cross_site import CrossSiteRequestBlocker
 from web_api.db import get_db_pool, user_db, user_db_any_project
 from web_api.errors import ServiceError, add_service_error_handler
-from web_api.large_containers import (
-    ContainerExtractionError,
-    ContainerMetadataError,
-    LargeContainerProcessor,
-    normalize_container_path,
-)
+from web_api.file_browser_routes import TIMEOUT_DETAIL as FILE_BROWSER_TIMEOUT
 from web_api.mcp.expiry import periodic_expiry
 from web_api.mcp.routes import router as mcp_actions_router
 from web_api.mcp.server import create_mcp
@@ -133,7 +122,7 @@ from web_api.models.responses import (
 )
 from web_api.pdf_generator import generate_source_report_pdf
 from web_api.queue_monitor import WorkflowQueueMonitor
-from web_api.settings import Settings, UploadSettings, get_settings
+from web_api.settings import Settings, get_settings
 from web_api.storage_status import get_storage_status
 from web_api.workflow_stats import get_workflow_metrics
 
@@ -141,10 +130,7 @@ logger = get_logger(__name__)
 
 # Nemesis's release version (the repo's VERSION file, written into pyproject.toml by tools/version.py)
 VERSION = importlib.metadata.version("web_api")
-MOUNTED_CONTAINER_PATH = get_settings().mounted_container_path
 DAPR_PORT = get_settings().dapr_http_port
-# The one worker holding this file's lock runs the container monitor
-CONTAINER_MONITOR_LOCK = "/tmp/nemesis_container_monitor.lock"
 
 
 @asynccontextmanager
@@ -158,55 +144,11 @@ async def lifespan(app: FastAPI):
     await asyncio.to_thread(prepare_accounts)
     # In the background: an identity provider that answers slowly (or not at all) doesn't delay the start
     app.state.sso_check = asyncio.create_task(asyncio.to_thread(check_sso_at_startup))
-    lock_file, monitor_started = await start_container_monitor()
 
     # The MCP endpoint serves requests while its session manager runs (once per server: see web_api/mcp/server.py);
     # with write tools on, overdue MCP actions are ended on a timer (web_api/mcp/expiry.py)
     async with nemesis_mcp.run(), periodic_expiry(enabled=True):
         yield
-
-    # Shutdown
-    try:
-        if monitor_started:
-            await stop_monitor()
-            logger.info("Container monitor stopped successfully")
-        if lock_file:
-            lock_file.close()
-    except Exception as e:
-        logger.exception(f"Error stopping container monitor: {type(e).__name__}")
-        if lock_file:
-            try:
-                lock_file.close()
-            except OSError:
-                pass
-
-
-async def start_container_monitor():
-    """Start the container monitor in the one worker that gets its lock, unless the mounted folder is off (it is then
-    left alone). Returns (lock file, started): the lock file is held open (it carries the flock) until shutdown."""
-    if not mounted_containers_enabled():
-        logger.info("The mounted folder is off (ENABLE_MOUNTED_CONTAINERS=false): the container monitor isn't started")
-        return None, False
-    lock_file = None
-    try:
-        # Try to acquire exclusive lock for container monitoring
-        # This ensures only one worker process handles container monitoring
-        # At startup, before requests are served; held open (it carries the flock) until shutdown
-        lock_file = open(CONTAINER_MONITOR_LOCK, "w")  # noqa: ASYNC230, SIM115
-        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-
-        # If we got here, we acquired the lock - start the monitor
-        await start_monitor()
-        logger.info("Container monitor started successfully (acquired lock)")
-        return lock_file, True
-    except OSError:
-        # Lock is held by another process
-        logger.info("Container monitor already running in another worker")
-    except Exception as e:
-        logger.exception(f"Error starting container monitor: {type(e).__name__}")
-    if lock_file:
-        lock_file.close()
-    return None, False
 
 
 def prepare_accounts(attempts: int = 30) -> None:
@@ -327,12 +269,6 @@ set_default_keyring(object_keyring)
 storage = StorageS3(keyring=object_keyring)
 DOWNLOAD_SIZE_LIMIT_MB = 500
 
-# Initialize container processor
-container_processor = LargeContainerProcessor()
-
-# Initialize Dapr app for pub/sub
-dapr_app = DaprApp(app)
-
 LLM_DISABLED = "The LLM features are not enabled in this deployment (start Nemesis with --llm; Helm: llm.enabled)"
 
 
@@ -346,10 +282,6 @@ CONTAINER_UPLOAD_API_DISABLED = (
     "Container uploads to the API are not enabled in this deployment (ENABLE_CONTAINER_UPLOAD_API; Helm: "
     "webApi.env.enableContainerUploadApi)"
 )
-MOUNTED_CONTAINERS_DISABLED = (
-    "The mounted container folder is not enabled in this deployment (ENABLE_MOUNTED_CONTAINERS; Helm: "
-    "mountedContainers.enabled)"
-)
 CONTAINERS_DISABLED = (
     "Neither way to submit a container is enabled in this deployment (ENABLE_CONTAINER_UPLOAD_API, "
     "ENABLE_MOUNTED_CONTAINERS)"
@@ -362,7 +294,8 @@ def container_upload_api_enabled() -> bool:
 
 
 def mounted_containers_enabled() -> bool:
-    """Whether the containers dropped into the mounted folder are processed (ENABLE_MOUNTED_CONTAINERS)."""
+    """Whether this deployment runs the folder watcher (ENABLE_MOUNTED_CONTAINERS): containers dropped into the
+    mounted folder are imported. web-api only reports it (GET /system/features) and serves their status."""
     return get_settings().enable_mounted_containers
 
 
@@ -370,12 +303,6 @@ def require_container_upload_api() -> None:
     """Dependency of POST /containers: 404 while container uploads to the API are off."""
     if not container_upload_api_enabled():
         raise HTTPException(status_code=404, detail=CONTAINER_UPLOAD_API_DISABLED)
-
-
-def require_mounted_containers() -> None:
-    """Dependency of the container monitor's status: 404 while the mounted folder is off."""
-    if not mounted_containers_enabled():
-        raise HTTPException(status_code=404, detail=MOUNTED_CONTAINERS_DISABLED)
 
 
 def require_containers() -> None:
@@ -989,164 +916,148 @@ async def view_file_as_image(
 #######################################
 
 
+# The longest container path an import takes (file-enrichment's ImportRequest.path)
+MAX_CONTAINER_PATH_LENGTH = 4096
+_EXTRACTED_OUTCOMES = ("succeeded", "empty")
+
+
+def _sha256_of_upload(file: UploadFile) -> str:
+    """The spooled upload's SHA-256 (blocking; run in a thread): the archive worker checks the object against it."""
+    digest = hashlib.sha256()
+    file.file.seek(0)
+    while chunk := file.file.read(1024 * 1024):
+        digest.update(chunk)
+    file.file.seek(0)
+    return digest.hexdigest()
+
+
+def _upload_size(file: UploadFile) -> int:
+    if file.size is not None:
+        return file.size
+    file.file.seek(0, os.SEEK_END)
+    size = file.file.tell()
+    file.file.seek(0)
+    return size
+
+
+async def _import_exists(import_id: UUID) -> bool:
+    try:
+        return await asyncio.to_thread(containers.read_import, import_id) is not None
+    except Exception:
+        return True  # unknown: keep the staged upload (the import, if it started, deletes it)
+
+
 @app.post(
     "/containers",
     dependencies=[Depends(require(Permission.FILES_UPLOAD)), Depends(require_container_upload_api)],
     response_model=ContainerSubmissionResponse,
     tags=["files"],
     summary="Submit large container file for processing with optional filtering",
-    description="""...""",
+    description="""Submit an archive (ZIP, 7z, tar) or a disk image. Its files are extracted by the archive worker
+    and each is submitted for enrichment like an uploaded file, with the container's path, `!/`, then its path inside
+    the container as its path (`C:/collect.zip!/Users/bob/notes.txt`; without a path, the file name stands for it). The response comes once extraction has ended; the
+    files' enrichment goes on after it (GET /containers/{container_id}/status follows it). If the connection drops
+    after the upload was accepted, the extraction still runs to its end.
+
+    422: the container could not be read, or is no archive or disk image. 409: the project takes no new data. 503:
+    the import could not be started now (nothing was kept: send it again).""",
 )
 async def submit_container(
     file: Annotated[UploadFile, File(description="The container file to process")],
     metadata: Annotated[str, Form(description="JSON string containing file metadata with optional file_filters")],
 ) -> ContainerSubmissionResponse:
     try:
-        # Parse the metadata string into FileMetadata model
-        logger.debug("Container metadata received", metadata=metadata)
         metadata_dict = json.loads(metadata)
         if not isinstance(metadata_dict, dict):
             raise HTTPException(status_code=400, detail="Metadata must be a JSON object")
         file_metadata = FileMetadata(**metadata_dict)
-
-        # Normalize the path like upload_file does, so extracted files keep their directory
-        # (e.g. C:\Users\x\a.zip -> /C:/Users/x/a.zip) and match file_listings / file_linkings paths.
-        file_metadata.path = normalize_container_path(file_metadata.path)
+        # Normalized like upload_file (C:\Users\x\a.zip -> /C:/Users/x/a.zip): extracted files' paths start with it
+        # (/C:/Users/x/a.zip!/<member>, common.container_paths) and match file_listings / file_linkings paths
+        file_metadata.path = normalize_path(file_metadata.path)
         validate_file_metadata(file_metadata, upload_filename=file.filename)
-        await require_project(file_metadata.project_id, Permission.FILES_UPLOAD)
-
-        logger.info(
-            "Received container submission request",
-            content_type=file.content_type,
-            size=file.size,
-            has_filters=file_metadata.file_filters is not None,
-        )
-
-        # Log filter configuration if present
-        if file_metadata.file_filters:
-            logger.info(
-                "Container submission includes file filters",
-                pattern_type=file_metadata.file_filters.pattern_type,
-                include_count=len(file_metadata.file_filters.include) if file_metadata.file_filters.include else 0,
-                exclude_count=len(file_metadata.file_filters.exclude) if file_metadata.file_filters.exclude else 0,
+        if len(file_metadata.path) > MAX_CONTAINER_PATH_LENGTH:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Metadata field 'path' is too long for a container (maximum is {MAX_CONTAINER_PATH_LENGTH})",
             )
-
-        # Generate container ID
-        container_id = uuid.uuid4()
-
-        # Save uploaded file to temporary location
-        temp_dir = load_settings(UploadSettings).temp_container_path
-        os.makedirs(temp_dir, exist_ok=True)
-
-        # Never use the client-supplied filename in the temp path; the original name travels in the
-        # processing metadata (used for container type detection) instead.
-        temp_file_path = os.path.join(temp_dir, f"{container_id}.bin")
-
-        try:
-            # The copy is inside the try so a partially written temp file is removed on failure
-            await asyncio.to_thread(_copy_upload_to_path, file, temp_file_path)
-
-            # Prepare file metadata for processing
-            processing_metadata = file_metadata.model_dump()
-            processing_metadata["filename"] = file.filename
-            processing_metadata["content_type"] = file.content_type
-            processing_metadata["size"] = file.size
-
-            # Process the container from file path (zip/disk-image reads and DB work run on threads, uploads on the loop)
-            result = await container_processor.process_container_from_path(
-                container_id, PathLib(temp_file_path), processing_metadata
-            )
-
-            logger.info(
-                "Container extraction + file submission completed",
-                container_id=container_id,
-                success=result.get("success", True),
-            )
-
-            # Older processors didn't report success; treat a missing key as success
-            success = result.get("success", True)
-            error_message = result.get("error_message")
-            if success:
-                message = "Files extracted from container and processing initiated"
-            else:
-                message = f"Container extraction failed or was partial: {error_message or 'unknown error'}"
-
-            response = ContainerSubmissionResponse(
-                container_id=container_id,
-                message=message,
-                estimated_files=result["estimated_files"],
-                estimated_size=result["estimated_size"],
-                success=success,
-                error_message=error_message,
-            )
-
-            # Add filter configuration to response if filters were used
-            if file_metadata.file_filters:
-                filter_config = {
-                    "pattern_type": file_metadata.file_filters.pattern_type,
-                    "include_patterns": file_metadata.file_filters.include or [],
-                    "exclude_patterns": file_metadata.file_filters.exclude or [],
-                    "filters_enabled": True,
-                }
-                response.filter_config = filter_config
-
-            return response
-
-        finally:
-            # Extraction is finished (or failed): the in-memory progress is only read while extracting
-            container_processor.progress_tracker.cleanup(container_id)
-
-            # Clean up temporary file
-            try:
-                os.unlink(temp_file_path)
-            except FileNotFoundError:
-                pass
-            except Exception as cleanup_error:
-                logger.warning(f"Error cleaning up a temporary container file: {type(cleanup_error).__name__}")
-
+        project_id = file_metadata.project_id
+        await require_project(project_id, Permission.FILES_UPLOAD)
     except HTTPException:
         raise
     except ValidationError as e:
-        logger.exception("Validation error in container metadata", error_count=e.error_count())
+        log_rejected_validation(e, where="metadata")
         raise HTTPException(status_code=400, detail=e.errors(include_url=False, include_context=False)) from e
     except json.JSONDecodeError as e:
         raise HTTPException(status_code=400, detail=f"Metadata is not valid JSON: {e}") from e
-    except ContainerMetadataError as e:
-        logger.warning("Invalid container metadata", error=type(e).__name__)
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    except ContainerExtractionError as e:
-        logger.warning("Container could not be extracted", error=type(e).__name__)
-        raise HTTPException(status_code=422, detail=f"Container could not be extracted: {e}") from e
+
+    original_filename = file.filename or PathLib(file_metadata.path.replace("\\", "/")).name or "container"
+    # Extracted files' paths start with the container's: without one, its name stands for it
+    container_path = file_metadata.path if file_metadata.path.strip("/") else original_filename[:MAX_FILENAME_LENGTH]
+    size = await asyncio.to_thread(_upload_size, file)
+    sha256 = await asyncio.to_thread(_sha256_of_upload, file)
+    # Streamed from the spooled upload; a failed upload leaves no object (the store aborts its multipart upload)
+    try:
+        object_id = await storage.upload_uploadfile(file, project_id=project_id)
+    except ProjectClosedError as e:
+        raise HTTPException(status_code=409, detail="The project takes no new data") from e
     except Exception as e:
-        logger.exception(message="Error processing container submission")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.exception("The uploaded container could not be written to the object store")
+        raise HTTPException(status_code=503, detail=STORAGE_UNAVAILABLE) from e
 
+    import_id = uuid.uuid4()
+    body = {
+        "import_id": str(import_id),
+        "kind": "upload",
+        "project_id": str(project_id),
+        "agent_id": file_metadata.agent_id,
+        "source": file_metadata.source,
+        "timestamp": file_metadata.timestamp.isoformat() if file_metadata.timestamp else None,
+        "path": container_path,
+        "original_filename": original_filename[:MAX_FILENAME_LENGTH],
+        "original_size": size,
+        "object_id": str(object_id),
+        "file_filters": file_metadata.file_filters.model_dump(mode="json") if file_metadata.file_filters else None,
+        "archive_sha256": sha256,
+    }
+    try:
+        await containers.submit_import(body)
+    except BaseException as e:
+        # Not started (or cancelled while asking): the staged upload is deleted unless the import exists after all
+        if not await _import_exists(import_id):
+            await _delete_orphaned_object(object_id, project_id)
+        if isinstance(e, containers.ImportRefused):
+            raise HTTPException(status_code=e.status, detail=e.detail) from None
+        if isinstance(e, containers.ImportNotStarted):
+            raise HTTPException(status_code=503, detail="The container could not be submitted now; try again") from None
+        raise
+    logger.info("Container import started", container_id=import_id, has_filters=file_metadata.file_filters is not None)
 
-def _copy_upload_to_path(file: UploadFile, dest_path: str) -> None:
-    """Copy an uploaded file's spooled contents to dest_path (blocking; run in a thread)."""
-    file.file.seek(0)
-    with open(dest_path, "wb") as temp_file:
-        shutil.copyfileobj(file.file, temp_file, length=1024 * 1024)
-
-
-# In-memory container progress lives per worker. Entries are removed when extraction finishes, when a
-# status poll sees the container is no longer extracting, and as a last resort once they are this old.
-CONTAINER_PROGRESS_MAX_AGE = timedelta(days=7)
-
-
-def _evict_stale_container_progress(max_age: timedelta = CONTAINER_PROGRESS_MAX_AGE) -> int:
-    """Drop in-memory progress entries older than max_age. Returns the number evicted."""
-    tracker = container_processor.progress_tracker
-    entries: dict[UUID, dict[str, Any]] = getattr(tracker, "_progress", {})
-    cutoff = datetime.now(UTC) - max_age
-    stale = [
-        cid
-        for cid, progress in list(entries.items())
-        if isinstance(progress.get("started_at"), datetime) and progress["started_at"] < cutoff
-    ]
-    for cid in stale:
-        tracker.cleanup(cid)
-    return len(stale)
+    row = await containers.wait_for_extraction(import_id)
+    if row is None:
+        raise HTTPException(status_code=409, detail="The project takes no new data")
+    if row.outcome in ("unreadable", "not_archive"):
+        raise HTTPException(status_code=422, detail=f"Container could not be extracted: {row.error_message}")
+    success = row.outcome in _EXTRACTED_OUTCOMES
+    if success:
+        message = "Files extracted from container and processing initiated"
+    else:
+        message = f"Container extraction failed or was partial: {row.error_message or 'unknown error'}"
+    response = ContainerSubmissionResponse(
+        container_id=import_id,
+        message=message,
+        estimated_files=row.total_files_extracted,
+        estimated_size=row.total_bytes_extracted,
+        success=success,
+        error_message=row.error_message,
+    )
+    if file_metadata.file_filters:
+        response.filter_config = {
+            "pattern_type": file_metadata.file_filters.pattern_type,
+            "include_patterns": file_metadata.file_filters.include or [],
+            "exclude_patterns": file_metadata.file_filters.exclude or [],
+            "filters_enabled": True,
+        }
+    return response
 
 
 @app.get(
@@ -1161,55 +1072,37 @@ def _evict_stale_container_progress(max_age: timedelta = CONTAINER_PROGRESS_MAX_
 async def get_container_status(
     container_id: UUID = Path(..., description="Unique identifier of the container"),
 ) -> ContainerStatusResponse:
+    await require_container(container_id)
     try:
-        await require_container(container_id)
-        # Check database first (source of truth)
-        db_status = await asyncio.to_thread(container_processor.get_container_status, container_id)
-        if not db_status:
-            raise HTTPException(status_code=404, detail="Container not found")
-
-        # Calculate progress percentages
-        progress_percent_files = None
-        progress_percent_bytes = None
-
-        if db_status["workflows_total"] > 0:
-            completed_workflows = db_status["workflows_completed"] + db_status["workflows_failed"]
-            progress_percent_files = round((completed_workflows / db_status["workflows_total"]) * 100, 2)
-
-        if db_status["total_bytes_extracted"] > 0:
-            progress_percent_bytes = round(
-                (db_status["total_bytes_processed"] / db_status["total_bytes_extracted"]) * 100, 2
-            )
-
-        # Get current_file from in-memory tracking if container is still extracting
-        current_file = None
-        if db_status["status"] in ["processing", "extracting"]:
-            progress = container_processor.get_container_progress(container_id)
-            if progress and "error" not in progress:
-                current_file = progress.get("current_file")
-        else:
-            # Finished/failed containers no longer need this worker's in-memory progress
-            container_processor.progress_tracker.cleanup(container_id)
-        _evict_stale_container_progress()
-
-        return ContainerStatusResponse(
-            container_id=container_id,
-            status=db_status["status"],
-            progress_percent_files=progress_percent_files,
-            progress_percent_bytes=progress_percent_bytes,
-            processed_files=db_status["workflows_completed"] + db_status["workflows_failed"],
-            total_files=db_status["workflows_total"],
-            processed_bytes=db_status["total_bytes_processed"],
-            total_bytes=db_status["total_bytes_extracted"],
-            current_file=current_file,
-            started_at=db_status["processing_started_at"],
-        )
-
-    except HTTPException:
-        raise
+        db_status = await asyncio.to_thread(containers.container_status, container_id)
     except Exception as e:
         logger.exception(message="Error getting container status")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        raise HTTPException(status_code=500, detail="The container's status could not be read") from e
+    if not db_status:
+        raise HTTPException(status_code=404, detail="Container not found")
+
+    progress_percent_files = None
+    progress_percent_bytes = None
+    if db_status["workflows_total"] > 0:
+        completed_workflows = db_status["workflows_completed"] + db_status["workflows_failed"]
+        progress_percent_files = round((completed_workflows / db_status["workflows_total"]) * 100, 2)
+    if db_status["total_bytes_extracted"] > 0:
+        progress_percent_bytes = round(
+            (db_status["total_bytes_processed"] / db_status["total_bytes_extracted"]) * 100, 2
+        )
+    started = db_status["processing_started_at"]
+    return ContainerStatusResponse(
+        container_id=container_id,
+        status=db_status["status"],
+        progress_percent_files=progress_percent_files,
+        progress_percent_bytes=progress_percent_bytes,
+        processed_files=db_status["workflows_completed"] + db_status["workflows_failed"],
+        total_files=db_status["workflows_total"],
+        processed_bytes=db_status["total_bytes_processed"],
+        total_bytes=db_status["total_bytes_extracted"],
+        started_at=started.isoformat() if started else None,
+        error=db_status["error_message"],
+    )
 
 
 #######################################
@@ -1818,7 +1711,8 @@ async def forward_dpapi_credential(request: DpapiCredentialRequest) -> Any:
         has_user_sid = hasattr(request, "user_sid")
         logger.info("Forwarding DPAPI credential request", credential_type=request.type, has_user_sid=has_user_sid)
 
-        response = await _dapr_request("POST", url, json_body=request.model_dump(), timeout=30)
+        # mode="json": the project_id is a UUID
+        response = await _dapr_request("POST", url, json_body=request.model_dump(mode="json"), timeout=30)
 
         # Handle various response status codes
         if response.status_code == 400:
@@ -2014,7 +1908,7 @@ async def report_storage_at_startup() -> bool:
     except Exception as e:
         logger.exception(
             "The external object store isn't usable: check S3_ENDPOINT, S3_BUCKET (it must already exist), S3_REGION, "
-            "S3_ACCESS_KEY/S3_SECRET_KEY and EGRESS_PROXY_STORAGE_ALLOW",
+            "S3_ACCESS_KEY/S3_SECRET_KEY (or with S3_AUTH=iam the pod's IAM role) and EGRESS_PROXY_STORAGE_ALLOW",
             endpoint=settings.s3_endpoint,
             bucket=settings.s3_bucket,
             error=str(e) or type(e).__name__,
@@ -2917,25 +2811,6 @@ async def get_features():
     }
 
 
-@app.get(
-    "/system/container-monitor/status",
-    dependencies=[Depends(require(Permission.SYSTEM_READ)), Depends(require_mounted_containers)],
-    tags=["system"],
-    summary="Container monitor status",
-    description="Get the status of the container file monitor",
-)
-@any_project
-async def get_container_monitor_status():
-    """Get container monitor status information"""
-    try:
-        monitor = get_monitor()
-        status = monitor.get_status()
-        return status
-    except Exception as e:
-        logger.exception(f"Error getting container monitor status: {type(e).__name__}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
-
-
 async def submit_file(file_data: FileModel) -> uuid.UUID:
     """
     Internal function to handle metadata submission.
@@ -2979,10 +2854,22 @@ class ObjectKeyRequest(BaseModel):
 
 @app.post(f"/{KEY_SERVICE_METHOD}", include_in_schema=False)
 @internal
-async def get_object_key(request: ObjectKeyRequest) -> dict[str, Any]:
+async def get_object_key(request: ObjectKeyRequest, http_request: Request) -> dict[str, Any]:
     """A project's object key, for the services that store or read its objects (common/object_keys.py DaprKeyring;
     each service's Dapr configuration lets it call only this route on web-api). 404: the project doesn't exist or has
-    no key (never stored an object, or its key was destroyed with its data); 409: it takes no new data (write)."""
+    no key (never stored an object, or its key was destroyed with its data), or the caller may not have it now
+    (web_api/object_key_scope.py: a service that parses hostile files gets a project's key only while it has work for
+    the project; a request that names no calling app gets none); 409: it takes no new data (write).
+
+    Reachable only through web-api's own sidecar (@internal), which sets the calling app's ID from its mTLS
+    certificate."""
+    caller_app = http_request.headers.get(object_key_scope.CALLER_HEADER)
+    allowed = await asyncio.to_thread(
+        object_key_scope.may_have_key, caller_app, request.project_id, lambda: get_db_pool().connection()
+    )
+    if not allowed:
+        logger.info("Refused an object key to a caller without work in the project", caller_app=caller_app)
+        raise HTTPException(status_code=404, detail="No object key")
     try:
         key = await asyncio.to_thread(object_keyring.lookup, request.project_id, request.write)
     except NoObjectKeyError as e:
@@ -3000,61 +2887,8 @@ def _project_state(project_id: UUID) -> str | None:
     return None if row is None else row[0]
 
 
-async def _remove_project_containers(project_id: UUID) -> bool:
-    return await asyncio.to_thread(remove_project_containers, project_id)
-
-
-# Housekeeping's expunge: web-api's scratch files and the project's processed containers (/mounted-containers)
-app.include_router(
-    expunge_router(
-        lambda project_id: asyncio.to_thread(_project_state, project_id), remove_other=_remove_project_containers
-    )
-)
-
-
-@dapr_app.subscribe(pubsub=WORKFLOW_MONITOR_PUBSUB, topic=WORKFLOW_MONITOR_COMPLETED_TOPIC)
-@internal
-async def process_workflow_completion(event: CloudEvent):
-    """Handler for workflow completion events to update container processing progress"""
-    try:
-        data = event.data
-        object_id = data.get("object_id")
-        originating_container_id = data.get("originating_container_id")
-        completed = data.get("completed", False)
-        file_size = data.get("file_size", 0)
-
-        logger.debug(
-            f"workflow-completed event received, object_id={object_id}, originating_container_id={originating_container_id}, completed={completed}"
-        )
-
-        if not object_id or not originating_container_id:
-            logger.warning("Workflow completion event missing required fields", object_id=object_id)
-            return
-        originating_container_id = as_uuid(originating_container_id)
-
-        # Update container processing progress
-        all_complete = await asyncio.to_thread(
-            container_processor.update_container_workflow_progress,
-            originating_container_id,
-            file_size=file_size,
-            increment_completed=completed,
-            increment_failed=not completed,
-        )
-
-        if all_complete:
-            # Clean up in-memory progress tracking
-            container_processor.progress_tracker.cleanup(originating_container_id)
-
-            logger.info(
-                "Container processing completed", container_id=originating_container_id, final_object_id=object_id
-            )
-
-        # The completion event may land on a worker that never tracked this container; bound what
-        # other workers keep around.
-        _evict_stale_container_progress()
-
-    except Exception:
-        logger.exception(message="Error processing workflow completion event", cloud_event=event)
+# Housekeeping's expunge: web-api's scratch files
+app.include_router(expunge_router(lambda project_id: asyncio.to_thread(_project_state, project_id)))
 
 
 #######################################
@@ -3093,6 +2927,7 @@ async def list_sources(
     "/file-browser/sources",
     dependencies=[Depends(require(Permission.FILES_LIST))],
     tags=["file-browser"],
+    responses={504: {"model": ErrorResponse, "description": "A query ran longer than 30 seconds and was cancelled"}},
     summary="List file listing sources",
     description="Each project's sources in file_listings with their total and per-status listing counts.",
 )
@@ -3101,6 +2936,8 @@ async def file_browser_sources():
         from web_api.file_browser_routes import list_sources
 
         return await asyncio.to_thread(list_sources, user_db())
+    except psycopg.errors.QueryCanceled as e:
+        raise ServiceError(504, FILE_BROWSER_TIMEOUT, str(e)) from e
     except Exception as e:
         logger.exception(message="Error listing file browser sources")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -3110,8 +2947,13 @@ async def file_browser_sources():
     "/file-browser/children",
     dependencies=[Depends(require(Permission.FILES_LIST))],
     tags=["file-browser"],
+    responses={504: {"model": ErrorResponse, "description": "A query ran longer than 30 seconds and was cancelled"}},
     summary="List one folder level of a source's file listings",
-    description="Immediate sub-folders (first page only) and a keyset-paged list of files directly in `path`.",
+    description="Immediate sub-folders (first page only) and a keyset-paged list of files directly in `path`. "
+    "Files extracted from a container have its path, `!/`, then their path inside it, so a container's contents are "
+    "the folder `<container path>!`: a stored archive's file row gives it as `contents_path` (the folder is then not "
+    "listed beside it), and an unstored one (an uploaded or mounted container) is a folder with `container: true`. "
+    "`containers` lists the containers `path` is inside, outermost first.",
 )
 async def file_browser_children(
     project_id: UUID = Query(..., description="Id of the project the source belongs to"),
@@ -3125,6 +2967,8 @@ async def file_browser_children(
         from web_api.file_browser_routes import list_children
 
         return await asyncio.to_thread(list_children, user_db(), project_id, source, path, cursor, limit, search)
+    except psycopg.errors.QueryCanceled as e:
+        raise ServiceError(504, FILE_BROWSER_TIMEOUT, str(e)) from e
     except Exception as e:
         logger.exception(message="Error listing file browser folder")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -3134,6 +2978,7 @@ async def file_browser_children(
     "/file-browser/collection",
     dependencies=[Depends(require(Permission.FILES_LIST))],
     tags=["file-browser"],
+    responses={504: {"model": ErrorResponse, "description": "A query ran longer than 30 seconds and was cancelled"}},
     summary="List paths that still need collection",
     description="Paged list of a source's needs_to_be_collected paths with the linkings that require them.",
 )
@@ -3148,6 +2993,8 @@ async def file_browser_collection(
         from web_api.file_browser_routes import list_collection_paths
 
         return await asyncio.to_thread(list_collection_paths, user_db(), project_id, source, offset, limit, search)
+    except psycopg.errors.QueryCanceled as e:
+        raise ServiceError(504, FILE_BROWSER_TIMEOUT, str(e)) from e
     except Exception as e:
         logger.exception(message="Error listing collection paths")
         raise HTTPException(status_code=500, detail=str(e)) from e

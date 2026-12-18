@@ -314,3 +314,62 @@ func TestLoad_StorageRegionAndProxy(t *testing.T) {
 		t.Fatalf("from the environment: region %q proxy %q", cfg.S3Region, cfg.S3ProxyURL)
 	}
 }
+
+func TestLoad_S3Auth(t *testing.T) {
+	tests := []struct{ env, want string }{
+		{"", S3AuthStatic},
+		{"static", S3AuthStatic},
+		{"iam", S3AuthIAM},
+		{"bogus", "bogus"}, // kept as given: Validate refuses it
+	}
+	for _, tt := range tests {
+		t.Setenv("S3_AUTH", tt.env)
+		if got := Load().S3Auth; got != tt.want {
+			t.Errorf("S3_AUTH=%q: S3Auth = %q, want %q", tt.env, got, tt.want)
+		}
+	}
+	t.Setenv("AWS_WEB_IDENTITY_TOKEN_FILE", "/var/run/secrets/eks.amazonaws.com/serviceaccount/token")
+	t.Setenv("AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/titus")
+	t.Setenv("AWS_REGION", "eu-west-1")
+	cfg := Load()
+	if cfg.AWSWebIdentityTokenFile != "/var/run/secrets/eks.amazonaws.com/serviceaccount/token" ||
+		cfg.AWSRoleARN != "arn:aws:iam::123456789012:role/titus" || cfg.AWSRegion != "eu-west-1" {
+		t.Errorf("web identity settings = %q %q %q", cfg.AWSWebIdentityTokenFile, cfg.AWSRoleARN, cfg.AWSRegion)
+	}
+}
+
+func TestValidate_S3Auth(t *testing.T) {
+	static := Config{S3Auth: S3AuthStatic, S3AccessKey: "access", S3SecretKey: "secret"}
+	iam := Config{S3Auth: S3AuthIAM, AWSWebIdentityTokenFile: "/token", AWSRoleARN: "arn:aws:iam::1:role/r", AWSRegion: "us-east-1"}
+	with := func(c Config, edit func(*Config)) Config { edit(&c); return c }
+	tests := []struct {
+		name    string
+		cfg     Config
+		wantErr string // empty: valid
+	}{
+		{"static", static, ""},
+		{"static without access key", with(static, func(c *Config) { c.S3AccessKey = "" }), "S3_ACCESS_KEY"},
+		{"static without secret key", with(static, func(c *Config) { c.S3SecretKey = "" }), "S3_SECRET_KEY"},
+		{"static without keys", with(static, func(c *Config) { c.S3AccessKey, c.S3SecretKey = "", "" }), "S3_ACCESS_KEY"},
+		{"iam without keys", iam, ""},
+		{"iam without token file", with(iam, func(c *Config) { c.AWSWebIdentityTokenFile = "" }), "AWS_WEB_IDENTITY_TOKEN_FILE"},
+		{"iam without role", with(iam, func(c *Config) { c.AWSRoleARN = "" }), "AWS_ROLE_ARN"},
+		{"iam without region", with(iam, func(c *Config) { c.AWSRegion = "" }), "AWS_REGION"},
+		{"invalid", with(static, func(c *Config) { c.S3Auth = "irsa" }), "S3_AUTH"},
+		{"case matters", with(iam, func(c *Config) { c.S3Auth = "IAM" }), "S3_AUTH"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.cfg.Validate()
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("err = %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("err = %v, want one naming %s", err, tt.wantErr)
+			}
+		})
+	}
+}

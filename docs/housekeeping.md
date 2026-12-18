@@ -39,7 +39,7 @@ Housekeeping deletes a claimed project in steps, one project at a time (a databa
 | `rows` | The project's rows are deleted from every table that holds project data. |
 | `objects` | Everything under the project's prefix in the object store is deleted, until two listings a minute apart find nothing. |
 | `key` | The project's object key is destroyed (below). |
-| `scratch` | Each service deletes the project's temporary files (`/tmp/nemesis/<project id>/`), and web-api the project's processed containers in the mounted-containers folder. titus-scanner and dotnet-service delete a job's files when it ends and all of theirs when they start. |
+| `scratch` | Each service deletes the project's temporary files (`/tmp/nemesis/<project id>/`), and folder-watcher the project's processed containers and claims in the mounted-containers folder. titus-scanner and dotnet-service delete a job's files when it ends and all of theirs when they start. |
 | `verify` | Every table and every other store (objects, workflow state, queues, scratch files) is checked for anything of the project. |
 
 Every step can be run again safely. A step that can't finish stops the run, and the next run resumes at that step; `project_expunge_runs` keeps the step reached, the number of attempts and, for a failed run, only the kind of error. A stage is recorded as finished (`verified_at`) only when the last step finds nothing of the project anywhere. An expunge that has failed 12 runs, or is a day past due (whether or not it has started), is logged as an error with the project's id and shown to holders of `system:Read` in a banner in the web interface (`GET /api/system/project-expunges`). No alert is sent out.
@@ -67,6 +67,17 @@ Each project's files are encrypted in the object store with the project's own 25
 - **Every message names its project.** Each pub/sub message carries `project_id`, so a project's queued messages can be told apart and removed; a test fails when a message type doesn't. Dead-lettered messages are dropped after 7 days in any case.
 - **Every store is declared.** The data registry also lists the stores outside the tables (objects, workflow state, queues, scratch files), and a test fails when housekeeping can't check one of them.
 
+## Knowing that cleanup runs
+
+Retention and project deletion happen only while cleanup keeps running, so its health is recorded and checked:
+
+- **One run at a time.** Each run takes a database lock first. With several housekeeping replicas, or during a rolling update, only one runs; a scheduled run that finds another in progress skips its turn, and a full wipe waits for it. The lock is a session advisory lock, so on Kubernetes housekeeping connects to PostgreSQL directly, not through PgBouncer's transaction pooling.
+- **Every run is recorded.** The table `housekeeping_status` holds when the last run started, succeeded and failed (with the kind of error, never its message). Housekeeping creates the row when it starts, so a cleanup that never succeeds is noticed too.
+- **Stale after three intervals.** Cleanup counts as stalled once its last success is older than three of `CLEANUP_SCHEDULE`'s longest intervals plus an hour: 75 minutes on the default schedule. Each replica works this out from its own schedule; the alert uses the largest. An hour of slack lets a run that deletes a large project finish.
+- **Where it shows.** `GET /cleanup-status` and the `/metrics` gauges `nemesis_housekeeping_cleanup_age_seconds` and `nemesis_housekeeping_cleanup_stale_after_seconds` report it. With monitoring on, Prometheus raises `NemesisCleanupStalled`, or `NemesisCleanupStatusMissing` when housekeeping can't be scraped or can't read its status (`infra/prometheus/alerts.yml`; connect an Alertmanager to be notified). `k8s/scripts/verify.sh` fails on a stalled cleanup.
+
+A project whose own deletion keeps failing, or is a day late, is reported separately (to holders of `system:Read` in the web interface).
+
 ## Configuration
 
 - `CLEANUP_SCHEDULE`: Cron expression for the cleanup schedule (default: `*/5 * * * *`, every five minutes)
@@ -80,6 +91,8 @@ Each project's files are encrypted in the object store with the project's own 25
 
 - `GET /healthz`: Health check endpoint for Docker healthcheck
 - `GET /`: Service information
+- `GET /cleanup-status`: Whether cleanup runs on schedule (see [Knowing that cleanup runs](#knowing-that-cleanup-runs)); 503 when the status can't be read
+- `GET /metrics`: Prometheus metrics, the cleanup's freshness among them
 - `POST /trigger-cleanup`: Run the cleanup now. Internal: only housekeeping's own Dapr sidecar may call it (its app token, `HOUSEKEEPING_APP_API_TOKEN`), and the sidecar admits only web-api, which requires `system:Reset`. `{"all": true}` deletes the data of every project (the reset under **Settings > Data**, `POST /api/system/cleanup`).
 
 Through web-api:

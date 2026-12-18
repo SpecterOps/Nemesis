@@ -134,6 +134,50 @@ services:
         - { path: ./projects/file_enrichment/Dockerfile, action: rebuild }
         - { path: ./infra/docker/python_base/dev.Dockerfile, action: rebuild }
 
+  archive-worker:
+    image: !reset null
+    build:
+      context: .
+      dockerfile: ./projects/archive_worker/Dockerfile
+      target: dev
+      additional_contexts: *python-base-contexts
+    environment:
+      - LOG_LEVEL=${LOG_LEVEL:?LOG_LEVEL must be set}
+    # Read-only like its root filesystem: the worker only reads its code
+    volumes:
+      - ./libs/:/src/libs/:ro
+      - ./projects/archive_worker/archive_worker:/src/projects/archive_worker/archive_worker:ro
+      # Shadow libs .venv directories to prevent file watcher from scanning them
+      - /src/libs/common/.venv
+    develop:
+      watch:
+        - { path: ./projects/archive_worker/pyproject.toml, action: rebuild }
+        - { path: ./projects/archive_worker/uv.lock, action: rebuild }
+        - { path: ./projects/archive_worker/Dockerfile, action: rebuild }
+        - { path: ./infra/docker/python_base/dev.Dockerfile, action: rebuild }
+
+  folder-watcher:
+    image: !reset null
+    build:
+      context: .
+      dockerfile: ./projects/folder_watcher/Dockerfile
+      target: dev
+      additional_contexts: *python-base-contexts
+    environment:
+      - LOG_LEVEL=${LOG_LEVEL:?LOG_LEVEL must be set}
+    # Read-only like its root filesystem: the watcher only reads its code
+    volumes:
+      - ./libs/:/src/libs/:ro
+      - ./projects/folder_watcher/folder_watcher:/src/projects/folder_watcher/folder_watcher:ro
+      # Shadow libs .venv directories to prevent file watcher from scanning them
+      - /src/libs/common/.venv
+    develop:
+      watch:
+        - { path: ./projects/folder_watcher/pyproject.toml, action: rebuild }
+        - { path: ./projects/folder_watcher/uv.lock, action: rebuild }
+        - { path: ./projects/folder_watcher/Dockerfile, action: rebuild }
+        - { path: ./infra/docker/python_base/dev.Dockerfile, action: rebuild }
+
   frontend:
     image: !reset null
     build:
@@ -278,6 +322,14 @@ services:
   file-enrichment-dapr:
     depends_on:
       file-enrichment: { condition: service_started, restart: true }
+
+  archive-worker-dapr:
+    depends_on:
+      archive-worker: { condition: service_started, restart: true }
+
+  folder-watcher-dapr:
+    depends_on:
+      folder-watcher: { condition: service_started, restart: true }
 
   alerting-dapr:
     depends_on:

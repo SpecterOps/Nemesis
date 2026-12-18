@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, BeforeValidator, Field, field_serializer, field_validator
+from pydantic import BaseModel, BeforeValidator, Field, field_serializer, model_validator
 
 logger = logging.getLogger(__name__)
 
@@ -60,13 +60,20 @@ def ensure_utc_datetime(value) -> datetime:
 UTCDatetime = Annotated[datetime, BeforeValidator(ensure_utc_datetime)]
 
 
+# Bounds on an import's file filters: each pattern is tried against every member's path
+MAX_FILTER_PATTERNS = 256
+MAX_FILTER_PATTERN_CHARS = 1024
+
+FilterPattern = Annotated[str, Field(min_length=1, max_length=MAX_FILTER_PATTERN_CHARS)]
+
+
 class FileFilters(BaseModel):
     """File filtering configuration for container extraction"""
 
-    include: list[str] | None = Field(
+    include: Annotated[list[FilterPattern], Field(max_length=MAX_FILTER_PATTERNS)] | None = Field(
         default=None, description="Patterns for files to include. If empty/None, all files are included by default."
     )
-    exclude: list[str] | None = Field(
+    exclude: Annotated[list[FilterPattern], Field(max_length=MAX_FILTER_PATTERNS)] | None = Field(
         default=None, description="Patterns for files to exclude. Takes precedence over include patterns."
     )
     pattern_type: Literal["glob", "regex"] = Field(
@@ -74,25 +81,19 @@ class FileFilters(BaseModel):
         description="Type of patterns to use: 'glob' for shell-style wildcards, 'regex' for regular expressions",
     )
 
-    @field_validator("include", "exclude")
-    @classmethod
-    def validate_patterns(cls, v, info):
-        """Validate that patterns can be compiled if regex type"""
-        if v is None:
-            return v
-
-        # Access other field values through info.data
-        pattern_type = info.data.get("pattern_type", "glob")
-
-        if pattern_type == "regex":
-            # Validate that all regex patterns compile
-            for pattern in v:
+    @model_validator(mode="after")
+    def _regex_patterns_compile(self) -> "FileFilters":
+        """Regex patterns must compile. Checked on the whole model: a field validator of include/exclude runs before
+        pattern_type (declared after them) is parsed, so it never saw "regex"."""
+        if self.pattern_type != "regex":
+            return self
+        for field in ("include", "exclude"):
+            for i, pattern in enumerate(getattr(self, field) or []):
                 try:
                     re.compile(pattern, re.IGNORECASE)
                 except re.error as e:
-                    raise ValueError(f"Invalid regex pattern '{pattern}': {e}") from e
-
-        return v
+                    raise ValueError(f"{field}[{i}] is not a valid regular expression: {e}") from e
+        return self
 
 
 # Column sizes shared by the upload models and other writers (see infra/postgres/01-schema.sql)

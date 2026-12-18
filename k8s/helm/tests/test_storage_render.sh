@@ -69,7 +69,7 @@ def env(objs, workload):
 
 
 S3_CLIENTS = ["web-api", "file-enrichment", "document-conversion", "titus-scanner", "dotnet-service",
-              "decompiler-service", "housekeeping", "agents"]
+              "decompiler-service", "housekeeping", "agents", "archive-worker"]
 
 def proxy_ingress(objs):
     policy = find(objs, "NetworkPolicy", "allow-egress-proxy")
@@ -110,7 +110,7 @@ check("bundled: prometheus scrapes SeaweedFS", "seaweedfs:9324" in str(find(bund
 # Each service's own identity: its keys in its environment, derived as the entrypoint (and the start scripts) do
 IDENTITY = {"web-api": "web-api", "file-enrichment": "file-enrichment", "document-conversion": "document-conversion",
             "titus-scanner": "titus", "dotnet-service": "dotnet", "decompiler-service": "decompiler",
-            "housekeeping": "housekeeping", "agents": "agents"}
+            "housekeeping": "housekeeping", "agents": "agents", "archive-worker": "archive-worker"}
 keys = find(bundled, "Secret", "nemesis-secrets")["stringData"]
 master = keys["S3_SECRET_KEY"]
 for app, identity in IDENTITY.items():
@@ -175,8 +175,9 @@ check("lan: Loki keeps its logs on its own volume", "object_store: filesystem" i
 
 # --- AWS (https, default port) and explicit destinations ---
 aws = env(docs("aws.yaml"), "egress-proxy")
-check("aws: https without a port allows 443 on the endpoint's host",
-      (aws["EGRESS_PROXY_STORAGE_ALLOW"], aws["EGRESS_PROXY_STORAGE_PORTS"]) == ("s3.us-east-1.amazonaws.com", "443"))
+check("aws: https without a port allows 443 on the endpoint's host and the bucket's virtual host",
+      (aws["EGRESS_PROXY_STORAGE_ALLOW"], aws["EGRESS_PROXY_STORAGE_PORTS"])
+      == ("s3.us-east-1.amazonaws.com,files.s3.us-east-1.amazonaws.com", "443"))
 custom = env(docs("custom.yaml"), "egress-proxy")
 check("custom: egressProxy.allow.storage and storagePorts win",
       (custom["EGRESS_PROXY_STORAGE_ALLOW"], custom["EGRESS_PROXY_STORAGE_PORTS"]) == ("minio1.corp.example,minio2.corp.example", "9000,9001"))

@@ -95,7 +95,8 @@ def test_storage_uses_the_settings(monkeypatch):
     assert store.bucket_name == "nemesis-files"
     assert created["host"] == "minio.corp.example:9443" and created["secure"] is True
     assert created["region"] == "eu-west-1"
-    assert (created["access_key"], created["secret_key"]) == ("nemesis-web-api", "s3cret")
+    creds = created["credentials"].retrieve()
+    assert (creds.access_key, creds.secret_key, creds.session_token) == ("nemesis-web-api", "s3cret", None)
     assert storage_module.StorageS3(bucket_name="other").bucket_name == "other"
 
 

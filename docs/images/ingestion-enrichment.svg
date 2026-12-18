@@ -1,0 +1,295 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="1080" viewBox="0 0 1280 1080" role="img" aria-labelledby="title description">
+  <title id="title">Nemesis ingestion and enrichment</title>
+  <desc id="description">Nemesis saves uploaded files and files extracted from archives to S3, then queues them for analysis. PostgreSQL holds file details and analysis results. The web-api container forwards DPAPI credentials to file-enrichment, which decrypts data for the selected project.</desc>
+  <defs>
+    <linearGradient id="header" x2="1" y2="1">
+      <stop stop-color="#111d35"/>
+      <stop offset="1" stop-color="#233957"/>
+    </linearGradient>
+    <clipPath id="frame"><rect width="1280" height="1080" rx="20"/></clipPath>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+      <path d="m2 1 6 4-6 4" fill="none" stroke="#60758e" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <symbol id="file-icon" viewBox="0 0 24 24">
+      <path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6"/>
+    </symbol>
+    <symbol id="archive-icon" viewBox="0 0 24 24">
+      <path d="M4 4h16v5H4zM6 9v11h12V9M10 13h4"/>
+    </symbol>
+    <symbol id="key-icon" viewBox="0 0 24 24">
+      <path d="M14 3a5 5 0 0 0-4.4 7.4L4 16v4h4v-3h3l3-3a5 5 0 1 0 0-11zM16 8h.01"/>
+    </symbol>
+    <symbol id="workflow-icon" viewBox="0 0 24 24">
+      <rect x="9" y="3" width="6" height="5" rx="1"/>
+      <path d="M12 8v4m-6 4v-4h12v4"/>
+      <rect x="3" y="16" width="6" height="5" rx="1"/>
+      <rect x="15" y="16" width="6" height="5" rx="1"/>
+    </symbol>
+    <symbol id="bucket-icon" viewBox="0 0 24 24">
+      <ellipse cx="12" cy="6" rx="8" ry="3"/>
+      <path d="M4 6l2 12c.2 1.4 2.9 2.5 6 2.5s5.8-1.1 6-2.5l2-12"/>
+    </symbol>
+    <symbol id="database-icon" viewBox="0 0 24 24">
+      <ellipse cx="12" cy="5" rx="8" ry="3"/>
+      <path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>
+    </symbol>
+    <symbol id="container-icon" viewBox="0 0 24 24">
+      <path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3zM4 7.5l8 4.5 8-4.5M12 12v9"/>
+    </symbol>
+    <style>
+      text { font-family: system-ui, "Segoe UI", sans-serif; fill: #152b45; }
+      .title { font-size: 37px; font-weight: 700; letter-spacing: -.65px; fill: #fff; }
+      .column { font-size: 14px; font-weight: 700; letter-spacing: 1.45px; fill: #475b76; }
+      .head { font-size: 19px; font-weight: 700; }
+      .service { font-size: 16px; font-weight: 700; }
+      .body { font-size: 15px; fill: #3f5570; }
+      .small { font-size: 13px; fill: #415970; }
+      .mono { font-family: ui-monospace, "Liberation Mono", monospace; }
+      .code-bg { fill: #edf1f6; stroke: #dbe3ed; }
+      .code { font-size: 12.5px; fill: #263e58; }
+      .route { font-size: 15px; font-weight: 700; }
+      .card { fill: #fff; stroke: #cbd7e5; }
+      .lane { fill: #f1f5fa; stroke: #e2e9f2; }
+      .queue { fill: #fff7e5; stroke: #dfbd7a; }
+      .queue-title { fill: #594019; }
+      .worker { stroke: #a7cfc7; }
+      .tile-blue { fill: #e7f0ff; }
+      .tile-teal { fill: #def3ed; }
+      .tile-purple { fill: #ede7fb; }
+      .icon { fill: none; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
+      .blue { stroke: #285c9b; }
+      .teal { stroke: #26796b; }
+      .purple { stroke: #674ca0; }
+      .chip { font-size: 12px; font-weight: 700; }
+      .chip-purple { fill: #533c80; }
+      .chip-teal { fill: #235e57; }
+      .container-tag { fill: #eef8f5; stroke: #c5ded7; }
+      .rule { stroke: #e0e8f1; }
+      .line, .flow { fill: none; stroke: #60758e; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+      .flow { marker-end: url(#arrow); }
+      .return { stroke-dasharray: 5 5; }
+    </style>
+  </defs>
+
+  <g clip-path="url(#frame)">
+    <path d="M0 0h1280v1080H0z" fill="#f9fbfd"/>
+    <path d="M0 0h1280v108H0z" fill="url(#header)"/>
+    <g fill="none" stroke="#688ab4" opacity=".45">
+      <path d="M862 108l76-76h145l50-50m-144 126 49-49h143l77-77m-114 126 35-35h66l52-52"/>
+      <circle cx="938" cy="32" r="4" fill="#92bad8"/>
+      <circle cx="1038" cy="59" r="4" fill="#92bad8"/>
+      <circle cx="1179" cy="73" r="4" fill="#92bad8"/>
+    </g>
+    <text class="title" x="42" y="68">Nemesis ingestion and enrichment</text>
+
+    <g class="column">
+      <text x="44" y="144">HOW DATA ARRIVES</text>
+      <text x="332" y="144">SAVE OR IMPORT</text>
+      <text x="596" y="144">FILE QUEUE</text>
+      <text x="792" y="144">PROCESSING</text>
+    </g>
+
+    <rect class="lane" x="28" y="156" width="1224" height="377" rx="14"/>
+    <rect class="lane" x="28" y="545" width="1224" height="223" rx="14"/>
+    <rect class="lane" x="28" y="780" width="1224" height="111" rx="14"/>
+
+    <!-- File submissions and the shared queue. -->
+    <rect class="card" x="44" y="172" width="248" height="245" rx="12"/>
+    <rect class="tile-blue" x="60" y="188" width="36" height="36" rx="8"/>
+    <use href="#file-icon" class="icon blue" x="68" y="196" width="20" height="20"/>
+    <text class="head" x="108" y="213">File Ingestion</text>
+    <g class="body">
+      <text x="60" y="249">Web upload · files or folders</text>
+      <text class="small" x="174" y="273">· files or folders</text>
+      <text class="small" x="182" y="297">· new files</text>
+      <text x="60" y="321">Custom API clients</text>
+      <text x="60" y="380">Mythic · Cobalt Strike</text>
+      <text x="60" y="402">Outflank C2 · Velociraptor</text>
+    </g>
+    <rect class="code-bg" x="60" y="258" width="113" height="20" rx="4"/>
+    <text class="code mono" x="66" y="273">nemesis submit</text>
+    <rect class="code-bg" x="60" y="282" width="121" height="20" rx="4"/>
+    <text class="code mono" x="66" y="297">nemesis monitor</text>
+    <path class="rule" d="M60 335h216"/>
+    <text class="small" x="60" y="356" font-weight="700">Automated connectors</text>
+
+    <rect class="card" x="332" y="205" width="214" height="126" rx="12"/>
+    <rect class="container-tag" x="436" y="193" width="98" height="24" rx="6"/>
+    <use href="#container-icon" class="icon teal" x="444" y="197" width="16" height="16"/>
+    <text class="chip chip-teal mono" x="466" y="209">web-api</text>
+    <text class="route mono" x="348" y="235">POST /api/files</text>
+    <text class="body" x="348" y="257">Saves the file, then</text>
+    <text class="body" x="348" y="278">queues it for analysis.</text>
+    <rect class="tile-teal" x="348" y="293" width="140" height="24" rx="6"/>
+    <text class="chip chip-teal" x="359" y="310">S3 · uploaded file</text>
+
+    <rect class="queue" x="596" y="205" width="146" height="126" rx="12"/>
+    <text class="service queue-title" x="612" y="239">Files waiting</text>
+    <text class="service queue-title" x="612" y="261">for analysis</text>
+    <text class="small mono" x="612" y="292">new_file</text>
+    <path class="flow" d="M293 267h36"/>
+    <path class="flow" d="M547 267h46"/>
+    <path class="flow" d="M743 267h46"/>
+
+    <!-- File-enrichment and the services it dispatches to. -->
+    <rect class="card worker" x="792" y="172" width="444" height="130" rx="12"/>
+    <rect class="tile-teal" x="808" y="187" width="36" height="36" rx="8"/>
+    <use href="#workflow-icon" class="icon teal" x="816" y="195" width="20" height="20"/>
+    <text class="head" x="856" y="212">Analyze files</text>
+    <rect class="container-tag" x="1058" y="191" width="162" height="26" rx="7"/>
+    <use href="#container-icon" class="icon teal" x="1068" y="196" width="16" height="16"/>
+    <text class="chip chip-teal mono" x="1091" y="208">file-enrichment</text>
+    <text class="body" x="808" y="244">Detects file types and links related files.</text>
+    <text class="body" x="808" y="265">Makes text searchable and runs more checks.</text>
+    <text class="small chip-purple" x="808" y="286">PostgreSQL · file details and analysis results</text>
+
+    <path class="line" d="M1014 303v108"/>
+    <path class="flow" d="M1014 314H808v20"/>
+    <path class="flow" d="M1014 314h40v20"/>
+    <path class="flow" d="M1014 411H808v14"/>
+
+    <rect class="card worker" x="792" y="337" width="214" height="62" rx="10"/>
+    <rect class="container-tag" x="820" y="325" width="174" height="24" rx="6"/>
+    <use href="#container-icon" class="icon teal" x="828" y="329" width="16" height="16"/>
+    <text class="chip chip-teal mono" x="850" y="341">document-conversion</text>
+    <text class="service" x="808" y="376">Convert documents</text>
+
+    <rect class="card worker" x="1022" y="337" width="214" height="62" rx="10"/>
+    <rect class="container-tag" x="1090" y="325" width="134" height="24" rx="6"/>
+    <use href="#container-icon" class="icon teal" x="1098" y="329" width="16" height="16"/>
+    <text class="chip chip-teal mono" x="1120" y="341">titus-scanner</text>
+    <text class="service" x="1038" y="376">Scan for secrets</text>
+
+    <rect class="card worker" x="792" y="428" width="214" height="90" rx="10"/>
+    <rect class="container-tag" x="852" y="416" width="142" height="24" rx="6"/>
+    <use href="#container-icon" class="icon teal" x="860" y="420" width="16" height="16"/>
+    <text class="chip chip-teal mono" x="882" y="432">dotnet-service</text>
+    <text class="service" x="808" y="464">.NET analysis</text>
+    <text class="small" x="808" y="486">Basic deserialization checks</text>
+    <text class="small" x="808" y="505" letter-spacing="-.25">Auto decompilation with ILSpy</text>
+
+    <rect class="card" x="1022" y="428" width="214" height="90" rx="10"/>
+    <rect class="container-tag" x="1054" y="416" width="170" height="24" rx="6"/>
+    <use href="#container-icon" class="icon teal" x="1062" y="420" width="16" height="16"/>
+    <text class="chip chip-teal mono" x="1084" y="432">decompiler-service</text>
+    <text class="route mono" x="1038" y="464">POST /api/decompile</text>
+    <text class="body" x="1038" y="486">Native decompilation</text>
+    <text class="small" x="1038" y="505">PE, ELF and Mach-O binaries</text>
+
+    <path class="flow return" d="M790 369h-86q-8 0-8-8v-27"/>
+    <text class="small" x="681" y="392">Generated files</text>
+
+    <g transform="translate(0 60)">
+      <!-- Archive inputs converge at the import workflow and feed the same queue. -->
+      <rect class="card" x="44" y="493" width="248" height="70" rx="10"/>
+      <text class="service" x="60" y="514">Container upload</text>
+      <rect class="code-bg" x="60" y="519" width="203" height="20" rx="4"/>
+      <text class="code mono" x="66" y="534">nemesis submit --container</text>
+      <text class="small" x="60" y="555">Upload an archive or disk image</text>
+      <rect class="card" x="44" y="570" width="248" height="56" rx="10"/>
+      <text class="service" x="60" y="593">Server drop folder</text>
+      <text class="small" x="60" y="613">Copy in archives or disk images</text>
+      <rect class="card" x="44" y="639" width="248" height="56" rx="10"/>
+      <text class="service" x="60" y="662">Uploaded Archive</text>
+      <text class="small" x="60" y="682">Extract using the file viewer</text>
+
+      <rect class="card" x="332" y="501" width="246" height="62" rx="10"/>
+      <rect class="container-tag" x="468" y="489" width="98" height="24" rx="6"/>
+      <use href="#container-icon" class="icon teal" x="476" y="493" width="16" height="16"/>
+      <text class="chip chip-teal mono" x="498" y="505">web-api</text>
+      <text class="route mono" x="348" y="532">POST /api/containers</text>
+      <text class="small" x="348" y="551">Saves a temporary copy in S3</text>
+
+      <rect class="card" x="332" y="578" width="246" height="48" rx="10"/>
+      <rect class="container-tag" x="418" y="566" width="148" height="24" rx="6"/>
+      <use href="#container-icon" class="icon teal" x="426" y="570" width="16" height="16"/>
+      <text class="chip chip-teal mono" x="448" y="582">folder-watcher</text>
+      <text class="small" x="348" y="611">Picks up new files on disk</text>
+
+      <rect class="card" x="332" y="647" width="246" height="48" rx="10"/>
+      <rect class="container-tag" x="468" y="635" width="98" height="24" rx="6"/>
+      <use href="#container-icon" class="icon teal" x="476" y="639" width="16" height="16"/>
+      <text class="chip chip-teal mono" x="498" y="651">web-api</text>
+      <text class="route mono" x="348" y="670">POST /api/enrichments/<tspan x="393" dy="17">container_contents</tspan></text>
+
+      <rect class="card" x="634" y="501" width="246" height="194" rx="12"/>
+      <rect class="container-tag" x="712" y="489" width="156" height="24" rx="6"/>
+      <use href="#container-icon" class="icon teal" x="720" y="493" width="16" height="16"/>
+      <text class="chip chip-teal mono" x="742" y="505">file-enrichment</text>
+      <text class="head" x="650" y="538">Archive import</text>
+      <text class="body" x="650" y="568">Temporary copy · removed</text>
+      <text class="body" x="650" y="593">Folder drop · stays on disk</text>
+      <text class="body" x="650" y="618">Uploaded archive · kept in S3</text>
+      <path class="rule" d="M650 634h214"/>
+      <text class="small" x="650" y="655">Queues each extracted file</text>
+      <text class="small chip-purple" x="650" y="677">PostgreSQL · import status</text>
+
+      <path class="flow" d="M293 530h36"/>
+      <path class="flow" d="M293 602h36"/>
+      <path class="flow" d="M293 671h36"/>
+      <path class="flow" d="M579 530h52"/>
+      <path class="flow" d="M579 602h52"/>
+      <path class="flow" d="M579 671h52"/>
+      <path class="flow" d="M654 499V298q0-8-8-8h-12q-8 0-8-8v-8"/>
+      <text class="small" x="666" y="462">One job per file</text>
+
+      <rect class="card worker" x="930" y="539" width="306" height="128" rx="12"/>
+      <rect class="tile-teal" x="946" y="555" width="36" height="36" rx="8"/>
+      <use href="#archive-icon" class="icon teal" x="954" y="563" width="20" height="20"/>
+      <text class="head" x="994" y="580">Extract files</text>
+      <rect class="container-tag" x="1068" y="527" width="156" height="24" rx="6"/>
+      <use href="#container-icon" class="icon teal" x="1076" y="531" width="16" height="16"/>
+      <text class="chip chip-teal mono" x="1098" y="543">archive-worker</text>
+      <text class="body" x="946" y="611">Opens archives or disk images</text>
+      <text class="body" x="946" y="630">from S3 or the server folder.</text>
+      <rect class="tile-teal" x="946" y="636" width="154" height="24" rx="6"/>
+      <text class="chip chip-teal" x="957" y="653">S3 · extracted files</text>
+      <path class="flow" d="M881 583h46"/>
+      <text class="small" x="905" y="571" text-anchor="middle">Extract</text>
+      <path class="flow return" d="M929 630H883"/>
+      <text class="small" x="905" y="649" text-anchor="middle">File list</text>
+
+      <!-- Credential input bypasses the file queue. -->
+      <rect class="card" x="44" y="736" width="248" height="82" rx="10"/>
+      <rect class="tile-blue" x="60" y="744" width="24" height="24" rx="6"/>
+      <use href="#key-icon" class="icon blue" x="64" y="748" width="16" height="16"/>
+      <text class="service" x="94" y="762">DPAPI credentials</text>
+      <text class="small" x="60" y="779">Passwords and NTLM hashes</text>
+      <text class="small" x="60" y="795">DPAPI key material</text>
+      <text class="small" x="60" y="811">Web UI, REST API or MCP</text>
+      <rect class="card" x="332" y="736" width="278" height="82" rx="10"/>
+      <rect class="container-tag" x="500" y="724" width="98" height="24" rx="6"/>
+      <use href="#container-icon" class="icon teal" x="508" y="728" width="16" height="16"/>
+      <text class="chip chip-teal mono" x="530" y="740">web-api</text>
+      <text class="route mono" x="348" y="774">POST /api/dpapi/credentials</text>
+      <text class="body" x="348" y="795">Checks project access</text>
+      <rect class="card worker" x="792" y="736" width="444" height="82" rx="10"/>
+      <rect class="container-tag" x="1068" y="724" width="156" height="24" rx="6"/>
+      <use href="#container-icon" class="icon teal" x="1076" y="728" width="16" height="16"/>
+      <text class="chip chip-teal mono" x="1098" y="740">file-enrichment</text>
+      <text class="service" x="808" y="767">Decrypt project data</text>
+      <text class="small" x="808" y="787">Examples include Chrome cookies and saved logins</text>
+      <text class="small chip-purple" x="808" y="805">PostgreSQL · keys and decryption updates</text>
+      <path class="flow" d="M293 777h36"/>
+      <path class="flow" d="M611 777h178"/>
+      <text class="small" x="634" y="765">Forward credentials</text>
+
+      <text class="column" x="44" y="852">WHERE DATA IS SAVED</text>
+      <rect x="44" y="870" width="578" height="121" rx="12" fill="#eaf6f3" stroke="#afd1cb"/>
+      <rect class="tile-teal" x="61" y="887" width="36" height="36" rx="8"/>
+      <use href="#bucket-icon" class="icon teal" x="68" y="894" width="22" height="22"/>
+      <text class="head" x="109" y="901">S3 object storage</text>
+      <text class="small chip-teal" x="109" y="922">SeaweedFS by default</text>
+      <text class="body" x="61" y="950">Uploaded files, extracted files and generated previews</text>
+      <text class="small" x="61" y="974">Files are grouped by project.</text>
+
+      <rect x="638" y="870" width="598" height="121" rx="12" fill="#f2eefb" stroke="#c7b7e3"/>
+      <rect class="tile-purple" x="655" y="887" width="36" height="36" rx="8"/>
+      <use href="#database-icon" class="icon purple" x="662" y="894" width="22" height="22"/>
+      <text class="head" x="703" y="901">PostgreSQL</text>
+      <text class="body" x="655" y="938">File details, searchable text and findings</text>
+      <text class="body" x="655" y="960">Import and analysis status, plus links to files in S3</text>
+    </g>
+  </g>
+  <rect x=".5" y=".5" width="1279" height="1079" rx="19.5" fill="none" stroke="#cbd7e5"/>
+</svg>

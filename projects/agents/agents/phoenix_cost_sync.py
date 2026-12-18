@@ -1,15 +1,15 @@
 """Sync LiteLLM model pricing to Phoenix for cost tracking: the price per token of the model alias, so that Phoenix
-shows what each traced call cost. Written as nemesis_agents through agents.set_model_pricing in Phoenix's database
+shows what each traced call cost. Written as nemesis_agents through nemesis.set_model_pricing in Phoenix's database
 (database.py), never with the owner's login."""
 
 import os
 
-import asyncpg
 import httpx
 import structlog
 from agents.database import phoenix_connection_str
 from agents.litellm_startup import litellm_auth_headers
 from agents.settings import LlmSettings
+from common.db import asyncpg_connect
 from common.settings import load_settings
 
 logger = structlog.get_logger(__name__)
@@ -84,8 +84,8 @@ def extract_model_pricing(model_info: dict, model_name: str = "default") -> dict
 async def insert_phoenix_model_pricing(database_url: str, model_name: str, pricing: dict) -> bool:
     """
     Set MODEL_NAME's input and output price per token in Phoenix's database, through the one function nemesis_agents
-    may call there (agents.set_model_pricing, infra/postgres/01-schema.sql): it reads and writes no table of Phoenix's
-    itself.
+    may call there (nemesis.set_model_pricing, infra/postgres/phoenix-database.sql.in): it reads and writes no table
+    of Phoenix's itself.
 
     Args:
         database_url: nemesis_agents' login to Phoenix's database (database.phoenix_connection_str)
@@ -97,16 +97,16 @@ async def insert_phoenix_model_pricing(database_url: str, model_name: str, prici
     """
     conn = None
     try:
-        conn = await asyncpg.connect(database_url)
+        # With RDS IAM authentication the URL names no password: the token is made for the user it names
+        conn = await asyncpg_connect(database_url)
         model_id = await conn.fetchval(
-            "SELECT agents.set_model_pricing($1, $2, $3)",
+            "SELECT nemesis.set_model_pricing($1, $2, $3)",
             model_name,
             float(pricing["input_cost_per_token"] or 0),
             float(pricing["output_cost_per_token"] or 0),
         )
         logger.info("Set the model's prices in Phoenix", model_name=model_name, model_id=model_id)
         return True
-
     except Exception:
         logger.exception(message="Failed to insert model pricing into Phoenix database")
         return False

@@ -35,6 +35,6 @@ spec:
       value: {{ .Values.dapr.pubsub.workflowMonitor.prefetchCount | quote }}
 auth:
   secretStore: nemesis-secret-store
+# file-enrichment publishes workflow_completed; the agents service reads its own copy (pubsub-agents.yaml)
 scopes:
-  - web-api
   - file-enrichment

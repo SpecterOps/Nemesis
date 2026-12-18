@@ -15,27 +15,43 @@ control plane (dapr-system) and are never dialed by it. The sidecar API ports (3
 {{- $llm := .Values.llm.enabled }}
 {{- $daprInternal := int $np.dapr.internalGrpcPort }}
 {{- $daprMetrics := int $np.dapr.metricsPort }}
-{{- /* Every Dapr-enabled workload, and the pgbouncer clients: those whose sidecars load the state store, and agents
-(its app's own login) */ -}}
-{{- $daprApps := list "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "alerting" "housekeeping" "gotenberg" }}
+{{- /* Every Dapr-enabled workload */ -}}
+{{- $daprApps := list "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "alerting" "housekeeping" "gotenberg" "archive-worker" }}
 {{- if $llm }}{{ $daprApps = append $daprApps "agents" }}{{ end }}
-{{- $stateApps := without $daprApps "gotenberg" }}
-{{- $s3Clients := list "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "housekeeping" }}
+{{- /* folder-watcher (with the mounted folder): Dapr for service invocation only, no state store */ -}}
+{{- $watcher := .Values.mountedContainers.enabled }}
+{{- if $watcher }}{{ $daprApps = append $daprApps "folder-watcher" }}{{ end }}
+{{- $s3Clients := list "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "housekeeping" "archive-worker" }}
 {{- if $llm }}{{ $s3Clients = append $s3Clients "agents" }}{{ end }}
 {{- $bundledStore := eq .Values.storage.backend "seaweedfs" }}
 {{- $amqpClients := list "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "alerting" "housekeeping" }}
 {{- if $llm }}{{ $amqpClients = append $amqpClients "agents" }}{{ end }}
-{{- $pgDirect := list "pgbouncer" }}
-{{- /* agents reaches Postgres only through pgbouncer, as nemesis_agents (its own database, Phoenix's and LiteLLM's) */ -}}
+{{- /* PostgreSQL's direct clients: PgBouncer, and the apps that hold session state (nemesis.postgresDirectApps).
+agents reaches Postgres only through PgBouncer, as nemesis_agents (its own database, Phoenix's and LiteLLM's) */ -}}
+{{- $pgDirectApps := include "nemesis.postgresDirectApps" . | fromJsonArray }}
+{{- $pgDirect := concat (list "pgbouncer") $pgDirectApps }}
 {{- if $llm }}{{ $pgDirect = concat $pgDirect (list "litellm" "phoenix") }}{{ end }}
 {{- if $mon }}{{ $pgDirect = append $pgDirect "postgres-exporter" }}{{ end }}
 {{- $prom := ternary (list "prometheus") (list) $mon }}
+{{- $rds := include "nemesis.rds" . }}
+{{- /* IAM roles (nemesis.awsWorkloads): their pods reach the STS endpoint, and with RDS the database clients reach it */ -}}
+{{- $awsPods := include "nemesis.awsWorkloads" . | fromJsonArray }}
+{{- /* The workloads that log in to the database: as their own role, or (their Dapr sidecars that load the state store)
+as nemesis_dapr. titus-scanner, dotnet-service and gotenberg never do */ -}}
+{{- $dbClients := include "nemesis.dbClients" . | fromJsonArray }}
+{{- /* The bundled database's clients through PgBouncer: all but LiteLLM and Phoenix, which reach their own databases
+on PostgreSQL directly, and nemesis.postgresDirectApps (above) */ -}}
+{{- $pgbouncerClients := without $dbClients "litellm" "phoenix" }}
+{{- range $pgDirectApps }}{{ $pgbouncerClients = without $pgbouncerClients . }}{{ end }}
 {{- /* web-api's port: Hasura asks it who each GraphQL caller is; the agents runtime calls its MCP server (/mcp) with
 an agent run's delegated token */ -}}
 {{- $webApiClients := list "hasura" }}
 {{- if $llm }}{{ $webApiClients = append $webApiClients "agents" }}{{ end }}
 {{- /* Dapr service invocation: callee -> callers (each app also reaches its own replicas for workflow actors) */ -}}
 {{- $invoke := include "nemesis.daprInvokeCallers" . | fromJson }}
+{{- /* Workflow activities across apps: callee -> the apps that schedule them (the callee's sidecar answers back) */ -}}
+{{- $activities := include "nemesis.daprActivityCallers" . | fromJson }}
+{{- $kedaPostgres := include "nemesis.archiveWorkerAutoscaled" . }}
 
 {{- $matrix := list
   (dict "name" "frontend" "rules" (list
@@ -48,11 +64,16 @@ an agent run's delegated token */ -}}
     (dict "from" $amqpClients "keda" true "ports" (list 5672))
     (dict "traefik" true "from" (list "web-api" "housekeeping") "ports" (list 15672))
     (dict "from" $prom "ports" (list 15692))))
-  (dict "name" "pgbouncer" "rules" (list
-    (dict "from" (append $stateApps "hasura") "ports" (list $v.pgbouncer.port))))
-  (dict "name" "postgres" "rules" (list
-    (dict "from" $pgDirect "ports" (list 5432))))
 }}
+{{- /* The bundled PostgreSQL and PgBouncer (not with RDS, which is outside the cluster: see the egress rules) */ -}}
+{{- if not $rds }}
+{{- $matrix = concat $matrix (list
+  (dict "name" "pgbouncer" "rules" (list
+    (dict "from" $pgbouncerClients "ports" (list $v.pgbouncer.port))))
+  (dict "name" "postgres" "rules" (list
+    (dict "from" $pgDirect "ports" (list 5432))
+    (dict "keda" (not (empty $kedaPostgres)) "ports" (list 5432))))) }}
+{{- end }}
 {{- /* The bundled object store: its clients; an external store is reached through the
 egress proxy's storage listener instead (below) */ -}}
 {{- if $bundledStore }}
@@ -84,6 +105,7 @@ connectors); agents: the chatbot's calls to connectors (role connectors) */ -}}
 {{- $matrix = concat $matrix (list
   (dict "name" "gotenberg" "rules" (list (dict "from" $prom "ports" (list $v.gotenberg.metricsPort))))
   (dict "name" "file-enrichment" "rules" (list (dict "from" $prom "ports" (list $v.fileEnrichment.port))))
+  (dict "name" "housekeeping" "rules" (list (dict "from" $prom "ports" (list 8000))))
   (dict "name" "grafana" "rules" (list (dict "traefik" true "from" $prom "ports" (list 3000))))
   (dict "name" "prometheus" "rules" (list (dict "from" (list "grafana") "ports" (list 9090))))
   (dict "name" "tempo" "rules" (list
@@ -93,13 +115,17 @@ connectors); agents: the chatbot's calls to connectors (role connectors) */ -}}
   (dict "name" "otel-collector" "rules" (list
     (dict "from" $daprApps "ports" (list 4317))
     (dict "from" $prom "ports" (list 8888))))
-  (dict "name" "alloy" "rules" (list (dict "from" $prom "ports" (list 12345))))
-  (dict "name" "postgres-exporter" "rules" (list (dict "from" $prom "ports" (list 9187))))) }}
+  (dict "name" "alloy" "rules" (list (dict "from" $prom "ports" (list 12345))))) }}
+{{- if not $rds }}
+{{- $matrix = append $matrix (dict "name" "postgres-exporter" "rules" (list (dict "from" $prom "ports" (list 9187)))) }}
+{{- end }}
 {{- end }}
 {{- /* Dapr sidecars: internal gRPC from callers and own replicas, metrics from Prometheus */ -}}
 {{- range $app := $daprApps }}
 {{- $callers := list $app }}
 {{- range $c := index $invoke $app }}{{ if has $c $daprApps }}{{ $callers = append $callers $c }}{{ end }}{{ end }}
+{{- range $c := index $activities $app | default list }}{{ $callers = append $callers $c }}{{ end }}
+{{- range $callee, $schedulers := $activities }}{{ if has $app $schedulers }}{{ $callers = append $callers $callee }}{{ end }}{{ end }}
 {{- $rules := list (dict "from" $callers "ports" (list $daprInternal)) }}
 {{- if $mon }}{{ $rules = append $rules (dict "from" $prom "ports" (list $daprMetrics)) }}{{ end }}
 {{- $matrix = append $matrix (dict "name" (printf "%s-dapr" $app) "app" $app "rules" $rules) }}
@@ -268,6 +294,28 @@ spec:
             cidr: {{ . }}
         {{- end }}
     {{- end }}
+    {{- if has $app $awsPods }}
+    # Its IAM role's credentials: the STS VPC endpoint
+    - to:
+        {{- range $v.aws.stsEndpointCidrs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: 443
+    {{- end }}
+    {{- if and $rds (has $app $dbClients) }}
+    # The RDS instance (its DB subnet group)
+    - to:
+        {{- range $v.postgres.rds.cidrs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ int $v.postgres.rds.port }}
+    {{- end }}
     {{- with index $np.egress.extraRules $key }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
@@ -331,6 +379,237 @@ spec:
     {{- end }}
 {{- end }}
 {{- end }}
+{{- /*
+archive-worker parses hostile archives and is assumed compromised, so its pod's egress is limited whatever
+networkPolicies.egress.restrict says: DNS, its sidecar's Dapr control plane ports, PgBouncer (its sidecar's workflow
+state store), the object store (SeaweedFS, or the egress proxy's storage listener), the sidecars of file-enrichment
+(activity results), web-api (object keys) and its own replicas, and the trace collector with monitoring. Not
+RabbitMQ, Postgres itself, Hasura, the other services or the internet. The app and its sidecar share the pod's network
+namespace, so a NetworkPolicy (per pod) can't tell them apart: the app can open connections to PgBouncer too, where it
+has no credential (only the sidecar's secrets file holds the state store's).
+On EKS: with storage.s3.auth "iam" or postgres.mode "rds" the pod also reaches the STS VPC endpoint (its IAM role's
+credentials), and with postgres.mode "rds" the RDS instance instead of PgBouncer, where the pod's IAM role may connect
+as nemesis_dapr: the app container can use that role too (docs/network.md).
+*/}}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: restrict-egress-archive-worker
+  namespace: {{ $ns }}
+  labels:
+    {{- include "nemesis.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "nemesis.selectorLabels" (dict "name" "archive-worker" "context" $) | nindent 6 }}
+  policyTypes:
+    - Egress
+  egress:
+    {{- include "nemesis.dnsEgressRule" $ | nindent 4 }}
+    # Its sidecar's Dapr control plane connections only: sentry (certificates), operator (configuration and
+    # components) and the scheduler (actors, workflows), on their pod ports
+    - to:
+        - namespaceSelector:
+            {{- toYaml $np.daprControlPlane.namespaceSelector | nindent 12 }}
+          podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values: [dapr-sentry, dapr-operator, dapr-scheduler-server]
+      ports:
+        {{- range $np.daprControlPlane.ports }}
+        - protocol: TCP
+          port: {{ int . }}
+        {{- end }}
+    # The sidecar's workflow state store
+    {{- if $rds }}
+    # The RDS instance (its DB subnet group)
+    - to:
+        {{- range $v.postgres.rds.cidrs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ int $v.postgres.rds.port }}
+    {{- else }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "nemesis.selectorLabels" (dict "name" "pgbouncer" "context" $) | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ int $v.pgbouncer.port }}
+    {{- end }}
+    {{- if has "archive-worker" $awsPods }}
+    # Its IAM role's credentials: the STS VPC endpoint
+    - to:
+        {{- range $v.aws.stsEndpointCidrs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: 443
+    {{- end }}
+    # The object store
+    {{- if $bundledStore }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "nemesis.selectorLabels" (dict "name" "seaweedfs" "context" $) | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 8333
+    {{- else }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "nemesis.selectorLabels" (dict "name" "egress-proxy" "context" $) | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ int $v.egressProxy.storagePort }}
+    {{- end }}
+    # Sidecar to sidecar: activity results to file-enrichment's, object keys from web-api's, its own replicas
+    - to:
+        {{- range $peer := concat (list "archive-worker" "web-api") (index $activities "archive-worker") | uniq }}
+        - podSelector:
+            matchLabels:
+              {{- include "nemesis.selectorLabels" (dict "name" $peer "context" $) | nindent 14 }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ $daprInternal }}
+    {{- if $mon }}
+    # Traces (the app's and the sidecar's)
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "nemesis.selectorLabels" (dict "name" "otel-collector" "context" $) | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 4317
+    {{- end }}
+    {{- with $np.egress.extraCidrs }}
+    - to:
+        {{- range . }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+    {{- end }}
+{{- if $watcher }}
+{{- /*
+folder-watcher holds the mounted folder read-write and needs only its sidecar's peers, so its pod's egress is limited
+whatever networkPolicies.egress.restrict says: DNS, its sidecar's Dapr control plane ports, file-enrichment's sidecar
+(the import routes) and the trace collector with monitoring. No database, broker, object store, other service or the
+internet.
+*/}}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: restrict-egress-folder-watcher
+  namespace: {{ $ns }}
+  labels:
+    {{- include "nemesis.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "nemesis.selectorLabels" (dict "name" "folder-watcher" "context" $) | nindent 6 }}
+  policyTypes:
+    - Egress
+  egress:
+    {{- include "nemesis.dnsEgressRule" $ | nindent 4 }}
+    # Its sidecar's Dapr control plane connections only: sentry (certificates), operator (configuration) and the
+    # scheduler, on their pod ports
+    - to:
+        - namespaceSelector:
+            {{- toYaml $np.daprControlPlane.namespaceSelector | nindent 12 }}
+          podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values: [dapr-sentry, dapr-operator, dapr-scheduler-server]
+      ports:
+        {{- range $np.daprControlPlane.ports }}
+        - protocol: TCP
+          port: {{ int . }}
+        {{- end }}
+    # Sidecar to sidecar: file-enrichment's import routes
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "nemesis.selectorLabels" (dict "name" "file-enrichment" "context" $) | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ $daprInternal }}
+    {{- if $mon }}
+    # Traces (the app's and the sidecar's)
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "nemesis.selectorLabels" (dict "name" "otel-collector" "context" $) | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 4317
+    {{- end }}
+    {{- with $np.egress.extraCidrs }}
+    - to:
+        {{- range . }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+    {{- end }}
+{{- end }}
+{{- if $rds }}
+---
+# The schema bootstrap Job (postgres.mode "rds"): the cluster DNS (it runs before the internal resolver exists), its IAM
+# role's credentials (STS) and the RDS instance; nothing else. A hook like the Job, created before it (by weight): as
+# an ordinary object of the release it would not exist yet when the Job first runs
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: restrict-egress-db-init
+  namespace: {{ $ns }}
+  labels:
+    {{- include "nemesis.labels" $ | nindent 4 }}
+  annotations:
+    {{- include "nemesis.dbInitHookAnnotations" (dict "weight" "-10") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "nemesis.selectorLabels" (dict "name" "db-init" "context" $) | nindent 6 }}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            {{- toYaml $np.dns.namespaceSelector | nindent 12 }}
+          podSelector:
+            {{- toYaml $np.dns.podSelector | nindent 12 }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        {{- range $v.aws.stsEndpointCidrs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: 443
+    - to:
+        {{- range $v.postgres.rds.cidrs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ int $v.postgres.rds.port }}
+{{- end }}
 {{- if $v.internalDns.enabled }}
 {{- /*
 Internal DNS resolver (templates/infra/internal-dns.yaml): reachable from every pod in the namespace on its DNS port;
@@ -338,7 +617,10 @@ it reaches only the Kubernetes API server. The pods with a restrict-egress polic
 other pod but the egress proxy and the resolver may reach anything except port 53, and DNS only through it. So only
 the egress proxy (and the cluster's own components) query kube-dns. Port ranges (endPort) need Kubernetes 1.25+.
 */ -}}
-{{- $restricted := list "egress-proxy" "nemesis-dns" }}
+{{- /* archive-worker's and folder-watcher's egress is always limited (above) */ -}}
+{{- $restricted := list "egress-proxy" "nemesis-dns" "archive-worker" }}
+{{- if $watcher }}{{ $restricted = append $restricted "folder-watcher" }}{{ end }}
+{{- if $rds }}{{ $restricted = append $restricted "db-init" }}{{ end }}
 {{- if $np.egress.restrict }}
 {{- $restricted = concat $restricted (list "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "gotenberg") }}
 {{- if $v.egressProxy.enabled }}
@@ -381,6 +663,19 @@ spec:
         - protocol: TCP
           port: {{ int . }}
         {{- end }}
+    {{- if include "nemesis.awsMode" $ }}
+    # The upstream resolvers, for the forwarded names only (the STS endpoint, the RDS instance)
+    - to:
+        {{- range $v.internalDns.upstreamServers }}
+        - ipBlock:
+            cidr: {{ . }}/32
+        {{- end }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- end }}
 ---
 # Pods whose egress is otherwise open: any destination on any port but 53, and DNS only to the internal resolver
 apiVersion: networking.k8s.io/v1

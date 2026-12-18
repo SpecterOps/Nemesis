@@ -7,7 +7,7 @@ database side.
 
 import json
 from dataclasses import replace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID
 
 import pytest
@@ -89,7 +89,7 @@ def test_a_submission_to_a_project_the_caller_cannot_write_is_refused_before_any
 ):
     pool = answers(monkeypatch, project_row)
     process = AsyncMock()
-    monkeypatch.setattr(main.container_processor, "process_container_from_path", process)
+    monkeypatch.setattr(main.containers, "submit_import", process)
 
     response = as_operator.post(route, files={"file": ("x.zip", b"data")}, data={"metadata": json.dumps(METADATA)})
 
@@ -227,8 +227,8 @@ def test_a_file_name_never_travels_in_the_url(test_client, mock_storage, monkeyp
 
 def test_container_status_of_another_project_is_not_found(as_operator, monkeypatch):
     pool = answers(monkeypatch, NOT_VISIBLE)
-    status = AsyncMock()
-    monkeypatch.setattr(main.container_processor, "get_container_status", status)
+    status = MagicMock()
+    monkeypatch.setattr(main.containers, "container_status", status)
 
     response = as_operator.get(f"/containers/{OID}/status")
 
@@ -252,6 +252,80 @@ def test_user_db_needs_the_scoped_roles_password(monkeypatch):
     monkeypatch.setattr(db, "get_settings", lambda: type("S", (), {"nemesis_api_db_password": ""})())
     with pytest.raises(RuntimeError, match="NEMESIS_API_DB_PASSWORD"):
         db.user_db()
+
+
+def test_with_rds_iam_both_pools_log_in_with_tokens_and_no_password(monkeypatch):
+    """POSTGRES_AUTH=rds-iam: the owner and nemesis_api pools are passwordless; each new connection gets a token for
+    its own user (common.db_auth), and NEMESIS_API_DB_PASSWORD isn't needed."""
+    import common.db as common_db
+    import common.db_auth as db_auth
+    from common.settings import cached_settings
+
+    cached_settings.cache_clear()
+    common_db.get_postgres_connection_str.cache_clear()
+    db_auth.clear_token_cache()
+    for name, value in {
+        "POSTGRES_AUTH": "rds-iam",
+        "POSTGRES_HOST": "rds.example",
+        "POSTGRES_DB": "enrichment",
+        "POSTGRES_USER": "nemesis",
+        "POSTGRES_PARAMETERS": "sslmode=verify-full",
+    }.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(db_auth, "new_rds_auth_token", lambda host, port, user: f"token-for-{user}")
+    pools = []
+    monkeypatch.setattr(db, "ConnectionPool", lambda conninfo, **kw: pools.append((conninfo, kw)) or object())
+    monkeypatch.setattr(db, "_db_pool", None)
+    monkeypatch.setattr(db, "_scoped_pool", None)
+    monkeypatch.setattr(db, "caller", lambda: OPERATOR_USER)
+    monkeypatch.setattr(db, "get_settings", lambda: pytest.fail("no password is read"))
+    try:
+        db.get_db_pool()
+        db.user_db()
+        (owner, owner_kw), (scoped, scoped_kw) = pools
+        assert owner == "postgresql://nemesis@rds.example:5432/enrichment?sslmode=verify-full"
+        assert scoped == "postgresql://nemesis_api@rds.example:5432/enrichment?sslmode=verify-full"
+        assert owner_kw["kwargs"]() == {"password": "token-for-nemesis"}
+        assert scoped_kw["kwargs"]() == {"password": "token-for-nemesis_api"}
+    finally:
+        cached_settings.cache_clear()
+        common_db.get_postgres_connection_str.cache_clear()
+        db_auth.clear_token_cache()
+
+
+@pytest.mark.parametrize("pool", ["_db_pool", "_scoped_pool"])
+def test_requests_that_arrive_together_share_one_pool(monkeypatch, pool):
+    """The first requests come in at once on worker threads: they get one pool, not one each (the extra ones would
+    be dropped with their connections and worker threads still open)."""
+    import threading
+    import time
+
+    made = []
+
+    def slow_pool(conninfo, **kw):
+        time.sleep(0.05)  # long enough for every thread to be past the first check
+        made.append(object())
+        return made[-1]
+
+    monkeypatch.setattr(db, "ConnectionPool", slow_pool)
+    monkeypatch.setattr(db, "get_postgres_connection_str", lambda: "postgresql://nemesis_web@db:5432/enrichment")
+    monkeypatch.setattr(db, "get_settings", lambda: type("S", (), {"nemesis_api_db_password": "pw"})())
+    monkeypatch.setattr(db, pool, None)
+    get = db.get_db_pool if pool == "_db_pool" else db._get_scoped_pool
+    start = threading.Barrier(8)
+    got = []
+
+    def request():
+        start.wait()
+        got.append(get())
+
+    threads = [threading.Thread(target=request) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(made) == 1
+    assert got == made * 8
 
 
 def test_the_callers_identity_reaches_the_worker_thread_of_its_own_request_only(test_client, monkeypatch):

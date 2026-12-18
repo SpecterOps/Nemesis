@@ -8,11 +8,15 @@ Besides the settings in `.env`, compose.yaml requires some that `./tools/nemesis
 
 | Setting | What the start scripts set it to |
 |---|---|
-| `S3_ACCESS_KEY_<SERVICE>`, `S3_SECRET_KEY_<SERVICE>` (one pair per service that uses the object store: `WEB_API`, `FILE_ENRICHMENT`, `DOCUMENT_CONVERSION`, `AGENTS`, `DECOMPILER`, `DOTNET`, `TITUS`, `HOUSEKEEPING`) | The bundled SeaweedFS: access key `<S3_ACCESS_KEY>-<service>` (e.g. `-web-api`) and secret key the SHA-256 (hex) of `<service>:<S3_SECRET_KEY>`. An external store: `S3_ACCESS_KEY` and `S3_SECRET_KEY` for every service. |
+| `S3_ACCESS_KEY_<SERVICE>`, `S3_SECRET_KEY_<SERVICE>` (one pair per service that uses the object store: `WEB_API`, `FILE_ENRICHMENT`, `DOCUMENT_CONVERSION`, `AGENTS`, `DECOMPILER`, `DOTNET`, `TITUS`, `HOUSEKEEPING`, `ARCHIVE_WORKER`) | The bundled SeaweedFS: access key `<S3_ACCESS_KEY>-<service>` (e.g. `-web-api`) and secret key the SHA-256 (hex) of `<service>:<S3_SECRET_KEY>`. An external store: `S3_ACCESS_KEY` and `S3_SECRET_KEY` for every service. |
 | `S3_PROXY_URL` | Empty for the bundled SeaweedFS; for an external store, `http://storage:<EGRESS_PROXY_STORAGE_PASSWORD, URL-encoded>@egress-proxy:3129`. |
 | `DAPR_TRUST_ANCHORS` | The Dapr sidecars' root certificate, `infra/dapr/pki/ca.crt` (the start scripts create `infra/dapr/pki` on the first start). |
 
 Without them, `docker compose up` refuses to start and names each missing setting. Export them yourself before running the commands below, or start Nemesis with the start scripts. To rebuild and restart services after changing their code, run `./tools/nemesis-ctl.sh start dev --build` (with the profiles the stack runs with): compose rebuilds the images from cache and recreates only the containers that changed. To rebuild and recreate only some services, name them after the options, e.g. `./tools/nemesis-ctl.sh start prod --build frontend web-api`.
+
+## Database logins
+
+Each component logs in to PostgreSQL as its own role with its own generated password, `NEMESIS_<NAME>_DB_PASSWORD` in `.env` (see [Database roles](database_roles.md)): a Dapr sidecar's environment, which is its app's secret store, holds `POSTGRES_USER` and `POSTGRES_PASSWORD` of its app's role (`nemesis_web`, `nemesis_enrichment`, ...), and the state store's URL logs in as `nemesis_dapr`; Hasura, LiteLLM, Phoenix and postgres-exporter have URLs with their own roles. Only the `postgres` container gets the owner's credentials (`POSTGRES_USER`, `POSTGRES_PASSWORD`, used to create the database) and every role's password, which its init scripts set when its data volume is first created: change them only on a new deployment. Where a password goes into a URL, the start scripts also export a URL-encoded copy (`<NAME>_URLENC`); compose uses the plain value without it, which works for the generated (letters and digits) passwords.
 
 ## Acting on some services only
 

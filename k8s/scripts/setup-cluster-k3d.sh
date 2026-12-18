@@ -15,6 +15,8 @@ HTTPS_PORT="${HTTPS_PORT:-7443}"
 # the disk from filling up. The flag replaces kubelet's whole default list, so its memory and inode thresholds are
 # passed again with their default values.
 K3D_EVICTION_THRESHOLD="${K3D_EVICTION_THRESHOLD:-3%}"
+# k3s node image: the newest Kubernetes minor KEDA (below) supports (KEDA 2.21: v1.34 - v1.36)
+K3S_IMAGE="${K3S_IMAGE:-rancher/k3s:v1.36.8-k3s1}"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -68,8 +70,9 @@ create_cluster() {
         return
     fi
 
-    log "Creating k3d cluster: $CLUSTER_NAME (agents: $K3D_AGENTS, HTTPS port: $HTTPS_PORT)"
+    log "Creating k3d cluster: $CLUSTER_NAME (agents: $K3D_AGENTS, HTTPS port: $HTTPS_PORT, image: $K3S_IMAGE)"
     k3d cluster create "$CLUSTER_NAME" \
+        --image "$K3S_IMAGE" \
         --port "${HTTPS_PORT}:443@loadbalancer" \
         --agents "$K3D_AGENTS" \
         --registry-use "$REGISTRY_NAME:$REGISTRY_PORT" \
@@ -145,7 +148,7 @@ install_keda() {
     helm install keda kedacore/keda \
         --namespace keda \
         --create-namespace \
-        --version 2.21.1 \
+        --version 2.21.2 \
         --wait
 
     log "KEDA installed"

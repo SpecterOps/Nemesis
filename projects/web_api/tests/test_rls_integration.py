@@ -16,6 +16,7 @@ import uuid
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from urllib.parse import urlsplit
 
 import psycopg
 import pytest
@@ -35,11 +36,15 @@ from common.auth.tokens import TokenKind, token_hash
 from common.workspaces import OUTBOUND, TOOLS
 from fastapi import HTTPException
 from narrow_roles import NARROW_ROLES, ensure_narrow_roles
+from psycopg import sql
 from psycopg.errors import InsufficientPrivilege, RaiseException
 from web_api.auth import grants, groups, projects, service
 
 OWNER_URL = os.environ.get("NEMESIS_TEST_POSTGRES_URL")
 API_URL = os.environ.get("NEMESIS_TEST_POSTGRES_API_URL")
+# web-api's own role (nemesis_web), which the service functions run as when given; the owner otherwise. The owner's
+# connection takes it on for the transaction (SET ROLE), so the owner must be a superuser or a member of it.
+SERVICE_ROLE = urlsplit(os.environ.get("NEMESIS_TEST_POSTGRES_SERVICE_DSN") or "").username
 
 pytestmark = pytest.mark.skipif(
     not (OWNER_URL and API_URL), reason="set NEMESIS_TEST_POSTGRES_URL and NEMESIS_TEST_POSTGRES_API_URL to run"
@@ -510,8 +515,10 @@ def test_no_grant_reaches_a_project_whose_data_is_being_deleted(world):
 
 
 def manage(world, call):
-    """Run a service function the way a request does: one transaction on the owner's connection."""
+    """Run a service function the way a request does: one transaction on web-api's own connection."""
     with world["owner"].transaction():
+        if SERVICE_ROLE:
+            world["owner"].execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(SERVICE_ROLE)))
         return call(world["owner"])
 
 

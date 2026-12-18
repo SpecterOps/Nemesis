@@ -260,7 +260,7 @@ export_url_encoded_credentials() {
 # Usage: export_placeholders_for_compose_down ENV_FILE NAME...
 # The services with their own identity in the bundled SeaweedFS (infra/seaweedfs/entrypoint.sh, which gives each only
 # the actions it needs); compose.yaml gives each its S3_ACCESS_KEY_<NAME> and S3_SECRET_KEY_<NAME>
-S3_SERVICES=(web-api file-enrichment document-conversion agents decompiler dotnet titus housekeeping)
+S3_SERVICES=(web-api file-enrichment document-conversion agents decompiler dotnet titus housekeeping archive-worker)
 
 # Export each service's S3 keys, S3_ACCESS_KEY_<NAME> and S3_SECRET_KEY_<NAME>, like nemesis_cli/ctl/envfile.py
 # s3_service_keys. The bundled SeaweedFS: the service's own identity, access key "<S3_ACCESS_KEY>-<service>" and secret

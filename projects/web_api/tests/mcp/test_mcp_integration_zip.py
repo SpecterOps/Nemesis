@@ -1,6 +1,7 @@
 """read_file on zips against a real PostgreSQL: the member listing and member reads of a file that is a zip and of a
-decompiler's zip transform, with the row check (row-level security) before object storage is touched. Object storage
-is the harness's fake (mcp_pg.FakeStorage); the zip guards themselves are unit-tested in test_mcp_zip.py.
+decompiler's zip transform, with the row check (row-level security) before object storage or the archive worker is
+reached. Object storage is the harness's fake (mcp_pg.FakeStorage) and the archive worker
+tests/mcp/fake_archive_worker.py; the zip guards themselves are the worker's (projects/archive_worker).
 
 Needs the database variables of mcp_pg.py.
 """
@@ -14,6 +15,7 @@ import zipfile
 
 import mcp_pg
 import pytest
+from fake_archive_worker import install
 from mcp_pg import NASTY, needs_postgres
 
 pytestmark = needs_postgres
@@ -33,7 +35,8 @@ def project_zip(mark: str) -> bytes:
 
 @pytest.fixture(scope="module")
 def pg():
-    with mcp_pg.harness() as h:
+    with mcp_pg.harness() as h, pytest.MonkeyPatch.context() as patch:
+        h.worker, _ = install(patch, lambda object_id: h.storage.objects.get(str(object_id)))
         with mcp_pg.psycopg.connect(mcp_pg.OWNER_URL, autocommit=True) as owner:
             for p in h.world.projects:
                 h.storage.objects[p.oid("zip")] = project_zip(p.mark)
@@ -92,14 +95,14 @@ def test_members_read_in_each_format(pg, A):
 
 
 def test_another_projects_zip_is_not_found_and_storage_is_never_asked(pg, A):
-    reads = len(pg.storage.reads)
+    reads, calls = len(pg.storage.reads), len(pg.worker.calls)
     for object_id in (A.oid("zip"), str(A.decompiled)):
         for kwargs in ({}, {"member": ""}, {"member": "src/main.c"}, {"member": "src/main.c", "format": "hex"}):
             out = pg.call("b", "read_file", object_id=object_id, **kwargs)
             assert out.error and out.text.startswith("File not found"), (kwargs, out.text)
             out = pg.call("a_token_b", "read_file", object_id=object_id, **kwargs)
             assert out.error and "Unknown tool" in out.text
-    assert pg.storage.reads[reads:] == []
+    assert pg.storage.reads[reads:] == [] and pg.worker.calls[calls:] == []
 
 
 def test_member_on_something_that_is_not_a_zip(pg, A):

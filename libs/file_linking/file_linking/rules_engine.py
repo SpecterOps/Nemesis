@@ -198,6 +198,21 @@ class FileLinkingEngine:
 
         return final_path, status
 
+    async def _settle_placeholder(self, project_id: UUID, source: str, placeholder_path: str) -> None:
+        """Check a placeholder path just written against the collected files once more, and resolve it if one matches.
+
+        The check before writing it (_resolve_backward) and the matching file's forward resolution can run at the same
+        time and each miss the other; checking again after writing closes that gap: whichever of the two writes came
+        second, its check sees the other one."""
+        if "<" not in placeholder_path or ">" not in placeholder_path:
+            return
+        resolved_path, status = await self._resolve_backward(project_id, source, placeholder_path)
+        if status != FileListingStatus.COLLECTED:
+            return
+        logger.info("Resolved a placeholder written while its file was being listed")
+        await self.db_service.update_file_linking_path(project_id, source, placeholder_path, resolved_path)
+        await self.db_service.update_file_listing_path(project_id, source, placeholder_path, resolved_path)
+
     async def _resolve_forward_for_table(self, project_id: UUID, source: str, real_path: str, table_name: str) -> None:
         """
         Perform forward resolution for a specific table: check if a real path matches placeholders.
@@ -322,13 +337,6 @@ class FileLinkingEngine:
         if file_path.endswith(("/strings.txt", "/decompiled.zip")):
             return 0
 
-        # Forward resolution: Try to resolve existing placeholder entries with this real file
-        # IMPORTANT: Do this BEFORE add_file_listing so the placeholder gets updated first,
-        # then add_file_listing will find the updated row and not create a duplicate
-        # NOTE: No transaction wrapper to avoid deadlocks during concurrent processing
-        await self._resolve_forward_for_table(project_id, source, file_path, "file_listings")
-        await self._resolve_forward_for_table(project_id, source, file_path, "file_linkings")
-
         await self.db_service.add_file_listing(
             project_id=project_id,
             source=source,
@@ -337,6 +345,13 @@ class FileLinkingEngine:
             object_id=file_enriched.object_id,
         )
         logger.debug("Adding file listing (collected)", object_id=file_enriched.object_id)
+
+        # Forward resolution: resolve existing placeholder entries with this real file. Done AFTER the file is listed:
+        # a placeholder written concurrently either is seen here, or its writer's own check after writing it
+        # (_settle_placeholder) sees this listing. A placeholder listing is then dropped for the real file's row.
+        # NOTE: No transaction wrapper to avoid deadlocks during concurrent processing
+        await self._resolve_forward_for_table(project_id, source, file_path, "file_listings")
+        await self._resolve_forward_for_table(project_id, source, file_path, "file_linkings")
 
         # Process each rule
         for rule in self.rules:
@@ -374,6 +389,8 @@ class FileLinkingEngine:
                                     file_path_2=linked_path,
                                     link_type=link_type,
                                 )
+                                if status == FileListingStatus.NEEDS_TO_BE_COLLECTED:
+                                    await self._settle_placeholder(project_id, source, linked_path)
 
                                 linkings_created += 1
 
@@ -465,6 +482,8 @@ class FileLinkingEngine:
                 file_path_2=final_linked_path,
                 link_type=full_link_type,
             )
+            if status == FileListingStatus.NEEDS_TO_BE_COLLECTED:
+                await self._settle_placeholder(project_id, source, final_linked_path)
 
             linkings_created += 1
 

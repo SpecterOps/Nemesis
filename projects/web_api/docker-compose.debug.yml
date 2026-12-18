@@ -38,8 +38,9 @@ services:
       ] # DO NOT CHANGE: Causes the sidecar look on the host for the App Channel
     network_mode: !reset null # Its own network namespace instead of the (isolated) app's
     networks:
-      # The sidecar stands in for web-api: other sidecars reach it as web-api:50050
+      # The sidecar stands in for web-api: other sidecars reach it as web-api:50050 (archive-worker's on `archive`)
       internal: { aliases: [web-api] }
+      archive: { aliases: [web-api] }
       dev-host: {}
     extra_hosts:
       - "host.docker.internal:host-gateway"

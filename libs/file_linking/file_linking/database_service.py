@@ -242,7 +242,8 @@ class FileLinkingDatabaseService:
         """
         Update path in file_listings table.
 
-        Used to replace placeholder paths with resolved real paths.
+        Used to replace placeholder paths with resolved real paths. When a listing already has the new path (the real
+        file was listed first), the placeholder's row is removed instead: the real file's row stands for it.
 
         Args:
             project_id: ID of the project the file belongs to
@@ -256,9 +257,17 @@ class FileLinkingDatabaseService:
         """
         try:
             query = """
-                UPDATE file_listings
-                SET path = $4, updated_at = CURRENT_TIMESTAMP
-                WHERE project_id = $1 AND source = $2 AND LOWER(path) = LOWER($3)
+                WITH existing AS (
+                    SELECT 1 FROM file_listings
+                    WHERE project_id = $1 AND source = $2 AND path_lower = LOWER($4) AND LOWER($4) <> LOWER($3)
+                ), moved AS (
+                    UPDATE file_listings
+                    SET path = $4, updated_at = CURRENT_TIMESTAMP
+                    WHERE project_id = $1 AND source = $2 AND path_lower = LOWER($3) AND NOT EXISTS (SELECT 1 FROM existing)
+                )
+                DELETE FROM file_listings
+                WHERE project_id = $1 AND source = $2 AND path_lower = LOWER($3) AND EXISTS (SELECT 1 FROM existing)
+                  AND status <> 'collected'
             """
 
             if conn:
@@ -282,7 +291,8 @@ class FileLinkingDatabaseService:
         """
         Update file_path_2 in file_linkings table.
 
-        Used to replace placeholder paths with resolved real paths.
+        Used to replace placeholder paths with resolved real paths. A placeholder linking whose file already has the
+        same linking to the new path is removed instead.
 
         Args:
             project_id: ID of the project the file belongs to
@@ -296,9 +306,22 @@ class FileLinkingDatabaseService:
         """
         try:
             query = """
+                WITH placeholder AS (
+                    SELECT linking_id, file_path_1 FROM file_linkings
+                    WHERE project_id = $1 AND source = $2 AND LOWER(file_path_2) = LOWER($3) AND file_path_2 <> $4
+                ), duplicate AS (
+                    SELECT p.linking_id FROM placeholder p
+                    WHERE EXISTS (
+                        SELECT 1 FROM file_linkings l
+                        WHERE l.project_id = $1 AND l.source = $2 AND l.file_path_1 = p.file_path_1 AND l.file_path_2 = $4
+                    )
+                ), dropped AS (
+                    DELETE FROM file_linkings WHERE linking_id IN (SELECT linking_id FROM duplicate)
+                )
                 UPDATE file_linkings
                 SET file_path_2 = $4, updated_at = CURRENT_TIMESTAMP
-                WHERE project_id = $1 AND source = $2 AND LOWER(file_path_2) = LOWER($3)
+                WHERE linking_id IN (SELECT linking_id FROM placeholder)
+                  AND linking_id NOT IN (SELECT linking_id FROM duplicate)
             """
 
             if conn:

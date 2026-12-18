@@ -4,9 +4,18 @@ so a compromised pod can't tunnel data out through DNS queries for names under a
 pod but the egress proxy uses it (nemesis.podDns in _helpers.tpl); the NetworkPolicies send their DNS here only.
 */ -}}
 {{- /*
-The resolver's Corefile. No forward plugin: names outside the cluster zones are refused, never sent upstream.
+The resolver's Corefile. Names outside the cluster zones are refused, never sent upstream; the one exception, with
+storage.s3.auth "iam" or postgres.mode "rds", is the names the pods need for their IAM roles (nemesis.internalDnsForwarded:
+the regional STS endpoint and the RDS instance), forwarded to internalDns.upstreamServers. Both are AWS's own zones, so
+a query under them can't reach a name server someone else controls.
 It listens on 1053 (the Service maps port 53 to it), an unprivileged port.
 */ -}}
+{{- define "nemesis.internalDnsForwarded" -}}
+{{- $names := list -}}
+{{- if include "nemesis.awsMode" . }}{{ $names = append $names (printf "sts.%s.amazonaws.com" .Values.aws.region) }}{{ end -}}
+{{- if include "nemesis.rds" . }}{{ $names = append $names (lower .Values.postgres.rds.host) }}{{ end -}}
+{{- $names | toJson -}}
+{{- end }}
 {{- define "nemesis.internalDnsCorefile" -}}
 {{- $dns := .Values.internalDns -}}
 {{- $ns := include "nemesis.namespace" . -}}
@@ -18,8 +27,20 @@ It listens on 1053 (the Service maps port 53 to it), an unprivileged port.
         pods disabled
         ttl 30
     }
+    # A "no such name" is kept 5 seconds at most: a Service without endpoints (archive-worker scaled to zero) answers
+    # NXDOMAIN, and a longer cache hides the first replica from the Dapr sidecars well after it is Ready
+    cache 30 {
+        denial 9984 5
+    }
+}
+{{- $forwarded := include "nemesis.internalDnsForwarded" . | fromJsonArray }}
+{{- if $forwarded }}
+{{ range $forwarded }}{{ . }}:1053 {{ end }}{
+    errors
+    forward . {{ join " " $dns.upstreamServers }}
     cache 30
 }
+{{- end }}
 .:1053 {
     errors
     # Refused lookups (external names) are logged: a pod trying to resolve the internet shows up here

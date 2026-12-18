@@ -17,11 +17,13 @@ import certifi
 from common.settings import StorageSettings, load_settings
 from fastapi import UploadFile
 from minio import Minio
+from minio.credentials import Provider, StaticProvider
 from minio.deleteobjects import DeleteObject
 from minio.error import S3Error
 from minio.sse import SseCustomerKey
 from urllib3 import PoolManager, ProxyManager, Retry, Timeout, make_headers
 
+from .aws_auth import WebIdentityS3Credentials
 from .helpers import require_uuid
 from .logger import get_logger
 from .object_keys import DaprKeyring, NoObjectKeyError, ObjectKeyring
@@ -99,6 +101,17 @@ def s3_http_client(settings: StorageSettings) -> PoolManager:
     return ProxyManager(f"http://{proxy.hostname}:{proxy.port or 80}", proxy_headers=headers, **options)
 
 
+def s3_credentials(settings: StorageSettings) -> Provider:
+    """The credentials S3 requests are signed with. S3_AUTH=static: the service's own keys (S3_ACCESS_KEY,
+    S3_SECRET_KEY). S3_AUTH=iam: the pod's IAM role (web identity, refreshed while the process runs; fetched from STS
+    directly, not through S3_PROXY_URL). Either fails here, at startup, when what it needs is missing."""
+    if settings.s3_auth == "iam":
+        return WebIdentityS3Credentials("S3_AUTH=iam")
+    if not settings.s3_access_key or not settings.s3_secret_key:
+        raise RuntimeError("S3_ACCESS_KEY and S3_SECRET_KEY must be set (this service's object store keys)")
+    return StaticProvider(settings.s3_access_key, settings.s3_secret_key)
+
+
 # Blocking S3 calls run here, not on the default executor: long transfers would otherwise take the threads that
 # asyncio.to_thread callers everywhere else in the process rely on. Sized to the S3 client's connection pool.
 _STORAGE_EXECUTOR = ThreadPoolExecutor(max_workers=S3_POOL_SIZE, thread_name_prefix="storage")
@@ -126,17 +139,14 @@ class StorageS3:
         minio_client: Minio | None = None,
         keyring: ObjectKeyring | None = None,
     ) -> None:
-        """Uses the service's own S3 keys (S3_ACCESS_KEY, S3_SECRET_KEY), unless a ready `minio_client` is given.
+        """Signs with s3_credentials() (S3_AUTH), unless a ready `minio_client` is given.
         Downloads go to the project's scratch directory (common.scratch) unless `data_download_dir` is given."""
         settings = load_settings(StorageSettings)
 
         if minio_client is None:
-            if not settings.s3_access_key or not settings.s3_secret_key:
-                raise RuntimeError("S3_ACCESS_KEY and S3_SECRET_KEY must be set (this service's object store keys)")
             minio_client = Minio(
                 settings.s3_host,
-                access_key=settings.s3_access_key,
-                secret_key=settings.s3_secret_key,
+                credentials=s3_credentials(settings),
                 secure=settings.s3_secure,
                 region=settings.s3_region,
                 http_client=s3_http_client(settings),
@@ -270,10 +280,17 @@ class StorageS3:
             await _run(_close_response, response)
 
     async def get_object_stats(self, object_name: UUID, *, project_id: UUID):
-        """Get stats about the object."""
+        """Get stats about the object. A missing object (or project key) raises without being logged: callers such as
+        the archive worker's progress records ask for objects that may not exist yet."""
         try:
             name, ssec = await self._object(project_id, object_name)
             return await _run(functools.partial(self.minio_client.stat_object, self.bucket_name, name, ssec=ssec))
+        except NoObjectKeyError:
+            raise
+        except S3Error as e:
+            if e.code not in ("NoSuchKey", "NoSuchBucket"):
+                logger.exception("Error pulling object stats", object_name=object_name)
+            raise
         except Exception:
             logger.exception("Error pulling object stats", object_name=object_name)
             raise
@@ -329,9 +346,9 @@ class StorageS3:
             logger.exception(bucket_name=self.bucket_name)
             raise
 
-    async def upload_file(self, file_path: str, *, project_id: UUID) -> UUID:
-        """Store the file at `file_path` under a new ID."""
-        file_uuid = uuid.uuid4()
+    async def upload_file(self, file_path: str, *, project_id: UUID, object_id: UUID | None = None) -> UUID:
+        """Store the file at `file_path` under a new ID, or under OBJECT_ID (see upload)."""
+        file_uuid = uuid.uuid4() if object_id is None else require_uuid(object_id)
         name, ssec = await self._object(project_id, file_uuid, write=True)
         await _run(self._upload_file, file_path, name, ssec)
         return file_uuid
@@ -350,9 +367,15 @@ class StorageS3:
             logger.exception(bucket_name=self.bucket_name)
             raise
 
-    async def upload(self, data: bytes, *, project_id: UUID) -> UUID:
-        """Store `data` under a new ID."""
-        file_uuid = uuid.uuid4()
+    async def upload(self, data: bytes, *, project_id: UUID, object_id: UUID | None = None) -> UUID:
+        """Store `data` under a new ID, or under OBJECT_ID: an ID the caller derived (a worker's staged slot,
+        common.worker_contracts.identity), so a retry writes the same object again.
+
+        Writing an ID again replaces the object whole: S3 makes a PUT, and a multipart upload once it completes,
+        visible all at once, so a reader sees the earlier version or the new one and never a mix. An upload cut off
+        part way leaves the earlier version in place (and an unfinished multipart upload that the store expires).
+        """
+        file_uuid = uuid.uuid4() if object_id is None else require_uuid(object_id)
         name, ssec = await self._object(project_id, file_uuid, write=True)
         await _run(self._upload, data, name, ssec)
         return file_uuid

@@ -229,11 +229,13 @@ async def test_job_registration_retries_until_the_scheduler_accepts_it(monkeypat
     assert isinstance(job.failure_policy, DropFailurePolicy)
 
 
-def _app(sweeper):
+def _app(sweeper, extra=None):
     app = FastAPI()
     app.include_router(timeout_job_router)
     if sweeper is not None:
         app.state.workflow_timeout_sweeper = sweeper
+    if extra is not None:
+        app.state.extra_timeout_sweepers = extra
     return TestClient(app)
 
 
@@ -258,6 +260,18 @@ def test_trigger_runs_the_sweep():
 def test_trigger_fails_when_the_sweep_cannot_run(sweeper, status):
     """Not 200 or 404: the sidecar reports a failed trigger (404 would count as success)."""
     assert _app(sweeper).post(f"/job/{TIMEOUT_JOB_NAME}").status_code == status
+
+
+def test_trigger_runs_the_extra_sweepers_too():
+    sweeper, extra = _Sweeper(), _Sweeper()
+    assert _app(sweeper, [extra]).post(f"/job/{TIMEOUT_JOB_NAME}").status_code == 200
+    assert (sweeper.runs, extra.runs) == (1, 1)
+
+
+def test_a_failing_sweeper_does_not_skip_the_others():
+    sweeper, extra = _Sweeper(OSError("db down")), _Sweeper()
+    assert _app(sweeper, [extra]).post(f"/job/{TIMEOUT_JOB_NAME}").status_code == 500
+    assert extra.runs == 1
 
 
 # --- against Postgres ---

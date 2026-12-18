@@ -1,0 +1,17 @@
+{{- /*
+postgres.mode "rds": the RDS certificate authorities (postgres.rds.caBundle). Every database client verifies the
+server's certificate and host name against them (sslmode=verify-full): the apps, their Dapr sidecars (the state
+store), Hasura, LiteLLM and Phoenix. The db-init hook Job has its own copy (hooks run before this exists).
+*/ -}}
+{{- if include "nemesis.rds" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rds-ca
+  namespace: {{ include "nemesis.namespace" . }}
+  labels:
+    {{- include "nemesis.labels" . | nindent 4 }}
+data:
+  bundle.pem: |
+    {{- .Values.postgres.rds.caBundle | trim | nindent 4 }}
+{{- end }}

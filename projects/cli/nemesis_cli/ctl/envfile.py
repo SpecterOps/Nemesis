@@ -329,6 +329,7 @@ S3_SERVICES = (
     "dotnet",
     "titus",
     "housekeeping",
+    "archive-worker",
 )
 _ENDPOINT_RE = re.compile(r"(https?)://([A-Za-z0-9._-]+)(:([0-9]{1,5}))?/?")
 

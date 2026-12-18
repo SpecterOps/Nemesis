@@ -6,6 +6,8 @@ K8S_DIR="$(dirname "$SCRIPT_DIR")"
 REPO_ROOT="$(dirname "$K8S_DIR")"
 
 HTTPS_PORT="${HTTPS_PORT:-7443}"
+# k3s release: the newest Kubernetes minor KEDA (below) supports (KEDA 2.21: v1.34 - v1.36)
+K3S_VERSION="${K3S_VERSION:-v1.36.8+k3s1}"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -44,8 +46,8 @@ install_k3s() {
         return
     fi
 
-    log "Installing k3s (disabling built-in Traefik)..."
-    curl -sfL https://get.k3s.io | sh -s - --disable=traefik
+    log "Installing k3s ${K3S_VERSION} (disabling built-in Traefik)..."
+    curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="$K3S_VERSION" sh -s - --disable=traefik
 
     log "k3s installed"
 }
@@ -165,7 +167,7 @@ install_keda() {
     helm install keda kedacore/keda \
         --namespace keda \
         --create-namespace \
-        --version 2.21.1 \
+        --version 2.21.2 \
         --wait
 
     log "KEDA installed"

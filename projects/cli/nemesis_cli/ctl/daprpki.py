@@ -39,6 +39,8 @@ APP_IDS = (
     "housekeeping",
     "gotenberg",
     "agents",
+    "archive-worker",
+    "folder-watcher",
 )
 SCHEDULER_ID = "spiffe://localhost/ns/default/dapr-scheduler"
 SENTRY_ID = "spiffe://localhost/ns/default/dapr-sentry"

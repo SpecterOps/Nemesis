@@ -85,7 +85,6 @@ ANY_PROJECT = {
     ("PUT", "/system/alert-destinations/{purpose}"),
     ("DELETE", "/system/alert-destinations/{purpose}"),
     ("GET", "/system/features"),
-    ("GET", "/system/container-monitor/status"),
 }
 
 # Routes that are not FastAPI routes: the app-level dependencies don't run for them and the checks below, which go

@@ -26,6 +26,7 @@ from agents.definitions import AgentDefinition, duration_seconds, effective_budg
 from agents.errors import TransientError
 from agents.litellm_startup import litellm_auth_headers
 from agents.settings import LlmSettings, RuntimeSettings
+from common.db import aconnect as pg_aconnect
 from psycopg import AsyncConnection
 
 logger = structlog.get_logger(module=__name__)
@@ -68,7 +69,7 @@ class PostgresKeyStore:
     @asynccontextmanager
     async def _connect(self) -> AsyncGenerator[AsyncConnection]:
         conninfo = await asyncio.to_thread(self.conninfo)  # the first call reads the Dapr secret store (blocking)
-        async with await AsyncConnection.connect(conninfo, autocommit=True) as conn:
+        async with await pg_aconnect(conninfo, autocommit=True) as conn:
             yield conn
 
     async def get(self, key: str) -> str | None:

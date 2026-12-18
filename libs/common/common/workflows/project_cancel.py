@@ -37,9 +37,14 @@ async def cancel_project_workflows(
             project_id,
             [f"{name}.%" for name in workflow_names],
         )
+    return await cancel_workflow_instances(workflow_client, [row["wf_id"] for row in rows])
+
+
+async def cancel_workflow_instances(workflow_client: DaprWorkflowClient, wf_ids: list[str]) -> int:
+    """Terminate and purge each instance in WF_IDS (and its children); returns how many could not be purged."""
     remaining = 0
-    for row in rows:
-        if not await _terminate_and_purge(workflow_client, row["wf_id"]):
+    for wf_id in wf_ids:
+        if not await _terminate_and_purge(workflow_client, wf_id):
             remaining += 1
     return remaining
 

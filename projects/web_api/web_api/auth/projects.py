@@ -1,6 +1,6 @@
 """Projects: creating them, their dates and retention, and their tool switches.
 
-Functions take a psycopg connection of the database owner (one transaction per call) and the caller. Who may do
+Functions take a psycopg connection of web-api's own pool (get_db_pool; one transaction per call) and the caller. Who may do
 what is decided by the caller's permissions in the project (Principal.project_permissions, read from
 auth.project_access, the rule every data query is filtered by): a project the caller has no access to is "not
 found", whether or not it exists, except to holders of projects:ViewAll, who see every project's details read-only
