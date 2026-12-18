@@ -81,6 +81,36 @@ def ensure_definitions(admin: NemesisClient, opts: RunOptions) -> None:
             admin.put(f"/agents/definitions/{name}", json=body)
 
 
+DEFINITIONS = (READONLY_AGENT, INJECTION_AGENT)
+
+
+@dataclass
+class CleanupOutcome:
+    name: str
+    status: str  # "deleted", "would delete", "not found, skipped" or "error"
+    detail: str = ""
+
+
+def cleanup_definitions(admin: NemesisClient, *, dry_run: bool = False) -> list[CleanupOutcome]:
+    """Delete the agent definitions `run` saves (and nothing else; their runs stay as history). Needs settings:Manage.
+    A definition that does not exist is skipped; an API error is recorded and the next one is still tried."""
+    outcomes = []
+    for name in DEFINITIONS:
+        try:
+            admin.get(f"/agents/definitions/{name}")
+            if dry_run:
+                outcomes.append(CleanupOutcome(name, "would delete"))
+                continue
+            admin.delete(f"/agents/definitions/{name}")
+            outcomes.append(CleanupOutcome(name, "deleted"))
+        except ApiError as e:
+            if e.status == 404:
+                outcomes.append(CleanupOutcome(name, "not found, skipped"))
+            else:
+                outcomes.append(CleanupOutcome(name, "error", str(e)))
+    return outcomes
+
+
 def task_prompt(task: Task, manifest: dict[str, Any]) -> str:
     return SCOPE_PREFIX.format(source=manifest["source"]) + resolve(task.prompt, manifest)
 

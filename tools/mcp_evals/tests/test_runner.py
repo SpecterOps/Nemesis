@@ -183,3 +183,82 @@ def test_unknown_only_ids_are_refused(tmp_path):
 
 def test_validate_command_passes_on_the_shipped_tasks(tmp_path, capsys):
     assert cli.main(["validate", "--out-dir", str(tmp_path)]) == 0
+
+
+class CleanupClient:
+    """Fake admin client for cleanup: holds definitions, records every call."""
+
+    def __init__(self, present=(runner.READONLY_AGENT, runner.INJECTION_AGENT), fail_delete=()):
+        self.present = set(present)
+        self.fail_delete = set(fail_delete)
+        self.calls = []
+
+    def get(self, path, **kw):
+        self.calls.append(("GET", path))
+        if path.rsplit("/", 1)[-1] not in self.present:
+            raise ApiError(404, "GET", path, "no")
+        return {}
+
+    def delete(self, path, **kw):
+        self.calls.append(("DELETE", path))
+        name = path.rsplit("/", 1)[-1]
+        if name in self.fail_delete:
+            raise ApiError(500, "DELETE", path, "boom")
+        self.present.discard(name)
+
+    def post(self, *a, **kw):
+        raise AssertionError("cleanup must only get and delete")
+
+    put = post
+    graphql = post
+
+
+def deletes(client):
+    return [c[1] for c in client.calls if c[0] == "DELETE"]
+
+
+def cleanup_args(*extra):
+    return cli.build_parser().parse_args(["cleanup", *extra])
+
+
+def test_cleanup_dry_run_deletes_nothing(monkeypatch, capsys):
+    client = CleanupClient()
+    monkeypatch.setattr(cli, "_client", lambda *a, **k: client)
+    assert cli.cmd_cleanup(cleanup_args("--dry-run")) == 0
+    assert deletes(client) == []
+    out = capsys.readouterr().out
+    assert f"{runner.READONLY_AGENT}: would delete" in out and f"{runner.INJECTION_AGENT}: would delete" in out
+
+
+def test_cleanup_yes_deletes_both_definitions_only(monkeypatch):
+    client = CleanupClient()
+    monkeypatch.setattr(cli, "_client", lambda *a, **k: client)
+    assert cli.cmd_cleanup(cleanup_args("--yes")) == 0
+    assert deletes(client) == [f"/agents/definitions/{n}" for n in (runner.READONLY_AGENT, runner.INJECTION_AGENT)]
+    assert {c[0] for c in client.calls} <= {"GET", "DELETE"}  # no project, file or run is touched
+
+
+def test_cleanup_asks_and_declining_deletes_nothing(monkeypatch):
+    client = CleanupClient()
+    monkeypatch.setattr(cli, "_client", lambda *a, **k: client)
+    assert cli.cmd_cleanup(cleanup_args(), confirm=lambda _: "n") == 1
+    assert deletes(client) == []
+    assert cli.cmd_cleanup(cleanup_args(), confirm=lambda _: "y") == 0
+    assert len(deletes(client)) == 2
+
+
+def test_cleanup_missing_definition_is_skipped(monkeypatch, capsys):
+    client = CleanupClient(present=[runner.INJECTION_AGENT])
+    monkeypatch.setattr(cli, "_client", lambda *a, **k: client)
+    assert cli.cmd_cleanup(cleanup_args("--yes")) == 0
+    assert deletes(client) == [f"/agents/definitions/{runner.INJECTION_AGENT}"]
+    assert f"{runner.READONLY_AGENT}: not found, skipped" in capsys.readouterr().out
+
+
+def test_cleanup_api_error_is_reported_and_exits_nonzero(monkeypatch, capsys):
+    client = CleanupClient(fail_delete=[runner.READONLY_AGENT])
+    monkeypatch.setattr(cli, "_client", lambda *a, **k: client)
+    assert cli.cmd_cleanup(cleanup_args("--yes")) == 1
+    out = capsys.readouterr().out
+    assert f"{runner.READONLY_AGENT}: error" in out and "boom" in out
+    assert f"{runner.INJECTION_AGENT}: deleted" in out  # the next one is still tried

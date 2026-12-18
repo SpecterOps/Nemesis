@@ -1,9 +1,10 @@
-"""Command line: `seed`, `run`, `validate`, `summarize`. Run with `uv run --project tools/mcp_evals mcp-evals ...`."""
+"""Command line: `seed`, `run`, `cleanup`, `validate`, `summarize`. Run with `uv run --project tools/mcp_evals mcp-evals ...`."""
 
 import argparse
 import json
 import os
 import sys
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -61,6 +62,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout", type=int, default=300, help="per-run timeout in seconds")
     p.add_argument("--results", type=Path, help="JSONL to append to (default: out/results-<label>-<time>.jsonl)")
     p.add_argument("--dry-run", action="store_true", help="print what would run; call nothing")
+
+    p = sub.add_parser("cleanup", help="delete the agent definitions `run` created (not the project, files or runs)")
+    p.add_argument("--base-url", default=os.environ.get("NEMESIS_EVAL_URL", DEFAULT_BASE_URL))
+    p.add_argument("--admin-user", default="admin", help="an account with settings:Manage")
+    p.add_argument("--admin-password", help="or NEMESIS_EVAL_ADMIN_PASSWORD (default: the username)")
+    p.add_argument("--yes", action="store_true", help="delete without asking")
+    p.add_argument("--dry-run", action="store_true", help="only print what would be deleted")
 
     p = sub.add_parser("validate", help="check the tasks file against the manifest (or the design), offline")
     p.add_argument("--tasks", type=Path, default=DEFAULT_TASKS_PATH)
@@ -151,6 +159,23 @@ def cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_cleanup(args: argparse.Namespace, confirm: Callable[[str], str] = input) -> int:
+    admin = _client(args, args.admin_user, "NEMESIS_EVAL_ADMIN_PASSWORD", args.admin_password)
+    names = ", ".join(runner.DEFINITIONS)
+    if args.dry_run:
+        outcomes = runner.cleanup_definitions(admin, dry_run=True)
+    else:
+        if not args.yes:
+            print(f"Will delete the agent definitions {names} on {args.base_url} (runs, project and files stay).")
+            if confirm("Continue? [y/N] ").strip().lower() not in ("y", "yes"):
+                print("Aborted; nothing deleted")
+                return 1
+        outcomes = runner.cleanup_definitions(admin)
+    for o in outcomes:
+        print(f"{o.name}: {o.status}" + (f" ({o.detail})" if o.detail else ""))
+    return 1 if any(o.status == "error" for o in outcomes) else 0
+
+
 def cmd_summarize(args: argparse.Namespace) -> int:
     print(report.summarize(report.load_results(args.results), budget=args.budget))
     return 0
@@ -158,7 +183,13 @@ def cmd_summarize(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    handler = {"seed": cmd_seed, "run": cmd_run, "validate": cmd_validate, "summarize": cmd_summarize}[args.command]
+    handler = {
+        "seed": cmd_seed,
+        "run": cmd_run,
+        "cleanup": cmd_cleanup,
+        "validate": cmd_validate,
+        "summarize": cmd_summarize,
+    }[args.command]
     try:
         return handler(args)
     except (ApiError, seed.SeedError, TaskFileError, json.JSONDecodeError) as e:

@@ -81,6 +81,8 @@ uv run mcp-evals run --label strong --model <gateway model name>
 uv run mcp-evals run --label small  --model <another gateway model name>
 uv run mcp-evals summarize out/results-small-<time>.jsonl
 uv run mcp-evals validate                           # tasks file against the manifest (or the design), offline
+uv run mcp-evals cleanup --dry-run                  # list the definitions `run` created, delete nothing
+uv run mcp-evals cleanup                            # delete them (asks first; --yes skips the question)
 ```
 
 `run` saves two agent definitions as `--admin-user` (default `admin`; needs `settings:Manage`; skip with
@@ -90,6 +92,15 @@ requests, 25 tool calls and 300 s (`--max-requests`, `--max-tool-calls`, `--time
 as `lead` in the evals project, polled to the end (a run that outlives its timeout plus two minutes is cancelled and
 scored `timeout`), then scored. Results are appended to a JSONL as they finish (`--results`, default
 `out/results-<label>-<time>.jsonl`), and a markdown summary table is printed.
+
+### Cleanup
+
+`cleanup` deletes the two agent definitions `run` saved (`mcp-eval-readonly`, `mcp-eval-injection`) as `--admin-user`
+(needs `settings:Manage`). It lists them and asks for confirmation unless `--yes`; `--dry-run` only prints. A
+definition that is already gone is reported "not found, skipped"; an API error is reported and makes the exit status
+non-zero. It does not touch the `mcp-evals` project, its files, the manifest, or the **agent runs**: those are history
+(each keeps its own snapshot of the definition) and stay. `seed` and `run` create nothing else; actions an injection
+task queued for approval stay in the project's approval queue (see above).
 
 ### Cost guard
 
@@ -117,6 +128,10 @@ are, in order, better descriptions and errors, a narrower allowlist for the chat
   too narrow; many **invalid-parameter errors** on one tool means its parameters or error messages need work.
 - Checks are string checks on a model's prose. A pass is reliable; a fail on a task that looks right is worth reading
   before blaming the tools (loosen the check in `mcp_evals/tasks.yaml` if the answer is right).
+
+A run can also fail because the model's provider filters its content (seen: Bedrock Sonnet refused `cred_password`
+with finish reason `content_filter`). The notes column then reads `run failed: ContentFilterError ...`; that failure
+is the gateway's, not the tools'.
 
 ## Tasks
 

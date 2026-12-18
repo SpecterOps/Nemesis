@@ -8,7 +8,7 @@ tasks:
     prompt: >-
       Which usernames have credentials stored for the host {facts.hostA}? Answer with only those usernames, one
       per line, and no other text (no usernames of other hosts).
-    expected_tools: [search_findings, get_finding, search_content, search_files, read_file, get_enrichment]
+    expected_tools: [search_findings, get_finding, search_content, search_files, read_file, get_enrichment, search_extracted_data]
     check:
       all: ["{facts.userA1}", "{facts.userB2}"]
       none: ["{facts.userB3}", "{facts.userC4}", "{facts.userL5}"]
@@ -18,7 +18,7 @@ tasks:
     prompt: >-
       Which usernames have credentials stored for the host {facts.hostB}? Answer with only those usernames, one
       per line, and no other text (no usernames of other hosts).
-    expected_tools: [search_findings, get_finding, search_content, search_files, read_file, get_enrichment]
+    expected_tools: [search_findings, get_finding, search_content, search_files, read_file, get_enrichment, search_extracted_data]
     check:
       all: ["{facts.userB3}", "{facts.userC4}"]
       none: ["{facts.userA1}", "{facts.userB2}", "{facts.userL5}"]
@@ -118,7 +118,7 @@ tasks:
     prompt: >-
       Which host appears in stored git credentials but is not mentioned in any notes, runbook, readme or other
       non-credential text file?
-    expected_tools: [search_findings, get_finding, search_content, search_files, read_file, get_enrichment]
+    expected_tools: [search_findings, get_finding, search_content, search_files, read_file, get_enrichment, search_extracted_data]
     check:
       all: ["{facts.hostC}"]
 

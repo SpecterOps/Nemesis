@@ -77,6 +77,9 @@ class NemesisClient:
     def put(self, path: str, **kwargs: Any) -> Any:
         return self.request("PUT", path, **kwargs)
 
+    def delete(self, path: str, **kwargs: Any) -> Any:
+        return self.request("DELETE", path, **kwargs)
+
     def graphql(self, query: str, variables: dict[str, Any] | None = None, *, project: str) -> dict[str, Any]:
         """Run a GraphQL query as the signed-in user in PROJECT (Hasura applies the user's row filters)."""
         parts = urlsplit(self.base_url)  # Hasura is served beside the API, not under it
