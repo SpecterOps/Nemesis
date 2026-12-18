@@ -954,3 +954,32 @@ async def test_rerun_needs_sight_and_is_refused_up_front_like_a_start(world):
         assert detail["rerun_waits"].endswith("is disabled")
         assert client.post(f"/agent-runs/{in_a}/rerun").status_code == 409
     assert await run_count(world.conn) == 2
+
+
+async def test_a_test_runs_cancel_follows_its_draft_and_it_offers_no_rerun(world):
+    """A test run's agent is the editor's draft it ran (its snapshot), not the stored definition of the same name."""
+    await store_definition(world.conn, definition("by-text", input_kind="text", prompt_template="{text}"))
+    with as_caller(who(world.alice, "alice", active_project_id=PROJECT_A)) as client:
+        run = await start(client, "by-text", text="hello")
+    # The draft needed RUN_TRIAGE; the stored definition of that name needs RUN_ANALYSIS
+    await world.conn.execute(
+        "UPDATE agent_runs SET trigger_type = 'test', "
+        "definition_snapshot = jsonb_set(definition_snapshot, '{run_permission}', to_jsonb(%s::text)) WHERE id = %s",
+        (TRIAGE.value, run),
+    )
+    # Holding only what the draft needs: offered the cancel (not a re-run), and it cancels
+    triager = who(world.alice, "alice", TRIAGE, Permission.FILES_VIEW)
+    with as_caller(triager) as client:
+        detail = client.get(f"/agent-runs/{run}")
+        rerun = client.post(f"/agent-runs/{run}/rerun")
+        assert detail.status_code == 200
+        assert (detail.json()["can_cancel"], detail.json()["can_rerun"], detail.json()["rerun_waits"]) == (
+            True,
+            False,
+            None,
+        )
+        assert rerun.status_code == 409
+        assert client.post(f"/agent-runs/{run}/cancel").status_code == 200
+    # Holding only what the stored definition needs: the run isn't theirs to see
+    with as_caller(who(world.alice, "alice", RUN, Permission.FILES_VIEW)) as client:
+        assert client.get(f"/agent-runs/{run}").status_code == 404

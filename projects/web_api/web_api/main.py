@@ -2628,7 +2628,7 @@ async def list_agent_runs(
     summary="Get an agent run",
     description="One run in full (input, output, attempts, usage, error, tool calls), with what the caller may do "
     "with it now: can_cancel (it is queued or running and they hold its agent's run_permission in its project) and "
-    "can_rerun (a re-run would start: the agent's run_permission and the permissions its writes need, and the agent "
+    "can_rerun (a re-run would start: not a test run or chat turn, the agent's run_permission and the permissions its writes need, and the agent "
     "is neither disabled nor paused); 404 when the caller may not see it. Needs assistants:RunAnalysis or "
     "assistants:RunTriage.",
 )

@@ -130,8 +130,8 @@ const AgentTable = ({ views }) => {
 };
 
 // The AI agents: their definitions and status (listed for those who can run them in the active project or manage the
-// settings), edited with settings:Manage, the global pause, the chatbot's prompt (settings:Manage), and what the LLM
-// has cost (system:Read), with links to the LLM tools (system:Operate)
+// settings), edited with settings:Manage (the chatbot is one of them), the global pause, and what the LLM has cost
+// (system:Read), with links to the LLM tools (system:Operate)
 const AgentsSection = () => {
   const navigate = useNavigate();
   const { canAny, canSystem } = useUser();

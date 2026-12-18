@@ -896,7 +896,9 @@ describe('without settings:Manage', () => {
 
   it('refuses a new agent', async () => {
     render(<MemoryRouter initialEntries={['/settings/agents/new']}><Routes><Route path="/settings/agents/new" element={<AgentPage />} /></Routes></MemoryRouter>);
-    await screen.findByText('Creating an agent needs settings:Manage.');
+    const denied = await screen.findByRole('alert');
+    within(denied).getByRole('heading', { name: 'Access denied' });
+    assert.match(denied.textContent ?? '', /Requires the permission settings:Manage/);
   });
 });
 
@@ -904,7 +906,11 @@ describe('without a permission to run or manage agents', () => {
   it('asks for no agents and says why', async () => {
     permissions.clear();
     render(<MemoryRouter initialEntries={['/settings/agents/credential-analyzer']}><Routes><Route path="/settings/agents/:name" element={<AgentPage />} /></Routes></MemoryRouter>);
-    await screen.findByText(/shown to those who can run them/);
+    const denied = await screen.findByRole('alert');
+    within(denied).getByRole('heading', { name: 'Access denied' });
+    for (const permission of ['assistants:RunAnalysis', 'assistants:RunTriage', 'settings:Manage']) {
+      assert.match(denied.textContent ?? '', new RegExp(permission));
+    }
     assert.equal(vi.mocked(apiJson).mock.calls.length, 0);
   });
 });

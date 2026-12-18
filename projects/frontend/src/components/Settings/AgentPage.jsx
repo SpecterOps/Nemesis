@@ -7,6 +7,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
 import { Button, inputClass, TabBar, useConfirm } from '@/components/Access/shared';
+import AccessDenied from '@/components/shared/AccessDenied';
 import ErrorNotice from '@/components/shared/ErrorNotice';
 import { LoadingState } from '@/components/shared/LoadingSpinner';
 import { useUser } from '@/contexts/UserContext';
@@ -456,6 +457,15 @@ const AgentEditor = ({ name, view, views, canManage, canRun, onSaved, onDeleted 
   );
 };
 
+/** Who sees an agent's page: those who may run agents in the active project, or manage the settings */
+const VIEW_REQUIREMENTS = /** @type {import('@/utils/pageAccess').Requirement[]} */ ([
+  { permission: 'assistants:RunAnalysis', scope: 'project' },
+  { permission: 'assistants:RunTriage', scope: 'project' },
+  { permission: 'settings:Manage', scope: 'system' },
+]);
+/** Who creates an agent */
+const MANAGE_REQUIREMENTS = /** @type {import('@/utils/pageAccess').Requirement[]} */ ([{ permission: 'settings:Manage', scope: 'system' }]);
+
 /**
  * Loads the agents, then shows the page of one (NAME) or of a new one (undefined).
  * @param {{ name: string | undefined }} props
@@ -502,7 +512,7 @@ const AgentPageLoader = ({ name }) => {
     return (
       <div className="space-y-3 px-2">
         {back}
-        <p role="status" className="text-sm text-gray-600 dark:text-gray-400">The agents are shown to those who can run them in the active project or manage the settings.</p>
+        <AccessDenied what="the agents" requirements={VIEW_REQUIREMENTS} />
       </div>
     );
   }
@@ -518,7 +528,7 @@ const AgentPageLoader = ({ name }) => {
     );
   }
   if (name === undefined && !canManage) {
-    return <div className="space-y-3 px-2">{back}<p role="status" className="text-sm text-gray-600 dark:text-gray-400">Creating an agent needs settings:Manage.</p></div>;
+    return <div className="space-y-3 px-2">{back}<AccessDenied what="the new agent page" requirements={MANAGE_REQUIREMENTS} /></div>;
   }
   return (
     <AgentEditor

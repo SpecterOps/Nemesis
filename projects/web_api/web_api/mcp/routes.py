@@ -73,8 +73,9 @@ class ActionResponse(BaseModel):
     # DEFAULT_EXPIRATION_DAYS after the decision; null while it still has it
     content_expired_at: datetime | None = None
     can_decide: bool  # whether this caller may approve or reject it now
-    # whether this caller may approve it now: can_decide, and this server runs its tool (MCP_ENABLE_WRITE_TOOLS);
-    # an action they may decide but not approve can only be rejected
+    # whether this caller may approve it now: can_decide, and this server runs its tool (always for an agent run's
+    # action; an outside client's only with MCP_ENABLE_WRITE_TOOLS); one they may decide but not approve can only be
+    # rejected
     can_approve: bool
 
 

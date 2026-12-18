@@ -49,7 +49,7 @@ Every role is an explicit list of permissions; nothing is given by rule.
 | `projects:Create` | Create projects |
 | `projects:ViewAll` | See every project's description, dates, phase, members, tools and access history, read-only, without access to its data |
 | `tools:ManageGlobal` | Switch a tool on or off for the whole deployment |
-| `settings:Manage` | The deployment's alert destinations, agent prompts (and the list of agents), symbol stores, and setting up [connectors](#connectors) |
+| `settings:Manage` | The deployment's alert destinations, the agents (their definitions, the chatbot's included), symbol stores, and setting up [connectors](#connectors) |
 | `system:Read` | Queues, workflows, storage and service status, AI spend |
 | `system:Operate` | Open the [operations tools](#the-operations-tools); run bulk enrichments over every project |
 | `system:Reset` | Delete all data |
@@ -371,4 +371,4 @@ The tools still have their own logins where they have one (Hasura's admin secret
 - **Bulk enrichment runs** (`system:Operate`) and **deleting all data** (`system:Reset`).
 - **Password resets**: a holder of `users:Manage` can reset the password of an account whose system roles are within theirs and sign in with the generated one, and so act as someone who has grants in projects they don't reach (after choosing a new password for it). The reset ends the account's sessions, CLI sign-ins and API tokens, so the person notices.
 - **Connector tool results**, which come from another system.
-- **Global settings**: agent prompts, the deployment's alert destinations and symbol stores apply to all projects and are guarded by their permissions only.
+- **Global settings**: the agents' definitions, the deployment's alert destinations and symbol stores apply to all projects and are guarded by their permissions only.
