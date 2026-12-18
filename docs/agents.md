@@ -78,6 +78,16 @@ the inference budget:
   batch runs. An agent's triggers start at most `AGENT_MAX_RUNS_PER_HOUR` runs (500) an hour; batches are exempt.
   `AGENT_MAX_DEPTH` (2) bounds agents launching agents ([Agents starting agents](#agents-starting-agents)), and
   `AGENT_MAX_BATCH_SIZE` (1000) one batch.
+- **A full approval queue holds the agent.** web-api refuses a write from an agent that already has
+  `MCP_MAX_PENDING_ACTIONS` (200) writes waiting for a decision or an upload, and the run that meets it ends as `limit`.
+  The agents service reads the same setting (compose and Helm pass it the value web-api has) and starts no new run of
+  that agent while its queue is at the cap: its queued runs, triggered or from a batch, stay queued (not failed, not
+  skipped, and no retry is spent) while other agents' runs go on, and are claimed once the queue is below the cap again.
+  Clear it by deciding the waiting writes on the MCP Actions page (an approved write leaves the queue when it is
+  claimed) or by letting them expire (`MCP_ACTION_TTL_HOURS`). The agent's status (`GET /agents/definitions`,
+  `status.held_reason` `approval_queue_full`, with `status.held_waiting`) and the metric `nemesis_agent_paused_info` with
+  reason `approval_queue` show it. Chat turns write nothing and are not held; a test run is not held either (like the
+  other per-agent limits), and one that writes meets the refusal and ends as `limit`.
 - **The breaker.** After `AGENT_BREAKER_THRESHOLD` failed runs in a row (5), the agent is paused with the reason. It
   stays paused until someone resumes it; its count starts again from there.
 - **The global pause.** With `AGENTS_PAUSED` set to `true`, or the pause switch on (`PUT /api/agents/pause`, see
@@ -743,7 +753,7 @@ With `--monitoring` (Helm: `monitoring.enabled`) and `--llm`, Prometheus scrapes
 | `nemesis_agent_runs_queued` | gauge | `agent` | Runs waiting to be claimed (a retry waiting out its backoff counts). Test runs are not counted |
 | `nemesis_agent_runs_running` | gauge | `agent` | Runs being worked on. Test runs are not counted |
 | `nemesis_agent_paused` | gauge | `agent` | 1 while the agent is paused, else 0 |
-| `nemesis_agent_paused_info` | gauge | `agent`, `reason` | 1 for each paused agent only; `reason` is `breaker` (failed runs in a row), `budget` or `manual` |
+| `nemesis_agent_paused_info` | gauge | `agent`, `reason` | 1 for each paused agent, `reason` `breaker` (failed runs in a row), `budget` or `manual`; and for each agent held for a full approval queue, `reason` `approval_queue` (it is then not `nemesis_agent_paused`) |
 | `nemesis_agents_globally_paused` | gauge | none | 1 while every agent is paused (`AGENTS_PAUSED` or the switch) |
 | `nemesis_agent_runs_finished_total` | counter | `agent`, `outcome`, `trigger_type`, `failure_class` | Runs that ended: `outcome` is `succeeded`, `failed`, `cancelled`, `budget_exceeded` or `skipped`; `trigger_type` is `manual`, `finding`, `file`, `batch`, `chat` or `test`; `failure_class` is `transient`, `model`, `limit`, `tool` or `internal` for a failed run, else `none` |
 | `nemesis_agent_metrics_refreshed_timestamp_seconds` | gauge | none | When the gauges were last read from the database |

@@ -347,3 +347,13 @@ async def hourly_allowance(
     )
     row = await cur.fetchone()
     return max(0, cap - (row[0] if row else 0))
+
+
+_WAITING_COUNTS: LiteralString = "SELECT agent_name, waiting FROM agents.waiting_action_counts()"
+
+
+async def approval_queue_holds(conn: AsyncConnection, settings: RuntimeSettings) -> dict[str, int]:
+    """The agents whose approval queue is at web-api's cap (MCP_MAX_PENDING_ACTIONS), with how many writes each has
+    waiting. The worker's claim keeps their queued runs queued (worker.py); one grouped query."""
+    cur = await conn.execute(_WAITING_COUNTS)
+    return {name: int(n) for name, n in await cur.fetchall() if n >= settings.mcp_max_pending_actions}

@@ -17,6 +17,7 @@ from pg_support import (
     connect,
     definition,
     needs_postgres,
+    owner,
     reset,
     settings,
     store_definition,
@@ -202,6 +203,81 @@ async def test_a_run_whose_agent_is_gone_is_not_claimed(conn):
     await queue(conn, defn)
     await conn.execute("DELETE FROM agent_definitions")
     assert await claim(worker()) == []
+
+
+# --- the approval queue (web-api's MCP_MAX_PENDING_ACTIONS) ---
+
+
+async def add_actions(conn, agent, n, *, status="pending", policy="approve", decided=False, expires="1 hour"):
+    """N writes of AGENT as web-api records them (as the owner)."""
+    for _ in range(n):
+        await owner(conn).execute(
+            "INSERT INTO mcp_actions (tool_name, arguments, summary, user_id, username, principal_kind, "
+            "credential_kind, project_id, policy, status, agent_name, decided_at, expires_at) "
+            "VALUES ('tag_file', '{}', 's', %s, 'u', 'service', 'delegated', %s, %s, %s, %s, "
+            "CASE WHEN %s THEN now() END, now() + %s::interval)",
+            (uuid4(), PROJECT_A, policy, status, agent, decided, expires),
+        )
+
+
+@pytest_asyncio.fixture
+async def no_actions(conn):
+    await owner(conn).execute("DELETE FROM mcp_actions WHERE agent_name LIKE 'hold-%'")
+    yield
+    await owner(conn).execute("DELETE FROM mcp_actions WHERE agent_name LIKE 'hold-%'")
+
+
+async def test_an_agent_at_the_approval_cap_keeps_its_runs_queued_while_others_dispatch_and_it_is_released_below_it(
+    conn, no_actions
+):
+    full = await store_definition(conn, definition("hold-full"))
+    other = await store_definition(conn, definition("hold-other"))
+    (full_run,) = await queue(conn, full)
+    (other_run,) = await queue(conn, other)
+    cap = 3
+    await add_actions(conn, "hold-full", cap - 1)
+    await add_actions(conn, "hold-other", cap - 1)
+    # one below the cap: both dispatch (this run goes back to the queue to be claimed again below)
+    below = await claim(worker(mcp_max_pending_actions=cap))
+    assert {r.agent_name for r in below} == {"hold-full", "hold-other"}
+    await conn.execute("UPDATE agent_runs SET status = 'queued', locked_by = NULL, locked_until = NULL, attempt = 0")
+    # at the cap, counting an upload waiting too: the agent's run stays queued (not failed, not skipped)
+    await add_actions(conn, "hold-full", 1, status="awaiting_upload", policy="auto")
+    claimed = await claim(worker(mcp_max_pending_actions=cap))
+    assert [r.agent_name for r in claimed] == ["hold-other"]
+    assert (await status(conn, full_run))[:2] == ("queued", 0)
+    assert (await status(conn, other_run))[0] == "running"
+    held = await limits.approval_queue_holds(conn, settings(mcp_max_pending_actions=cap))
+    assert held == {"hold-full": cap}
+    # the queue drops (a decision claims one, another expires): released
+    await owner(conn).execute(
+        "UPDATE mcp_actions SET decided_at = now() WHERE id = (SELECT min(id) FROM mcp_actions WHERE agent_name = 'hold-full')"
+    )
+    await owner(conn).execute(
+        "UPDATE mcp_actions SET expires_at = now() - interval '1 second' "
+        "WHERE id = (SELECT max(id) FROM mcp_actions WHERE agent_name = 'hold-full')"
+    )
+    assert await limits.approval_queue_holds(conn, settings(mcp_max_pending_actions=cap)) == {}
+    released = await claim(worker(mcp_max_pending_actions=cap))
+    assert [r.agent_name for r in released] == ["hold-full"]
+
+
+async def test_decided_executed_and_overdue_actions_do_not_count_toward_the_cap(conn, no_actions):
+    defn = await store_definition(conn, definition("hold-count"))
+    await queue(conn, defn)
+    await add_actions(conn, "hold-count", 1, decided=True)  # approved and running
+    await add_actions(conn, "hold-count", 1, status="executed", policy="auto")
+    await add_actions(conn, "hold-count", 1, expires="-1 hour")  # overdue
+    await add_actions(conn, "hold-count", 1, status="rejected")
+    assert await limits.approval_queue_holds(conn, settings(mcp_max_pending_actions=1)) == {}
+    assert len(await claim(worker(mcp_max_pending_actions=1))) == 1
+
+
+async def test_a_test_run_is_not_held_by_the_approval_queue(conn, no_actions):
+    defn = await store_definition(conn, definition("hold-test"))
+    await queue(conn, defn, trigger_type="test")
+    await add_actions(conn, "hold-test", 2)
+    assert len(await claim(worker(mcp_max_pending_actions=2))) == 1
 
 
 # --- attempts, crashes and leases ---

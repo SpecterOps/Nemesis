@@ -1710,6 +1710,8 @@ services:
       # The agent runtime: its global pause, concurrency, per-agent defaults and LiteLLM keys (env.example)
       - AGENTS_PAUSED=${AGENTS_PAUSED:?AGENTS_PAUSED must be set}
       - AGENTS_MAX_CONCURRENT_RUNS=${AGENTS_MAX_CONCURRENT_RUNS:?AGENTS_MAX_CONCURRENT_RUNS must be set}
+      # web-api's cap on writes waiting for approval (the same variable): an agent at it starts no new run
+      - MCP_MAX_PENDING_ACTIONS=${MCP_MAX_PENDING_ACTIONS:?MCP_MAX_PENDING_ACTIONS must be set}
       - AGENT_MAX_DEPTH=${AGENT_MAX_DEPTH:?AGENT_MAX_DEPTH must be set}
       - AGENT_MAX_BATCH_SIZE=${AGENT_MAX_BATCH_SIZE:?AGENT_MAX_BATCH_SIZE must be set}
       - AGENT_MAX_ATTEMPTS=${AGENT_MAX_ATTEMPTS:?AGENT_MAX_ATTEMPTS must be set}

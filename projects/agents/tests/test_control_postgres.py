@@ -188,6 +188,8 @@ async def test_the_list_shows_every_definition_with_what_is_in_effect_its_status
         "paused_reason": None,
         "global_pause": None,
         "runnable": True,
+        "held_reason": None,
+        "held_waiting": None,
         "dispatch": None,
     }
     assert summarizer["runs"]["recent"]["failure_rate"] is None

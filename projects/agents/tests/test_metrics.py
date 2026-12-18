@@ -36,13 +36,16 @@ def gauge(name, **labels):
 class FakeConn:
     """A connection answering the snapshot query with ROWS and the global pause's row with SWITCH."""
 
-    def __init__(self, rows, switch=None, fail=False):
-        self.rows, self.switch, self.fail = rows, switch, fail
+    def __init__(self, rows, switch=None, fail=False, waiting=()):
+        self.rows, self.switch, self.fail, self.waiting = rows, switch, fail, list(waiting)
 
     async def execute(self, query, *args):
         if self.fail:
             raise ConnectionError("down")
-        rows = self.rows if "FROM agent_definitions" in query else ([self.switch] if self.switch else [])
+        if "waiting_action_counts" in query:
+            rows = self.waiting
+        else:
+            rows = self.rows if "FROM agent_definitions" in query else ([self.switch] if self.switch else [])
         return SimpleNamespace(
             fetchall=AsyncMock(return_value=rows), fetchone=AsyncMock(return_value=rows[0] if rows else None)
         )
@@ -156,6 +159,18 @@ async def test_a_scrape_within_the_refresh_window_does_not_query_again():
     await metrics.refresh(connecting(FakeConn([("second", None, 2, 0)])), SETTINGS)
     assert gauge("nemesis_agent_runs_queued", agent="first") == 1
     assert gauge("nemesis_agent_runs_queued", agent="second") is None
+
+
+@pytest.mark.asyncio
+async def test_an_agent_at_the_approval_cap_is_reported_held_and_one_below_it_or_undefined_is_not():
+    waiting = [("cap-agent", SETTINGS.mcp_max_pending_actions), ("below", SETTINGS.mcp_max_pending_actions - 1)]
+    waiting.append(("deleted-agent", 10_000))
+    rows = [("cap-agent", None, 0, 0), ("below", None, 0, 0)]
+    await metrics.refresh(connecting(FakeConn(rows, waiting=waiting)), SETTINGS, force=True)
+    assert gauge("nemesis_agent_paused_info", agent="cap-agent", reason="approval_queue") == 1
+    assert gauge("nemesis_agent_paused_info", agent="below", reason="approval_queue") is None
+    assert gauge("nemesis_agent_paused_info", agent="deleted-agent", reason="approval_queue") is None
+    assert gauge("nemesis_agent_paused", agent="cap-agent") == 0  # held is not paused
 
 
 # --- the route ---

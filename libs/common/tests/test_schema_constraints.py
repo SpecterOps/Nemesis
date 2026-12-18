@@ -349,7 +349,7 @@ def test_the_agents_role_is_granted_only_its_tables_its_reads_and_its_functions(
 ENRICHMENT = SCHEMA[: SCHEMA.index("\\connect phoenix")]
 
 
-def test_the_agents_schema_holds_three_security_definer_functions_for_the_agents_role_only():
+def test_the_agents_schema_holds_four_security_definer_functions_for_the_agents_role_only():
     assert "REVOKE ALL ON SCHEMA agents FROM PUBLIC;" in ENRICHMENT
     assert "REVOKE ALL ON ALL FUNCTIONS IN SCHEMA agents FROM PUBLIC;" in ENRICHMENT
     functions = re.findall(
@@ -360,10 +360,11 @@ def test_the_agents_schema_holds_three_security_definer_functions_for_the_agents
         "agents.record_triage_failure",
         "agents.revoke_agent_account_tokens",
         "agents.approved_run_agent_action",
+        "agents.waiting_action_counts",
     ]
-    assert len(re.findall(r"CREATE OR REPLACE FUNCTION agents\.", ENRICHMENT)) == 3
+    assert len(re.findall(r"CREATE OR REPLACE FUNCTION agents\.", ENRICHMENT)) == 4
     # Revoked and granted after all are defined, so ALL FUNCTIONS reaches them
-    last = ENRICHMENT.index("CREATE OR REPLACE FUNCTION agents.approved_run_agent_action")
+    last = ENRICHMENT.index("CREATE OR REPLACE FUNCTION agents.waiting_action_counts")
     assert ENRICHMENT.index("REVOKE ALL ON ALL FUNCTIONS IN SCHEMA agents FROM PUBLIC;") > last
     assert ENRICHMENT.index("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA agents TO nemesis_agents;") > last
 

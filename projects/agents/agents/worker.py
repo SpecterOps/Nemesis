@@ -8,11 +8,13 @@ Each pass:
 3. the claim fills this worker's free slots, in one statement (after an advisory lock that makes concurrent claims
    from several replicas take turns, so the concurrency counts they read are current). It matches queued runs whose
    `next_attempt_at` has passed and that have attempts left, of enabled, unpaused agents under their
-   `max_concurrent_runs` (and, in single-key mode, their budget), within AGENTS_MAX_CONCURRENT_RUNS across every
+   `max_concurrent_runs` (and, in single-key mode, their budget) and whose approval queue is below
+   MCP_MAX_PENDING_ACTIONS (agents.waiting_action_counts(): an agent at the cap keeps its runs queued, not failed, and
+   gets them claimed once decisions or expiry bring the queue under it), within AGENTS_MAX_CONCURRENT_RUNS across every
    replica, by priority then age, FOR UPDATE SKIP LOCKED; and sets them running, spends an attempt, and takes the
    lease. A test run (an editor's draft, trigger_type `test`) is not held by the stored definition of its name
    (enabled, paused, max_concurrent_runs): only by the global pause, the global cap and, in single-key mode, the
-   ledger spend under its name against the draft's budget. Nothing is claimed while the global pause is on: the AGENTS_PAUSED setting, or the switch every replica
+   ledger spend under its name against the draft's budget, nor by the approval queue (below). Nothing is claimed while the global pause is on: the AGENTS_PAUSED setting, or the switch every replica
    shares (agent_global_pause, read in the claim's own statement).
 
 Each claimed run is an asyncio task calling the injected `execute(run)` (the runner, step 3b), which returns a
@@ -64,11 +66,17 @@ _CLAIM: LiteralString = (
     WITH running AS (
         SELECT agent_name, count(*) AS n FROM agent_runs WHERE status = 'running' GROUP BY agent_name
     ),
+    -- Agents whose approval queue is at web-api's cap (MCP_MAX_PENDING_ACTIONS): their queued runs wait. One grouped
+    -- count through a SECURITY DEFINER function (nemesis_agents reads no column of mcp_actions but two)
+    held AS MATERIALIZED (
+        SELECT agent_name FROM agents.waiting_action_counts() WHERE waiting >= %(pending_cap)s
+    ),
     eligible AS (
         SELECT d.name,
                COALESCE((d.limits ->> 'max_concurrent_runs')::int, %(default_concurrency)s) - COALESCE(r.n, 0) AS free
         FROM agent_definitions d LEFT JOIN running r ON r.agent_name = d.name
         WHERE d.enabled AND d.paused_reason IS NULL
+          AND d.name NOT IN (SELECT agent_name FROM held)
           AND NOT EXISTS (SELECT 1 FROM agent_global_pause g WHERE g.paused)
           AND (NOT %(enforce_budget)s OR COALESCE((
                 SELECT sum(s.cost) FROM agent_spend s
@@ -408,6 +416,7 @@ class Worker:
             "enforce_budget": self.enforce_budget,
             "default_budget": self.settings.agent_max_budget,
             "default_duration": self.settings.agent_budget_duration,
+            "pending_cap": self.settings.mcp_max_pending_actions,
             "slots": free,
             "global_cap": self.settings.agents_max_concurrent_runs,
             "worker": self.id,

@@ -92,6 +92,10 @@ def may_cancel(principal: Principal, project_id: UUID, run_permission: str | Non
         return False
 
 
+# status.held_reason: the agent's approval queue is at MCP_MAX_PENDING_ACTIONS, so its queued runs wait (worker.py)
+HELD_APPROVAL_QUEUE = "approval_queue_full"
+
+
 def not_runnable(defn: AgentDefinition) -> str | None:
     """Why DEFN takes no runs now (disabled, or paused), or None."""
     if not defn.enabled:
@@ -314,10 +318,12 @@ async def definition_view(
     counts: dict[str, Any],
     dispatch: DispatchStatus | None,
     keys: Any,
+    held: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """A definition as the agents page shows it: the definition (what an editor sends back), what is in effect (limits
     and budget with the runtime's defaults filled in, and the write policy after the untrusted-read rule), its status,
-    its spend and its runs."""
+    its spend and its runs. HELD: the agents whose approval queue is full, with how many writes each has waiting
+    (limits.approval_queue_holds): `held_reason` says why such an agent's queued runs wait."""
     paused_globally = pause.describe()
     effective_limits = definitions.effective_limits(defn, settings)
     return {
@@ -334,6 +340,8 @@ async def definition_view(
             "paused_reason": defn.paused_reason,
             "global_pause": paused_globally,
             "runnable": defn.enabled and not defn.paused_reason and paused_globally is None,
+            "held_reason": HELD_APPROVAL_QUEUE if held and defn.name in held else None,
+            "held_waiting": (held or {}).get(defn.name),
             "dispatch": _dispatch(dispatch),
         },
         "spend": await spend(conn, defn, settings, keys),
@@ -353,6 +361,8 @@ def invalid_definition_view(row: dict[str, Any], error: DefinitionError) -> dict
             "paused_reason": row.get("paused_reason"),
             "global_pause": None,
             "runnable": False,
+            "held_reason": None,
+            "held_waiting": None,
             "dispatch": None,
         },
         "spend": None,

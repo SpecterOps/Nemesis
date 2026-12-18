@@ -7,7 +7,8 @@
   (an editor's draft) are labelled `test` rather than left out, so the dashboards can drop them with one matcher.
 - **Gauges**, read from Postgres at a scrape (at most once per REFRESH_SECONDS, whichever replica is scraped): runs
   queued and running per agent (test runs excluded), whether an agent is paused (and why, as breaker, budget or
-  manual), and the global pause. Every replica reports the same database-wide numbers: aggregate them with max, not sum.
+  manual) or held for a full approval queue (reason approval_queue), and the global pause. Every replica reports the
+  same database-wide numbers: aggregate them with max, not sum.
 
 Labels are bounded: agent names are definitions (a handful), outcome, trigger_type, failure_class and the pause reason
 come from fixed sets. Never a run, user, project or file ID.
@@ -36,6 +37,9 @@ FAILURE_CLASSES = frozenset({"transient", "model", "limit", "tool", "internal"})
 NO_FAILURE = "none"
 
 PAUSE_BREAKER, PAUSE_BUDGET, PAUSE_MANUAL = "breaker", "budget", "manual"
+# Not a pause: the agent's approval queue is full, so its queued runs are held (worker.py). Reported in
+# nemesis_agent_paused_info only, not in nemesis_agent_paused
+HELD_APPROVAL_QUEUE = "approval_queue"
 
 RUNS_FINISHED = Counter(
     "nemesis_agent_runs_finished_total",
@@ -49,7 +53,7 @@ AGENT_PAUSED = Gauge(
 )
 AGENT_PAUSE_REASON = Gauge(
     "nemesis_agent_paused_info",
-    "1 for each paused agent, with why: breaker, budget or manual",
+    "1 for each paused or held agent, with why: breaker, budget, manual, or approval_queue (its approval queue is full)",
     ["agent", "reason"],
 )
 GLOBALLY_PAUSED = Gauge("nemesis_agents_globally_paused", "1 while every agent is paused (AGENTS_PAUSED or the switch)")
@@ -108,6 +112,7 @@ async def refresh(
             cur = await conn.execute(_SNAPSHOT)
             rows = await cur.fetchall()
             pause = await limits.global_pause(conn, settings)
+            held = await limits.approval_queue_holds(conn, settings)
     except Exception as e:
         logger.warning("Could not read the agent run gauges", error=type(e).__name__)
         return
@@ -120,5 +125,7 @@ async def refresh(
         AGENT_PAUSED.labels(name).set(1 if paused_reason else 0)
         if paused_reason:
             AGENT_PAUSE_REASON.labels(name, pause_reason_class(paused_reason)).set(1)
+    for name in held.keys() & {row[0] for row in rows}:  # defined agents only: the labels stay bounded
+        AGENT_PAUSE_REASON.labels(name, HELD_APPROVAL_QUEUE).set(1)
     GLOBALLY_PAUSED.set(1 if pause.paused else 0)
     LAST_REFRESH.set_to_current_time()

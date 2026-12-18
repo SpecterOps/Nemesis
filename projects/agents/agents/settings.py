@@ -92,6 +92,9 @@ class RuntimeSettings(ServiceSettings):
     agent_lease_seconds: Annotated[int, Field(ge=60)] = 120  # renewed every 30 s, so at least twice that
     agent_shutdown_grace_seconds: Annotated[int, Field(ge=0)] = 8  # within compose's 10 s stop timeout
     agent_worker_id: str = Field(default_factory=_default_worker_id)  # this replica's name on the runs it holds
+    # web-api's MCP_MAX_PENDING_ACTIONS (the same value): an agent holding that many writes in the approval queue
+    # starts no new run until it holds fewer (worker.py's claim)
+    mcp_max_pending_actions: Annotated[int, Field(ge=1, le=10_000)] = 200
     # web-api's MCP server (the `nemesis` server of a definition's toolsets): an agent run's tool calls go there,
     # directly (no proxy), with a delegated token minted for each attempt
     nemesis_mcp_url: str = "http://web-api:8000/mcp"

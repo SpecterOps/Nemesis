@@ -325,6 +325,39 @@ async def test_a_chat_outside_the_requests_projects_is_not_found(world, server):
         assert e.value.status == 404
 
 
+async def test_a_user_with_grants_in_some_projects_only_chats_in_them_and_a_turn_carries_only_the_chats_project(
+    world, server
+):
+    """Bob holds grants in A and B, no global one (his Principal has no system permissions): a chat in B makes B the
+    only project of its turn's token even though he reaches A too, and one in A makes A the only one; a project he
+    holds nothing in takes no chat. Web-api applies the token's project limit to every read (web_api's
+    test_mcp_rls and test_mcp_caller), so the answers draw on that project alone."""
+    await store_chatbot(world.conn)
+    tokens: list[str] = []
+    server.observe = tokens.append
+    from test_runner_tools_postgres import token_row
+
+    for project in (PROJECT_B, PROJECT_A):
+        tokens.clear()
+        c = chat_for(StreamScript([("get_file", {"object_id": str(world.file_a)})], "ok"), server.url)
+        bob = chatter(world.bob, "bob", projects=(PROJECT_A, PROJECT_B), active_project_id=project)
+        assert bob.permissions == frozenset()  # grants only, no global access
+        s = await c.create_session(bob, project)
+        events = await turn(c, bob, s.id, "hi")
+        assert names(events)[-1] == "done"
+        assert tokens and len(set(tokens)) == 1
+        _run, audience, project_ids = await asyncio.to_thread(token_row, tokens[0])
+        assert (audience, project_ids) == ("web-api", [project])
+        run_id = UUID(dict(events)["start"]["run_id"])
+        cur = await world.conn.owner.execute("SELECT project_id FROM agent_runs WHERE id = %s", (run_id,))
+        assert await cur.fetchone() == (project,)
+
+    only_b = chatter(world.bob, "bob", projects=(PROJECT_B,), active_project_id=PROJECT_A)
+    with pytest.raises(ChatRefused) as e:
+        await chat_for(StreamScript("hi"), server.url).create_session(only_b, PROJECT_A)
+    assert e.value.status == 403
+
+
 async def test_a_chat_needs_assistants_chat_and_a_context_the_user_sees_in_its_project(world, server):
     await store_chatbot(world.conn)
     c = chat_for(StreamScript("hi"), server.url)

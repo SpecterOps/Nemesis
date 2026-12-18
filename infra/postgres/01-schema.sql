@@ -2726,6 +2726,20 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
           AND m.arguments->>'agent' = approved_run_agent_action.agent)
 $$;
 
+-- How many writes each agent has waiting in the approval queue, counted as web-api counts them against
+-- MCP_MAX_PENDING_ACTIONS (web_api/mcp/actions.py _WAITING: waiting for a decision, not yet claimed, or for an
+-- upload's bytes, and not yet overdue). The dispatcher holds the queued runs of an agent at the cap. One row per agent
+-- with any; only the counts: nemesis_agents reads nothing else of mcp_actions.
+CREATE OR REPLACE FUNCTION agents.waiting_action_counts() RETURNS TABLE (agent_name text, waiting bigint)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+    SELECT m.agent_name::text, count(*)
+    FROM mcp_actions m
+    WHERE m.agent_name IS NOT NULL
+      AND m.expires_at > now()
+      AND ((m.status = 'pending' AND m.policy = 'approve' AND m.decided_at IS NULL) OR m.status = 'awaiting_upload')
+    GROUP BY m.agent_name
+$$;
+
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA agents FROM PUBLIC;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA agents TO nemesis_agents;
 

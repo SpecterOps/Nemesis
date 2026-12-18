@@ -431,6 +431,7 @@ async def _views(conn, names: list[str]) -> list[dict[str, Any]]:
     rt = _runtime()
     pause = await limits.global_pause(conn, rt.settings)
     counts = await control.run_counts(conn, names)
+    held = await limits.approval_queue_holds(conn, rt.settings)
     views = []
     for name in names:
         row = await definitions.load_row(conn, name)
@@ -449,6 +450,7 @@ async def _views(conn, names: list[str]) -> list[dict[str, Any]]:
             counts=counts[name],
             dispatch=rt.dispatcher.dispatch_status(name),
             keys=rt.keys,
+            held=held,
         )
         found = getattr(rt, "chat", None)  # (a test's stand-in runtime has none)
         if name == definitions.CHATBOT and found is not None:

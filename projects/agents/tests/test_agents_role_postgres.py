@@ -399,6 +399,7 @@ async def test_no_other_role_may_call_the_agents_functions(world, role):
             ("SELECT agents.record_triage_failure(%s, 'x')", (run_id,)),
             ("SELECT * FROM agents.revoke_agent_account_tokens()", ()),
             ("SELECT agents.approved_run_agent_action(1, %s, %s, %s, 'x')", (run_id, uuid4(), PROJECT_A)),
+            ("SELECT * FROM agents.waiting_action_counts()", ()),
         ):
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
                 async with conn.transaction():
@@ -408,9 +409,9 @@ async def test_no_other_role_may_call_the_agents_functions(world, role):
             "SELECT has_function_privilege('public', 'agents.record_triage_failure(uuid, text)', 'EXECUTE'), "
             "has_function_privilege('public', 'agents.revoke_agent_account_tokens()', 'EXECUTE'), "
             "has_function_privilege('public', 'agents.approved_run_agent_action(bigint, uuid, uuid, uuid, text)', "
-            "'EXECUTE')"
+            "'EXECUTE'), has_function_privilege('public', 'agents.waiting_action_counts()', 'EXECUTE')"
         )
-        assert await cur.fetchone() == (False, False, False)
+        assert await cur.fetchone() == (False, False, False, False)
     assert await entries(world.conn, world.finding_a) == []
 
 
