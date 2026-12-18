@@ -6,4 +6,11 @@ from housekeeping.settings import Settings
 
 
 def test_settings_match_compose_and_helm():
-    assert_settings_contract(Settings, "housekeeping", "housekeeping")
+    assert_settings_contract(
+        Settings,
+        "housekeeping",
+        "housekeeping",
+        per_deployment={
+            "ENABLE_MOUNTED_CONTAINERS": "Helm's mountedContainers.enabled, which the drift test renders on",
+        },
+    )

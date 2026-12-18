@@ -606,10 +606,10 @@ default_expiration_days = 100               # days finished agent runs about no 
 # A host folder whose containers (disk images, archives) are imported as they appear (docs/containers.md); the
 # default is an empty Docker volume.
 mounted_container_path = "empty-mounted-containers"
-# The two ways to submit a container, each turned off with false: dropping it into mounted_container_path, and
-# uploading it to the API's POST /containers (nemesis-cli --container). The web interface's Container Upload tab, which
-# tracks them, is shown while either is on.
-mounted_containers = true
+# The two ways to submit a container: dropping it into mounted_container_path (off by default: true runs
+# folder-watcher), and uploading it to the API's POST /containers (nemesis-cli --container; false turns it off). The
+# web interface's Container Upload tab, which tracks them, is shown while either is on.
+mounted_containers = false
 container_upload_api = true
 # A mounted container whose extraction succeeded is deleted (true) or moved to completed/<project id>/ (false), and the
 # seconds (1 to 3600) a dropped file must stay unchanged before it is imported.

@@ -17,7 +17,8 @@ def clean(monkeypatch):
 
 def test_defaults():
     s = load_settings(Settings)
-    assert (s.enable_mounted_containers, s.enable_container_upload_api) == (True, True)
+    # The mounted folder is off unless the deployment turns it on; uploads to the API are on
+    assert (s.enable_mounted_containers, s.enable_container_upload_api) == (False, True)
     assert s.default_raw_retention_days == 90
     # The mounted folder is the folder watcher's: web-api has no setting for its path or what is done with its files
     assert not {"mounted_container_path", "cleanup_containers_after_processing", "temp_container_path"} & set(

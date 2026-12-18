@@ -314,8 +314,8 @@ def test_dry_run_runs_nothing_and_writes_nothing(checkout, calls):
     assert calls == []
     assert (checkout / ".env").read_text() == 'HASURA_ADMIN_SECRET=""\n'
     assert (
-        "NEMESIS_MONITORING=enabled docker compose --profile monitoring --profile seaweedfs --profile mounted-containers"
-        " up --build -d" in result.output
+        "NEMESIS_MONITORING=enabled docker compose --profile monitoring --profile seaweedfs up --build -d"
+        in result.output
     )
     assert "nothing was run" in result.output
 
@@ -642,10 +642,7 @@ def test_dev_start_watches_for_dependency_changes(checkout, calls, spawned):
     result = invoke("start", "dev", "--llm", "--project-dir", str(checkout))
     assert result.exit_code == 0, result.output
     [(argv, env)] = spawned
-    assert argv == [
-        "docker", "compose", "--profile", "llm", "--profile", "seaweedfs", "--profile", "mounted-containers", "watch",
-        "--no-up",
-    ]  # fmt: skip
+    assert argv == ["docker", "compose", "--profile", "llm", "--profile", "seaweedfs", "watch", "--no-up"]
     assert env["NEMESIS_LLM"] == "enabled" and env["NEMESIS_VERSION_JSON"] == "{}"
     assert "Watching for dependency changes in the background" in result.output
     spawned.clear()
@@ -658,7 +655,7 @@ def test_dry_run_shows_the_watcher_without_starting_it(checkout, calls, spawned)
     result = invoke("start", "dev", "--dry-run", "--project-dir", str(checkout))
     assert result.exit_code == 0, result.output
     assert spawned == []
-    assert "docker compose --profile seaweedfs --profile mounted-containers watch --no-up &" in result.output
+    assert "docker compose --profile seaweedfs watch --no-up &" in result.output
 
 
 # --- service names ---

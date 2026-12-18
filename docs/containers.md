@@ -7,11 +7,11 @@ Nemesis has the ability to process the files extracted/carved from various conta
 
 ## Turning Container Uploads Off
 
-A container can be submitted two ways: dropped into the mounted folder, or uploaded to the API's `POST /containers` (what `nemesis-cli --container` does). Each has its own switch, on by default:
+A container can be submitted two ways: dropped into the mounted folder, or uploaded to the API's `POST /containers` (what `nemesis-cli --container` does). Each has its own switch: the mounted folder is off by default, API uploads are on:
 
 | Way | `nemesis.toml` `[processing]` | `.env` | Helm |
 |-----|-------------------------------|--------|------|
-| Mounted folder | `mounted_containers` | `ENABLE_MOUNTED_CONTAINERS` | `mountedContainers.enabled` (off by default: the chart mounts no folder) |
+| Mounted folder | `mounted_containers` | `ENABLE_MOUNTED_CONTAINERS` | `mountedContainers.enabled` |
 | API upload | `container_upload_api` | `ENABLE_CONTAINER_UPLOAD_API` | `webApi.env.enableContainerUploadApi` |
 
 - With the mounted folder off, the containers dropped into it are not processed (the folder is left alone).
@@ -79,7 +79,7 @@ INFO     Total Uploaded:  1.59 KB
 
 For large things like disk images, a straight REST API doesn't cut it - lots of things mess up. Getting a multi-gigabyte file into Nemesis can be a challenge, so Nemesis can watch a folder: the `folder-watcher` service imports the archives and disk images copied into it.
 
-In order to process really large containers, first create a folder on your host and set `mounted_container_path` in `nemesis.toml`'s `[processing]` table (or `MOUNTED_CONTAINER_PATH` in `.env` with `tools/nemesis-ctl.sh`) to that path. This folder is mounted into `folder-watcher` (and read-only into the archive worker). Then just start Nemesis and copy containers into that folder, it's that easy!
+In order to process really large containers, first create a folder on your host, set `mounted_container_path` in `nemesis.toml`'s `[processing]` table (or `MOUNTED_CONTAINER_PATH` in `.env` with `tools/nemesis-ctl.sh`) to that path, and turn the folder on with `mounted_containers = true` (`ENABLE_MOUNTED_CONTAINERS=true`; on Kubernetes, Helm `mountedContainers.enabled=true`): it is off by default. This folder is mounted into `folder-watcher` (and read-only into the archive worker). Then just start Nemesis and copy containers into that folder, it's that easy!
 
 - Every file in the folder or its subfolders is picked up, whatever its name: a ZIP renamed `.dat` is still extracted, because the archive worker decides by the file's content. A file that is no archive or disk image it can read ends as **not an archive** on the Containers page and is moved to `failed/<project id>/`, so drop only containers (and their configs) here.
 - Left alone, by name: the config files (`config.yaml`, `config.yml`, `settings.yaml`, `settings.yml`), hidden files and folders (starting with `.`), files still being downloaded or copied (ending in `.part`, `.partial`, `.crdownload`, `.download`, `.filepart`, `.tmp`, `.temp`, `.swp` or `~`), `Thumbs.db` and `desktop.ini`.
@@ -87,7 +87,7 @@ In order to process really large containers, first create a folder on your host 
 - It is then moved into the folder's `.claims/` subfolder while it is extracted; afterwards it is deleted (`cleanup_mounted_containers`, `CLEANUP_CONTAINERS_AFTER_PROCESSING`, on by default) or moved to `completed/<project id>/`. One that was not fully extracted goes to `failed/<project id>/`.
 - The container's path in Nemesis is its path relative to the folder, e.g. `/windows/windows_disk.dd`, and its files' paths start with it (`/windows/windows_disk.dd!/Windows/...`).
 - `folder-watcher` runs as UID 1000 and moves or removes each container, so the folder must be writable by that user (for example `sudo chown 1000:1000 <folder>`), and `.claims/` must be on the same filesystem.
-- Turning the folder off (`mounted_containers = false`, `ENABLE_MOUNTED_CONTAINERS=false`, Helm `mountedContainers.enabled=false`) means `folder-watcher` doesn't run.
+- With the folder off (the default: `mounted_containers = false`, `ENABLE_MOUNTED_CONTAINERS=false`, Helm `mountedContainers.enabled=false`) `folder-watcher` doesn't run.
 
 Wait, but what about metadata?
 

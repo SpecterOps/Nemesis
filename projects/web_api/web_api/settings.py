@@ -152,7 +152,7 @@ class Settings(
     default_raw_retention_days: int = Field(90, ge=1, le=365)
     # The two ways to submit a container: the mounted folder (the folder watcher runs; web-api only reports it) and
     # POST /containers (off: 404)
-    enable_mounted_containers: bool = True
+    enable_mounted_containers: bool = False
     enable_container_upload_api: bool = True
 
 

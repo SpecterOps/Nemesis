@@ -12,12 +12,14 @@ from housekeeping.settings import Settings
 def clean(monkeypatch):
     monkeypatch.delenv("CLEANUP_SCHEDULE", raising=False)
     monkeypatch.delenv("DEFAULT_EXPIRATION_DAYS", raising=False)
+    monkeypatch.delenv("ENABLE_MOUNTED_CONTAINERS", raising=False)
 
 
 def test_defaults():
     s = load_settings(Settings)
     assert s.cleanup_schedule == "*/5 * * * *"  # as compose and Helm set it
     assert s.default_expiration_days == 100  # as env.example sets it
+    assert s.enable_mounted_containers is False  # as env.example and Helm set it: no folder-watcher to ask
 
 
 @pytest.mark.parametrize("schedule", ["0 0 * * *", "*/3 * * * *", "15 2 * * mon"])
