@@ -179,7 +179,7 @@ CALLERS = {
     "document-conversion": {"housekeeping": EXPUNGE}, "titus-scanner": {}, "dotnet-service": {},
     "file-enrichment": {"web-api": None, "housekeeping": EXPUNGE, "folder-watcher": IMPORTS},
     "decompiler-service": {"web-api": None, "housekeeping": EXPUNGE},
-    "alerting": {"web-api": None}, "housekeeping": {"web-api": None},
+    "alerting": {}, "housekeeping": {"web-api": None},
     "agents": {"web-api": None, "alerting": None, "housekeeping": EXPUNGE},
     "gotenberg": dict.fromkeys(("web-api", "file-enrichment", "document-conversion")),
     "archive-worker": {"web-api": ZIP},
