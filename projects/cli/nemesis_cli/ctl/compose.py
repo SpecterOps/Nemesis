@@ -34,7 +34,6 @@ EGRESS_PROXY_PASSWORDS = (
 
 # The database roles' passwords compose puts in a postgresql:// URL (the others are passed as they are)
 DB_URL_PASSWORDS = (
-    "NEMESIS_AGENTS_DB_PASSWORD",
     "NEMESIS_HASURA_DB_PASSWORD",
     "NEMESIS_LITELLM_DB_PASSWORD",
     "NEMESIS_PHOENIX_DB_PASSWORD",

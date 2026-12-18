@@ -67,6 +67,8 @@ def test_every_registered_tool_refuses_an_unknown_argument_and_lists_its_paramet
     server, client = server_and_client
     assert {"search_content", "search_files", "search_extracted_data"} <= set(server.arguments)
     for name, expected in server.arguments.items():
+        if name in server.agent_only_tools:
+            continue  # unknown to an outside client with write tools off (test_mcp_policy.py)
         text, error = ask(client, tokens, name, {"bogus_param": 1})
         assert error, name
         assert "Unknown argument bogus_param" in text and f"{name} does not take it" in text, text
@@ -155,8 +157,9 @@ def test_a_refused_call_is_logged_with_its_outcome_and_the_unknown_names(server_
         ("search_files", {"group_by": ["a", "b", "c", "d"]}, "group_by must be a list of names (at most 3)"),
         ("search_files", {"has_findings": "perhaps"}, "has_findings must be true or false"),
         ("search_files", {"project_id": "example-SECRET"}, "project_id must be an id (a UUID, e.g. "),
-        ("search_content", {}, "query is required (text of at most 500 characters)"),
         ("search_content", {"query": "q" * 501}, "query must be text of at most 500 characters"),
+        ("search_content", {"pattern": "p" * 501}, "pattern must be text of at most 500 characters"),
+        ("search_content", {"pattern": "x", "context_lines": 6}, "context_lines must be a whole number from 0 to 5"),
         ("get_finding", {"finding_id": 0}, "finding_id must be a whole number from 1 to"),
         ("read_file", {"object_id": "x", "offset": -1}, "offset must be a whole number of at least 0"),
     ],

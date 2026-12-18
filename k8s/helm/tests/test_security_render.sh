@@ -154,13 +154,12 @@ check("gotenberg keeps the routes Nemesis uses (chromium, libreoffice)",
 web_ann = find(default, "Deployment", "web-api")["spec"]["template"]["metadata"]["annotations"]
 check("other sidecars still mount the secrets file", web_ann.get("dapr.io/volume-mounts") == "dapr-secrets:/dapr/secrets")
 
-for component in ("nemesis-secret-store", "statestore"):
-    scopes = set(find(default, "Component", component).get("scopes") or [])
-    check(f"{component} is scoped and excludes gotenberg", scopes and "gotenberg" not in scopes)
-check("nemesis-secret-store keeps every other Dapr app",
-      set(find(default, "Component", "nemesis-secret-store")["scopes"]) == dapr_apps - {"gotenberg"})
-check("statestore is loaded only by the apps that run workflows or keep state (as in Compose)",
-      set(find(default, "Component", "statestore")["scopes"]) == {"file-enrichment", "document-conversion", "agents", "archive-worker"})
+scopes = set(find(default, "Component", "nemesis-secret-store").get("scopes") or [])
+check("nemesis-secret-store is scoped and excludes gotenberg", scopes and "gotenberg" not in scopes)
+check("nemesis-secret-store keeps every other Dapr app", scopes == dapr_apps - {"gotenberg"})
+# agents' sidecar loads no state store: it runs no workflows and keeps its LiteLLM keys in its own table
+check("statestore is loaded only by the apps that run workflows (as in Compose)",
+      set(find(default, "Component", "statestore")["scopes"]) == {"file-enrichment", "document-conversion", "archive-worker"})
 
 # --- The operations tools behind the operations sign-in (web-api decides; forwardAuth) ---
 
@@ -396,7 +395,7 @@ for d in quoted:
             urls += [e["value"] for e in c.get("env", []) if "://" in str(e.get("value", "")) and "@" in str(e.get("value", ""))]
 pg_urls = [u for u in urls if u.startswith("postgresql://")]
 amqp_urls = [u for u in urls if u.startswith("amqp://")]
-check("found postgres URLs with credentials", len(pg_urls) >= 6)
+check(f"found postgres URLs with credentials ({len(pg_urls)})", len(pg_urls) >= 5)  # agents holds none since its Phoenix URL went
 check("found amqp URLs with credentials", len(amqp_urls) >= 2)
 KEDA_PW = 'k3d@:/#%"+ a'
 keda_urls = [u for u in pg_urls if urlsplit(u).username == "nemesis_keda"]

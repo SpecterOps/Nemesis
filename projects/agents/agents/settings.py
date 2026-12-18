@@ -28,20 +28,23 @@ class LlmSettings(ServiceSettings):
     budget_duration: str = "30d"
     litellm_api_url: str = "http://litellm:4000"
     litellm_admin_key: str | None = None  # required to set up LiteLLM (compose: sk-$LITELLM_ADMIN_PASSWORD)
-    dapr_state_store: str = "statestore"
 
 
 class PhoenixSettings(ServiceSettings):
     phoenix_enabled: bool = False  # trace LLM calls to Phoenix
     phoenix_endpoint: str = "http://phoenix:6006/v1/traces"
-    phoenix_sql_database_url: str | None = None
+
+
+# The context window a chat's limit may be (the chatbot definition's limits.max_context_tokens has the same bounds)
+MIN_CONTEXT_TOKENS, MAX_CONTEXT_TOKENS = 1_000, 10_000_000
+DEFAULT_CHAT_CONTEXT_TOKENS = 250_000
 
 
 class ChatbotSettings(ServiceSettings):
-    mcp_max_results: PositiveInt = 100
-    # Of nemesis_api, the database role the chatbot's data tools read as (only what the asking user may read).
-    # Required by the chatbot.
-    nemesis_api_db_password: str = ""
+    # A chat's context limit when the chatbot's definition sets none and the gateway reports no input limit for its model
+    chat_default_context_tokens: Annotated[int, Field(ge=MIN_CONTEXT_TOKENS, le=MAX_CONTEXT_TOKENS)] = (
+        DEFAULT_CHAT_CONTEXT_TOKENS
+    )
 
 
 class ConnectorSettings(ServiceSettings):
@@ -89,6 +92,15 @@ class RuntimeSettings(ServiceSettings):
     agent_lease_seconds: Annotated[int, Field(ge=60)] = 120  # renewed every 30 s, so at least twice that
     agent_shutdown_grace_seconds: Annotated[int, Field(ge=0)] = 8  # within compose's 10 s stop timeout
     agent_worker_id: str = Field(default_factory=_default_worker_id)  # this replica's name on the runs it holds
+    # web-api's MCP_MAX_PENDING_ACTIONS (the same value): an agent holding that many writes in the approval queue
+    # starts no new run until it holds fewer (worker.py's claim)
+    mcp_max_pending_actions: Annotated[int, Field(ge=1, le=10_000)] = 200
+    # web-api's MCP server (the `nemesis` server of a definition's toolsets): an agent run's tool calls go there,
+    # directly (no proxy), with a delegated token minted for each attempt
+    nemesis_mcp_url: str = "http://web-api:8000/mcp"
+    # web-api's MCP_INLINE_TEXT_CHARS: an output handler sends a longer document to add_transform by upload (a PUT to
+    # web-api's /transform-uploads/ route, beside NEMESIS_MCP_URL), and cuts a longer finding summary to it
+    mcp_inline_text_chars: Annotated[int, Field(ge=100, le=1_000_000)] = 16_000
     # per_agent: a LiteLLM key per agent, created with LITELLM_ADMIN_KEY; single: one key for every agent, budgets
     # enforced from the spend ledger; auto: per_agent when LITELLM_ADMIN_KEY is set, else single
     agent_litellm_key_mode: Literal["auto", "per_agent", "single"] = "auto"

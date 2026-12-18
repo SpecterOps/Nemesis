@@ -4,7 +4,8 @@ A transform is one object in storage plus one `transforms` row; the file viewer 
 alone (`display_type_in_dashboard`, `display_title`, `file_name`), whatever its `type`. Nothing publishes a new-file
 event, so no enrichment starts.
 
-The row's `module_name` is the caller's namespace plus the type and variant, `mcp:<username>:<type>[:<variant>]`. A
+The row's `module_name` is the caller's namespace plus the type and variant, `mcp:<username>:<type>[:<variant>]` (an
+agent run's: `agent:<agent_name>:<type>[:<variant>]`). A
 new transform replaces the same namespace's earlier one on that file, and the old object is deleted once nothing refers
 to it: the rule and the code enrichment modules use (common.transforms_store). The username is percent-encoded (only
 letters, digits and `._@-` are kept), and type and variant are slugs without `:`, so no caller can name another
@@ -113,10 +114,9 @@ def default_file_name(type_: str, variant: str | None, display: str, image_type:
 
 def module_name(username: str, type_: str, variant: str | None, agent_name: str | None = None) -> str:
     """`<namespace>:<type>[:<variant>]`, the transform's module_name: what a later call with the same type and variant
-    replaces."""
-    if agent_name is not None:
-        raise ToolError("Agent runs can't attach transforms yet.")
-    name = f"{namespace(username)}:{type_}" + (f":{variant}" if variant else "")
+    replaces. The namespace is the agent's (`agent:<agent_name>`) for an agent run's call, so its next run on the file
+    replaces it whoever starts it, and the user's (`mcp:<username>`) for an outside caller's (actions.namespace)."""
+    name = f"{namespace(username, agent_name)}:{type_}" + (f":{variant}" if variant else "")
     if len(name) > _MODULE_NAME_MAX_CHARS:  # can't happen with the limits above; a guard against changing them
         raise ToolError("The transform's name is too long.")
     return name
@@ -224,8 +224,12 @@ async def attach_transform(
     file_name: str,
     module_name: str,
     action_id: int,
+    *,
+    default_display: bool = False,
 ) -> Attached:
     """Store DATA (bytes, or a file at that path) as a transform of the file OBJECT_ID, as the bound caller.
+    DEFAULT_DISPLAY: the file page opens on it (metadata `default_display`; an agent run's transform, as the agents
+    marked theirs before they wrote through this server; never an outside client's).
 
     Checks the file is visible to the caller first, stores the object, then writes the row (in place of MODULE_NAME's
     earlier ones on the file: common.transforms_store) with the metadata the file viewer reads. If the row can't be
@@ -255,6 +259,7 @@ async def attach_transform(
             "display_type_in_dashboard": display,
             "display_title": title,
             "action_id": action_id,
+            **({"default_display": True} if default_display else {}),
         },
     )
     try:

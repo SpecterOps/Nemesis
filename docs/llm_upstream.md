@@ -172,7 +172,7 @@ litellm_settings:
 A gateway's address and key must never reach the repository's history. Several layers help, and none is complete alone.
 
 - **Where each value lives.** `nemesis.toml` and `.env` are git-ignored and hold the address and key. `infra/litellm/config.local.yml` is git-ignored too, and holds only `os.environ/` references. Only placeholders (`example.com`, `sk-...`) belong in tracked files, documentation included.
-- **The key pattern hook.** The pre-commit hook refuses an added line that looks like an OpenAI or LiteLLM key (`sk-` followed by 20 or more letters, digits, `_` or `-`); placeholders such as `sk-...` pass. `tools/check-secret-patterns.sh --tree` checks every tracked file.
+- **The key pattern hook.** The pre-commit hook refuses an added line that looks like an OpenAI or LiteLLM key (`sk-` followed by 20 or more letters, digits, `_` or `-`) or an AWS credential, for Bedrock: an access key id (`AKIA`/`ASIA` and 16 capitals or digits), a secret access key or session token on a line that names it, or an Amazon Bedrock API key (`ABSK...`, `bedrock-api-key-...`). Placeholders such as `sk-...`, AWS's documentation examples (`...EXAMPLE`) and `XXXX` pass. `tools/check-secret-patterns.sh --tree` checks every tracked file.
 - **The local denylist.** The pattern hook cannot know your hostname. Put it, and the key, in `.git/info/secret-denylist`, one string per line (`#` starts a comment):
 
   ```bash

@@ -58,10 +58,6 @@ TABLES: dict[str, tuple[str, dict[str, Permission | tuple[Permission, ...] | Non
     "dpapi.domain_backup_keys": ("project", {"select": P.CREDENTIALS_VIEW_DPAPI}),
     "public.file_tags": ("global", {"select": P.FILES_LIST, "insert": P.FILES_TAG}),
     "public.yara_rules": ("project", {"select": P.YARA_VIEW, "insert": P.YARA_MANAGE, "update": P.YARA_MANAGE}),
-    "public.agent_prompts": (
-        "global",
-        {"select": (P.ASSISTANTS_CHAT, P.SETTINGS_MANAGE), "insert": P.SETTINGS_MANAGE, "update": P.SETTINGS_MANAGE},
-    ),
     "public.projects": ("projects", {"select": None}),
     "public.symbol_stores": (
         "global",
@@ -261,7 +257,8 @@ def test_every_project_data_table_is_filtered_by_the_database():
     """Every table the data registry calls project data has a row-level security rule, or is the services' only:
     row-level security on, a policy only for the services' own roles, and nothing granted to the API's roles
     (mcp_actions, read by web-api's own role after its own checks; the agents' runs and batches, read by the agents
-    service the same way; archive_worker_requests, written by web-api and file-enrichment)."""
+    service the same way; archive_worker_requests, written by web-api and file-enrichment; the chats, which only the
+    agents service reads, each user's own by its policy there, and housekeeping deletes)."""
     from common.data_registry import project_tables
 
     rules = database_rules()
@@ -278,7 +275,14 @@ def test_every_project_data_table_is_filtered_by_the_database():
         and not granted_to_the_api(t)
         and (t if "." in t else f"public.{t}") not in rules
     }
-    assert services_only == {"mcp_actions", "agent_runs", "agent_batches", "archive_worker_requests"}
+    assert services_only == {
+        "mcp_actions",
+        "agent_runs",
+        "agent_batches",
+        "archive_worker_requests",
+        "chat_sessions",
+        "chat_messages",
+    }
     missing = [
         t for t in project_tables() if (t if "." in t else f"public.{t}") not in rules and t not in services_only
     ]

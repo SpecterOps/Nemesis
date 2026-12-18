@@ -17,7 +17,9 @@ data:
     [databases]
     {{ .Values.postgres.database }} = host=postgres port={{ .Values.postgres.port }} auth_user={{ include "nemesis.dbRole" (dict "context" . "name" "PGBOUNCER") }}
     {{- if .Values.llm.enabled }}
-    ; LiteLLM's database, for the agents' spend totals (as nemesis_agents); LiteLLM itself connects to PostgreSQL directly
+    ; Phoenix's and LiteLLM's databases, for the agents service (as nemesis_agents, one function in each); Phoenix and
+    ; LiteLLM themselves connect to PostgreSQL directly
+    phoenix = host=postgres port={{ .Values.postgres.port }} auth_user={{ include "nemesis.dbRole" (dict "context" . "name" "PGBOUNCER") }}
     litellm = host=postgres port={{ .Values.postgres.port }} auth_user={{ include "nemesis.dbRole" (dict "context" . "name" "PGBOUNCER") }}
     {{- end }}
 

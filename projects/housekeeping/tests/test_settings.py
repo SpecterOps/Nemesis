@@ -13,6 +13,7 @@ def clean(monkeypatch):
     monkeypatch.delenv("CLEANUP_SCHEDULE", raising=False)
     monkeypatch.delenv("DEFAULT_EXPIRATION_DAYS", raising=False)
     monkeypatch.delenv("ENABLE_MOUNTED_CONTAINERS", raising=False)
+    monkeypatch.delenv("CHAT_RETENTION_DAYS", raising=False)
 
 
 def test_defaults():
@@ -20,6 +21,12 @@ def test_defaults():
     assert s.cleanup_schedule == "*/5 * * * *"  # as compose and Helm set it
     assert s.default_expiration_days == 100  # as env.example sets it
     assert s.enable_mounted_containers is False  # as env.example and Helm set it: no folder-watcher to ask
+    assert s.chat_retention_days == 90  # as env.example sets it
+
+
+def test_chat_retention_zero_is_allowed(monkeypatch):
+    monkeypatch.setenv("CHAT_RETENTION_DAYS", "0")
+    assert load_settings(Settings).chat_retention_days == 0
 
 
 @pytest.mark.parametrize("schedule", ["0 0 * * *", "*/3 * * * *", "15 2 * * mon"])
@@ -35,6 +42,8 @@ def test_valid_schedules(monkeypatch, schedule):
         ("CLEANUP_SCHEDULE", "61 * * * *"),
         ("DEFAULT_EXPIRATION_DAYS", "0"),
         ("DEFAULT_EXPIRATION_DAYS", "soon"),
+        ("CHAT_RETENTION_DAYS", "-1"),
+        ("CHAT_RETENTION_DAYS", "never"),
     ],
 )
 def test_a_bad_value_stops_the_service_naming_it(monkeypatch, name, value):

@@ -49,6 +49,7 @@ Every step can be run again safely. A step that can't finish stops the run, and 
 Agent runs, batches of runs and MCP actions are project data: they are deleted with their project, whatever their state, and a run about a file or finding goes with it. Until then, housekeeping trims them at every run:
 
 - **Agent runs** about no file or finding (a run on a source, on text or of a report) are deleted `DEFAULT_EXPIRATION_DAYS` (100) after they finished; queued and running ones are never trimmed. A batch of runs is deleted when it has no runs left, or when it is that old and nothing in it is still to run; its remaining runs are kept and follow their own rule.
+- **Chats** (the Chat page) and the agent runs of their turns are deleted `CHAT_RETENTION_DAYS` (90) after the chat's last message. A chat with a turn in progress is kept. `0` keeps chats until the project's data is deleted.
 - **MCP actions** lose their content (arguments, summary, note, result, error) `DEFAULT_EXPIRATION_DAYS` after they were decided, and keep the record of who asked, the tool, the outcome and the times ([details](mcp.md#approving-and-rejecting)).
 - **Agent spend** (what each agent cost, for its budget) names no project and holds no content. It is kept as long as the longest agent budget period, and at least 30 days.
 
@@ -81,6 +82,7 @@ A project whose own deletion keeps failing, or is a day late, is reported separa
 
 - `CLEANUP_SCHEDULE`: Cron expression for the cleanup schedule (default: `*/5 * * * *`, every five minutes)
 - `DEFAULT_EXPIRATION_DAYS`: Days an agent run about no file or finding, and the content of a decided MCP action, are kept after they ended (default: `100`)
+- `CHAT_RETENTION_DAYS`: Days a chat, and the agent runs of its turns, are kept after its last message; `0` keeps them until the project's data is deleted (default: `90`)
 - `LOG_LEVEL`: Set the logging level (default: `INFO`)
 
 `DEFAULT_RAW_RETENTION_DAYS` is web-api's setting: it fills in a new project's data retention when none is given.

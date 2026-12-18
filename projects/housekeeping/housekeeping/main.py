@@ -656,6 +656,63 @@ async def strip_expired_mcp_actions() -> bool:
         return False
 
 
+async def delete_expired_chats() -> bool:
+    """
+    Delete chats whose last turn was more than CHAT_RETENTION_DAYS ago, with the agent runs of their turns.
+
+    A chat's age counts from chat_sessions.updated_at (its last turn). Its messages go with it (foreign key), and
+    first the runs its messages point to, once they are over (queued and running ones are kept). A chat with a turn in
+    progress (a queued or running chat run, which no message names yet: the run's input holds the session id) is
+    skipped, and so is a chat of a project whose data is being deleted (it goes with the project). 0 keeps chats until
+    the project's data is deleted.
+
+    Returns:
+        bool: True if successful, False otherwise.
+    """
+    days = get_settings().chat_retention_days
+    if days <= 0:
+        return True
+    cutoff = datetime.now(UTC) - timedelta(days=days)
+    try:
+        pool = await get_db_pool()
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                sessions = await conn.fetch(
+                    """
+                    SELECT s.id FROM chat_sessions s
+                    WHERE s.updated_at < $1
+                      AND s.project_id IN (SELECT p.id FROM projects p WHERE p.state = 'active')
+                      AND NOT EXISTS (
+                          SELECT 1 FROM chat_messages m JOIN agent_runs r ON r.id = m.run_id
+                          WHERE m.session_id = s.id AND r.status IN ('queued', 'running'))
+                      AND NOT EXISTS (
+                          SELECT 1 FROM agent_runs r
+                          WHERE r.trigger_type = 'chat' AND r.status IN ('queued', 'running')
+                            AND r.input->>'session_id' = s.id::text)
+                    FOR UPDATE OF s
+                    """,
+                    cutoff,
+                )
+                ids = [row["id"] for row in sessions]
+                runs = await conn.fetch(
+                    """
+                    DELETE FROM agent_runs
+                    WHERE id IN (SELECT m.run_id FROM chat_messages m
+                                 WHERE m.session_id = ANY($1::uuid[]) AND m.run_id IS NOT NULL)
+                      AND status = ANY($2::text[])
+                    RETURNING id
+                    """,
+                    ids,
+                    list(_FINAL_RUN_STATUSES),
+                )
+                await conn.execute("DELETE FROM chat_sessions WHERE id = ANY($1::uuid[])", ids)
+        logger.info("Deleted expired chats", chats=len(ids), runs=len(runs), cutoff=cutoff)
+        return True
+    except Exception:
+        logger.exception(message="Error deleting expired chats")
+        return False
+
+
 _DURATION = re.compile(r"^\s*(\d+)\s*(s|m|h|d|w|mo)\s*$")
 _DURATION_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 7 * 86400, "mo": 30 * 86400}
 
@@ -708,6 +765,7 @@ async def trim_agent_spend() -> bool:
 async def trim_agent_records() -> None:
     """The retention rules above, each on its own: one that fails is logged and tried again on the next run."""
     await delete_expired_agent_runs()
+    await delete_expired_chats()
     await strip_expired_mcp_actions()
     await trim_agent_spend()
 

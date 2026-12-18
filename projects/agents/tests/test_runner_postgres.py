@@ -11,11 +11,11 @@ from agents.hooks import HookContext
 from agents.run_access import RunRefused, check_run_access, project_limit, required_permissions
 from agents.runner import Runner
 from pg_support import (
+    DSN,
     EVERYTHING,
     PROJECT_A,
     PROJECT_B,
     PROJECT_NAMES,
-    SERVICE_DSN,
     add_account,
     add_finding,
     add_role,
@@ -25,10 +25,10 @@ from pg_support import (
     definition,
     grant,
     needs_postgres,
+    owner,
     revoke,
     set_tool,
     settings,
-    sql,
 )
 from runner_support import FakeKeys, Model, claimed
 
@@ -39,6 +39,8 @@ FILE_AGENT = {
     "input_builder": "file_text",
     "prompt_template": "File {file_path} ({mime_type}) of {project}:\n{content}",
 }
+# The transform handler writes with add_transform, which needs a policy
+TRANSFORMING = {"output_handler": "transform", "write_policy": {"add_transform": "auto"}}
 FINDING_AGENT = {
     "input_kind": "finding_id",
     "input_builder": "finding_summary",
@@ -59,7 +61,7 @@ def leased(monkeypatch):
 
 def runner_for(model: Model, **cfg) -> Runner:
     cfg_settings = settings(**cfg)
-    ctx = HookContext(connect=connect, conninfo=SERVICE_DSN or "", storage=object(), settings=cfg_settings)
+    ctx = HookContext(connect=connect, conninfo=DSN or "", storage=object(), settings=cfg_settings)
     return Runner(connect, cfg_settings, FakeKeys(), ctx, model_factory=model.factory)
 
 
@@ -196,13 +198,13 @@ async def test_the_view_permission_is_needed_in_the_runs_project(world, reads):
 
 
 async def test_what_the_output_handler_writes_with_is_needed_in_the_runs_project(world, reads, stored):
-    defn = definition("writer", output_handler="transform", **FILE_AGENT)
+    defn = definition("writer", **TRANSFORMING, **FILE_AGENT)
     reader = await add_user(
         world.conn, "reader", projects=(PROJECT_A,), permissions=["assistants:RunAnalysis", "files:View"]
     )
     run = claimed(defn, principal_user_id=reader, project_id=PROJECT_A, object_id=world.file_a)
     await refused(world, reads, run, "lacks files:AddTransform in the run's project")
-    assert stored == []
+    assert stored.calls == []
     await allowed(
         world, reads, claimed(defn, principal_user_id=world.alice, project_id=PROJECT_A, object_id=world.file_a)
     )
@@ -291,7 +293,7 @@ def test_the_project_limit_is_the_runs_project_when_the_token_reaches_it():
 
 
 def test_what_a_run_needs_is_its_run_permission_its_writes_and_what_opens_its_object():
-    summ = definition("summ", output_handler="transform", **FILE_AGENT)
+    summ = definition("summ", **TRANSFORMING, **FILE_AGENT)
     assert [p.value for p in required_permissions(summ, on_file=True)] == [
         "assistants:RunAnalysis",
         "files:AddTransform",
@@ -327,10 +329,12 @@ async def test_file_text_without_text_skips_the_run_without_a_call(world, monkey
 
 async def test_finding_summary_falls_back_to_raw_data_and_skips_a_finding_with_neither(world, reads):
     plain = await add_finding(world.conn, world.file_a, summary=None)
-    await sql(world.conn, "UPDATE findings SET raw_data = '{}' WHERE finding_id = %s", (plain,))
+    await owner(world.conn).execute("UPDATE findings SET raw_data = '{}' WHERE finding_id = %s", (plain,))
     outcome = await runner_for(Model()).execute(finding_run(world.alice, project_id=PROJECT_A, finding_id=plain))
     assert (outcome.status, outcome.error) == (runs.SKIPPED, "No summary available")  # raw_data is {}: nothing
-    await sql(world.conn, 'UPDATE findings SET raw_data = \'{"match": "AKIA123"}\' WHERE finding_id = %s', (plain,))
+    await owner(world.conn).execute(
+        'UPDATE findings SET raw_data = \'{"match": "AKIA123"}\' WHERE finding_id = %s', (plain,)
+    )
     model = Model()
     outcome = await runner_for(model).execute(finding_run(world.alice, project_id=PROJECT_A, finding_id=plain))
     assert outcome.status == runs.SUCCEEDED and "AKIA123" in model.prompts()[0]
@@ -351,44 +355,46 @@ async def test_file_text_is_wrapped_as_untrusted_data(world, reads):
 # --- the generic handlers ---
 
 
-async def test_the_transform_handler_stores_the_output_as_a_markdown_transform(world, reads, stored):
+async def test_the_transform_handler_writes_the_output_as_a_markdown_transform(world, reads, stored):
     defn = definition(
         "text-summarizer",
-        output_handler="transform",
         transform_type="text_summary",
         transform_title="Text Summary",
+        **TRANSFORMING,
         **FILE_AGENT,
     )
     outcome = await runner_for(Model(lambda n, info: "# Summary")).execute(
         claimed(defn, principal_user_id=world.alice, project_id=PROJECT_A, object_id=world.file_a)
     )
     assert outcome.status == runs.SUCCEEDED
-    assert stored == [
+    # web-api stores it under agent:text-summarizer:text_summary: it replaces the agent's earlier one
+    assert stored.calls == [
         (
-            world.file_a,
-            "text_summary",
-            "# Summary",
+            "add_transform",
             {
+                "object_id": str(world.file_a),
+                "type": "text_summary",
+                "title": "Text Summary",
                 "file_name": "text_summary.md",
-                "display_type_in_dashboard": "markdown",
-                "display_title": "Text Summary",
-                "default_display": True,
+                "variant": None,
+                "display": "markdown",
+                "text": "# Summary",
             },
         )
     ]
-    assert stored.module_names == ["agents:text-summarizer:text_summary"]  # it replaces the earlier one
-    assert outcome.tool_calls == [
-        {
-            "handler": "transform",
-            "transform_type": "text_summary",
-            "transform_id": str(UUID(int=7)),
-            "object_id": str(world.file_a),
-        }
-    ]
+    assert outcome.tool_calls[-1] == {
+        "handler": "transform",
+        "transform_type": "text_summary",
+        "object_id": str(world.file_a),
+        "status": "executed",
+        "action_id": 101,
+        "transform_id": 101,
+    }
+    assert outcome.tool_calls[0]["by"] == "handler" and outcome.tool_calls[0]["tool"] == "add_transform"
 
 
 async def test_the_transform_handler_defaults_and_uses_the_target_language_as_the_variant(world, reads, stored):
-    defn = definition("translator", output_handler="transform", **FILE_AGENT)
+    defn = definition("translator", **TRANSFORMING, **FILE_AGENT)
     schema = {"type": "object", "properties": {"translated_text": {"type": "string"}}, "required": ["translated_text"]}
     defn = defn.model_copy(update={"output_schema": schema})
     outcome = await runner_for(Model(lambda n, info: {"translated_text": "Bonjour"})).execute(
@@ -401,10 +407,13 @@ async def test_the_transform_handler_defaults_and_uses_the_target_language_as_th
         )
     )
     assert outcome.status == runs.SUCCEEDED
-    [(_, transform_type, text, metadata)] = stored
-    assert (transform_type, text) == ("translator", "Bonjour")  # the name, and the one text field
-    assert (metadata["file_name"], metadata["display_title"]) == ("translator_french.md", "Translator (French)")
-    assert stored.module_names == ["agents:translator:translator:french"]
+    [arguments] = stored.of("add_transform")
+    assert (arguments["type"], arguments["text"]) == ("translator", "Bonjour")  # the name, and the one text field
+    assert (arguments["file_name"], arguments["title"], arguments["variant"]) == (
+        "translator_french.md",
+        "Translator (French)",
+        "french",
+    )
 
 
 async def test_a_run_about_no_file_can_not_use_the_transform_handler(world, reads, stored):
@@ -415,7 +424,7 @@ async def test_a_run_about_no_file_can_not_use_the_transform_handler(world, read
         claimed(defn, principal_user_id=world.alice, project_id=PROJECT_A, input={"text": "x"})
     )
     assert (outcome.status, outcome.error_kind) == (runs.FAILED, limits.TOOL)
-    assert stored == []
+    assert stored.calls == []
 
 
 async def test_the_findings_handler_is_a_placeholder_for_now(world, reads):

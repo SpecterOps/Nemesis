@@ -118,13 +118,20 @@ def test_routes_declare_the_expected_permissions():
     assert {key: needs for key, needs in declared.items() if needs is not None} == {
         ("GET", "/agents/spend-data"): (Permission.SYSTEM_READ,),
         ("POST", "/agents/report_generator"): (Permission.REPORTS_GENERATE,),
-        ("POST", "/agents/chatbot/stream"): (Permission.ASSISTANTS_CHAT,),
+        # the chat: the caller's own chats, in projects where they may chat (agents/chat_turn.py)
+        ("POST", "/chat/sessions"): (Permission.ASSISTANTS_CHAT,),
+        ("GET", "/chat/sessions"): (Permission.ASSISTANTS_CHAT,),
+        ("GET", "/chat/sessions/{session_id}"): (Permission.ASSISTANTS_CHAT,),
+        ("DELETE", "/chat/sessions/{session_id}"): (Permission.ASSISTANTS_CHAT,),
+        ("POST", "/chat/sessions/{session_id}/messages"): (Permission.ASSISTANTS_CHAT,),
         ("POST", "/agents/definitions"): (Permission.SETTINGS_MANAGE,),
         ("PUT", "/agents/definitions/{name}"): (Permission.SETTINGS_MANAGE,),
         ("DELETE", "/agents/definitions/{name}"): (Permission.SETTINGS_MANAGE,),
         ("POST", "/agents/definitions/{name}/reset"): (Permission.SETTINGS_MANAGE,),
         ("POST", "/agents/definitions/{name}/resume"): (Permission.SETTINGS_MANAGE,),
         ("PUT", "/agents/pause"): (Permission.SETTINGS_MANAGE,),
+        ("POST", "/agents/test-runs"): (Permission.SETTINGS_MANAGE,),
+        ("POST", "/agents/file-trigger-preview"): (Permission.SETTINGS_MANAGE,),
     }
 
 
@@ -143,6 +150,7 @@ def test_the_run_routes_admit_whoever_may_run_some_agent_and_the_reads_also_who_
         ("GET", "/agents/definitions/{name}"): SEE_ANY,
         ("GET", "/agents/pause"): SEE_ANY,
         ("POST", "/agents/{name}/runs"): RUN_ANY,
+        ("GET", "/agents/available"): RUN_ANY,
         ("GET", "/agent-runs"): RUN_ANY,
         ("GET", "/agent-runs/{run_id}"): RUN_ANY,
         ("POST", "/agent-runs/{run_id}/cancel"): RUN_ANY,
@@ -165,7 +173,7 @@ def test_the_other_routes_are_public_or_the_sidecars():
         for route in agents_main.app.routes
         if isinstance(route, APIRoute) and route_permissions(route) is None and route_any_permissions(route) is None
     )
-    assert undeclared == sorted(["/healthz", "/dapr/subscribe", EXPUNGE_ROUTE, *SUBSCRIPTION_ROUTES])
+    assert undeclared == sorted(["/healthz", "/metrics", "/dapr/subscribe", EXPUNGE_ROUTE, *SUBSCRIPTION_ROUTES])
 
 
 def test_there_is_no_dotnet_route():
@@ -261,7 +269,7 @@ def test_the_service_accepts_tokens_minted_for_it():
     assert agents_main.authenticator._audience == AGENTS_AUDIENCE == "agents"
 
 
-@pytest.mark.parametrize("path", [*FILE_ROUTES, "/agents/report_generator", "/agents/chatbot/stream"])
+@pytest.mark.parametrize("path", [*FILE_ROUTES, "/agents/report_generator", "/chat/sessions"])
 def test_a_call_without_a_token_is_refused_before_anything_runs(monkeypatch, spawned, path):
     connect = MagicMock()
     monkeypatch.setattr(psycopg, "connect", connect)
@@ -678,104 +686,6 @@ def test_a_report_needs_its_data(spawned, body):
     spawned.assert_not_awaited()
 
 
-# --- the chatbot reads as its caller ----------------------------------------------------------------------
-
-
-def chatbot_stream(monkeypatch) -> MagicMock:
-    import agents.tasks.chatbot as chatbot
-
-    async def answer(_request, _principal):
-        return {"success": True}
-
-    stream = MagicMock(side_effect=answer)
-    monkeypatch.setattr(chatbot, "chatbot_stream", stream)
-    return stream
-
-
-@pytest.mark.parametrize(
-    "who",
-    [
-        principal(Permission.ASSISTANTS_CHAT),
-        # A token limited to a project: the chatbot reads within that limit (row-level security), no refusal
-        principal(Permission.ASSISTANTS_CHAT, token_project_ids=(ALPHA,)),
-    ],
-)
-def test_the_chatbot_answers_a_caller_who_may_chat_and_reads_as_them(monkeypatch, who):
-    stream = chatbot_stream(monkeypatch)
-    with calling_as(who) as client:
-        assert client.post("/agents/chatbot/stream", json={"message": "hi"}).json() == {"success": True}
-    stream.assert_called_once()
-    reader = stream.call_args.args[1]
-    assert reader.user_id == who.user_id and reader.project_limit == (ALPHA,)
-
-
-def test_the_chatbot_reads_the_active_project_only(monkeypatch):
-    stream = chatbot_stream(monkeypatch)
-    who = principal(Permission.ASSISTANTS_CHAT, projects=(ALPHA, BETA), active_project_id=BETA)
-    with calling_as(who) as client:
-        client.post("/agents/chatbot/stream", json={"message": "hi"})
-    assert stream.call_args.args[1].project_limit == (BETA,)
-
-
-def test_the_chatbot_is_refused_where_the_caller_may_not_chat(monkeypatch):
-    stream = chatbot_stream(monkeypatch)
-    who = principal(
-        project_permissions={ALPHA: frozenset({"files:List"}), BETA: frozenset({"assistants:Chat"})},
-        active_project_id=ALPHA,
-    )
-    with calling_as(who) as client:
-        assert client.post("/agents/chatbot/stream", json={"message": "hi"}).status_code == 403
-    stream.assert_not_called()
-
-
-CONNECTION = {"name": "wiki", "url": "https://mcp.example.com/mcp", "token": "t"}
-
-
-@pytest.mark.parametrize(("off", "kept"), [(False, 1), (True, 0)])
-def test_the_chatbot_leaves_the_users_connectors_out_where_they_are_switched_off(monkeypatch, off, kept):
-    stream = chatbot_stream(monkeypatch)
-    asked = MagicMock(return_value=off)
-    monkeypatch.setattr(agents_main, "_connectors_off", asked)
-    with calling_as(principal(Permission.ASSISTANTS_CHAT)) as client:
-        client.post("/agents/chatbot/stream", json={"message": "hi", "connections": [CONNECTION]})
-    asked.assert_called_once_with([ALPHA])
-    assert len(stream.call_args.args[0].connections) == kept
-
-
-def test_connectors_are_off_unless_every_project_read_has_them_on(monkeypatch):
-    connect = MagicMock()
-    monkeypatch.setattr(psycopg, "connect", connect)
-    monkeypatch.setattr(agents_main, "get_postgres_connection_str", lambda: "postgresql://x")
-    off_in = MagicMock(return_value=[])
-    monkeypatch.setattr(agents_main, "tool_off_in", off_in)
-
-    assert agents_main._connectors_off([]) is True  # no project to read
-    connect.assert_not_called()
-    assert agents_main._connectors_off([ALPHA, BETA]) is False
-    assert off_in.call_args.args[1:] == (agents_main.CONNECTORS.name, [ALPHA, BETA])
-    off_in.return_value = [BETA]
-    assert agents_main._connectors_off([ALPHA, BETA]) is True
-    connect.side_effect = OSError("down")  # unknown counts as off
-    assert agents_main._connectors_off([ALPHA]) is True
-
-
-def test_the_chatbot_reads_only_the_projects_where_the_caller_may_chat(monkeypatch):
-    """Without an active project a caller reaches all of their projects: the chatbot's tools read only those where
-    they hold assistants:Chat, so a project with the AI assistants off (no assistants permission counts there) sends
-    nothing to the LLM."""
-    stream = chatbot_stream(monkeypatch)
-    who = principal(
-        Permission.ASSISTANTS_CHAT,
-        project_permissions={
-            ALPHA: frozenset({"assistants:Chat", "files:List"}),
-            BETA: frozenset({"files:List", "findings:List"}),
-        },
-    )
-    with calling_as(who) as client:
-        client.post("/agents/chatbot/stream", json={"message": "hi"})
-    assert stream.call_args.args[1].project_limit == (ALPHA,)
-
-
 @pytest.mark.parametrize("permission", SEE_ANY, ids=lambda p: p.value)
 def test_the_agents_list_is_for_those_who_run_them_and_those_who_edit_their_prompts(monkeypatch, permission):
     @asynccontextmanager
@@ -786,16 +696,9 @@ def test_the_agents_list_is_for_those_who_run_them_and_those_who_edit_their_prom
     monkeypatch.setattr(agents_main.definitions, "list_definitions", AsyncMock(return_value=[seed("translator")]))
     with calling_as(principal(permission)) as client:
         listed = client.get("/agents/metadata").json()["agents"]
-    assert [agent["agent_name"] for agent in listed] == ["translator", "chatbot"]
+    assert [agent["agent_name"] for agent in listed] == ["translator"]
     with calling_as(principal(Permission.FILES_VIEW, Permission.SYSTEM_READ)) as client:
         assert client.get("/agents/metadata").status_code == 403
-
-
-def test_the_chatbot_needs_its_permission(monkeypatch):
-    stream = chatbot_stream(monkeypatch)
-    with calling_as(principal(Permission.FILES_LIST, Permission.FINDINGS_LIST)) as client:
-        assert client.post("/agents/chatbot/stream", json={"message": "hi"}).status_code == 403
-    stream.assert_not_called()
 
 
 # --- automated triage ----------------------------------------------------------------------------------------

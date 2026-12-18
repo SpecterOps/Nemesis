@@ -91,6 +91,13 @@ scrape_configs:
           - 'folder-watcher:9090' # shares the watcher network; only with the mounted folder on
           - 'agents:9090' # only with the llm profile
 
+  # Agent run metrics: runs queued and running per agent, paused agents, runs finished by outcome (only with the llm
+  # profile; the target is down without it)
+  - job_name: 'nemesis-agents'
+    metrics_path: '/metrics'
+    static_configs:
+      - targets: ['agents:8000']
+
   - job_name: 'nemesis-gotenberg'
     metrics_path: '/metrics'
     static_configs:

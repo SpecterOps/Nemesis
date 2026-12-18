@@ -134,6 +134,7 @@ class DeployConfig:
     # [secrets]: variable name -> value (wins over the one generated in .env)
     secrets: dict[str, str] = field(default_factory=dict)
     source: Path | None = None  # file this was loaded from
+    warnings: list[str] = field(default_factory=list)  # retired keys that were ignored
     keys: set[str] = field(default_factory=set)
 
     def layer_values(self) -> dict[str, object]:
@@ -193,7 +194,15 @@ def _load_service(data: dict, cfg: DeployConfig, path: Path | str) -> dict[str, 
             if error := registry.check(setting, value):
                 raise ConfigError(f"{path}: {setting.name} must be {error}, got {value!r}")
             cfg.service[setting.env] = value
-        rest[name] = {key: value for key, value in table.items() if key not in settings}
+        for key in table:
+            if (retired := registry.RETIRED.get((name, key))) is not None:
+                var, advice = retired
+                cfg.warnings.append(
+                    f"Warning: {path}: [{name}] {key} ({var}) is no longer read and is ignored: {advice}."
+                )
+        rest[name] = {
+            key: value for key, value in table.items() if key not in settings and (name, key) not in registry.RETIRED
+        }
     return rest
 
 
@@ -517,7 +526,8 @@ session_ttl_hours = 8   # hours a sign-in lasts
 # Development only: let the identity provider and connectors use plain http:// URLs (anyone on the network path can
 # then read their secrets and users' tokens, and sign in as anyone). Keep false.
 allow_http_auth = false
-# Whether the MCP server has write tools, and the most characters one tool result holds (1000 or more)
+# Whether outside MCP clients get write tools (agents write as their definitions allow either way), and the most
+# characters one tool result holds (1000 or more)
 mcp_write_tools = false
 mcp_output_char_budget = 20000
 # MCP writes: "default" (per tool: additive writes run at once, the rest wait for approval), "approve" (all wait) or
@@ -603,6 +613,7 @@ yara_ruleset_check_seconds = 5              # how often each file-enrichment wor
 max_extraction_nesting_level = 8            # levels of nested archives extracted
 default_raw_retention_days = 90             # days a new project keeps its data after its end date
 default_expiration_days = 100               # days finished agent runs about no file and decided MCP actions' content are kept
+chat_retention_days = 90                   # days a chat is kept after its last message (0 = until the project's data is deleted)
 # A host folder whose containers (disk images, archives) are imported as they appear (docs/containers.md); the
 # default is an empty Docker volume.
 mounted_container_path = "empty-mounted-containers"
@@ -639,7 +650,7 @@ seaweedfs_metrics_url = "http://seaweedfs:9324/metrics"
 # LiteLLM's spending limit for the agents: USD per budget period
 max_budget = 100
 budget_duration = "30d"
-mcp_max_results = 100                        # results the chatbot's tools return at most
+chat_default_context_tokens = 250000          # a chat's context limit when its definition and the gateway give none
 phoenix_endpoint = "http://phoenix:6006/v1/traces"
 triage_consensus_threshold = 3               # agents that must agree on an alert's triage
 aws_region = "us-east-1"                     # Bedrock models' region (credentials: [secrets])

@@ -53,6 +53,10 @@ def _raw(name: str, project_from: ProjectFrom = ProjectFrom.WRITER) -> Table:
 
 # Project data, in the order a project's rows are deleted: a row before the rows it refers to.
 _PROJECT_DATA = (
+    # The chats (what users asked the chatbot and its answers, which quote the project's data): a turn before its
+    # chat, both before the agent runs their turns were
+    _raw("chat_messages"),
+    _raw("chat_sessions"),
     # The agents' runs (model input and output about the project's files and findings), then the batches that
     # started them: before the files and findings they refer to
     _raw("agent_runs"),
@@ -107,11 +111,11 @@ _GLOBAL = (
     "file_tags",
     # The rules each new project starts with (the mounted rule files)
     "yara_seed_rules",
-    "agent_prompts",
-    # The agents themselves, what each spent and the global pause: no project's data
+    # The agents themselves, what each spent, the global pause and the LiteLLM keys made for them: no project's data
     "agent_definitions",
     "agent_spend",
     "agent_global_pause",
+    "agent_litellm_keys",
     "auth.deployment_alert_destinations",
     "symbol_stores",
     # When housekeeping's cleanup last ran: no project's data

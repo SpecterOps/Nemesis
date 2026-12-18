@@ -85,7 +85,7 @@ def test_resolve_fails_closed(monkeypatch, write_entries, value):
     assert resolve(caller, "unlisted") is Policy.DENY  # a write tool without an external default: never auto
     # permission first: a policy never allows a write the caller may not make
     assert resolve(Caller(principal=READER), "tag_file") is Policy.DENY
-    # agent runs: not yet (their policy comes from the agent's definition)
+    # an agent without a run or without its definition's policy: nothing (test_mcp_agent_policy.py has the rest)
     assert resolve(Caller(principal=WRITER, agent_name="triage", agent_run_id=None), "tag_file") is Policy.DENY
     assert resolve(Caller(principal=WRITER, agent_name="t", agent_run_id=uuid.uuid4()), "tag_file") is Policy.DENY
 
@@ -440,3 +440,15 @@ def test_a_decision_from_a_token_or_with_a_long_note_is_refused_before_anything_
     with pytest.raises(actions.DecisionError) as e:
         asyncio.run(actions.decide(1, make_principal(*Permission), approve=False, note="x" * 2001))
     assert e.value.status_code == 422
+
+
+def test_an_agents_action_runs_whatever_the_outside_switch_says(monkeypatch):
+    """MCP_ENABLE_WRITE_TOOLS governs outside clients: an agent run's action of a registered tool can be approved and
+    uploaded to with it off; an outside client's only with it on; a tool this server doesn't know, never."""
+    monkeypatch.setattr(actions, "_TOOLS", {"tag_file": object()})
+    monkeypatch.setattr(actions, "_ENABLED", set())
+    assert actions.runs_here("tag_file", "summarizer")
+    assert not actions.runs_here("tag_file", None)
+    assert not actions.runs_here("no_such_tool", "summarizer")
+    monkeypatch.setattr(actions, "_ENABLED", {"tag_file"})
+    assert actions.runs_here("tag_file", None)

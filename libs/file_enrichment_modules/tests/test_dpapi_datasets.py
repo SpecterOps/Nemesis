@@ -39,10 +39,12 @@ POSTGRES_ENV = "NEMESIS_DPAPI_TEST_POSTGRES_DSN"
 
 DATASET_DIRS = [Path(p) for p in os.environ.get(DATASETS_ENV, "").split(os.pathsep) if p]
 
-pytestmark = pytest.mark.skipif(
-    not DATASET_DIRS or not os.environ.get(POSTGRES_ENV),
-    reason=f"set {DATASETS_ENV} and {POSTGRES_ENV} to run the DPAPI dataset tests",
-)
+# Two marks: the datasets are real DPAPI material kept outside the repository, so CI (which requires its database
+# tests to run: tools/pytest_postgres_required.py) skips these for want of them, not of the database
+pytestmark = [
+    pytest.mark.skipif(not DATASET_DIRS, reason=f"set {DATASETS_ENV} to run the DPAPI dataset tests"),
+    pytest.mark.skipif(not os.environ.get(POSTGRES_ENV), reason=f"set {POSTGRES_ENV} to run the DPAPI dataset tests"),
+]
 
 GUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
 SID_RE = re.compile(r"\bS-1-5-21-\d+-\d+-\d+-\d+\b")

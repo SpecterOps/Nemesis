@@ -98,6 +98,10 @@ class Order:
     keys: Mapping[str, SortKey]
     default: str
     tiebreak: SortKey
+    # Also bound the sort column alone after a cursor (`col <= value`, implied by the row comparison). Needed when the
+    # tiebreak is an expression over another table: the row comparison then can't be an index condition, and without
+    # the bound each page would walk the sort column's index again from its start.
+    bound_sort: bool = False
 
     def keyset(self, sort: str | None, descending: bool, cursor: str | None, *, scope: Mapping[str, Any]) -> "Keyset":
         """Validate SORT against the allowlist and CURSOR against this query. SCOPE is everything that makes the query
@@ -111,7 +115,12 @@ class Order:
         if sort_descending is not None:
             descending = sort_descending
         return Keyset(
-            self.keys[name], self.tiebreak, descending, _scope_id({**scope, "sort": name, "desc": descending}), cursor
+            self.keys[name],
+            self.tiebreak,
+            descending,
+            _scope_id({**scope, "sort": name, "desc": descending}),
+            cursor,
+            self.bound_sort,
         )
 
 
@@ -200,6 +209,7 @@ class Keyset:
     descending: bool
     scope_id: str
     cursor: str | None = None
+    bound_sort: bool = False
 
     @property
     def order_by(self) -> str:
@@ -224,6 +234,8 @@ class Keyset:
         except ValueError:
             raise _bad_cursor() from None
         op = "<" if self.descending else ">"
+        if self.bound_sort:
+            where.add(f"{self.sort.column} {op}= {{}}", sort_value)
         return where.add(f"({self.sort.column}, {self.tiebreak.column}) {op} ({{}}, {{}})", sort_value, tie_value)
 
     def cursor_for(self, sort_value: Any, tie_value: Any) -> str:

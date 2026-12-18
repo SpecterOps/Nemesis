@@ -284,7 +284,8 @@ def test_several_audiences_are_fine_when_this_client_is_the_authorized_party(idp
 
 
 def test_a_little_clock_skew_is_tolerated(idp):
-    assert idp.provider().verify_id_token(id_token(exp=NOW - 30), "the-nonce")
+    # Measured from now, not from NOW (taken at import): late in a long run NOW - 30 is more than the leeway ago
+    assert idp.provider().verify_id_token(id_token(exp=int(time.time()) - 30), "the-nonce")
 
 
 def test_a_token_signed_by_someone_else_is_refused(idp):

@@ -5,9 +5,27 @@ from unittest.mock import AsyncMock, MagicMock
 
 import agents.main as agents_main
 import pytest
-from agents import phoenix_cost_sync
+from agents import database, phoenix_cost_sync
 
 SERVICE_URL = "postgresql://nemesis_agents:pw@postgres:5432/enrichment?sslmode=disable"
+
+
+@pytest.fixture
+def service_login(monkeypatch):
+    """The service's own login (common.db.get_postgres_connection_str) is SERVICE_URL; agents.database's cached
+    strings are made from it."""
+    monkeypatch.setattr(database, "get_postgres_connection_str", lambda: SERVICE_URL)
+    for cached in (database.agents_connection_str, database.phoenix_connection_str, database.litellm_connection_str):
+        cached.cache_clear()
+    yield
+    for cached in (database.agents_connection_str, database.phoenix_connection_str, database.litellm_connection_str):
+        cached.cache_clear()
+
+
+def test_phoenix_and_litellm_are_reached_with_the_services_own_login(service_login):
+    assert database.phoenix_connection_str() == "postgresql://nemesis_agents:pw@postgres:5432/phoenix?sslmode=disable"
+    assert database.litellm_connection_str() == "postgresql://nemesis_agents:pw@postgres:5432/litellm?sslmode=disable"
+    assert database.agents_connection_str() == SERVICE_URL
 
 
 def _connecting(monkeypatch, module, conn):
@@ -23,7 +41,7 @@ def _connecting(monkeypatch, module, conn):
 
 
 @pytest.mark.asyncio
-async def test_the_spend_totals_are_read_in_litellms_database_as_the_service(monkeypatch):
+async def test_the_spend_totals_are_read_in_litellms_database_as_the_service(monkeypatch, service_login):
     conn = MagicMock(close=AsyncMock())
     conn.fetchrow = AsyncMock(
         return_value={
@@ -34,13 +52,15 @@ async def test_the_spend_totals_are_read_in_litellms_database_as_the_service(mon
             "total_requests": 4,
         }
     )
-    monkeypatch.setattr(agents_main, "get_postgres_connection_str", lambda: SERVICE_URL)
     urls = _connecting(monkeypatch, agents_main, conn)
 
     data = await agents_main.get_llm_spend_data()
 
     assert urls == ["postgresql://nemesis_agents:pw@postgres:5432/litellm?sslmode=disable"]
-    conn.fetchrow.assert_awaited_once_with("SELECT * FROM nemesis.spend_totals()")
+    conn.fetchrow.assert_awaited_once_with(
+        "SELECT total_spend, total_tokens, total_prompt_tokens, total_completion_tokens, total_requests "
+        "FROM nemesis.spend_totals()"
+    )
     assert {k: v for k, v in data.items() if k != "timestamp"} == {
         "total_spend": 1.25,
         "total_tokens": 300,
@@ -52,10 +72,9 @@ async def test_the_spend_totals_are_read_in_litellms_database_as_the_service(mon
 
 
 @pytest.mark.asyncio
-async def test_spend_totals_that_cannot_be_read_are_zero_with_the_error(monkeypatch):
+async def test_spend_totals_that_cannot_be_read_are_zero_with_the_error(monkeypatch, service_login):
     conn = MagicMock(close=AsyncMock())
     conn.fetchrow = AsyncMock(side_effect=RuntimeError("permission denied for function spend_totals"))
-    monkeypatch.setattr(agents_main, "get_postgres_connection_str", lambda: SERVICE_URL)
     _connecting(monkeypatch, agents_main, conn)
 
     data = await agents_main.get_llm_spend_data()

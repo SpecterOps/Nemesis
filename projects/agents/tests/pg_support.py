@@ -1,17 +1,23 @@
 """Helpers for the agent runtime's tests against a real Postgres (the run queue depends on row locking, which a fake
 can't show). They run when NEMESIS_AGENTS_TEST_POSTGRES_DSN names a database with infra/postgres/01-schema.sql
-loaded, and are skipped otherwise:
+loaded (the database owner's DSN), and are skipped otherwise:
 
     NEMESIS_AGENTS_TEST_POSTGRES_DSN=postgresql://nemesis:pw@127.0.0.1:55432/enrichment uv run pytest -q
 
-Each test starts from empty agent tables and its own users, roles and two projects, made by the helpers below with the
-database owner's connection whatever connection they are handed. The code under test connects with connect(): as
-the agents' own role (nemesis_agents) when NEMESIS_AGENTS_TEST_SERVICE_DSN names it, else as the owner too."""
+The service under test connects as the agents service does: as nemesis_agents (agents/database.py), never as the
+owner. DSN is that role's (the owner's with the role and its password in place of the owner's login); the session
+sets the role's password first (conftest.py, NEMESIS_AGENTS_TEST_ROLE_PASSWORD or a default). What a test sets up or
+checks that the service may not touch (users, grants, files, findings, triage rows) goes through the owner's
+connection: `connect()` yields the role's connection with the owner's beside it, as `conn.owner` (owner(conn)), and
+the helpers below write with it.
 
-import functools
+Each test starts from empty agent tables and its own users, roles and two projects."""
+
 import os
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Iterable
 from contextlib import asynccontextmanager
+from typing import Any
+from urllib.parse import quote, urlsplit, urlunsplit
 from uuid import UUID, uuid4
 
 import psycopg
@@ -23,12 +29,26 @@ from common.auth.roles import AGENT, PROJECT_ROLES
 from common.auth.tokens import TokenKind
 from common.data_registry import project_tables
 from common.workspaces import SWITCHES, tool_permissions
+from psycopg import sql
 from psycopg.types.json import Jsonb
 
-DSN = os.getenv("NEMESIS_AGENTS_TEST_POSTGRES_DSN")
-# The service's connection string, for the code under test
-SERVICE_DSN = os.getenv("NEMESIS_AGENTS_TEST_SERVICE_DSN") or DSN
-needs_postgres = pytest.mark.skipif(not DSN, reason="NEMESIS_AGENTS_TEST_POSTGRES_DSN not set")
+OWNER_DSN = os.getenv("NEMESIS_AGENTS_TEST_POSTGRES_DSN")
+needs_postgres = pytest.mark.skipif(not OWNER_DSN, reason="NEMESIS_AGENTS_TEST_POSTGRES_DSN not set")
+
+AGENTS_ROLE = "nemesis_agents"  # agents.database.ROLE
+AGENTS_ROLE_PASSWORD = os.getenv("NEMESIS_AGENTS_TEST_ROLE_PASSWORD") or "agents-test-pw"
+
+
+def as_role(dsn: str, role: str, password: str) -> str:
+    """DSN (a postgresql:// URL) logging in as ROLE with PASSWORD: the same server, database and parameters."""
+    parts = urlsplit(dsn)
+    host = parts.hostname or ""
+    location = f"{host}:{parts.port}" if parts.port else host
+    return urlunsplit(parts._replace(netloc=f"{quote(role, safe='')}:{quote(password, safe='')}@{location}"))
+
+
+# The service's DSN: nemesis_agents'
+DSN = as_role(OWNER_DSN, AGENTS_ROLE, AGENTS_ROLE_PASSWORD) if OWNER_DSN else None
 
 # Two projects, by ID (their names are agents-test-alpha and agents-test-beta)
 PROJECT_A, PROJECT_B = UUID(int=0xA6E0A), UUID(int=0xA6E0B)
@@ -44,45 +64,46 @@ AGENT_ROLE: frozenset[str] = frozenset(
 
 @asynccontextmanager
 async def connect():
-    """A connection of the service (autocommit), as the code under test makes them."""
-    assert SERVICE_DSN
-    async with await psycopg.AsyncConnection.connect(SERVICE_DSN, autocommit=True) as conn:
+    """A connection as the agents service makes them (nemesis_agents), with the owner's as `conn.owner`. Also the
+    service's Connect in these tests."""
+    assert DSN and OWNER_DSN
+    async with (
+        await psycopg.AsyncConnection.connect(DSN, autocommit=True) as conn,
+        await psycopg.AsyncConnection.connect(OWNER_DSN, autocommit=True) as owner_conn,
+    ):
+        conn.owner = owner_conn  # ty: ignore[unresolved-attribute]  # the test's own handle, beside the role's
         yield conn
 
 
 @asynccontextmanager
-async def owner():
-    """The database owner's connection (autocommit), for what a test sets up or looks at beyond the service's rights."""
-    assert DSN
-    async with await psycopg.AsyncConnection.connect(DSN, autocommit=True) as conn:
+async def connect_owner():
+    """The database owner's connection (setting up and checking what the service may not touch)."""
+    assert OWNER_DSN
+    async with await psycopg.AsyncConnection.connect(OWNER_DSN, autocommit=True) as conn:
         yield conn
 
 
-def setup[**P, R](helper: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
-    """HELPER(conn, ...) run with the owner's connection instead of CONN when the service has a role of its own."""
-
-    @functools.wraps(helper)
-    async def as_owner(*args: P.args, **kwargs: P.kwargs) -> R:
-        if SERVICE_DSN == DSN:
-            return await helper(*args, **kwargs)
-        async with owner() as conn:
-            return await helper(*(conn, *args[1:]), **kwargs)  # ty: ignore[invalid-argument-type]
-
-    return as_owner
+def owner(conn: Any) -> psycopg.AsyncConnection:
+    """The owner's connection beside CONN (connect()), or CONN itself when it is the owner's."""
+    return getattr(conn, "owner", conn)
 
 
-@setup
-async def sql(conn: psycopg.AsyncConnection, query: str, params: tuple = ()) -> list[tuple]:
-    """QUERY run by the owner (when the service has a role of its own): to arrange or check what the service may not
-    touch. Its rows, if any."""
-    cur = await conn.execute(query, params)  # ty: ignore[no-matching-overload]
-    return await cur.fetchall() if cur.description else []
+def set_role_password() -> None:
+    """Give nemesis_agents the password DSN logs in with (the schema gives it none). Once per session (conftest.py)."""
+    if not OWNER_DSN:
+        return
+    with psycopg.connect(OWNER_DSN, autocommit=True) as conn:
+        conn.execute(
+            sql.SQL("ALTER ROLE {} WITH PASSWORD {}").format(
+                sql.Identifier(AGENTS_ROLE), sql.Literal(AGENTS_ROLE_PASSWORD)
+            )
+        )
 
 
-@setup
 async def reset(conn: psycopg.AsyncConnection) -> None:
     """Empty agent tables, and the two projects anew: active, with every tool switched on (for the deployment and
     in both), and none of the test users, roles or data of an earlier test."""
+    conn = owner(conn)
     await conn.execute("TRUNCATE agent_runs, agent_batches, agent_spend, agent_definitions CASCADE")
     await conn.execute("DELETE FROM agent_global_pause")
     for table in project_tables():
@@ -101,10 +122,10 @@ async def reset(conn: psycopg.AsyncConnection) -> None:
             await set_tool(conn, project_id, tool, True)
 
 
-@setup
 async def set_tool(conn: psycopg.AsyncConnection, project_id: UUID | None, tool: str, enabled: bool) -> None:
     """Switch TOOL (a name in common.workspaces.SWITCHES, e.g. "assistants") on or off in PROJECT_ID, or for the
     deployment when PROJECT_ID is None."""
+    conn = owner(conn)
     if project_id is None:
         await conn.execute(
             "INSERT INTO auth.tool_settings (tool, enabled) VALUES (%s, %s) "
@@ -119,15 +140,15 @@ async def set_tool(conn: psycopg.AsyncConnection, project_id: UUID | None, tool:
         )
 
 
-@setup
 async def close_project(conn: psycopg.AsyncConnection, project_id: UUID, state: str = "expunging_raw") -> None:
     """Housekeeping has claimed PROJECT_ID: it takes no more data, and no grant reaches it."""
+    conn = owner(conn)
     await conn.execute("UPDATE projects SET state = %s WHERE id = %s", (state, project_id))
 
 
-@setup
 async def add_role(conn: psycopg.AsyncConnection, name: str, permissions: Iterable[str]) -> UUID:
     """A project role agents-test-NAME holding PERMISSIONS."""
+    conn = owner(conn)
     cur = await conn.execute(
         "INSERT INTO auth.roles (name, kind) VALUES (%s, 'project') RETURNING id", (f"agents-test-{name}",)
     )
@@ -139,9 +160,9 @@ async def add_role(conn: psycopg.AsyncConnection, name: str, permissions: Iterab
     return role_id
 
 
-@setup
 async def grant(conn: psycopg.AsyncConnection, user_id: UUID, role_id: UUID, project_id: UUID | None) -> UUID:
     """USER_ID holds project role ROLE_ID in PROJECT_ID, or in every project (None: a global access grant)."""
+    conn = owner(conn)
     cur = await conn.execute(
         "INSERT INTO auth.grants (project_id, user_id, role_id, role_kind, starts_at) "
         "VALUES (%s, %s, %s, 'project', now() - interval '1 minute') RETURNING id",
@@ -150,12 +171,11 @@ async def grant(conn: psycopg.AsyncConnection, user_id: UUID, role_id: UUID, pro
     return (await cur.fetchone())[0]
 
 
-@setup
 async def revoke(conn: psycopg.AsyncConnection, grant_id: UUID) -> None:
+    conn = owner(conn)
     await conn.execute("UPDATE auth.grants SET revoked_at = now() WHERE id = %s", (grant_id,))
 
 
-@setup
 async def add_account(
     conn: psycopg.AsyncConnection,
     name: str,
@@ -169,6 +189,7 @@ async def add_account(
     """An account (agents-test-NAME) of KIND, disabled or not, holding a project role of its own (PERMISSIONS: the
     Agent role's for a service account and every tool permission for a person, unless given) in each of PROJECTS, or
     in every project when EVERYWHERE (a global access grant). With neither, it holds nothing anywhere."""
+    conn = owner(conn)
     cur = await conn.execute(
         "INSERT INTO auth.users (username, kind, disabled) VALUES (%s, %s, %s) RETURNING id",
         (f"agents-test-{name}", kind, disabled),
@@ -183,7 +204,6 @@ async def add_account(
     return user_id
 
 
-@setup
 async def add_user(
     conn: psycopg.AsyncConnection,
     name: str,
@@ -197,19 +217,50 @@ async def add_user(
     return await add_account(conn, name, kind="user", projects=projects, everywhere=everywhere, permissions=permissions)
 
 
-@setup
-async def add_file(conn: psycopg.AsyncConnection, project_id: UUID, path: str = "/data/a.txt") -> UUID:
+async def add_file(
+    conn: psycopg.AsyncConnection,
+    project_id: UUID,
+    path: str = "/data/a.txt",
+    *,
+    extension: str = ".txt",
+    mime_type: str = "text/plain",
+    tags: list[str] | None = None,
+) -> UUID:
+    conn = owner(conn)
     object_id = uuid4()
     await conn.execute(
         "INSERT INTO files_enriched (object_id, agent_id, source, project_id, timestamp, path, file_name, "
-        "extension, size, magic_type, mime_type, is_plaintext, is_container, hashes) VALUES "
-        "(%s, 'agent', 'agents-test-src', %s, now(), %s, %s, '.txt', 1, 'text', 'text/plain', true, false, '{}')",
-        (object_id, project_id, path, path.rsplit("/", 1)[-1]),
+        "extension, size, magic_type, mime_type, is_plaintext, is_container, hashes, file_tags) VALUES "
+        "(%s, 'agent', 'agents-test-src', %s, now(), %s, %s, %s, 1, 'text', %s, true, false, '{}', %s)",
+        (object_id, project_id, path, path.rsplit("/", 1)[-1], extension, mime_type, tags or []),
     )
     return object_id
 
 
-@setup
+async def add_workflow(
+    conn: psycopg.AsyncConnection,
+    object_id: UUID,
+    project_id: UUID,
+    *,
+    status: str = "COMPLETED",
+    ago: str = "1 hour",
+    runtime: float | None = 5,
+) -> None:
+    """An enrichment workflow of OBJECT_ID that started AGO and, COMPLETED, ran RUNTIME seconds."""
+    await owner(conn).execute(
+        "INSERT INTO workflows (wf_id, object_id, project_id, status, start_time, runtime_seconds) "
+        "VALUES (%s, %s, %s, %s, CURRENT_TIMESTAMP - %s::interval, %s)",
+        (uuid4().hex, object_id, project_id, status, ago, runtime),
+    )
+
+
+async def arrived(conn: psycopg.AsyncConnection, object_id: UUID, ago: str) -> None:
+    """OBJECT_ID's row in files_enriched was made AGO."""
+    await owner(conn).execute(
+        "UPDATE files_enriched SET created_at = CURRENT_TIMESTAMP - %s::interval WHERE object_id = %s", (ago, object_id)
+    )
+
+
 async def add_finding(
     conn: psycopg.AsyncConnection,
     object_id: UUID,
@@ -220,6 +271,7 @@ async def add_finding(
     summary: str | None = "password=hunter2",
     triaged: bool = False,
 ) -> int:
+    conn = owner(conn)
     data = [{"metadata": {"summary": summary}}] if summary else []
     cur = await conn.execute(
         "INSERT INTO findings (finding_name, category, severity, object_id, origin_type, origin_name, raw_data, data) "

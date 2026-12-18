@@ -14,6 +14,7 @@ import json
 import os
 import uuid
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import asyncpg
 import housekeeping.main as hk
@@ -47,9 +48,10 @@ async def pool(monkeypatch):
     pool = await asyncpg.create_pool(DSN, min_size=1, max_size=2)
     async with pool.acquire() as conn:
         mine = "project_id IN (SELECT id FROM projects WHERE name = $1)"
-        for table in ("mcp_actions", "agent_runs", "agent_batches", "findings", "files_enriched"):
+        for table in ("chat_sessions", "mcp_actions", "agent_runs", "agent_batches", "findings", "files_enriched"):
             await conn.execute(f"DELETE FROM {table} WHERE {mine}", PROJECT)  # noqa: S608  # constant names
         await conn.execute("DELETE FROM agent_spend WHERE agent_name LIKE 'hk-test-%'")
+        await conn.execute("DELETE FROM auth.users WHERE username = 'hk-test-chat'")
         await conn.execute("DELETE FROM agent_definitions WHERE name LIKE 'hk-test-%'")
         await conn.execute("DELETE FROM projects WHERE name = $1", PROJECT)
         project_id = await conn.fetchval(
@@ -63,6 +65,10 @@ async def pool(monkeypatch):
     monkeypatch.setattr(hk, "db_pool", service)
     yield Db(pool, project_id)
     await service.close()
+    async with pool.acquire() as conn:  # leave nothing behind for the other suites (the project can't be deleted else)
+        for table in ("chat_sessions", "mcp_actions", "agent_runs", "agent_batches"):
+            await conn.execute(f"DELETE FROM {table} WHERE project_id = $1", project_id)  # noqa: S608  # constants
+        await conn.execute("DELETE FROM auth.users WHERE username = 'hk-test-chat'")
     await pool.close()
 
 
@@ -379,3 +385,127 @@ async def test_the_reset_deletes_every_run_and_keeps_spend(pool):
     for table in rows:
         assert await ids(pool, table) == set()
     assert spend in await spend_ids(pool)
+
+
+# --- chats ------------------------------------------------------------------------------------------------------------
+
+
+async def add_chat(pool, updated_at=OLD, run_id=None) -> uuid.UUID:
+    """A chat of the test user with one turn (naming run_id, if given)."""
+    async with pool.acquire() as conn:
+        user_id = await conn.fetchval("SELECT id FROM auth.users WHERE username = 'hk-test-chat'")
+        if user_id is None:
+            user_id = await conn.fetchval(
+                "INSERT INTO auth.users (username, password_hash) VALUES ('hk-test-chat', 'x') RETURNING id"
+            )
+        project_id = pool.project_id
+        session_id = await conn.fetchval(
+            "INSERT INTO chat_sessions (user_id, project_id, created_at, updated_at) VALUES ($1, $2, $3, $3) "
+            "RETURNING id",
+            user_id,
+            project_id,
+            updated_at,
+        )
+        await conn.execute(
+            "INSERT INTO chat_messages (session_id, project_id, sequence, status, message, run_id) "
+            "VALUES ($1, $2, 1, 'succeeded', 'hello', $3)",
+            session_id,
+            project_id,
+            run_id,
+        )
+    return session_id
+
+
+async def chat_ids(pool) -> set:
+    return await ids(pool, "chat_sessions")
+
+
+async def message_count(pool) -> int:
+    async with pool.acquire() as conn:
+        return await conn.fetchval("SELECT count(*) FROM chat_messages WHERE project_id = $1", pool.project_id)
+
+
+def chat_run(pool, **columns):
+    return add_run(pool, trigger_type="chat", **columns)
+
+
+@pytest.mark.asyncio
+async def test_an_old_chat_goes_with_its_messages_and_the_runs_of_its_turns(pool):
+    run = await chat_run(pool)
+    await add_chat(pool, run_id=run)
+    unrelated = await add_run(pool)  # a run of another kind, finished long ago, kept by this rule
+
+    assert await hk.delete_expired_chats() is True
+
+    assert await chat_ids(pool) == set() and await message_count(pool) == 0
+    assert await ids(pool, "agent_runs") == {unrelated}
+
+
+@pytest.mark.asyncio
+async def test_a_recent_chat_stays(pool):
+    run = await chat_run(pool, created_at=RECENT, finished_at=RECENT)
+    recent = await add_chat(pool, updated_at=RECENT, run_id=run)
+
+    assert await hk.delete_expired_chats() is True
+
+    assert await chat_ids(pool) == {recent} and await message_count(pool) == 1
+    assert await ids(pool, "agent_runs") == {run}
+
+
+@pytest.mark.asyncio
+async def test_a_chat_with_a_turn_in_progress_stays(pool):
+    # a running turn some message names
+    running = await chat_run(pool, status="running", finished_at=None)
+    named = await add_chat(pool, run_id=running)
+    # a running turn no message names yet: its input holds the session id
+    finished = await chat_run(pool)
+    unnamed = await add_chat(pool, run_id=finished)
+    in_progress = await chat_run(
+        pool, status="running", finished_at=None, input=json.dumps({"session_id": str(unnamed)})
+    )
+    # a chat with nothing going on
+    done = await chat_run(pool)
+    idle = await add_chat(pool, run_id=done)
+
+    assert await hk.delete_expired_chats() is True
+
+    assert await chat_ids(pool) == {named, unnamed}
+    assert idle not in await chat_ids(pool)
+    assert await ids(pool, "agent_runs") == {running, finished, in_progress}
+
+
+@pytest.mark.asyncio
+async def test_retention_zero_deletes_nothing(pool, monkeypatch):
+    run = await chat_run(pool)
+    chat = await add_chat(pool, run_id=run)
+    monkeypatch.setattr(hk, "get_settings", lambda: SimpleNamespace(chat_retention_days=0))
+
+    assert await hk.delete_expired_chats() is True
+
+    assert await chat_ids(pool) == {chat} and await ids(pool, "agent_runs") == {run}
+
+
+@pytest.mark.asyncio
+async def test_a_chat_of_a_project_being_expunged_is_left_alone(pool):
+    run = await chat_run(pool)
+    chat = await add_chat(pool, run_id=run)
+    async with pool.acquire() as conn:
+        await conn.execute("UPDATE projects SET state = 'expunging_raw' WHERE id = $1", pool.project_id)
+
+    try:
+        assert await hk.delete_expired_chats() is True
+        assert await chat_ids(pool) == {chat} and await ids(pool, "agent_runs") == {run}
+    finally:
+        async with pool.acquire() as conn:
+            await conn.execute("UPDATE projects SET state = 'active' WHERE id = $1", pool.project_id)
+
+
+@pytest.mark.asyncio
+async def test_a_chat_run_still_to_finish_is_kept_when_its_chat_goes(pool):
+    queued = await chat_run(pool, status="queued", finished_at=None)
+    await add_chat(pool, run_id=queued)
+
+    assert await hk.delete_expired_chats() is True
+
+    # the chat has a queued turn named by a message: nothing goes
+    assert len(await chat_ids(pool)) == 1 and await ids(pool, "agent_runs") == {queued}

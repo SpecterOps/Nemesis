@@ -247,7 +247,7 @@ PgBouncer sits between all services (including Dapr sidecars) and PostgreSQL, mu
 
 All services connect to `pgbouncer:5432` instead of `postgres:5432`. The `postgres` service remains unchanged and is only accessed by PgBouncer directly (and by LiteLLM, Phoenix and postgres-exporter, for their own databases and statistics, and by housekeeping, whose cleanup locks are session advisory locks that transaction pooling would break).
 
-Every component logs in as its own database role, with its own password (`credentials.*DbPassword`, generated on install), never as the owner `nemesis`, whose password only the `postgres` pod gets: see [Database roles](database_roles.md). PgBouncer itself holds one password, its `auth_user`'s (`nemesis_pgbouncer`, the only entry in its `userlist.txt`), and looks up the other roles' through `auth_query = SELECT * FROM pgbouncer.user_lookup($1)`, run in the main database (`auth_dbname`); with `llm.enabled` it also serves the `litellm` database, for the agents' spend totals. Each Dapr app's sidecar mounts its own secrets file (`nemesis-dapr-secrets-<app>`) with its app's role only; the state store logs in as `nemesis_dapr`, its tables in the schema `dapr`, and only the sidecars of file-enrichment, document-conversion and agents load it.
+Every component logs in as its own database role, with its own password (`credentials.*DbPassword`, generated on install), never as the owner `nemesis`, whose password only the `postgres` pod gets: see [Database roles](database_roles.md). PgBouncer itself holds one password, its `auth_user`'s (`nemesis_pgbouncer`, the only entry in its `userlist.txt`), and looks up the other roles' through `auth_query = SELECT * FROM pgbouncer.user_lookup($1)`, run in the main database (`auth_dbname`). With `llm.enabled` it also routes the `phoenix` and `litellm` databases, for the agents service, which logs in there as `nemesis_agents` and may only call one function in each ([Database access](agents.md#database-access)). Each Dapr app's sidecar mounts its own secrets file (`nemesis-dapr-secrets-<app>`) with its app's role only; the state store logs in as `nemesis_dapr`, its tables in the schema `dapr`, and only the sidecars of file-enrichment, document-conversion and archive-worker load it.
 
 With `postgres.mode: rds` (EKS, [AWS Managed Services](eks.md#optional-aws-managed-services)) neither PostgreSQL nor
 PgBouncer is deployed: the services and their sidecars connect straight to RDS with IAM tokens, each with its own pool.
@@ -256,7 +256,8 @@ PgBouncer is deployed: the services and their sidecars connect straight to RDS w
 
 `templates/security/networkpolicies.yaml` denies all ingress in the namespace and then allows only the
 connections Nemesis makes: Traefik (kube-system) to the routed services, each app to the data stores it uses
-(PgBouncer, RabbitMQ, SeaweedFS S3, Hasura), Dapr sidecar to sidecar on the internal gRPC port 50002 for
+(PgBouncer, RabbitMQ, SeaweedFS S3, Hasura), the agents service to web-api's port (its MCP server), LiteLLM and
+Phoenix, Dapr sidecar to sidecar on the internal gRPC port 50002 for
 service invocation, KEDA to RabbitMQ, and Prometheus/Alloy/Grafana/OpenTelemetry inside the monitoring stack.
 The Dapr sidecar API ports (3500, 50001) are reachable from no other pod, and SeaweedFS's master, volume and filer
 servers listen on loopback only. Each app has its own S3 keys in its environment, allowed only what it does on the

@@ -55,3 +55,28 @@ def test_missing_secret_is_reported():
     client.get_secret.side_effect = RuntimeError("store down")
     with pytest.raises(ValueError, match="Failed to fetch POSTGRES_USER"):
         db.get_postgres_connection_str(client)
+
+
+# --- a service's own role, also in another database ---
+
+
+def test_a_service_logs_in_as_the_role_its_secrets_name():
+    """Each service's secret store names its own login role (never the owner's): nemesis_agents for the agents."""
+    url = db.get_postgres_connection_str(_client(_secrets(user="nemesis_agents", password="R0le pw@:/")))
+    parsed = conninfo_to_dict(url)
+    assert (parsed["user"], parsed["password"]) == ("nemesis_agents", "R0le pw@:/")
+
+
+def test_the_same_login_may_name_another_database_on_the_same_server():
+    """The agents service reaches Phoenix's and LiteLLM's databases as its own role (one function in each)."""
+    url = db.with_database(
+        db.get_postgres_connection_str(_client(_secrets(user="nemesis_agents", password="R0le pw@:/"))), "phoenix"
+    )
+    parsed = conninfo_to_dict(url)
+    assert (parsed["user"], parsed["password"], parsed["dbname"]) == ("nemesis_agents", "R0le pw@:/", "phoenix")
+    assert (parsed["host"], parsed["port"], parsed["sslmode"]) == ("pgbouncer", "5432", "disable")
+
+
+def test_a_role_without_a_password_is_refused():
+    with pytest.raises(ValueError, match="POSTGRES_PASSWORD is empty: nemesis_agents can't log in"):
+        db.get_postgres_connection_str(_client(_secrets(user="nemesis_agents", password="")))

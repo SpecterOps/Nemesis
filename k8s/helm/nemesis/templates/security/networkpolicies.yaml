@@ -26,10 +26,11 @@ control plane (dapr-system) and are never dialed by it. The sidecar API ports (3
 {{- $bundledStore := eq .Values.storage.backend "seaweedfs" }}
 {{- $amqpClients := list "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "alerting" "housekeeping" }}
 {{- if $llm }}{{ $amqpClients = append $amqpClients "agents" }}{{ end }}
-{{- /* PostgreSQL's direct clients: PgBouncer, and the apps that hold session state (nemesis.postgresDirectApps) */ -}}
+{{- /* PostgreSQL's direct clients: PgBouncer, and the apps that hold session state (nemesis.postgresDirectApps).
+agents reaches Postgres only through PgBouncer, as nemesis_agents (its own database, Phoenix's and LiteLLM's) */ -}}
 {{- $pgDirectApps := include "nemesis.postgresDirectApps" . | fromJsonArray }}
 {{- $pgDirect := concat (list "pgbouncer") $pgDirectApps }}
-{{- if $llm }}{{ $pgDirect = concat $pgDirect (list "litellm" "phoenix" "agents") }}{{ end }}
+{{- if $llm }}{{ $pgDirect = concat $pgDirect (list "litellm" "phoenix") }}{{ end }}
 {{- if $mon }}{{ $pgDirect = append $pgDirect "postgres-exporter" }}{{ end }}
 {{- $prom := ternary (list "prometheus") (list) $mon }}
 {{- $rds := include "nemesis.rds" . }}
@@ -42,6 +43,10 @@ as nemesis_dapr. titus-scanner, dotnet-service and gotenberg never do */ -}}
 on PostgreSQL directly, and nemesis.postgresDirectApps (above) */ -}}
 {{- $pgbouncerClients := without $dbClients "litellm" "phoenix" }}
 {{- range $pgDirectApps }}{{ $pgbouncerClients = without $pgbouncerClients . }}{{ end }}
+{{- /* web-api's port: Hasura asks it who each GraphQL caller is; the agents runtime calls its MCP server (/mcp) with
+an agent run's delegated token */ -}}
+{{- $webApiClients := list "hasura" }}
+{{- if $llm }}{{ $webApiClients = append $webApiClients "agents" }}{{ end }}
 {{- /* Dapr service invocation: callee -> callers (each app also reaches its own replicas for workflow actors) */ -}}
 {{- $invoke := include "nemesis.daprInvokeCallers" . | fromJson }}
 {{- /* Workflow activities across apps: callee -> the apps that schedule them (the callee's sidecar answers back) */ -}}
@@ -52,7 +57,7 @@ on PostgreSQL directly, and nemesis.postgresDirectApps (above) */ -}}
   (dict "name" "frontend" "rules" (list
     (dict "traefik" true "ports" (list $v.frontend.port))))
   (dict "name" "web-api" "rules" (list
-    (dict "traefik" true "from" (list "hasura") "ports" (list $v.webApi.port))))
+    (dict "traefik" true "from" $webApiClients "ports" (list $v.webApi.port))))
   (dict "name" "hasura" "rules" (list
     (dict "traefik" true "ports" (list 8080))))
   (dict "name" "rabbitmq" "rules" (list
@@ -91,6 +96,10 @@ connectors); agents: the chatbot's calls to connectors (role connectors) */ -}}
 {{- $matrix = concat $matrix (list
   (dict "name" "litellm" "rules" (list (dict "traefik" true "from" (list "agents") "ports" (list 4000))))
   (dict "name" "phoenix" "rules" (list (dict "traefik" true "from" (list "agents") "ports" (list 6006))))) }}
+{{- end }}
+{{- if and $mon $llm }}
+{{- /* Prometheus scrapes the agent run metrics (/metrics on the app port) */ -}}
+{{- $matrix = append $matrix (dict "name" "agents" "rules" (list (dict "from" $prom "ports" (list $v.llm.agents.appPort)))) }}
 {{- end }}
 {{- if $mon }}
 {{- $matrix = concat $matrix (list

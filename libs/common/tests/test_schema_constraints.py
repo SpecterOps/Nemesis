@@ -8,6 +8,7 @@ from common.models import FindingCategory, FindingOrigin
 
 REPO = Path(__file__).resolve().parents[3]
 SCHEMA = (REPO / "infra/postgres/01-schema.sql").read_text()
+SCHEMA_DIR = REPO / "infra/postgres"
 HELM_SCHEMA = REPO / "k8s/helm/nemesis/files/01-schema.sql"
 
 
@@ -260,7 +261,14 @@ def test_no_role_reads_every_project():
 
 # --- the agents' tables: the owner only ------------------------------------------------------------------------------
 
-AGENT_TABLES = ("agent_definitions", "agent_runs", "agent_batches", "agent_spend", "agent_global_pause")
+AGENT_TABLES = (
+    "agent_definitions",
+    "agent_runs",
+    "agent_batches",
+    "agent_spend",
+    "agent_global_pause",
+    "agent_litellm_keys",
+)
 
 
 def test_agent_runs_statuses_priorities_and_error_kinds_are_checked():
@@ -341,3 +349,151 @@ def test_agent_definitions_keep_their_updated_at():
         r"FOR EACH ROW\s+EXECUTE FUNCTION update_updated_at_column\(\);",
         SCHEMA,
     )
+
+
+# --- the agents service's role -----------------------------------------------------------------------------------------
+
+
+def test_the_agents_role_is_granted_only_its_tables_its_reads_and_its_functions():
+    """nemesis_agents (the agents service) writes the agents' tables and the chats, and nothing else but through the
+    agents schema's functions (docs/database_roles.md; libs/common/tests/test_database_roles_postgres.py and
+    projects/agents/tests/test_agents_role_postgres.py check each against a database)."""
+    section = SCHEMA[SCHEMA.index("-- WHO MAY DO WHAT") :]
+    grants = [" ".join(g.split()) for g in re.findall(r"GRANT ([^;]*) TO nemesis_agents;", section)]
+    assert grants == [
+        (
+            "SELECT, INSERT, UPDATE, DELETE ON agent_definitions, agent_runs, agent_batches, agent_spend, "
+            "agent_global_pause, agent_litellm_keys, chat_sessions, chat_messages"
+        ),
+        "SELECT ON projects, files_enriched, findings, findings_triage_history, transforms",
+        "SELECT (id, agent_name) ON mcp_actions",
+        "SELECT (object_id, status, start_time, runtime_seconds) ON workflows",
+        "SELECT (id, username, kind, disabled, password_must_change) ON auth.users",
+        (
+            "SELECT ON auth.roles, auth.effective_system_grants, auth.user_permissions, auth.project_access, "
+            "auth.tool_settings, auth.project_tools"
+        ),
+        "SELECT (id, user_id, expires_at, revoked_at) ON auth.api_tokens",
+        "SELECT, INSERT, DELETE ON auth.delegated_tokens",
+    ]
+    # No role is given BYPASSRLS (the schema only mentions it in comments)
+    assert not re.search(r"^[^-\n]*BYPASSRLS", SCHEMA, re.MULTILINE)
+    # It writes no project data as itself: findings, triage entries and transforms go through web-api's MCP tools
+    for table in ("findings", "findings_triage_history", "transforms", "files", "files_enriched"):
+        written = re.findall(
+            rf"GRANT [^;]*\b(?:INSERT|UPDATE|DELETE)\b[^;]* ON [^;]*\b{table}\b[^;]* TO ([^;]*);", SCHEMA
+        )
+        assert not any("nemesis_agents" in roles for roles in written), table
+
+
+def test_the_schema_file_makes_no_database_and_never_changes_database():
+    """common.db_bootstrap runs it in one transaction (on RDS): no CREATE DATABASE, no psql \\connect. The litellm
+    and phoenix databases and their functions are 03-bundled.sh's and common.db_bootstrap's."""
+    code = re.sub(r"--[^\n]*", "", SCHEMA)
+    assert not re.search(r"\bCREATE\s+DATABASE\b", code, re.IGNORECASE)
+    assert not re.search(r"^\\\w+", code, re.MULTILINE)
+
+
+def test_the_agents_schema_holds_four_security_definer_functions_for_the_agents_role_only():
+    assert "REVOKE ALL ON SCHEMA agents FROM PUBLIC;" in SCHEMA
+    assert "GRANT USAGE ON SCHEMA agents TO nemesis_agents;" in SCHEMA
+    functions = re.findall(
+        r"CREATE OR REPLACE FUNCTION (agents\.\w+)\([^)]*\)[^$]*?SECURITY DEFINER "
+        r"SET search_path = pg_catalog, public, pg_temp AS",
+        SCHEMA,
+    )
+    assert functions == [
+        "agents.record_triage_failure",
+        "agents.revoke_agent_account_tokens",
+        "agents.approved_run_agent_action",
+        "agents.waiting_action_counts",
+    ]
+    assert len(re.findall(r"CREATE OR REPLACE FUNCTION agents\.", SCHEMA)) == 4
+    # Revoked and granted after all are defined, so ALL FUNCTIONS reaches them
+    last = SCHEMA.index("CREATE OR REPLACE FUNCTION agents.waiting_action_counts")
+    assert SCHEMA.index("REVOKE ALL ON ALL FUNCTIONS IN SCHEMA agents FROM PUBLIC;") > last
+    assert SCHEMA.index("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA agents TO nemesis_agents;") > last
+
+
+def test_phoenixs_and_litellms_databases_give_the_agents_role_one_function_each():
+    """The agents service reaches them as nemesis_agents (no owner's login): projects/agents/tests/
+    test_owner_free_databases_postgres.py runs both functions. Each runs as its database's own role."""
+    for database, function in (("phoenix", "nemesis.set_model_pricing"), ("litellm", "nemesis.spend_totals")):
+        part = (SCHEMA_DIR / f"{database}-database.sql.in").read_text(encoding="utf-8")
+        assert part.index(f"SET ROLE nemesis_{database};") < part.index(function)
+        assert re.findall(r"CREATE OR REPLACE FUNCTION (nemesis\.\w+)\(", part) == [function]
+        assert "SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS" in part
+        assert re.search(rf"REVOKE ALL ON FUNCTION {re.escape(function)}\([^)]*\) FROM PUBLIC;", part)
+        assert re.search(rf"GRANT EXECUTE ON FUNCTION {re.escape(function)}\([^)]*\) TO nemesis_agents;", part)
+        assert "REVOKE ALL ON SCHEMA public FROM PUBLIC;" in part
+        assert "REVOKE ALL ON SCHEMA nemesis FROM PUBLIC;" in part
+        # No table of Phoenix's or LiteLLM's is granted to anyone
+        assert not re.search(r"GRANT [^;]* ON (TABLE|ALL TABLES)", part)
+
+
+def test_the_approval_check_matches_only_an_approved_running_run_agent_action():
+    """agents/main.py _parent believes run_agent's approval header only on this function's yes: every field below must
+    match, and the status is the one web-api's claim leaves while it runs the action (pending, decided_at set)."""
+    body = SCHEMA[SCHEMA.index("CREATE OR REPLACE FUNCTION agents.approved_run_agent_action") :]
+    body = body[: body.index("$$;")]
+    for condition in (
+        "m.tool_name = 'run_agent'",
+        "m.policy = 'approve'",
+        "m.status = 'pending'",
+        "m.decided_at IS NOT NULL",
+        "m.agent_run_id = approved_run_agent_action.parent_run",
+        "m.user_id = approved_run_agent_action.requester",
+        "m.project_id = approved_run_agent_action.project",
+        "m.arguments->>'agent' = approved_run_agent_action.agent",
+    ):
+        assert condition in body, condition
+    assert "RETURNS boolean" in body and "STABLE SECURITY DEFINER" in body
+
+
+def test_the_revocation_names_the_builtin_agent_account():
+    from common.auth.agent_accounts import BUILTIN_AGENT_ACCOUNT  # noqa: PLC0415
+
+    body = SCHEMA[SCHEMA.index("CREATE OR REPLACE FUNCTION agents.revoke_agent_account_tokens") :]
+    body = body[: body.index("$$;")]
+    assert f"SELECT '{BUILTIN_AGENT_ACCOUNT}'" in body and "u.kind = 'service'" in body
+
+
+def test_a_run_records_its_failure_entry():
+    assert table_columns("agent_runs")["triage_failure_id"].rstrip(",") == "triage_failure_id BIGINT"
+
+
+# --- the chats: one user's at a time ---------------------------------------------------------------------------------
+
+
+def test_the_chats_are_the_users_own_for_the_agents_role_and_closed_to_every_other():
+    """nemesis_agents sees a chat only in a transaction that names its user (nemesis.chat_user_id); its messages only
+    with it. Housekeeping deletes them; no other role is granted the tables."""
+    policies = service_policies()
+    for table in ("chat_sessions", "chat_messages"):
+        grants = re.findall(rf"GRANT [^;]*\bON [^;]*\b{table}\b[^;]* TO ([^;]*);", SCHEMA)
+        assert {r.strip() for g in grants for r in g.split(",")} == {"nemesis_agents", "nemesis_housekeeping"}, table
+        assert policies[table] == {"nemesis_housekeeping"}, table
+        assert re.findall(rf"CREATE POLICY (\w+) ON {table} FOR (\w+) TO (\w+)", SCHEMA) == [
+            ("chat_owner", "ALL", "nemesis_agents")
+        ], table
+    owner = "user_id = NULLIF(current_setting('nemesis.chat_user_id', true), '')::uuid"
+    sessions = SCHEMA[SCHEMA.index("CREATE POLICY chat_owner ON chat_sessions") :]
+    sessions = sessions[: sessions.index(";")]
+    assert f"USING ({owner})" in sessions and f"WITH CHECK ({owner})" in sessions
+    messages = SCHEMA[SCHEMA.index("CREATE POLICY chat_owner ON chat_messages") :]
+    messages = messages[: messages.index(";")]
+    assert messages.count("EXISTS (SELECT 1 FROM chat_sessions s WHERE s.id = chat_messages.session_id)") == 2
+
+
+def test_a_chat_belongs_to_one_user_and_project_and_its_turns_to_it():
+    sessions = table_columns("chat_sessions")
+    assert "NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE" in sessions["user_id"]
+    assert sessions["project_id"].startswith("project_id UUID NOT NULL REFERENCES projects(id),")
+    for column in ("connectors_withheld", "last_context_tokens", "input_tokens", "output_tokens", "cost"):
+        assert "NOT NULL" in sessions[column], column
+    assert "REFERENCES" not in sessions["from_session_id"]
+    assert "CHECK (connectors_withheld = (connectors_withheld_at IS NOT NULL))" in SCHEMA
+    messages = table_columns("chat_messages")
+    assert check_values(messages["status"]) == {"succeeded", "failed"}
+    assert "REFERENCES agent_runs(id) ON DELETE SET NULL" in messages["run_id"]
+    assert "FOREIGN KEY (session_id, project_id) REFERENCES chat_sessions (id, project_id) ON DELETE CASCADE" in SCHEMA

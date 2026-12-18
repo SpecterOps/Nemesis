@@ -243,7 +243,7 @@ CREATE TABLE IF NOT EXISTS mcp_actions (
     credential_kind VARCHAR(16) NOT NULL CHECK (credential_kind IN ('session', 'api', 'delegated', 'cli', 'external')),
     token_project_ids UUID[],  -- the credential's project limit (NULL: none), applied again when an approved action runs
     client_label VARCHAR(64),  -- X-Nemesis-Client: the client's own label, for the record only
-    agent_name VARCHAR(255),  -- set for an agent run (not yet: no agent calls the MCP server)
+    agent_name VARCHAR(255),  -- set for an agent run (from its run's row; its writes are counted per agent)
     agent_run_id UUID,  -- references agent_runs(id) ON DELETE SET NULL (added below, after that table)
     project_id UUID NOT NULL REFERENCES projects(id),
     policy VARCHAR(16) NOT NULL CHECK (policy IN ('auto', 'approve', 'deny')),
@@ -302,6 +302,9 @@ CREATE TABLE IF NOT EXISTS findings (
     -- When an alert was sent (or handed to LLM triage) for this finding; alerting claims findings with this NULL, so
     -- each one is alerted once however often its results are replayed or redelivered (audit #84)
     alerted_at TIMESTAMP WITH TIME ZONE,
+    -- When alerting claimed the alert a cancelled LLM triage run released for this finding, so it is sent once however
+    -- often FindingTriageCancelled is redelivered or however many alerting replicas run (alerting.claim_untriaged_finding)
+    triage_release_alerted_at TIMESTAMP WITH TIME ZONE,
     -- Copy of files_enriched.path (findings_set_file_path / files_enriched_propagate_path triggers) so
     -- the Findings list can sort and search by path without joining files_enriched
     file_path TEXT
@@ -528,6 +531,10 @@ CREATE TABLE IF NOT EXISTS agent_definitions (
     limits JSONB NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(limits) = 'object'),
     -- {max_budget, budget_duration}; what is left out takes the runtime's defaults
     budget JSONB NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(budget) = 'object'),
+    -- When the definition's `file` trigger was added, its filters last changed or the agent was last enabled (NULL:
+    -- no file trigger). Only files that arrived since take runs of it: no backlog. Kept by the
+    -- agent_definitions_file_trigger_since trigger below, never written by the runtime
+    file_trigger_since TIMESTAMP WITH TIME ZONE,
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_by VARCHAR(255)  -- the last editor's username; NULL: never edited (reset to default clears it)
@@ -586,7 +593,10 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     error_kind VARCHAR(16) CHECK (error_kind IN ('transient', 'model', 'limit', 'tool', 'internal')),
     error TEXT,
     usage JSONB NOT NULL DEFAULT '{}',  -- requests, input and output tokens, tool calls, cost
-    tool_calls JSONB NOT NULL DEFAULT '[]',  -- in order: tool, masked arguments, ids touched, result size, action_id
+    tool_calls JSONB NOT NULL DEFAULT '[]',  -- in order, every attempt's: tool, masked arguments, ids touched, result size, action_id, attempt
+    -- The not_triaged findings_triage_history entry agents.record_triage_failure wrote for this failed triage run
+    -- (NULL: none), so it writes one per run. A record, not a foreign key: the entry goes with its finding
+    triage_failure_id BIGINT,
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     started_at TIMESTAMP WITH TIME ZONE,
     finished_at TIMESTAMP WITH TIME ZONE,
@@ -627,6 +637,15 @@ CREATE TABLE IF NOT EXISTS agent_global_pause (
     paused BOOLEAN NOT NULL DEFAULT FALSE,
     reason TEXT,
     updated_by VARCHAR(255),  -- who last switched it
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- The LiteLLM keys the agents service made (agents/keys.py): the token of single key mode (`litellm_token`) and each
+-- agent's own key with the budget it was given (`litellm_agent_key:<agent>`, JSON). Kept so that a restart reuses a
+-- key, and with it the spend LiteLLM counts against it. Secrets: only nemesis_agents and the owner read them.
+CREATE TABLE IF NOT EXISTS agent_litellm_keys (
+    name VARCHAR(128) PRIMARY KEY CHECK (btrim(name) <> ''),
+    value TEXT NOT NULL,
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -825,19 +844,6 @@ CREATE OR REPLACE TRIGGER start_project_yara_ruleset AFTER INSERT ON projects
     FOR EACH ROW EXECUTE FUNCTION start_project_yara_ruleset();
 -- The projects created before the trigger above (the default project, made earlier in this file)
 INSERT INTO yara_rulesets (project_id) SELECT id FROM projects ON CONFLICT (project_id) DO NOTHING;
-
-
------------------------
--- Agent Prompts
------------------------
-CREATE TABLE IF NOT EXISTS agent_prompts (
-    name VARCHAR(255) NOT NULL PRIMARY KEY,
-    description TEXT,
-    prompt TEXT NOT NULL,
-    enabled BOOLEAN NOT NULL DEFAULT true,
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-);
 
 
 -----------------------
@@ -1056,15 +1062,40 @@ CREATE OR REPLACE TRIGGER update_yara_rules_updated_at
           IS DISTINCT FROM (NEW.name, NEW.content, NEW.source, NEW.enabled))
     EXECUTE FUNCTION update_updated_at_column();
 
-CREATE OR REPLACE TRIGGER update_agent_prompts_updated_at
-    BEFORE UPDATE ON agent_prompts
-    FOR EACH ROW
-    EXECUTE FUNCTION update_updated_at_column();
-
 CREATE OR REPLACE TRIGGER update_agent_definitions_updated_at
     BEFORE UPDATE ON agent_definitions
     FOR EACH ROW
     EXECUTE FUNCTION update_updated_at_column();
+
+-- agent_definitions.file_trigger_since: now when a `file` trigger is added, its filters change (the trigger's JSON
+-- differs) or the agent is enabled again; NULL without one; otherwise kept. Whatever a write puts there is replaced,
+-- so the dispatcher's "no backlog" rule can't be moved back by an edit
+CREATE OR REPLACE FUNCTION agent_definitions_file_trigger_since() RETURNS TRIGGER AS $$
+DECLARE
+    new_trigger jsonb := jsonb_path_query_first(NEW.triggers, '$[*] ? (@.type == "file")');
+    old_trigger jsonb;
+BEGIN
+    IF new_trigger IS NULL THEN
+        NEW.file_trigger_since := NULL;
+        RETURN NEW;
+    END IF;
+    IF TG_OP = 'UPDATE' THEN
+        old_trigger := jsonb_path_query_first(OLD.triggers, '$[*] ? (@.type == "file")');
+        IF old_trigger IS NOT DISTINCT FROM new_trigger AND OLD.file_trigger_since IS NOT NULL
+           AND (OLD.enabled OR NOT NEW.enabled) THEN
+            NEW.file_trigger_since := OLD.file_trigger_since;
+            RETURN NEW;
+        END IF;
+    END IF;
+    NEW.file_trigger_since := CURRENT_TIMESTAMP;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE TRIGGER agent_definitions_file_trigger_since
+    BEFORE INSERT OR UPDATE ON agent_definitions
+    FOR EACH ROW
+    EXECUTE FUNCTION agent_definitions_file_trigger_since();
 
 CREATE OR REPLACE TRIGGER update_symbol_stores_updated_at
     BEFORE UPDATE ON symbol_stores
@@ -1692,15 +1723,21 @@ CREATE INDEX IF NOT EXISTS idx_auth_api_tokens_user ON auth.api_tokens (user_id)
 -- A token one service mints to act for a user at another (web-api, for a user's request that the agents service
 -- carries out). Lives for a minute or two, and only the service named in `audience` accepts it. `project_ids` carries
 -- over the limit of the credential the user presented.
+-- The agents service mints one per agent run attempt for web-api's MCP server (audience 'web-api'), naming the run in
+-- `agent_run_id`: web-api accepts it only while that run is running, and deleting the run deletes its tokens.
 CREATE TABLE IF NOT EXISTS auth.delegated_tokens (
     token_sha256 CHAR(64) PRIMARY KEY,
     user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
     audience VARCHAR(64) NOT NULL CHECK (btrim(audience) <> ''),
     project_ids UUID[],
+    agent_run_id UUID REFERENCES agent_runs(id) ON DELETE CASCADE,  -- agent_runs is defined above (AGENTS)
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     expires_at TIMESTAMP WITH TIME ZONE NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_auth_delegated_tokens_expires ON auth.delegated_tokens (expires_at);
+-- The cascade from a deleted run (housekeeping deletes runs in bulk) finds its tokens by this
+CREATE INDEX IF NOT EXISTS idx_auth_delegated_tokens_agent_run ON auth.delegated_tokens (agent_run_id)
+    WHERE agent_run_id IS NOT NULL;
 
 -- The command-line tool's sign-ins (`nemesis login`, docs/authentication.md "The command-line tool"), OAuth's
 -- authorization code flow with PKCE:
@@ -2091,6 +2128,72 @@ CREATE OR REPLACE VIEW auth.project_access AS
                        WHERE pt.project_id = eg.project_id AND pt.tool = split_part(rp.permission, ':', 1) AND pt.enabled));
 
 -----------------------
+-- CHAT
+-----------------------
+-- The chatbot's conversations (docs/chatbot.md). Each one belongs to one user and one project, and only that user sees
+-- it. The agents service keeps them as nemesis_agents, whose policy (chat_owner, at the end of this file) shows it only
+-- the rows of the user its transaction names (nemesis.chat_user_id, set local to the transaction); housekeeping deletes
+-- them, and no other role is granted anything. Each turn is also an agent_runs row (trigger_type 'chat'), which holds no text of the chat.
+-- Deleted with the project's data (housekeeping), with the user, by the user, and by housekeeping CHAT_RETENTION_DAYS
+-- after the chat's last message (0: kept until the project's data is deleted).
+CREATE TABLE IF NOT EXISTS chat_sessions (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    project_id UUID NOT NULL REFERENCES projects(id),
+    agent_name VARCHAR(64) NOT NULL DEFAULT 'chatbot' CHECK (btrim(agent_name) <> ''),
+    title VARCHAR(200) NOT NULL DEFAULT '',
+    -- The page the chat was opened from, {"kind": "file" | "finding", "id": ...}; NULL: none. The model is told its
+    -- kind and id on the first turn, never its content
+    context JSONB CHECK (context IS NULL OR (jsonb_typeof(context) = 'object' AND context ->> 'kind' IN ('file', 'finding'))),
+    -- A chat started from a summary of another: the summary (model output from that chat, so untrusted), given to the
+    -- model on the first turn. from_session_id is a record, not a foreign key: the other chat may be deleted
+    from_session_id UUID,
+    summary TEXT,
+    -- What the chat's turns spent, and the size of the last model request (its input tokens), which the chatbot's
+    -- max_context_tokens is checked against before each turn
+    input_tokens BIGINT NOT NULL DEFAULT 0 CHECK (input_tokens >= 0),
+    output_tokens BIGINT NOT NULL DEFAULT 0 CHECK (output_tokens >= 0),
+    cost NUMERIC NOT NULL DEFAULT 0 CHECK (cost >= 0),
+    cost_estimated BOOLEAN NOT NULL DEFAULT FALSE,  -- part of it from the model's price, LiteLLM reported none
+    cost_incomplete BOOLEAN NOT NULL DEFAULT FALSE,  -- some request's cost is not known at all
+    last_context_tokens INTEGER NOT NULL DEFAULT 0 CHECK (last_context_tokens >= 0),
+    -- Set once a tool call of the chat read untrusted content (common.agent_policy.CONTENT_TOOLS), or the chat started
+    -- from a summary of one that had: the user's connector tools are withheld for the rest of the chat. Never cleared
+    connectors_withheld BOOLEAN NOT NULL DEFAULT FALSE,
+    connectors_withheld_at TIMESTAMP WITH TIME ZONE,
+    connectors_withheld_reason TEXT,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,  -- the last turn's (retention counts from it)
+    UNIQUE (id, project_id),  -- for chat_messages' foreign key
+    CHECK (connectors_withheld = (connectors_withheld_at IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_chat_sessions_user ON chat_sessions (user_id, project_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_chat_sessions_updated ON chat_sessions (updated_at);
+
+-- One turn of a chat: what the user asked, the answer, and the turn's messages as the agent runtime keeps them
+-- (Pydantic AI's serialized ModelMessages), which the next turns are given as the history. A failed turn is kept for
+-- display with no messages: it is not part of the history. In the session's project (the foreign key holds both).
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id BIGSERIAL PRIMARY KEY,
+    session_id UUID NOT NULL,
+    project_id UUID NOT NULL REFERENCES projects(id),
+    sequence INTEGER NOT NULL CHECK (sequence >= 1),
+    status VARCHAR(16) NOT NULL CHECK (status IN ('succeeded', 'failed')),
+    message TEXT NOT NULL,
+    reply TEXT NOT NULL DEFAULT '',
+    tools JSONB NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(tools) = 'array'),  -- each call: tool, short argument summary, ok
+    model_messages JSONB NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(model_messages) = 'array'),
+    usage JSONB NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(usage) = 'object'),
+    error_code VARCHAR(32),
+    error TEXT,
+    run_id UUID REFERENCES agent_runs(id) ON DELETE SET NULL,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (session_id, sequence),
+    FOREIGN KEY (session_id, project_id) REFERENCES chat_sessions (id, project_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_run ON chat_messages (run_id) WHERE run_id IS NOT NULL;
+
+-----------------------
 -- DOCUMENT SEARCH
 -----------------------
 -- Full-text search over plaintext chunks, newest files first, one (the first matching) chunk per file.
@@ -2389,12 +2492,17 @@ BEGIN
             'FOR EACH ROW EXECUTE FUNCTION reject_closed_project()';
     EXECUTE 'CREATE OR REPLACE TRIGGER b_reject_closed_project BEFORE INSERT ON agent_batches '
             'FOR EACH ROW EXECUTE FUNCTION reject_closed_project()';
+    -- Chats likewise: no new chat or turn (a session's totals may still change until it is deleted)
+    EXECUTE 'CREATE OR REPLACE TRIGGER b_reject_closed_project BEFORE INSERT ON chat_sessions '
+            'FOR EACH ROW EXECUTE FUNCTION reject_closed_project()';
+    EXECUTE 'CREATE OR REPLACE TRIGGER b_reject_closed_project BEFORE INSERT ON chat_messages '
+            'FOR EACH ROW EXECUTE FUNCTION reject_closed_project()';
 
     -- Housekeeping deletes by project_id; the other tables already have an index that starts with it
     FOREACH t IN ARRAY ARRAY[
         'enrichments', 'transforms', 'findings', 'findings_triage_history', 'files_feedback',
         'files_view_history', 'plaintext_content', 'workflows', 'container_processing', 'chromium.chrome_keys',
-        'mcp_actions', 'agent_runs', 'agent_batches'
+        'mcp_actions', 'agent_runs', 'agent_batches', 'chat_sessions', 'chat_messages'
     ]::regclass[]
     LOOP
         EXECUTE format(
@@ -2509,37 +2617,171 @@ BEGIN
 END
 $$;
 
--- Finding FID when the alert held for its LLM triage is still owed (its triage run was cancelled): it has never been
--- triaged, no triage run of it is queued or running, and its project's alerts may go out. No row otherwise. raw_data
--- holds only what the alert says of a secret-scanner finding: the rule that matched and the validation outcome.
-CREATE OR REPLACE FUNCTION alerting.untriaged_finding(fid bigint)
+-- Claims the alert held for finding FID's LLM triage when it is still owed (its triage run was cancelled) and returns
+-- the finding: it has never been triaged, no triage run of it is queued or running (an editor's test run doesn't
+-- count: it triages nothing without a person's approval), its project's alerts may go out,
+-- its category is not one of EXCLUDED_CATEGORIES (those LLM triage never takes: they were alerted at once), and the
+-- released alert has not been claimed yet (findings.triage_release_alerted_at). Each finding is claimed once, by one
+-- caller: the row is locked by the UPDATE and a concurrent caller finds the column set. No row otherwise, and nothing
+-- is set. raw_data holds only what the alert says of a secret-scanner finding: the rule that matched and the
+-- validation outcome.
+CREATE OR REPLACE FUNCTION alerting.claim_untriaged_finding(fid bigint, excluded_categories text[])
 RETURNS TABLE (finding_id bigint, finding_name text, category text, severity integer, origin_name text,
                raw_data jsonb, object_id uuid, file_path text, project_id uuid)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
-    SELECT f.finding_id, f.finding_name::text, f.category::text, f.severity, f.origin_name::text,
-           CASE WHEN jsonb_typeof(f.raw_data -> 'match') = 'object' THEN
-               jsonb_build_object('match', jsonb_strip_nulls(jsonb_build_object(
-                   'rule_name', f.raw_data -> 'match' -> 'rule_name',
-                   'rule_id', f.raw_data -> 'match' -> 'rule_id',
-                   'validation_result',
-                   CASE WHEN jsonb_typeof(f.raw_data -> 'match' -> 'validation_result') = 'object'
-                             AND f.raw_data -> 'match' -> 'validation_result' <> '{}'::jsonb
-                        THEN jsonb_build_object('status', COALESCE(
-                            f.raw_data -> 'match' -> 'validation_result' -> 'status', '"undetermined"'::jsonb))
-                   END)))
-           ELSE '{}'::jsonb END,
-           f.object_id, f.file_path, f.project_id
-    FROM findings f
-    WHERE f.finding_id = fid
-      AND f.triage_id IS NULL
-      AND NOT EXISTS (SELECT 1 FROM findings_triage_history h WHERE h.finding_id = f.finding_id)
-      AND NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r.finding_id = f.finding_id
-                      AND r.status IN ('queued', 'running') AND r.definition_snapshot->>'output_handler' = 'triage')
-      AND alerting.alerts_on(f.project_id)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+#variable_conflict use_column
+BEGIN
+    RETURN QUERY
+        WITH claimed AS (
+            UPDATE findings f SET triage_release_alerted_at = now()
+            WHERE f.finding_id = fid
+              AND f.triage_release_alerted_at IS NULL
+              AND f.triage_id IS NULL
+              AND NOT (f.category::text = ANY (COALESCE(excluded_categories, '{}'::text[])))
+              AND NOT EXISTS (SELECT 1 FROM findings_triage_history h WHERE h.finding_id = f.finding_id)
+              AND NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r.finding_id = f.finding_id
+                              AND r.status IN ('queued', 'running') AND r.definition_snapshot->>'output_handler' = 'triage'
+                              AND r.trigger_type <> 'test')
+              AND alerting.alerts_on(f.project_id)
+            RETURNING f.finding_id, f.finding_name, f.category, f.severity, f.origin_name, f.raw_data, f.object_id,
+                      f.file_path, f.project_id)
+        SELECT c.finding_id, c.finding_name::text, c.category::text, c.severity, c.origin_name::text,
+               CASE WHEN jsonb_typeof(c.raw_data -> 'match') = 'object' THEN
+                   jsonb_build_object('match', jsonb_strip_nulls(jsonb_build_object(
+                       'rule_name', c.raw_data -> 'match' -> 'rule_name',
+                       'rule_id', c.raw_data -> 'match' -> 'rule_id',
+                       'validation_result',
+                       CASE WHEN jsonb_typeof(c.raw_data -> 'match' -> 'validation_result') = 'object'
+                                 AND c.raw_data -> 'match' -> 'validation_result' <> '{}'::jsonb
+                            THEN jsonb_build_object('status', COALESCE(
+                                c.raw_data -> 'match' -> 'validation_result' -> 'status', '"undetermined"'::jsonb))
+                       END)))
+               ELSE '{}'::jsonb END,
+               c.object_id, c.file_path, c.project_id
+        FROM claimed c;
+END
 $$;
 
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA alerting FROM PUBLIC;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA alerting TO nemesis_alerting;
+
+
+-----------------------
+-- THE AGENTS SERVICE
+-----------------------
+-- The agents service (nemesis_agents, WHO MAY DO WHAT below) changes Nemesis data only through web-api's MCP tools.
+-- What it does outside the agents' tables that is not an MCP call is a function here, each doing one narrow thing:
+-- two writes (a failed triage's entry, the revocation of the agents' service accounts' tokens) and two reads of
+-- mcp_actions it is not granted.
+CREATE SCHEMA IF NOT EXISTS agents;
+REVOKE ALL ON SCHEMA agents FROM PUBLIC;
+GRANT USAGE ON SCHEMA agents TO nemesis_agents;
+
+-- The finding-validator's failure handler (agents/builtin/hooks.py triage_failed): a `not_triaged` triage entry for
+-- the finding of RUN_ID, a triage run that ended failed (or refused for budget), so that alerting, which holds the
+-- finding's alert until its triage entry, sends it. It can't go through triage_finding: web-api takes a run's token
+-- only while the run is running, and the run often failed because it couldn't call tools. Written only when the run
+-- exists, is not a test run (an editor's draft: it writes nothing without a person's approval), its definition
+-- snapshot's output_handler is `triage`, it has a finding, and neither this function nor one
+-- of the run's MCP actions has written a triage entry of that finding yet; under the username the run's other
+-- entries take (a triggered run's: its service account, `triage-agent` when it names none; else whoever started it),
+-- automated, confidence 0, EXPLANATION cut to the column. Returns the entry's id, or NULL when nothing was written.
+CREATE OR REPLACE FUNCTION agents.record_triage_failure(run_id uuid, explanation text) RETURNS bigint
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+    r record;
+    entry bigint;
+BEGIN
+    SELECT a.id, a.finding_id, a.started_by, a.definition_snapshot INTO r
+    FROM agent_runs a
+    WHERE a.id = record_triage_failure.run_id
+      AND a.status IN ('failed', 'budget_exceeded')
+      AND a.definition_snapshot->>'output_handler' = 'triage'
+      AND a.trigger_type <> 'test'
+      AND a.finding_id IS NOT NULL
+      AND a.triage_failure_id IS NULL
+    FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+    IF EXISTS (SELECT 1 FROM findings_triage_history h JOIN mcp_actions m ON m.id = h.action_id
+               WHERE h.finding_id = r.finding_id AND m.agent_run_id = r.id) THEN
+        RETURN NULL;
+    END IF;
+    INSERT INTO findings_triage_history
+        (finding_id, username, value, explanation, confidence, true_positive_context, automated)
+    VALUES (
+        r.finding_id,
+        CASE WHEN r.started_by = 'trigger'
+             THEN COALESCE(NULLIF(r.definition_snapshot->>'service_account', ''), 'triage-agent')
+             ELSE r.started_by END,
+        'not_triaged',
+        left(record_triage_failure.explanation, 5000),
+        0.0,
+        NULL,
+        TRUE)
+    RETURNING id INTO entry;
+    UPDATE agent_runs SET triage_failure_id = entry WHERE id = r.id;
+    RETURN entry;
+END
+$$;
+
+-- D17 (common.auth.agent_accounts), at the service's start: revoke the active API tokens of the agents' service
+-- accounts (triage-agent, and every service account a definition names), as a revocation in the web interface does.
+-- Only service accounts: no person's token. Returns (username, token id) for each. The caller takes
+-- AGENT_ACCOUNTS_LOCK first, in the same transaction.
+CREATE OR REPLACE FUNCTION agents.revoke_agent_account_tokens() RETURNS TABLE (username text, token_id uuid)
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+    UPDATE auth.api_tokens t SET revoked_at = now()
+    FROM auth.users u
+    WHERE u.id = t.user_id AND u.kind = 'service'
+      AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > now())
+      AND lower(u.username) IN (
+          SELECT 'triage-agent'
+          UNION SELECT lower(d.service_account) FROM agent_definitions d WHERE d.service_account IS NOT NULL)
+    RETURNING u.username::text, t.id
+$$;
+
+-- web-api's run_agent tool, when it starts a run a person approved, says so with the action's id
+-- (X-Nemesis-Approved-Action), since the agent run that asked for it may have ended by then. The agents service
+-- believes it only when this finds that action approved and running now: a run_agent action, queued for approval and
+-- approved (status still pending, decided_at set: web-api's claim, just before it starts the run), asked for by
+-- REQUESTER through the agent run PARENT_RUN, in PROJECT, for AGENT. Only a yes or no: nemesis_agents reads nothing
+-- else of mcp_actions, the arguments included.
+CREATE OR REPLACE FUNCTION agents.approved_run_agent_action(
+    action_id bigint, parent_run uuid, requester uuid, project uuid, agent text
+) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+    SELECT EXISTS (
+        SELECT 1 FROM mcp_actions m
+        WHERE m.id = approved_run_agent_action.action_id
+          AND m.tool_name = 'run_agent'
+          AND m.policy = 'approve'
+          AND m.status = 'pending'
+          AND m.decided_at IS NOT NULL
+          AND m.decided_by_user_id IS NOT NULL
+          AND m.agent_run_id = approved_run_agent_action.parent_run
+          AND m.user_id = approved_run_agent_action.requester
+          AND m.project_id = approved_run_agent_action.project
+          AND m.arguments->>'agent' = approved_run_agent_action.agent)
+$$;
+
+-- How many writes each agent has waiting in the approval queue, counted as web-api counts them against
+-- MCP_MAX_PENDING_ACTIONS (web_api/mcp/actions.py _WAITING: waiting for a decision, not yet claimed, or for an
+-- upload's bytes, and not yet overdue). The dispatcher holds the queued runs of an agent at the cap. One row per agent
+-- with any; only the counts: nemesis_agents reads nothing else of mcp_actions.
+CREATE OR REPLACE FUNCTION agents.waiting_action_counts() RETURNS TABLE (agent_name text, waiting bigint)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+    SELECT m.agent_name::text, count(*)
+    FROM mcp_actions m
+    WHERE m.agent_name IS NOT NULL
+      AND m.expires_at > now()
+      AND ((m.status = 'pending' AND m.policy = 'approve' AND m.decided_at IS NULL) OR m.status = 'awaiting_upload')
+    GROUP BY m.agent_name
+$$;
+
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA agents FROM PUBLIC;
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA agents TO nemesis_agents;
 
 
 -----------------------
@@ -2568,6 +2810,11 @@ GRANT SELECT ON project_lifecycle, project_expunge_runs, agent_definitions, cont
 GRANT SELECT, INSERT, DELETE ON archive_worker_requests TO nemesis_web;
 GRANT SELECT, INSERT ON project_keys TO nemesis_web;
 GRANT DELETE ON workflows TO nemesis_web;
+-- an MCP call with an agent run's delegated token: the run, its agent's switches and the global pause
+-- (web_api/mcp/caller.py); never a run's input or output
+GRANT SELECT (id, agent_name, status, principal_user_id, project_id, trigger_type, definition_snapshot) ON agent_runs
+    TO nemesis_web;
+GRANT SELECT (id, paused) ON agent_global_pause TO nemesis_web;
 GRANT SELECT, INSERT, UPDATE, DELETE ON auth.users, auth.roles, auth.grants, auth.groups, auth.cli_codes,
     auth.project_alert_destinations, auth.deployment_alert_destinations, auth.connectors, auth.user_connections
     TO nemesis_web;
@@ -2607,35 +2854,51 @@ GRANT SELECT, UPDATE ON transforms TO nemesis_decompiler;
 
 -- housekeeping (nemesis_housekeeping): deletes the data of expired and expunged projects (each table of project
 -- data, which it also vacuums: MAINTAIN) and their workflows' state, claims projects for expunging, and trims the
--- agents' and MCP actions' old rows. No DDL.
+-- agents' and MCP actions' old rows and the chats past CHAT_RETENTION_DAYS. No DDL.
 GRANT SELECT, UPDATE ON projects TO nemesis_housekeeping;
 GRANT SELECT ON project_lifecycle, agent_definitions TO nemesis_housekeeping;
 GRANT SELECT, INSERT, UPDATE ON project_expunge_runs TO nemesis_housekeeping;
 GRANT SELECT, INSERT, UPDATE ON housekeeping_status TO nemesis_housekeeping;
-GRANT SELECT, DELETE, MAINTAIN ON agent_runs, agent_batches, findings, findings_triage_history, mcp_actions,
+GRANT SELECT, DELETE, MAINTAIN ON chat_messages, chat_sessions, agent_runs, agent_batches, findings, findings_triage_history, mcp_actions,
     yara_rules, enrichments, plaintext_content, files_feedback, files_view_history, workflows, container_processing,
     archive_worker_requests, chromium.history, chromium.downloads, chromium.logins, chromium.cookies, chromium.chrome_keys,
     chromium.state_keys, dpapi.masterkeys, dpapi.domain_backup_keys, dpapi.system_credentials, file_listings,
     file_linkings, transforms, files_enriched, files TO nemesis_housekeeping;
 GRANT UPDATE ON mcp_actions TO nemesis_housekeeping;
+-- (SELECT ... FOR UPDATE: a chat is locked while its turns' runs are deleted)
+GRANT UPDATE ON chat_sessions TO nemesis_housekeeping;
 GRANT SELECT, DELETE ON project_keys, agent_spend TO nemesis_housekeeping;
 
--- agents (nemesis_agents): the agents runtime's tables, what its runs read and write (files, findings, triage,
--- transforms), and the accounts and grants a request or a run is authenticated and checked with
-GRANT SELECT, INSERT, UPDATE, DELETE ON agent_definitions, transforms TO nemesis_agents;
-GRANT SELECT, INSERT, UPDATE ON agent_runs, agent_batches, agent_global_pause, agent_prompts TO nemesis_agents;
-GRANT SELECT, INSERT ON agent_spend, findings, findings_triage_history TO nemesis_agents;
-GRANT SELECT ON files, files_enriched, projects, mcp_actions TO nemesis_agents;
-GRANT SELECT, UPDATE ON auth.api_tokens, auth.cli_logins TO nemesis_agents;
-GRANT SELECT ON auth.users, auth.roles, auth.sessions, auth.delegated_tokens, auth.cli_access_tokens,
-    auth.tool_settings, auth.project_tools, auth.project_access, auth.effective_system_grants, auth.user_permissions
-    TO nemesis_agents;
+-- agents (nemesis_agents): the agent runtime (its dispatcher, run queue, input builders and control routes). It changes
+-- Nemesis data only through web-api's MCP tools, as each run's principal: it writes the agents' own tables and the
+-- chats, and nothing else but through the functions of the agents schema (THE AGENTS SERVICE, above).
+--   - The agents' tables: everything. The chats: one user's at a time (their policy, below).
+--   - What the dispatcher, the input builders, the access check before them, the triage consensus and the definitions'
+--     checks read, across projects on purpose: the runner checks the run's principal before a builder reads anything
+--     (agents/run_access.py), and the dispatcher queues runs only where that check would pass. Of mcp_actions, whether
+--     a triage entry's action was an agent's (the consensus); of the workflows, whether a file's enrichment has
+--     finished and when (the dispatcher's `file` trigger).
+--   - The auth schema: what authenticating its callers takes (web-api's delegated tokens for it; it accepts no other
+--     token), the project access of a run's principal, and minting a run's delegated token for web-api's MCP server
+--     (INSERT and DELETE on auth.delegated_tokens). Minting means it can act as any user: it stays as trusted as
+--     web-api. Of auth.users and auth.api_tokens, only the columns it reads (no password or token hash).
+--   - Phoenix's and LiteLLM's databases: one function each (litellm-database.sql.in, phoenix-database.sql.in).
+GRANT SELECT, INSERT, UPDATE, DELETE ON agent_definitions, agent_runs, agent_batches, agent_spend, agent_global_pause,
+    agent_litellm_keys, chat_sessions, chat_messages TO nemesis_agents;
+GRANT SELECT ON projects, files_enriched, findings, findings_triage_history, transforms TO nemesis_agents;
+GRANT SELECT (id, agent_name) ON mcp_actions TO nemesis_agents;
+GRANT SELECT (object_id, status, start_time, runtime_seconds) ON workflows TO nemesis_agents;
+GRANT SELECT (id, username, kind, disabled, password_must_change) ON auth.users TO nemesis_agents;
+GRANT SELECT ON auth.roles, auth.effective_system_grants, auth.user_permissions, auth.project_access,
+    auth.tool_settings, auth.project_tools TO nemesis_agents;
+GRANT SELECT (id, user_id, expires_at, revoked_at) ON auth.api_tokens TO nemesis_agents;
+GRANT SELECT, INSERT, DELETE ON auth.delegated_tokens TO nemesis_agents;
 
 -- Hasura (nemesis_hasura): the tables infra/hasura/metadata tracks, read; written only in the columns its insert
 -- and update permissions name (its role `user` is the only one any client uses)
 GRANT SELECT ON document_search_results, container_processing, workflows, enrichments, files, file_tags,
     files_enriched, files_feedback, files_view_history, findings, findings_triage_history, plaintext_content,
-    transforms, yara_rules, agent_prompts, symbol_stores, file_linkings, file_listings, chromium.history,
+    transforms, yara_rules, symbol_stores, file_linkings, file_listings, chromium.history,
     chromium.downloads, chromium.logins, chromium.cookies, chromium.state_keys, chromium.chrome_keys,
     dpapi.masterkeys, dpapi.system_credentials, dpapi.domain_backup_keys, projects, auth.project_access,
     auth.user_permissions TO nemesis_hasura;
@@ -2647,8 +2910,6 @@ GRANT INSERT (comments, missing_file_viewer, missing_parser, object_id, sensitiv
 GRANT INSERT (object_id, automated, username) ON files_view_history TO nemesis_hasura;
 GRANT INSERT (finding_id, value, automated, username) ON findings_triage_history TO nemesis_hasura;
 GRANT INSERT (content, enabled, name, project_id, source), UPDATE (content, enabled, updated_at) ON yara_rules
-    TO nemesis_hasura;
-GRANT INSERT (description, enabled, name, prompt), UPDATE (description, prompt, updated_at) ON agent_prompts
     TO nemesis_hasura;
 GRANT INSERT (auth_secret, auth_type, enabled, name, priority, url),
     UPDATE (auth_secret, auth_type, enabled, priority, url), DELETE ON symbol_stores TO nemesis_hasura;
@@ -2694,13 +2955,13 @@ BEGIN
     FOR t, roles IN SELECT * FROM (VALUES
         ('projects'::regclass, 'nemesis_web, nemesis_enrichment, nemesis_conversion, nemesis_decompiler, '
                                'nemesis_housekeeping, nemesis_agents, nemesis_hasura'),
-        ('files'::regclass, 'nemesis_enrichment, nemesis_housekeeping, nemesis_agents, nemesis_hasura'),
+        ('files'::regclass, 'nemesis_enrichment, nemesis_housekeeping, nemesis_hasura'),
         ('files_enriched'::regclass, 'nemesis_enrichment, nemesis_conversion, nemesis_decompiler, '
                                      'nemesis_housekeeping, nemesis_agents, nemesis_hasura'),
         ('container_processing'::regclass, 'nemesis_web, nemesis_enrichment, nemesis_housekeeping, nemesis_hasura'),
         ('archive_worker_requests'::regclass, 'nemesis_web, nemesis_enrichment, nemesis_housekeeping'),
         ('workflows'::regclass, 'nemesis_web, nemesis_enrichment, nemesis_conversion, nemesis_housekeeping, '
-                                'nemesis_hasura'),
+                                'nemesis_agents, nemesis_hasura'),
         ('file_listings'::regclass, 'nemesis_enrichment, nemesis_housekeeping, nemesis_hasura'),
         ('file_linkings'::regclass, 'nemesis_enrichment, nemesis_housekeeping, nemesis_hasura'),
         ('files_view_history'::regclass, 'nemesis_housekeeping, nemesis_hasura'),
@@ -2723,10 +2984,14 @@ BEGIN
         ('dpapi.system_credentials'::regclass, 'nemesis_enrichment, nemesis_housekeeping, nemesis_hasura'),
         ('mcp_actions'::regclass, 'nemesis_web, nemesis_housekeeping, nemesis_agents'),
         ('agent_definitions'::regclass, 'nemesis_web, nemesis_housekeeping, nemesis_agents'),
-        ('agent_runs'::regclass, 'nemesis_housekeeping, nemesis_agents'),
+        ('agent_runs'::regclass, 'nemesis_web, nemesis_housekeeping, nemesis_agents'),
         ('agent_batches'::regclass, 'nemesis_housekeeping, nemesis_agents'),
         ('agent_spend'::regclass, 'nemesis_housekeeping, nemesis_agents'),
-        ('agent_global_pause'::regclass, 'nemesis_agents')
+        ('agent_global_pause'::regclass, 'nemesis_web, nemesis_agents'),
+        ('agent_litellm_keys'::regclass, 'nemesis_agents'),
+        -- The chats: housekeeping deletes them; the agents service has its own policy (chat_owner, below)
+        ('chat_sessions'::regclass, 'nemesis_housekeeping'),
+        ('chat_messages'::regclass, 'nemesis_housekeeping')
     ) AS rules
     LOOP
         EXECUTE format('ALTER TABLE %s ENABLE ROW LEVEL SECURITY', t);
@@ -2742,3 +3007,16 @@ $$;
 REVOKE ALL ON FUNCTION seed_yara_rules(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION seed_yara_rules(uuid) TO nemesis_enrichment;
 GRANT EXECUTE ON FUNCTION auth.current_projects(text) TO nemesis_web, nemesis_agents;
+
+-- The chats (CHAT, above): the agents service sees and writes one user's at a time. Every chat query of the service
+-- runs in a transaction that names the user it acts for (SET LOCAL nemesis.chat_user_id, agents/chat.py); a
+-- transaction that names none sees and writes no chat. A turn's messages are visible with their chat.
+-- libs/common/tests/test_database_roles_postgres.py (CHAT_POLICIES) holds these two.
+DROP POLICY IF EXISTS chat_owner ON chat_sessions;
+CREATE POLICY chat_owner ON chat_sessions FOR ALL TO nemesis_agents
+    USING (user_id = NULLIF(current_setting('nemesis.chat_user_id', true), '')::uuid)
+    WITH CHECK (user_id = NULLIF(current_setting('nemesis.chat_user_id', true), '')::uuid);
+DROP POLICY IF EXISTS chat_owner ON chat_messages;
+CREATE POLICY chat_owner ON chat_messages FOR ALL TO nemesis_agents
+    USING (EXISTS (SELECT 1 FROM chat_sessions s WHERE s.id = chat_messages.session_id))
+    WITH CHECK (EXISTS (SELECT 1 FROM chat_sessions s WHERE s.id = chat_messages.session_id));

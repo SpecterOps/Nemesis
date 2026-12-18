@@ -43,12 +43,12 @@ SIDECAR_LOGINS = {
     "agents-dapr": ("nemesis_agents", "NEMESIS_AGENTS_DB_PASSWORD"),
 }
 # The sidecars that load the state store (as nemesis_dapr)
-STATE_SIDECARS = {"file-enrichment-dapr", "document-conversion-dapr", "agents-dapr", "archive-worker-dapr"}
+STATE_SIDECARS = {"file-enrichment-dapr", "document-conversion-dapr", "archive-worker-dapr"}
 # The database passwords each service may hold, every other service none
 ALLOWED_PASSWORDS = {
     "postgres": DB_PASSWORDS | {"POSTGRES_PASSWORD"},
     "web-api": {"NEMESIS_API_DB_PASSWORD"},
-    "agents": {"NEMESIS_API_DB_PASSWORD", "NEMESIS_AGENTS_DB_PASSWORD"},
+    "agents": set(),  # its sidecar holds nemesis_agents' login (SIDECAR_LOGINS); the app reads it through Dapr
     "alerting": {"NEMESIS_ALERTING_DB_PASSWORD"},
     "hasura": {"NEMESIS_HASURA_DB_PASSWORD"},
     "litellm": {"NEMESIS_LITELLM_DB_PASSWORD"},
@@ -67,7 +67,6 @@ URLS = {
     ("hasura", "HASURA_GRAPHQL_METADATA_DATABASE_URL"): ("nemesis_hasura", "NEMESIS_HASURA_DB_PASSWORD"),
     ("litellm", "DATABASE_URL"): ("nemesis_litellm", "NEMESIS_LITELLM_DB_PASSWORD"),
     ("phoenix", "PHOENIX_SQL_DATABASE_URL"): ("nemesis_phoenix", "NEMESIS_PHOENIX_DB_PASSWORD"),
-    ("agents", "PHOENIX_SQL_DATABASE_URL"): ("nemesis_agents", "NEMESIS_AGENTS_DB_PASSWORD"),
     ("postgres-exporter", "DATA_SOURCE_NAME"): ("nemesis_exporter", "NEMESIS_EXPORTER_DB_PASSWORD"),
     **{(name, "POSTGRES_STATESTORE_URL"): ("nemesis_dapr", "NEMESIS_DAPR_DB_PASSWORD") for name in STATE_SIDECARS},
 }

@@ -251,7 +251,7 @@ def test_yara_rule_that_does_not_compile_records_its_error(nemesis, project_id):
         nemesis.disable_yara_rule(project_id, rule_name)
     # Disabling the rule clears its error
     wait_for(
-        lambda: nemesis.yara_rule_compile_error(rule_name) is None,
+        lambda: nemesis.yara_rule_compile_error(project_id, rule_name) is None,
         YARA_RULE_TIMEOUT,
         f"the compile error of the disabled {rule_name} to clear",
         interval=2,

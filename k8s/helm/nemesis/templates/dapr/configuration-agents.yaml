@@ -7,8 +7,9 @@ metadata:
   labels:
     {{- include "nemesis.labels" . | nindent 4 }}
 spec:
-  # The secrets API refuses every secret but these (components still resolve their own secretKeyRefs)
-  {{- include "nemesis.daprSecretsApiScopes" (concat (include "nemesis.daprDbSecrets" . | fromJsonArray) (list "LITELLM_ADMIN_KEY")) | nindent 2 }}
+  # The secrets API refuses every secret but these (components still resolve their own secretKeyRefs): the app's own
+  # login, nemesis_agents, in the database and in Phoenix's and LiteLLM's (agents/database.py)
+  {{- include "nemesis.daprSecretsApiScopes" (include "nemesis.daprDbSecrets" . | fromJsonArray) | nindent 2 }}
   {{- include "nemesis.daprAccessControl" (dict "context" . "apps" (list "agents")) | nindent 2 }}
   metric:
     enabled: true

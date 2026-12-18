@@ -1,3 +1,4 @@
+import AskChatbotButton from '@/components/Chatbot/AskChatbotButton';
 import { useFeatures } from '@/hooks/useFeatures';
 import { apiFetch, apiJson, downloadFile, fileSaveUrl, httpError, openTextInNewTab } from '@/utils/api';
 import { getHasuraWsClient } from '@/utils/hasura';
@@ -1556,6 +1557,7 @@ const FileViewer = () => {
               >
                 Findings: {fileData.findingsByObjectId_aggregate?.aggregate?.count || 0}
               </button>}
+              <AskChatbotButton kind="file" id={fileData.object_id} label={fileData.file_name} />
               {canRunEnrichment && <DecompilePanel fileData={fileData} noticeSlot={noticeSlot} onShowTab={handleTabChange} canDownload={canDownload} />}
               {shouldShowContainerAnalysisButton() && (
                 <button

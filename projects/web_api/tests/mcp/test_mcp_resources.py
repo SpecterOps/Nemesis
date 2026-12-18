@@ -23,6 +23,24 @@ OPERATOR = make_principal(
     username="operator",
 )
 EVERYTHING = make_principal(*Permission, username="admin")
+# The topics every deployment has (the agents topic needs the LLM services: its own tests below)
+BASE_TOPICS = [name for name in reference.TOPICS if name != "agents"]
+AGENTS = {
+    "agents": [
+        {
+            "name": "text-summarizer",
+            "display_name": "Text summarizer",
+            "description": "Summarizes a file's text.",
+            "input_kind": "object_id",
+            "input": {"required": {"object_id": "a file's object_id"}, "optional": {}},
+            "run_permission": "assistants:RunAnalysis",
+            "enabled": True,
+            "paused": False,
+            "runnable_in": [],
+        }
+    ],
+    "working_project_id": None,
+}
 
 
 @pytest.fixture
@@ -43,6 +61,13 @@ def offline_sources(monkeypatch):
         return [{"name": "ilspy", "display_name": "ILSpy", "formats": ["pe"], "available": True}]
 
     monkeypatch.setattr(reference, "_fetch_decompilers", decompilers)
+
+    async def agents(principal):
+        return AGENTS
+
+    monkeypatch.setattr(reference, "_fetch_agents", agents)
+    # Without the LLM services unless a test says otherwise (the agents topic)
+    monkeypatch.setattr(reference, "llm_configured", lambda: False)
 
 
 @pytest.fixture
@@ -67,9 +92,13 @@ def expected(principal) -> set[str]:
     return {resources.topic_uri(name) for name in reference.topic_names(principal)}
 
 
-def test_every_topic_is_a_resource_named_like_it():
+@pytest.mark.parametrize("llm", [False, True])
+def test_every_topic_is_a_resource_named_like_it(monkeypatch, llm):
+    """The agents topic only while the LLM services are configured, like run_agent."""
+    monkeypatch.setattr(reference, "llm_configured", lambda: llm)
     _app, server = build_app()
-    assert server.resources == {resources.topic_uri(name): name for name in reference.TOPICS}
+    assert server.resources == {resources.topic_uri(name): name for name in reference.configured_topics()}
+    assert ("nemesis://agents" in server.resources) is llm
     assert all(uri.startswith("nemesis://") for uri in server.resources)
 
 
@@ -93,7 +122,7 @@ def test_the_list_stays_minimal(client, tokens):
     assert result(post(client, tokens, EVERYTHING, "resources/templates/list"))["resourceTemplates"] == []
 
 
-@pytest.mark.parametrize("topic", list(reference.TOPICS))
+@pytest.mark.parametrize("topic", BASE_TOPICS)
 def test_each_topic_reads_as_get_reference_serves_it(client, tokens, topic):
     contents = result(post(client, tokens, EVERYTHING, "resources/read", {"uri": f"nemesis://{topic}"}))["contents"]
     assert len(contents) == 1 and contents[0]["uri"] == f"nemesis://{topic}"
@@ -140,7 +169,7 @@ def test_resources_are_listed_like_the_get_reference_tool_and_its_topics(client,
     assert listed(client, tokens, principal) == {resources.topic_uri(t) for t in shown}
 
 
-@pytest.mark.parametrize("topic", list(reference.TOPICS))
+@pytest.mark.parametrize("topic", BASE_TOPICS)
 def test_a_caller_without_get_reference_reads_no_resource_and_is_told_it_is_unknown(client, tokens, topic):
     # The outsider has no permissions: no tools, so no resources either; the refusal is the unknown-resource one
     body = post(client, tokens, NOBODY, "resources/read", {"uri": f"nemesis://{topic}"}).json()
@@ -180,3 +209,15 @@ def test_a_topic_that_fails_is_an_error_not_a_crash(client, tokens, monkeypatch)
     monkeypatch.setattr(reference, "_fetch_enrichment_modules", down)
     body = post(client, tokens, READER, "resources/read", {"uri": "nemesis://enrichment_modules"}).json()
     assert "not available" in body["error"]["message"]
+
+
+def test_with_the_llm_configured_the_agents_topic_is_a_resource_for_who_may_run_agents(monkeypatch, tokens):
+    monkeypatch.setattr(reference, "llm_configured", lambda: True)
+    app, _server = build_app()
+    with TestClient(app, base_url=BASE_URL) as client:
+        assert "nemesis://agents" in listed(client, tokens, EVERYTHING)
+        assert "nemesis://agents" not in listed(client, tokens, READER)  # no assistants run permission
+        contents = result(post(client, tokens, EVERYTHING, "resources/read", {"uri": "nemesis://agents"}))["contents"]
+        assert "## text-summarizer" in contents[0]["text"]
+        denied = post(client, tokens, READER, "resources/read", {"uri": "nemesis://agents"}).json()
+        assert denied["error"]["message"] == "Unknown resource"

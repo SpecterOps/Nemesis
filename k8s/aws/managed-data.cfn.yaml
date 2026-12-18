@@ -252,8 +252,8 @@ Resources:
   # One role per ServiceAccount, each trusting only system:serviceaccount:<Namespace>:<name> on the cluster's OIDC
   # provider. Object actions on the bucket's objects as the bundled store's identities (infra/seaweedfs/entrypoint.sh);
   # rds-db:connect only for the database user the service logs in as (its own role: docs/database_roles.md), plus
-  # nemesis_api for web-api and agents and nemesis_dapr for the pods whose Dapr sidecar loads the state store
-  # (file-enrichment, document-conversion, archive-worker, agents). No role but db-init's may log in as the owner, nemesis.
+  # nemesis_api for web-api and nemesis_dapr for the pods whose Dapr sidecar loads the state store
+  # (file-enrichment, document-conversion, archive-worker). No role but db-init's may log in as the owner, nemesis.
   # web-api: Uploads, downloads and deletes files; lists the bucket to delete all files
   WebApiRole:
     Type: AWS::IAM::Role
@@ -628,8 +628,6 @@ Resources:
                 Action: rds-db:connect
                 Resource:
                   - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_agents"
-                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_api"
-                  - !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/nemesis_dapr"
 
   # hasura: No files: the database only
   HasuraRole:

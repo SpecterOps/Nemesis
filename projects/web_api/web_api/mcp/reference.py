@@ -7,8 +7,8 @@ description lists the topics from it.
     ctx = default_context(principal)
     text = await render_topic(ctx, "guide", None)
 
-Everything here is written by us or read from other services (module and decompiler names), never taken from
-files, so it needs no data block. Topics a caller may not read raise a ToolError that says so.
+Everything here is written by us or read from other services (module and decompiler names, the agents' definitions
+as administrators wrote them), never taken from files, so it needs no data block. Topics a caller may not read raise a ToolError that says so.
 """
 
 from collections.abc import Awaitable, Callable
@@ -32,6 +32,8 @@ class ReferenceContext:
     enrichment_modules: Callable[[], Awaitable[list[str]]]
     # The decompiler service's decompilers (DecompilerInfo-shaped dicts), as GET /decompilers lists them
     decompilers: Callable[[], Awaitable[list[dict[str, Any]]]] = lambda: _fetch_decompilers()
+    # The agents service's agents as the caller may start them (GET /agents/available)
+    agents: Callable[[Principal], Awaitable[dict[str, Any]]] = lambda principal: _fetch_agents(principal)
 
 
 Render = Callable[[ReferenceContext, str | None], Awaitable[str]]
@@ -45,6 +47,15 @@ class Topic:
     available: Callable[[Principal], bool] = lambda principal: True
     needs: str = ""  # said to a caller who may not read it
     names: str = ""  # what the optional `name` parameter narrows to ("" if it doesn't)
+    # Whether this deployment has the topic at all (the agents topic: the LLM services configured). One that isn't is
+    # neither listed, nor a resource, nor readable: it is an unknown topic
+    configured: Callable[[], bool] = lambda: True
+
+
+def llm_configured() -> bool:
+    """Whether the LLM services are configured for this deployment (NEMESIS_LLM): run_agent and the agents topic exist
+    then, whether or not the agents service is up."""
+    return get_settings().llm_enabled
 
 
 # --- guide ------------------------------------------------------------------------------------------------------
@@ -71,6 +82,9 @@ findings. You can search all of it. Start with get_overview, then narrow with th
 Typical order: get_overview -> browse (a source's tree) or search_files / search_content / search_findings /
 search_extracted_data -> get_file or get_finding for one object -> read_file or get_enrichment for its content.
 A search_content hit's offset is where its snippet's match is: read_file(object_id, offset) starts there.
+Inside one large file, search before you read: search_content(object_id=…, pattern=…) lists the lines matching a
+regular expression (RE2: no backreferences or lookaround) with their offsets, continue with offset=next_offset, and
+group_by=['match'] counts the distinct matches (e.g. every IP address and how often). Only indexed text is searched.
 Use group_by on a search tool to count (e.g. findings per category) instead of paging through rows. Prefer a
 narrow filter over a long page.""",
     "filters": """\
@@ -281,12 +295,19 @@ def _echo_name(name: str) -> str:
 
 
 def _may_start_decompile(principal: Principal) -> bool:
-    """Whether the caller has the start_decompile tool: write tools are on and it would see it (its permission, and a
-    policy that is not deny). Only then does the topic name it."""
-    from web_api.mcp.caller import Caller  # noqa: PLC0415
+    """Whether the caller has the start_decompile tool: it would see it (its permission, and a policy that is not deny;
+    for an agent run, its allowlist), and for an outside client write tools are on (MCP_ENABLE_WRITE_TOOLS). Only then
+    does the topic name it."""
+    from web_api.mcp.caller import Caller, current_caller  # noqa: PLC0415
     from web_api.mcp.policy import visible  # noqa: PLC0415
 
-    return get_settings().mcp_enable_write_tools and visible(Caller(principal=principal), "start_decompile")
+    try:
+        who = current_caller()
+    except LookupError:
+        who = None
+    if who is None or who.principal is not principal:
+        who = Caller(principal=principal)
+    return (who.is_agent_run or get_settings().mcp_enable_write_tools) and visible(who, "start_decompile")
 
 
 def _option_lines(options: list[dict[str, Any]]) -> list[str]:
@@ -339,6 +360,67 @@ async def _decompilers(ctx: ReferenceContext, name: str | None) -> str:
     return "\n\n".join(blocks)
 
 
+# --- agents -------------------------------------------------------------------------------------------------------
+
+_RUN_PERMISSIONS = (Permission.ASSISTANTS_RUN_ANALYSIS, Permission.ASSISTANTS_RUN_TRIAGE)
+
+AGENTS_INTRO = """\
+The agents run_agent can start (enabled ones; a paused one takes no run until resumed). agent: the name after ##.
+input: an object with the value the agent's input kind needs, and any of the optional ones. A run acts as you, in
+the project you work in (for object_id or finding_id input: the file's or finding's project), and needs the agent's
+run_permission there with the AI assistants on, and whatever its writes need."""
+
+
+def _input_lines(spec: Any) -> list[str]:
+    lines: list[str] = []
+    if not isinstance(spec, dict):
+        return lines
+    for key, label in (("required", "input (required)"), ("optional", "input (optional)")):
+        fields = spec.get(key)
+        if isinstance(fields, dict) and fields:
+            lines.append(f"{label}: " + "; ".join(f"{name}: {what}" for name, what in fields.items()))
+    return lines
+
+
+async def _agents(ctx: ReferenceContext, name: str | None) -> str:
+    found = await ctx.agents(ctx.principal)
+    entries = [a for a in found.get("agents") or [] if isinstance(a, dict)]
+    names = [str(a.get("name")) for a in entries]
+    if name is not None and name not in names:
+        raise ToolError(f"Unknown agent {_echo_name(name)}. Valid values: {', '.join(names) or 'none'}.")
+    working = found.get("working_project_id")
+    blocks = [
+        AGENTS_INTRO
+        + "\n"
+        + (
+            f"working project: {working}"
+            if working
+            else "working project: none chosen (set X-Nemesis-Project, or give object_id or finding_id input)"
+        )
+    ]
+    for a in entries:
+        if name is not None and a.get("name") != name:
+            continue
+        lines = [f"## {a.get('name')}", f"display name: {a.get('display_name')}"]
+        if a.get("description"):
+            lines.append(f"description: {a['description']}")
+        lines.append(f"input kind: {a.get('input_kind')}")
+        lines += _input_lines(a.get("input"))
+        lines.append(f"run_permission: {a.get('run_permission')}")
+        lines.append("status: " + ("paused" if a.get("paused") else "enabled"))
+        if "may_run_here" in a:
+            lines.append(
+                "you may run it in the working project: "
+                + ("yes" if a.get("may_run_here") else f"no ({a.get('refusal') or 'no reason given'})")
+            )
+        runnable = a.get("runnable_in") or []
+        lines.append("projects you may run it in: " + (", ".join(str(p) for p in runnable) or "none"))
+        blocks.append("\n".join(lines))
+    if len(blocks) == 1:
+        blocks.append("No agent is enabled.")
+    return "\n\n".join(blocks)
+
+
 # --- registry ---------------------------------------------------------------------------------------------------
 
 TOPICS: dict[str, Topic] = {
@@ -369,13 +451,27 @@ TOPICS: dict[str, Topic] = {
             _extracted_data_kinds,
             names="one kind",
         ),
+        Topic(
+            "agents",
+            "the AI agents run_agent starts, the input each takes and where you may run it",
+            _agents,
+            available=lambda principal: any(principal.has(p) for p in _RUN_PERMISSIONS),
+            needs=" or ".join(p.value for p in _RUN_PERMISSIONS),
+            names="one agent",
+            configured=lambda: llm_configured(),
+        ),
     )
 }
 
 
+def configured_topics() -> dict[str, Topic]:
+    """The topics this deployment has (Topic.configured): the ones listed, published as resources and readable."""
+    return {name: t for name, t in TOPICS.items() if t.configured()}
+
+
 def tool_description() -> str:
     """The get_reference tool's description, listing the topics (so a new topic needs no edit elsewhere)."""
-    listed = "; ".join(f"{t.name} ({t.summary})" for t in TOPICS.values())
+    listed = "; ".join(f"{t.name} ({t.summary})" for t in configured_topics().values())
     return (
         "Reference information about this Nemesis instance and how to use its tools. Read topic 'guide' first. "
         f"Topics: {listed}. Pass name to narrow a topic to one section, module or kind."
@@ -383,8 +479,8 @@ def tool_description() -> str:
 
 
 def topic_names(principal: Principal | None = None) -> list[str]:
-    """The topics PRINCIPAL may read (all of them when None)."""
-    return [t.name for t in TOPICS.values() if principal is None or t.available(principal)]
+    """The topics PRINCIPAL may read (all this deployment has when None)."""
+    return [t.name for t in configured_topics().values() if principal is None or t.available(principal)]
 
 
 async def render_topic(ctx: ReferenceContext, topic: str, name: str | None = None) -> str:
@@ -392,9 +488,10 @@ async def render_topic(ctx: ReferenceContext, topic: str, name: str | None = Non
 
     Raises a ToolError for an unknown topic (listing the valid ones), a topic the caller may not read, an unknown
     name, or a data source that is down."""
-    found = TOPICS.get(topic)
+    topics = configured_topics()
+    found = topics.get(topic)
     if found is None:
-        raise ToolError(f"Unknown topic {topic[:60]!r}. Valid topics: {', '.join(TOPICS)}.")
+        raise ToolError(f"Unknown topic {topic[:60]!r}. Valid topics: {', '.join(topics)}.")
     if not found.available(ctx.principal):
         raise ToolError(f"Topic {topic!r} is not available to you: it needs {found.needs}.")
     text = await found.render(ctx, (name or "").strip() or None)
@@ -431,6 +528,13 @@ async def _fetch_decompilers() -> list[dict[str, Any]]:
         d.model_dump(include={"name", "display_name", "formats", "available", "version", "options"})
         for d in found.decompilers
     ]
+
+
+async def _fetch_agents(principal: Principal) -> dict[str, Any]:
+    """The agents PRINCIPAL may start, from the agents service (a ToolError when it is down)."""
+    from web_api.mcp.tools import agents  # noqa: PLC0415  (the tool's own call to the agents service)
+
+    return await agents.available(principal)
 
 
 def default_context(principal: Principal) -> ReferenceContext:

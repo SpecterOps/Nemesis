@@ -1,14 +1,16 @@
-"""Sync LiteLLM model pricing to Phoenix for cost tracking."""
+"""Sync LiteLLM model pricing to Phoenix for cost tracking: the price per token of the model alias, so that Phoenix
+shows what each traced call cost. Written as nemesis_agents through nemesis.set_model_pricing in Phoenix's database
+(database.py), never with the owner's login."""
 
 import os
 
 import httpx
 import structlog
+from agents.database import phoenix_connection_str
 from agents.litellm_startup import litellm_auth_headers
-from agents.settings import LlmSettings, PhoenixSettings
+from agents.settings import LlmSettings
 from common.db import asyncpg_connect
 from common.settings import load_settings
-from dapr.aio.clients import DaprClient
 
 logger = structlog.get_logger(__name__)
 
@@ -80,10 +82,19 @@ def extract_model_pricing(model_info: dict, model_name: str = "default") -> dict
 
 
 async def insert_phoenix_model_pricing(database_url: str, model_name: str, pricing: dict) -> bool:
-    """Record MODEL_NAME's prices per prompt and completion token in Phoenix's database at DATABASE_URL (the model is
-    created when missing, its prices replaced). The service's role may only call nemesis.set_model_pricing there,
-    which writes Phoenix's generative_models and token_prices as their owner (infra/postgres/phoenix-database.sql.in).
-    True when it was recorded."""
+    """
+    Set MODEL_NAME's input and output price per token in Phoenix's database, through the one function nemesis_agents
+    may call there (nemesis.set_model_pricing, infra/postgres/phoenix-database.sql.in): it reads and writes no table
+    of Phoenix's itself.
+
+    Args:
+        database_url: nemesis_agents' login to Phoenix's database (database.phoenix_connection_str)
+        model_name: Name of the model
+        pricing: Dictionary containing pricing information
+
+    Returns:
+        True if successful, False otherwise
+    """
     conn = None
     try:
         # With RDS IAM authentication the URL names no password: the token is made for the user it names
@@ -91,10 +102,10 @@ async def insert_phoenix_model_pricing(database_url: str, model_name: str, prici
         model_id = await conn.fetchval(
             "SELECT nemesis.set_model_pricing($1, $2, $3)",
             model_name,
-            float(pricing["input_cost_per_token"]),
-            float(pricing["output_cost_per_token"]),
+            float(pricing["input_cost_per_token"] or 0),
+            float(pricing["output_cost_per_token"] or 0),
         )
-        logger.info("Recorded the model's token prices in Phoenix", model_name=model_name, model_id=model_id)
+        logger.info("Set the model's prices in Phoenix", model_name=model_name, model_id=model_id)
         return True
     except Exception:
         logger.exception(message="Failed to insert model pricing into Phoenix database")
@@ -109,9 +120,8 @@ async def sync_pricing_to_phoenix(model_name: str = "default") -> bool:
     Sync model pricing from LiteLLM to Phoenix database.
 
     This function:
-    1. Fetches the LITELLM_ADMIN_KEY from environment or Dapr secret store
-    2. Gets model pricing from LiteLLM
-    3. Inserts/updates the model and pricing in Phoenix PostgreSQL database
+    1. Gets model pricing from LiteLLM, with LITELLM_ADMIN_KEY (from the environment)
+    2. Sets the model's prices in Phoenix's database, as nemesis_agents (database.phoenix_connection_str)
 
     Args:
         model_name: Name of the model to sync pricing for
@@ -120,24 +130,9 @@ async def sync_pricing_to_phoenix(model_name: str = "default") -> bool:
         True if sync was successful, False otherwise
     """
     try:
-        # Get Phoenix database URL from environment
-        phoenix_db_url = load_settings(PhoenixSettings).phoenix_sql_database_url
-        if not phoenix_db_url:
-            logger.error("PHOENIX_SQL_DATABASE_URL not set in environment")
-            return False
-
-        # Get LiteLLM admin key - try environment first, then Dapr
         admin_key = load_settings(LlmSettings).litellm_admin_key
         if not admin_key:
-            try:
-                async with DaprClient() as client:
-                    secret = await client.get_secret(store_name="nemesis-secret-store", key="LITELLM_ADMIN_KEY")
-                admin_key = secret.secret.get("LITELLM_ADMIN_KEY")
-            except Exception as e:
-                logger.warning(f"Could not get LITELLM_ADMIN_KEY from Dapr: {type(e).__name__}")
-
-        if not admin_key:
-            logger.error("LITELLM_ADMIN_KEY not found in environment or secret store")
+            logger.error("LITELLM_ADMIN_KEY not set: can't read the model's prices from LiteLLM")
             return False
 
         # Fetch model info from LiteLLM
@@ -157,7 +152,7 @@ async def sync_pricing_to_phoenix(model_name: str = "default") -> bool:
         )
 
         # Insert pricing into Phoenix database
-        success = await insert_phoenix_model_pricing(phoenix_db_url, model_name, pricing)
+        success = await insert_phoenix_model_pricing(phoenix_connection_str(), model_name, pricing)
 
         if success:
             # Also store in environment for reference

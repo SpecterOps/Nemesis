@@ -5,6 +5,7 @@ test_definitions_postgres.py."""
 import pytest
 from agents import hooks
 from agents.definitions import (
+    FILE_TRIGGER_NEEDS_A_FILTER,
     AgentDefinition,
     DefinitionError,
     FindingTrigger,
@@ -19,6 +20,7 @@ from agents.definitions import (
     receives_untrusted_content,
 )
 from agents.settings import RuntimeSettings
+from common import agent_policy
 from pydantic import ValidationError
 
 
@@ -61,7 +63,7 @@ def test_a_full_definition_round_trips_through_json():
         input_builder="finding_summary",
         prompt_template="Finding {finding_name} ({category}, {severity}) in {file_path}:\n{summary}",
         toolsets=nemesis("get_finding", "triage_finding", "tag_file"),
-        write_policy={"triage_finding": "auto", "tag_file": "auto"},
+        write_policy={"triage_finding": "auto", "tag_file": "auto", "create_finding": "approve"},
         allow_auto_after_untrusted_read=True,
         output_schema={"type": "object", "properties": {"decision": {"type": "string"}}, "required": ["decision"]},
         output_handler="findings",
@@ -69,7 +71,6 @@ def test_a_full_definition_round_trips_through_json():
         triggers=[
             {"type": "finding", "categories": ["credential"], "min_severity": 5},
             {"type": "manual"},
-            {"type": "action_decided"},
         ],
         limits={"max_requests": 5, "timeout_seconds": 90},
         budget={"max_budget": 2.5, "budget_duration": "7d"},
@@ -84,22 +85,77 @@ def test_the_transform_handler_takes_an_optional_type_and_title():
         base(
             input_kind="object_id",
             output_handler="transform",
+            write_policy=TRANSFORM_POLICY,
             transform_type="text_summary",
             transform_title="Text Summary",
         )
     )
     assert (defn.transform_type, defn.transform_title) == ("text_summary", "Text Summary")
-    plain = parse_definition(base(input_kind="object_id", output_handler="transform"))
+    plain = parse_definition(base(input_kind="object_id", output_handler="transform", write_policy=TRANSFORM_POLICY))
     assert (plain.transform_type, plain.transform_title) == (None, None)  # the runner derives them from the name
 
 
-@pytest.mark.parametrize("bad", ["Text Summary", "text-summary", "", "_x", "x" * 256])
+# The transform handler writes with add_transform, which needs a policy
+TRANSFORM_POLICY = {"add_transform": "auto"}
+
+
+@pytest.mark.parametrize(
+    "handler, tools",
+    [
+        ("transform", ["add_transform"]),
+        ("translation", ["add_transform"]),
+        ("triage", ["triage_finding"]),
+        ("findings", ["create_finding"]),
+        ("credential_analysis", ["add_transform", "create_finding"]),
+    ],
+)
+def test_a_handler_without_a_policy_for_its_tools_is_refused(handler, tools):
+    data = base(input_kind="object_id", output_handler=handler)
+    if handler == "triage":
+        data = base(input_kind="finding_id", output_handler=handler)
+    problems = refused(data)
+    assert [p for p in problems if "output_handler writes with" in p] == [
+        f"the {handler} output_handler writes with {tool!r}, which has no write_policy (auto, approve or deny)"
+        for tool in tools
+    ]
+    data["write_policy"] = dict.fromkeys(tools, "approve")
+    try:
+        problems = []
+        parse_definition(data)
+    except DefinitionError as e:  # (a built-in-only handler is refused for that)
+        problems = e.problems
+    assert not [p for p in problems if "output_handler writes with" in p]
+
+
+SEEDS = {seed.name: seed for seed in load_seed_files()}
+
+
+def test_the_handlers_tools_are_allowed_and_carry_their_policy_but_are_no_toolset():
+    defn = SEEDS["credential-analyzer"]
+    defn = defn.model_copy(update={"write_policy": {"add_transform": "auto", "create_finding": "approve"}})
+    assert defn.toolsets == [] and defn.single_shot  # the model is offered nothing
+    assert defn.handler_tools() == {("nemesis", "add_transform"), ("nemesis", "create_finding")}
+    assert effective_write_policy(defn) == {"add_transform": "auto", "create_finding": "approve"}
+
+
+def test_every_registered_output_handler_has_its_tools_in_the_shared_map():
+    from agents import hooks  # noqa: PLC0415
+    from agents.builtin import hooks as _builtin  # noqa: F401, PLC0415
+
+    assert set(hooks.OUTPUT_HANDLERS) <= set(agent_policy.HANDLER_TOOLS)
+
+
+@pytest.mark.parametrize("bad", ["Text Summary", "text-summary", "", "_x", "x" * 65])
 def test_refuses_a_transform_type_that_is_not_a_slug(bad):
-    assert refused(base(input_kind="object_id", output_handler="transform", transform_type=bad))
+    assert refused(
+        base(input_kind="object_id", output_handler="transform", write_policy=TRANSFORM_POLICY, transform_type=bad)
+    )
 
 
 def test_refuses_a_blank_transform_title():
-    assert refused(base(input_kind="object_id", output_handler="transform", transform_title="  "))
+    assert refused(
+        base(input_kind="object_id", output_handler="transform", write_policy=TRANSFORM_POLICY, transform_title="  ")
+    )
 
 
 def test_refuses_the_transform_handler_on_an_input_that_is_not_a_file():
@@ -134,7 +190,7 @@ def test_refuses_an_unknown_mcp_server():
     assert any("MCP server 'elsewhere'" in p for p in refused(base(toolsets=[{"server": "elsewhere", "tools": ["x"]}])))
 
 
-@pytest.mark.parametrize("tool", ["no_such_tool", "*", "read_*", "run_agent"])
+@pytest.mark.parametrize("tool", ["no_such_tool", "*", "read_*", "start_agent"])
 def test_refuses_an_unknown_tool_or_a_wildcard(tool):
     assert any(f"no tool {tool!r}" in p for p in refused(base(toolsets=nemesis(tool))))
 
@@ -153,6 +209,20 @@ def test_refuses_an_empty_tool_list_and_a_tool_or_server_listed_twice():
 def test_refuses_a_write_tool_without_a_policy():
     problems = refused(base(toolsets=nemesis("search_files", "tag_file")))
     assert problems == ["write tool 'tag_file' has no write_policy (auto, approve or deny)"]
+
+
+def test_run_agent_is_a_write_tool_that_reads_untrusted_content():
+    """An agent may start other agents (web-api's run_agent) with a write policy for it; since it returns another
+    agent's output, its `auto` becomes `approve` without the override."""
+    assert refused(base(toolsets=nemesis("run_agent"))) == [
+        "write tool 'run_agent' has no write_policy (auto, approve or deny)"
+    ]
+    defn = parse_definition(base(toolsets=nemesis("run_agent"), write_policy={"run_agent": "auto"}))
+    assert effective_write_policy(defn) == {"run_agent": "approve"}
+    trusting = parse_definition(
+        base(toolsets=nemesis("run_agent"), write_policy={"run_agent": "auto"}, allow_auto_after_untrusted_read=True)
+    )
+    assert effective_write_policy(trusting) == {"run_agent": "auto"}
 
 
 def test_refuses_a_policy_for_a_tool_that_is_not_an_allowlisted_write_tool():
@@ -179,14 +249,82 @@ def test_refuses_a_bad_output_schema(schema):
     assert any("output_schema" in p for p in refused(base(output_schema=schema)))
 
 
-@pytest.mark.parametrize("trigger", [{"type": "finding"}, {"type": "file", "extensions": [".txt"]}])
-def test_refuses_a_finding_or_file_trigger_without_a_service_account(trigger):
-    assert any("needs a service_account" in p for p in refused(base(triggers=[trigger])))
-    assert parse_definition(base(triggers=[trigger], service_account="triage-agent"))
+@pytest.mark.parametrize(
+    ("trigger", "input_kind"),
+    [({"type": "finding"}, "finding_id"), ({"type": "file", "extensions": [".txt"]}, "object_id")],
+)
+def test_refuses_a_finding_or_file_trigger_without_a_service_account(trigger, input_kind):
+    assert any("needs a service_account" in p for p in refused(base(triggers=[trigger], input_kind=input_kind)))
+    assert parse_definition(base(triggers=[trigger], service_account="triage-agent", input_kind=input_kind))
 
 
-def test_manual_and_action_decided_triggers_need_no_service_account():
-    assert parse_definition(base(triggers=[{"type": "manual"}, {"type": "action_decided"}]))
+def test_a_manual_trigger_needs_no_service_account():
+    assert parse_definition(base(triggers=[{"type": "manual"}]))
+
+
+def test_the_action_decided_trigger_is_refused_as_not_built_yet():
+    """The model keeps the type (so a stored row that names it reads back with its problem), but nothing saves it."""
+    assert refused(base(triggers=[{"type": "action_decided"}])) == [
+        "the action_decided trigger is not built yet (see docs/agents.md#not-built-yet)"
+    ]
+
+
+FILE_AGENT = {"input_kind": "object_id", "service_account": "file-agent", "prompt_template": "{content}"}
+
+
+@pytest.mark.parametrize(
+    "trigger",
+    [
+        {"extensions": ["docx"]},
+        {"mime_types": ["application/pdf"]},
+        {"tags": ["keep"], "has_findings": True},
+        {"extensions": [".DOCX"], "mime_types": ["text/plain"], "tags": ["a"], "has_findings": False},
+    ],
+)
+def test_a_file_trigger_with_a_filter_is_saved(trigger):
+    defn = parse_definition(base(**FILE_AGENT, triggers=[{"type": "file", **trigger}]))
+    assert defn.triggers[0].type == "file"
+
+
+@pytest.mark.parametrize(
+    "trigger",
+    [{}, {"has_findings": True}, {"extensions": [], "mime_types": [], "tags": []}],
+)
+def test_a_file_trigger_needs_a_mime_type_extension_or_tag_filter(trigger):
+    problems = refused(base(**FILE_AGENT, triggers=[{"type": "file", **trigger}]))
+    assert problems == [FILE_TRIGGER_NEEDS_A_FILTER]
+
+
+def test_a_file_trigger_needs_object_id_input():
+    problems = refused(base(**{**FILE_AGENT, "input_kind": "text", "prompt_template": "{text}"},
+                            triggers=[{"type": "file", "extensions": ["docx"]}]))  # fmt: skip
+    assert problems == ["a file trigger starts runs on files: input_kind must be 'object_id'"]
+
+
+@pytest.mark.parametrize("values", [[""], ["x" * 256], ["a"] * 101, "docx"])
+def test_a_file_triggers_lists_are_bounded(values):
+    assert refused(base(**FILE_AGENT, triggers=[{"type": "file", "extensions": values}]))
+
+
+def test_a_test_runs_snapshot_makes_auto_approve_and_keeps_approve_and_deny():
+    from agents.definitions import for_test_run  # noqa: PLC0415
+
+    defn = parse_definition(
+        base(
+            input_kind="object_id",
+            input_builder="file_text",
+            output_handler="transform",
+            prompt_template="{content}",
+            toolsets=nemesis("search_files", "tag_file", "create_finding"),
+            write_policy={"tag_file": "auto", "create_finding": "deny", "add_transform": "approve"},
+            allow_auto_after_untrusted_read=True,
+        )
+    )
+    snapshot = for_test_run(defn)
+    held = {"tag_file": "approve", "create_finding": "deny", "add_transform": "approve"}  # only auto changes
+    assert {t: p.value for t, p in snapshot.write_policy.items()} == held
+    assert snapshot.allow_auto_after_untrusted_read is False and snapshot.toolsets == defn.toolsets
+    assert {t: p.value for t, p in effective_write_policy(snapshot).items()} == held
 
 
 def test_refuses_an_unknown_trigger_type_or_field():
@@ -222,7 +360,8 @@ def test_every_problem_is_listed_at_once():
     problems = refused(
         base(input_builder="mystery", toolsets=nemesis("tag_file"), triggers=[{"type": "file"}], prompt_template="{x}")
     )
-    assert len(problems) == 4
+    # the builder, tag_file's policy, and the file trigger's account, filter and input kind, and the placeholder
+    assert len(problems) == 6, problems
 
 
 # --- the untrusted-read rule (§9), as a table ---
@@ -296,6 +435,86 @@ def test_receives_untrusted_content():
     assert receives_untrusted_content(parse_definition(base(input_kind="object_id", input_builder="file_text")))
 
 
+# --- parity with web-api: the policy web-api's MCP server builds from the stored row (common.agent_policy) ---
+
+
+def as_web_api_reads(defn: AgentDefinition) -> agent_policy.AgentPolicy:
+    """The policy web-api's caller check builds for a run of DEFN: common.agent_policy over the columns as stored
+    (the JSON the definition is saved as)."""
+    row = defn.model_dump(mode="json")
+    return agent_policy.agent_policy(
+        toolsets=row["toolsets"],
+        write_policy=row["write_policy"],
+        input_builder=row["input_builder"],
+        allow_auto_after_untrusted_read=row["allow_auto_after_untrusted_read"],
+        output_handler=row["output_handler"],
+    )
+
+
+def parity_cases() -> list[AgentDefinition]:
+    """The built-in seeds (their only tools their handler's), and each again with tools and write policies on the
+    nemesis server, with and without the override."""
+    seeds = load_seed_files()
+    cases = list(seeds)
+    for seed in seeds:
+        if seed.name == "chatbot":
+            continue  # read-only: no write tools may be added to it (test_chat.py)
+        for tools, override in (
+            (("search_files", "read_file"), False),
+            (("search_files",), False),
+            (("get_finding",), True),
+        ):
+            cases.append(
+                parse_definition(
+                    {
+                        **seed.model_dump(),
+                        "toolsets": nemesis(*tools, *W, "run_enrichment"),
+                        "write_policy": {**seed.write_policy, **dict.fromkeys(W, "auto"), "run_enrichment": "deny"},
+                        "allow_auto_after_untrusted_read": override,
+                    }
+                )
+            )
+    return cases
+
+
+@pytest.mark.parametrize(
+    "defn", parity_cases(), ids=lambda d: f"{d.name}-{len(d.toolsets)}-{d.allow_auto_after_untrusted_read}"
+)
+def test_the_agents_service_and_web_api_compute_the_same_policy(defn):
+    web_api = as_web_api_reads(defn)
+    assert dict(web_api.write_policy) == effective_write_policy(defn)
+    assert web_api.tools == {
+        tool for server, tool in defn.allowed_tools() | defn.handler_tools() if server == "nemesis"
+    }
+    assert web_api.receives_untrusted_content == receives_untrusted_content(defn)
+
+
+def test_the_builtin_seeds_policies():
+    """The seeds offer the model no tools (single-shot); their runs' tokens may call only their handler's tools,
+    each `auto`. The finding-validator and credential-analyzer read untrusted content and keep `auto` by the
+    override; the summarizer and translator write with add_transform, which stays `auto` after untrusted reads."""
+    expected = {
+        "finding-validator": {"triage_finding": WritePolicy.AUTO},
+        "credential-analyzer": {"add_transform": WritePolicy.AUTO, "create_finding": WritePolicy.AUTO},
+        "text-summarizer": {"add_transform": WritePolicy.AUTO},
+        "translator": {"add_transform": WritePolicy.AUTO},
+        "report-synthesizer": {},
+        "chatbot": {},
+    }
+    seeds = {seed.name: seed for seed in load_seed_files()}
+    assert set(seeds) == set(expected)
+    for name, seed in seeds.items():
+        policy = as_web_api_reads(seed)
+        if name == "chatbot":  # a tool loop over the read tools, no writes (test_chat.py)
+            assert not seed.single_shot and not policy.write_policy
+            assert policy.write_policy_for("tag_file") is WritePolicy.DENY
+            continue
+        assert seed.toolsets == [] and seed.single_shot
+        assert policy.tools == set(expected[name])
+        assert {tool: policy.write_policy_for(tool) for tool in policy.tools} == expected[name], name
+        assert policy.write_policy_for("tag_file") is WritePolicy.DENY
+
+
 # --- defaults (§15 Q3) ---
 
 
@@ -357,6 +576,7 @@ def test_the_builtin_agents_run_permissions():
     """Triage needs assistants:RunTriage (what the Agent project role holds), a report reports:Generate, and the file
     agents assistants:RunAnalysis."""
     assert {d.name: d.run_permission for d in load_seed_files()} == {
+        "chatbot": "assistants:Chat",
         "credential-analyzer": "assistants:RunAnalysis",
         "finding-validator": "assistants:RunTriage",
         "report-synthesizer": "reports:Generate",
@@ -367,6 +587,7 @@ def test_the_builtin_agents_run_permissions():
 
 def test_the_builtin_directory_loads(tmp_path):
     assert sorted(d.name for d in load_seed_files()) == [
+        "chatbot",
         "credential-analyzer",
         "finding-validator",
         "report-synthesizer",

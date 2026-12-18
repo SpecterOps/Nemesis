@@ -481,7 +481,10 @@ def test_search_content_keeps_hostile_text_in_the_data_block(pg, A):
 
 
 def test_search_content_rejects_bad_input(pg):
-    for args, text in (({"query": "  "}, "query is empty"), ({"query": "x", "group_by": ["path"]}, "Unknown group_by")):
+    for args, text in (
+        ({"query": "  "}, "Give query (the words to find)"),
+        ({"query": "x", "group_by": ["path"]}, "Unknown group_by"),
+    ):
         out = pg.call("a", "search_content", **args)
         assert out.error and text in out.text
 

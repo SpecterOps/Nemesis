@@ -44,8 +44,8 @@ credentials:
   s3:
     accessKey: nemesis
     secretKey: ""
-  # Password of nemesis_api, the Postgres role web-api runs each request's queries as, and the chatbot (llm.enabled)
-  # its data tools (it sees only the rows the signed-in user can access)
+  # Password of nemesis_api, the Postgres role web-api runs each request's queries as, and its MCP tools (the chatbot's
+  # and the agents', llm.enabled) theirs: it sees only the rows the signed-in user can access
   apiDbPassword: ""
   # Password of nemesis_alerting, the Postgres role the alerting service logs in as (it reads only what an alert says,
   # of the projects whose alerts are on). Leave empty to generate one on install (kept across upgrades)
@@ -58,7 +58,7 @@ credentials:
   conversionDbPassword: ""    # nemesis_conversion: document-conversion
   decompilerDbPassword: ""    # nemesis_decompiler: decompiler-service
   housekeepingDbPassword: ""  # nemesis_housekeeping: housekeeping
-  agentsDbPassword: ""        # nemesis_agents: agents (llm.enabled)
+  agentsDbPassword: ""        # nemesis_agents: agents (llm.enabled; its other writes go through MCP)
   hasuraDbPassword: ""        # nemesis_hasura: Hasura
   litellmDbPassword: ""       # nemesis_litellm: LiteLLM (llm.enabled)
   phoenixDbPassword: ""       # nemesis_phoenix: Phoenix (llm.enabled)
@@ -173,6 +173,9 @@ nemesis:
   # Within a project's life: days an agent run about no file or finding, and the content of a decided MCP action, are
   # kept after they ended
   defaultExpirationDays: "100"
+  # Days a chat (and the agent runs of its turns) is kept after its last message; 0 keeps it until the project's data is
+  # deleted
+  chatRetentionDays: "90"
 
 # ============================================
 # AWS (EKS only): IAM roles instead of keys and passwords (docs/eks.md)
@@ -337,7 +340,6 @@ llm:
       tag: latest
     replicas: 1
     appPort: 8000
-    mcpPort: 5000
     dapr:
       appId: agents
       config: agents-config
@@ -348,7 +350,8 @@ llm:
       maxBudget: "100"
       budgetDuration: 30d
       triageConsensusThreshold: "3"
-      mcpMaxResults: "100"
+      # A chat's context limit when the chatbot's definition and the gateway give none (1000 to 10000000)
+      chatDefaultContextTokens: "250000"
       # The agent runtime (env.example and docs/agents.md; not active until the agents are ported to it)
       agentsPaused: "false"
       agentsMaxConcurrentRuns: "4"
@@ -681,7 +684,8 @@ webApi:
     # Container uploads to the API's POST /containers (nemesis-cli --container; docs/containers.md): "false" turns them
     # off. The mounted folder, the other way to submit a container, is mountedContainers.enabled
     enableContainerUploadApi: "true"
-    # Whether the MCP server has write tools, and the most characters one tool result holds (1000 or more)
+    # Whether outside MCP clients get write tools (agents write as their definitions allow either way), and the most
+    # characters one tool result holds (1000 or more)
     mcpEnableWriteTools: "false"
     mcpOutputCharBudget: "20000"
     # MCP writes (docs/mcp.md): "default" (per tool: additive writes run at once, the rest wait for approval),

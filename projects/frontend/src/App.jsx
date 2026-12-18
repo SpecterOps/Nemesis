@@ -46,6 +46,7 @@ import LoginPage from '@/components/Auth/LoginPage';
 import { useWaitingActionCount } from '@/components/McpActions/useWaitingActionCount';
 
 // Pages load on first visit (each is its own chunk; Monaco, sql.js, charts etc. only load where used)
+const AgentPage = lazy(importWithReload(() => import('./components/Settings/AgentPage')));
 const AgentBatchDetail = lazy(importWithReload(() => import('./components/AgentBatches/AgentBatchDetail')));
 const AgentBatchesPage = lazy(importWithReload(() => import('./components/AgentBatches/AgentBatchesPage')));
 const AgentRunDetail = lazy(importWithReload(() => import('./components/AgentRuns/AgentRunDetail')));
@@ -105,7 +106,7 @@ const NavItem = ({ item, isCollapsed, onClose }) => {
 
   const itemPath = item.path.split('?')[0];
   const isActive = location.pathname === itemPath
-    || (['/settings', '/upload', '/agent-runs'].includes(itemPath) && location.pathname.startsWith(`${itemPath}/`))
+    || (['/settings', '/upload', '/agent-runs', '/chatbot'].includes(itemPath) && location.pathname.startsWith(`${itemPath}/`))
     // The batches belong to the Agent Runs entry
     || (itemPath === '/agent-runs' && (location.pathname === '/agent-batches' || location.pathname.startsWith('/agent-batches/')));
   const isFindingsItem = item.id === 'findings';
@@ -539,6 +540,7 @@ const Shell = () => {
                     <Route path="/yara-rules" element={<Needs path="/yara-rules" what="YARA rules"><YaraRulesManager /></Needs>} />
                     <Route path="/containers" element={<MovedTo path="/upload/containers" />} />
                     <Route path="/chatbot" element={<LlmOnly><Needs path="/chatbot" what="the chatbot"><ChatbotPage /></Needs></LlmOnly>} />
+                    <Route path="/chatbot/:sessionId" element={<LlmOnly><Needs path="/chatbot" what="the chatbot"><ChatbotPage /></Needs></LlmOnly>} />
                     <Route path="/agent-runs" element={<LlmOnly><Needs path="/agent-runs" what="agent runs"><AgentRunsPage /></Needs></LlmOnly>} />
                     <Route path="/agent-runs/:runId" element={<LlmOnly><Needs path="/agent-runs" what="agent runs"><AgentRunDetail /></Needs></LlmOnly>} />
                     <Route path="/agent-batches" element={<LlmOnly><Needs path="/agent-runs" what="agent batches"><AgentBatchesPage /></Needs></LlmOnly>} />
@@ -551,6 +553,9 @@ const Shell = () => {
                     <Route path="/access" element={<Navigate to="/settings/projects" replace />} />
                     <Route path="/account" element={<MovedTo path="/settings/profile" />} />
                     <Route path="/settings" element={<SettingsPage />} />
+                    {/* An agent's page (and a new one's) takes the whole width of the content, so it is no Settings section */}
+                    <Route path="/settings/agents/new" element={<LlmOnly><AgentPage /></LlmOnly>} />
+                    <Route path="/settings/agents/:name" element={<LlmOnly><AgentPage /></LlmOnly>} />
                     {/* A section, and for Projects a project's page and its tab: /settings/projects/<project id>/<tab> */}
                     <Route path="/settings/:section/:itemId?/:tab?" element={<SettingsPage />} />
                     <Route path="/help" element={<HelpPage />} />

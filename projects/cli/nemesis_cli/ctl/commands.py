@@ -125,6 +125,8 @@ def _resolve(
         )
     except ConfigError as e:
         raise click.ClickException(str(e)) from e
+    for warning in cfg.warnings:
+        click.echo(warning, err=True)
     assert cfg.environment is not None  # the defaults set it
     profiles = set(cfg.profiles)
     for name, enabled in profile_flags.items():
@@ -387,6 +389,8 @@ def config_show(
         )
     except ConfigError as e:
         raise click.ClickException(str(e)) from e
+    for warning in cfg.warnings:
+        click.echo(warning, err=True)
     profiles = list(cfg.profiles)
     for name, enabled in {"monitoring": monitoring, "llm": llm}.items():
         if enabled is True and name not in profiles:

@@ -375,7 +375,7 @@ for name, llm, mon in (("eks-base", False, False), ("eks-llm", True, False), ("e
     store = find(objs, "Component", "statestore")
     store_scopes = store["scopes"]
     check(f"{name}: only the sidecars that need it load the state store",
-          set(store_scopes) == STATE_APPS | ({"agents"} if llm else set()))
+          set(store_scopes) == STATE_APPS)
     for w in workloads(objs):
         ann = w["spec"].get("template", {}).get("metadata", {}).get("annotations", {})
         if ann.get("dapr.io/enabled") == "true" and ann.get("dapr.io/app-id") in store_scopes:
@@ -455,8 +455,9 @@ for name, llm, mon in (("eks-base", False, False), ("eks-llm", True, False), ("e
         check(f"{name}: phoenix uses IAM auth with a passwordless URL",
               e.get("PHOENIX_POSTGRES_USE_AWS_IAM_AUTH") == "true" and e.get("AWS_DEFAULT_REGION") == REGION
               and e.get("PHOENIX_SQL_DATABASE_URL") == f"postgresql://nemesis_phoenix@{RDS}:5432/phoenix?{PARAMS}")
-        check(f"{name}: agents reach Phoenix's database as nemesis_agents, without a password",
-              env(objs, "agents").get("PHOENIX_SQL_DATABASE_URL") == f"postgresql://nemesis_agents@{RDS}:5432/phoenix?{PARAMS}")
+        check(f"{name}: agents logs in as nemesis_agents with IAM (Phoenix's and LiteLLM's databases too), no URL of its own",
+              (env(objs, "agents").get("POSTGRES_AUTH"), env(objs, "agents").get("POSTGRES_USER")) == ("rds-iam", "nemesis_agents")
+              and "PHOENIX_SQL_DATABASE_URL" not in env(objs, "agents"))
 
     # The schema bootstrap Job, before the release's workloads
     job = find(objs, "Job", "db-init")
@@ -611,7 +612,7 @@ WANT_DB_USERS = {
     "DecompilerServiceRole": {"nemesis_decompiler"},
     "HousekeepingRole": {"nemesis_housekeeping"},
     "AlertingRole": {"nemesis_alerting"},
-    "AgentsRole": {"nemesis_agents", "nemesis_api", "nemesis_dapr"},
+    "AgentsRole": {"nemesis_agents"},
     "HasuraRole": {"nemesis_hasura"},
     "LitellmRole": {"nemesis_litellm"},
     "PhoenixRole": {"nemesis_phoenix"},
@@ -652,8 +653,8 @@ for role, (app, user) in CHART_USER.items():
 store_ids = set(find(all_objs, "Component", "statestore")["scopes"])
 dapr_roles = {r for r, users in WANT_DB_USERS.items() if "nemesis_dapr" in users}
 check("cfn/chart: exactly the roles of the state store's sidecars may connect as nemesis_dapr",
-      dapr_roles == {"FileEnrichmentRole", "DocumentConversionRole", "ArchiveWorkerRole", "AgentsRole"}
-      and store_ids == {"file-enrichment", "document-conversion", "archive-worker", "agents"})
+      dapr_roles == {"FileEnrichmentRole", "DocumentConversionRole", "ArchiveWorkerRole"}
+      and store_ids == {"file-enrichment", "document-conversion", "archive-worker"})
 
 
 def s3_actions(resource):

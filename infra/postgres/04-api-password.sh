@@ -2,13 +2,14 @@
 # Run by the postgres image when its data volume is first created (after the .sql files and 03-bundled.sh): sets the
 # passwords of the login roles, which have no default password (without one a role can't log in). Each comes from
 # NEMESIS_<NAME>_DB_PASSWORD, NAME the role's name after "nemesis_" in capitals:
-#   nemesis_web           web-api, outside a request (sign-in, accounts, MCP actions, the agents' tables it reads)
-#   nemesis_api           web-api, a request's queries (it sees only the caller's projects); the agents' chatbot
+#   nemesis_web           web-api, outside a request (sign-in, accounts, MCP actions, the agent runs it checks)
+#   nemesis_api           web-api, a request's queries (it sees only the caller's projects)
 #   nemesis_enrichment    file-enrichment
 #   nemesis_conversion    document-conversion
 #   nemesis_decompiler    decompiler-service
 #   nemesis_housekeeping  housekeeping (deletes expired and expunged data)
-#   nemesis_agents        the agents service (also reads the litellm and phoenix databases)
+#   nemesis_agents        the agents service (the agents' tables and chats; one function each in the litellm and
+#                         phoenix databases; it writes other data only through web-api's MCP tools)
 #   nemesis_alerting      alerting (only the alerting schema's functions)
 #   nemesis_hasura        Hasura (owns hdb_catalog; reads and writes the tables it serves)
 #   nemesis_litellm       LiteLLM (owns the litellm database)

@@ -42,6 +42,14 @@ LETTERS = {
     "TRIGGER": "t",
 }
 DOC_LETTERS = "rawdm"
+# The chats are one user's each: nemesis_agents sees them through this policy (the user its transaction names), not
+# service_access. As pg_get_expr prints the 01-schema.sql policies.
+_CHAT_USER = "(user_id = (NULLIF(current_setting('nemesis.chat_user_id'::text, true), ''::text))::uuid)"
+_CHAT_SESSION = "(EXISTS ( SELECT 1\n   FROM chat_sessions s\n  WHERE (s.id = chat_messages.session_id)))"
+CHAT_POLICIES = {
+    "public.chat_sessions": ("chat_owner", ("*", ("nemesis_agents",), _CHAT_USER, _CHAT_USER)),
+    "public.chat_messages": ("chat_owner", ("*", ("nemesis_agents",), _CHAT_SESSION, _CHAT_SESSION)),
+}
 
 
 class DocError(ValueError):
@@ -309,13 +317,19 @@ def differences(declared: Declared, catalog: Catalog, *, bundled: bool) -> list[
         if grants != expected:
             problems.append(f"sequence {sequence}: {sorted(grants)}, expected {sorted(expected)}")
 
-    # Row-level security: service_access names exactly the services granted the table; project_access is the API's
+    # Row-level security: service_access names exactly the services granted the table; project_access is the API's;
+    # on the chats, chat_owner is the agents service's
     granted: dict[str, set[str]] = {}
     for obj, role, _letter, _columns in catalog.tables:
         granted.setdefault(obj, set()).add(role)
     for table, (rls, policies) in sorted(catalog.policies.items()):
         services = granted.get(table, set()) - {"nemesis_api"}
         by_name = {name: (command, roles, using, check) for name, command, roles, using, check in policies}
+        if table in CHAT_POLICIES:
+            name, expected_policy = CHAT_POLICIES[table]
+            if not rls or by_name.pop(name, None) != expected_policy:
+                problems.append(f"{table}: {name} is not {expected_policy} (row-level security {rls})")
+            services -= {"nemesis_agents"}
         if not rls:
             if policies:
                 problems.append(f"{table} has policies but no row-level security")

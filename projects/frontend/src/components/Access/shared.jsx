@@ -255,7 +255,8 @@ export const DateInput = ({ className = inputClass, onClick, ...props }) => (
 
 /**
  * Tabs over parts of one item (a project's access, tools, settings, history), in the look of the app's other tabs.
- * @param {{ label: string, tabs: { id: string, label: string }[], current: string, onChange: (id: string) => void }} props
+ * A tab with a `marker` shows a red dot, which says that text to assistive technology (a problem on that tab).
+ * @param {{ label: string, tabs: { id: string, label: string, marker?: string }[], current: string, onChange: (id: string) => void }} props
  */
 export const TabBar = ({ label, tabs, current, onChange }) => (
   // The baseline is an inset shadow, under the tabs' own underline: a border the tabs overlap (-mb-px) would make
@@ -276,6 +277,9 @@ export const TabBar = ({ label, tabs, current, onChange }) => (
           : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300 dark:text-gray-400 dark:hover:text-gray-200'}`}
       >
         {tab.label}
+        {tab.marker && (
+          <span role="img" aria-label={tab.marker} title={tab.marker} className="ml-1.5 inline-block h-2 w-2 rounded-full bg-red-500 align-middle" />
+        )}
       </button>
     ))}
   </div>

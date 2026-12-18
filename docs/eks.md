@@ -312,8 +312,8 @@ endpoint's addresses, the VPC resolver and the RDS certificate bundle. The stack
   bundled store's per-service identities (titus-scanner only reads; housekeeping only lists and deletes;
   archive-worker reads and writes, never deletes), and
   `rds-db:connect` only for the service's own database user ([Database roles](database_roles.md)), plus `nemesis_api`
-  for web-api and agents and `nemesis_dapr` for the pods whose Dapr sidecar loads the state store (file-enrichment,
-  document-conversion, archive-worker, agents). archive-worker has no database user of its own: its role may connect
+  for web-api and `nemesis_dapr` for the pods whose Dapr sidecar loads the state store (file-enrichment,
+  document-conversion, archive-worker). archive-worker has no database user of its own: its role may connect
   only as `nemesis_dapr` (see [Network](network.md#the-archive-worker) for what that means for a compromised worker).
   titus-scanner and dotnet-service get none, and folder-watcher (no object store, no database) has no role at all. No
   role may log in as the owner, `nemesis`; a separate role, which only the `db-init` ServiceAccount may assume, logs

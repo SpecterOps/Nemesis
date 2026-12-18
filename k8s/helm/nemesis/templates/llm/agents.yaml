@@ -19,6 +19,10 @@ spec:
         {{- include "nemesis.selectorLabels" (dict "name" "agents" "context" .) | nindent 8 }}
       annotations:
         {{- include "nemesis.daprAnnotations" (dict "appId" .Values.llm.agents.dapr.appId "appPort" (toString .Values.llm.agents.appPort) "config" .Values.llm.agents.dapr.config "sidecarImage" .Values.dapr.sidecarImage "rdsCa" (include "nemesis.rds" .) "appTokenSecret" "nemesis-agents-app-token") | nindent 8 }}
+        # Agent run metrics (agents/metrics.py), scraped by the monitoring stack's nemesis-apps job
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ .Values.llm.agents.appPort | quote }}
+        prometheus.io/path: "/metrics"
     spec:
       {{- include "nemesis.podDns" $ | nindent 6 }}
       {{- with include "nemesis.awsPodSecurityContext" (dict "context" $ "name" "agents") }}{{ . | nindent 6 }}{{- end }}
@@ -31,8 +35,6 @@ spec:
           ports:
             - containerPort: {{ .Values.llm.agents.appPort }}
               name: http
-            - containerPort: {{ .Values.llm.agents.mcpPort }}
-              name: mcp
           env:
             - name: APP_ID
               value: {{ .Values.llm.agents.dapr.appId | quote }}
@@ -70,13 +72,16 @@ spec:
               value: {{ .Values.llm.agents.env.budgetDuration | quote }}
             - name: TRIAGE_CONSENSUS_THRESHOLD
               value: {{ .Values.llm.agents.env.triageConsensusThreshold | quote }}
-            - name: MCP_MAX_RESULTS
-              value: {{ .Values.llm.agents.env.mcpMaxResults | quote }}
+            - name: CHAT_DEFAULT_CONTEXT_TOKENS
+              value: {{ .Values.llm.agents.env.chatDefaultContextTokens | quote }}
             # The agent runtime (values.yaml llm.agents.env; docs/agents.md)
             - name: AGENTS_PAUSED
               value: {{ .Values.llm.agents.env.agentsPaused | quote }}
             - name: AGENTS_MAX_CONCURRENT_RUNS
               value: {{ .Values.llm.agents.env.agentsMaxConcurrentRuns | quote }}
+            # web-api's cap on writes waiting for approval (the same value): an agent at it starts no new run
+            - name: MCP_MAX_PENDING_ACTIONS
+              value: {{ .Values.webApi.env.mcpMaxPendingActions | quote }}
             - name: AGENT_MAX_DEPTH
               value: {{ .Values.llm.agents.env.agentMaxDepth | quote }}
             - name: AGENT_MAX_BATCH_SIZE
@@ -111,6 +116,12 @@ spec:
               value: {{ .Values.llm.agents.env.agentShutdownGraceSeconds | quote }}
             - name: AGENT_LITELLM_KEY_MODE
               value: {{ .Values.llm.agents.env.agentLitellmKeyMode | quote }}
+            # web-api's MCP server, which agent runs call with a delegated token per attempt (no proxy)
+            - name: NEMESIS_MCP_URL
+              value: "http://web-api:{{ .Values.webApi.port }}/mcp"
+            # web-api's inline limit: the built-in agents send longer documents to add_transform by upload
+            - name: MCP_INLINE_TEXT_CHARS
+              value: {{ .Values.webApi.env.mcpInlineTextChars | quote }}
             {{- if .Values.egressProxy.enabled }}
             # The proxy user the chatbot's calls to connectors leave through (role connectors)
             - name: CONNECTORS_PROXY_URL
@@ -119,27 +130,10 @@ spec:
                   name: nemesis-egress-proxy
                   key: connectors-url
             {{- end }}
-            {{- if not (include "nemesis.rds" .) }}
-            # Of nemesis_api: the chatbot's data tools read as the asking user (only that user's data)
-            - name: NEMESIS_API_DB_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: nemesis-secrets
-                  key: NEMESIS_API_DB_PASSWORD
-            {{- end }}
             - name: PHOENIX_ENABLED
               value: {{ .Values.llm.agents.env.phoenixEnabled | quote }}
             - name: PHOENIX_ENDPOINT
               value: "http://phoenix:6006/v1/traces"
-            {{- if include "nemesis.rds" . }}
-            # Phoenix's database on RDS, as agents' own role, without a password: the service adds an IAM token
-            - name: PHOENIX_SQL_DATABASE_URL
-              value: {{ include "nemesis.rdsUrl" (dict "context" . "name" "AGENTS" "database" "phoenix") | quote }}
-            {{- else }}
-            # Phoenix's database, as agents' own role
-            - name: PHOENIX_SQL_DATABASE_URL
-              value: {{ include "nemesis.postgresUrl" (dict "context" . "name" "AGENTS" "host" "postgres" "database" "phoenix") | quote }}
-            {{- end }}
             {{- if .Values.monitoring.enabled }}
             - name: NEMESIS_MONITORING
               value: "enabled"
@@ -151,9 +145,10 @@ spec:
             - name: NEMESIS_MONITORING
               value: "disabled"
             {{- end }}
+            # Its own role, nemesis_agents, in the database and in Phoenix's and LiteLLM's (agents/database.py). No
+            # RabbitMQ login: only its sidecar uses pub/sub
             {{- include "nemesis.postgresEnv" (dict "context" . "name" "AGENTS") | nindent 12 }}
             {{- include "nemesis.s3Env" (dict "context" . "service" "agents") | nindent 12 }}
-            {{- include "nemesis.rabbitmqEnv" . | nindent 12 }}
           volumeMounts:
             {{- include "nemesis.daprSecretsVolumeMount" . | nindent 12 }}
             {{- with include "nemesis.rdsCaVolumeMount" . }}{{ . | nindent 12 }}{{- end }}
@@ -190,7 +185,4 @@ spec:
     - port: {{ .Values.llm.agents.appPort }}
       targetPort: http
       name: http
-    - port: {{ .Values.llm.agents.mcpPort }}
-      targetPort: mcp
-      name: mcp
 {{- end }}

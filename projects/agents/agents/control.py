@@ -34,7 +34,7 @@ MAX_WAIT_SECONDS = 60
 WAIT_POLL_SECONDS = 0.5
 
 # What an editor sends is the definition; these are kept by the database and the runtime, never taken from it
-_SERVER_KEPT = ("builtin", "paused_reason", "created_at", "updated_at", "updated_by")
+_SERVER_KEPT = ("builtin", "paused_reason", "file_trigger_since", "created_at", "updated_at", "updated_by")
 
 # Fields a run list leaves out (the run's detail has them): they can be large
 _LIST_OMITS = ("definition_snapshot", "input", "output", "tool_calls")
@@ -92,6 +92,10 @@ def may_cancel(principal: Principal, project_id: UUID, run_permission: str | Non
         return False
 
 
+# status.held_reason: the agent's approval queue is at MCP_MAX_PENDING_ACTIONS, so its queued runs wait (worker.py)
+HELD_APPROVAL_QUEUE = "approval_queue_full"
+
+
 def cancel_permission(defn: AgentDefinition | None, recorded: str | None) -> str | None:
     """The run_permission cancelling a run or batch of an agent needs: its definition DEFN's now, or RECORDED (the one
     its runs were created with) when the definition is gone or no longer valid."""
@@ -103,8 +107,8 @@ def run_actions(
 ) -> dict[str, bool | str | None]:
     """What PRINCIPAL may do now with the run ROW (one they can see), for the run page to offer only that:
     `can_cancel` while it is queued or running and they may cancel it (may_cancel, with cancel_permission); `can_rerun`
-    when a re-run would be started: its agent DEFN is there and valid (None otherwise), passes run_refusal for them in
-    the run's project and takes runs (not disabled or paused); `rerun_waits`, when only the agent's state stops a
+    when a re-run would be started: not a test run or chat turn, its agent DEFN is there and valid (None otherwise),
+    passes run_refusal for them in the run's project and takes runs (not disabled or paused); `rerun_waits`, when only the agent's state stops a
     re-run they may start (disabled, or paused), why, so the page can say so rather than hide it."""
     project_id = row.get("project_id")
     active = row.get("status") in (runs.QUEUED, runs.RUNNING)
@@ -113,7 +117,11 @@ def run_actions(
     can_cancel = (
         active and project_id is not None and may_cancel(principal, project_id, cancel_permission(defn, recorded))
     )
-    permitted = defn is not None and project_id is not None and run_refusal(defn, principal, project_id) is None
+    # A test run (an editor's draft) or a chat turn is never re-run (main.rerun_agent_run)
+    rerunnable = row.get("trigger_type") not in (runs.TEST, runs.CHAT)
+    permitted = (
+        rerunnable and defn is not None and project_id is not None and run_refusal(defn, principal, project_id) is None
+    )
     waits = not_runnable(defn) if permitted and defn is not None else None
     return {"can_cancel": bool(can_cancel), "can_rerun": permitted and waits is None, "rerun_waits": waits}
 
@@ -268,9 +276,9 @@ _RECENT: LiteralString = """
     SELECT agent_name,
            count(*) FILTER (WHERE status = 'queued') AS queued,
            count(*) FILTER (WHERE status = 'running') AS running,
-           count(*) FILTER (WHERE status IN ('succeeded', 'failed', 'skipped', 'budget_exceeded')
+           count(*) FILTER (WHERE status IN ('succeeded', 'failed', 'skipped', 'budget_exceeded') AND trigger_type <> 'test'
                               AND finished_at > CURRENT_TIMESTAMP - make_interval(hours => %(hours)s)) AS ended,
-           count(*) FILTER (WHERE status IN ('failed', 'budget_exceeded')
+           count(*) FILTER (WHERE status IN ('failed', 'budget_exceeded') AND trigger_type <> 'test'
                               AND finished_at > CURRENT_TIMESTAMP - make_interval(hours => %(hours)s)) AS failed
     FROM agent_runs
     WHERE agent_name = ANY(%(names)s)
@@ -280,8 +288,9 @@ _RECENT: LiteralString = """
 
 
 async def run_counts(conn: AsyncConnection, names: list[str]) -> dict[str, dict[str, Any]]:
-    """Per agent: its queued and running runs now, and its runs that ended in the last RECENT_WINDOW_HOURS (not
-    counting cancelled ones) with how many of them failed (failed or budget_exceeded) and the share that did."""
+    """Per agent: its queued and running runs now (test runs too), and its runs that ended in the last
+    RECENT_WINDOW_HOURS (not counting cancelled ones or test runs of a draft) with how many of them failed (failed or
+    budget_exceeded) and the share that did."""
     cur = await conn.execute(_RECENT, {"names": names, "hours": RECENT_WINDOW_HOURS})
     found = {row[0]: row[1:] for row in await cur.fetchall()}
     result = {}
@@ -339,10 +348,12 @@ async def definition_view(
     counts: dict[str, Any],
     dispatch: DispatchStatus | None,
     keys: Any,
+    held: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """A definition as the agents page shows it: the definition (what an editor sends back), what is in effect (limits
     and budget with the runtime's defaults filled in, and the write policy after the untrusted-read rule), its status,
-    its spend and its runs."""
+    its spend and its runs. HELD: the agents whose approval queue is full, with how many writes each has waiting
+    (limits.approval_queue_holds): `held_reason` says why such an agent's queued runs wait."""
     paused_globally = pause.describe()
     effective_limits = definitions.effective_limits(defn, settings)
     return {
@@ -359,6 +370,8 @@ async def definition_view(
             "paused_reason": defn.paused_reason,
             "global_pause": paused_globally,
             "runnable": defn.enabled and not defn.paused_reason and paused_globally is None,
+            "held_reason": HELD_APPROVAL_QUEUE if held and defn.name in held else None,
+            "held_waiting": (held or {}).get(defn.name),
             "dispatch": _dispatch(dispatch),
         },
         "spend": await spend(conn, defn, settings, keys),
@@ -378,6 +391,8 @@ def invalid_definition_view(row: dict[str, Any], error: DefinitionError) -> dict
             "paused_reason": row.get("paused_reason"),
             "global_pause": None,
             "runnable": False,
+            "held_reason": None,
+            "held_waiting": None,
             "dispatch": None,
         },
         "spend": None,
@@ -406,3 +421,89 @@ def start_answer(run_id: UUID, row: dict[str, Any] | None) -> dict[str, Any]:
     if answer["done"]:
         answer.update(output=row["output"], error_kind=row["error_kind"], error=row["error"], usage=row["usage"])
     return answer
+
+
+# --- run_agent (web-api's MCP tool): a run launched by another run, and the agents a caller may start ---
+
+# What an agent's input_kind takes, in words: the value it needs, then those it may also take (_EXTRA_INPUT)
+INPUT_FIELDS: dict[str, str] = {
+    "object_id": "a file's object_id (the run works in the file's project)",
+    "finding_id": "a finding's finding_id (the run works in the finding's project)",
+    "source": "a source's name, in the project the run works in",
+    "text": "the text itself (at most AGENT_MAX_TEXT_BYTES)",
+    "report_data": "an object with the report's data",
+    "target_language": "the language to translate into",
+    "report_type": "source or system",
+    "source_name": "the source the report is about",
+    "max_tokens": f"a whole number from 1 to {MAX_REPORT_TOKENS}",
+}
+
+
+def input_spec(defn: AgentDefinition) -> dict[str, Any]:
+    """What a start request's input for DEFN holds: the one value its input kind needs and the ones it may add."""
+    kind = defn.input_kind
+    return {
+        "required": {kind.value: INPUT_FIELDS[kind.value]},
+        "optional": {name: INPUT_FIELDS[name] for name in sorted(_EXTRA_INPUT[kind])},
+    }
+
+
+def available_view(defn: AgentDefinition, principal: Principal, working_project: UUID | None) -> dict[str, Any]:
+    """DEFN as GET /agents/available lists it for PRINCIPAL: what it is and takes, whether it is paused, the projects
+    PRINCIPAL may start it in (run_refusal is None there: its run_permission, and what its writes need), and for the
+    WORKING_PROJECT (None when the request names none) whether they may start it there, with the reason if not."""
+    reachable = sorted(p for p in principal.project_permissions if principal.may_reach(p))
+    runnable = [p for p in reachable if run_refusal(defn, principal, p) is None]
+    view: dict[str, Any] = {
+        "name": defn.name,
+        "display_name": defn.display_name,
+        "description": defn.description,
+        "input_kind": defn.input_kind.value,
+        "input": input_spec(defn),
+        "run_permission": defn.run_permission,
+        "enabled": defn.enabled,
+        "paused": bool(defn.paused_reason),
+        "runnable_in": [str(p) for p in runnable],
+    }
+    if working_project is not None:
+        refusal = run_refusal(defn, principal, working_project) or not_runnable(defn)
+        view["may_run_here"] = refusal is None
+        view["refusal"] = refusal
+    return view
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """Why a start is refused: the HTTP status and the reason, in words."""
+
+    status_code: int
+    detail: str
+
+
+def parent_refusal(
+    parent: dict[str, Any] | None,
+    principal: Principal,
+    project_id: UUID,
+    *,
+    max_depth: int,
+    may_have_ended: bool,
+) -> Refusal | None:
+    """Why the run PARENT (the row of the run PRINCIPAL's delegated token names, None when there is none) may not
+    launch a run in PROJECT_ID, or None. Its parent must exist, act as the same user, work in PROJECT_ID (and the token
+    reach that project only), be running (unless MAY_HAVE_ENDED: web-api starting a write the run asked for and a
+    person approved later), and be less deep than MAX_DEPTH (AGENT_MAX_DEPTH)."""
+    if parent is None:
+        return Refusal(403, "The agent run that asked for this run no longer exists.")
+    if parent["principal_user_id"] != principal.user_id:
+        return Refusal(403, "The agent run that asked for this run acts as another user.")
+    if parent["project_id"] != project_id or principal.token_project_ids != (project_id,):
+        return Refusal(403, "An agent run can start another run only in its own project.")
+    if parent["status"] != runs.RUNNING and not may_have_ended:
+        return Refusal(409, f"The agent run that asked for this run is no longer running ({parent['status']}).")
+    if parent["depth"] >= max_depth:
+        return Refusal(
+            409,
+            f"An agent run at depth {parent['depth']} can't start another (AGENT_MAX_DEPTH {max_depth}): agents "
+            "launch agents only so deep.",
+        )
+    return None

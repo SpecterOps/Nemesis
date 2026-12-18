@@ -24,7 +24,7 @@ class Permission(StrEnum):
     # every project's description, dates, members, tools and history, read-only, without its data
     PROJECTS_VIEW_ALL = "projects:ViewAll"
     TOOLS_MANAGE_GLOBAL = "tools:ManageGlobal"  # switch tools on and off for the deployment
-    SETTINGS_MANAGE = "settings:Manage"  # deployment settings: alerts, agent prompts, symbol stores, connectors
+    SETTINGS_MANAGE = "settings:Manage"  # deployment settings: alerts, agents, symbol stores, connectors
     SYSTEM_READ = "system:Read"  # health, queues, workflows, storage figures
     # The operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix, Hasura's console): they see every project's data
     SYSTEM_OPERATE = "system:Operate"
@@ -104,7 +104,7 @@ DESCRIPTIONS: dict[Permission, str] = {
     Permission.PROJECTS_VIEW_ALL: "See every project's description, dates, members, tools and history, but none of "
     "its data.",
     Permission.TOOLS_MANAGE_GLOBAL: "Switch tools on or off for the whole deployment.",
-    Permission.SETTINGS_MANAGE: "Change deployment settings: alerts, agent prompts, symbol stores and connectors.",
+    Permission.SETTINGS_MANAGE: "Change deployment settings: alerts, agents, symbol stores and connectors.",
     Permission.SYSTEM_READ: "See the deployment's health, queues, workflows and storage.",
     Permission.SYSTEM_OPERATE: "Open the operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix, Hasura), which show "
     "every project's data.",

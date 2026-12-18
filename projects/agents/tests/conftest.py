@@ -1,5 +1,6 @@
 """Fixtures shared by the runner's Postgres tests: two projects with their users, files and findings; a spy on the file
-text a builder reads; and a spy on what the transform handler stores."""
+text a builder reads; and a stand-in for the MCP write tools output handlers write with. And the stand-in for web-api's MCP server the
+tool-loop tests call (`server`, mcp_support.py)."""
 
 from dataclasses import dataclass
 from uuid import UUID
@@ -7,12 +8,30 @@ from uuid import UUID
 import pytest
 import pytest_asyncio
 from agents import task_io
-from pg_support import PROJECT_A, PROJECT_B, add_account, add_file, add_finding, add_user, connect, reset
+from mcp_support import serve
+from pg_support import (
+    PROJECT_A,
+    PROJECT_B,
+    add_account,
+    add_file,
+    add_finding,
+    add_user,
+    connect,
+    reset,
+    set_role_password,
+)
+from runner_support import FakeWrites
+
+
+@pytest.fixture(scope="session", autouse=True)
+def agents_role_password():
+    """nemesis_agents can log in (the service under test connects as it: pg_support.py)."""
+    set_role_password()
 
 
 @dataclass
 class World:
-    conn: object
+    conn: object  # nemesis_agents', with the owner's as .owner (pg_support.connect)
     alice: UUID  # every tool permission in project A
     bob: UUID  # in A and B
     carol: UUID  # in every project (a global access grant)
@@ -59,22 +78,23 @@ def reads(monkeypatch):
     return seen
 
 
-class StoredCalls(list):
-    """The transforms stored: (object_id, transform_type, text, metadata) each, and their module names in order."""
+@pytest.fixture
+def stored(monkeypatch):
+    """What output handlers write: their MCP write tools, a stand-in that keeps each call's arguments
+    (runner_support.FakeWrites)."""
+    return FakeWrites().install(monkeypatch)
 
-    def __init__(self):
-        super().__init__()
-        self.module_names: list[str | None] = []
+
+@pytest.fixture(scope="module")
+def mcp_server_state():
+    """The stand-in for web-api's MCP server (mcp_support.py), one per test module."""
+    with serve() as state:
+        yield state
 
 
 @pytest.fixture
-def stored(monkeypatch):
-    calls = StoredCalls()
-
-    async def store(storage, conninfo, object_id, transform_type, text, metadata, *, module_name=None):
-        calls.append((object_id, transform_type, text, metadata))
-        calls.module_names.append(module_name)
-        return UUID(int=7)
-
-    monkeypatch.setattr(task_io, "store_markdown_transform", store)
-    return calls
+def server(mcp_server_state):
+    """The stand-in MCP server, as it answers by default (each test changes what it needs)."""
+    mcp_server_state.reset()
+    yield mcp_server_state
+    mcp_server_state.reset()

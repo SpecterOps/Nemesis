@@ -321,8 +321,8 @@ narrowly:
   never log in to the database (their sidecars don't load the state store) and don't reach it. Nothing broader is
   opened.
 - **IAM**: each pod's role may log in (`rds-db:connect`) only as its own database user ([Database roles](database_roles.md)),
-  plus `nemesis_api` for web-api and agents and `nemesis_dapr` for the pods whose sidecar loads the state store
-  (file-enrichment, document-conversion, archive-worker, agents; [archive-worker](#the-archive-worker)'s role only as
+  plus `nemesis_api` for web-api and `nemesis_dapr` for the pods whose sidecar loads the state store
+  (file-enrichment, document-conversion, archive-worker; [archive-worker](#the-archive-worker)'s role only as
   `nemesis_dapr`). folder-watcher has no role. Only
   `db-init`'s role may log in as the master user; none as the owner, `nemesis`.
 - **Proxy**: `NO_PROXY` adds the STS endpoint, so a service with `HTTPS_PROXY` (alerting, LiteLLM) gets its credentials

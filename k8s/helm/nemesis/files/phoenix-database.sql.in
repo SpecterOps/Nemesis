@@ -11,26 +11,42 @@ CREATE SCHEMA IF NOT EXISTS nemesis;
 REVOKE ALL ON SCHEMA nemesis FROM PUBLIC;
 GRANT USAGE ON SCHEMA nemesis TO nemesis_agents;
 
--- Model MODEL_NAME (provider litellm, matched by its exact name) costs INPUT_RATE per prompt token and OUTPUT_RATE per
--- completion token: Phoenix's generative_models and token_prices, the model created when missing and its prices
--- replaced. Returns the model's id. (The agents service's sync of LiteLLM's pricing at its start.)
-CREATE OR REPLACE FUNCTION nemesis.set_model_pricing(model_name text, input_rate double precision,
-                                                     output_rate double precision)
-RETURNS bigint
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+-- The pricing sync (agents/phoenix_cost_sync.py), at the agents service's start: Phoenix's price per token for the
+-- LiteLLM model alias MODEL_NAME (`default`), so that Phoenix shows what each traced call cost. Its own model entry
+-- (provider `litellm`, not built in) is made the first time, and its input and output prices are replaced; never a
+-- built-in model's or another provider's. Prices are US dollars per token, finite and not negative. Returns the
+-- model's id.
+CREATE OR REPLACE FUNCTION nemesis.set_model_pricing(
+    model_name text, input_cost_per_token double precision, output_cost_per_token double precision
+) RETURNS bigint
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE
     model bigint;
 BEGIN
-    SELECT m.id INTO model FROM public.generative_models m WHERE m.name = model_name AND m.deleted_at IS NULL;
-    IF model IS NULL THEN
-        INSERT INTO public.generative_models (name, name_pattern, provider, is_built_in, created_at, updated_at)
-        VALUES (model_name, model_name, 'litellm', false, now(), now())
-        RETURNING id INTO model;
-    ELSE
-        DELETE FROM public.token_prices p WHERE p.model_id = model;
+    IF model_name IS NULL OR model_name !~ '^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,199}$' THEN
+        RAISE EXCEPTION 'invalid model name' USING ERRCODE = 'invalid_parameter_value';
     END IF;
+    -- NaN compares above Infinity: refused too
+    IF NOT (COALESCE(input_cost_per_token >= 0 AND input_cost_per_token < 'Infinity', FALSE)
+            AND COALESCE(output_cost_per_token >= 0 AND output_cost_per_token < 'Infinity', FALSE)) THEN
+        RAISE EXCEPTION 'invalid price per token' USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    -- Replicas starting together: one at a time
+    PERFORM pg_advisory_xact_lock(hashtext('nemesis.set_model_pricing'));
+    SELECT m.id INTO model FROM public.generative_models m
+    WHERE m.name = model_name AND m.provider = 'litellm' AND NOT m.is_built_in AND m.deleted_at IS NULL
+    FOR UPDATE;
+    IF FOUND THEN
+        UPDATE public.generative_models SET updated_at = now() WHERE id = model;
+    ELSE
+        INSERT INTO public.generative_models (name, name_pattern, provider, is_built_in, created_at, updated_at)
+        VALUES (model_name, model_name, 'litellm', FALSE, now(), now())
+        RETURNING id INTO model;
+    END IF;
+    DELETE FROM public.token_prices p WHERE p.model_id = model;
     INSERT INTO public.token_prices (model_id, token_type, is_prompt, base_rate, customization)
-    VALUES (model, 'input', true, input_rate, NULL), (model, 'output', false, output_rate, NULL);
+    VALUES (model, 'input', TRUE, input_cost_per_token, NULL),
+           (model, 'output', FALSE, output_cost_per_token, NULL);
     RETURN model;
 END
 $$;

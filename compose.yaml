@@ -1134,6 +1134,7 @@ services:
       - APP_ID=housekeeping
       - CLEANUP_SCHEDULE=*/5 * * * * # Every 5 minutes
       - DEFAULT_EXPIRATION_DAYS=${DEFAULT_EXPIRATION_DAYS:?DEFAULT_EXPIRATION_DAYS must be set}
+      - CHAT_RETENTION_DAYS=${CHAT_RETENTION_DAYS:?CHAT_RETENTION_DAYS must be set}
       # Whether the agents service is deployed: an expunge asks it too to end the project's agent runs
       - NEMESIS_LLM=${NEMESIS_LLM:-disabled}
       # Whether folder-watcher runs (the mounted folder): an expunge asks it too to drop the project's files
@@ -2036,6 +2037,8 @@ services:
       # The agent runtime: its global pause, concurrency, per-agent defaults and LiteLLM keys (env.example)
       - AGENTS_PAUSED=${AGENTS_PAUSED:?AGENTS_PAUSED must be set}
       - AGENTS_MAX_CONCURRENT_RUNS=${AGENTS_MAX_CONCURRENT_RUNS:?AGENTS_MAX_CONCURRENT_RUNS must be set}
+      # web-api's cap on writes waiting for approval (the same variable): an agent at it starts no new run
+      - MCP_MAX_PENDING_ACTIONS=${MCP_MAX_PENDING_ACTIONS:?MCP_MAX_PENDING_ACTIONS must be set}
       - AGENT_MAX_DEPTH=${AGENT_MAX_DEPTH:?AGENT_MAX_DEPTH must be set}
       - AGENT_MAX_BATCH_SIZE=${AGENT_MAX_BATCH_SIZE:?AGENT_MAX_BATCH_SIZE must be set}
       - AGENT_MAX_ATTEMPTS=${AGENT_MAX_ATTEMPTS:?AGENT_MAX_ATTEMPTS must be set}
@@ -2053,16 +2056,18 @@ services:
       - AGENT_LEASE_SECONDS=${AGENT_LEASE_SECONDS:?AGENT_LEASE_SECONDS must be set}
       - AGENT_SHUTDOWN_GRACE_SECONDS=${AGENT_SHUTDOWN_GRACE_SECONDS:?AGENT_SHUTDOWN_GRACE_SECONDS must be set}
       - AGENT_LITELLM_KEY_MODE=${AGENT_LITELLM_KEY_MODE:?AGENT_LITELLM_KEY_MODE must be set}
+      # web-api's MCP server, which agent runs call with a delegated token per attempt (directly: no proxy)
+      - NEMESIS_MCP_URL=http://web-api:8000/mcp
+      # web-api's inline limit: the built-in agents send longer documents to add_transform by upload
+      - MCP_INLINE_TEXT_CHARS=${MCP_INLINE_TEXT_CHARS:?MCP_INLINE_TEXT_CHARS must be set}
       # Phoenix LLM tracing configuration
       - PHOENIX_ENABLED=${PHOENIX_ENABLED:?PHOENIX_ENABLED must be set}
       - PHOENIX_ENDPOINT=${PHOENIX_ENDPOINT:?PHOENIX_ENDPOINT must be set}
-      - PHOENIX_SQL_DATABASE_URL=postgresql://nemesis_agents:${NEMESIS_AGENTS_DB_PASSWORD_URLENC:-${NEMESIS_AGENTS_DB_PASSWORD:?NEMESIS_AGENTS_DB_PASSWORD must be set}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/phoenix
       - NEMESIS_MONITORING=${NEMESIS_MONITORING:-disabled}
       - OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://otel-collector:4317
       - OTEL_EXPORTER_OTLP_TRACES_ENDPOINT_INSECURE=true
-      # Chatbot configuration. Its data tools read as the asking user, as nemesis_api (only that user's data)
-      - NEMESIS_API_DB_PASSWORD=${NEMESIS_API_DB_PASSWORD:?NEMESIS_API_DB_PASSWORD must be set}
-      - MCP_MAX_RESULTS=${MCP_MAX_RESULTS:?MCP_MAX_RESULTS must be set}
+      # Chatbot configuration
+      - CHAT_DEFAULT_CONTEXT_TOKENS=${CHAT_DEFAULT_CONTEXT_TOKENS:?CHAT_DEFAULT_CONTEXT_TOKENS must be set}
       # The proxy user the chatbot's calls to connectors leave through (role connectors, EGRESS_PROXY_CONNECTORS_ALLOW)
       - CONNECTORS_PROXY_URL=http://connectors:${EGRESS_PROXY_CONNECTORS_PASSWORD_URLENC:-${EGRESS_PROXY_CONNECTORS_PASSWORD:?EGRESS_PROXY_CONNECTORS_PASSWORD must be set}}@egress-proxy:3128
     logging: *logging-config
@@ -2113,8 +2118,7 @@ services:
       - ./infra/dapr/pki/agents.token:/dapr/sentry-token:ro
       - ./infra/dapr/components/secretstore.yaml:/dapr/components/secretstore.yaml:ro
       - ./infra/dapr/components/resiliency.yaml:/dapr/components/resiliency.yaml:ro
-      # The Dapr state store (component statestore) agents keeps its LiteLLM keys in; agents runs no workflows
-      - ./infra/dapr/components/workflowstate.yaml:/dapr/components/workflowstate.yaml:ro
+      # No state store: agents runs no workflows and keeps its LiteLLM keys in its own table (agent_litellm_keys)
       # Its own copy of finding_alert and workflow_completed (component agents), and mcp_action_decided (component mcp):
       # the events only wake its dispatcher
       - ./infra/dapr/components/pubsub/agents.yaml:/dapr/components/agents.yaml:ro
@@ -2133,12 +2137,11 @@ services:
       - DAPR_HOST_IP=agents
       # Sent to agents with every call the sidecar makes to it; agents refuses its internal routes without it
       - APP_API_TOKEN=${AGENTS_APP_API_TOKEN:?AGENTS_APP_API_TOKEN must be set}
-      # The service's own database role and password, which it reads through the secret store (common.db)
+      # The service's own database role and password, which it reads through the secret store (common.db): it logs in
+      # to the database, and to Phoenix's and LiteLLM's on the same server, as nemesis_agents (agents/database.py). The
+      # secret store reads this environment, so the owner's login is not here: agents can't read it
       - POSTGRES_USER=nemesis_agents
       - POSTGRES_PASSWORD=${NEMESIS_AGENTS_DB_PASSWORD:?NEMESIS_AGENTS_DB_PASSWORD must be set}
-      # Dapr state store, as nemesis_dapr (its tables only, in schema dapr): a URL with encoded credentials (its separate
-      # user/password fields are not escaped)
-      - POSTGRES_STATESTORE_URL=postgresql://nemesis_dapr:${NEMESIS_DAPR_DB_PASSWORD_URLENC:-${NEMESIS_DAPR_DB_PASSWORD:?NEMESIS_DAPR_DB_PASSWORD must be set}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}?${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
       - POSTGRES_HOST=${POSTGRES_HOST:?POSTGRES_HOST must be set}
       - POSTGRES_PORT=${POSTGRES_PORT:?POSTGRES_PORT must be set}
       - POSTGRES_DB=${POSTGRES_DB:?POSTGRES_DB must be set}

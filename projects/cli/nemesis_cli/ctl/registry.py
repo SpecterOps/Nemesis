@@ -91,6 +91,7 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("MAX_EXTRACTION_NESTING_LEVEL", "processing", "max_extraction_nesting_level", INT),
     Setting("DEFAULT_RAW_RETENTION_DAYS", "processing", "default_raw_retention_days", INT, minimum=1),
     Setting("DEFAULT_EXPIRATION_DAYS", "processing", "default_expiration_days", INT, minimum=1),
+    Setting("CHAT_RETENTION_DAYS", "processing", "chat_retention_days", INT, minimum=0),
     Setting("MOUNTED_CONTAINER_PATH", "processing", "mounted_container_path", TEXT),
     Setting("ENABLE_MOUNTED_CONTAINERS", "processing", "mounted_containers", BOOL),
     Setting("ENABLE_CONTAINER_UPLOAD_API", "processing", "container_upload_api", BOOL),
@@ -123,7 +124,7 @@ SETTINGS: tuple[Setting, ...] = (
     # [llm]
     Setting("LLM_MAX_BUDGET", "llm", "max_budget", NUMBER),
     Setting("LLM_BUDGET_DURATION", "llm", "budget_duration", TEXT),
-    Setting("MCP_MAX_RESULTS", "llm", "mcp_max_results", INT, minimum=1),
+    Setting("CHAT_DEFAULT_CONTEXT_TOKENS", "llm", "chat_default_context_tokens", INT, minimum=1000, maximum=10_000_000),
     Setting("PHOENIX_ENDPOINT", "llm", "phoenix_endpoint", TEXT),
     Setting("TRIAGE_CONSENSUS_THRESHOLD", "llm", "triage_consensus_threshold", INT, minimum=1),
     Setting("AWS_REGION_NAME", "llm", "aws_region", TEXT),
@@ -200,6 +201,16 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("POSTGRES_PARAMETERS", "database", "postgres_parameters", TEXT),
     Setting("RABBITMQ_USER", "database", "rabbitmq_user", TEXT),
 )
+
+# Settings that were removed. nemesis.toml files copied from an older nemesis.toml.example still carry them, and the
+# CLI refuses unknown keys, so these are ignored with a warning instead (never passed to compose, even when the value
+# has the wrong type). (table, key) -> (variable name, what to do). Drop an entry a release or two after its removal.
+RETIRED: dict[tuple[str, str], tuple[str, str]] = {
+    ("llm", "mcp_max_results"): (
+        "MCP_MAX_RESULTS",
+        "the chatbot's old query tools were removed; delete this line",
+    ),
+}
 
 BY_ENV = {s.env: s for s in SETTINGS}
 TABLES = tuple(dict.fromkeys(s.table for s in SETTINGS))

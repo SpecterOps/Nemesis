@@ -44,6 +44,7 @@ async def test_transform_settings_are_stored_and_loaded(conn):
         "summ",
         input_kind="object_id",
         output_handler="transform",
+        write_policy={"add_transform": "auto"},
         transform_type="text_summary",
         transform_title="Text Summary",
     )
@@ -148,3 +149,40 @@ async def test_replicas_seeding_at_once_take_turns(conn):
     results = await asyncio.gather(*(one() for _ in range(4)))
     assert sorted(name for r in results for name in r["inserted"]) == [s.name for s in seeds]
     assert len(await definitions.list_definitions(conn)) == 5
+
+
+async def test_web_api_reads_the_same_policy_from_the_stored_row(conn):
+    """The columns web-api's caller check reads (web_api/mcp/caller.py), stored by the runtime and read back raw,
+    give the policy the runtime computes (common.agent_policy on both sides): for the built-in seeds and for an agent
+    with tools."""
+    from agents.definitions import effective_write_policy, load_seed_files  # noqa: PLC0415
+    from common.agent_policy import agent_policy  # noqa: PLC0415
+
+    seeds = load_seed_files()
+    await definitions.seed_builtins(conn, seeds)
+    tooled = definition(
+        "reader",
+        input_kind="object_id",
+        input_builder="file_text",
+        toolsets=[{"server": "nemesis", "tools": ["read_file", "tag_file", "triage_finding", "create_finding"]}],
+        write_policy={"tag_file": "auto", "triage_finding": "auto", "create_finding": "deny"},
+    )
+    await definitions.create(conn, tooled, username="ann")
+    for defn in [*seeds, tooled]:
+        async with conn.cursor() as cur:
+            await cur.execute(
+                "SELECT toolsets, write_policy, input_builder, allow_auto_after_untrusted_read, output_handler "
+                "FROM agent_definitions WHERE name = %s",
+                (defn.name,),
+            )
+            toolsets, write_policy, input_builder, allow_auto, output_handler = await cur.fetchone()
+        stored = agent_policy(
+            toolsets=toolsets,
+            write_policy=write_policy,
+            input_builder=input_builder,
+            allow_auto_after_untrusted_read=allow_auto,
+            output_handler=output_handler,
+        )
+        assert dict(stored.write_policy) == effective_write_policy(defn), defn.name
+        assert {("nemesis", tool) for tool in stored.tools} == defn.allowed_tools() | defn.handler_tools(), defn.name
+    assert dict(stored.write_policy) == {"tag_file": "auto", "triage_finding": "approve", "create_finding": "deny"}

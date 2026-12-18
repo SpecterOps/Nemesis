@@ -1,7 +1,13 @@
 """The five built-in agents, ported onto the runtime, against a real Postgres (pg_support.py says how to run them) with
 Pydantic AI function models: what each writes compared with what the agent it replaces wrote, and the unhappy paths
-(model unavailable, malformed output, no text, storage down). Also the finding-validator's triage rows (the contract
-alerting reads), its trigger across two projects, recovery, and the runtime's start and stop."""
+(model unavailable, malformed output, no text, storage down). Also the finding-validator's triage, its trigger across
+two projects, its failure rows (the contract alerting reads), recovery, and the runtime's start and stop.
+
+The handlers write through web-api's MCP write tools (triage_finding, add_transform, create_finding), here a stand-in
+(runner_support.FakeWrites) that keeps each call's arguments: what is checked is that the arguments carry what the old
+direct writes stored. That those arguments become the same rows is web-api's side
+(web_api/tests/mcp/test_mcp_integration_agent_runs.py, "the built-in handlers' calls"). The failure handler's
+not_triaged row is still a direct write, checked as a row."""
 
 import asyncio
 import re
@@ -19,21 +25,20 @@ from agents.runner import Runner
 from agents.runtime import build_runtime
 from agents.worker import RunOutcome, Worker
 from pg_support import (
+    DSN,
     PROJECT_A,
     PROJECT_B,
     PROJECT_NAMES,
-    SERVICE_DSN,
     add_account,
     add_finding,
     close_project,
     connect,
     needs_postgres,
+    owner,
     settings,
-    setup,
-    sql,
 )
-from pydantic_ai.exceptions import ModelHTTPError
-from runner_support import FakeKeys, Model, claimed
+from pydantic_ai.exceptions import ModelHTTPError, UsageLimitExceeded
+from runner_support import FakeKeys, FakeWrites, Model, claimed
 
 pytestmark = [needs_postgres, pytest.mark.asyncio]
 
@@ -76,6 +81,12 @@ def storage():
     return FakeStorage()
 
 
+@pytest.fixture(autouse=True)
+def writes(monkeypatch):
+    """The handlers' MCP write tools (runner_support.FakeWrites), for every run of this module."""
+    return FakeWrites().install(monkeypatch)
+
+
 @pytest.fixture
 def text(monkeypatch):
     """The file text the builders read (task_io.read_text_content)."""
@@ -92,7 +103,7 @@ def text(monkeypatch):
 
 def runner_for(model: Model, storage: Any = None, **cfg) -> Runner:
     s = settings(**cfg)
-    ctx = HookContext(connect=connect, conninfo=SERVICE_DSN or "", storage=storage or FakeStorage(), settings=s)
+    ctx = HookContext(connect=connect, conninfo=DSN or "", storage=storage or FakeStorage(), settings=s)
     return Runner(connect, s, FakeKeys(), ctx, model_factory=model.factory)
 
 
@@ -150,26 +161,39 @@ async def test_seeding_writes_them_once_and_keeps_an_edited_one(world):
 # --- finding-validator ---
 
 
-async def test_the_validator_writes_todays_triage_row(world):
+def handler_calls(outcome) -> list[tuple[str, str | None]]:
+    """(tool, status) of each handler call the run recorded."""
+    return [(c["tool"], c.get("status")) for c in outcome.tool_calls if c.get("by") == "handler"]
+
+
+async def test_the_validator_writes_todays_triage_row(world, writes):
     account = await triage_account(world.conn)
     model = Model(lambda n, info: {**TRIAGE, "true_positive_context": "Grants S3 access."})
     outcome = await runner_for(model).execute(triage_run(validator(), account, world.finding_a))
     assert outcome.status == runs.SUCCEEDED, outcome.error
-    assert await triage_rows(world.conn, world.finding_a) == [
+    # The row's columns as the old direct write had them; web-api adds username (the run's principal), automated and
+    # the action's id
+    assert writes.of("triage_finding") == [
         {
-            "username": "agents-test-triager",  # the service account (triage-agent in the seed)
+            "finding_ids": [world.finding_a],
             "value": "true_positive",
             "explanation": "A live AWS key.",
             "confidence": 0.9,
             "true_positive_context": "Grants S3 access.",
-            "automated": True,
-            "action_id": None,
         }
     ]
-    cur = await world.conn.execute(
-        "SELECT triage_id IS NOT NULL FROM findings WHERE finding_id = %s", (world.finding_a,)
-    )
-    assert (await cur.fetchone())[0]  # the trigger keeps findings.triage_id current
+    assert writes.runs[0].principal_user_id == account  # the token's: the service account (triage-agent in the seed)
+    assert writes.checked == 1  # asked before the model call
+    assert handler_calls(outcome) == [("triage_finding", "executed")]
+    assert outcome.tool_calls[-1] == {
+        "handler": "triage",
+        "finding_id": world.finding_a,
+        "value": "true_positive",
+        "reason": "model",
+        "status": "executed",
+        "action_id": 101,
+    }
+    assert await triage_rows(world.conn, world.finding_a) == []  # nothing written directly
     prompt = model.prompts()[0]
     assert "Please triage the following security finding:" in prompt
     assert re.search(r"\*\*File Path:\*\* <untrusted-data-\w+>\n/a/secret.txt\n", prompt)
@@ -177,83 +201,95 @@ async def test_the_validator_writes_todays_triage_row(world):
 
 
 @pytest.mark.parametrize(
-    ("answer", "context"),
+    "answer",
     [
-        ({"decision": "false_positive", "explanation": "Test data.", "true_positive_context": "ignored"}, ""),
-        ({"decision": "needs_review", "explanation": "Unclear."}, ""),
-        ({"decision": "true_positive", "explanation": "Real."}, None),
+        {"decision": "false_positive", "explanation": "Test data.", "true_positive_context": "ignored"},
+        {"decision": "needs_review", "explanation": "Unclear."},
+        {"decision": "true_positive", "explanation": "Real."},
     ],
 )
-async def test_the_true_positive_context_is_kept_only_for_a_true_positive(world, answer, context):
-    """As before: "" for other decisions. A true positive without context used to fail; it is now kept without."""
+async def test_the_true_positive_context_is_kept_only_for_a_true_positive(world, writes, answer):
+    """A true positive without context used to fail; it is now kept without. Other decisions had "" as their context;
+    triage_finding takes context with true_positive only, so they have none (NULL)."""
     account = await triage_account(world.conn)
     outcome = await runner_for(Model(lambda n, info: answer)).execute(triage_run(validator(), account, world.finding_a))
     assert outcome.status == runs.SUCCEEDED
-    [row] = await triage_rows(world.conn, world.finding_a)
-    assert (row["value"], row["confidence"], row["true_positive_context"]) == (answer["decision"], 1.0, context)
+    [arguments] = writes.of("triage_finding")
+    assert (arguments["value"], arguments["confidence"]) == (answer["decision"], 1.0)
+    assert "true_positive_context" not in arguments
 
 
-async def test_a_person_started_triage_is_recorded_under_that_person(world):
+async def test_a_person_started_triage_is_recorded_under_that_person(world, writes):
     run = triage_run(validator(), world.alice, world.finding_a, started_by="agents-test-alice")
     await runner_for(Model(lambda n, info: TRIAGE)).execute(run)
-    [row] = await triage_rows(world.conn, world.finding_a)
-    assert row["username"] == "agents-test-alice"
+    assert len(writes.of("triage_finding")) == 1
+    assert writes.runs[0].principal_user_id == world.alice  # the token's user: web-api records their username
 
 
-async def test_a_long_explanation_is_cut_to_the_columns_length(world):
+async def test_a_long_explanation_is_cut_to_the_columns_length(world, writes):
     account = await triage_account(world.conn)
     long = {**TRIAGE, "explanation": "x" * 6000}
     assert (
         await runner_for(Model(lambda n, info: long)).execute(triage_run(validator(), account, world.finding_a))
     ).status == runs.SUCCEEDED
-    [row] = await triage_rows(world.conn, world.finding_a)
-    assert len(row["explanation"]) <= 5000
+    [arguments] = writes.of("triage_finding")
+    assert len(arguments["explanation"]) == 5000
 
 
-async def test_a_finding_without_a_summary_is_not_triaged_without_a_model_call(world):
+async def test_a_blank_explanation_is_recorded_as_none_given(world, writes):
+    """triage_finding needs an explanation; the old direct write took a blank one."""
+    account = await triage_account(world.conn)
+    blank = {**TRIAGE, "explanation": "  "}
+    await runner_for(Model(lambda n, info: blank)).execute(triage_run(validator(), account, world.finding_a))
+    assert writes.of("triage_finding")[0]["explanation"] == builtin.NO_EXPLANATION
+
+
+async def test_a_finding_without_a_summary_is_not_triaged_without_a_model_call(world, writes):
     account = await triage_account(world.conn)
     bare = await add_finding(world.conn, world.file_a, summary=None)
     model = Model(lambda n, info: TRIAGE)
     outcome = await runner_for(model).execute(triage_run(validator(), account, bare))
     assert (outcome.status, model.calls) == (runs.SKIPPED, 0)
-    assert outcome.tool_calls[0]["value"] == "not_triaged"
-    [row] = await triage_rows(world.conn, bare)
-    assert (row["value"], row["explanation"], row["confidence"], row["true_positive_context"]) == (
-        "not_triaged",
-        "No summary available",
-        0.0,
-        None,
-    )
+    assert writes.of("triage_finding") == [
+        {"finding_ids": [bare], "value": "not_triaged", "explanation": "No summary available", "confidence": 0.0}
+    ]
+    assert handler_calls(outcome) == [("triage_finding", "executed")]
+    assert outcome.tool_calls[-1]["value"] == "not_triaged"
 
 
-@setup
 async def add_triage(conn, finding_id: int, value: str, *, automated=True, action_agent: str | None | bool = False):
     action_id = None
     if action_agent is not False:
-        cur = await conn.execute(
+        cur = await owner(conn).execute(
             "INSERT INTO mcp_actions (tool_name, arguments, summary, user_id, username, principal_kind, "
             "credential_kind, project_id, policy, status, agent_name) VALUES ('triage_finding', '{}', 's', %s, 'u', "
             "'user', 'api', %s, 'auto', 'executed', %s) RETURNING id",
             (uuid4(), PROJECT_A, action_agent),
         )
         action_id = (await cur.fetchone())[0]
-    await conn.execute(
+    await owner(conn).execute(
         "INSERT INTO findings_triage_history (finding_id, username, value, explanation, automated, action_id) "
         "VALUES (%s, 'agents-test-earlier', %s, 'e', %s, %s)",
         (finding_id, value, automated, action_id),
     )
 
 
-async def test_the_files_consensus_decides_without_a_model_call(world):
+async def test_the_files_consensus_decides_without_a_model_call(world, writes):
     account = await triage_account(world.conn)
     for _ in range(3):
         await add_triage(world.conn, await add_finding(world.conn, world.file_a), "false_positive")
     model = Model(lambda n, info: TRIAGE)
     outcome = await runner_for(model).execute(triage_run(validator(), account, world.finding_a))
     assert (outcome.status, model.calls) == (runs.SKIPPED, 0)
-    [row] = await triage_rows(world.conn, world.finding_a)
-    assert (row["value"], row["confidence"]) == ("false_positive", 1.0)
-    assert row["explanation"] == "Determined by existing false positive consensus for this file (3 findings)"
+    assert writes.of("triage_finding") == [
+        {
+            "finding_ids": [world.finding_a],
+            "value": "false_positive",
+            "explanation": "Determined by existing false positive consensus for this file (3 findings)",
+            "confidence": 1.0,
+        }
+    ]
+    assert handler_calls(outcome) == [("triage_finding", "executed")]
 
 
 @pytest.mark.parametrize(
@@ -284,7 +320,7 @@ async def test_an_agents_mcp_triage_counts_toward_consensus(world):
     assert (outcome.status, model.calls) == (runs.SKIPPED, 0)
 
 
-async def test_consensus_reads_each_findings_latest_triage(world):
+async def test_consensus_reads_each_findings_latest_triage(world, writes):
     """Newest by time, then by id: deterministic."""
     account = await triage_account(world.conn)
     for _ in range(3):
@@ -293,8 +329,7 @@ async def test_consensus_reads_each_findings_latest_triage(world):
         await add_triage(world.conn, other, "false_positive")  # same timestamp is possible: the later id wins
     outcome = await runner_for(Model(lambda n, info: TRIAGE)).execute(triage_run(validator(), account, world.finding_a))
     assert outcome.status == runs.SKIPPED
-    [row] = await triage_rows(world.conn, world.finding_a)
-    assert row["value"] == "false_positive"
+    assert writes.of("triage_finding")[0]["value"] == "false_positive"
 
 
 async def queue_triage(conn, defn, account, finding_id, project_id=PROJECT_A):
@@ -343,6 +378,7 @@ async def test_a_triage_that_fails_for_good_writes_not_triaged_so_alerting_is_no
     [row] = await triage_rows(world.conn, world.finding_a)
     assert (row["value"], row["confidence"], row["username"]) == ("not_triaged", 0.0, "agents-test-triager")
     assert row["explanation"].startswith("Validation error: ")
+    assert row["action_id"] is None  # written directly: the run had ended, and web-api takes no token of it
 
 
 async def test_a_transient_failure_with_an_attempt_left_writes_nothing_yet(world):
@@ -360,7 +396,7 @@ async def test_a_transient_failure_with_an_attempt_left_writes_nothing_yet(world
     assert await triage_rows(world.conn, world.finding_a) == []
 
 
-async def test_a_refused_triage_writes_nothing(world):
+async def test_a_refused_triage_writes_nothing(world, writes):
     """The account lost the finding's project: it may not touch the finding at all."""
     account = await triage_account(world.conn, projects=(PROJECT_B,))
     defn = validator()
@@ -370,10 +406,10 @@ async def test_a_refused_triage_writes_nothing(world):
     await run_through_worker(runner_for(model))
     cur = await world.conn.execute("SELECT status, error_kind FROM agent_runs WHERE id = %s", (run_id,))
     assert tuple(await cur.fetchone()) == ("failed", "internal")
-    assert model.calls == 0 and await triage_rows(world.conn, world.finding_a) == []
+    assert model.calls == 0 and await triage_rows(world.conn, world.finding_a) == [] and writes.calls == []
 
 
-async def test_a_queued_triage_lands_its_row_in_the_findings_project(world):
+async def test_a_queued_triage_writes_in_the_findings_project(world, writes):
     account = await triage_account(world.conn)
     defn = validator()
     await store_builtin(world.conn, defn)
@@ -381,12 +417,43 @@ async def test_a_queued_triage_lands_its_row_in_the_findings_project(world):
     await run_through_worker(runner_for(Model(lambda n, info: TRIAGE)))
     cur = await world.conn.execute("SELECT status, error FROM agent_runs WHERE id = %s", (run_id,))
     assert tuple(await cur.fetchone()) == ("succeeded", None)
-    cur = await world.conn.execute(
-        "SELECT finding_id, project_id, value, username FROM findings_triage_history WHERE automated"
-    )
-    assert [tuple(r) for r in await cur.fetchall()] == [
-        (world.finding_b, PROJECT_B, "true_positive", "agents-test-triager")
+    assert [a["finding_ids"] for a in writes.of("triage_finding")] == [[world.finding_b]]
+    # The run's token is limited to the run's project (toolsets.mint_run_token), where web-api writes the entry
+    assert (writes.runs[0].project_id, writes.runs[0].principal_user_id) == (PROJECT_B, account)
+    cur = await world.conn.execute("SELECT tool_calls FROM agent_runs WHERE id = %s", (run_id,))
+    [calls] = await cur.fetchone()
+    assert [(c["tool"], c["by"], c["status"]) for c in calls if c.get("by")] == [
+        ("triage_finding", "handler", "executed")
     ]
+
+
+async def test_a_triage_sent_for_approval_is_a_success(world, monkeypatch):
+    """A definition whose triage_finding policy is `approve`: the write waits for a person, and the run succeeded."""
+    pending = FakeWrites(pending=True).install(monkeypatch)
+    account = await triage_account(world.conn)
+    outcome = await runner_for(Model(lambda n, info: TRIAGE)).execute(triage_run(validator(), account, world.finding_a))
+    assert outcome.status == runs.SUCCEEDED
+    assert handler_calls(outcome) == [("triage_finding", "pending_approval")]
+    assert outcome.tool_calls[-1]["status"] == "pending_approval"
+    assert len(pending.of("triage_finding")) == 1
+
+
+async def test_a_full_approval_queue_ends_the_run_as_a_limit(world, monkeypatch):
+    FakeWrites(fail=UsageLimitExceeded("triage_finding: The approval queue is full")).install(monkeypatch)
+    account = await triage_account(world.conn)
+    outcome = await runner_for(Model(lambda n, info: TRIAGE)).execute(triage_run(validator(), account, world.finding_a))
+    assert (outcome.status, outcome.error_kind) == (runs.FAILED, limits.LIMIT)
+    assert "approval queue is full" in outcome.error
+
+
+async def test_a_refused_token_ends_the_run_as_tool(world, monkeypatch):
+    from agents.toolsets import ToolsRefused  # noqa: PLC0415
+
+    FakeWrites(fail=ToolsRefused("refused (403 assistants_switched_off)")).install(monkeypatch)
+    account = await triage_account(world.conn)
+    outcome = await runner_for(Model(lambda n, info: TRIAGE)).execute(triage_run(validator(), account, world.finding_a))
+    assert (outcome.status, outcome.error_kind) == (runs.FAILED, limits.TOOL)
+    assert "assistants_switched_off" in outcome.error
 
 
 async def test_a_triage_queued_before_its_project_closed_is_refused_and_triages_nothing(world):
@@ -459,32 +526,56 @@ async def test_the_trigger_skips_a_finding_with_any_triage_history_and_excluded_
 # --- text-summarizer ---
 
 
-async def test_the_summarizer_writes_todays_transform_and_replaces_its_earlier_one(world, text, storage):
+SUMMARY_ARGUMENTS = {
+    "type": "text_summary",
+    "title": "Text Summary",
+    "file_name": "text_summary.md",
+    "variant": None,
+    "display": "markdown",
+}
+
+
+async def test_the_summarizer_writes_todays_transform(world, text, storage, writes):
+    """The transform's type, title, file name and text as before; web-api stores it under
+    agent:text-summarizer:text_summary, so the agent's next summary of the file replaces it."""
     defn = SEEDS["text-summarizer"]
     run = claimed(defn, principal_user_id=world.alice, project_id=PROJECT_A, object_id=world.file_a)
     model = Model(lambda n, info: {"summary": "# Summary one"})
-    assert (await runner_for(model, storage).execute(run)).status == runs.SUCCEEDED
+    outcome = await runner_for(model, storage).execute(run)
+    assert outcome.status == runs.SUCCEEDED
     assert model.prompts()[0].startswith("Please summarize this text:\n\n")
-    [(kind, first, metadata, module)] = await transforms(world.conn, world.file_a)
-    assert (kind, module) == ("text_summary", "agents:text-summarizer:text_summary")
-    assert metadata == {
-        "file_name": "text_summary.md",
-        "display_type_in_dashboard": "markdown",
-        "display_title": "Text Summary",
-        "default_display": True,
+    assert writes.of("add_transform") == [
+        {"object_id": str(world.file_a), **SUMMARY_ARGUMENTS, "text": "# Summary one"}
+    ]
+    assert writes.runs[0].principal_user_id == world.alice  # as the person who started it
+    assert storage.objects == {}  # nothing stored directly
+    assert await transforms(world.conn, world.file_a) == []
+    assert handler_calls(outcome) == [("add_transform", "executed")]
+    summary = next(c for c in outcome.tool_calls if c.get("by"))
+    assert summary["arguments"]["text"] == f"<{len('# Summary one')} characters>"  # the text itself is not recorded
+    assert outcome.tool_calls[-1] == {
+        "handler": "transform",
+        "transform_type": "text_summary",
+        "object_id": str(world.file_a),
+        "status": "executed",
+        "action_id": 101,
+        "transform_id": 101,
     }
-    assert storage.objects[first] == b"# Summary one"
-    assert storage.projects[first] == PROJECT_A  # stored in the run's project
-    cur = await world.conn.execute("SELECT project_id FROM transforms WHERE object_id = %s", (world.file_a,))
-    assert await cur.fetchone() == (PROJECT_A,)
-
-    await runner_for(Model(lambda n, info: {"summary": "# Summary two"}), storage).execute(run)
-    [(_, second, _, _)] = await transforms(world.conn, world.file_a)  # one, not two
-    assert storage.objects[second] == b"# Summary two" and storage.deleted == [first]
-    assert storage.projects[second] == PROJECT_A and storage.deleted_in == [PROJECT_A]
 
 
-async def test_a_run_in_another_project_stores_its_transform_there_and_is_told_that_projects_name(world, text, storage):
+async def test_a_summary_over_the_inline_limit_is_uploaded(world, text, storage, writes):
+    defn = SEEDS["text-summarizer"]
+    run = claimed(defn, principal_user_id=world.alice, project_id=PROJECT_A, object_id=world.file_a)
+    long = "y" * 150
+    runner = runner_for(Model(lambda n, info: {"summary": long}), storage, mcp_inline_text_chars=100)
+    assert (await runner.execute(run)).status == runs.SUCCEEDED
+    assert writes.of("add_transform") == [{"object_id": str(world.file_a), **SUMMARY_ARGUMENTS, "upload": True}]
+    assert writes.uploads == [long.encode()]
+
+
+async def test_a_run_in_another_project_writes_its_transform_there_and_is_told_that_projects_name(
+    world, text, storage, writes
+):
     defn = SEEDS["text-summarizer"].model_copy(update={"prompt_template": "Summarize for {project}:\n\n{content}"})
     await store_builtin(world.conn, defn)
     created = await runs.create_run(
@@ -503,11 +594,11 @@ async def test_a_run_in_another_project_stores_its_transform_there_and_is_told_t
     cur = await world.conn.execute("SELECT status, error FROM agent_runs WHERE id = %s", (created.run_id,))
     assert tuple(await cur.fetchone()) == ("succeeded", None)
     assert model.prompts()[0].startswith(f"Summarize for {PROJECT_NAMES[PROJECT_B]}:")  # the name, not the id
-    [(_, oid, _, _)] = await transforms(world.conn, world.file_b)
-    assert storage.projects == {oid: PROJECT_B} and await transforms(world.conn, world.file_a) == []
+    assert [a["object_id"] for a in writes.of("add_transform")] == [str(world.file_b)]
+    assert writes.runs[0].project_id == PROJECT_B  # the token is limited to it
 
 
-async def test_a_long_text_is_summarized_piece_by_piece_then_combined(world, text, storage):
+async def test_a_long_text_is_summarized_piece_by_piece_then_combined(world, text, storage, writes):
     text["text"] = "word " * 500
     defn = SEEDS["text-summarizer"].model_copy(update={"chunking": Chunking(mode="map_reduce", chunk_chars=1000)})
     model = Model(lambda n, info: {"summary": f"part {n}"})
@@ -515,18 +606,17 @@ async def test_a_long_text_is_summarized_piece_by_piece_then_combined(world, tex
         claimed(defn, principal_user_id=world.alice, project_id=PROJECT_A, object_id=world.file_a)
     )
     assert outcome.status == runs.SUCCEEDED and model.calls == 4  # three pieces and the combine call
-    [(_, oid, _, _)] = await transforms(world.conn, world.file_a)
-    assert storage.objects[oid] == b"part 4"
+    assert [a["text"] for a in writes.of("add_transform")] == ["part 4"]
 
 
 @pytest.mark.parametrize("agent", ["text-summarizer", "translator", "credential-analyzer"])
-async def test_a_file_without_text_is_skipped_without_a_call(world, text, storage, agent):
+async def test_a_file_without_text_is_skipped_without_a_call(world, text, storage, writes, agent):
     text["text"] = ""
     model = Model()
     outcome = await runner_for(model, storage).execute(
         claimed(SEEDS[agent], principal_user_id=world.alice, project_id=PROJECT_A, object_id=world.file_a)
     )
-    assert (outcome.status, model.calls, await transforms(world.conn, world.file_a)) == (runs.SKIPPED, 0, [])
+    assert (outcome.status, model.calls, writes.calls) == (runs.SKIPPED, 0, [])
 
 
 @pytest.mark.parametrize("agent", ["text-summarizer", "translator", "credential-analyzer"])
@@ -540,7 +630,7 @@ async def test_storage_down_is_transient_not_no_text(world, text, storage, agent
 
 
 @pytest.mark.parametrize("agent", ["text-summarizer", "translator", "credential-analyzer", "report-synthesizer"])
-async def test_a_model_that_is_unavailable_or_answers_malformed_writes_nothing(world, text, storage, agent):
+async def test_a_model_that_is_unavailable_or_answers_malformed_writes_nothing(world, text, storage, writes, agent):
     def unavailable(n, info):
         raise ModelHTTPError(503, "default")
 
@@ -555,13 +645,15 @@ async def test_a_model_that_is_unavailable_or_answers_malformed_writes_nothing(w
             claimed(SEEDS[agent], principal_user_id=world.alice, input=run_input, **fields)
         )
         assert (outcome.status, outcome.error_kind) == (runs.FAILED, kind)
-    assert await transforms(world.conn, world.file_a) == [] and storage.objects == {}
+    assert writes.calls == [] and storage.objects == {}
 
 
 # --- translator ---
 
 
-async def test_the_translator_writes_one_transform_per_language(world, text, storage):
+async def test_the_translator_writes_one_transform_per_language(world, text, storage, writes):
+    """Its language is the variant: web-api stores each under agent:translator:text_translation:<language>, so a
+    second German translation replaces the first and not the Portuguese one."""
     defn = SEEDS["translator"]
 
     def run(language):
@@ -577,106 +669,126 @@ async def test_the_translator_writes_one_transform_per_language(world, text, sto
     for language in ("German", "Brazilian Portuguese", "German"):
         assert (await runner_for(model, storage).execute(run(language))).status == runs.SUCCEEDED
     assert model.prompts()[0].startswith("Please translate this text to German. If the document contains multiple")
-    rows = await transforms(world.conn, world.file_a)
-    by_module = {module: (kind, metadata, storage.objects[oid]) for kind, oid, metadata, module in rows}
-    assert by_module == {
-        "agents:translator:text_translation:german": (
-            "text_translation",
-            {
-                "file_name": "translation_german.md",
-                "display_type_in_dashboard": "markdown",
-                "display_title": "Translation (German)",
-                "default_display": True,
-            },
-            b"text 3",  # the second German translation replaced the first
-        ),
-        "agents:translator:text_translation:brazilian_portuguese": (
-            "text_translation",
-            {
-                "file_name": "translation_brazilian_portuguese.md",
-                "display_type_in_dashboard": "markdown",
-                "display_title": "Translation (Brazilian Portuguese)",
-                "default_display": True,
-            },
-            b"text 2",
-        ),
-    }
+
+    def arguments(language: str, slug: str, n: int) -> dict:
+        return {
+            "object_id": str(world.file_a),
+            "type": "text_translation",
+            "title": f"Translation ({language})",
+            "file_name": f"translation_{slug}.md",
+            "variant": slug,
+            "display": "markdown",
+            "text": f"text {n}",
+        }
+
+    assert writes.of("add_transform") == [
+        arguments("German", "german", 1),
+        arguments("Brazilian Portuguese", "brazilian_portuguese", 2),
+        arguments("German", "german", 3),
+    ]
 
 
-async def test_a_long_text_is_translated_piece_by_piece_in_order(world, text, storage):
+async def test_a_language_outside_the_file_name_rule_gets_a_slug_name(world, text, storage, writes):
+    run = claimed(
+        SEEDS["translator"],
+        principal_user_id=world.alice,
+        project_id=PROJECT_A,
+        object_id=world.file_a,
+        input={"target_language": "Português"},
+    )
+    await runner_for(Model(lambda n, info: {"translated_text": "t"}), storage).execute(run)
+    [arguments] = writes.of("add_transform")
+    assert (arguments["title"], arguments["file_name"], arguments["variant"]) == (
+        "Translation (Português)",
+        "translation_portugu_s.md",
+        "portugu_s",
+    )
+
+
+async def test_a_long_text_is_translated_piece_by_piece_in_order(world, text, storage, writes):
     text["text"] = "word " * 500
     defn = SEEDS["translator"].model_copy(update={"chunking": Chunking(mode="map", chunk_chars=1000)})
     model = Model(lambda n, info: {"translated_text": f"[{n}]"})
     await runner_for(model, storage).execute(
         claimed(defn, principal_user_id=world.alice, project_id=PROJECT_A, object_id=world.file_a)
     )
-    [(_, oid, metadata, _)] = await transforms(world.conn, world.file_a)
-    assert model.calls == 3 and storage.objects[oid].decode().split() == ["[1]", "[2]", "[3]"]
-    assert metadata["display_title"] == "Translation (English)"  # the default language
+    [arguments] = writes.of("add_transform")
+    assert model.calls == 3 and arguments["text"].split() == ["[1]", "[2]", "[3]"]
+    assert arguments["title"] == "Translation (English)"  # the default language
 
 
 # --- credential-analyzer ---
 
 
-async def llm_findings(conn, object_id):
-    cur = await conn.execute(
-        "SELECT category, finding_name, origin_type, origin_name, severity, raw_data, data FROM findings "
-        "WHERE object_id = %s AND finding_name = 'llm_extracted_credentials'",
-        (object_id,),
-    )
-    return await cur.fetchall()
+CREDENTIALS_TRANSFORM = {
+    "type": "llm_extracted_credentials",
+    "title": "LLM-Extracted Credentials",
+    "file_name": "extracted_credentials.md",
+    "display": "markdown",
+}
 
 
-async def test_the_credential_analyzer_writes_todays_transform_and_finding(world, text, storage):
+async def test_the_credential_analyzer_writes_todays_transform_and_finding(world, text, storage, writes):
+    """The transform, then the finding with the old row's category, name, severity, raw data and summary; web-api
+    records it with origin_type ai_agent and origin_name agent:credential-analyzer (it was credential_analyzer), and
+    alerted_at set, as the old insert did."""
     found = {"credentials": [{"credential": "hunter2", "context": "password=hunter2"}]}
     model = Model(lambda n, info: found)
     run = claimed(
         SEEDS["credential-analyzer"], principal_user_id=world.alice, project_id=PROJECT_A, object_id=world.file_a
     )
-    try:
-        assert (await runner_for(model, storage).execute(run)).status == runs.SUCCEEDED
-        assert model.prompts()[0].startswith("Document:\n\n")
-        [(kind, oid, metadata, module)] = await transforms(world.conn, world.file_a)
-        assert (kind, module) == ("llm_extracted_credentials", "agents:credential-analyzer:llm_extracted_credentials")
-        assert metadata["file_name"] == "extracted_credentials.md"
-        assert metadata["display_title"] == "LLM-Extracted Credentials"
-        report = storage.objects[oid].decode()
-        assert report == builtin.credentials_to_markdown(
-            [builtin.CredentialWithContext(credential="hunter2", context="password=hunter2")]
-        )
-        assert storage.projects == {oid: PROJECT_A}
-        [finding] = await llm_findings(world.conn, world.file_a)
-        cur = await world.conn.execute(
-            "SELECT project_id FROM findings WHERE object_id = %s AND finding_name = 'llm_extracted_credentials'",
-            (world.file_a,),
-        )
-        assert await cur.fetchone() == (PROJECT_A,)  # the finding is the run's project's
-        assert finding[:5] == ("credential", "llm_extracted_credentials", "ai_agent", "credential_analyzer", 8)
-        assert finding[5] == found
-        assert finding[6] == [{"type": "finding_summary", "object_id": None, "metadata": {"summary": report}}]
-        # Already claimed for alerting: a re-enrichment of the file must not alert it again (its triage alerts it)
-        cur = await world.conn.execute(
-            "SELECT alerted_at IS NOT NULL FROM findings WHERE object_id = %s AND finding_name = 'llm_extracted_credentials'",
-            (world.file_a,),
-        )
-        assert await cur.fetchone() == (True,)
-
-        # Again: the transform is replaced, and the same finding is not added twice
-        await runner_for(model, storage).execute(run)
-        assert len(await transforms(world.conn, world.file_a)) == 1
-        assert len(await llm_findings(world.conn, world.file_a)) == 1
-    finally:
-        await sql(world.conn, "DELETE FROM findings WHERE origin_name = 'credential_analyzer'")
+    outcome = await runner_for(model, storage).execute(run)
+    assert outcome.status == runs.SUCCEEDED
+    assert model.prompts()[0].startswith("Document:\n\n")
+    report = builtin.credentials_to_markdown(
+        [builtin.CredentialWithContext(credential="hunter2", context="password=hunter2")]
+    )
+    assert writes.calls == [
+        ("add_transform", {"object_id": str(world.file_a), **CREDENTIALS_TRANSFORM, "text": report}),
+        (
+            "create_finding",
+            {
+                "object_id": str(world.file_a),
+                "finding_name": "llm_extracted_credentials",
+                "category": "credential",
+                "severity": 8,
+                "summary": report,
+                "details": found,
+            },
+        ),
+    ]
+    assert handler_calls(outcome) == [("add_transform", "executed"), ("create_finding", "executed")]
+    assert outcome.tool_calls[-1]["finding"] == {"status": "executed", "action_id": 102, "finding_id": 102}
+    assert outcome.tool_calls[-1]["credentials_found"] == 1
+    assert storage.objects == {}  # nothing stored directly
 
 
-async def test_no_credentials_writes_the_report_and_no_finding(world, text, storage):
+async def test_no_credentials_writes_the_report_and_no_finding(world, text, storage, writes):
     run = claimed(
         SEEDS["credential-analyzer"], principal_user_id=world.alice, project_id=PROJECT_A, object_id=world.file_a
     )
     await runner_for(Model(lambda n, info: {"credentials": []}), storage).execute(run)
-    [(_, oid, _, _)] = await transforms(world.conn, world.file_a)
-    assert b"No credentials found" in storage.objects[oid]
-    assert await llm_findings(world.conn, world.file_a) == []
+    [arguments] = writes.of("add_transform")
+    assert "No credentials found" in arguments["text"]
+    assert writes.of("create_finding") == []
+
+
+async def test_a_finding_that_fails_after_its_transform_ends_the_run_as_tool_and_is_not_retried(
+    world, text, storage, monkeypatch
+):
+    """The transform was written: a retry would write it again, so the run ends (`tool`)."""
+    from agents.limits import ToolFailed  # noqa: PLC0415
+
+    failing = FakeWrites(fail=ToolFailed("create_finding refused the handler's call"), fail_on="create_finding")
+    failing.install(monkeypatch)
+    run = claimed(
+        SEEDS["credential-analyzer"], principal_user_id=world.alice, project_id=PROJECT_A, object_id=world.file_a
+    )
+    found = {"credentials": [{"credential": "hunter2", "context": "c"}]}
+    outcome = await runner_for(Model(lambda n, info: found), storage).execute(run)
+    assert (outcome.status, outcome.error_kind) == (runs.FAILED, limits.TOOL)
+    assert [tool for tool, _ in failing.calls] == ["add_transform", "create_finding"]
+    assert handler_calls(outcome) == [("add_transform", "executed"), ("create_finding", None)]
 
 
 # --- report-synthesizer ---
@@ -730,11 +842,11 @@ async def test_a_report_without_data_fails_without_a_call(world):
 # --- the runtime: start, stop, health ---
 
 
-async def test_the_runtime_seeds_starts_runs_and_stops(world, text, storage):
+async def test_the_runtime_seeds_starts_runs_and_stops(world, text, storage, writes):
     model = Model(lambda n, info: {"summary": "s"})
     rt = build_runtime(
         settings(),
-        SERVICE_DSN or "",
+        DSN or "",
         storage,
         FakeKeys(),
         enforce_budget=False,
@@ -769,6 +881,7 @@ async def test_the_runtime_seeds_starts_runs_and_stops(world, text, storage):
             pytest.fail("the run did not finish")
     finally:
         await rt.stop(1)
+    assert len(writes.of("add_transform")) == 1
     assert not rt.worker.running and not rt.dispatcher.running
     healthy, error = await rt.health()
     assert not healthy and "not running" in error

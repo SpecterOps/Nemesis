@@ -11,6 +11,7 @@ from typing import Any
 
 import structlog
 from agents import definitions
+from agents.chat_turn import Chat
 from agents.dispatcher import Dispatcher
 from agents.hooks import HookContext
 from agents.runner import ModelFactory, ModelKeys, Runner, default_model_factory
@@ -33,6 +34,7 @@ class Runtime:
     dispatcher: Dispatcher
     seeds: list[definitions.AgentDefinition] = field(default_factory=list)
     keys: ModelKeys | None = None  # the agents' LiteLLM keys (keys.AgentKeys), for each agent's spend
+    chat: Chat | None = None  # the chats: sessions and their turns (chat_turn.py)
     started: bool = False
 
     async def start(self) -> None:
@@ -56,6 +58,8 @@ class Runtime:
             return
         self.started = False
         await self.dispatcher.stop()
+        if self.chat is not None:
+            await self.chat.stop()  # turns in flight end; their leases lapse and recovery fails them
         await self.worker.stop(grace_seconds)
 
     async def health(self) -> tuple[bool, str | None]:
@@ -104,4 +108,5 @@ def build_runtime(
         dispatcher=dispatcher,
         seeds=definitions.load_seed_files() if seeds is None else seeds,
         keys=keys,
+        chat=Chat(connect, settings, keys, model_factory=model_factory, enforce_budget=enforce_budget),
     )

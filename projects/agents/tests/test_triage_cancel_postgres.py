@@ -20,9 +20,9 @@ from common.queues import ALERTING_PUBSUB, ALERTING_TRIAGE_CANCELLED_TOPIC
 from fastapi import Request
 from fastapi.testclient import TestClient
 from pg_support import (
+    DSN,
     PROJECT_A,
     PROJECT_B,
-    SERVICE_DSN,
     add_file,
     add_finding,
     add_user,
@@ -53,7 +53,7 @@ async def world(monkeypatch):
         findings = [await add_finding(conn, file_a), await add_finding(conn, file_a)]
         cfg = settings()
         monkeypatch.setattr(agents_main, "_connect", connect)
-        monkeypatch.setattr(agents_main, "get_postgres_connection_str", lambda: SERVICE_DSN)
+        monkeypatch.setattr(agents_main, "agents_connection_str", lambda: DSN)
         monkeypatch.setattr(
             agents_main, "runtime", SimpleNamespace(settings=cfg, seeds=seeds, dispatcher=Dispatcher(connect, cfg))
         )
@@ -148,7 +148,7 @@ async def test_a_caller_without_the_runs_permission_in_its_project_cancels_and_p
     world.publish.assert_not_awaited()
     cur = await world.conn.execute("SELECT status FROM agent_runs WHERE id = %s", (run_id,))
     assert (await cur.fetchone())[0] == "queued"
-    # With it there (and findings:View, without which the finding's run can't be seen), the hand-off happens
+    # With it there, the hand-off happens
     with as_carol(
         world, principal(world.carol, "carol", project_permissions={PROJECT_A: frozenset({TRIAGE, "findings:View"})})
     ) as client:

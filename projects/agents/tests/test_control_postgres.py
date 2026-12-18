@@ -19,9 +19,9 @@ from common.auth.tokens import TokenKind
 from fastapi import Request
 from fastapi.testclient import TestClient
 from pg_support import (
+    DSN,
     PROJECT_A,
     PROJECT_B,
-    SERVICE_DSN,
     add_file,
     add_finding,
     add_user,
@@ -99,7 +99,7 @@ async def world(monkeypatch):
         finding_a, finding_b = await add_finding(conn, file_a), await add_finding(conn, file_b)
         cfg = settings()
         monkeypatch.setattr(agents_main, "_connect", connect)
-        monkeypatch.setattr(agents_main, "get_postgres_connection_str", lambda: SERVICE_DSN)
+        monkeypatch.setattr(agents_main, "agents_connection_str", lambda: DSN)
         monkeypatch.setattr(
             agents_main,
             "runtime",
@@ -188,6 +188,8 @@ async def test_the_list_shows_every_definition_with_what_is_in_effect_its_status
         "paused_reason": None,
         "global_pause": None,
         "runnable": True,
+        "held_reason": None,
+        "held_waiting": None,
         "dispatch": None,
     }
     assert summarizer["runs"]["recent"]["failure_rate"] is None
@@ -272,6 +274,49 @@ async def test_a_new_definition_is_saved_as_ui_defined_by_its_editor_with_its_ef
     assert view["effective"]["write_policy"] == {"create_finding": "approve"}
     with as_caller(who(world.carol, "carol", *EDITOR)) as client:
         assert client.post("/agents/definitions", json=body).status_code == 409
+
+
+async def test_a_write_tool_needs_a_policy_and_an_edit_shows_the_policy_after_the_untrusted_read_rule(world):
+    tools = {"toolsets": [{"server": "nemesis", "tools": ["read_file", "create_finding", "tag_file"]}]}
+    with as_caller(who(world.carol, "carol", *EDITOR)) as client:
+        missing = client.post("/agents/definitions", json=ui_agent(**tools, write_policy={"tag_file": "auto"}))
+        assert missing.status_code == 422
+        assert missing.json()["problems"] == ["write tool 'create_finding' has no write_policy (auto, approve or deny)"]
+
+        body = ui_agent(**tools, write_policy={"create_finding": "auto", "tag_file": "auto"})
+        created = client.post("/agents/definitions", json=body)
+        assert created.status_code == 201, created.text
+        # read_file returns file content: create_finding waits for approval, tag_file (additive) stays auto
+        assert created.json()["effective"]["write_policy"] == {"create_finding": "approve", "tag_file": "auto"}
+        assert created.json()["effective"]["receives_untrusted_content"] is True
+
+        name = body["name"]
+        edited = client.put(f"/agents/definitions/{name}", json={**body, "allow_auto_after_untrusted_read": True})
+        assert edited.status_code == 200, edited.text
+        assert edited.json()["effective"]["write_policy"] == {"create_finding": "auto", "tag_file": "auto"}
+        assert edited.json()["definition"]["write_policy"] == {"create_finding": "auto", "tag_file": "auto"}
+
+
+async def test_an_output_handlers_write_tool_needs_a_policy_on_save(world):
+    """The transform handler writes with add_transform (common.agent_policy.HANDLER_TOOLS): a definition naming it with
+    no policy for add_transform is refused; with one, the effective policy carries it (it is no toolset: the model is
+    not offered it)."""
+    fields = {
+        "input_kind": "object_id",
+        "input_builder": "file_text",
+        "output_handler": "transform",
+        "prompt_template": "{content}",
+    }
+    with as_caller(who(world.carol, "carol", *EDITOR)) as client:
+        missing = client.post("/agents/definitions", json=ui_agent(**fields))
+        assert missing.status_code == 422
+        assert missing.json()["problems"] == [
+            "the transform output_handler writes with 'add_transform', which has no write_policy (auto, approve or deny)"
+        ]
+        created = client.post("/agents/definitions", json=ui_agent(**fields, write_policy={"add_transform": "auto"}))
+        assert created.status_code == 201, created.text
+        assert created.json()["definition"]["toolsets"] == []
+        assert created.json()["effective"]["write_policy"] == {"add_transform": "auto"}  # additive: stays auto
 
 
 async def test_an_invalid_definition_is_refused_with_every_problem(world):
@@ -790,6 +835,7 @@ async def test_who_sees_which_runs(world):
         bad_status = client.get("/agent-runs", params={"status": "nope"})
     assert detail.status_code == 200 and detail.json()["definition_snapshot"]["name"] == "text-summarizer"
     assert detail.json()["project_id"] == str(PROJECT_A)
+    assert isinstance(detail.json()["tool_calls"], list)  # the approval page lists them
     assert "definition_snapshot" not in listed and "output" not in listed and "input" not in listed
     assert hidden.status_code == 404 and bad_status.status_code == 422
     with as_caller(triager) as client:
@@ -908,3 +954,32 @@ async def test_rerun_needs_sight_and_is_refused_up_front_like_a_start(world):
         assert detail["rerun_waits"].endswith("is disabled")
         assert client.post(f"/agent-runs/{in_a}/rerun").status_code == 409
     assert await run_count(world.conn) == 2
+
+
+async def test_a_test_runs_cancel_follows_its_draft_and_it_offers_no_rerun(world):
+    """A test run's agent is the editor's draft it ran (its snapshot), not the stored definition of the same name."""
+    await store_definition(world.conn, definition("by-text", input_kind="text", prompt_template="{text}"))
+    with as_caller(who(world.alice, "alice", active_project_id=PROJECT_A)) as client:
+        run = await start(client, "by-text", text="hello")
+    # The draft needed RUN_TRIAGE; the stored definition of that name needs RUN_ANALYSIS
+    await world.conn.execute(
+        "UPDATE agent_runs SET trigger_type = 'test', "
+        "definition_snapshot = jsonb_set(definition_snapshot, '{run_permission}', to_jsonb(%s::text)) WHERE id = %s",
+        (TRIAGE.value, run),
+    )
+    # Holding only what the draft needs: offered the cancel (not a re-run), and it cancels
+    triager = who(world.alice, "alice", TRIAGE, Permission.FILES_VIEW)
+    with as_caller(triager) as client:
+        detail = client.get(f"/agent-runs/{run}")
+        rerun = client.post(f"/agent-runs/{run}/rerun")
+        assert detail.status_code == 200
+        assert (detail.json()["can_cancel"], detail.json()["can_rerun"], detail.json()["rerun_waits"]) == (
+            True,
+            False,
+            None,
+        )
+        assert rerun.status_code == 409
+        assert client.post(f"/agent-runs/{run}/cancel").status_code == 200
+    # Holding only what the stored definition needs: the run isn't theirs to see
+    with as_caller(who(world.alice, "alice", RUN, Permission.FILES_VIEW)) as client:
+        assert client.get(f"/agent-runs/{run}").status_code == 404

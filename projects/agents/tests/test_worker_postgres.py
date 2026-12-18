@@ -17,6 +17,7 @@ from pg_support import (
     connect,
     definition,
     needs_postgres,
+    owner,
     reset,
     settings,
     store_definition,
@@ -202,6 +203,81 @@ async def test_a_run_whose_agent_is_gone_is_not_claimed(conn):
     await queue(conn, defn)
     await conn.execute("DELETE FROM agent_definitions")
     assert await claim(worker()) == []
+
+
+# --- the approval queue (web-api's MCP_MAX_PENDING_ACTIONS) ---
+
+
+async def add_actions(conn, agent, n, *, status="pending", policy="approve", decided=False, expires="1 hour"):
+    """N writes of AGENT as web-api records them (as the owner)."""
+    for _ in range(n):
+        await owner(conn).execute(
+            "INSERT INTO mcp_actions (tool_name, arguments, summary, user_id, username, principal_kind, "
+            "credential_kind, project_id, policy, status, agent_name, decided_at, expires_at) "
+            "VALUES ('tag_file', '{}', 's', %s, 'u', 'service', 'delegated', %s, %s, %s, %s, "
+            "CASE WHEN %s THEN now() END, now() + %s::interval)",
+            (uuid4(), PROJECT_A, policy, status, agent, decided, expires),
+        )
+
+
+@pytest_asyncio.fixture
+async def no_actions(conn):
+    await owner(conn).execute("DELETE FROM mcp_actions WHERE agent_name LIKE 'hold-%'")
+    yield
+    await owner(conn).execute("DELETE FROM mcp_actions WHERE agent_name LIKE 'hold-%'")
+
+
+async def test_an_agent_at_the_approval_cap_keeps_its_runs_queued_while_others_dispatch_and_it_is_released_below_it(
+    conn, no_actions
+):
+    full = await store_definition(conn, definition("hold-full"))
+    other = await store_definition(conn, definition("hold-other"))
+    (full_run,) = await queue(conn, full)
+    (other_run,) = await queue(conn, other)
+    cap = 3
+    await add_actions(conn, "hold-full", cap - 1)
+    await add_actions(conn, "hold-other", cap - 1)
+    # one below the cap: both dispatch (this run goes back to the queue to be claimed again below)
+    below = await claim(worker(mcp_max_pending_actions=cap))
+    assert {r.agent_name for r in below} == {"hold-full", "hold-other"}
+    await conn.execute("UPDATE agent_runs SET status = 'queued', locked_by = NULL, locked_until = NULL, attempt = 0")
+    # at the cap, counting an upload waiting too: the agent's run stays queued (not failed, not skipped)
+    await add_actions(conn, "hold-full", 1, status="awaiting_upload", policy="auto")
+    claimed = await claim(worker(mcp_max_pending_actions=cap))
+    assert [r.agent_name for r in claimed] == ["hold-other"]
+    assert (await status(conn, full_run))[:2] == ("queued", 0)
+    assert (await status(conn, other_run))[0] == "running"
+    held = await limits.approval_queue_holds(conn, settings(mcp_max_pending_actions=cap))
+    assert held == {"hold-full": cap}
+    # the queue drops (a decision claims one, another expires): released
+    await owner(conn).execute(
+        "UPDATE mcp_actions SET decided_at = now() WHERE id = (SELECT min(id) FROM mcp_actions WHERE agent_name = 'hold-full')"
+    )
+    await owner(conn).execute(
+        "UPDATE mcp_actions SET expires_at = now() - interval '1 second' "
+        "WHERE id = (SELECT max(id) FROM mcp_actions WHERE agent_name = 'hold-full')"
+    )
+    assert await limits.approval_queue_holds(conn, settings(mcp_max_pending_actions=cap)) == {}
+    released = await claim(worker(mcp_max_pending_actions=cap))
+    assert [r.agent_name for r in released] == ["hold-full"]
+
+
+async def test_decided_executed_and_overdue_actions_do_not_count_toward_the_cap(conn, no_actions):
+    defn = await store_definition(conn, definition("hold-count"))
+    await queue(conn, defn)
+    await add_actions(conn, "hold-count", 1, decided=True)  # approved and running
+    await add_actions(conn, "hold-count", 1, status="executed", policy="auto")
+    await add_actions(conn, "hold-count", 1, expires="-1 hour")  # overdue
+    await add_actions(conn, "hold-count", 1, status="rejected")
+    assert await limits.approval_queue_holds(conn, settings(mcp_max_pending_actions=1)) == {}
+    assert len(await claim(worker(mcp_max_pending_actions=1))) == 1
+
+
+async def test_a_test_run_is_not_held_by_the_approval_queue(conn, no_actions):
+    defn = await store_definition(conn, definition("hold-test"))
+    await queue(conn, defn, trigger_type="test")
+    await add_actions(conn, "hold-test", 2)
+    assert len(await claim(worker(mcp_max_pending_actions=2))) == 1
 
 
 # --- attempts, crashes and leases ---
@@ -559,3 +635,90 @@ async def test_shutdown_lets_runs_finish_within_the_grace_period(conn):
     await asyncio.wait_for(started.wait(), 5)
     await w.stop(grace_seconds=5)
     assert (await status(conn, run_id))[0] == "succeeded"
+
+
+# --- test runs: an editor's draft, under its name ---
+
+
+async def queue_test_run(conn, defn, **fields):
+    """A test run of DEFN (the draft, unsaved unless the test stores it) as the test-runs route queues one."""
+    from agents.definitions import for_test_run  # noqa: PLC0415
+
+    [run_id] = await queue(
+        conn, for_test_run(defn), trigger_type=runs.TEST, max_attempts=1, priority=runs.PRIORITY_PERSON, **fields
+    )
+    return run_id
+
+
+async def test_a_test_run_is_claimed_without_a_stored_definition_and_its_snapshot_holds_every_write(conn):
+    draft = definition(
+        "draft-only",
+        toolsets=[{"server": "nemesis", "tools": ["tag_file"]}],
+        write_policy={"tag_file": "auto"},
+    )
+    run_id = await queue_test_run(conn, draft)
+    [claimed] = await claim(worker())
+    assert (claimed.id, claimed.max_attempts, claimed.trigger_type) == (run_id, 1, runs.TEST)
+    assert {t: p.value for t, p in claimed.definition.write_policy.items()} == {"tag_file": "approve"}
+
+
+async def test_a_test_run_is_not_held_by_the_stored_definitions_enabled_pause_or_concurrency(conn):
+    stored = await store_definition(conn, definition("alpha", limits={"max_concurrent_runs": 1}))
+    await queue(conn, stored)
+    [busy] = await claim(worker())  # the stored agent's one slot is taken
+    test_run = await queue_test_run(conn, stored)
+    await conn.execute("UPDATE agent_definitions SET enabled = FALSE, paused_reason = 'breaker'")
+    assert [c.id for c in await claim(worker())] == [test_run]
+    assert busy.trigger_type == "manual"
+
+
+async def test_a_test_run_is_held_by_the_global_pause_the_global_cap_and_its_drafts_budget(conn):
+    draft = definition("draft-only", budget={"max_budget": 1, "budget_duration": "1d"})
+    await queue_test_run(conn, draft)
+    assert await claim(worker(agents_paused=True)) == []
+    await conn.execute("INSERT INTO agent_global_pause (id, paused, reason) VALUES (1, TRUE, 'outage')")
+    assert await claim(worker()) == []
+    await conn.execute("DELETE FROM agent_global_pause")
+    # the global cap: another agent's run holds the only slot
+    other = await store_definition(conn, definition("beta"))
+    [busy] = await queue(conn, other)
+    await conn.execute("UPDATE agent_runs SET status = 'running' WHERE id = %s", (busy,))
+    assert await claim(worker(agents_max_concurrent_runs=1)) == []
+    await conn.execute(
+        "UPDATE agent_runs SET status = 'succeeded', finished_at = CURRENT_TIMESTAMP WHERE id = %s", (busy,)
+    )
+    # single-key mode: the spend under its name, against the draft's budget
+    await conn.execute("INSERT INTO agent_spend (agent_name, cost) VALUES ('draft-only', 1.5)")
+    assert await claim(worker(enforce_budget=True)) == []
+    assert len(await claim(worker())) == 1
+
+
+async def test_a_failing_test_run_trips_no_breaker_and_counts_toward_none(conn):
+    stored = await store_definition(conn, definition("alpha", limits={"max_attempts": 1}))
+
+    async def fail(run):
+        raise RuntimeError("broken draft")
+
+    w = worker(fail, agent_breaker_threshold=1)
+    ids = [await queue_test_run(conn, stored) for _ in range(2)]
+    for _ in ids:
+        await w.run_pass()
+        await drain(w)
+    assert [(await status(conn, i))[:2] for i in ids] == [("failed", 1)] * 2  # one attempt each
+    cur = await conn.execute("SELECT paused_reason FROM agent_definitions WHERE name = 'alpha'")
+    assert (await cur.fetchone())[0] is None
+    # and a stored agent's own failures still count without them
+    [real] = await queue(conn, stored)
+    await w.run_pass()
+    await drain(w)
+    assert (await status(conn, real))[0] == "failed"
+    cur = await conn.execute("SELECT paused_reason FROM agent_definitions WHERE name = 'alpha'")
+    assert (await cur.fetchone())[0] == "Paused after 1 failed runs in a row"
+
+
+async def test_test_runs_take_no_hourly_allowance(conn):
+    defn = await store_definition(conn, definition("alpha", limits={"max_runs_per_hour": 1}))
+    for _ in range(3):
+        await queue_test_run(conn, defn)
+    assert await limits.hourly_allowance(conn, defn, settings(), runs.TEST) is None
+    assert await limits.hourly_allowance(conn, defn, settings(), "file") == 1

@@ -406,7 +406,7 @@ def test_both_generate_every_credential_for_a_fresh_env_example(tmp_path, stub_p
     assert bash["rc"] == 0 and py == bash
     for name in GENERATED_CREDENTIALS + ["HASURA_ADMIN_SECRET", "NEMESIS_PASSWORD"]:
         assert f'{name}="<random32>"' in bash["env"], name
-    assert 'LITELLM_SALT_KEY="sk-<random32>"' in bash["env"]
+    assert 'LITELLM_SALT_KEY="<random32>"' in bash["env"]  # no sk-: only the master key takes it
     assert "RANDOM_STRING" not in re.sub(r"(?m)^#.*$", "", bash["env"])
     # The URL-encoded copies come from the generated values
     assert "POSTGRES_PASSWORD_URLENC=<random32>" in bash["calls"]

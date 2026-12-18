@@ -357,13 +357,11 @@ Dapr secrets file (secrets.yaml), its env (nemesis.postgresEnv "direct") and the
 
 {{/*
 The Dapr apps whose sidecars load the state store (component statestore, as nemesis_dapr), by component name, as JSON:
-the apps that run workflows or their activities (archive-worker runs file-enrichment's), and agents, which keeps its
-LiteLLM keys there. Compose mounts it into the same sidecars.
+the apps that run workflows or their activities (archive-worker runs file-enrichment's). Not agents, which runs no
+workflows and keeps its LiteLLM keys in its own table. Compose mounts it into the same sidecars.
 */}}
 {{- define "nemesis.daprStateStoreApps" -}}
-{{- $names := list "file-enrichment" "document-conversion" "archive-worker" -}}
-{{- if .Values.llm.enabled }}{{ $names = append $names "agents" }}{{ end -}}
-{{- $names | toJson -}}
+{{- list "file-enrichment" "document-conversion" "archive-worker" | toJson -}}
 {{- end }}
 
 {{/*
@@ -786,7 +784,6 @@ file (the state store's connection alone) and its secrets API serves nothing.
 - {{ .Values.llm.agents.dapr.appId }}
 - {{ .Values.archiveWorker.dapr.appId }}
 {{- end }}
-
 
 {{/*
 A generated credential. dict: context, name (the key in the "secret" Secret, default nemesis-secrets), value (the

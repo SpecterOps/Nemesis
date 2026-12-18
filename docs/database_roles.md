@@ -20,8 +20,8 @@ when a database initialised either way grants a role more or less than they say.
 | Role | Used by | Logs in to |
 |---|---|---|
 | `nemesis` | nobody at run time: it owns the application's objects (the bundled server's bootstrap superuser; on RDS it cannot log in) | |
-| `nemesis_web` | web-api's own pool: sign-in, accounts, grants, projects, the MCP server's actions, container uploads, object keys | enrichment |
-| `nemesis_api` | web-api's per-request pool and the agents' chatbot. It sees only the caller's projects (row-level security) | enrichment |
+| `nemesis_web` | web-api's own pool: sign-in, accounts, grants, projects, the MCP server's actions and the agent runs calling it, container uploads, object keys | enrichment |
+| `nemesis_api` | web-api's per-request pool. It sees only the caller's projects (row-level security) | enrichment |
 | `nemesis_enrichment` | file-enrichment, with libs/file_enrichment_modules, libs/chromium, libs/nemesis_dpapi and libs/file_linking | enrichment |
 | `nemesis_conversion` | document-conversion | enrichment |
 | `nemesis_decompiler` | decompiler-service | enrichment |
@@ -31,7 +31,7 @@ when a database initialised either way grants a role more or less than they say.
 | `nemesis_hasura` | Hasura (its data source and its metadata) | enrichment |
 | `nemesis_litellm` | LiteLLM; owns the `litellm` database | litellm |
 | `nemesis_phoenix` | Phoenix; owns the `phoenix` database | phoenix |
-| `nemesis_dapr` | the Dapr state store, loaded by the sidecars of file-enrichment, document-conversion, archive-worker and agents; owns the schema `dapr` | enrichment |
+| `nemesis_dapr` | the Dapr state store, loaded by the sidecars of file-enrichment, document-conversion and archive-worker; owns the schema `dapr` | enrichment |
 | `nemesis_exporter` | postgres-exporter (bundled only), a member of `pg_monitor` | enrichment |
 | `nemesis_pgbouncer` | PgBouncer's `auth_user` (bundled only) | enrichment |
 
@@ -52,18 +52,18 @@ any privilege on a table or view. `nemesis_alerting` has none at all: it calls f
 | public.project_expunge_runs | r |  |  |  |  | raw |  |  |
 | public.project_keys | ra |  |  |  |  | rd |  |  |
 | public.housekeeping_status |  |  |  |  |  | raw |  |  |
-| public.files |  | rawd | raw |  |  | rdm | r | r |
+| public.files |  | rawd | raw |  |  | rdm |  | r |
 | public.files_enriched |  | rawd | raw | r | r | rdm | r | rw* |
 | public.enrichments |  | rawd | raw |  | r | rdm |  | r |
-| public.transforms |  | rawd | rawd | r*a | rw | rdm | rawd | r |
+| public.transforms |  | rawd | rawd | r*a | rw | rdm | r | r |
 | public.plaintext_content |  | rawd | rad |  |  | rdm |  | r |
 | public.document_search_results |  |  |  |  |  |  |  | r |
 | public.file_tags |  | ra |  |  |  |  |  | ra* |
 | public.files_view_history |  | rawd |  |  |  | rdm |  | ra* |
 | public.files_feedback |  | rawd |  |  |  | rdm |  | ra*w* |
-| public.findings |  | rawd | raw |  |  | rdm | ra | r |
-| public.findings_triage_history |  | rawd |  |  |  | rdm | ra | ra* |
-| public.workflows | d | r | raw | raw |  | rdm |  | r |
+| public.findings |  | rawd | raw |  |  | rdm | r | r |
+| public.findings_triage_history |  | rawd |  |  |  | rdm | r | ra* |
+| public.workflows | d | r | raw | raw |  | rdm | r* | r |
 | public.container_processing | r | r | raw |  |  | rdm |  | r |
 | public.archive_worker_requests | rad |  | rad |  |  | rdm |  |  |
 | public.file_listings |  | r | raw |  |  | rdm |  | r |
@@ -72,13 +72,15 @@ any privilege on a table or view. `nemesis_alerting` has none at all: it calls f
 | public.yara_rules |  | r | rw |  |  | rdm |  | ra*w* |
 | public.yara_rulesets |  |  | rw |  |  |  |  |  |
 | public.symbol_stores |  |  |  |  | raw |  |  | ra*w*d |
-| public.agent_prompts |  |  |  |  |  |  | raw | ra*w* |
-| public.mcp_actions | raw |  |  |  |  | rwdm | r |  |
+| public.mcp_actions | raw |  |  |  |  | rwdm | r* |  |
 | public.agent_definitions | r |  |  |  |  | r | rawd |  |
-| public.agent_runs |  |  |  |  |  | rdm | raw |  |
-| public.agent_batches |  |  |  |  |  | rdm | raw |  |
-| public.agent_spend |  |  |  |  |  | rd | ra |  |
-| public.agent_global_pause |  |  |  |  |  |  | raw |  |
+| public.agent_runs | r* |  |  |  |  | rdm | rawd |  |
+| public.agent_batches |  |  |  |  |  | rdm | rawd |  |
+| public.agent_spend |  |  |  |  |  | rd | rawd |  |
+| public.agent_global_pause | r* |  |  |  |  |  | rawd |  |
+| public.agent_litellm_keys |  |  |  |  |  |  | rawd |  |
+| public.chat_sessions |  |  |  |  |  | rwdm | rawd |  |
+| public.chat_messages |  |  |  |  |  | rdm | rawd |  |
 | chromium.history |  | rawd | raw |  |  | rdm |  | r |
 | chromium.downloads |  | rawd | raw |  |  | rdm |  | r |
 | chromium.logins |  | rawd | raw |  |  | rdm |  | r |
@@ -89,23 +91,23 @@ any privilege on a table or view. `nemesis_alerting` has none at all: it calls f
 | dpapi.domain_backup_keys |  | rawd | raw |  |  | rdm |  | r |
 | dpapi.system_credentials |  | rawd | ra |  |  | rdm |  | r |
 | dapr.dapr_state |  |  |  |  |  | rd |  |  |
-| auth.users | rawd |  |  |  |  |  | r |  |
+| auth.users | rawd |  |  |  |  |  | r* |  |
 | auth.roles | rawd |  |  |  |  |  | r |  |
 | auth.role_permissions | rad |  |  |  |  |  |  |  |
 | auth.grants | rawd |  |  |  |  |  |  |  |
 | auth.grant_events | r |  |  |  |  |  |  |  |
 | auth.groups | rawd |  |  |  |  |  |  |  |
 | auth.group_members | rad |  |  |  |  |  |  |  |
-| auth.sessions | rad |  |  |  |  |  | r |  |
+| auth.sessions | rad |  |  |  |  |  |  |  |
 | auth.login_failures | rawd |  |  |  |  |  |  |  |
 | auth.operations_passes | rad |  |  |  |  |  |  |  |
 | auth.oidc_logins | rad |  |  |  |  |  |  |  |
 | auth.sso_codes | rad |  |  |  |  |  |  |  |
-| auth.api_tokens | raw |  |  |  |  |  | rw |  |
-| auth.delegated_tokens | rad |  |  |  |  |  | r |  |
+| auth.api_tokens | raw |  |  |  |  |  | r* |  |
+| auth.delegated_tokens | rad |  |  |  |  |  | rad |  |
 | auth.cli_codes | rawd |  |  |  |  |  |  |  |
-| auth.cli_logins | raw |  |  |  |  |  | rw |  |
-| auth.cli_access_tokens | rad |  |  |  |  |  | r |  |
+| auth.cli_logins | raw |  |  |  |  |  |  |  |
+| auth.cli_access_tokens | rad |  |  |  |  |  |  |  |
 | auth.connectors | rawd |  |  |  |  |  |  |  |
 | auth.user_connections | rawd |  |  |  |  |  |  |  |
 | auth.connector_logins | rad |  |  |  |  |  |  |  |
@@ -124,7 +126,10 @@ any privilege on a table or view. `nemesis_alerting` has none at all: it calls f
 
 Hasura writes only the columns its insert and update permissions in `infra/hasura/metadata/tables.yaml` name.
 Columns that a permission's `set` fills (`automated`, `username`) are included. Hasura reads whole rows: its mutations
-return every column. Document conversion reads only the two columns its insert's conflict target names.
+return every column. Document conversion reads only the two columns its insert's conflict target names. web-api reads
+of an agent run only what deciding whether its delegated token may call the MCP server takes, never its input or output.
+The agents service reads no password or token hash, and of `mcp_actions` and `workflows` only what its triage consensus
+and file trigger use.
 
 <!-- matrix:columns -->
 | Object | Role | Privilege | Columns |
@@ -140,8 +145,12 @@ return every column. Document conversion reads only the two columns its insert's
 | public.yara_rules | hasura | w | content, enabled, updated_at |
 | public.symbol_stores | hasura | a | auth_secret, auth_type, enabled, name, priority, url |
 | public.symbol_stores | hasura | w | auth_secret, auth_type, enabled, priority, url |
-| public.agent_prompts | hasura | a | description, enabled, name, prompt |
-| public.agent_prompts | hasura | w | description, prompt, updated_at |
+| public.workflows | agents | r | object_id, runtime_seconds, start_time, status |
+| public.mcp_actions | agents | r | agent_name, id |
+| public.agent_runs | web | r | agent_name, definition_snapshot, id, principal_user_id, project_id, status, trigger_type |
+| public.agent_global_pause | web | r | id, paused |
+| auth.users | agents | r | disabled, id, kind, password_must_change, username |
+| auth.api_tokens | agents | r | expires_at, id, revoked_at, user_id |
 <!-- /matrix:columns -->
 
 ### Sequences
@@ -158,8 +167,14 @@ Every table with row-level security has two kinds of policy:
 - `service_access` is for the other roles granted anything on the table. Every row is visible to them: these services
   work across projects, and each checks its callers itself where it acts for one.
 
+The chats (`chat_sessions`, `chat_messages`) are the exception. Each belongs to one user, so `nemesis_agents` has
+`chat_owner` there instead of `service_access`. It sees only the chats of the user that its transaction names
+(`SET LOCAL nemesis.chat_user_id`), and a transaction that names none sees no chat. `service_access` names the other
+roles, which is only housekeeping.
+
 A role that is not in a table's policies sees no row of it, even if it were ever granted the table by mistake. The
-test checks that `service_access` names exactly the roles of the matrix above, apart from `nemesis_api`. Policies are
+test checks that `service_access` names exactly the roles of the matrix above, apart from `nemesis_api` (and
+`nemesis_agents` on the chats), and that `chat_owner` is as `01-schema.sql` makes it. Policies are
 used rather than `BYPASSRLS` for two reasons: they keep the rule per table, and on RDS only `rds_superuser` can grant
 `BYPASSRLS`.
 
@@ -199,7 +214,11 @@ Other functions keep `PUBLIC`'s `EXECUTE` and run as their caller, who needs the
 | alerting.pending_feedback(integer) | alerting |
 | alerting.mark_feedback_sent(uuid) | alerting |
 | alerting.claim_triaged_findings(integer) | alerting |
-| alerting.untriaged_finding(bigint) | alerting |
+| alerting.claim_untriaged_finding(bigint, text[]) | alerting |
+| agents.record_triage_failure(uuid, text) | agents |
+| agents.revoke_agent_account_tokens() | agents |
+| agents.approved_run_agent_action(bigint, uuid, uuid, uuid, text) | agents |
+| agents.waiting_action_counts() | agents |
 | pgbouncer.user_lookup(text) | pgbouncer |
 <!-- /matrix:functions -->
 
@@ -223,6 +242,7 @@ anything in either: no schema, table or temporary table.
 | chromium | api, enrichment, hasura, housekeeping |
 | dpapi | api, enrichment, hasura, housekeeping |
 | alerting | alerting |
+| agents | agents |
 | dapr | housekeeping |
 | pgbouncer | pgbouncer |
 <!-- /matrix:schemas -->
@@ -257,8 +277,11 @@ The audit covered the `projects/web_api` code that runs outside a request. That 
 - the object-key keyring (`project_keys`, insert only);
 - the deletion of every workflow row in a full wipe (`DELETE` on `workflows`, nothing else there).
 
-It reads `agent_definitions` to keep tokens away from the agents' service accounts. It writes no project data: a
-request's own queries run as `nemesis_api`. `UPDATE` on a table is also needed where the code locks rows with
+It reads `agent_definitions` to keep tokens away from the agents' service accounts. When an agent run calls the MCP
+server with its delegated token, web-api checks the run first: that it is running, its agent's switches and policy,
+and the global pause (`agent_runs` and `agent_global_pause`, a few columns each). It mints the delegated tokens it
+calls the agents service with (`auth.delegated_tokens`). It writes no project data: a request's own queries run as
+`nemesis_api`, and so do an agent run's MCP calls, as the run's principal. `UPDATE` on a table is also needed where the code locks rows with
 `SELECT ... FOR UPDATE`.
 
 ### nemesis_api
@@ -314,6 +337,8 @@ It also:
 - records each cleanup run in `housekeeping_status`, for the stalled-cleanup check;
 - deletes an expunged project's workflow state from `dapr.dapr_state`;
 - trims old agent runs, batches and spend;
+- deletes the chats whose last turn is older than `CHAT_RETENTION_DAYS`, with their turns' runs. It locks each chat
+  while it does (`SELECT ... FOR UPDATE`, hence `UPDATE` on `chat_sessions`);
 - clears the content of decided MCP actions (`UPDATE` on `mcp_actions`).
 
 It has no DDL and no `UPDATE` on project data. The triggers its deletes fire run as `nemesis`: the findings count of a
@@ -321,23 +346,38 @@ file, a YARA rule set's version, and a closed project's alert destination.
 
 ### nemesis_agents
 
-The agents runtime owns its tables in all but name:
+The agents service changes Nemesis data only through web-api's MCP tools, as each run's principal. The built-in
+agents' output handlers write findings, triage entries and transforms that way too. As itself it writes only:
 
-- `agent_definitions`, `agent_runs`, `agent_batches`, `agent_spend`, `agent_global_pause`, `agent_prompts`.
+- its own tables (`agent_definitions`, `agent_runs`, `agent_batches`, `agent_spend`, `agent_global_pause`,
+  `agent_litellm_keys`, which holds the LiteLLM keys it made);
+- the chats (`chat_sessions`, `chat_messages`), one user's at a time (`chat_owner`, see
+  [Row-level security](#row-level-security)).
 
-A run reads files and findings, and its output handlers write:
+It reads what its dispatcher, input builders, triage consensus and the access check before a run need. That is
+`projects`, `files_enriched`, `findings`, `findings_triage_history` and `transforms`, plus two columns of `mcp_actions`
+(whether a triage entry's action was an agent's) and four of `workflows` (whether a file's enrichment finished, for the
+`file` trigger). It reads across projects on purpose: the runner checks the run's principal before a builder reads
+anything.
 
-- findings and triage entries (insert only);
-- transforms (a module's transforms are replaced, hence `DELETE`).
+It authenticates its callers with web-api's delegated tokens only, and checks a run's principal itself. For that it
+reads:
 
-It authenticates requests and checks a run's principal itself. For that it reads:
-
-- the token tables, users and roles;
-- the access views (`auth.project_access`, `auth.effective_system_grants`, `auth.user_permissions`);
+- `auth.delegated_tokens`;
+- the columns of `auth.users` and `auth.api_tokens` that hold no secret;
+- roles, the tool switches and the access views (`auth.project_access`, `auth.effective_system_grants`,
+  `auth.user_permissions`);
 - `auth.current_projects`.
 
-It updates `last_used_at` of API tokens and CLI sign-ins. At its start it revokes the tokens of the agents' service
-accounts (`UPDATE` on `auth.api_tokens`). It reads `mcp_actions` to see whether a run's actions were decided.
+It mints each run's delegated token for web-api's MCP server and deletes it after the run (`INSERT` and `DELETE` on
+`auth.delegated_tokens`). Minting means it can act as any user, so it stays as trusted as web-api.
+
+What else it does is a `SECURITY DEFINER` function of the schema `agents`, each doing one narrow thing:
+
+- `record_triage_failure`: the `not_triaged` entry of a failed triage run, so that alerting sends the alert it held;
+- `revoke_agent_account_tokens`: at its start, revoking the API tokens of the agents' service accounts;
+- `approved_run_agent_action`: whether a `run_agent` action was approved, without reading the action;
+- `waiting_action_counts`: how many writes each agent has waiting for approval, for the dispatcher's cap.
 
 ### nemesis_hasura
 

@@ -8,7 +8,10 @@ input_builder: file_text
 output_schema:
   type: object
   x-nemesis-output-type: SummaryResponse
+# A text_summary transform through the MCP tool add_transform, as the person who started the run (uploaded when long)
 output_handler: transform
+write_policy:
+  add_transform: auto
 transform_type: text_summary
 transform_title: Text Summary
 # A text longer than one piece is summarized piece by piece, then the summaries combined (one call for any text that

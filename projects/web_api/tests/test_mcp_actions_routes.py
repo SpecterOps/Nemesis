@@ -193,10 +193,17 @@ def test_an_action_of_a_tool_this_server_does_not_run_can_be_rejected_not_approv
     assert listed["can_decide"] is True and listed["can_approve"] is False
 
 
+def test_an_agent_runs_action_can_be_approved_while_write_tools_are_off_for_outside_clients(faked):
+    """An agent's write tools are its definition's to grant: MCP_ENABLE_WRITE_TOOLS only gates outside clients."""
+    actions.register(actions._TOOLS["probe_write"], enabled=False)
+    assert actions.may_approve(OPERATOR, an_action(agent_name="summarizer")) is True
+    assert actions.may_approve(OPERATOR, an_action()) is False
+
+
 def test_an_action_of_an_unknown_tool_can_not_be_approved(faked):
     action = an_action(tool_name="gone_write")
     assert actions.may_approve(OPERATOR, action) is False
-    assert actions.runs_here("gone_write") is False
+    assert actions.runs_here("gone_write", None) is False
 
 
 @pytest.mark.parametrize("verb", ["approve", "reject"])

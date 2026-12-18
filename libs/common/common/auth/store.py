@@ -46,8 +46,9 @@ _API_TOKEN_USED_SQL = """
     WHERE token_sha256 = %s AND (last_used_at IS NULL OR last_used_at < now() - interval '1 minute')
 """
 
+# One column more than the other lookups: the agent run the token was minted for (NULL: none)
 _DELEGATED_SQL = f"""
-    SELECT {_PRINCIPAL_COLUMNS}, d.project_ids, d.token_sha256, d.expires_at
+    SELECT {_PRINCIPAL_COLUMNS}, d.project_ids, d.token_sha256, d.expires_at, d.agent_run_id
     FROM auth.delegated_tokens d
     JOIN auth.users u ON u.id = d.user_id
     WHERE d.token_sha256 = %s AND d.audience = %s AND d.expires_at > now() AND NOT u.disabled
@@ -77,7 +78,8 @@ def resolve_token(conn: Any, token: str, audience: str | None = None) -> Princip
     """The principal a bearer token stands for, or None (unknown, expired, revoked, or its user is disabled).
 
     AUDIENCE names the service asking. A delegated token is accepted only by the service it was minted for; a
-    service that gives no audience accepts none.
+    service that gives no audience accepts none. A delegated token minted for an agent run carries the run's id in
+    `Principal.agent_run_id`: the service that accepts it decides what that run may still do (web-api's MCP route).
     """
     kind = token_kind(token)
     if kind is None:
@@ -100,7 +102,8 @@ def resolve_token(conn: Any, token: str, audience: str | None = None) -> Princip
             cur.execute(_API_TOKEN_USED_SQL, (hashed,))
         elif kind is TokenKind.CLI:
             cur.execute(_CLI_USED_SQL, (row[7],))
-    user_id, username, user_kind, roles, permissions, must_change, project_ids, credential_id, expires_at = row
+    agent_run_id = row[9] if kind is TokenKind.DELEGATED else None
+    user_id, username, user_kind, roles, permissions, must_change, project_ids, credential_id, expires_at = row[:9]
     return Principal(
         user_id=user_id,
         username=username,
@@ -112,6 +115,7 @@ def resolve_token(conn: Any, token: str, audience: str | None = None) -> Princip
         token_project_ids=tuple(project_ids) if project_ids is not None else None,
         expires_at=expires_at,
         password_must_change=must_change,
+        agent_run_id=agent_run_id,
     )
 
 
@@ -134,20 +138,58 @@ def load_project_permissions(conn: Any, principal: Principal) -> Principal:
     return replace(principal, project_permissions={project_id: frozenset(held) for project_id, held in rows})
 
 
-def mint_delegated_token(conn: Any, principal: Principal, audience: str, ttl: timedelta = DELEGATED_TOKEN_TTL) -> str:
-    """A short-lived token with which the service AUDIENCE acts as PRINCIPAL's user: the user's permissions and
-    projects as they are when it is used, within the project limit of the request: the credential's limit, narrowed
-    to the active project when the request names one."""
+_DELEGATED_CLEANUP_SQL = "DELETE FROM auth.delegated_tokens WHERE expires_at < now()"
+_DELEGATED_INSERT_SQL = (
+    "INSERT INTO auth.delegated_tokens (token_sha256, user_id, audience, project_ids, expires_at, agent_run_id) "
+    "VALUES (%s, %s, %s, %s, %s, %s)"
+)
+
+
+def _delegated_row(
+    principal: Principal, audience: str, ttl: timedelta, agent_run_id: UUID | None
+) -> tuple[str, tuple[Any, ...]]:
+    """A new delegated token, and the row that stores it (by its hash)."""
     token = new_token(TokenKind.DELEGATED)
     limit = principal.project_limit
     project_ids = list(limit) if limit is not None else None
+    expires_at = datetime.now(UTC) + ttl
+    return token, (token_hash(token), principal.user_id, audience, project_ids, expires_at, agent_run_id)
+
+
+def mint_delegated_token(
+    conn: Any,
+    principal: Principal,
+    audience: str,
+    ttl: timedelta = DELEGATED_TOKEN_TTL,
+    *,
+    agent_run_id: UUID | None = None,
+) -> str:
+    """A short-lived token with which the service AUDIENCE acts as PRINCIPAL's user: the user's permissions and
+    projects as they are when it is used, within the project limit of the request: the credential's limit, narrowed
+    to the active project when the request names one.
+
+    AGENT_RUN_ID ties the token to an agent run (the agents service's tokens for web-api's MCP server): the service
+    that accepts it reads it back as Principal.agent_run_id, and deleting the run deletes the token."""
+    token, row = _delegated_row(principal, audience, ttl, agent_run_id)
     with conn.cursor() as cur:
-        cur.execute("DELETE FROM auth.delegated_tokens WHERE expires_at < now()")
-        cur.execute(
-            "INSERT INTO auth.delegated_tokens (token_sha256, user_id, audience, project_ids, expires_at) "
-            "VALUES (%s, %s, %s, %s, %s)",
-            (token_hash(token), principal.user_id, audience, project_ids, datetime.now(UTC) + ttl),
-        )
+        cur.execute(_DELEGATED_CLEANUP_SQL)
+        cur.execute(_DELEGATED_INSERT_SQL, row)
+    return token
+
+
+async def mint_delegated_token_async(
+    conn: Any,
+    principal: Principal,
+    audience: str,
+    ttl: timedelta = DELEGATED_TOKEN_TTL,
+    *,
+    agent_run_id: UUID | None = None,
+) -> str:
+    """mint_delegated_token on an async psycopg connection (the agents runtime's): the same row, the same rules."""
+    token, row = _delegated_row(principal, audience, ttl, agent_run_id)
+    async with conn.cursor() as cur:
+        await cur.execute(_DELEGATED_CLEANUP_SQL)
+        await cur.execute(_DELEGATED_INSERT_SQL, row)
     return token
 
 

@@ -139,6 +139,9 @@ async def _attach(execution: Execution, arguments: dict[str, Any], data: bytes |
         file_name,
         name,
         execution.action_id,
+        # The file page opens on an agent's document (the built-in summarizer's, translator's, credential analysis), as
+        # it did before agents wrote through this server; an outside client's never takes the page over
+        default_display=execution.agent_name is not None,
     )
     return Performed(
         {

@@ -106,7 +106,8 @@ APP_DB_ROLE = {"web-api": "WEB", "file-enrichment": "ENRICHMENT", "document-conv
                "decompiler-service": "DECOMPILER", "housekeeping": "HOUSEKEEPING", "agents": "AGENTS"}
 SECRET_APPS = {"web-api", "file-enrichment", "document-conversion", "titus-scanner", "dotnet-service",
                "decompiler-service", "alerting", "housekeeping", "agents", "archive-worker"}
-STATE_APPS = {"file-enrichment", "document-conversion", "agents", "archive-worker"}
+# agents' sidecar loads no state store: it runs no workflows and keeps its LiteLLM keys in its own table
+STATE_APPS = {"file-enrichment", "document-conversion", "archive-worker"}
 check("no shared Dapr secrets file any more",
       not [d for d in full if d["kind"] == "Secret" and d["metadata"]["name"] == "nemesis-dapr-secrets"])
 dapr_files = {d["metadata"]["name"][len("nemesis-dapr-secrets-"):]: json.loads(d["stringData"]["secrets.json"])
@@ -148,11 +149,28 @@ for d in pods(full):
         app = d["metadata"]["name"]
         check(f"{app} mounts only its own Dapr secrets file",
               vols["dapr-secrets"].get("secret", {}).get("secretName") == f"nemesis-dapr-secrets-{app}")
+check("no agents secrets file without the LLM services",
+      not [d for d in docs("minimal.yaml") if d["kind"] == "Secret" and d["metadata"]["name"] == "nemesis-dapr-secrets-agents"])
+# agents is limited to the topics it uses on each pub/sub component (Dapr topic scopes), as in Compose's components
+# (projects/cli/tests/test_compose_security.py, projects/agents/tests/test_pubsub_scopes.py check those)
+for component in ("agents", "mcp", "alerting"):
+    def scopes(meta):
+        return {m["name"]: m["value"] for m in meta if m["name"] in ("subscriptionScopes", "publishingScopes")}
+    compose_component = yaml.safe_load((repo / f"infra/dapr/components/pubsub/{component}.yaml").read_text())
+    rendered = find(full, "Component", component)
+    check(f"pub/sub component {component}: agents' topic scopes as in Compose",
+          scopes(rendered["spec"]["metadata"]) == scopes(compose_component["spec"]["metadata"]) != {})
+    minimal_component = [d for d in docs("minimal.yaml") if d["kind"] == "Component" and d["metadata"]["name"] == component]
+    check(f"pub/sub component {component}: no agents topic scopes without the LLM services",
+          all(not scopes(d["spec"]["metadata"]) for d in minimal_component))
+check("pgbouncer routes Phoenix's and LiteLLM's databases for agents (it reaches no Postgres directly)",
+      all(f"\n{db} = host=postgres" in find(full, "ConfigMap", "pgbouncer-config")["data"]["pgbouncer.ini"]
+          for db in ("phoenix", "litellm")))
 check("RabbitMQ connection string carries the generated password",
       unquote(urlsplit(secrets["RABBITMQ_CONNECTION_STRING"]).password) == secrets["RABBITMQ_PASSWORD"])
 aw_file = json.loads(find(full, "Secret", "nemesis-dapr-secrets-archive-worker")["stringData"]["secrets.json"])
 check("archive-worker's sidecar gets only the state store URL, never the shared Dapr secrets file",
-      set(aw_file) == {"POSTGRES_STATESTORE_URL"} and aw_file["POSTGRES_STATESTORE_URL"] == dapr_file["POSTGRES_STATESTORE_URL"])
+      set(aw_file) == {"POSTGRES_STATESTORE_URL"} and aw_file["POSTGRES_STATESTORE_URL"] == dapr_files["file-enrichment"]["POSTGRES_STATESTORE_URL"])
 aw_vols = {v["name"]: v for v in find(full, "Deployment", "archive-worker")["spec"]["template"]["spec"]["volumes"]}
 check("archive-worker mounts its own Dapr secrets file",
       aw_vols["dapr-secrets"]["secret"]["secretName"] == "nemesis-dapr-secrets-archive-worker")
@@ -188,7 +206,7 @@ OWN_ENV_PASSWORDS = {"web-api": {"NEMESIS_WEB_DB_PASSWORD", "NEMESIS_API_DB_PASS
                      "document-conversion": {"NEMESIS_CONVERSION_DB_PASSWORD"},
                      "decompiler-service": {"NEMESIS_DECOMPILER_DB_PASSWORD"},
                      "housekeeping": {"NEMESIS_HOUSEKEEPING_DB_PASSWORD"},
-                     "agents": {"NEMESIS_AGENTS_DB_PASSWORD", "NEMESIS_API_DB_PASSWORD"},
+                     "agents": {"NEMESIS_AGENTS_DB_PASSWORD"},
                      "alerting": {"NEMESIS_ALERTING_DB_PASSWORD"}}
 for d in pods(full):
     name = d["metadata"]["name"]
@@ -223,9 +241,8 @@ check("litellm logs in as nemesis_litellm",
 check("phoenix logs in as nemesis_phoenix",
       url_user(full, "Deployment", "phoenix", "phoenix", "PHOENIX_SQL_DATABASE_URL")
       == ("nemesis_phoenix", secrets["NEMESIS_PHOENIX_DB_PASSWORD"]))
-check("agents reach Phoenix's database as nemesis_agents",
-      url_user(full, "Deployment", "agents", "agents", "PHOENIX_SQL_DATABASE_URL")
-      == ("nemesis_agents", secrets["NEMESIS_AGENTS_DB_PASSWORD"]))
+check("agents gets no Phoenix database URL (it reaches Phoenix's database through PgBouncer with its own login)",
+      "PHOENIX_SQL_DATABASE_URL" not in env_of(full, "Deployment", "agents", "agents"))
 check("postgres-exporter logs in as nemesis_exporter",
       url_user(full, "Deployment", "postgres-exporter", "postgres-exporter", "DATA_SOURCE_NAME")
       == ("nemesis_exporter", secrets["NEMESIS_EXPORTER_DB_PASSWORD"]))
@@ -239,8 +256,14 @@ check("alerting gets NEMESIS_ALERTING_DB_PASSWORD from the secret, and not the o
       from_secret(alerting_env, "NEMESIS_ALERTING_DB_PASSWORD")
       and not {"POSTGRES_USER", "POSTGRES_PASSWORD", "HASURA_ADMIN_SECRET"} & set(alerting_env))
 agents_env = env_of(full, "Deployment", "agents", "agents")
-check("agents (the chatbot's data tools) gets NEMESIS_API_DB_PASSWORD from the secret (not a literal)",
-      from_secret(agents_env, "NEMESIS_API_DB_PASSWORD"))
+check("agents has no NEMESIS_API_DB_PASSWORD (the chatbot reads through web-api's MCP server, not the database as the user)",
+      "NEMESIS_API_DB_PASSWORD" not in agents_env)
+check("agents' environment holds no owner's credential, nor a URL built from it (Phoenix's database included)",
+      not {"PHOENIX_SQL_DATABASE_URL", "POSTGRES_STATESTORE_URL", "HASURA_ADMIN_SECRET", "RABBITMQ_PASSWORD"} & set(agents_env)
+      and not any(e.get("valueFrom", {}).get("secretKeyRef", {}).get("key") in ("POSTGRES_PASSWORD", "POSTGRES_USER")
+                  or secrets["POSTGRES_PASSWORD"] in str(e.get("value", "")) for e in agents_env.values()))
+pgbouncer = annotations(find(full, "Deployment", "pgbouncer"))
+check("pgbouncer restarts when a role's password changes (auth_query)", "checksum/passwords" in pgbouncer)
 init = find(full, "ConfigMap", "postgres-init")["data"]
 check("postgres init sets nemesis_api's password from the environment",
       init["04-api-password.sh"] == (repo / "infra/postgres/04-api-password.sh").read_text().rstrip("\n"))
@@ -265,7 +288,7 @@ ALLOWED = {
     "document-conversion": PG,
     "housekeeping": PG | {"RABBITMQ_USER", "RABBITMQ_PASSWORD"},
     "alerting": set(),  # it logs in to the database as nemesis_alerting, with its own password
-    "agents": PG | {"LITELLM_ADMIN_KEY"},
+    "agents": PG,  # its own login, nemesis_agents: never the owner's
     "titus-scanner": set(),
     "dotnet-service": set(),
     "decompiler-service": PG,

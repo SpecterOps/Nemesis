@@ -5755,6 +5755,92 @@
         }
       }
     },
+    "/agents/test-runs": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Test-run a draft agent definition",
+        "description": "Body `{\"definition\": {...}, \"input\": {...}, \"project\": optional project id, \"wait_seconds\": optional, at most 60}`. Runs the draft (saved or not; it is not saved) once, as the caller, as the agent would run except that no write runs without approval (the draft's `auto` writes become `approve`; `deny` stays): an agent run with trigger_type `test` under the draft's name. 422 lists every problem of a draft that couldn't be saved (`problems`), or a bad input; 403 when the caller lacks, in the run's project, the draft's run_permission or a permission its writes need, or the AI assistants are off there; 409 while every agent is paused. Needs settings:Manage.",
+        "operationId": "start_agent_test_run_agents_test_runs_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object",
+                "title": "Body",
+                "description": "The draft definition, the run's input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/agents/file-trigger-preview": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Preview a file trigger",
+        "description": "Body `{\"trigger\": {\"mime_types\": [...], \"extensions\": [...], \"tags\": [...], \"has_findings\": null}, \"agent\": optional name}`. How many files the trigger would have matched in the last 24 hours and 7 days (files that arrived then and finished their enrichment), in the projects the request reaches where the caller holds files:View (the active project when one is selected, else every project of theirs). 422 for a trigger without a mime_types, extensions or tags filter. Needs settings:Manage.",
+        "operationId": "preview_agent_file_trigger_agents_file_trigger_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object",
+                "title": "Body",
+                "description": "The file trigger"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/agent-runs": {
       "get": {
         "tags": [
@@ -5915,7 +6001,7 @@
           "agents"
         ],
         "summary": "Get an agent run",
-        "description": "One run in full (input, output, attempts, usage, error, tool calls), with what the caller may do with it now: can_cancel (it is queued or running and they hold its agent's run_permission in its project) and can_rerun (a re-run would start: the agent's run_permission and the permissions its writes need, and the agent is neither disabled nor paused); 404 when the caller may not see it. Needs assistants:RunAnalysis or assistants:RunTriage.",
+        "description": "One run in full (input, output, attempts, usage, error, tool calls), with what the caller may do with it now: can_cancel (it is queued or running and they hold its agent's run_permission in its project) and can_rerun (a re-run would start: not a test run or chat turn, the agent's run_permission and the permissions its writes need, and the agent is neither disabled nor paused); 404 when the caller may not see it. Needs assistants:RunAnalysis or assistants:RunTriage.",
         "operationId": "get_agent_run_agent_runs__run_id__get",
         "parameters": [
           {
@@ -6282,25 +6368,77 @@
         }
       }
     },
-    "/chatbot/stream": {
+    "/chat/sessions": {
       "post": {
         "tags": [
           "chatbot"
         ],
-        "summary": "Stream chatbot responses",
-        "description": "Stream interactive chatbot responses for querying Nemesis data",
-        "operationId": "chatbot_stream_chatbot_stream_post",
+        "summary": "Start a chat",
+        "description": "A new chat in the project you work in, opened from a file's or finding's page (context: kind and id) or from a summary of another of your chats (from_session: one model request). A chat started from a summary of one whose connector tools were withheld starts with them withheld.",
+        "operationId": "create_chat_session_chat_sessions_post",
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ChatbotRequest",
-                "description": "Chatbot request with message and conversation history"
+                "$ref": "#/components/schemas/NewChatRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
               }
             }
           },
-          "required": true
-        },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "chatbot"
+        ],
+        "summary": "List your chats",
+        "description": "Your chats in the project you work in, the most recently used first.",
+        "operationId": "list_chat_sessions_chat_sessions_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -6309,6 +6447,141 @@
                 "schema": {}
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chat/sessions/{session_id}": {
+      "get": {
+        "tags": [
+          "chatbot"
+        ],
+        "summary": "Get one of your chats",
+        "description": "One of your chats with its turns, token and cost totals, size limit (max_context_tokens), whether its connector tools are withheld, and turn_running (a message of it is still being answered). Each turn has its reply (all the text) and, in order, its steps (the tool calls and the working notes written before them) and its answer (the text after the last tool call). A chat opened from a file or finding has context {kind, id, label}, the label being its name. Another user's chat is not found.",
+        "operationId": "get_chat_session_chat_sessions__session_id__get",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "description": "The chat's ID",
+              "title": "Session Id"
+            },
+            "description": "The chat's ID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "chatbot"
+        ],
+        "summary": "Delete one of your chats",
+        "description": "Deletes the chat, its turns and their agent runs. 409 while a turn of it is running.",
+        "operationId": "delete_chat_session_chat_sessions__session_id__delete",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "description": "The chat's ID",
+              "title": "Session Id"
+            },
+            "description": "The chat's ID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chat/sessions/{session_id}/messages": {
+      "post": {
+        "tags": [
+          "chatbot"
+        ],
+        "summary": "Send a message in one of your chats",
+        "description": "Answers as server-sent events: start, text, tool_start, tool_end, usage (after each model request), connectors_withheld, then done or error (docs/chatbot.md). Refused before any stream with {detail, code}: 404 not_found, 409 context_full, turn_in_progress, unavailable or budget_exceeded, 429 busy.",
+        "operationId": "send_chat_message_chat_sessions__session_id__messages_post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "description": "The chat's ID",
+              "title": "Session Id"
+            },
+            "description": "The chat's ID"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatMessageRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response"
           },
           "422": {
             "description": "Validation Error",
@@ -8109,56 +8382,52 @@
         ],
         "title": "ChangePasswordRequest"
       },
-      "ChatbotMessage": {
+      "ChatContext": {
         "properties": {
-          "role": {
+          "kind": {
             "type": "string",
-            "title": "Role"
+            "enum": [
+              "file",
+              "finding"
+            ],
+            "title": "Kind"
           },
-          "content": {
-            "type": "string",
-            "title": "Content"
+          "id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "integer"
+              }
+            ],
+            "title": "Id"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
-          "role",
-          "content"
+          "kind",
+          "id"
         ],
-        "title": "ChatbotMessage",
-        "description": "A single chat message."
+        "title": "ChatContext"
       },
-      "ChatbotRequest": {
+      "ChatMessageRequest": {
         "properties": {
           "message": {
             "type": "string",
+            "maxLength": 32000,
+            "minLength": 1,
             "title": "Message"
-          },
-          "history": {
-            "items": {
-              "$ref": "#/components/schemas/ChatbotMessage"
-            },
-            "type": "array",
-            "title": "History",
-            "default": []
-          },
-          "use_history": {
-            "type": "boolean",
-            "title": "Use History",
-            "default": true
-          },
-          "temperature": {
-            "type": "number",
-            "title": "Temperature",
-            "default": 0.7
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "message"
         ],
-        "title": "ChatbotRequest",
-        "description": "Request model for chatbot queries."
+        "title": "ChatMessageRequest"
       },
       "ChromiumAppBoundKeyCredential": {
         "properties": {
@@ -10909,6 +11178,37 @@
         ],
         "title": "MyProjectResponse",
         "description": "A project the caller has access to now, with what they may do there."
+      },
+      "NewChatRequest": {
+        "properties": {
+          "context": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatContext"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The page the chat is opened from: its kind and id only"
+          },
+          "from_session": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Session",
+            "description": "Start from a summary of this chat of yours"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "NewChatRequest"
       },
       "NtlmHashCredentialKey": {
         "properties": {

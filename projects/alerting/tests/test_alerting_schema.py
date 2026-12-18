@@ -6,6 +6,7 @@ libs/file_enrichment_modules/tests/test_chromium_upserts_keep_decrypted_postgres
 nemesis_alerting's password and log in as it.
 """
 
+import asyncio
 import json
 import os
 import re
@@ -81,7 +82,15 @@ async def db():
     await role.close()
     await owner.execute("SET session_replication_role = replica")  # no fence: a test closes a project
     await owner.execute("UPDATE findings SET triage_id = NULL WHERE project_id = ANY($1::uuid[])", [on, off])
-    for table in ("findings_triage_history", "findings", "files_feedback", "files_enriched", "auth.project_tools"):
+    tables = (
+        "agent_runs",
+        "findings_triage_history",
+        "findings",
+        "files_feedback",
+        "files_enriched",
+        "auth.project_tools",
+    )
+    for table in tables:
         await owner.execute(f"DELETE FROM {table} WHERE project_id = ANY($1::uuid[])", [on, off])  # noqa: S608
     await owner.execute("DELETE FROM projects WHERE id = ANY($1::uuid[])", [on, off])
     await owner.close()
@@ -213,65 +222,205 @@ async def test_a_closed_projects_rows_are_left_alone(db):
     )
 
 
+CLAIM = "SELECT * FROM alerting.claim_untriaged_finding($1, $2)"
+EXCLUDED = ["extracted_data", "extracted_hash", "yara_match"]  # finding_alerts.LLM_EXCLUDED_CATEGORIES
+
+
+async def _new_finding(owner, project, category="credential", raw="{}"):
+    """A finding of PROJECT's file that has never been triaged; its ID. Each is its own (findings are deduplicated by
+    file, origin, name and raw_data): the origin is unique."""
+    oid = await owner.fetchval("SELECT object_id FROM files_enriched WHERE project_id = $1", project)
+    return await owner.fetchval(
+        "INSERT INTO findings (finding_name, category, severity, object_id, project_id, origin_type, origin_name,"
+        " raw_data, data) VALUES ('titus_secret', $3, 7, $1, $2, 'enrichment_module', $5, $4, '{}')"
+        " RETURNING finding_id",
+        oid,
+        project,
+        category,
+        raw,
+        f"titus-{uuid.uuid4().hex[:8]}",
+    )
+
+
+async def _origin(owner, finding_id):
+    return await owner.fetchval("SELECT origin_name FROM findings WHERE finding_id = $1", finding_id)
+
+
+async def _claimed_at(owner, finding_id):
+    return await owner.fetchval("SELECT triage_release_alerted_at FROM findings WHERE finding_id = $1", finding_id)
+
+
+async def _triage_run(owner, project, finding_id, output_handler="triage"):
+    return await owner.fetchval(
+        "INSERT INTO agent_runs (agent_name, definition_snapshot, trigger_type, started_by, principal_user_id,"
+        " project_id, finding_id) VALUES ('finding-validator', $3, 'manual', 'u', gen_random_uuid(), $1, $2)"
+        " RETURNING id",
+        project,
+        finding_id,
+        json.dumps({"output_handler": output_handler}),
+    )
+
+
+@pytest_asyncio.fixture
+async def second_role(db):
+    """Another nemesis_alerting connection (another alerting replica)."""
+    owner, _, _, _ = db
+    password = secrets.token_hex(16)
+    await owner.execute(f"ALTER ROLE nemesis_alerting WITH PASSWORD '{password}'")
+    assert DSN is not None
+    parts = urlsplit(DSN)
+    netloc = f"nemesis_alerting:{password}@{parts.hostname}" + (f":{parts.port}" if parts.port else "")
+    conn = await asyncpg.connect(urlunsplit(parts._replace(netloc=netloc)))
+    yield conn
+    await conn.close()
+
+
 @needs_postgres
 @pytest.mark.asyncio
-async def test_an_untriaged_finding_is_handed_over_while_its_alert_is_owed(db):
-    """alerting.untriaged_finding: what a cancelled triage run's finding is read through."""
+async def test_an_untriaged_finding_is_claimed_once_while_its_alert_is_owed(db):
+    """alerting.claim_untriaged_finding: what a cancelled triage run's finding is claimed and read through."""
     owner, role, on, off = db
     raw = (
         '{"match": {"rule_name": "AWS", "rule_id": "np.aws.6", "snippet": "secret",'
         ' "validation_result": {"status": "valid", "detail": "x"}}}'
     )
-    ids = {}
-    for project in (on, off):
-        oid = await owner.fetchval("SELECT object_id FROM files_enriched WHERE project_id = $1", project)
-        ids[project] = await owner.fetchval(
-            "INSERT INTO findings (finding_name, category, severity, object_id, project_id, origin_type, origin_name,"
-            " raw_data, data) VALUES ('titus_secret', 'credential', 7, $1, $2, 'enrichment_module', 'titus', $3, '{}')"
-            " RETURNING finding_id",
-            oid,
-            project,
-            raw,
-        )
+    ids = {project: await _new_finding(owner, project, raw=raw) for project in (on, off)}
 
-    row = await role.fetchrow("SELECT * FROM alerting.untriaged_finding($1)", ids[on])
+    row = await role.fetchrow(CLAIM, ids[on], EXCLUDED)
     assert (row["finding_id"], row["finding_name"], row["category"], row["severity"]) == (
         ids[on],
         "titus_secret",
         "credential",
         7,
     )
-    assert (row["project_id"], row["file_path"], row["origin_name"]) == (on, "/p/f", "titus")
+    assert (row["project_id"], row["file_path"], row["origin_name"]) == (on, "/p/f", await _origin(owner, ids[on]))
+    assert row["object_id"] == await owner.fetchval("SELECT object_id FROM findings WHERE finding_id = $1", ids[on])
     # Only what the alert says of the match: not the secret
     assert json.loads(row["raw_data"]) == {
         "match": {"rule_name": "AWS", "rule_id": "np.aws.6", "validation_result": {"status": "valid"}}
     }
-    # A project whose alerts are off, and a finding that isn't there
-    assert await role.fetchrow("SELECT * FROM alerting.untriaged_finding($1)", ids[off]) is None
-    assert await role.fetchrow("SELECT * FROM alerting.untriaged_finding($1)", -1) is None
+    assert await _claimed_at(owner, ids[on]) is not None
+    # Claimed: a duplicate or redelivered message, on any replica, gets nothing
+    assert await role.fetchrow(CLAIM, ids[on], EXCLUDED) is None
 
-    # Queued for triage again: the run alerts when it ends
-    run = await owner.fetchval(
-        "INSERT INTO agent_runs (agent_name, definition_snapshot, trigger_type, started_by, principal_user_id,"
-        " project_id, finding_id) VALUES ('finding-validator', $3, 'manual', 'u', gen_random_uuid(), $1, $2)"
-        " RETURNING id",
-        on,
-        ids[on],
-        json.dumps({"output_handler": "triage"}),
-    )
-    assert await role.fetchrow("SELECT * FROM alerting.untriaged_finding($1)", ids[on]) is None
+    # A project whose alerts are off, and a finding that isn't there: nothing, and nothing claimed
+    assert await role.fetchrow(CLAIM, ids[off], EXCLUDED) is None
+    assert await _claimed_at(owner, ids[off]) is None
+    assert await role.fetchrow(CLAIM, -1, EXCLUDED) is None
+
+
+@needs_postgres
+@pytest.mark.asyncio
+async def test_a_finding_without_a_secret_match_hands_over_no_raw_data(db):
+    owner, role, on, _ = db
+    plain = await _new_finding(owner, on, raw='{"other": "secret"}')
+    no_validation = await _new_finding(owner, on, raw='{"match": {"rule_name": "r", "validation_result": {}}}')
+    undetermined = await _new_finding(owner, on, raw='{"match": {"validation_result": {"detail": "x"}}}')
+    assert json.loads((await role.fetchrow(CLAIM, plain, EXCLUDED))["raw_data"]) == {}
+    assert json.loads((await role.fetchrow(CLAIM, no_validation, EXCLUDED))["raw_data"]) == {
+        "match": {"rule_name": "r"}
+    }
+    assert json.loads((await role.fetchrow(CLAIM, undetermined, EXCLUDED))["raw_data"]) == {
+        "match": {"validation_result": {"status": "undetermined"}}
+    }
+
+
+@needs_postgres
+@pytest.mark.asyncio
+async def test_an_excluded_category_is_never_claimed(db):
+    """Categories LLM triage never takes were alerted at once: their findings are not claimed, so not marked."""
+    owner, role, on, _ = db
+    yara = await _new_finding(owner, on, category="yara_match")
+    assert await role.fetchrow(CLAIM, yara, EXCLUDED) is None
+    assert await _claimed_at(owner, yara) is None
+    # Only the exclusion withheld it
+    assert (await role.fetchrow(CLAIM, yara, []))["finding_id"] == yara
+    # No list (NULL) excludes nothing
+    credential = await _new_finding(owner, on)
+    assert (await role.fetchrow(CLAIM, credential, None))["finding_id"] == credential
+
+
+@needs_postgres
+@pytest.mark.asyncio
+async def test_a_finding_queued_for_triage_is_not_claimed(db):
+    """Queued (or running) for triage again: that run alerts when it ends."""
+    owner, role, on, _ = db
+    queued = await _new_finding(owner, on)
+    run = await _triage_run(owner, on, queued)
+    assert await role.fetchrow(CLAIM, queued, EXCLUDED) is None
+    await owner.execute("UPDATE agent_runs SET status = 'running' WHERE id = $1", run)
+    assert await role.fetchrow(CLAIM, queued, EXCLUDED) is None
+    assert await _claimed_at(owner, queued) is None
+    # A run that is not a triage does not hold the alert
     await owner.execute(
         "UPDATE agent_runs SET definition_snapshot = $2 WHERE id = $1", run, '{"output_handler":"text"}'
     )
-    assert await role.fetchrow("SELECT * FROM alerting.untriaged_finding($1)", ids[on]) is not None
-    await owner.execute("UPDATE agent_runs SET status = 'cancelled' WHERE id = $1", run)
-    assert await role.fetchrow("SELECT * FROM alerting.untriaged_finding($1)", ids[on]) is not None
+    assert await role.fetchrow(CLAIM, queued, EXCLUDED) is not None
 
-    # Triaged since: that triage alerts by itself
+    # A cancelled triage run does not either
+    cancelled = await _new_finding(owner, on)
+    run = await _triage_run(owner, on, cancelled)
+    await owner.execute("UPDATE agent_runs SET status = 'cancelled' WHERE id = $1", run)
+    assert await role.fetchrow(CLAIM, cancelled, EXCLUDED) is not None
+
+
+@needs_postgres
+@pytest.mark.asyncio
+async def test_a_triaged_finding_is_not_claimed(db):
+    """Triaged since: that triage alerts by itself (claim_triaged_findings)."""
+    owner, role, on, _ = db
+    finding = await _new_finding(owner, on)
     await owner.execute(
         "INSERT INTO findings_triage_history (finding_id, project_id, username, automated, value)"
         " VALUES ($1, $2, 'person', false, 'true_positive')",
-        ids[on],
+        finding,
         on,
     )
-    assert await role.fetchrow("SELECT * FROM alerting.untriaged_finding($1)", ids[on]) is None
+    assert await owner.fetchval("SELECT triage_id FROM findings WHERE finding_id = $1", finding) is not None
+    assert await role.fetchrow(CLAIM, finding, EXCLUDED) is None
+    assert await _claimed_at(owner, finding) is None
+
+
+@needs_postgres
+@pytest.mark.asyncio
+async def test_a_finding_whose_projects_alerts_go_off_is_not_claimed_until_they_are_on(db):
+    owner, role, on, _ = db
+    finding = await _new_finding(owner, on)
+    await owner.execute("UPDATE auth.project_tools SET enabled = false WHERE project_id = $1", on)
+    assert await role.fetchrow(CLAIM, finding, EXCLUDED) is None
+    assert await _claimed_at(owner, finding) is None
+    await owner.execute("UPDATE auth.project_tools SET enabled = true WHERE project_id = $1", on)
+    assert await role.fetchrow(CLAIM, finding, EXCLUDED) is not None
+
+
+@needs_postgres
+@pytest.mark.asyncio
+async def test_two_replicas_claiming_at_once_get_one_row(db, second_role):
+    """The first caller's UPDATE locks the row; the second waits for it, then finds it claimed."""
+    owner, role, on, _ = db
+    finding = await _new_finding(owner, on)
+    first = role.transaction()
+    await first.start()
+    try:
+        assert await role.fetchrow(CLAIM, finding, EXCLUDED) is not None
+        waiting = asyncio.create_task(second_role.fetchrow(CLAIM, finding, EXCLUDED))
+        await asyncio.sleep(0.3)
+        assert not waiting.done()  # blocked on the first caller's row lock
+    finally:
+        await first.commit()
+    assert await asyncio.wait_for(waiting, 10) is None
+
+    # Rolled back (the first caller failed before committing): the other claims it
+    finding = await _new_finding(owner, on)
+    first = role.transaction()
+    await first.start()
+    assert await role.fetchrow(CLAIM, finding, EXCLUDED) is not None
+    waiting = asyncio.create_task(second_role.fetchrow(CLAIM, finding, EXCLUDED))
+    await asyncio.sleep(0.3)
+    await first.rollback()
+    assert (await asyncio.wait_for(waiting, 10))["finding_id"] == finding
+
+    # Both at once, in autocommit: exactly one row
+    finding = await _new_finding(owner, on)
+    rows = await asyncio.gather(*(conn.fetchrow(CLAIM, finding, EXCLUDED) for conn in (role, second_role)))
+    assert sum(r is not None for r in rows) == 1

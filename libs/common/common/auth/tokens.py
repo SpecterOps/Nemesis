@@ -23,6 +23,9 @@ class TokenKind(StrEnum):
 
 # The audience of the delegated tokens web-api mints for the agents service
 AGENTS_AUDIENCE = "agents"
+# The audience of the delegated tokens the agents service mints for an agent run, to call web-api's MCP server (only
+# its MCP route accepts them; the REST API takes no delegated token)
+WEB_API_AUDIENCE = "web-api"
 
 
 def new_token(kind: TokenKind) -> str:
