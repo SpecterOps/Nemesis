@@ -81,6 +81,7 @@ ORDER = Order(
     {"timestamp": SortKey("fe.timestamp", "timestamp")},
     "timestamp",
     SortKey("(pc.object_id::text || ':' || lpad(pc.chunk_number::text, 10, '0'))", "text"),
+    bound_sort=True,  # the tiebreak spans two tables: fe.timestamp alone must bound the files index scan after a cursor
 )
 FROM = "FROM plaintext_content pc JOIN files_enriched fe ON fe.object_id = pc.object_id"
 MATCH = "pc.content_vector @@ websearch_to_tsquery('simple', {})"
@@ -108,7 +109,20 @@ _QUERY_TERM = re.compile(r'-?"[^"]*"?|\S+')
 # words), and at - it indexes the parts as well as the whole, so a match may be located at a part.
 # Each LATERAL ends in OFFSET 0 so Postgres computes the headline once per row instead of once per use.
 _DETAIL_SQL = f"""
-    WITH terms AS (
+    WITH winners AS (
+        SELECT * FROM unnest(%(object_ids)s::uuid[], %(chunk_numbers)s::int[]) AS w(object_id, chunk_number)
+    ),
+    -- Characters before each winner's chunk: one pass over a file's chunks up to its last winner, not one pass per
+    -- winner (length() reads every chunk's whole text: a hit late in a 200 MB file cost 0.3 s, 25 of them 8 s)
+    before AS (
+        SELECT c.object_id, c.chunk_number,
+               COALESCE(sum(length(c.content)) OVER (PARTITION BY c.object_id ORDER BY c.chunk_number
+                                                     ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS chars
+        FROM plaintext_content c
+        WHERE c.object_id = ANY(%(object_ids)s::uuid[])
+          AND c.chunk_number <= (SELECT max(m.chunk_number) FROM winners m WHERE m.object_id = c.object_id)
+    ),
+    terms AS (
         SELECT websearch_to_tsquery('simple', %(query)s) AS tsq,
                (SELECT '(?<![[:alnum:]])(?:' || string_agg(regexp_replace(l, %(special)s, %(escaped)s, 'g'), '|')
                        || ')(?![[:alnum:]])'
@@ -116,8 +130,7 @@ _DETAIL_SQL = f"""
                ) AS pattern
     )
     SELECT w.object_id, w.chunk_number, h.snippet,
-           (SELECT COALESCE(sum(length(p2.content)), 0)::bigint FROM plaintext_content p2
-             WHERE p2.object_id = pc.object_id AND p2.chunk_number < pc.chunk_number)
+           b.chars::bigint
            + COALESCE(
                CASE WHEN f.mark > 0 AND f.at > 0
                      AND NOT (substr(tx.text, f.at - 1, 1) ~ '[[:alnum:]]' AND left(f.plain, 1) ~ '[[:alnum:]]')
@@ -127,9 +140,10 @@ _DETAIL_SQL = f"""
                NULLIF(regexp_instr(tx.text, terms.pattern, 1, 1, 0, 'i'), 0) - 1,
                0),
            orig.object_id, orig.path
-    FROM unnest(%(object_ids)s::uuid[], %(chunk_numbers)s::int[]) AS w(object_id, chunk_number)
+    FROM winners w
     CROSS JOIN terms
     JOIN plaintext_content pc ON pc.object_id = w.object_id AND pc.chunk_number = w.chunk_number
+    JOIN before b ON b.object_id = w.object_id AND b.chunk_number = w.chunk_number
     CROSS JOIN LATERAL (SELECT translate(pc.content, '<>', '  ') AS text OFFSET 0) tx
     CROSS JOIN LATERAL (SELECT ts_headline('simple', tx.text, terms.tsq, '{HEADLINE_OPTIONS}') AS snippet OFFSET 0) h
     CROSS JOIN LATERAL (
@@ -150,10 +164,13 @@ SEARCH_DESCRIPTION = (
     "line, returns matching lines with line numbers and offsets; continue with offset=next_offset. "
     "group_by=['match'] counts distinct matches."
 )
-# A word search on one file: that object's own text, or its extracted text (as read_file follows it)
+# A word search on one file: that object's own text, or its extracted text (as read_file follows it). The second
+# branch is `= ANY (ARRAY(subquery))`, evaluated once, not `IN (subquery)`: Postgres turns that into a hashed subplan
+# that can't be an index condition, so the planner walked every file (1.9 s at 200,000 files); with the array both
+# branches are conditions on the primary key (milliseconds).
 ONE_OBJECT = (
-    "(pc.object_id = {} OR pc.object_id IN (SELECT t.transform_object_id FROM transforms t "
-    "WHERE t.object_id = {} AND t.type = 'extracted_text'))"
+    "(pc.object_id = {} OR pc.object_id = ANY (ARRAY(SELECT t.transform_object_id FROM transforms t "
+    "WHERE t.object_id = {} AND t.type = 'extracted_text')))"
 )
 # What a pattern search refuses: these parameters apply to a word search across files
 _NOT_WITH_PATTERN = ("project_id", "source", "agent_id", "path", "start_time", "end_time", "created_after", "cursor")

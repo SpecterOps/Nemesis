@@ -33,6 +33,13 @@ PHRASE = FILLER * 200 + "phrasebbb alone. " + FILLER * 5 + "phraseaaa phrasebbb 
 ORTEXT = FILLER * 120 + "only oronlyword shows up. " + FILLER * 20
 ANGLES = "if a<b and c>d then " * 400 + "<x>anglewordx</x> after"
 META = FILLER * 50 + "regex a.b* value, (parenword) and back\\slash then done " + FILLER
+# One word in each of four chunks of different lengths (multi-byte characters in two): one page holds a hit per chunk
+SPREAD = [
+    "spreadneedle first. " + FILLER * 3,
+    "naïve ✓ " * 50 + "x spreadneedle second " + FILLER * 20,
+    FILLER * 400 + "then spreadneedle third",
+    "🙂 " * 30 + FILLER * 2 + " spreadneedle fourth ✓",
+]
 TRAP = "subtrapword trapwords x trapword end"  # trapword inside longer words before the word itself
 
 
@@ -78,6 +85,7 @@ FILES = {
     "meta": [META],
     "unicode": chunked(UNICODE),
     "guillemets": [GUILLEMETS],
+    "spread": SPREAD,
     "trap": [TRAP],
     "json_user": [JSON_USER],
     "ddl_user": [DDL_USER],
@@ -199,6 +207,16 @@ def test_the_offset_of_a_match_in_a_second_chunk_counts_the_first(pg):
     assert row["chunk_number"] == 1
     assert row["offset"] == len(SECOND[0]) + SECOND[1].index("secondneedle")
     assert read_at(pg, row).startswith("secondneedle again")
+
+
+def test_the_offsets_of_several_hits_of_one_file_in_one_page_each_count_the_chunks_before_them(pg):
+    rows = sorted(search(pg, "spreadneedle"), key=lambda r: r["chunk_number"])  # a file's chunks come last first
+    assert [r["chunk_number"] for r in rows] == [0, 1, 2, 3], rows
+    before = 0
+    for number, row in enumerate(rows):
+        assert row["offset"] == before + SPREAD[number].index("spreadneedle"), (number, row)
+        assert read_at(pg, row).startswith("spreadneedle")
+        before += len(SPREAD[number])
 
 
 def test_the_offset_of_a_multi_word_query_is_its_first_shown_word(pg):

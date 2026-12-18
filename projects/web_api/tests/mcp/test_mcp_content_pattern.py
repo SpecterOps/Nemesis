@@ -629,7 +629,7 @@ async def test_object_id_limits_a_word_search_to_that_file_and_its_extracted_tex
     monkeypatch.setattr(content, "read_connection", fake_connection)
     await content.search_content("password", object_id=str(OID))
     sql, params = cur.executed[0]
-    assert "pc.object_id = %(p0)s OR pc.object_id IN (SELECT t.transform_object_id FROM transforms t" in sql
+    assert "pc.object_id = %(p0)s OR pc.object_id = ANY (ARRAY(SELECT t.transform_object_id FROM transforms t" in sql
     assert "t.type = 'extracted_text'" in sql and params["p0"] == params["p1"] == OID
     assert str(OID) not in sql
 

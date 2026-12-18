@@ -196,6 +196,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- MCP `search_content` is faster on large data: a search limited to one file (`object_id`) took about 2 s at 200,000 files and now takes milliseconds, later pages cost as much as the first (they re-walked the files before the cursor), and a page of hits in very large files no longer re-reads the file's earlier text for every hit (25 hits late in a 200 MB file: 8 s, now 0.5 s) ([docs](docs/mcp.md#search_content))
 - The translator failed on documents over about 12,000 characters (each 50,000-character piece's translation was cut off at the model's output limit); it now translates pieces of 8,000 characters, up to 40 of them
 - A credential the credential analyzer found could be alerted a second time when its file was enriched again; its finding is now marked as alerted when it is created, and its triage alerts it
 - A finding an agent had already been run on by hand, in a rerun or in a batch was triggered again; a run of any kind now keeps the agent's finding trigger from starting another
@@ -269,7 +270,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `tools/nemesis-ctl.sh` reads its settings from `--env-file PATH` or `NEMESIS_ENV_FILE` instead of `.env`
 - A test fails the build when a log call or span attribute names sensitive data, formats an exception's text or dumps a whole object (Python; titus-scanner has its own)
 - Opt-in log canary (`tests/canary`): files and failures carrying marker strings, then a search of container logs, Loki, Tempo and the LiteLLM and Phoenix databases
-- web_api's tests run in CI (`web-api-tests.yml`), with a PostgreSQL service for the row-level security and MCP tests
+- The tests that need a real PostgreSQL run in CI (`database-tests.yml`, replacing `web-api-tests.yml`) for web_api, agents, housekeeping, alerting and `common`, against a Postgres 18 service loaded from the schema; with `NEMESIS_TEST_POSTGRES_REQUIRED=1` and `tools/pytest_postgres_required.py`, a database test that skips fails the job; `libs/common`'s OIDC clock-skew test no longer fails late in a long run
 - Replacing a file's transforms by module is shared code, `common.transforms_store`, used by enrichment and by the MCP `add_transform`
 - Services call Dapr (secrets, state, publishing, workflows) through its async clients, not blocking calls on worker threads
 - The agents project no longer depends on `gql`, `websockets` or Dapr's workflow extension
