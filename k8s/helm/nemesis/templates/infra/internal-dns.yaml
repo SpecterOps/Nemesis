@@ -27,7 +27,11 @@ It listens on 1053 (the Service maps port 53 to it), an unprivileged port.
         pods disabled
         ttl 30
     }
-    cache 30
+    # A "no such name" is kept 5 seconds at most: a Service without endpoints (archive-worker scaled to zero) answers
+    # NXDOMAIN, and a longer cache hides the first replica from the Dapr sidecars well after it is Ready
+    cache 30 {
+        denial 9984 5
+    }
 }
 {{- $forwarded := include "nemesis.internalDnsForwarded" . | fromJsonArray }}
 {{- if $forwarded }}
