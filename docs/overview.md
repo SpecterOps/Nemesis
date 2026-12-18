@@ -6,12 +6,23 @@ provides automated analysis and assists with triage.
 
 ## Ingestion and Enrichment
 
-[![Nemesis ingestion and enrichment. Uploads and collectors enter on the left, the new_file queue hands off to enrichment services on the right, and the bottom panels show what each data store holds.](images/ingestion-enrichment.svg)](images/ingestion-enrichment.svg)
+Nemesis saves files to S3, then queues them for analysis. PostgreSQL holds file details, searchable text, and findings. Files created during analysis, such as PDF previews, also go to S3.
 
-- **Files and folders.** Web UI uploads, CLI `submit` and `monitor`, custom API clients, and the Mythic, Cobalt Strike, Outflank C2 and Velociraptor connectors all send files to `POST /api/files`. The web UI compresses a dropped folder into a ZIP and uploads it as a regular file. The API saves the bytes to S3 before publishing the object ID and metadata on `new_file`. The file-enrichment subscriber saves top-level submission metadata in PostgreSQL (`files`), then schedules the workflow. Enrichment records, including those for extracted members, go into `files_enriched`.
-- **Archives and disk images.** `POST /api/containers` stages the original in S3 and the import workflow deletes the staged object when it finishes. A mounted drop stays on disk under `.claims/` during extraction. The watcher deletes successful inputs by default or moves them to `completed/`, and moves failed inputs to `failed/`. Extracting a previously uploaded archive reuses the stored original and adds an extraction report. All three routes write member bytes to S3 and publish a `new_file` event per accepted member. PostgreSQL tracks the import in `container_processing`. [Container Processing](containers.md)
-- **Enrichment outputs.** Eligible files fan out to document conversion, Titus secret scanning, or .NET analysis. Native decompilation is requested separately. Document conversion stores transform bytes in S3, records their references in PostgreSQL, and publishes those outputs as new files for enrichment. File-enrichment collects the scan and analysis results. S3 holds file and transform bytes under `<project_id>/<object_id>`, while PostgreSQL holds metadata, searchable plaintext, findings and references to those objects. [Enrichment Configuration](enrichment_configuration.md)
-- **DPAPI credentials.** The web UI, REST API and MCP can submit credential material directly to project-scoped DPAPI processing. The service persists applicable key material or decryption updates in PostgreSQL. [DPAPI Analysis](dpapi.md)
+[![Files enter on the left, pass through a queue, and reach analysis services on the right. Extracted files join the same queue. Web API forwards DPAPI credentials to file-enrichment for decryption.](images/ingestion-enrichment.svg)](images/ingestion-enrichment.svg)
+
+| How data arrives | What gets saved |
+| --- | --- |
+| Web upload, `nemesis submit` or `nemesis monitor`, custom API client, or automated connector | The file goes to S3. A folder dropped into the web UI is uploaded as a ZIP. |
+| Archive or disk image uploaded through the container API or `nemesis submit --container` | `web-api` saves the original temporarily in S3 and asks `file-enrichment` to start the import. The import removes the temporary copy when it finishes. |
+| Archive or disk image copied into the server's drop folder | Nemesis imports it automatically. The original stays on disk during extraction, then the watcher deletes or moves it. |
+| Archive extracted from the file viewer or enrichment API | The original stays in S3. Nemesis adds an extraction report to the file. |
+| DPAPI credentials sent through the web UI, REST API, or MCP | `web-api` checks that the caller can submit credentials for the selected project, then forwards them to `file-enrichment`. That container decrypts project data such as Chrome cookies and saved logins, and saves applicable keys and decryption updates to PostgreSQL. |
+
+Across all three archive routes, extracted files go to S3 and join the analysis queue. PostgreSQL records the import status. See [Container Processing](containers.md) and [DPAPI Analysis](dpapi.md) for details.
+
+During enrichment, `dotnet-service` checks .NET assemblies for deserialization risks and uses ILSpy to decompile them to C#. `decompiler-service` decompiles native PE, ELF, and Mach-O binaries on request.
+
+Nemesis accepts Windows account passwords, NTLM hashes, SHA-1 and PBKDF2 credential keys, domain backup keys, decrypted DPAPI master keys, `DPAPI_SYSTEM` secrets, and Chromium app-bound keys for DPAPI decryption. [DPAPI credential types](mcp.md#submit_dpapi_credential)
 
 ## Project Structure
 
