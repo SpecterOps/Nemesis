@@ -204,6 +204,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - MCP `search_content` is faster on large data: a search limited to one file (`object_id`) took about 2 s at 200,000 files and now takes milliseconds, later pages cost as much as the first (they re-walked the files before the cursor), and a page of hits in very large files no longer re-reads the file's earlier text for every hit (25 hits late in a 200 MB file: 8 s, now 0.5 s) ([docs](docs/mcp.md#search_content))
+- Two runs of one agent starting together on a deployment without its LiteLLM key both tried to create it, and LiteLLM refused the second (a duplicate alias), failing that run; the agents now create each key once
 - The translator failed on documents over about 12,000 characters (each 50,000-character piece's translation was cut off at the model's output limit); it now translates pieces of 8,000 characters, up to 40 of them
 - A credential the credential analyzer found could be alerted a second time when its file was enriched again; its finding is now marked as alerted when it is created, and its triage alerts it
 - A finding an agent had already been run on by hand, in a rerun or in a batch was triggered again; a run of any kind now keeps the agent's finding trigger from starting another

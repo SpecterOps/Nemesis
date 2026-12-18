@@ -136,6 +136,7 @@ class AgentKeys:
         self.single_key = runtime.litellm_api_key or single_key
         self._provision = provision
         self._provision_lock = asyncio.Lock()
+        self._agent_locks: dict[str, asyncio.Lock] = {}  # per-agent mode: one provisioning at a time per agent
         self._http = http or (lambda: httpx.AsyncClient(timeout=HTTP_TIMEOUT))
         if mode is KeyMode.PER_AGENT and (not llm.litellm_admin_key or store is None):
             raise ValueError("Per-agent LiteLLM keys need LITELLM_ADMIN_KEY and a key store")
@@ -170,19 +171,51 @@ class AgentKeys:
             return self.single_key
         assert self.store is not None
         budget = effective_budget(defn, self.runtime)
-        stored = StoredKey.loads(await self.store.get(STATE_KEY_PREFIX + defn.name) or "")
-        if stored is not None and await self._known(stored.key):
-            if (stored.max_budget, stored.budget_duration) != (budget.max_budget, budget.budget_duration):
-                await self._update(stored.key, budget.max_budget, budget.budget_duration)
-                stored = StoredKey(stored.key, budget.max_budget, budget.budget_duration)
-                await self.store.save(STATE_KEY_PREFIX + defn.name, stored.dumps())
-            return stored.key
-        key = await self._generate(defn.name, budget.max_budget, budget.budget_duration)
-        await self.store.save(
-            STATE_KEY_PREFIX + defn.name, StoredKey(key, budget.max_budget, budget.budget_duration).dumps()
-        )
-        logger.info("Created a LiteLLM key for an agent", agent=defn.name, max_budget=budget.max_budget)
-        return key
+        # Fast path, lock-free: a stored key LiteLLM knows, at the current budget
+        stored = await self._stored(defn.name)
+        if stored is not None and (stored.max_budget, stored.budget_duration) == (
+            budget.max_budget,
+            budget.budget_duration,
+        ):
+            if await self._known(stored.key):
+                return stored.key
+        # Creating or updating: one at a time per agent, or two runs starting together both generate, and LiteLLM
+        # refuses the second (a duplicate alias)
+        async with self._agent_locks.setdefault(defn.name, asyncio.Lock()):
+            stored = await self._stored(defn.name)  # a run ahead of us may have saved it
+            key = await self._reuse(defn, stored)
+            if key is not None:
+                return key
+            try:
+                key = await self._generate(defn.name, budget.max_budget, budget.budget_duration)
+            except LiteLLMKeyError:
+                # Another agents process may have generated the key first (LiteLLM refuses a duplicate alias): use
+                # the one it saved, if LiteLLM knows it
+                key = await self._reuse(defn, await self._stored(defn.name))
+                if key is None:
+                    raise
+                return key
+            await self.store.save(
+                STATE_KEY_PREFIX + defn.name, StoredKey(key, budget.max_budget, budget.budget_duration).dumps()
+            )
+            logger.info("Created a LiteLLM key for an agent", agent=defn.name, max_budget=budget.max_budget)
+            return key
+
+    async def _stored(self, agent: str) -> StoredKey | None:
+        assert self.store is not None
+        return StoredKey.loads(await self.store.get(STATE_KEY_PREFIX + agent) or "")
+
+    async def _reuse(self, defn: AgentDefinition, stored: StoredKey | None) -> str | None:
+        """STORED's key when LiteLLM knows it, brought to DEFN's current budget; None when there is none to use."""
+        assert self.store is not None
+        if stored is None or not await self._known(stored.key):
+            return None
+        budget = effective_budget(defn, self.runtime)
+        if (stored.max_budget, stored.budget_duration) != (budget.max_budget, budget.budget_duration):
+            await self._update(stored.key, budget.max_budget, budget.budget_duration)
+            stored = StoredKey(stored.key, budget.max_budget, budget.budget_duration)
+            await self.store.save(STATE_KEY_PREFIX + defn.name, stored.dumps())
+        return stored.key
 
     async def _known(self, key: str) -> bool:
         response = await self._call("GET", "/key/info", params={"key": key})
