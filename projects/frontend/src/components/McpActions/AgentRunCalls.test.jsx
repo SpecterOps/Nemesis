@@ -10,6 +10,8 @@ import { apiJson } from '@/utils/api';
 import ActionRow from './ActionRow';
 
 vi.mock('@/utils/api', async (importOriginal) => ({ ...(await importOriginal()), apiJson: vi.fn() }));
+// The row links the files and findings an action names for those who may list them
+vi.mock('@/contexts/UserContext', () => ({ useUser: () => ({ can: () => true }) }));
 
 const RUN_ID = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
 
@@ -45,6 +47,7 @@ const action = (overrides = {}) => ({
   content_expired_at: null,
   expires_at: null,
   can_decide: true,
+  can_approve: true,
   ...overrides,
 });
 

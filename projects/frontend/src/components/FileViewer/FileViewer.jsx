@@ -41,6 +41,8 @@ import { runPagePath } from '@/components/AgentRuns/agentRunModel.js';
 import { NO_RUNS, agentButtonLabel, agentRunStatus, offersAgentRun, startAgentRun } from './agentRuns';
 import AssistantsWarning from '@/components/shared/AssistantsWarning';
 import { useFileAgentRuns } from './useFileAgentRuns';
+import { useAgentDefinitions } from '@/hooks/useAgentDefinitions';
+import { definitionOf, mayStart, startWaits } from '@/utils/agentAccess';
 import { transformDisplayType } from './transformDisplay';
 import { EncodingSelect } from './StatusBar';
 import { searchReturnPath } from '@/utils/searchState';
@@ -260,7 +262,8 @@ const FileViewer = () => {
   const canMarkViewed = can('files:MarkViewed');
   // Viewing the content (inline, with its transforms and previews) takes files:View; saving it to disk files:Download
   const canView = can('files:View');
-  const canDownload = can('files:Download');
+  // The download endpoint takes both files:View and files:Download
+  const canDownload = can('files:View', 'files:Download');
   const canRunEnrichment = can('files:RunEnrichment');
   const canListFindings = can('findings:List');
   // Container extraction request: idle → running → started, or error (the button comes back to retry)
@@ -276,6 +279,28 @@ const FileViewer = () => {
   const [{ llm: isLiteLLMAvailable }] = useFeatures();
   const canRunAgents = isLiteLLMAvailable && can('assistants:RunAnalysis');
   const { runs: fileRuns, refresh: refreshFileRuns } = useFileAgentRuns(objectId, canRunAgents);
+  // Each action also needs what its agent needs in the file's project (its run permission, the permissions its writes
+  // need, files:View), from its definition (utils/agentAccess); while the agent is disabled or paused it is shown
+  // disabled, with the reason
+  const { views: agentViews } = useAgentDefinitions(canRunAgents);
+  /** @param {import('./agentRuns').AgentName} agent */
+  const mayStartAgent = (agent) => canRunAgents && mayStart(definitionOf(agentViews, agent), can);
+  /** @param {import('./agentRuns').AgentName} agent */
+  const agentWaits = (agent) => startWaits(definitionOf(agentViews, agent));
+  /**
+   * The state of an action's button: busy while its run starts, or waiting (with the reason) on its agent
+   * @param {import('./agentRuns').AgentName} agent
+   */
+  const agentButtonState = (agent) => {
+    const running = runs[agent].state === 'running';
+    const waits = agentWaits(agent);
+    return {
+      disabled: running || waits !== null,
+      'aria-busy': running,
+      title: waits ?? undefined,
+      className: `bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 ${waits ? 'disabled:cursor-not-allowed' : 'disabled:cursor-wait'} text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium`,
+    };
+  };
   /** @param {import('./agentRuns').AgentName} agent */
   const runOf = (agent) => agentRunStatus(agentRuns[agent], fileRuns, agent, isDismissed);
   // Dismissing a failure: the page's own refusal goes; one read from a run stays hidden for this session
@@ -589,7 +614,7 @@ const FileViewer = () => {
   };
 
   const shouldShowSummarizationButton = () => {
-    if (!canRunAgents || !offersAgentRun(runs['text-summarizer'])) return false;
+    if (!mayStartAgent('text-summarizer') || !offersAgentRun(runs['text-summarizer'])) return false;
 
     // Check if a text_summary transform already exists
     const hasTextSummaryTransform = fileData?.transforms?.some(transform =>
@@ -607,7 +632,7 @@ const FileViewer = () => {
   };
 
   const shouldShowCredentialAnalysisButton = () => {
-    if (!canRunAgents || !offersAgentRun(runs['credential-analyzer'])) return false;
+    if (!mayStartAgent('credential-analyzer') || !offersAgentRun(runs['credential-analyzer'])) return false;
 
     // Check if a llm_extracted_credentials transform already exists
     const hasExtractedCredentialTransform = fileData?.transforms?.some(transform =>
@@ -625,7 +650,7 @@ const FileViewer = () => {
   };
 
   const shouldShowTranslationButton = () => {
-    if (!canRunAgents || !offersAgentRun(runs.translator)) return false;
+    if (!mayStartAgent('translator') || !offersAgentRun(runs.translator)) return false;
 
     // Check if a text_translation transform already exists
     const hasTranslationTransform = fileData?.transforms?.some(transform =>
@@ -1482,7 +1507,7 @@ const FileViewer = () => {
       {/* Keyboard shortcuts mean nothing on a phone */}
       <div className="hidden md:block rounded-lg bg-blue-50 dark:bg-blue-900/20 border dark:border-gray-700 p-1">
         <p className="text-sm text-blue-600 dark:text-blue-400">
-          Use ← to return to file list, ] and [ to switch to the next or previous view, and &apos;f&apos; to jump to findings (if present)
+          Use ← to return to file list, ] and [ to switch to the next or previous view{canListFindings ? <>, and &apos;f&apos; to jump to findings (if present)</> : null}
         </p>
       </div>
       <div className="flex justify-between items-center min-w-0">
@@ -1551,9 +1576,7 @@ const FileViewer = () => {
                 <button
                   type="button"
                   onClick={() => void handleSummarization()}
-                  disabled={runs['text-summarizer'].state === 'running'}
-                  aria-busy={runs['text-summarizer'].state === 'running'}
-                  className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 disabled:cursor-wait text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
+                  {...agentButtonState('text-summarizer')}
                 >
                   {agentButtonLabel(runs['text-summarizer'], 'Summarize Document Text (via LLM)')}
                 </button>
@@ -1562,9 +1585,7 @@ const FileViewer = () => {
                 <button
                   type="button"
                   onClick={() => void handleCredentialAnalysis()}
-                  disabled={runs['credential-analyzer'].state === 'running'}
-                  aria-busy={runs['credential-analyzer'].state === 'running'}
-                  className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 disabled:cursor-wait text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
+                  {...agentButtonState('credential-analyzer')}
                 >
                   {agentButtonLabel(runs['credential-analyzer'], 'Extract Credentials (via LLM)')}
                 </button>
@@ -1573,9 +1594,7 @@ const FileViewer = () => {
                 <button
                   type="button"
                   onClick={handleTranslation}
-                  disabled={runs.translator.state === 'running'}
-                  aria-busy={runs.translator.state === 'running'}
-                  className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 disabled:cursor-wait text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
+                  {...agentButtonState('translator')}
                 >
                   {agentButtonLabel(runs.translator, 'Translate Document (via LLM)')}
                 </button>

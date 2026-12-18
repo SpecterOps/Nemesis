@@ -56,6 +56,7 @@ const action = (overrides = {}) => ({
   downstream_ref: null,
   expires_at: '2026-12-11T10:00:00Z',
   can_decide: true,
+  can_approve: true,
   ...overrides,
 });
 
@@ -108,7 +109,7 @@ function renderPage(url = '/mcp-actions') {
 }
 
 beforeEach(() => {
-  me.held = ['mcp:ApproveActions'];
+  me.held = ['mcp:ApproveActions', 'files:List', 'findings:List'];
   vi.mocked(apiJson).mockReset();
   // The page logs the failures these tests cause on purpose
   vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -264,6 +265,17 @@ describe('deciding one action', () => {
     assert.equal(within(other).queryByRole('checkbox'), null);
   });
 
+  it('shows Approve disabled, saying why, for an action the server can not run now (write tools off)', async () => {
+    serve(pageOf([action({ can_approve: false })]));
+    renderPage();
+    const row = await screen.findByTestId('action-5');
+    assert.equal(/** @type {HTMLButtonElement} */ (within(row).getByRole('button', { name: 'Reject action 5' })).disabled, false);
+    const approve = /** @type {HTMLButtonElement} */ (within(row).getByRole('button', { name: 'Approve action 5' }));
+    assert.equal(approve.disabled, true);
+    assert.match(approve.title, /MCP_ENABLE_WRITE_TOOLS is off/);
+    within(row).getByRole('checkbox', { name: 'Select action 5' });
+  });
+
   it('shows no decision controls without mcp:ApproveActions, whatever the server says', async () => {
     me.held = ['findings:Create', 'findings:Triage'];
     serve(pageOf([action(), action({ id: 4 })]));
@@ -374,6 +386,24 @@ describe('deciding many', () => {
     await waitFor(() => assert.equal(listCalls().length, 2));
   });
 
+  it('enables Approve selected only when a selected one can be approved, and approves only those', async () => {
+    serve(pageOf([action({ id: 2, can_approve: false }), action({ id: 1 })]), () => action({ id: 1, status: 'executed' }));
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole('checkbox', { name: 'Select action 2' }));
+    screen.getByText('1 selected');
+    const approveSelected = /** @type {HTMLButtonElement} */ (screen.getByRole('button', { name: 'Approve selected' }));
+    assert.equal(approveSelected.disabled, true);
+    assert.match(approveSelected.title, /can only be rejected/);
+    screen.getByRole('button', { name: 'Reject selected' });
+    await user.click(screen.getByRole('checkbox', { name: 'Select action 1' }));
+    await user.click(screen.getByRole('button', { name: 'Approve selected' }));
+    const dialog = screen.getByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: /^Approve/ }));
+    // Only the one that can be approved is sent
+    await waitFor(() => assert.deepEqual(posts().map(([path]) => path), ['/api/mcp-actions/1/approve']));
+  });
+
   it('rejects one picked by hand', async () => {
     serve(pageOf([action({ id: 2 }), action({ id: 1 })]), () => action({ id: 1, status: 'rejected' }));
     const user = userEvent.setup();
@@ -439,6 +469,18 @@ describe('untrusted text', () => {
     await user.click(within(row).getByRole('button', { name: 'Details' }));
     await user.click(within(row).getByRole('link', { name: `File ${OBJECT_ID}` }));
     assert.equal(screen.getByTestId('location').textContent, `/files/${OBJECT_ID}`);
+  });
+
+  it('names the file and finding as text to those who may not open the lists', async () => {
+    me.held = ['mcp:ApproveActions'];
+    serve(pageOf([action({ arguments: { object_id: OBJECT_ID, finding_id: 7 } })]));
+    const user = userEvent.setup();
+    const { container } = renderPage();
+    const row = await screen.findByTestId('action-5');
+    await user.click(within(row).getByRole('button', { name: 'Details' }));
+    within(row).getByText(`File ${OBJECT_ID}`);
+    within(row).getByText('Finding 7');
+    assert.equal(container.querySelectorAll('a').length, 0);
   });
 
   it('gives an invalid object_id no link', async () => {

@@ -701,6 +701,20 @@ def test_refused_upload_is_marked_as_refused(small_file, no_sleep, status):
     assert isinstance(error, UploadRefused)
 
 
+def test_container_upload_refused_while_the_container_upload_api_is_off(small_file, no_sleep):
+    detail = "Container uploads to the API are not enabled in this deployment (ENABLE_CONTAINER_UPLOAD_API)"
+    transport = RecordingTransport([(404, {"detail": detail})])
+    success, error, _ = _upload(small_file, transport, container=True)
+    assert success is False and isinstance(error, UploadRefused)
+    assert error.endswith(f"HTTP 404: {detail}")
+    assert transport.requests[0]["url"] == f"https://{HOST}/api/containers"
+
+
+def test_a_file_upload_not_found_is_not_refused(small_file, no_sleep):
+    _, error, _ = _upload(small_file, RecordingTransport([(404, {"detail": "nope"})]))
+    assert not isinstance(error, UploadRefused)
+
+
 def test_submit_files_end_to_end(tmp_path, no_sleep):
     files = []
     for i in range(3):

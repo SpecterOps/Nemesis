@@ -600,7 +600,7 @@ def test_history_pages_back_by_event_id():
 
 
 def test_members_of_a_group_that_follows_the_identity_provider_are_not_edited_here():
-    conn, pool = conn_for([[(GID, "red", "", "red-team", 3, NOW)]])
+    conn, pool = conn_for([[(GID, "red", "", "red-team", 3, NOW, [])]])
     with pytest.raises(HTTPException) as e:
         groups.add_member(conn, ADMIN, GID, UID)
     assert e.value.status_code == 409
@@ -725,14 +725,14 @@ def test_anyone_signed_in_lists_their_projects(test_client, svc):
         ("get", "/global-project-access", None),
         ("post", "/global-project-access", {"user_id": str(UID), "role_id": str(RID)}),
         ("get", "/global-project-access/history", None),
-        ("get", "/people", None),
         ("get", "/groups", None),
         ("post", "/groups", {"name": "red"}),
         ("put", "/tools/files", {"enabled": False}),
     ],
 )
 def test_managing_access_needs_the_permission(test_client, svc, method, url, body):
-    """A Files Operator in alpha (and users:Manage, which manages accounts, not access) can do none of these."""
+    """A Files Operator in alpha (and users:Manage, which manages accounts, not access) can do none of these. (It lists
+    the people grants go to: system roles are given to them.)"""
     operator = make_principal(
         Permission.USERS_MANAGE, project_permissions={ALPHA: frozenset({"files:List", "files:Upload"})}
     )
@@ -915,12 +915,14 @@ def test_group_routes(test_client, svc):
         "oidc_group": "red-team",
         "members": 0,
         "created_at": NOW,
+        "permissions": [],
     }
     svc.groups.update_group.return_value = svc.groups.create_group.return_value
     manager = make_principal(Permission.GROUPS_MANAGE, projects=())
     with signed_in_as(manager):
         body = {"name": "red", "oidc_group": "red-team"}
-        assert test_client.post("/groups", json=body).status_code == 201
+        created = test_client.post("/groups", json=body)
+        assert created.status_code == 201 and created.json()["manageable"] is True
         assert svc.groups.create_group.call_args.args[1:] == ("red", "", "red-team")
         assert test_client.patch(f"/groups/{GID}", json={"oidc_group": None}).status_code == 200
         assert svc.groups.update_group.call_args.args[1:] == (manager, GID, {"oidc_group": None})
@@ -946,6 +948,27 @@ def test_a_groups_members_come_with_their_email(test_client, svc):
     assert [m["roles"] for m in response.json()] == [["Admin"], []]
 
 
+def test_groups_say_whether_the_caller_may_manage_them(test_client, svc):
+    """A group whose system-role grants give a permission the caller doesn't hold is not theirs to change."""
+
+    def group(name, permissions):
+        return {"id": uuid4(), "name": name, "description": "", "oidc_group": None, "members": 1, "created_at": NOW,
+                "permissions": permissions}  # fmt: skip
+
+    svc.groups.list_groups.return_value = [group("admins", ["groups:Manage", "system:Reset"]), group("red", [])]
+    with signed_in_as(make_principal(Permission.GROUPS_MANAGE, projects=())):
+        response = test_client.get("/groups")
+    assert response.status_code == 200
+    listed = {g["name"]: g for g in response.json()}
+    assert listed["admins"]["manageable"] is False and listed["admins"]["permissions"] == [
+        "groups:Manage",
+        "system:Reset",
+    ]
+    assert listed["red"]["manageable"] is True
+    with signed_in_as(make_principal(Permission.GROUPS_MANAGE, Permission.SYSTEM_RESET, projects=())):
+        assert all(g["manageable"] for g in test_client.get("/groups").json())
+
+
 def test_people_lists_who_grants_can_be_given_to(test_client, svc):
     svc.projects.list_people.return_value = [
         {"id": UID, "username": "bob", "display_name": "Bob", "kind": "user", "roles": ["Operator"], "disabled": False}
@@ -956,16 +979,24 @@ def test_people_lists_who_grants_can_be_given_to(test_client, svc):
     assert set(response.json()[0]) == {"id", "username", "display_name", "kind", "roles", "disabled"}
 
 
-@pytest.mark.parametrize("permission", [Permission.PROJECTS_MANAGE_GLOBAL_ACCESS, Permission.PROJECTS_CREATE])
+@pytest.mark.parametrize(
+    "permission",
+    [
+        Permission.PROJECTS_MANAGE_GLOBAL_ACCESS,
+        Permission.PROJECTS_CREATE,
+        Permission.USERS_MANAGE,
+        Permission.GROUPS_MANAGE,
+    ],
+)
 def test_people_and_groups_are_listed_for_global_grants_and_new_projects_leads(test_client, svc, permission):
-    """Those who give global access grants, and those who create a project and name its first Lead, pick the subject
-    without managing a project's people (or accounts)."""
+    """Those who give global access grants, create a project and name its first Lead, give system roles or choose
+    groups' members pick the subject without managing a project's people."""
     svc.projects.list_people.return_value = []
     svc.groups.list_groups.return_value = []
     with signed_in_as(make_principal(permission, projects=())):
         assert test_client.get("/people").status_code == 200
         assert test_client.get("/people/groups").status_code == 200
-    with signed_in_as(make_principal(Permission.USERS_MANAGE, Permission.FILES_LIST)):
+    with signed_in_as(make_principal(Permission.TOKENS_MANAGE, Permission.FILES_LIST)):
         assert test_client.get("/people").status_code == 403
         assert test_client.get("/people/groups").status_code == 403
 

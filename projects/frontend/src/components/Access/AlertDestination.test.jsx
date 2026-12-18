@@ -251,12 +251,23 @@ describe("a project's alert filters", () => {
     assert.ok(!vi.mocked(apiJson).mock.calls.some(([path]) => path === FILTERS_PATH));
   });
 
-  it('are read-only without project:ManageTools, or once the data is being deleted', async () => {
+  it('are shown as text without project:ManageTools, or once the data is being deleted', async () => {
     features.llm = true;
     for (const [overrides, manage] of /** @type {const} */ ([[{}, false], [{ phase: 'expunging_raw' }, true]])) {
       show(overrides, { manage });
-      assert.equal(/** @type {HTMLInputElement} */ (await screen.findByLabelText(/Minimum severity/)).disabled, true);
-      assert.equal(box('True positive').disabled, true);
+      const group = within(await screen.findByRole('group', { name: 'Filters' }));
+      /** The value shown for TERM. @param {string} term */
+      const value = async (term) => (await group.findByText(term)).nextElementSibling?.textContent;
+      assert.equal(await value('Minimum severity'), '4');
+      assert.equal(await value('LLM triage values to alert on'), 'True positive');
+      assert.equal(await value('Included categories'), 'credential, pii');
+      assert.equal(await value('Excluded categories'), 'None');
+      assert.equal(await value('Included file paths'), '^/etc/');
+      assert.equal(await value('Excluded file paths'), 'None');
+      // No fields, greyed or not
+      assert.equal(group.queryByRole('textbox'), null);
+      assert.equal(group.queryByRole('spinbutton'), null);
+      assert.equal(group.queryByRole('checkbox'), null);
       assert.equal(screen.queryByRole('button', { name: 'Save' }), null);
       cleanup();
     }

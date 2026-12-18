@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-// The AI risk assessment when the AI assistants are switched off: the button says why beforehand where the project's
-// tools are readable, and the server's refusal reads as plain words otherwise.
+// The AI risk assessment is offered while the AI assistants are known to be on: disabled, saying where to switch them
+// on, while they are off, and hidden when the project's tools can't be read.
 import assert from 'node:assert/strict';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -46,6 +46,8 @@ const serve = (tools) => {
 
 const renderPage = () => render(<MemoryRouter><SystemReportPage /></MemoryRouter>);
 const button = () => /** @type {HTMLButtonElement} */ (screen.getByRole('button', { name: /Generate AI Risk Assessment/ }));
+const noButton = () => assert.equal(screen.queryByRole('button', { name: /Generate AI Risk Assessment/ }), null);
+const toolsRead = () => waitFor(() => assert.ok(vi.mocked(apiJson).mock.calls.some(([p]) => p === '/api/projects/id-alpha/tools')));
 
 beforeEach(() => {
   vi.mocked(apiJson).mockReset();
@@ -58,28 +60,39 @@ describe('the AI risk assessment', () => {
     serve(assistants(true));
     renderPage();
     await screen.findByText('System-Wide Report');
-    await waitFor(() => assert.ok(vi.mocked(apiJson).mock.calls.some(([p]) => p === '/api/projects/id-alpha/tools')));
+    await screen.findByRole('button', { name: /Generate AI Risk Assessment/ });
     assert.equal(button().disabled, false);
   });
 
   it('is disabled, saying where to switch them on, while they are off in the project', async () => {
     serve(assistants(false));
     renderPage();
-    await screen.findByText(/switched off for this project\. They are switched on in the project's Tools tab/);
+    const reason = await screen.findByText(/switched off for this project\. They are switched on in the project's Tools tab/);
     assert.equal(button().disabled, true);
+    assert.equal(button().title, reason.textContent);
+    assert.equal(button().getAttribute('aria-describedby'), reason.id);
   });
 
   it('is disabled while they are off for the whole deployment', async () => {
     serve(assistants(true, false));
     renderPage();
-    await screen.findByText(/switched off for the whole deployment\. They are switched on in Settings › Tools/);
+    const reason = await screen.findByText(/switched off for the whole deployment\. They are switched on in Settings › Tools/);
     assert.equal(button().disabled, true);
+    assert.equal(button().title, reason.textContent);
   });
 
-  it("explains the server's refusal when the tools couldn't be read beforehand", async () => {
+  it("is hidden when the project's tools can't be read", async () => {
     serve(new Error('forbidden'));
     renderPage();
     await screen.findByText('System-Wide Report');
+    await toolsRead();
+    noButton();
+  });
+
+  it("explains the server's refusal when they were switched off after the page loaded", async () => {
+    serve(assistants(true));
+    renderPage();
+    await screen.findByRole('button', { name: /Generate AI Risk Assessment/ });
     vi.mocked(apiJson).mockRejectedValueOnce(Object.assign(new Error('AI assistants are switched off for this project or for the whole deployment.'), { status: 409, code: 'assistants_off' }));
     await userEvent.click(button());
     await screen.findByText('AI assistants are switched off for this project or for the whole deployment.');

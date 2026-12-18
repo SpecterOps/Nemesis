@@ -31,7 +31,7 @@ vi.mock('@/contexts/UserContext', () => ({
     };
   },
 }));
-vi.mock('@/components/shared/ProjectSelect', () => ({ ActiveProjectSelect: () => null }));
+vi.mock('@/components/shared/ProjectSelect', () => ({ ActiveProjectCard: () => null }));
 vi.mock('@/utils/api', () => ({
   apiJson: vi.fn(async (/** @type {string} */ path) => {
     if (path === '/api/reports/dashboard-stats') return { files: { total: 5, submitted: 2 }, triage: {} };
@@ -66,12 +66,9 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('the dashboard', () => {
-  it('shows someone without any of its data the project and a note, and asks the server nothing', async () => {
+  it('shows someone without any of its data a note, and asks the server nothing', async () => {
     me.held = ['project:View', 'project:ManageMembers'];
     render(<StatsOverview />);
-    const summary = screen.getByTestId('project-summary');
-    assert.match(summary.textContent ?? '', /Open/);
-    assert.match(summary.textContent ?? '', /Your access ends/);
     screen.getByText(/doesn't include its files, findings or processing figures/);
     for (const name of ['Files Overview', 'Findings Overview', 'Enrichment Overview', 'Running Enrichment Workflows', 'Failed Workflows']) {
       assert.equal(section(name), null, name);
@@ -132,6 +129,5 @@ describe('the dashboard', () => {
     me.hasProject = false;
     render(<StatsOverview />);
     screen.getByText('You have no access to a project yet. Ask a project manager for access.');
-    assert.equal(screen.queryByTestId('project-summary'), null);
   });
 });

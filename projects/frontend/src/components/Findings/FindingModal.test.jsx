@@ -19,7 +19,7 @@ const renderModal = (canOpenFile) => render(
 );
 
 describe('FindingModal', () => {
-  it('links the file with files:View', () => {
+  it('links the file with files:List', () => {
     renderModal(true);
     screen.getByText('Press → to view the file, ← or Esc to go back.');
     screen.getByRole('button', { name: '/C:/keys.txt' });

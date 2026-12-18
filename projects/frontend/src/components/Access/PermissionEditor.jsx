@@ -91,17 +91,21 @@ const Box = ({ permission, label, selected, onChange, disabled, idPrefix, onTip 
 /**
  * The permissions a role of KIND can hold, ticked when it holds them: a system role's system permissions; a project
  * role's project permissions, then each workspace's tools with their actions (read actions marked). Each says what
- * it allows when pointed at or focused.
+ * it allows when pointed at or focused. OFFERED, while editing a system role: the permissions the user may give it
+ * (those they hold); the others aren't listed, unless the role already holds them.
  * @param {{ kind: 'system' | 'project', catalog: PermissionInfo[], workspaces: WorkspaceInfo[], selected: string[],
- *   onChange: (selected: string[]) => void, disabled: boolean, idPrefix: string }} props
+ *   onChange: (selected: string[]) => void, disabled: boolean, idPrefix: string,
+ *   offered?: (name: string) => boolean }} props
  */
-const PermissionEditor = ({ kind, catalog, workspaces, selected, onChange, disabled, idPrefix }) => {
+const PermissionEditor = ({ kind, catalog, workspaces, selected, onChange, disabled, idPrefix, offered }) => {
   const [tip, setTip] = useState(/** @type {Tip} */ (null));
   const common = { selected, onChange, disabled, idPrefix, onTip: setTip };
   if (kind === 'system') {
     return (
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-4 gap-y-1">
-        {catalog.filter((p) => p.group === 'system').map((p) => <Box key={p.name} permission={p} label={p.name} {...common} />)}
+        {catalog
+          .filter((p) => p.group === 'system' && (disabled || !offered || offered(p.name) || selected.includes(p.name)))
+          .map((p) => <Box key={p.name} permission={p} label={p.name} {...common} />)}
         <PermissionTip tip={tip} />
       </div>
     );

@@ -56,16 +56,15 @@ SYSTEM_ROLES: tuple[SeededRole, ...] = (
         ADMIN,
         SYSTEM,
         "Full access to Nemesis, sensitive and destructive actions included: accounts, groups, roles, global access "
-        "grants, tools, settings, detection rules, operations tools, deleting every project's data",
+        "grants, tools, settings, operations tools, deleting every project's data",
         SYSTEM_PERMISSIONS,
     ),
     SeededRole(
         SUPPORT,
         SYSTEM,
-        "Keeps Nemesis running without sensitive or destructive actions: health and queues, settings, detection "
-        "rules; sees every project's details (not its data)",
-        _OWN
-        | {Permission.SYSTEM_READ, Permission.SETTINGS_MANAGE, Permission.YARA_MANAGE, Permission.PROJECTS_VIEW_ALL},
+        "Keeps Nemesis running without sensitive or destructive actions: health and queues, settings; sees every "
+        "project's details (not its data)",
+        _OWN | {Permission.SYSTEM_READ, Permission.SETTINGS_MANAGE, Permission.PROJECTS_VIEW_ALL},
     ),
     SeededRole(
         PM,

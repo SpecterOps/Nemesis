@@ -12,8 +12,13 @@ import AgentRunDetail from './AgentRunDetail';
 import AgentRunsPage from './AgentRunsPage';
 
 const PROJECT_ID = '7d1c1e0e-0000-4000-8000-000000000001';
+// What the user holds in the active project
+let permissions = new Set(['files:List', 'findings:List']);
 vi.mock('@/contexts/UserContext', () => ({
-  useUser: () => ({ projects: [{ id: PROJECT_ID, name: 'red-team' }] }),
+  useUser: () => ({
+    projects: [{ id: PROJECT_ID, name: 'red-team' }],
+    can: (/** @type {string[]} */ ...names) => names.every((name) => permissions.has(name)),
+  }),
 }));
 vi.mock('@/utils/api', async (importOriginal) => ({
   ...(await importOriginal()),
@@ -39,6 +44,8 @@ const detail = (overrides = {}) => ({
   usage: { requests: 1, input_tokens: 1200, output_tokens: 80, cost: 0.0123 },
   tool_calls: [],
   definition_snapshot: {},
+  can_cancel: true,
+  can_rerun: true,
   ...overrides,
 });
 
@@ -59,6 +66,7 @@ const renderAt = (url) => render(
 );
 
 beforeEach(() => {
+  permissions = new Set(['files:List', 'findings:List']);
   vi.mocked(apiJson).mockReset();
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
@@ -235,6 +243,33 @@ describe('a run', () => {
     await user.click(await screen.findByRole('button', { name: 'Run again' }));
     await waitFor(() => assert.equal(screen.getByTestId('where').textContent, '/agent-runs/new-run'));
     await screen.findByText('new-run');
+  });
+
+  it('offers cancel and run again only when the server says the caller may', async () => {
+    vi.mocked(apiJson).mockResolvedValue(detail({ status: 'running', output: null, can_cancel: false, can_rerun: false }));
+    renderAt(`/agent-runs/${RUN_ID}`);
+    await screen.findByRole('heading', { name: 'text-summarizer run' });
+    assert.equal(screen.queryByRole('button', { name: 'Cancel run' }), null);
+    assert.equal(screen.queryByRole('button', { name: 'Run again' }), null);
+  });
+
+  it('shows run again disabled, with the reason, while the agent is paused', async () => {
+    const reason = 'text-summarizer is paused: budget spent';
+    vi.mocked(apiJson).mockResolvedValue(detail({ can_rerun: false, rerun_waits: reason }));
+    renderAt(`/agent-runs/${RUN_ID}`);
+    const again = /** @type {HTMLButtonElement} */ (await screen.findByRole('button', { name: 'Run again' }));
+    assert.equal(again.disabled, true);
+    assert.equal(again.title, reason);
+  });
+
+  it('shows the file and finding as text to those who may not open the lists', async () => {
+    permissions = new Set();
+    vi.mocked(apiJson).mockResolvedValue(detail({ finding_id: 42 }));
+    renderAt(`/agent-runs/${RUN_ID}`);
+    await screen.findByText(OBJECT_ID);
+    screen.getByText('#42');
+    assert.equal(screen.queryByRole('link', { name: OBJECT_ID }), null);
+    assert.equal(screen.queryByRole('link', { name: '#42' }), null);
   });
 
   it('says so when the run cannot be read (or is not the caller\'s to see)', async () => {

@@ -653,8 +653,8 @@ class SubmissionRefused(Exception):  # noqa: N818  # a refusal, not a bug
 
 
 class UploadRefused(str):
-    """The error message of an upload Nemesis refused (401, 403, 409): the run stops, as every other upload would
-    be refused the same way."""
+    """The error message of an upload Nemesis refused (401, 403, 409, or 404 for a container while the deployment has
+    container uploads to the API off): the run stops, as every other upload would be refused the same way."""
 
     __slots__ = ()
 
@@ -1051,6 +1051,9 @@ def upload_file(
             # Refused, not broken: the project doesn't exist, isn't the caller's or has ended, or the token lacks
             # the permission. Nemesis says which, and every other upload would be refused the same way.
             if status in (403, 409):
+                return False, UploadRefused(error_msg), 0
+            # /api/containers is not found while the deployment has container uploads to the API off (Nemesis says so)
+            if container and status == 404:
                 return False, UploadRefused(error_msg), 0
             return False, error_msg, 0
         except RETRYABLE_ERRORS as e:

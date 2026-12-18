@@ -10,17 +10,19 @@ export const ACTIVE_CONTAINERS_BADGE = 'bg-emerald-100 dark:bg-emerald-500/15 te
 export const activeContainersLabel = (count) => `${count} container upload${count === 1 ? '' : 's'} in progress`;
 
 /**
- * Container uploads in the active project still being extracted or processed, kept live (0 without files:List).
+ * Container uploads in the active project still being extracted or processed, kept live (0 without files:List, or
+ * while ENABLED is false: the deployment has container uploads off, or that isn't known yet).
  * The table has a row per container, so counting it live is cheap.
+ * @param {boolean} enabled
  * @returns {number}
  */
-export function useActiveContainers() {
+export function useActiveContainers(enabled) {
   const { projectId, can } = useUser();
-  const canReadFiles = can('files:List');
+  const watching = can('files:List') && enabled;
   const [count, setCount] = useState(0);
 
   useEffect(() => {
-    if (!canReadFiles) return undefined;
+    if (!watching) return undefined;
     return getHasuraWsClient().subscribe(
       {
         query: `subscription WatchActiveContainers {
@@ -41,7 +43,7 @@ export function useActiveContainers() {
         complete: () => {},
       }
     );
-  }, [canReadFiles, projectId]);
+  }, [watching, projectId]);
 
-  return canReadFiles ? count : 0;
+  return watching ? count : 0;
 }

@@ -44,9 +44,9 @@ def external_identity(token: str) -> ExternalIdentity | None:
     OIDC_API_AUDIENCE); None for anything else. The authenticator's hook for tokens that aren't Nemesis's own.
 
     The provider's group rules apply as at sign-in: without OIDC_REQUIRED_GROUP in the token's groups the token is
-    refused (a token without the groups claim has no groups), and a token that carries the claim brings the user's
-    membership of the groups that follow the provider's in line with it (common.auth.store.resolve_identity). Many
-    providers leave the groups out of access tokens: the memberships the last sign-in set then stand."""
+    refused, and the token brings the user's membership of the groups that follow the provider's in line with its
+    groups (common.auth.store.resolve_identity). A token without the groups claim has no groups: configure the
+    provider to put the claim in access tokens too, or the user leaves those groups on each request."""
     settings = get_settings()
     if not settings.oidc_accept_access_tokens or len(token) > MAX_ACCESS_TOKEN_LENGTH or token.count(".") != 2:
         return None
@@ -68,5 +68,5 @@ def external_identity(token: str) -> ExternalIdentity | None:
         subject=claims["sub"],
         token_sha256=hashlib.sha256(token.encode()).hexdigest(),
         expires_at=datetime.fromtimestamp(int(claims["exp"]), UTC),
-        groups=tuple(groups) if settings.oidc_groups_claim in claims else None,
+        groups=tuple(groups),
     )

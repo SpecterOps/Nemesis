@@ -20,6 +20,8 @@ DEFAULT_TIKA_CONFIG = "/tika-config.json"
 class TikaSettings(ServiceSettings):
     tika_classpath: str = "/opt/tika/lib/*"
     tika_config: str = DEFAULT_TIKA_CONFIG
+    # Tika's temporary files (a size-capped tmpfs in compose and Helm)
+    tika_scratch_dir: str = "/tika-scratch"
     # Tesseract languages for OCR, "+" or space separated (e.g. "eng chi_sim"); checked by ocr_languages_from_env
     tika_ocr_languages: str = "eng"
 

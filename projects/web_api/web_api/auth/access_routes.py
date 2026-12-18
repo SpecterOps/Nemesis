@@ -75,14 +75,17 @@ _VIEW = [Depends(require_in_project(Permission.PROJECT_VIEW, unreached=_unreache
 _MEMBERS = [Depends(require_in_project(Permission.PROJECT_MANAGE_MEMBERS, unreached=_unreached(write=True)))]
 _TOOLS = [Depends(require_in_project(Permission.PROJECT_MANAGE_TOOLS, unreached=_unreached(write=True)))]
 _DELETE_DATA = [Depends(require_in_project(Permission.PROJECT_DELETE_DATA, unreached=_unreached(write=True)))]
-# Who picks the subjects of grants: a project's people managers, those who give global access grants, and those who
-# create projects (and name each one's first Lead)
+# Who picks the subjects of grants: a project's people managers, those who give global access grants, those who
+# create projects (and name each one's first Lead), those who give system roles (users:Manage) and those who choose
+# groups' members (groups:Manage)
 _PICKS_SUBJECTS = [
     Depends(
         require_any(
             Permission.PROJECT_MANAGE_MEMBERS,
             Permission.PROJECTS_MANAGE_GLOBAL_ACCESS,
             Permission.PROJECTS_CREATE,
+            Permission.USERS_MANAGE,
+            Permission.GROUPS_MANAGE,
         )
     )
 ]
@@ -695,10 +698,17 @@ def list_people_groups() -> list[dict]:
 # --- groups --------------------------------------------------------------------------------------------------
 
 
+def _group_for(principal: Principal, group: dict) -> dict:
+    """GROUP with `manageable`: whether PRINCIPAL may change its members, the identity provider group it follows, or
+    delete it (they hold every permission its system-role grants give or will give, as groups._within_callers
+    checks)."""
+    return {**group, "manageable": set(group["permissions"]) <= principal.permissions}
+
+
 @router.get("/groups", tags=["groups"], summary="List groups", response_model=list[GroupResponse], dependencies=_GROUPS)
-def list_groups() -> list[dict]:
+def list_groups(principal: CurrentPrincipal) -> list[dict]:
     with get_db_pool().connection() as conn:
-        return groups.list_groups(conn)
+        return [_group_for(principal, group) for group in groups.list_groups(conn)]
 
 
 @router.post(
@@ -710,9 +720,9 @@ def list_groups() -> list[dict]:
     status_code=201,
     dependencies=_GROUPS,
 )
-def create_group(body: CreateGroupRequest) -> dict:
+def create_group(body: CreateGroupRequest, principal: CurrentPrincipal) -> dict:
     with get_db_pool().connection() as conn:
-        return groups.create_group(conn, body.name, body.description, body.oidc_group)
+        return _group_for(principal, groups.create_group(conn, body.name, body.description, body.oidc_group))
 
 
 @router.patch(
@@ -731,7 +741,7 @@ def update_group(group_id: UUID, body: UpdateGroupRequest, principal: CurrentPri
         if field == "oidc_group" or getattr(body, field) is not None
     }
     with get_db_pool().connection() as conn:
-        return groups.update_group(conn, principal, group_id, changes)
+        return _group_for(principal, groups.update_group(conn, principal, group_id, changes))
 
 
 @router.delete(

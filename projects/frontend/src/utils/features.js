@@ -1,10 +1,12 @@
-// The optional parts this deployment runs (GET /api/system/features): monitoring (Grafana; --monitoring) and the LLM
-// services (agents, chatbot, LiteLLM, Phoenix; --llm). Pages hide what isn't there; the API refuses it anyway.
+// The optional parts this deployment runs (GET /api/system/features): monitoring (Grafana; --monitoring), the LLM
+// services (agents, chatbot, LiteLLM, Phoenix; --llm) and container uploads: containerUploads is on while either way
+// to submit a container is (the mounted folder, ENABLE_MOUNTED_CONTAINERS, or the API, ENABLE_CONTAINER_UPLOAD_API).
+// Pages hide what isn't there; the API refuses it anyway.
 
-/** @typedef {{ monitoring: boolean, llm: boolean }} Features */
+/** @typedef {{ monitoring: boolean, llm: boolean, containerUploads: boolean }} Features */
 
 /** @type {Readonly<Features>} */
-export const NO_FEATURES = Object.freeze({ monitoring: false, llm: false });
+export const NO_FEATURES = Object.freeze({ monitoring: false, llm: false, containerUploads: false });
 
 /** The tools' paths each feature brings (the Help page lists only these, of the conditional ones). */
 /** @type {Readonly<Record<string, keyof Features>>} */
@@ -32,8 +34,12 @@ export const featureLoader = (fetch) => {
     pending ??= (async () => {
       const response = await fetch('/api/system/features');
       if (!response.ok) throw new Error(`features: ${response.status}`);
-      const data = /** @type {{ monitoring?: unknown, llm?: unknown }} */ (await response.json());
-      return { monitoring: data.monitoring === true, llm: data.llm === true };
+      const data = /** @type {{ monitoring?: unknown, llm?: unknown, mounted_containers?: unknown, container_upload_api?: unknown }} */ (await response.json());
+      return {
+        monitoring: data.monitoring === true,
+        llm: data.llm === true,
+        containerUploads: data.mounted_containers === true || data.container_upload_api === true,
+      };
     })().catch((err) => {
       pending = null;
       throw err;

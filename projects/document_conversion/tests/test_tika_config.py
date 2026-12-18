@@ -86,16 +86,17 @@ def test_init_tika_loads_the_configured_file(tmp_path, monkeypatch):
     monkeypatch.setenv("TIKA_OCR_LANGUAGES", "eng spa")
     (tmp_path / "spa.traineddata").write_bytes(b"")
     monkeypatch.setattr(extract_text, "OCR_LANGUAGES_DIR", tmp_path)
+    monkeypatch.setattr(extract_text, "TIKA_SCRATCH_DIR", tmp_path)
     monkeypatch.delenv("TESSDATA_PREFIX", raising=False)
     seen = {}
 
-    def fake_load(path):
+    def set_config(path):
         seen["config"] = Path(str(path)).read_text()
         seen["path"] = str(path)
-        return MagicMock()
 
     fake_java = MagicMock()
-    fake_java.TikaLoader.load.side_effect = fake_load
+    config = fake_java.ForkConfig.return_value
+    config.setUserConfigPath.side_effect = set_config
     fake_java.Paths.get.side_effect = lambda p: p
     monkeypatch.setattr(extract_text, "java", fake_java)
     monkeypatch.setattr(extract_text, "init_jvm", lambda: None)
@@ -103,7 +104,13 @@ def test_init_tika_loads_the_configured_file(tmp_path, monkeypatch):
     extract_text.init_tika()
     assert '"language": "eng+spa"' in seen["config"]
     assert not Path(seen["path"]).exists()  # temp copy removed
-    assert extract_text.tika_instance is fake_java.Tika.return_value
+    config.setNumClients.assert_called_once_with(extract_text.TIKA_WORKERS)
+    config.addJvmArg.assert_any_call("-Xmx768m")
+    config.setTimeoutLimits.assert_called_once_with(fake_java.TimeoutLimits.return_value)
+    parser = fake_java.ForkParser.return_value
+    parser.start.assert_called_once_with()
+    extract_text.close_tika()
+    parser.close.assert_called_once_with()
 
 
 def test_init_tika_fails_on_a_missing_config(tmp_path, monkeypatch):

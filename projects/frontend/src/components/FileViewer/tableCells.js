@@ -98,3 +98,27 @@ export const fitColumnWidth = (column, rows, index, max = MAX_AUTO_COLUMN_WIDTH,
  */
 export const initialColumnWidths = (columns, rows, headerExtraPx = 0) =>
   columns.map((c, i) => fitColumnWidth(c, rows, i, MAX_AUTO_COLUMN_WIDTH, headerExtraPx));
+
+/**
+ * The widths to draw columns at in a view VIEW px wide, from their set WIDTHS: a table narrower than the view widens
+ * its last column to fill it; one wider while it has NO ROWS (nothing to scroll to) narrows its columns toward the
+ * width their header needs (MINS), each in proportion to what it has beyond that, so it fits without a scrollbar.
+ * FIXED columns (the user sized them) keep their width; with data the set widths stand, scrolling if need be.
+ * @param {number[]} widths
+ * @param {{ mins: number[], fixed: boolean[], view: number, empty: boolean }} options
+ * @returns {number[]}
+ */
+export const fitWidthsToView = (widths, { mins, fixed, view, empty }) => {
+  if (!widths.length || !(view > 0)) return widths;
+  let out = widths;
+  const total = widths.reduce((a, b) => a + b, 0);
+  if (empty && total > view) {
+    const spare = widths.map((w, i) => (fixed[i] ? 0 : Math.max(0, w - mins[i])));
+    const spareTotal = spare.reduce((a, b) => a + b, 0);
+    const scale = spareTotal > 0 ? Math.max(0, 1 - (total - view) / spareTotal) : 1;
+    out = widths.map((w, i) => Math.floor(w - spare[i] * (1 - scale)));
+  }
+  const drawn = out.reduce((a, b) => a + b, 0);
+  if (drawn < view) out = out.map((w, i) => (i === out.length - 1 ? w + Math.floor(view - drawn) : w));
+  return out;
+};

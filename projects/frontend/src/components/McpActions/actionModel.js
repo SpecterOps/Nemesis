@@ -40,9 +40,16 @@
  * @property {string | null} content_expired_at when housekeeping cleared its content (arguments, summary, note,
  *   result, error), long after it was decided; null while it still has it
  * @property {boolean} can_decide whether the action can be decided now by the signed-in user (the server's answer)
+ * @property {boolean} can_approve whether they may also approve it (the server's answer: can_decide, and the server
+ *   runs its tool now; with write tools off an outside client's action can only be rejected, an agent run's still
+ *   runs)
  */
 
 /** @typedef {{ actions: McpAction[], total: number, nextBefore: number | null }} McpActionPage */
+
+/** Why a decidable action can't be approved (can_decide without can_approve): this server doesn't run its tool now */
+export const APPROVE_WAITS =
+  "This deployment doesn't run MCP write tools now (MCP_ENABLE_WRITE_TOOLS is off), so the action can only be rejected.";
 
 /**
  * @typedef {object} BulkOutcome
@@ -124,6 +131,7 @@ export function parseAction(raw) {
     expires_at: strOrNull(raw.expires_at),
     content_expired_at: strOrNull(raw.content_expired_at),
     can_decide: raw.can_decide === true,
+    can_approve: raw.can_approve === true,
   };
 }
 

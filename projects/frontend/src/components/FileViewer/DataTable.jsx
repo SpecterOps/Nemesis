@@ -12,7 +12,7 @@ import {
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  cellCopyText, cellDisplay, clampColumnWidth, fitColumnWidth, initialColumnWidths, MAX_COLUMN_WIDTH,
+  cellCopyText, cellDisplay, clampColumnWidth, fitColumnWidth, fitWidthsToView, initialColumnWidths, MAX_COLUMN_WIDTH,
   MAX_FIT_COLUMN_WIDTH, MIN_COLUMN_WIDTH,
 } from './tableCells';
 import { compareCells, matchesFilter, parseFilter, summarizeColumn } from './tableModel';
@@ -42,7 +42,7 @@ const CLIENT_FEATURES = tableFeatures({
 const MANUAL_FEATURES = tableFeatures(baseFeatures);
 
 /**
- * Drag handle on a header's right edge. Drag to resize, double-click to fit the content,
+ * Drag handle on a header's right edge, drawn as the divider between headers. Drag to resize, double-click to fit the content,
  * ←/→ (Shift for bigger steps) when focused.
  * @param {{column: string, width: number, onResize: (w: number) => void, onFit: () => void}} props
  */
@@ -53,7 +53,11 @@ const ResizeHandle = ({ column, width, onResize, onFit }) => {
       type="button"
       aria-label={`Resize column ${column}`}
       title="Drag to resize, double-click to fit"
-      className="absolute right-0 top-0 h-full w-2 cursor-col-resize touch-none select-none border-r-2 border-transparent hover:border-blue-400 focus-visible:border-blue-500 focus:outline-none"
+      // A thin divider between headers (after:), shown on every column but the last, blue while hovered or focused
+      className="absolute right-0 top-0 h-full w-2 cursor-col-resize touch-none select-none focus:outline-none
+        after:absolute after:right-0 after:top-1.5 after:bottom-1.5 after:w-px after:bg-gray-300 dark:after:bg-gray-500
+        [th:last-child>&]:after:hidden hover:after:inset-y-0 hover:after:w-0.5 hover:after:bg-blue-400 hover:after:!block
+        focus-visible:after:inset-y-0 focus-visible:after:w-0.5 focus-visible:after:bg-blue-500 focus-visible:after:!block"
       onPointerDown={(e) => {
         if (e.button !== 0) return;
         e.preventDefault();
@@ -83,6 +87,12 @@ const ResizeHandle = ({ column, width, onResize, onFit }) => {
     />
   );
 };
+
+/** No sort chosen: the rows' own order */
+const NO_SORTING = /** @type {SortRule[]} */ ([]);
+
+/** @param {SortRule[]} a @param {SortRule[]} b */
+const sameSorting = (a, b) => a.length === b.length && a.every((r, i) => r.id === b[i].id && r.desc === b[i].desc);
 
 /** @typedef {(value: unknown, colIndex: number, row: unknown[]) => import('react').ReactNode} CellRenderer */
 
@@ -343,6 +353,8 @@ const CellTooltip = ({ tip }) => {
  *
  * Optional extras (for server-paged owners such as the Chromium/DPAPI tables):
  * - `initialQuery`: sorting/search/filters to start with (e.g. from the page URL); read on mount only.
+ * - `defaultSorting`: the order the rows come in when the user has chosen none (manual mode: the server's default).
+ *   "Reset sort & filters" shows only once the sort differs from it or a search or filter is set, and returns to it.
  * - `initialWidths`: starting width per column index (undefined entries are sized from the content).
  * - `renderCell(value, colIndex, row)`: what a cell shows (a link, a badge); return undefined for the default.
  *   Copying, the hover tooltip, filters and summaries still use the cell's value.
@@ -354,14 +366,15 @@ const CellTooltip = ({ tip }) => {
  *   manual?: {totalRows: number, loading?: boolean,
  *     onQueryChange: (q: TableQuery) => void,
  *     summarize: (colIndex: number, q: TableQuery) => Promise<ColumnSummary>},
- *   initialQuery?: Partial<TableQuery>, initialWidths?: Array<number | undefined>, renderCell?: CellRenderer,
+ *   initialQuery?: Partial<TableQuery>, defaultSorting?: SortRule[], initialWidths?: Array<number | undefined>,
+ *   renderCell?: CellRenderer,
  *   pagination?: {page: number, pageSize: number, onPageChange: (page: number) => void,
  *     pageSizes?: number[], onPageSizeChange?: (size: number) => void}}} props
  */
 const DataTable = ({
   columns, rows, emptyMessage = 'No data available', stickyHeader = false, uppercaseHeaders = true,
   label = 'Query results', toolbar = true, note, className = '', toolbarExtra = null, manual,
-  defaultHidden, rowClassName, onRowClick, initialQuery, initialWidths, renderCell, pagination,
+  defaultHidden, rowClassName, onRowClick, initialQuery, defaultSorting = NO_SORTING, initialWidths, renderCell, pagination,
 }) => {
   // Row ids are indexes into `rows` (TanStack's default); owners map them back to their own records
   const initialVisibility = () => Object.fromEntries((defaultHidden ?? []).map(i => [String(i), false]));
@@ -382,8 +395,19 @@ const DataTable = ({
   const tipTimer = useRef(/** @type {ReturnType<typeof setTimeout> | undefined} */ (undefined));
   const tipCell = useRef(/** @type {Element | null} */ (null));
   const scrollRef = useRef(/** @type {HTMLDivElement | null} */ (null));
+  // The scrolling area's inner width, which the columns fill (0 until measured, or without ResizeObserver)
+  const [viewWidth, setViewWidth] = useState(0);
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const measure = () => setViewWidth(el.clientWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
-  const headerExtra = 40; // sort and summary icons
+  const headerExtra = 48; // the sort icon, the summarize button (there while hidden) and the gaps and padding around them
   const autoWidths = useMemo(() => initialColumnWidths(columns, rows, headerExtra), [columns]); // eslint-disable-line react-hooks/exhaustive-deps -- sized once per column set, from the first rows
 
   // New columns (another table or query): start over
@@ -415,7 +439,10 @@ const DataTable = ({
     header: name,
     // Empty cells read as undefined so they sort last in both directions (sortUndefined)
     accessorFn: (/** @type {unknown[]} */ row) => (row[i] === null || row[i] === '' ? undefined : row[i]),
-    size: initialWidths?.[i] ?? autoWidths[i],
+    // A width the page sets is never narrower than the header needs, so headers aren't cut off before rows widen them
+    size: initialWidths?.[i] !== undefined
+      ? Math.max(initialWidths[i] ?? 0, fitColumnWidth(name, [], i, MAX_COLUMN_WIDTH, headerExtra))
+      : autoWidths[i],
     minSize: MIN_COLUMN_WIDTH,
     maxSize: MAX_COLUMN_WIDTH,
     sortUndefined: /** @type {'last'} */ ('last'),
@@ -442,7 +469,9 @@ const DataTable = ({
     manualFiltering: isManual,
     globalFilterFn: (row, id, value) => matchesFilter(row.original[Number(id)], parseFilter(value)),
     getColumnCanGlobalFilter: () => true,
-    enableSortingRemoval: true,
+    // A header click cycles ascending, descending, unsorted; with a default sort it only flips the direction ("no sort"
+    // would show the rows unordered, or in the server's order with no arrow), and Reset returns to the default
+    enableSortingRemoval: defaultSorting.length === 0,
     sortDescFirst: false,
   });
 
@@ -568,7 +597,13 @@ const DataTable = ({
   const closeColumnsMenu = useCallback(() => setColumnsMenuOpen(false), []);
   const columnsMenuRef = usePopoverClose(columnsMenuOpen, closeColumnsMenu);
 
-  const widths = visibleColumns.map(c => c.getSize());
+  // Drawn to fill the scrolling area, and with no rows to fit it (fitWidthsToView): set widths are sized for data
+  const widths = fitWidthsToView(visibleColumns.map(c => c.getSize()), {
+    mins: visibleColumns.map(c => fitColumnWidth(columns[Number(c.id)], [], Number(c.id), MAX_COLUMN_WIDTH, headerExtra)),
+    fixed: visibleColumns.map(c => columnSizing[c.id] !== undefined),
+    view: viewWidth,
+    empty: shownRows.length === 0,
+  });
   const totalWidth = widths.reduce((a, b) => a + b, 0);
   // No columns (e.g. an UPDATE): let the message row span the available width
   const tableStyle = columns.length ? { width: totalWidth, minWidth: totalWidth } : { width: '100%' };
@@ -652,10 +687,10 @@ const DataTable = ({
               </div>
             )}
           </div>
-          {(filtered || sorting.length > 0) && (
+          {(filtered || !sameSorting(sorting, defaultSorting)) && (
             <button
               type="button"
-              onClick={() => { setGlobalFilter(''); setColumnFilters([]); setSorting([]); }}
+              onClick={() => { setGlobalFilter(''); setColumnFilters([]); setSorting(defaultSorting); }}
               className="text-xs text-blue-600 dark:text-blue-400 hover:underline"
             >
               Reset sort &amp; filters

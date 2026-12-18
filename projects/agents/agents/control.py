@@ -96,6 +96,36 @@ def may_cancel(principal: Principal, project_id: UUID, run_permission: str | Non
 HELD_APPROVAL_QUEUE = "approval_queue_full"
 
 
+def cancel_permission(defn: AgentDefinition | None, recorded: str | None) -> str | None:
+    """The run_permission cancelling a run or batch of an agent needs: its definition DEFN's now, or RECORDED (the one
+    its runs were created with) when the definition is gone or no longer valid."""
+    return defn.run_permission if defn is not None else recorded
+
+
+def run_actions(
+    row: dict[str, Any], defn: AgentDefinition | None, principal: Principal
+) -> dict[str, bool | str | None]:
+    """What PRINCIPAL may do now with the run ROW (one they can see), for the run page to offer only that:
+    `can_cancel` while it is queued or running and they may cancel it (may_cancel, with cancel_permission); `can_rerun`
+    when a re-run would be started: not a test run or chat turn, its agent DEFN is there and valid (None otherwise),
+    passes run_refusal for them in the run's project and takes runs (not disabled or paused); `rerun_waits`, when only the agent's state stops a
+    re-run they may start (disabled, or paused), why, so the page can say so rather than hide it."""
+    project_id = row.get("project_id")
+    active = row.get("status") in (runs.QUEUED, runs.RUNNING)
+    snapshot = row.get("definition_snapshot")
+    recorded = snapshot.get("run_permission") if isinstance(snapshot, dict) else None
+    can_cancel = (
+        active and project_id is not None and may_cancel(principal, project_id, cancel_permission(defn, recorded))
+    )
+    # A test run (an editor's draft) or a chat turn is never re-run (main.rerun_agent_run)
+    rerunnable = row.get("trigger_type") not in (runs.TEST, runs.CHAT)
+    permitted = (
+        rerunnable and defn is not None and project_id is not None and run_refusal(defn, principal, project_id) is None
+    )
+    waits = not_runnable(defn) if permitted and defn is not None else None
+    return {"can_cancel": bool(can_cancel), "can_rerun": permitted and waits is None, "rerun_waits": waits}
+
+
 def not_runnable(defn: AgentDefinition) -> str | None:
     """Why DEFN takes no runs now (disabled, or paused), or None."""
     if not defn.enabled:

@@ -258,10 +258,24 @@ class TestAgentRoutes:
 
 
 class TestFeatures:
-    @pytest.mark.parametrize(("monitoring", "llm"), [("enabled", "disabled"), ("disabled", "enabled"), ("", "")])
-    def test_features_follow_the_deployment(self, client, monkeypatch, monitoring, llm):
-        monkeypatch.setattr(main, "get_settings", lambda: Settings(nemesis_monitoring=monitoring, nemesis_llm=llm))
-        assert client.get("/system/features").json() == {"monitoring": monitoring == "enabled", "llm": llm == "enabled"}
+    @pytest.mark.parametrize(
+        ("monitoring", "llm", "mounted", "api"),
+        [("enabled", "disabled", True, False), ("disabled", "enabled", False, True), ("", "", True, True)],
+    )
+    def test_features_follow_the_deployment(self, client, monkeypatch, monitoring, llm, mounted, api):
+        settings = Settings(
+            nemesis_monitoring=monitoring,
+            nemesis_llm=llm,
+            enable_mounted_containers=mounted,
+            enable_container_upload_api=api,
+        )
+        monkeypatch.setattr(main, "get_settings", lambda: settings)
+        assert client.get("/system/features").json() == {
+            "monitoring": monitoring == "enabled",
+            "llm": llm == "enabled",
+            "mounted_containers": mounted,
+            "container_upload_api": api,
+        }
 
 
 LLM_ROUTES = [

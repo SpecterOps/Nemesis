@@ -68,7 +68,10 @@ describe('the MCP Actions page', () => {
   it('is not in the menu, counts nothing, and refuses its address without it', async () => {
     me.held = ['files:List', 'findings:Triage', 'findings:Create'];
     renderAt('/mcp-actions');
-    await screen.findByText("You don't have access to MCP actions in this project. Ask its project manager.");
+    const denied = await screen.findByRole('alert');
+    within(denied).getByRole('heading', { name: 'Access denied' });
+    within(denied).getByText(/You don't have permission to view MCP actions/);
+    assert.match(within(denied).getByRole('region', { name: 'Details' }).textContent ?? '', /mcp:ApproveActions in the project red-team/);
     assert.equal(screen.queryByRole('heading', { name: 'MCP actions page' }), null);
     assert.equal(within(mainNav()).queryByRole('button', { name: /MCP Actions/ }), null);
     assert.equal(vi.mocked(useWaitingActionCount).mock.calls.at(-1)?.[0], false);

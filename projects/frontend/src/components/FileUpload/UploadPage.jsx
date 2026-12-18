@@ -1,26 +1,33 @@
 import { lazy } from 'react';
 import { Link, Navigate } from 'react-router-dom';
 import { useUser } from '@/contexts/UserContext';
+import { LoadingState } from '@/components/shared/LoadingSpinner';
 import Tooltip from '@/components/shared/Tooltip2';
+import { useFeatures } from '@/hooks/useFeatures';
 import { ACTIVE_CONTAINERS_BADGE, activeContainersLabel, useActiveContainers } from '@/hooks/useActiveContainers';
 
 const Containers = lazy(() => import('@/components/Containers/Containers'));
 const FileUpload = lazy(() => import('./FileUpload'));
 
-// What each tab needs in the active project (the page as a whole needs files:Upload: App.jsx)
+// What each tab needs in the active project (the page as a whole needs files:Upload: App.jsx), and the deployment
+// feature it needs (container uploads: the mounted folder or the API, either one)
+/** @type {{ id: 'files' | 'containers', label: string, path: string, needs: string[], feature?: 'containerUploads' }[]} */
 const TABS = [
   { id: 'files', label: 'Upload Files', path: '/upload', needs: ['files:Upload'] },
-  { id: 'containers', label: 'Container Upload', path: '/upload/containers', needs: ['files:Upload', 'files:List'] },
+  { id: 'containers', label: 'Container Upload', path: '/upload/containers', needs: ['files:Upload', 'files:List'], feature: 'containerUploads' },
 ];
 
 // The upload form and the container uploads, one page with a switch between them; TAB is the one shown
 /** @param {{ tab: 'files' | 'containers' }} props */
 const UploadPage = ({ tab }) => {
   const { can } = useUser();
-  const activeContainers = useActiveContainers();
-  const tabs = TABS.filter((t) => can(...t.needs));
-  const current = TABS.find((t) => t.id === tab);
-  if (!current || !can(...current.needs)) {
+  const [features, loaded] = useFeatures();
+  const activeContainers = useActiveContainers(features.containerUploads);
+  const tabs = TABS.filter((t) => can(...t.needs) && (!t.feature || features[t.feature]));
+  const current = tabs.find((t) => t.id === tab);
+  // Until the features are known, a tab that needs one isn't sent elsewhere
+  if (!current && !loaded && TABS.find((t) => t.id === tab)?.feature) return <LoadingState message="Loading..." />;
+  if (!current) {
     const other = tabs[0];
     if (other) return <Navigate to={other.path} replace />;
     return (

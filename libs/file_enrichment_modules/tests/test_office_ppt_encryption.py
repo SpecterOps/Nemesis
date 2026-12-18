@@ -6,6 +6,7 @@ from contextlib import redirect_stdout
 from unittest.mock import patch
 
 import pytest
+from defusedxml import DefusedXmlException
 from file_enrichment_modules.office_doc import office2john, parsing
 from file_enrichment_modules.office_doc.office2john import (
     PPT_PERSIST_DIRECTORY_ATOM,
@@ -188,3 +189,28 @@ def test_hash_format_accepts_office2john_output(value):
 )
 def test_hash_format_rejects_anything_else(value):
     assert not parsing.OFFICE_HASH_RE.fullmatch(value)
+
+
+AGILE_DESCRIPTOR = (
+    '<encryption xmlns="http://schemas.microsoft.com/office/2006/encryption"'
+    ' xmlns:p="http://schemas.microsoft.com/office/2006/keyEncryptor/password"><keyEncryptors><keyEncryptor>'
+    '<p:encryptedKey spinCount="100000" saltSize="16" blockSize="16" keyBits="256" hashAlgorithm="SHA512"'
+    ' cipherAlgorithm="AES" saltValue="{salt}" encryptedVerifierHashInput="AAAAAAAAAAAAAAAAAAAAAA=="'
+    ' encryptedVerifierHashValue="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="/>'
+    "</keyEncryptor></keyEncryptors></encryption>"
+)
+
+
+def test_agile_descriptor_is_parsed():
+    with io.StringIO() as out, redirect_stdout(out):
+        office2john.xml_metadata_parser(AGILE_DESCRIPTOR.format(salt="AAAAAAAAAAAAAAAAAAAAAA==").encode(), "x")
+        assert out.getvalue().startswith("$office$*2013*100000*256*16*")
+
+
+def test_agile_descriptor_with_a_doctype_is_refused():
+    """The descriptor is XML from a collected file: no DOCTYPE, so no entity can be declared or expanded."""
+    hostile = '<!DOCTYPE e [<!ENTITY salt "AAAAAAAAAAAAAAAAAAAAAA==">]>' + AGILE_DESCRIPTOR.format(salt="&salt;")
+    with io.StringIO() as out, redirect_stdout(out):
+        with pytest.raises(DefusedXmlException):
+            office2john.xml_metadata_parser(hostile.encode(), "x")
+        assert out.getvalue() == ""

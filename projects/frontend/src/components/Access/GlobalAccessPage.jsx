@@ -1,6 +1,7 @@
 import { Globe } from 'lucide-react';
 import { useNavigate, useParams } from 'react-router-dom';
 
+import AccessDenied from '@/components/shared/AccessDenied';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useUser } from '@/contexts/UserContext';
 
@@ -11,6 +12,9 @@ import SystemAccessTab from './SystemAccessTab';
 
 /** @type {Record<import('./access').GrantKind, string>} */
 const TAB_LABELS = { project: 'Project', system: 'System' };
+
+/** The permission that opens each tab. @type {Record<import('./access').GrantKind, string>} */
+const TAB_PERMISSIONS = { project: 'projects:ManageGlobalAccess', system: 'users:Manage' };
 
 /**
  * Access that isn't given in one project, in two tabs: Project, the project roles granted in every project
@@ -23,8 +27,17 @@ const GlobalAccessPage = () => {
   const navigate = useNavigate();
   /** @type {import('./access').GrantKind[]} */
   const tabs = [];
-  if (canSystem('projects:ManageGlobalAccess')) tabs.push('project');
-  if (canSystem('users:Manage')) tabs.push('system');
+  if (canSystem(TAB_PERMISSIONS.project)) tabs.push('project');
+  if (canSystem(TAB_PERMISSIONS.system)) tabs.push('system');
+  // A tab the address names that the user may not open: say so, and which permission opens it
+  if ((itemId === 'project' || itemId === 'system') && !tabs.includes(itemId)) {
+    return (
+      <AccessDenied
+        what={`the ${TAB_LABELS[itemId]} tab of Global access grants`}
+        requirements={[{ permission: TAB_PERMISSIONS[itemId], scope: 'system' }]}
+      />
+    );
+  }
   const current = tabs.find((t) => t === itemId) ?? tabs[0];
   if (!current) return null;
   return (

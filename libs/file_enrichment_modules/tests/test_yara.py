@@ -1,7 +1,7 @@
 import os
 import tempfile
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 import yara_x
@@ -11,26 +11,34 @@ os.environ.setdefault("YARA_RULES_FOLDER_PATH", tempfile.gettempdir())
 
 from file_enrichment_modules.yara import analyzer as yara_analyzer
 from file_enrichment_modules.yara.analyzer import YaraScanner, yara_match_to_markdown
+from file_enrichment_modules.yara.yara_manager import ProjectRules
 
 
 class _FakeRuleManager:
     """Scans with real yara-x rules; no rule files or database involved."""
 
+    def match(self, project_rules, target):
+        return list(yara_x.Scanner(project_rules.rules).scan_file(target).matching_rules)
+
+
+def _project_rules(source: str) -> ProjectRules:
+    return ProjectRules(uuid4(), 1, yara_x.compile(source), {})
+
+
+class _Scanner:
+    """A YaraScanner with a project's rules compiled from SOURCE, without storage or a database."""
+
     def __init__(self, source: str):
-        self._rules = yara_x.compile(source)
-        self._source = source
+        self.module = YaraScanner.__new__(YaraScanner)  # skip __init__: no storage or rule loading
+        self.module.rule_manager = _FakeRuleManager()
+        self.rules = _project_rules(source)
 
-    def match(self, target):
-        return list(yara_x.Scanner(self._rules).scan_file(target).matching_rules)
-
-    async def get_rule_content(self, rule_name):
-        return self._source
+    async def _analyze_yara(self, file_path, file_enriched):
+        return await self.module._analyze_yara(file_path, file_enriched, self.rules)
 
 
-def _scanner(source: str) -> YaraScanner:
-    scanner = YaraScanner.__new__(YaraScanner)  # skip __init__: no storage or rule loading
-    scanner.rule_manager = _FakeRuleManager(source)
-    return scanner
+def _scanner(source: str) -> _Scanner:
+    return _Scanner(source)
 
 
 def _file(tmp_path, data: bytes) -> str:
@@ -145,9 +153,7 @@ def _manager_scanner(monkeypatch, source: str, limit: int):
 
     monkeypatch.setattr(yara_manager, "YARA_MAX_MATCHES_PER_PATTERN", limit)
     manager = yara_manager.YaraRuleManager()
-    manager._compiled_rules = yara_x.compile(source)
-    manager._clear_scanner()  # the scanner cache is per thread and shared by all managers
-    return manager._get_scanner()
+    return manager._get_scanner(_project_rules(source))
 
 
 def test_scan_records_at_most_the_configured_matches_per_pattern(monkeypatch):
@@ -181,20 +187,6 @@ rule pe_with_marker { strings: $m = "MARKER" condition: is_pe and $m }
 rule broken_rule { strings: $a = "x" condition: $b }
 rule plain_marker { strings: $m = "MARKER" condition: $m }
 """
-
-
-def _fake_pool(conn):
-    from unittest.mock import AsyncMock, MagicMock
-
-    pool = MagicMock()
-    pool.acquire.return_value.__aenter__ = AsyncMock(return_value=conn)
-    pool.acquire.return_value.__aexit__ = AsyncMock(return_value=False)
-    return pool
-
-
-def _matches(manager, data: bytes) -> set[str]:
-    manager._clear_scanner()
-    return {r.identifier for r in manager.match(data)}
 
 
 def test_compile_rule_groups_resolves_dependencies_out_of_order():
@@ -237,85 +229,102 @@ def test_a_rule_referencing_another_files_helper_is_skipped():
     assert [(ns, name) for ns, name, _ in failed] == [("b.yar", "other")]
 
 
-@pytest.mark.asyncio
-async def test_db_rules_with_private_helpers_are_loaded():
-    from unittest.mock import AsyncMock, MagicMock
+# --- each project's rules: compiled per project, again when its version changes, and only while the tool is on ---
 
-    import plyara
-    from file_enrichment_modules.yara import yara_manager
-    from plyara import utils as plyara_utils
-
-    parsed = plyara.Plyara().parse_string(HELPER_FILE)
-    rows = [
-        {"name": r["rule_name"], "content": plyara_utils.rebuild_yara_rule(r), "source": "/rules/x.yar"} for r in parsed
-    ]
-    rows.append({"name": "api_rule", "content": 'rule api_rule { strings: $a = "API" condition: $a }', "source": None})
-    rows.sort(key=lambda r: r["name"])  # the database returns rules ORDER BY name, not in file order
-
-    conn = MagicMock(fetch=AsyncMock(return_value=rows), fetchval=AsyncMock(return_value=1), execute=AsyncMock())
-    manager = yara_manager.YaraRuleManager()
-    manager.asyncpg_pool = _fake_pool(conn)
-    await manager.load_db_rules()
-
-    assert _matches(manager, b"MZ....MARKER") == {"pe_with_marker", "plain_marker"}
-    assert _matches(manager, b"..MARKER") == {"plain_marker"}
-    assert _matches(manager, b"API") == {"api_rule"}
-    manager._clear_scanner()
-
-
-@pytest.mark.asyncio
-async def test_db_rules_all_broken_leaves_nothing_compiled():
-    from unittest.mock import AsyncMock, MagicMock
-
-    from file_enrichment_modules.yara import yara_manager
-
-    conn = MagicMock(
-        fetch=AsyncMock(return_value=[{"name": "bad", "content": "rule bad {", "source": "x"}]),
-        fetchval=AsyncMock(return_value=1),
-        execute=AsyncMock(),
-    )
-    manager = yara_manager.YaraRuleManager()
-    manager.asyncpg_pool = _fake_pool(conn)
-    await manager.load_db_rules()
-    assert manager._compiled_rules is None
-
-
-# --- the rule set version: reload when it changes, and record each rule's compile status ---
+PROJECT_A = UUID("00000000-0000-0000-0000-00000000000a")
+PROJECT_B = UUID("00000000-0000-0000-0000-00000000000b")
 
 
 class _RulesDb:
-    """A stand-in for the database: the rule set version, the rule rows, and the compile statuses written."""
+    """A stand-in for the database: per project, whether the YARA tool is on, its rule set version and its rules;
+    the compile statuses and checked versions written."""
 
-    def __init__(self, rows, version=1):
-        from unittest.mock import AsyncMock, MagicMock
-
-        self.rows = rows
-        self.version = version
+    def __init__(self, rows=None, version=1, enabled=True):
+        self.projects: dict[UUID, dict] = {}
+        self.set(PROJECT_A, rows or [], version=version, enabled=enabled)
         self.fail_reads = False
+        self.fail_writes = False
         self.on_fetch = None  # called while the rules are read (a change landing mid-load)
-        self.statuses: list[tuple[list[str], list[str]]] = []
-        self.conn = MagicMock(
-            fetchval=AsyncMock(side_effect=self._fetchval),
-            fetch=AsyncMock(side_effect=self._fetch),
-            execute=AsyncMock(side_effect=self._execute),
-        )
+        self.statuses: list[tuple[UUID, list[str], list[str]]] = []
+        self.checked: list[tuple[UUID, int]] = []
+        self.rule_reads = 0
+        self.seed_writes: list[tuple] = []
+        self.seed_kept: list[str] | None = None
 
-    async def _fetchval(self, query):
+    def set(self, project, rows, version=1, enabled=True, checked=None):
+        self.projects[project] = {"rows": rows, "version": version, "enabled": enabled, "checked": checked}
+
+    # asyncpg's pool and connection methods
+    async def fetchrow(self, query, project_id, tool):
         if self.fail_reads:
             raise ConnectionError("database unavailable")
-        assert "yara_ruleset" in query
-        return self.version
+        assert "auth.tool_settings" in query and "yara_rulesets" in query and tool == "yara"
+        project = self.projects.get(project_id)
+        if project is None:
+            return {"enabled": False, "version": None}
+        return {"enabled": project["enabled"], "version": project["version"]}
 
-    async def _fetch(self, query):
+    async def fetch(self, query, *args):
         if self.fail_reads:
             raise ConnectionError("database unavailable")
+        if "checked_version IS DISTINCT FROM" in query:
+            return [
+                {"project_id": pid, "version": p["version"]}
+                for pid, p in self.projects.items()
+                if p["checked"] != p["version"]
+            ]
+        assert "FROM yara_rules WHERE project_id = $1 AND enabled" in query
+        self.rule_reads += 1
         if self.on_fetch:
             self.on_fetch()
-        return list(self.rows)
+        return list(self.projects[args[0]]["rows"])
 
-    async def _execute(self, query, names, errors):
-        assert "compile_error" in query and "IS DISTINCT FROM" in query
-        self.statuses.append((names, errors))
+    async def fetchval(self, query):
+        assert query == "SELECT seed_yara_rules()"
+        return 2
+
+    async def execute(self, query, *args):
+        if self.fail_writes:
+            raise ConnectionError("lost")
+        if "compile_error" in query:
+            assert "IS DISTINCT FROM" in query and "y.project_id = $1" in query
+            self.statuses.append(args)
+        elif "checked_version" in query:
+            self.checked.append(args)
+            self.projects[args[0]]["checked"] = args[1]
+        elif "DELETE FROM yara_seed_rules" in query:
+            self.seed_kept = args[0]
+        else:
+            raise AssertionError(query)
+
+    async def executemany(self, query, rows):
+        assert "INSERT INTO yara_seed_rules" in query
+        self.seed_writes.extend(rows)
+
+    def transaction(self):
+        return _Nothing()
+
+    def acquire(self):
+        return _Acquired(self)
+
+
+class _Nothing:
+    async def __aenter__(self):
+        return None
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+class _Acquired:
+    def __init__(self, db):
+        self.db = db
+
+    async def __aenter__(self):
+        return self.db
+
+    async def __aexit__(self, *exc):
+        return False
 
 
 def _rule(name, content, source="database"):
@@ -326,102 +335,131 @@ def _db_manager(db):
     from file_enrichment_modules.yara import yara_manager
 
     manager = yara_manager.YaraRuleManager()
-    manager.asyncpg_pool = _fake_pool(db.conn)
+    manager.asyncpg_pool = db
     return manager
 
 
+def _matches(manager, project_rules, data: bytes) -> set[str]:
+    return {r.identifier for r in manager.match(project_rules, data)}
+
+
 @pytest.mark.asyncio
-async def test_load_records_the_version_read_before_the_rules():
-    db = _RulesDb([_rule("a", 'rule a { strings: $a = "AAA" condition: $a }')], version=7)
+async def test_db_rules_with_private_helpers_are_loaded():
+    import plyara
+    from plyara import utils as plyara_utils
+
+    parsed = plyara.Plyara().parse_string(HELPER_FILE)
+    rows = [_rule(r["rule_name"], plyara_utils.rebuild_yara_rule(r), "/rules/x.yar") for r in parsed]
+    rows.append(_rule("api_rule", 'rule api_rule { strings: $a = "API" condition: $a }', None))
+    rows.sort(key=lambda r: r["name"])  # the database returns rules ORDER BY name, not in file order
+    manager = _db_manager(_RulesDb(rows))
+
+    rules = await manager.rules_for(PROJECT_A)
+    assert _matches(manager, rules, b"MZ....MARKER") == {"pe_with_marker", "plain_marker"}
+    assert _matches(manager, rules, b"..MARKER") == {"plain_marker"}
+    assert _matches(manager, rules, b"API") == {"api_rule"}
+    # The rule texts come with the rules, for the findings: only those in use
+    assert set(rules.texts) == {"is_pe", "pe_with_marker", "plain_marker", "api_rule"}
+
+
+@pytest.mark.asyncio
+async def test_all_rules_broken_leaves_nothing_compiled():
+    manager = _db_manager(_RulesDb([_rule("bad", "rule bad {", "x")]))
+    rules = await manager.rules_for(PROJECT_A)
+    assert rules is not None and rules.rules is None
+    assert manager.match(rules, b"anything") == []
+
+
+@pytest.mark.asyncio
+async def test_each_project_scans_with_its_own_rules():
+    db = _RulesDb([_rule("a_rule", 'rule a_rule { strings: $a = "XYZ" condition: $a }')])
+    db.set(PROJECT_B, [_rule("b_rule", 'rule b_rule { strings: $a = "XYZ" condition: $a }')])
     manager = _db_manager(db)
-    await manager.load_db_rules()
-    assert manager.loaded_version == 7
-    assert _matches(manager, b"AAA") == {"a"}
-    manager._clear_scanner()
+
+    assert _matches(manager, await manager.rules_for(PROJECT_A), b"XYZ") == {"a_rule"}
+    assert _matches(manager, await manager.rules_for(PROJECT_B), b"XYZ") == {"b_rule"}
 
 
 @pytest.mark.asyncio
-async def test_reload_if_changed_does_nothing_while_the_version_is_the_same():
+async def test_no_rules_while_the_tool_is_off_in_the_project():
+    db = _RulesDb([_rule("a", "rule a { condition: true }")], enabled=False)
+    manager = _db_manager(db)
+    assert await manager.rules_for(PROJECT_A) is None
+    assert db.rule_reads == 0  # not even read
+    # An unknown project (or one whose data is gone) is off too
+    assert await manager.rules_for(UUID(int=99)) is None
+
+
+@pytest.mark.asyncio
+async def test_rules_are_compiled_once_per_version():
     db = _RulesDb([_rule("a", "rule a { condition: true }")], version=3)
     manager = _db_manager(db)
-    await manager.load_db_rules()
-    db.conn.fetch.reset_mock()
-
-    assert await manager.reload_if_changed() is False
-    db.conn.fetch.assert_not_called()
-    assert manager.loaded_version == 3
+    first = await manager.rules_for(PROJECT_A)
+    assert await manager.rules_for(PROJECT_A) is first
+    assert db.rule_reads == 1
 
 
 @pytest.mark.asyncio
-async def test_reload_if_changed_loads_the_new_rules():
+async def test_a_new_version_is_compiled_at_the_next_scan():
     db = _RulesDb([_rule("old_rule", 'rule old_rule { strings: $a = "OLD" condition: $a }')], version=1)
     manager = _db_manager(db)
-    await manager.load_db_rules()
-    assert _matches(manager, b"OLD NEW") == {"old_rule"}
+    assert _matches(manager, await manager.rules_for(PROJECT_A), b"OLD NEW") == {"old_rule"}
 
-    db.rows = [_rule("new_rule", 'rule new_rule { strings: $a = "NEW" condition: $a }')]
-    db.version = 2
-    assert await manager.reload_if_changed() is True
-    assert manager.loaded_version == 2
-    assert _matches(manager, b"OLD NEW") == {"new_rule"}
-    manager._clear_scanner()
+    db.set(PROJECT_A, [_rule("new_rule", 'rule new_rule { strings: $a = "NEW" condition: $a }')], version=2)
+    rules = await manager.rules_for(PROJECT_A)
+    assert rules.version == 2
+    assert _matches(manager, rules, b"OLD NEW") == {"new_rule"}
 
 
 @pytest.mark.asyncio
-async def test_a_change_during_a_load_is_loaded_by_the_next_check():
+async def test_a_change_during_a_load_is_loaded_by_the_next_scan():
     db = _RulesDb([_rule("a", "rule a { condition: true }")], version=1)
     manager = _db_manager(db)
 
     def change_lands_mid_load():
-        db.version = 2  # committed after the version was read, before (or while) the rules are read
+        db.projects[PROJECT_A]["version"] = 2  # committed after the version was read, before the rules are read
         db.on_fetch = None
 
     db.on_fetch = change_lands_mid_load
-    await manager.load_db_rules()
-    assert manager.loaded_version == 1  # the version read before loading, not the newer one
-
-    assert await manager.reload_if_changed() is True
-    assert manager.loaded_version == 2
-    assert await manager.reload_if_changed() is False
+    assert (await manager.rules_for(PROJECT_A)).version == 1  # the version read before loading, not the newer one
+    assert db.checked == [(PROJECT_A, 1)]
+    assert (await manager.rules_for(PROJECT_A)).version == 2
+    assert db.rule_reads == 2
 
 
 @pytest.mark.asyncio
-async def test_a_failed_reload_keeps_the_rules_and_retries():
+async def test_a_failed_load_raises_and_keeps_the_rules():
     db = _RulesDb([_rule("kept", 'rule kept { strings: $a = "KEEP" condition: $a }')], version=1)
     manager = _db_manager(db)
-    await manager.load_db_rules()
+    kept = await manager.rules_for(PROJECT_A)
 
-    db.version = 2
-    db.fail_reads = True
+    db.projects[PROJECT_A]["version"] = 2
+    db.on_fetch = lambda: (_ for _ in ()).throw(ConnectionError("lost"))
     with pytest.raises(ConnectionError):
-        await manager.reload_if_changed()
-    assert manager.loaded_version == 1
-    assert _matches(manager, b"KEEP") == {"kept"}
+        await manager.rules_for(PROJECT_A)
+    assert manager._cache[PROJECT_A] is kept
 
-    db.fail_reads = False
-    db.rows = [_rule("replaced", 'rule replaced { strings: $a = "KEEP" condition: $a }')]
-    assert await manager.reload_if_changed() is True
-    assert manager.loaded_version == 2
-    assert _matches(manager, b"KEEP") == {"replaced"}
-    manager._clear_scanner()
+    db.on_fetch = None
+    assert (await manager.rules_for(PROJECT_A)).version == 2
 
 
 @pytest.mark.asyncio
-async def test_a_failed_status_write_is_retried_by_the_next_check():
+async def test_a_failed_status_write_keeps_the_rules_and_leaves_the_version_unchecked():
     db = _RulesDb([_rule("a", "rule a { condition: true }")], version=1)
+    db.fail_writes = True
     manager = _db_manager(db)
-    db.conn.execute.side_effect = ConnectionError("lost")
-    with pytest.raises(ConnectionError):
-        await manager.load_db_rules()
-    assert manager.loaded_version is None
+    rules = await manager.rules_for(PROJECT_A)
+    assert _matches(manager, rules, b"x") == {"a"}
+    assert db.checked == []
 
-    db.conn.execute.side_effect = db._execute
-    assert await manager.reload_if_changed() is True
-    assert manager.loaded_version == 1
+    # The watcher's next check compiles it again and records it
+    db.fail_writes = False
+    assert await manager.compile_pending() == 1
+    assert db.checked == [(PROJECT_A, 1)]
 
 
 @pytest.mark.asyncio
-async def test_compile_errors_are_recorded_per_rule():
+async def test_compile_errors_are_recorded_per_rule_of_the_project():
     db = _RulesDb(
         [
             _rule("good", "rule good { condition: true }"),
@@ -430,25 +468,69 @@ async def test_compile_errors_are_recorded_per_rule():
         ]
     )
     manager = _db_manager(db)
-    await manager.load_db_rules()
+    rules = await manager.rules_for(PROJECT_A)
 
-    ((names, errors),) = db.statuses
+    ((project, names, errors),) = db.statuses
+    assert project == PROJECT_A
     assert sorted(names) == ["bad", "syntax"]
     by_name = dict(zip(names, errors, strict=True))
     assert "undefined_thing" in by_name["bad"]
     assert by_name["syntax"]
     # The rule that compiles is in use
-    assert _matches(manager, b"x") == {"good"}
-    manager._clear_scanner()
+    assert _matches(manager, rules, b"x") == {"good"}
 
 
 @pytest.mark.asyncio
 async def test_when_every_rule_compiles_the_statuses_are_cleared():
     db = _RulesDb([_rule("good", "rule good { condition: true }")])
-    manager = _db_manager(db)
-    await manager.load_db_rules()
+    await _db_manager(db).rules_for(PROJECT_A)
     # No failures: the statement sets compile_error to NULL wherever it is set (disabled or fixed rules)
-    assert db.statuses == [([], [])]
+    assert db.statuses == [(PROJECT_A, [], [])]
+
+
+@pytest.mark.asyncio
+async def test_compile_pending_compiles_only_the_unchecked_rule_sets():
+    db = _RulesDb([_rule("a", "rule a { condition: true }")], version=4)
+    db.set(PROJECT_B, [_rule("b", "rule b { condition: true }")], version=2, checked=2)
+    manager = _db_manager(db)
+
+    assert await manager.compile_pending() == 1
+    assert db.checked == [(PROJECT_A, 4)]
+    assert set(manager._cache) == {PROJECT_A}  # ready for the project's next scan
+    assert await manager.compile_pending() == 0
+
+
+@pytest.mark.asyncio
+async def test_compile_pending_goes_on_after_a_project_fails():
+    db = _RulesDb([_rule("a", "rule a { condition: true }")])
+    db.set(PROJECT_B, [_rule("b", "rule b { condition: true }")])
+    reads = []
+
+    def fail_first():
+        reads.append(1)
+        if len(reads) == 1:
+            raise ConnectionError("lost")
+
+    db.on_fetch = fail_first
+    assert await _db_manager(db).compile_pending() == 1
+
+
+@pytest.mark.asyncio
+async def test_only_the_most_recently_used_projects_stay_compiled(monkeypatch):
+    from file_enrichment_modules.yara import yara_manager
+
+    monkeypatch.setattr(yara_manager, "MAX_CACHED_PROJECTS", 2)
+    db = _RulesDb([_rule("a", "rule a { condition: true }")])
+    third = UUID(int=3)
+    db.set(PROJECT_B, [_rule("b", "rule b { condition: true }")])
+    db.set(third, [_rule("c", "rule c { condition: true }")])
+    manager = _db_manager(db)
+
+    await manager.rules_for(PROJECT_A)
+    await manager.rules_for(PROJECT_B)
+    await manager.rules_for(PROJECT_A)  # used again: B is now the least recent
+    await manager.rules_for(third)
+    assert list(manager._cache) == [PROJECT_A, third]
 
 
 @pytest.mark.asyncio
@@ -463,7 +545,7 @@ async def test_compile_errors_are_not_logged_above_debug(monkeypatch):
 
     monkeypatch.setattr(yara_manager, "logger", _Recorder())
     db = _RulesDb([_rule("bad", "rule bad { condition: secret_rule_text_here }")])
-    await _db_manager(db).load_db_rules()
+    await _db_manager(db).rules_for(PROJECT_A)
 
     for level, args, kwargs in calls:
         if level != "debug":
@@ -471,54 +553,75 @@ async def test_compile_errors_are_not_logged_above_debug(monkeypatch):
     assert any(level == "debug" and "secret_rule_text_here" in repr(kwargs) for level, _args, kwargs in calls)
 
 
-@pytest.mark.asyncio
-async def test_disk_rules_validated_per_file(tmp_path, monkeypatch):
-    from unittest.mock import AsyncMock, MagicMock
+# --- the rule files on disk: the seed rules of new projects ---
 
-    from file_enrichment_modules.yara import yara_manager
+
+def test_disk_rules_validated_per_file(tmp_path):
+    from file_enrichment_modules.yara.yara_manager import read_disk_rules
 
     (tmp_path / "helpers.yar").write_text(HELPER_FILE)
     (tmp_path / "other.yara").write_text("rule other_file { condition: is_pe }\nrule ok2 { condition: true }\n")
     (tmp_path / "garbage.yar").write_text("this is not yara {{{")
+
+    rules = read_disk_rules(f"{tmp_path}/")
+    assert set(rules) == {"is_pe", "pe_with_marker", "plain_marker", "ok2"}
+    assert rules["pe_with_marker"][1] == f"{tmp_path}/helpers.yar"
+
+
+@pytest.mark.asyncio
+async def test_initialize_stores_the_disk_rules_as_seed_rules_and_seeds_projects(tmp_path, monkeypatch):
+    from file_enrichment_modules.yara import yara_manager
+
+    (tmp_path / "seed.yar").write_text("rule seed_one { condition: true }\nrule seed_two { condition: false }\n")
     monkeypatch.setattr(yara_manager, "YARA_RULES_FOLDER_PATH", f"{tmp_path}/")
+    db = _RulesDb()
+    await _db_manager(db).initialize()
 
-    conn = MagicMock(execute=AsyncMock())
-    manager = yara_manager.YaraRuleManager()
-    manager.asyncpg_pool = _fake_pool(conn)
-    await manager._process_disk_rules()
-
-    inserted = {call.args[1]: call.args[3] for call in conn.execute.call_args_list}
-    assert set(inserted) == {"is_pe", "pe_with_marker", "plain_marker", "ok2"}
-    assert inserted["pe_with_marker"] == f"{tmp_path}/helpers.yar"
-
-
-# --- a reload reaches every thread's scanner ---
+    # Seed rules no longer on disk are removed, the others written
+    assert sorted(db.seed_kept) == ["seed_one", "seed_two"]
+    assert sorted(name for name, _text, _source in db.seed_writes) == ["seed_one", "seed_two"]
+    assert all(source == f"{tmp_path}/seed.yar" for _name, _text, source in db.seed_writes)
+    # No project's rules are compiled at start: each is at its first scan
+    assert db.rule_reads == 0
 
 
-def test_a_reload_on_one_thread_reaches_scanners_cached_on_other_threads():
-    """Module workers scan on their own threads; the reload runs on the service loop's thread. A worker's cached
-    scanner must pick up the new rules instead of scanning with the old ones until the service restarts."""
+@pytest.mark.asyncio
+async def test_no_disk_rules_empties_the_seed_rules(tmp_path, monkeypatch):
+    from file_enrichment_modules.yara import yara_manager
+
+    monkeypatch.setattr(yara_manager, "YARA_RULES_FOLDER_PATH", f"{tmp_path}/")
+    db = _RulesDb()
+    assert await _db_manager(db).store_seed_rules() == 0
+    assert db.seed_kept == [] and db.seed_writes == []
+
+
+# --- a project's rules compiled again reach every thread's scanner ---
+
+
+def test_new_rules_compiled_on_one_thread_reach_scanners_cached_on_other_threads():
+    """Module workers scan on their own threads, each with its cached scanner per project. When the project's rules
+    are compiled again (on any thread), a worker must scan with the new ones, not the scanner it cached."""
     import threading
 
     from file_enrichment_modules.yara import yara_manager
 
     manager = yara_manager.YaraRuleManager()
-    manager._compiled_rules = yara_x.compile('rule old_rule { strings: $a = "OLD" condition: $a }')
+    old = ProjectRules(PROJECT_A, 1, yara_x.compile('rule old_rule { strings: $a = "OLD" condition: $a }'))
+    new = ProjectRules(PROJECT_A, 2, yara_x.compile('rule new_rule { strings: $a = "NEW" condition: $a }'))
+    manager._cache[PROJECT_A] = old
     request, reply = threading.Event(), {}
     done = threading.Event()
 
     def worker():
-        reply["first"] = {r.identifier for r in manager.match(b"OLD NEW")}  # caches this thread's scanner
+        reply["first"] = _matches(manager, old, b"OLD NEW")  # caches this thread's scanner
         done.set()
         request.wait(5)
-        reply["second"] = {r.identifier for r in manager.match(b"OLD NEW")}
+        reply["second"] = _matches(manager, manager._cache[PROJECT_A], b"OLD NEW")
 
     thread = threading.Thread(target=worker)
     thread.start()
     done.wait(5)
-    # the reload, on this (another) thread: new compiled rules, and only this thread's scanner is cleared
-    manager._compiled_rules = yara_x.compile('rule new_rule { strings: $a = "NEW" condition: $a }')
-    manager._clear_scanner()
+    manager._cache[PROJECT_A] = new  # compiled again, on this (another) thread
     request.set()
     thread.join(5)
     assert reply == {"first": {"old_rule"}, "second": {"new_rule"}}
@@ -528,6 +631,57 @@ def test_no_rules_means_no_scanner_and_no_matches():
     from file_enrichment_modules.yara import yara_manager
 
     manager = yara_manager.YaraRuleManager()
-    manager._compiled_rules = None
-    assert manager._get_scanner() is None
-    assert manager.match(b"anything") == []
+    empty = ProjectRules(PROJECT_A, 1, None)
+    assert manager._get_scanner(empty) is None
+    assert manager.match(empty, b"anything") == []
+
+
+# --- the module: scans with the file's project's rules, and not at all while the tool is off there ---
+
+
+class _ProcessRuleManager:
+    def __init__(self, project_rules):
+        self.project_rules = project_rules
+        self.asked = []
+
+    async def rules_for(self, project_id):
+        self.asked.append(project_id)
+        return self.project_rules
+
+    def match(self, project_rules, target):
+        return list(yara_x.Scanner(project_rules.rules).scan_file(target).matching_rules)
+
+
+def _module(monkeypatch, project_rules):
+    from file_enrichment_modules.yara import analyzer
+
+    project = uuid4()
+    enriched = SimpleNamespace(object_id=str(uuid4()), project_id=project, is_plaintext=True)
+
+    async def get_file_enriched(object_id, pool):
+        return enriched
+
+    monkeypatch.setattr(analyzer, "get_file_enriched_async", get_file_enriched)
+    module = YaraScanner.__new__(YaraScanner)
+    module.asyncpg_pool = None
+    module.storage = None  # a download would fail: the tests pass the file
+    module.rule_manager = _ProcessRuleManager(project_rules)
+    return module, project
+
+
+@pytest.mark.asyncio
+async def test_process_scans_with_the_files_project_rules(tmp_path, monkeypatch):
+    rules = ProjectRules(uuid4(), 1, yara_x.compile("rule hit { condition: true }"), {"hit": "rule hit {...}"})
+    module, project = _module(monkeypatch, rules)
+    result = await module.process(uuid4(), _file(tmp_path, b"data"))
+
+    assert module.rule_manager.asked == [project]
+    (finding,) = result.findings
+    assert finding.raw_data["match"]["rule_text"] == "rule hit {...}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("project_rules", [None, ProjectRules(uuid4(), 1, None)], ids=["tool off", "no rules"])
+async def test_process_does_nothing_without_rules_in_use(tmp_path, monkeypatch, project_rules):
+    module, _ = _module(monkeypatch, project_rules)
+    assert await module.process(uuid4(), _file(tmp_path, b"data")) is None

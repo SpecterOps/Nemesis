@@ -49,12 +49,14 @@ from common.auth.store import (
     resolve_identity,
     resolve_token,
     resolve_user,
+    sync_oidc_groups,
 )
 from common.auth.tokens import TokenKind, new_token, token_hash, token_kind
 from common.workspaces import TOOLS, WORKSPACES, read_permissions, tool_permissions
 from fastapi import Depends, FastAPI, Request
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
+from structlog.testing import capture_logs
 
 USER_ID = UUID("00000000-0000-0000-0000-000000000001")
 # Projects, by id
@@ -627,7 +629,7 @@ def identity(**overrides):
 
 
 def test_resolve_identity_finds_the_user_linked_to_the_providers_subject():
-    conn = FakeConn([(USER_ID, "alice", "user", ["Operator"], ["tokens:Manage"], False)])
+    conn = FakeConn([(USER_ID,), [], None, (USER_ID, "alice", "user", ["Operator"], ["tokens:Manage"], False)])
 
     principal = resolve_identity(conn, identity())
 
@@ -641,7 +643,7 @@ def test_resolve_identity_finds_the_user_linked_to_the_providers_subject():
         credential_id="f" * 64,
         expires_at=datetime(2030, 1, 1, tzinfo=UTC),
     )
-    ((sql, params),) = conn.cur.executed
+    sql, params = conn.cur.executed[-1]
     assert "u.oidc_issuer = %s AND u.oidc_subject = %s" in sql and "NOT u.disabled" in sql
     assert params == ("https://idp.example.test/realms/dev", "subject-1")
 
@@ -679,11 +681,29 @@ def test_resolve_identity_is_none_for_a_subject_nobody_is_linked_to():
     assert resolve_identity(FakeConn([None]), identity()) is None
 
 
-def test_resolve_identity_leaves_memberships_alone_when_the_token_has_no_groups_claim():
-    """Many providers leave the groups out of access tokens: the last sign-in's memberships stand."""
-    conn = FakeConn([(USER_ID, "alice", "user", ["Operator"], ["tokens:Manage"], False)])
-    resolve_identity(conn, identity())
-    assert len(conn.cur.executed) == 1 and "group_members" not in conn.cur.executed[0][0]
+def test_resolve_identity_takes_a_token_without_the_groups_claim_out_of_every_provider_group():
+    """Providers leave the claim out for a user in no group: one removed from their last group leaves ours too."""
+    conn = FakeConn([(USER_ID,), [("Admins",)], None, (USER_ID, "alice", "user", ["Operator"], [], False)])
+    with capture_logs() as logs:
+        principal = resolve_identity(conn, identity())
+    assert principal is not None and principal.roles == ("Operator",)
+    assert conn.cur.executed[1][1] == {"user": USER_ID, "groups": []}
+    (entry,) = [e for e in logs if e["event"].startswith("An identity provider access token took the user out")]
+    assert entry["groups"] == ["Admins"] and entry["user_id"] == str(USER_ID)
+
+
+def test_resolve_identity_logs_nothing_when_no_group_was_left():
+    conn = FakeConn([(USER_ID,), [], None, (USER_ID, "alice", "user", [], [], False)])
+    with capture_logs() as logs:
+        resolve_identity(conn, identity(groups=("nemesis-admins",)))
+    assert not [e for e in logs if "took the user out" in e["event"]]
+
+
+def test_sync_oidc_groups_returns_the_names_of_the_groups_left_sorted():
+    cur = FakeCursor([[("Managers",), ("Admins",)], None])
+    assert sync_oidc_groups(cur, USER_ID, ["other"]) == ["Admins", "Managers"]
+    (leave, _), (join, _) = cur.executed
+    assert "RETURNING g.name" in leave and "INSERT INTO auth.group_members" in join
 
 
 def test_resolve_identity_brings_the_provider_group_memberships_in_line_before_reading_the_user():
@@ -716,7 +736,7 @@ def test_resolve_identity_writes_nothing_for_a_subject_nobody_is_linked_to():
 
 
 def test_principal_roles_are_sorted_names():
-    conn = FakeConn([(USER_ID, "alice", "user", ["Pm", "Admin"], ["users:Manage"], False)])
+    conn = FakeConn([(USER_ID,), [], None, (USER_ID, "alice", "user", ["Pm", "Admin"], ["users:Manage"], False)])
     principal = resolve_identity(conn, identity())
     assert principal is not None and principal.roles == ("Admin", "Pm")
 
@@ -749,7 +769,7 @@ def test_a_token_that_is_not_nemesis_own_goes_to_the_external_verifier():
         seen.append(token)
         return identity()
 
-    client, conn = external_app(external, [(USER_ID, "alice", "user", "Operator", [], False)])
+    client, conn = external_app(external, [(USER_ID,), [], None, (USER_ID, "alice", "user", "Operator", [], False)])
     response = client.get("/me", headers={"Authorization": "Bearer aaa.bbb.ccc"})
 
     assert response.json() == {"user": "alice", "credential": "external"}

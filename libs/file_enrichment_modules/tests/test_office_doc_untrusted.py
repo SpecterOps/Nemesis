@@ -5,10 +5,14 @@ import os
 import struct
 import time
 import zipfile
+import zlib
 from unittest.mock import patch
 
+import defusedxml.ElementTree
+import defusedxml.minidom
 import olefile
 import pytest
+from defusedxml import DefusedXmlException
 from file_enrichment_modules.office_doc import parsing
 from file_enrichment_modules.office_doc.analyzer import OfficeAnalyzer
 from file_enrichment_modules.office_doc.ole_guard import MAX_OLE_MEMBER_SIZE, OLE_MAGIC, ole_header_problem
@@ -116,6 +120,27 @@ def build_docx(extra_members: dict[str, bytes] | None = None) -> bytes:
     return buf.getvalue()
 
 
+def build_ppt_with_storage(*records: bytes) -> bytes:
+    stream = b"".join(records)
+    stream = stream.ljust(max(4096, (len(stream) + SECTOR - 1) // SECTOR * SECTOR), b"\0")
+    current_user = 2 + len(stream) // SECTOR
+    fat = [FATSECT, ENDOFCHAIN, *range(3, current_user), ENDOFCHAIN, *range(current_user + 1, current_user + 8)]
+    fat.append(ENDOFCHAIN)
+    directory = bytearray()
+    directory += _dir_entry("Root Entry", 5, child=1)
+    directory += _dir_entry("PowerPoint Document", 2, start=2, size=len(stream))
+    struct.pack_into("<I", directory, 128 + 68, 2)  # PowerPoint Document's right sibling is Current User.
+    directory += _dir_entry("Current User", 2, start=current_user, size=4096)
+    directory += _dir_entry("", 0)
+    return (
+        _header(1, 1, ENDOFCHAIN, 0, [0])
+        + struct.pack("<128I", *(fat + [FREESECT] * (128 - len(fat))))
+        + directory
+        + stream
+        + bytes(4096)
+    )
+
+
 def write(tmp_path, name: str, data: bytes) -> str:
     path = tmp_path / name
     path.write_bytes(data)
@@ -220,6 +245,126 @@ class TestParsing:
         assert result["error"].startswith("Malformed OLE file")
         office_file.assert_not_called()
         vba_parser.assert_not_called()
+
+    def test_ole_file_that_embeds_a_zip_takes_the_ole_macro_path(self, tmp_path):
+        """A .ppt with zipped drawing parts passes zipfile.is_zipfile: its macros are still in the OLE file."""
+        embedded = io.BytesIO()
+        with zipfile.ZipFile(embedded, "w") as zf:
+            zf.writestr("[Content_Types].xml", "<Types/>")
+        path = write(tmp_path, "deck.ppt", build_ole() + embedded.getvalue())
+        assert zipfile.is_zipfile(path)
+        with (
+            patch.object(parsing, "VBA_Parser") as vba_parser,
+            patch.object(parsing, "_extract_zip_macros") as zip_macros,
+        ):
+            vba_parser.return_value.detect_vba_macros.return_value = True
+            vba_parser.return_value.extract_macros.return_value = [(path, "VBA/Module1", "Module1.bas", "Sub a()")]
+            macros = parsing.extract_macros(path)
+        vba_parser.assert_called_once_with(path)
+        zip_macros.assert_not_called()
+        assert [m["vba_code"] for m in macros] == ["Sub a()"]
+
+    def test_msoffcrypto_parses_xml_with_defusedxml(self):
+        """The agile encryption descriptor is XML from the file: an entity in it is refused, not expanded."""
+        hostile = b'<!DOCTYPE e [<!ENTITY a "AAAA">]><encryption><keyData saltValue="&a;"/></encryption>'
+        assert parsing.msoffcrypto.format.ooxml.parseString is defusedxml.minidom.parseString
+        with pytest.raises(DefusedXmlException):
+            parsing.msoffcrypto.format.ooxml._parse_agile_xml(hostile)
+
+    def test_oletools_parses_xml_with_defusedxml(self):
+        """oletools reads XML it finds inside a document (a part stored in a legacy PowerPoint file, for one)."""
+        import oletools.ftguess
+        import oletools.olevba
+        import oletools.ooxml
+
+        for module in (oletools.ftguess, oletools.olevba, oletools.ooxml):
+            assert module.ET is defusedxml.ElementTree
+        entity = '<!DOCTYPE d [<!ENTITY a "expanded">]>'
+        part = io.BytesIO()
+        with zipfile.ZipFile(part, "w") as zf:
+            zf.writestr("_rels/.rels", f"{entity}<Relationships><Relationship Id='&a;'/></Relationships>")
+            zf.writestr("[Content_Types].xml", f"{entity}<Types><Default Extension='&a;'/></Types>")
+        # How oletools opens a storage of a .ppt: the zip's parts are parsed to tell what it is
+        with pytest.raises(DefusedXmlException):
+            parsing.VBA_Parser("storage", data=part.getvalue(), container="PptParser")
+        for xml in (
+            f'{entity}<w:wordDocument xmlns:w="http://schemas.microsoft.com/office/word/2003/wordml">&a;</w:wordDocument>',
+            f'{entity}<pkg:package xmlns:pkg="http://schemas.microsoft.com/office/2006/xmlPackage">&a;</pkg:package>',
+        ):
+            with pytest.raises(DefusedXmlException):
+                oletools.olevba.ET.fromstring(xml.encode())
+
+    def test_nested_ppt_zip_skips_oversized_xml_before_opening_member(self, tmp_path, monkeypatch):
+        xml = b"<Relationships>" + b" " * 4096 + b"</Relationships>"
+        nested = io.BytesIO()
+        with zipfile.ZipFile(nested, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("_rels/.rels", xml)
+        payload = nested.getvalue()
+        record = struct.pack("<HHI", 0, 0x1011, len(payload)) + payload
+        path = write(tmp_path, "nested.ppt", build_ppt_with_storage(record))
+        monkeypatch.setattr(parsing, "MAX_XML_MEMBER_SIZE", 128)
+
+        with patch.object(
+            parsing.OfficeMetadataZip, "open", side_effect=AssertionError("oversized metadata read")
+        ) as read:
+            assert parsing.parse_office_file(path)["has_macros"] is False
+            read.assert_not_called()
+
+    def test_ppt_storage_limit_uses_actual_output_and_continues(self, tmp_path, monkeypatch):
+        body = struct.pack("<I", 1) + zlib.compress(b"x" * (8192 + 1024))
+        bomb = struct.pack("<HHI", 16, 0x1011, len(body)) + body
+        marker = b"VERSION 1.0"
+        normal = struct.pack("<HHI", 0, 0x1011, len(marker)) + marker
+        path = write(tmp_path, "nested.ppt", build_ppt_with_storage(normal, bomb))
+        monkeypatch.setattr(parsing, "MAX_OLE_MEMBER_SIZE", 8192)
+        with patch.object(parsing.VBA_Parser, "append_subfile") as append:
+            parsing.parse_office_file(path)
+        append.assert_called_once_with(None, marker, container="PptParser")
+
+    def test_ppt_storage_with_unfinished_zlib_stream_is_kept(self, tmp_path):
+        """PowerPoint writes VBA storages whose zlib stream lacks its end marker: the data is still complete."""
+        marker = b"VERSION 1.0 " * 64
+        compressor = zlib.compressobj()
+        unfinished = compressor.compress(marker) + compressor.flush(zlib.Z_SYNC_FLUSH)
+        body = struct.pack("<I", len(marker)) + unfinished
+        record = struct.pack("<HHI", 16, 0x1011, len(body)) + body
+        path = write(tmp_path, "macros.ppt", build_ppt_with_storage(record))
+        with patch.object(parsing.VBA_Parser, "append_subfile") as append:
+            parsing.parse_office_file(path)
+        append.assert_called_once_with(None, marker, container="PptParser")
+
+    def test_activemime_expansion_is_bounded(self, monkeypatch):
+        header = b"ActiveMime".ljust(0x32, b"\0")
+        assert parsing.oletools.olevba.mso_file_extract(header + zlib.compress(b"example")) == b"example"
+        monkeypatch.setattr(parsing, "MAX_OLE_MEMBER_SIZE", 16)
+        with pytest.raises(parsing.oletools.olevba.OlevbaBaseException, match="exceeds"):
+            parsing.oletools.olevba.mso_file_extract(header + zlib.compress(b"x" * 17))
+
+    def test_oversized_encryption_info_is_not_read(self, tmp_path, monkeypatch):
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as zf:
+            zf.writestr(
+                "[Content_Types].xml",
+                '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>',
+            )
+        encrypted = io.BytesIO()
+        parsing.msoffcrypto.OfficeFile(io.BytesIO(out.getvalue())).encrypt("Passw0rd!", encrypted)
+        path = write(tmp_path, "enc.docx", encrypted.getvalue())
+        assert parsing.check_encryption(path)[0] is True
+        monkeypatch.setattr(parsing, "MAX_ENCRYPTION_INFO_BYTES", 16)
+        with (
+            patch.object(parsing.msoffcrypto, "OfficeFile") as office_file,
+            patch.object(parsing, "extract_file_encryption_hash") as extract_hash,
+        ):
+            assert parsing.check_encryption(path) == (None, None)
+            result = parsing.parse_office_file(path)
+        office_file.assert_not_called()
+        extract_hash.assert_not_called()
+        # The result says why the status is unknown instead of reading as "not encrypted"
+        assert result["is_encrypted"] is None
+        assert result["encryption_status_reason"] == parsing.ENCRYPTION_INDETERMINATE_REASON
+        monkeypatch.undo()
+        assert parsing.parse_office_file(path)["encryption_status_reason"] is None
 
     def test_poc_ole_file_skipped_by_macro_and_encryption_checks(self, tmp_path):
         path = write(tmp_path, "poc.doc", build_difat_loop(200000))

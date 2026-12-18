@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
+import { formatTimestamp } from '@/components/Chromium/hasuraTableQuery';
+import DataTable from '@/components/FileViewer/DataTable';
 import ErrorNotice from '@/components/shared/ErrorNotice';
 import { apiJson } from '@/utils/api';
 import { reportFailure } from '@/utils/failure';
 
 import { projectPath } from './access';
 import { grantDates } from './GrantsPanel';
-import { Button, cellClass, formatDate, headClass, scrollTableClass, stickyHeadClass } from './shared';
+import { Button } from './shared';
 
 /** @typedef {import('./access').GrantEvent} GrantEvent */
 
@@ -15,6 +17,13 @@ export const HISTORY_PAGE = 50;
 
 /** @type {Record<GrantEvent['event'], string>} */
 const EVENT_LABELS = { granted: 'Granted', changed: 'Changed', revoked: 'Revoked', removed: 'Removed' };
+
+const COLUMNS = ['When (UTC)', 'What', 'Who', 'Role', 'Dates', 'By'];
+// Who and By are sized from the entries themselves
+const WIDTHS = [180, 100, undefined, 140, 260, undefined];
+// Newest first, as the server sends them
+const DEFAULT_SORTING = [{ id: '0', desc: true }];
+const INITIAL_QUERY = { sorting: DEFAULT_SORTING };
 
 /**
  * The access history of a project (by its id, PROJECTID) or of the global access grants (PROJECTID null), or with KIND
@@ -52,6 +61,15 @@ const GrantHistory = ({ projectId, kind = 'project', version = 0 }) => {
     void load(null);
   }, [load, version]);
 
+  const rows = useMemo(() => events.map((e) => [
+    formatTimestamp(e.at),
+    EVENT_LABELS[e.event] ?? e.event,
+    `${e.subject_name}${e.subject_kind === 'group' ? ' (group)' : ''}`,
+    e.role_name,
+    `${grantDates(e)}${e.retention_access ? ' · in retention' : ''}`,
+    e.actor ?? '—',
+  ]), [events]);
+
   return (
     <div className="space-y-3">
       {error && <ErrorNotice message={error.message} details={error.details} />}
@@ -59,35 +77,19 @@ const GrantHistory = ({ projectId, kind = 'project', version = 0 }) => {
         <p className="text-sm text-gray-600 dark:text-gray-400">No changes yet.</p>
       )}
       {events.length > 0 && (
-        <div className={scrollTableClass}>
-          <table className="min-w-full">
-            <thead className={stickyHeadClass}>
-              <tr>
-                <th className={headClass}>When</th>
-                <th className={headClass}>What</th>
-                <th className={headClass}>Who</th>
-                <th className={headClass}>Role</th>
-                <th className={headClass}>Dates</th>
-                <th className={headClass}>By</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
-              {events.map((e) => (
-                <tr key={e.id}>
-                  <td className={`${cellClass} whitespace-nowrap`}>{formatDate(e.at)}</td>
-                  <td className={cellClass}>{EVENT_LABELS[e.event] ?? e.event}</td>
-                  <td className={cellClass}>{e.subject_name}{e.subject_kind === 'group' ? ' (group)' : ''}</td>
-                  <td className={cellClass}>{e.role_name}</td>
-                  <td className={`${cellClass} whitespace-nowrap`}>
-                    {grantDates(e)}
-                    {e.retention_access && <span className="text-gray-500 dark:text-gray-400"> · in retention</span>}
-                  </td>
-                  <td className={cellClass}>{e.actor ?? '—'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        // Search, sort and filters work on the entries loaded so far ("Load older" adds more)
+        <DataTable
+          className="max-h-[70vh] rounded-md border border-gray-200 dark:border-gray-700 overflow-hidden"
+          columns={COLUMNS}
+          rows={rows}
+          label="Access history"
+          initialQuery={INITIAL_QUERY}
+          defaultSorting={DEFAULT_SORTING}
+          initialWidths={WIDTHS}
+          note={more ? 'loaded so far' : undefined}
+          stickyHeader
+          uppercaseHeaders={false}
+        />
       )}
       {more && (
         <div className="flex items-center gap-3 text-sm text-gray-600 dark:text-gray-400">

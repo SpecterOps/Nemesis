@@ -278,6 +278,14 @@ async def _run_target(
     return run_input, working_project(principal, Permission(defn.run_permission))
 
 
+async def _valid_definition(conn, name: str) -> definitions.AgentDefinition | None:
+    """NAME's definition, or None when there is none or the stored one no longer passes."""
+    try:
+        return await definitions.load(conn, name)
+    except definitions.DefinitionError:
+        return None
+
+
 async def _definition(name: str) -> definitions.AgentDefinition:
     """NAME's definition; 404 when there is none."""
     async with _connect() as conn:
@@ -947,12 +955,21 @@ async def list_agent_runs(
 
 @app.get("/agent-runs/{run_id}")
 async def get_agent_run(run_id: UUID, principal: Principal = RunsAgents):
-    """One run in full; 404 when there is none or the caller may not see it (the same answer)."""
+    """One run in full, with what the caller may do with it now (control.run_actions): `can_cancel`, `can_rerun` and
+    `rerun_waits`.
+    404 when there is none or the caller may not see it (the same answer)."""
     async with _connect() as conn:
         row = await runs.get_run(conn, principal, run_id)
-    if row is None:
-        raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
-    return row
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
+        defn = await _run_definition(conn, row)
+    return {**row, **control.run_actions(row, defn, principal)}
+
+
+async def _run_definition(conn, row: dict[str, Any]) -> definitions.AgentDefinition | None:
+    """The stored, valid definition of run ROW's agent, or None. A test run's agent is its draft (its snapshot), not
+    the stored definition of the same name: None for one."""
+    return None if row["trigger_type"] == runs.TEST else await _valid_definition(conn, row["agent_name"])
 
 
 async def _seen_run(conn, run_id: UUID, principal: Principal) -> dict[str, Any]:
@@ -969,9 +986,8 @@ async def cancel_agent_run(run_id: UUID, principal: Principal = RunsAgents):
     409 when it has already ended."""
     async with _connect() as conn:
         row = await _seen_run(conn, run_id, principal)
-        # A test run's agent is its draft (its snapshot), not the stored definition of the same name
-        defn = None if row["trigger_type"] == runs.TEST else await definitions.load(conn, row["agent_name"])
-        permission = defn.run_permission if defn else row["definition_snapshot"].get("run_permission")
+        defn = await _run_definition(conn, row)
+        permission = control.cancel_permission(defn, row["definition_snapshot"].get("run_permission"))
         if not control.may_cancel(principal, row["project_id"], permission):
             raise HTTPException(
                 status_code=403,
@@ -1105,14 +1121,26 @@ async def list_agent_batches(
 
 @app.get("/agent-batches/{batch_id}")
 async def get_agent_batch(batch_id: UUID, principal: Principal = RunsAgents):
-    """One batch: its status, its runs counted by status and its first failed runs (run id, error kind, error). 404
-    when there is none or the caller may not see it (the same answer)."""
+    """One batch: its status, its runs counted by status and its first failed runs (run id, error kind, error), and
+    `can_cancel`: whether the caller may cancel it now (it is running or stopped, and they hold its agent's
+    run_permission in its project, as the cancel route checks). 404 when there is none or the caller may not see it
+    (the same answer)."""
     async with _connect() as conn:
         pause = (await limits.global_pause(conn, _runtime().settings)).describe()
         batch = await batches.get_batch(conn, principal, batch_id, global_pause=pause)
-    if batch is None:
-        raise HTTPException(status_code=404, detail=f"Batch {batch_id} not found")
-    return batch
+        if batch is None:
+            raise HTTPException(status_code=404, detail=f"Batch {batch_id} not found")
+        can_cancel = False
+        if batch["status"] in (batches.RUNNING, batches.STOPPED):
+            permission = await _batch_cancel_permission(conn, batch_id, batch["agent_name"])
+            can_cancel = control.may_cancel(principal, batch["project_id"], permission)
+    return {**batch, "can_cancel": can_cancel}
+
+
+async def _batch_cancel_permission(conn, batch_id: UUID, agent_name: str) -> str | None:
+    """The run_permission cancelling batch BATCH_ID needs (control.cancel_permission)."""
+    defn = await _valid_definition(conn, agent_name)
+    return control.cancel_permission(defn, None if defn else await batches.run_permission(conn, batch_id))
 
 
 # As for a run, the batch's agent's run_permission is checked here, in the batch's project
@@ -1125,8 +1153,7 @@ async def cancel_agent_batch(batch_id: UUID, principal: Principal = RunsAgents):
         batch = await batches.get_batch(conn, principal, batch_id, global_pause=pause)
         if batch is None:
             raise HTTPException(status_code=404, detail=f"Batch {batch_id} not found")
-        defn = await definitions.load(conn, batch["agent_name"])
-        permission = defn.run_permission if defn else await batches.run_permission(conn, batch_id)
+        permission = await _batch_cancel_permission(conn, batch_id, batch["agent_name"])
         if not control.may_cancel(principal, batch["project_id"], permission):
             raise HTTPException(
                 status_code=403,

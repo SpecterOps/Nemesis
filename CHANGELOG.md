@@ -38,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Original file times and ownership are kept
 - Warnings for old or misspelled Nemesis env vars
 - Parsers: .NET, PE signatures/TLS/exports, more certificate formats and private keys, KeePass 1.x, `unattend.xml`, more GPP files, EVTX scheduled-task events, encrypted archive members
+- Parser: mRemoteNG `confCons.xml` connections, decrypting AES-GCM and legacy (pre-1.75) AES-CBC passwords with the default master password, including fully encrypted files (custom-password, DPAPI and other-cipher files are detected and flagged)
 - DPAPI masterkeys are verified; conflicting keys become findings
 - UI: server-side paging for Files, Findings, Chromium and DPAPI; shared data table; low-storage warning; queue health on the dashboard
 - `YARA_MAX_MATCHES_PER_PATTERN` (default 10000)
@@ -57,7 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Search boxes on the settings lists: projects, accounts, groups and their members, roles and their holders, access grants, API tokens
 - Each group has a page under Settings › Groups (`/settings/groups/<group id>`) for its details and members; members are listed with their email
 - Groups, optionally following identity provider groups at sign-in
-- Tools switched on or off for the deployment and per project (File Triage: files, findings, credentials, reports, AI assistants); the AI assistants start off in new projects
+- Tools switched on or off for the deployment and per project (File Triage: files, findings, credentials, reports, AI assistants, YARA rules); the AI assistants start off in new projects
 - File content needs `files:View`; saving a file (`download=true`) also `files:Download`
 - AI report synthesis is refused (`409 assistants_off`) while the AI assistants are off in a project the report reads
 - A file's findings count shows in GraphQL only to those who may list the project's findings
@@ -84,7 +85,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A project's finding alerts can go to its own destination, write-only, through the providers and servers the deployment allows (`PROJECT_ALERT_PROVIDERS`, `PROJECT_ALERT_SERVERS`) ([docs](docs/alerting.md#project-alert-destinations))
 - Each project chooses which findings it alerts on (minimum severity, categories, file path patterns, LLM triage values) in its **Tools** tab, beside where its alerts go, with `project:ManageTools` ([docs](docs/alerting.md#alerting-configuration))
 - Where the deployment's finding alerts and file feedback go is set under **Settings > Alerts**, write-only, with any supported provider; the destination forms say what to enter in each field, with examples, and Slack legacy incoming webhooks can pick their channel ([docs](docs/alerting.md#enabling-alerting))
-- Holders of `system:Read` see a banner when a project's data deletion keeps failing or is a day overdue (`GET /system/project-expunges`)
+- Holders of `system:Read` see a banner when a project's data deletion keeps failing or is a day overdue (`GET /system/project-expunges`); a long list collapses to its first few; snooze (1, 4 or 24 hours) or dismiss it for the tab, as the low-storage warning, until another deletion is late
 - [Data Lifecycle](docs/data_lifecycle.md) docs: what is deleted, when and from where, what logs may hold, backups, and what leaves Nemesis
 - MCP server at `/api/mcp` for outside AI clients, under the caller's grants, permissions and tool switches: read tools over files, content, findings and extracted browser data; `read_file` also reads raw bytes (`hex`, `base64`, `strings`) and zip members (`MCP_MAX_ZIP_BYTES`); DPAPI key counts, a decompilers reference topic and three prompts ([docs](docs/mcp.md))
 - MCP write tools (with `MCP_ENABLE_WRITE_TOOLS` on), each acting in one project and needing its permission there: `triage_finding` (`findings:Triage`; `true_positive`, `false_positive`, `needs_review` or `not_triaged`), `create_finding` (`findings:Create`), `tag_file` (`files:Tag`), `add_transform` (`files:AddTransform`; text inline or by one upload to `PUT /api/transform-uploads/{token}`), `run_enrichment` and `start_decompile` (`files:RunEnrichment`), `submit_dpapi_credential` (`credentials:SubmitDpapi`); `get_action` follows the work they start ([docs](docs/mcp.md#write-tools))
@@ -104,6 +105,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - UI for agent batches ([docs](docs/agents.md#batches)): **Run agent on...** from the picked rows of the Files and Findings lists and from a source's report previews a batch (counts, worst-case tokens and price) before starting it, and a batch page (reached from Agent Runs) shows progress, failures and cancel
 - The bundled LiteLLM can chain to another LiteLLM: `[llm] litellm_config`, `upstream_litellm_api_base` and the `upstream_litellm_api_key` secret (`LITELLM_CONFIG_FILE`, `UPSTREAM_LITELLM_API_BASE`, `UPSTREAM_LITELLM_API_KEY`), with `infra/litellm/config.upstream.example.yml` as the model list to copy ([docs](docs/agents.md#chaining-to-another-litellm))
 - MCP `search_content` searches inside one file by regular expression: `pattern` (RE2 syntax: no backreferences or lookaround) with `object_id` lists the matching lines with line numbers and character offsets (`context_lines`, `ignore_case`), paged with `offset`/`next_offset` within a per-call cap of 50 million characters and 5 seconds; `group_by=["match"]` counts the distinct matches (or the first capture group). `object_id` also limits a word search to one file ([docs](docs/mcp.md#a-pattern-in-one-file))
+- Each way to submit a container can be turned off: the mounted folder with `[processing] mounted_containers` (`ENABLE_MOUNTED_CONTAINERS`; Helm `mountedContainers.enabled`), uploads to `POST /containers` with `[processing] container_upload_api` (`ENABLE_CONTAINER_UPLOAD_API`; Helm `webApi.env.enableContainerUploadApi`); with both off the Container Upload tab is hidden ([docs](docs/containers.md#turning-container-uploads-off))
 
 ### Changed
 
@@ -113,9 +115,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The default token limit of one agent run is 300,000 (`AGENT_MAX_TOTAL_TOKENS`, was 1,000,000); set it in `[llm] agent_max_total_tokens` or per agent with `limits.max_total_tokens`
 - The web interface explains errors in plain words, with the underlying error under **Details**, and logs them to the browser console; web-api logs failed AI and decompiler requests. A failed download, AI action or decompilation can be dismissed
 - UI: the logo opens the dashboard (no Dashboard link); Files leads the sidebar; Containers is now **Container Upload**, a tab of **File Upload**, which shows a badge while containers are being processed
+- UI: controls a user lacks the permission for are hidden rather than refused by the server, and those that wait on a state (an agent paused or disabled, AI assistants off, MCP write tools off) are shown disabled with the reason; `GET /api/users` and the groups API say whether the caller may manage each account or group (`manageable`), agent runs and batches whether they may be cancelled or rerun (`can_cancel`, `can_rerun`, and `rerun_waits` for why not), MCP actions whether they may be approved (`can_approve`)
+- UI: a page or Settings section opened without its permission shows **Access denied**, naming the permission it needs and whom to ask
+- UI: on narrow screens, Settings opens on a list of its sections (no dropdown), and each section links back to it
 - The low-storage warning stays hidden when storage can't be checked
 - File Upload: uploaded files link to their page; files added after an upload start a new list (**Upload More Files**)
-- Saved Yara rule changes are in use within seconds on every file-enrichment worker, Kubernetes included, and a restarted worker catches up (`YARA_RULESET_CHECK_SECONDS`, default 5)
+- BREAKING: Yara rules belong to each project and run only on its files, not while its `yara` tool is off; `yara:View` and `yara:Manage` are tool permissions (Lead, Operator; Support views), no longer a system permission; the mounted rule files seed each new project; `yara_rules.alert_enabled` is gone ([docs](docs/yara.md))
+- Saved Yara rule changes are in use for the project's next scan on every file-enrichment worker, and whether they compile shows within `YARA_RULESET_CHECK_SECONDS` (default 5)
 - Smaller service images (up to 350 MB less): locked `uv sync` installs, no pip, pytest or Rust; .NET runtime only
 - OCR languages are a runtime setting: English is built in, others come from the `ocr-languages` image (pulled only for them); no rebuild
 - PII detection's spaCy model is a separate `pii-model` image, pulled only with PII detection on (file-enrichment is ~350 MB smaller)
@@ -141,7 +147,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Grafana Tempo replaces Jaeger for traces (72h, as before); Tempo has no UI or route: Grafana searches it
 - Grafana Alloy replaces Promtail, node-exporter and cAdvisor (same Prometheus jobs and dashboards); Traefik doesn't mount the Docker socket, Alloy in Compose does (read-only) only to name containers in their metrics
 - Workflow timeouts run on a Dapr job, once across replicas; Dapr's retention policy alone purges finished workflows
-- Dapr 1.19.3, Debian 13, Java 21, Node 24, Go 1.27, .NET 11, Tika 4.2.0, Titus v1.3.0, Traefik v3.8.0, Gotenberg 9.9.0 and other upgrades
+- Dapr 1.19.3, Debian 13, Java 21, Node 24, Go 1.27, .NET 11, Tika 4.3.0, Titus v1.3.0, Traefik v3.8.0, Gotenberg 9.9.0 and other upgrades
 - Workflow, database and UI performance work
 - Rendered markdown (finding summaries, file tabs, reports, chat) no longer loads images from other sites: they show as a placeholder with their alt text and URL
 - Triage written by an AI client through MCP is shown as "via MCP", linked to its action, with an MCP Triage filter on the findings page
@@ -226,6 +232,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Helm: Alloy crash-looped (its storage path), and Prometheus couldn't scrape the OpenTelemetry collector
 - Workflows of files extracted from archives were hidden from every user (GraphQL and the API)
 - A workflow Dapr lost, or that finished without recording it, stayed RUNNING forever; it now times out
+- Macros in a PowerPoint 97-2003 file that embeds zipped parts were not extracted
 
 ### Security
 
@@ -253,6 +260,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dead-lettered queue messages are dropped after 7 days
 - The accounts agents act as take no API tokens: creating one for `triage-agent` or for any account an agent definition names as its `service_account` is refused (409), a definition can't name an account that has active tokens (409), and the agents service revokes such tokens of service accounts at every start, logging each by token id ([docs](docs/authentication.md#the-agents-service-account))
 - Other audit and Dependabot fixes
+- Python parsers for collected XML use `defusedxml`, including Office encryption headers and nested Office XML. XML config files over 10 MB are skipped, as are oversized Office XML and PDF XMP during decoding. An oversized Office encryption descriptor leaves the encryption status indeterminate.
+- Tika parses text and runs OCR in forked JVMs with deadlines, heap limits and bounded scratch space. Document conversion can continue after a worker times out.
 
 ### Development
 
@@ -277,6 +286,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The agents project no longer depends on `gql`, `websockets` or Dapr's workflow extension
 - Documentation: a guide to using another LiteLLM as the model provider ([docs](docs/llm_upstream.md)), with `infra/litellm/README.md`
 - Commit and push hooks refuse an added line that looks like an API key (`sk-...`) or holds a string of a local denylist kept inside `.git`; `tools/check-secret-denylist.sh --history` scans every commit
+- XML parsing rules for contributors ([.agents/xml-parsing.md](.agents/xml-parsing.md)); `msoffcrypto-tool` 6.1.2
 
 ## [2.2.3]
 

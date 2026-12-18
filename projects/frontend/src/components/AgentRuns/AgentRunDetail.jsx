@@ -10,6 +10,7 @@ import { findingHref } from '@/components/McpActions/actionModel.js';
 import ErrorNotice, { noticeActionClass } from '@/components/shared/ErrorNotice';
 import { LoadingState } from '@/components/shared/LoadingSpinner';
 import ProjectName from '@/components/shared/ProjectName';
+import { useUser } from '@/contexts/UserContext';
 import { apiJson } from '@/utils/api';
 import { reportFailure } from '@/utils/failure';
 
@@ -45,6 +46,10 @@ export const TextBlock = ({ label, value }) => (
 /** @param {{ runId: string }} props */
 const RunView = ({ runId }) => {
   const navigate = useNavigate();
+  const { can } = useUser();
+  // The Files and Findings pages the run's file and finding link to open with these
+  const canListFiles = can('files:List');
+  const canListFindings = can('findings:List');
   const [run, setRun] = useState(/** @type {AgentRunDetail | null} */ (null));
   const [loadError, setLoadError] = useState(/** @type {Failure | null} */ (null));
   const [actionError, setActionError] = useState(/** @type {Failure | null} */ (null));
@@ -136,10 +141,21 @@ const RunView = ({ runId }) => {
         description={<span className="font-mono text-xs break-all">{run.id}</span>}
         actions={
           <span className="flex gap-2">
-            {isActive(run) && (
+            {isActive(run) && run.can_cancel && (
               <Button size="sm" kind="danger" icon={Ban} disabled={busy} onClick={() => void cancel()}>Cancel run</Button>
             )}
-            <Button size="sm" icon={RotateCcw} disabled={busy} onClick={() => void rerun()}>Run again</Button>
+            {/* Offered to who may start it; while the agent is disabled or paused, shown disabled with the reason */}
+            {(run.can_rerun || run.rerun_waits) && (
+              <Button
+                size="sm"
+                icon={RotateCcw}
+                disabled={busy || !run.can_rerun}
+                title={run.can_rerun ? undefined : run.rerun_waits ?? undefined}
+                onClick={() => void rerun()}
+              >
+                Run again
+              </Button>
+            )}
           </span>
         }
       >
@@ -151,9 +167,19 @@ const RunView = ({ runId }) => {
           <Field label="Agent">{run.agent_name}</Field>
           <Field label="Started by">{startedBy(run)}</Field>
           <Field label="Project"><ProjectName id={run.project_id} /></Field>
-          {run.object_id && <Field label="File"><Link to={`/files/${run.object_id}`} className="text-blue-600 dark:text-blue-400 hover:underline">{run.object_id}</Link></Field>}
+          {run.object_id && (
+            <Field label="File">
+              {canListFiles
+                ? <Link to={`/files/${run.object_id}`} className="text-blue-600 dark:text-blue-400 hover:underline">{run.object_id}</Link>
+                : run.object_id}
+            </Field>
+          )}
           {run.finding_id !== null && (
-            <Field label="Finding"><Link to={findingHref(run.finding_id)} className="text-blue-600 dark:text-blue-400 hover:underline">#{run.finding_id}</Link></Field>
+            <Field label="Finding">
+              {canListFindings
+                ? <Link to={findingHref(run.finding_id)} className="text-blue-600 dark:text-blue-400 hover:underline">#{run.finding_id}</Link>
+                : `#${run.finding_id}`}
+            </Field>
           )}
           {run.parent_run_id && (
             <Field label="Launched by run"><Link to={runPagePath(run.parent_run_id)} className="text-blue-600 dark:text-blue-400 hover:underline">{run.parent_run_id}</Link></Field>

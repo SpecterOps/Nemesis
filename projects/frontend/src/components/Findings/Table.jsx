@@ -125,7 +125,7 @@ export const McpTriageIcon = ({ triage }) => {
  *   isChecked: boolean, onRowClick: (finding: any, index: number, e?: React.MouseEvent) => void,
  *   onTriage: ((findingId: number, value: string) => void) | null, canOpenFile: boolean,
  * }} props
- *   canOpenFile: the user may look at the finding's file (files:View), so its path links to it
+ *   canOpenFile: the user may open the finding's file page (files:List), so its path links to it
  */
 const FindingRow = ({
     finding,
@@ -268,82 +268,95 @@ const FindingRow = ({
 export const TableRow = React.memo(FindingRow);
 
 /**
- * One triage choice: a button, or (without findings:Triage, ONTRIAGE null) only the icon, lit when it is the
- * finding's triage.
- * @param {{ label: string, value: string, finding: { finding_id: number },
- *   onTriage: ((findingId: number, value: string) => void) | null, children: React.ReactNode }} props
+ * The triage choices, each with its button label, the state it names and its icon (lit when it is the finding's)
+ * @type {{ value: string, label: string, state: string,
+ *   icon: (lit: boolean) => React.ReactNode }[]}
  */
-const TriageChoice = ({ label, value, finding, onTriage, children }) => {
-    if (!onTriage) return <span className="p-1" aria-hidden="true">{children}</span>;
-    return (
-        <Tooltip content={label} side="top">
-            <button
-                className="p-1 hover:bg-gray-100 dark:hover:bg-gray-700 rounded"
-                aria-label={label}
-                onClick={(e) => {
-                    e.stopPropagation();
-                    onTriage(finding.finding_id, value);
-                }}
-            >
-                {children}
-            </button>
-        </Tooltip>
-    );
-};
+const TRIAGE_CHOICES = [
+    {
+        value: 'true_positive', label: 'Mark as true positive', state: 'True positive',
+        icon: (lit) => <ThumbsUp className={`w-4 h-4 ${lit ? 'text-green-500 dark:text-green-400' : 'text-gray-300 dark:text-gray-600'}`} aria-hidden="true" />,
+    },
+    {
+        value: 'false_positive', label: 'Mark as false positive', state: 'False positive',
+        icon: (lit) => <ThumbsDown className={`w-4 h-4 ${lit ? 'text-red-500 dark:text-red-400' : 'text-gray-300 dark:text-gray-600'}`} aria-hidden="true" />,
+    },
+    {
+        value: 'needs_review', label: 'Mark as needs additional review', state: 'Needs review',
+        icon: (lit) => <HelpCircle className={`w-4 h-4 ${lit ? 'text-gray-500 dark:text-gray-400' : 'text-gray-300 dark:text-gray-600'}`} aria-hidden="true" />,
+    },
+];
 
 /**
+ * How the latest triage was made: the MCP plug, the built-in agent's bot, or (by hand, or none) an empty slot
+ * @param {{ latestTriage: FindingTriage | undefined }} props
+ */
+const TriageSourceIcon = ({ latestTriage }) => (
+    <div className="flex items-center justify-center">
+        {latestTriage && triageSource(latestTriage) === 'mcp' ? (
+            <McpTriageIcon triage={latestTriage} />
+        ) : latestTriage?.automated ? (
+            <Tooltip
+                content={
+                    <>
+                        {latestTriage.explanation || "No explanation provided"}
+                        {latestTriage.confidence && latestTriage.confidence > 0 && (
+                            <span> (confidence: <strong>{latestTriage.confidence}</strong>)</span>
+                        )}
+                    </>
+                }
+                side="top"
+            >
+                <span>
+                    <Bot className="w-4 h-4 text-blue-500 dark:text-blue-400" />
+                </span>
+            </Tooltip>
+        ) : (
+            <div className="w-4 h-4"></div> /* Empty placeholder to maintain alignment */
+        )}
+    </div>
+);
+
+/**
+ * The triage buttons for who holds findings:Triage (ONTRIAGE set). Without it (ONTRIAGE null) no buttons: only the
+ * finding's current triage, as its lit icon named for screen readers, and nothing when it is untriaged.
  * @param {{ finding: { finding_id: number }, latestTriage: FindingTriage | undefined,
  *   onTriage: ((findingId: number, value: string) => void) | null }} props
  */
-const TriageActions = ({ finding, latestTriage, onTriage }) => (
-    <div className="flex items-center justify-center w-full">
-        <div className="grid grid-cols-4 gap-1">
-            <TriageChoice label="Mark as true positive" value="true_positive" finding={finding} onTriage={onTriage}>
-                <ThumbsUp className={`w-4 h-4 ${latestTriage?.value === 'true_positive'
-                    ? 'text-green-500 dark:text-green-400'
-                    : 'text-gray-300 dark:text-gray-600'
-                    }`} />
-            </TriageChoice>
-
-            <TriageChoice label="Mark as false positive" value="false_positive" finding={finding} onTriage={onTriage}>
-                <ThumbsDown className={`w-4 h-4 ${latestTriage?.value === 'false_positive'
-                    ? 'text-red-500 dark:text-red-400'
-                    : 'text-gray-300 dark:text-gray-600'
-                    }`} />
-            </TriageChoice>
-
-            <TriageChoice label="Mark as needs additional review" value="needs_review" finding={finding} onTriage={onTriage}>
-                <HelpCircle className={`w-4 h-4 ${latestTriage?.value === 'needs_review'
-                    ? 'text-gray-500 dark:text-gray-400'
-                    : 'text-gray-300 dark:text-gray-600'
-                    }`} />
-            </TriageChoice>
-
-            <div className="flex items-center justify-center">
-                {latestTriage && triageSource(latestTriage) === 'mcp' ? (
-                    <McpTriageIcon triage={latestTriage} />
-                ) : latestTriage?.automated ? (
-                    <Tooltip
-                        content={
-                            <>
-                                {latestTriage.explanation || "No explanation provided"}
-                                {latestTriage.confidence && latestTriage.confidence > 0 && (
-                                    <span> (confidence: <strong>{latestTriage.confidence}</strong>)</span>
-                                )}
-                            </>
-                        }
-                        side="top"
-                    >
-                        <span>
-                            <Bot className="w-4 h-4 text-blue-500 dark:text-blue-400" />
-                        </span>
+const TriageActions = ({ finding, latestTriage, onTriage }) => {
+    if (!onTriage) {
+        const current = TRIAGE_CHOICES.find((c) => c.value === latestTriage?.value);
+        if (!current) return null;
+        return (
+            <div className="flex items-center justify-center w-full gap-1">
+                <Tooltip content={current.state} side="top">
+                    <span className="p-1" role="img" aria-label={current.state}>{current.icon(true)}</span>
+                </Tooltip>
+                <TriageSourceIcon latestTriage={latestTriage} />
+            </div>
+        );
+    }
+    return (
+        <div className="flex items-center justify-center w-full">
+            <div className="grid grid-cols-4 gap-1">
+                {TRIAGE_CHOICES.map((c) => (
+                    <Tooltip key={c.value} content={c.label} side="top">
+                        <button
+                            className="p-1 hover:bg-gray-100 dark:hover:bg-gray-700 rounded"
+                            aria-label={c.label}
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                onTriage(finding.finding_id, c.value);
+                            }}
+                        >
+                            {c.icon(latestTriage?.value === c.value)}
+                        </button>
                     </Tooltip>
-                ) : (
-                    <div className="w-4 h-4"></div> /* Empty placeholder to maintain alignment */
-                )}
+                ))}
+                <TriageSourceIcon latestTriage={latestTriage} />
             </div>
         </div>
-    </div>
-);
+    );
+};
 
 export default TableRow;

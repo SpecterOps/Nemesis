@@ -8,7 +8,7 @@ from common.models import EnrichmentResult, FileObject, Finding, FindingCategory
 from common.state_helpers import get_file_enriched_async
 from common.storage import StorageMinio
 from file_enrichment_modules.module_loader import EnrichmentModule
-from file_enrichment_modules.yara.yara_manager import YaraRuleManager
+from file_enrichment_modules.yara.yara_manager import ProjectRules, YaraRuleManager
 
 logger = get_logger(__name__)
 
@@ -75,7 +75,7 @@ class YaraScanner(EnrichmentModule):
         self.workflows = ["default"]
 
     async def should_process(self, object_id: UUID, file_path: str | None = None) -> bool:
-        """Always returns True as Yara scanning should run on all files."""
+        """Every file: process() scans it with its project's rules while the YARA tool is on there."""
         return True
 
     def _match_instance(self, f, match, is_plaintext: bool) -> dict:
@@ -102,19 +102,22 @@ class YaraScanner(EnrichmentModule):
             instance["matched_data_hex"] = format_hex_like_xxd(matched_data)
         return instance
 
-    async def _analyze_yara(self, file_path: str, file_enriched) -> EnrichmentResult | None:
-        """Analyze file using Yara rules and generate enrichment result.
+    async def _analyze_yara(
+        self, file_path: str, file_enriched, project_rules: ProjectRules
+    ) -> EnrichmentResult | None:
+        """Analyze file using its project's Yara rules and generate enrichment result.
 
         Every matching rule yields one finding, whether it matched through its strings or by condition alone.
 
         Args:
             file_path: Path to the file to analyze with Yara
             file_enriched: File enrichment data
+            project_rules: The compiled rules of the file's project
 
         Returns:
             EnrichmentResult or None if no rule matched
         """
-        scan_results = self.rule_manager.match(file_path)
+        scan_results = self.rule_manager.match(project_rules, file_path)
         if not scan_results:
             return None
 
@@ -125,7 +128,7 @@ class YaraScanner(EnrichmentModule):
         yara_matches = []
         with open(file_path, "rb") as f:
             for rule in scan_results:
-                rule_text = await self.rule_manager.get_rule_content(rule.identifier)
+                rule_text = project_rules.texts.get(rule.identifier)
                 yara_match = {"rule_name": rule.identifier, "rule_string_matches": [], "rule_text": rule_text}
 
                 metadata_dict = dict(rule.metadata)
@@ -173,7 +176,7 @@ class YaraScanner(EnrichmentModule):
         return enrichment_result
 
     async def process(self, object_id: UUID, file_path: str | None = None) -> EnrichmentResult | None:
-        """Process file using Yara scanning.
+        """Scan the file with its project's Yara rules; nothing while the YARA tool is off in the project.
 
         Args:
             object_id: The object ID of the file
@@ -185,15 +188,18 @@ class YaraScanner(EnrichmentModule):
         try:
             # Get the current file_enriched from the database backend
             file_enriched = await get_file_enriched_async(object_id, self.asyncpg_pool)
+            project_rules = await self.rule_manager.rules_for(file_enriched.project_id)
+            if project_rules is None or project_rules.rules is None:
+                return None
 
             # Use provided file_path if available, otherwise download
             if file_path:
-                return await self._analyze_yara(file_path, file_enriched)
+                return await self._analyze_yara(file_path, file_enriched, project_rules)
             else:
                 async with self.storage.download(
                     file_enriched.object_id, project_id=file_enriched.project_id
                 ) as temp_file:
-                    return await self._analyze_yara(temp_file.name, file_enriched)
+                    return await self._analyze_yara(temp_file.name, file_enriched, project_rules)
 
         except Exception:
             logger.exception(message="Error in process()")

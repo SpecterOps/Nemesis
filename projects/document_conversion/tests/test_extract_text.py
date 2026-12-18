@@ -46,12 +46,13 @@ class _Tika:
         self.fail = fail
         self.paths: list[str] = []
 
-    def parseToString(self, path):  # noqa: N802 - Tika's Java method name
+    def parse(self, path):
         self.paths.append(path)
         if self.fail:
-            raise RuntimeError("tika blew up")
+            return SimpleNamespace(isSuccess=lambda: False, getStatus=lambda: SimpleNamespace(name=lambda: "TIMEOUT"))
         with open(path, encoding="utf-8") as f:
-            return f.read()
+            content = f.read()
+        return SimpleNamespace(isSuccess=lambda: True, getContent=lambda: content)
 
 
 @pytest.fixture
@@ -60,7 +61,7 @@ def run(monkeypatch, tmp_path):
     temp_dir.mkdir()
     tracking = SimpleNamespace(update_enrichment_results=AsyncMock())
     monkeypatch.setattr(et.global_vars, "tracking_service", tracking)
-    monkeypatch.setattr(et.java, "File", lambda path: path, raising=False)
+    monkeypatch.setattr(et.java, "Paths", SimpleNamespace(get=lambda path: path), raising=False)
 
     async def go(source: bytes, tika: _Tika, fail_upload: bool = False):
         monkeypatch.setattr(et, "tika_instance", tika)
@@ -89,11 +90,27 @@ async def test_extracted_text_is_stored_and_the_download_cleaned_up(run):
 
 
 @pytest.mark.asyncio
+async def test_extracted_text_is_trimmed(run):
+    _, storage, _, _ = await run(b"\n\n\n  h\xc3\xa9llo\n w\xc3\xb6rld \n\n", _Tika())
+    assert storage.uploaded == ["héllo\n wörld".encode()]
+
+
+@pytest.mark.asyncio
+async def test_whitespace_only_text_is_not_stored(run):
+    result, storage, _, leftovers = await run(b"\n\n \t\n", _Tika())
+    assert result is None
+    assert storage.uploaded == []
+    assert leftovers == []
+
+
+@pytest.mark.asyncio
 async def test_tika_failure_records_it_stores_nothing_and_cleans_up(run):
     result, storage, tracking, leftovers = await run(b"<html/>", _Tika(fail=True))
     assert result is None
     assert storage.uploaded == []
-    tracking.update_enrichment_results.assert_awaited_once_with(instance_id="wf", failure_list=["extract_tika_text"])
+    tracking.update_enrichment_results.assert_awaited_once_with(
+        instance_id="wf", failure_list=["extract_tika_text:TIMEOUT"]
+    )
     assert leftovers == []
 
 

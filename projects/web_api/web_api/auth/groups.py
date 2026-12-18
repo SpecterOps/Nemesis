@@ -20,15 +20,23 @@ from fastapi import HTTPException
 from psycopg.errors import ForeignKeyViolation, UniqueViolation
 from web_api.auth.grants import SYSTEM_ROLES_HELD
 
-_GROUP_SELECT = """
-    SELECT g.id, g.name, g.description, g.oidc_group,
-           (SELECT count(*) FROM auth.group_members m WHERE m.group_id = g.id), g.created_at
-    FROM auth.groups g
+# The group's system-role grants not revoked or ended (scheduled ones included): what managing its members is judged by
+_SYSTEM_GRANTS = """
+    FROM auth.grants sg JOIN auth.role_permissions rp ON rp.role_id = sg.role_id
+    WHERE sg.group_id = %s AND sg.role_kind = 'system' AND sg.revoked_at IS NULL
+      AND (sg.ends_at IS NULL OR now() < sg.ends_at)
 """
+
+_GROUP_SELECT = f"""
+    SELECT g.id, g.name, g.description, g.oidc_group,
+           (SELECT count(*) FROM auth.group_members m WHERE m.group_id = g.id), g.created_at,
+           ARRAY(SELECT DISTINCT rp.permission {_SYSTEM_GRANTS.replace("%s", "g.id")})
+    FROM auth.groups g
+"""  # noqa: S608  # constant SQL
 
 
 def _group_row(row: tuple) -> dict[str, Any]:
-    group_id, name, description, oidc_group, members, created_at = row
+    group_id, name, description, oidc_group, members, created_at, permissions = row
     return {
         "id": group_id,
         "name": name,
@@ -36,6 +44,7 @@ def _group_row(row: tuple) -> dict[str, Any]:
         "oidc_group": oidc_group,
         "members": members,
         "created_at": created_at,
+        "permissions": sorted(permissions),
     }
 
 
@@ -61,14 +70,7 @@ def get_group(conn: Any, group_id: UUID) -> dict[str, Any]:
 def _within_callers(cur: Any, principal: Principal, group_id: UUID) -> None:
     """403 unless the caller holds every permission the group's system-role grants give or will give. The group is
     locked (by _get_group) first: a grant to it waits for this transaction."""
-    cur.execute(
-        """
-        SELECT DISTINCT rp.permission FROM auth.grants g JOIN auth.role_permissions rp ON rp.role_id = g.role_id
-        WHERE g.group_id = %s AND g.role_kind = 'system' AND g.revoked_at IS NULL
-          AND (g.ends_at IS NULL OR now() < g.ends_at)
-        """,
-        (group_id,),
-    )
+    cur.execute("SELECT DISTINCT rp.permission " + _SYSTEM_GRANTS, (group_id,))
     beyond = sorted({row[0] for row in cur.fetchall()} - principal.permissions)
     if beyond:
         raise HTTPException(

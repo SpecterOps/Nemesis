@@ -1,14 +1,31 @@
+"""Each project's YARA rules, compiled for scanning its files.
+
+A project's rules (yara_rules) run only on its own files, and only while the YARA tool (common.workspaces.YARA) is
+on for the deployment and in the project. Each project's rule set has a version (yara_rulesets), counted up by the
+database whenever its rules change: a scan compiles the project's rules again when the version differs from the one
+it has compiled, and the watcher compiles the versions whose compile status is not recorded yet, so a saved rule's
+status shows within YARA_RULESET_CHECK_SECONDS.
+
+The rule files mounted at YARA_RULES_FOLDER_PATH are the seed: each rule that compiles is stored in yara_seed_rules
+at start, and copied into each project when it is created (the database does it), or at start for the projects
+created before there were any.
+"""
+
+import asyncio
 import glob
 import os
 import threading
-from datetime import UTC, datetime
+from collections import OrderedDict
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
+from uuid import UUID
 
 import plyara
 import yara_x
 from common.dependency_checks import check_directory_exists
 from common.logger import get_logger
 from common.settings import cached_settings
+from common.workspaces import YARA
 from file_enrichment_modules.settings import YaraSettings
 from plyara import utils as plyara_utils
 
@@ -24,6 +41,10 @@ YARA_RULES_FOLDER_PATH = _settings.yara_rules_folder_path
 # one string than this (`#a > 10000`) behave differently.
 YARA_MAX_MATCHES_PER_PATTERN = _settings.yara_max_matches_per_pattern
 check_directory_exists(YARA_RULES_FOLDER_PATH)
+
+# Compiled rule sets kept per worker process, the most recently used projects' (a project dropped is compiled again
+# at its next scan)
+MAX_CACHED_PROJECTS = 32
 
 
 def compile_rule_groups(
@@ -66,16 +87,98 @@ def compile_rule_groups(
     return added, failed
 
 
-# Records each rule's compile status after a load: the error of each rule that failed ($1 names, $2 errors), NULL for
-# every other rule (compiled, disabled, or added after the load read the rules: the version check reloads for that).
-# Only changed values are written, so workers that load the same rules write once between them, and the ruleset
-# version triggers ignore compile_error: writing it never causes another reload.
+def _compile(groups: dict[str, list[tuple[str, str]]]):
+    """Compile GROUPS: (rules or None when none compiles, [(namespace, rule_name)] added, failures)."""
+    compiler = yara_x.Compiler()
+    added, failed = compile_rule_groups(compiler, groups)
+    return (compiler.build() if added else None), added, failed
+
+
+def read_disk_rules(folder: str) -> dict[str, tuple[str, str]]:
+    """The rules of the .yar/.yara files under FOLDER that compile: name -> (rule text, file). Each file is compiled
+    as a unit (its rules may use each other); a name already read from another file is skipped."""
+    parser = plyara.Plyara()
+    rules: dict[str, tuple[str, str]] = {}
+    file_groups: dict[str, list[tuple[str, str]]] = {}  # file -> [(rule_name, rule_text)] in file order
+    for path in glob.glob(f"{folder}**/*.yar*", recursive=True):
+        try:
+            with open(path) as fh:
+                parsed_rules = parser.parse_string(fh.read())
+            for parsed_rule in parsed_rules:
+                rule_name = parsed_rule.get("rule_name")
+                if not rule_name:
+                    continue
+                if rule_name in rules:
+                    logger.warning("Duplicate yara rule name on disk; keeping the first", rule=rule_name)
+                    continue
+                rule_text = plyara_utils.rebuild_yara_rule(parsed_rule)
+                rules[rule_name] = (rule_text, path)
+                file_groups.setdefault(path, []).append((rule_name, rule_text))
+        except Exception as e:
+            logger.warning("Error parsing Yara file", error=type(e).__name__)
+        finally:
+            parser.clear()
+
+    if file_groups:
+        _, failed = compile_rule_groups(yara_x.Compiler(), file_groups)
+        for _path, rule_name, error in failed:
+            logger.warning("Skipping yara rule that does not compile", rule=rule_name, error=error)
+            rules.pop(rule_name, None)
+    return rules
+
+
+@dataclass(frozen=True, eq=False)
+class ProjectRules:
+    """One project's compiled rules, as of rule set VERSION."""
+
+    project_id: UUID
+    version: int
+    rules: yara_x.Rules | None  # None: no rule compiles (or the project has none enabled)
+    # name -> rule text of each rule in use, for the findings
+    texts: dict[str, str] = field(default_factory=dict)
+
+
+# Whether the YARA tool is on for the project (the rule of common.auth.access.switched_on), and its rule set's version
+# ($1 the project, $2 the tool's name)
+_SCAN_STATE = """
+    SELECT COALESCE((SELECT ts.enabled FROM auth.tool_settings ts WHERE ts.tool = $2), FALSE)
+           AND COALESCE((SELECT pt.enabled FROM auth.project_tools pt
+                         WHERE pt.project_id = $1 AND pt.tool = $2), FALSE)
+           AND COALESCE((SELECT p.state = 'active' FROM projects p WHERE p.id = $1), FALSE) AS enabled,
+           (SELECT rs.version FROM yara_rulesets rs WHERE rs.project_id = $1) AS version
+"""
+
+# The rule sets of the projects still holding their data whose compile status is not recorded for their version
+_PENDING = """
+    SELECT rs.project_id, rs.version
+    FROM yara_rulesets rs JOIN projects p ON p.id = rs.project_id
+    WHERE p.state = 'active' AND rs.checked_version IS DISTINCT FROM rs.version
+"""
+
+# Records the compile status of each of project $1's rules after a load: the error of each rule that failed ($2 names,
+# $3 errors), NULL for every other rule (compiled, disabled, or added after the load read the rules: the version
+# check loads them again). Only changed values are written, so workers that load the same rules write once between
+# them, and the rule set version triggers ignore compile_error: writing it never causes another load.
 _RECORD_COMPILE_STATUS = """
     UPDATE yara_rules AS r
     SET compile_error = failed.error
     FROM yara_rules AS y
-    LEFT JOIN unnest($1::text[], $2::text[]) AS failed(name, error) ON failed.name = y.name
-    WHERE r.name = y.name AND r.compile_error IS DISTINCT FROM failed.error
+    LEFT JOIN unnest($2::text[], $3::text[]) AS failed(name, error) ON failed.name = y.name
+    WHERE y.project_id = $1 AND r.project_id = y.project_id AND r.name = y.name
+      AND r.compile_error IS DISTINCT FROM failed.error
+"""
+
+_RECORD_CHECKED_VERSION = """
+    UPDATE yara_rulesets SET checked_version = $2
+    WHERE project_id = $1 AND (checked_version IS NULL OR checked_version < $2)
+"""
+
+# The seed rules become those on disk: the ones gone are removed, the others written
+_DROP_OTHER_SEED_RULES = "DELETE FROM yara_seed_rules WHERE NOT (name = ANY ($1::text[]))"
+_WRITE_SEED_RULE = """
+    INSERT INTO yara_seed_rules (name, content, source) VALUES ($1, $2, $3)
+    ON CONFLICT (name) DO UPDATE SET content = EXCLUDED.content, source = EXCLUDED.source
+    WHERE (yara_seed_rules.content, yara_seed_rules.source) IS DISTINCT FROM (EXCLUDED.content, EXCLUDED.source)
 """
 
 
@@ -83,252 +186,152 @@ class YaraRuleManager:
     _thread_local = threading.local()
 
     def __init__(self):
-        self.parser = plyara.Plyara()
-        self._compiled_rules: yara_x.Rules | None = None
         self.asyncpg_pool: asyncpg.Pool | None = None  # Connection pool for database operations
-        # yara_ruleset.version when the rules in use were read from the database (None: not loaded yet)
-        self.loaded_version: int | None = None
+        # project id -> its compiled rules, least recently used first
+        self._cache: OrderedDict[UUID, ProjectRules] = OrderedDict()
+        self._cache_lock = threading.Lock()  # scans run on several worker threads
+
+    def _pool(self) -> "asyncpg.Pool":
+        if not self.asyncpg_pool:
+            raise RuntimeError("No asyncpg pool available for the yara rules")
+        return self.asyncpg_pool
 
     async def initialize(self):
-        """Initialize the Yara rule manager by loading and compiling rules.
+        """Store the rules on disk as the seed rules, and copy them into the projects that have not had them.
 
-        This should be called after asyncpg_pool is set. The disk rules are stored first, so the version the load
-        records already counts them: the first version check does not load the same rules again.
-        """
+        Call after asyncpg_pool is set. Projects' rules are compiled when first needed."""
         logger.debug("Initializing YaraRuleManager")
-        await self._process_disk_rules()
-        await self.load_db_rules()
+        await self.store_seed_rules()
+        seeded = await self._pool().fetchval("SELECT seed_yara_rules()")
+        if seeded:
+            logger.info("Copied the seed yara rules into projects", project_count=seeded)
 
-    async def ruleset_version(self) -> int:
-        """The rule set's current version (yara_ruleset), counted up by the database whenever the rules change."""
-        if not self.asyncpg_pool:
-            raise RuntimeError("No asyncpg pool available to read the yara ruleset version")
-        async with self.asyncpg_pool.acquire() as conn:
-            version = await conn.fetchval("SELECT version FROM yara_ruleset")
-        if version is None:
-            raise RuntimeError("yara_ruleset has no row")
-        return version
+    async def store_seed_rules(self) -> int:
+        """Make yara_seed_rules the rules on disk that compile; returns how many."""
+        rules = read_disk_rules(YARA_RULES_FOLDER_PATH)
+        async with self._pool().acquire() as conn, conn.transaction():
+            await conn.execute(_DROP_OTHER_SEED_RULES, list(rules))
+            await conn.executemany(
+                _WRITE_SEED_RULE, [(name, text.strip(), path) for name, (text, path) in rules.items()]
+            )
+        logger.info(f"Stored {len(rules)} seed yara rules from disk")
+        return len(rules)
 
-    async def reload_if_changed(self) -> bool:
-        """Load the rules again when their version differs from the one in use; returns whether it loaded them.
-
-        A failure (reading the version, or loading) raises and keeps the rules in use; the next call tries again."""
-        version = await self.ruleset_version()
-        if version == self.loaded_version:
-            return False
-        await self._load_db_rules(version)
-        return True
-
-    def _get_scanner(self) -> yara_x.Scanner | None:
-        """Get or create this thread's scanner for the current rules.
-
-        Scanners are per thread (a yara_x.Scanner is not thread safe), and a reload runs on whichever thread handles
-        the notification, so each thread rebuilds its scanner when the compiled rules it was made from are replaced:
-        clearing only the reloading thread's scanner left the module worker threads scanning with the old rules."""
-        rules = self._compiled_rules
-        if not rules:
+    async def rules_for(self, project_id: UUID) -> ProjectRules | None:
+        """The compiled rules of project PROJECT_ID, compiled again if they changed; None while the YARA tool is off
+        for it (or the project no longer holds its data)."""
+        row = await self._pool().fetchrow(_SCAN_STATE, project_id, YARA.name)
+        if not row or not row["enabled"]:
             return None
-        if getattr(self._thread_local, "rules", None) is not rules:
-            scanner = yara_x.Scanner(rules)
-            scanner.set_timeout(60)
-            scanner.max_matches_per_pattern(YARA_MAX_MATCHES_PER_PATTERN)
-            self._thread_local.scanner = scanner
-            self._thread_local.rules = rules
-        return self._thread_local.scanner
+        version = row["version"] if row["version"] is not None else 0
+        with self._cache_lock:
+            cached = self._cache.get(project_id)
+            if cached is not None and cached.version == version:
+                self._cache.move_to_end(project_id)
+                return cached
+        return await self._load(project_id, version)
 
-    def _clear_scanner(self):
-        """Drop this thread's scanner; other threads rebuild theirs when they see the rules change (_get_scanner)."""
-        for attr in ("scanner", "rules"):
-            if hasattr(self._thread_local, attr):
-                delattr(self._thread_local, attr)
+    async def compile_pending(self) -> int:
+        """Compile the rule sets whose compile status is not recorded for their current version, recording it (the
+        watcher's check). Returns how many were compiled; a project that fails is logged and tried at the next check."""
+        rows = await self._pool().fetch(_PENDING)
+        compiled = 0
+        for row in rows:
+            try:
+                await self._load(row["project_id"], row["version"])
+                compiled += 1
+            except Exception as e:
+                logger.warning("Compiling a project's yara rules failed", error=type(e).__name__)
+        return compiled
 
-    async def _process_disk_rules(self):
-        """Load Yara rules from disk and insert into database if they don't exist."""
-        try:
-            disk_sources = {}
-            disk_rules = {}  # Store rule name to content mapping
-            file_groups: dict[str, list[tuple[str, str]]] = {}  # file -> [(rule_name, rule_text)] in file order
+    async def _load(self, project_id: UUID, version: int) -> ProjectRules:
+        """Compile project PROJECT_ID's enabled rules as rule set VERSION, keep them, and record each rule's compile
+        status and VERSION as checked.
 
-            # First load and parse all disk rules (only .yar and .yara extensions are supported)
-            yara_file_paths = glob.glob(f"{YARA_RULES_FOLDER_PATH}**/*.yar*", recursive=True)
-            for path in yara_file_paths:
-                logger.info("Loading yara rules from disk")
-                try:
-                    with open(path) as fh:
-                        rules = fh.read()
-                        # Try to parse the rule to get its name
-                        parsed_rules = self.parser.parse_string(rules)
-                        for parsed_rule in parsed_rules:
-                            rule_name = parsed_rule.get("rule_name")
-                            if rule_name:
-                                if rule_name in disk_sources:
-                                    logger.warning(
-                                        "Duplicate yara rule name on disk; keeping the first",
-                                        rule=rule_name,
-                                    )
-                                    continue
-                                rule_text = plyara_utils.rebuild_yara_rule(parsed_rule)
-                                disk_rules[rule_name] = rule_text
-                                disk_sources[rule_name] = path
-                                file_groups.setdefault(path, []).append((rule_name, rule_text))
-                except Exception as e:
-                    logger.warning("Error parsing Yara file", error=type(e).__name__)
-                    continue
-                finally:
-                    self.parser.clear()
+        VERSION must be read before the rules: a change made while they load then counts as not loaded yet, and the
+        next scan or check loads the rules again. If reading or building the rules fails, it raises and the rules
+        kept are left as they were; if recording the status fails, the next check tries again."""
+        pool = self._pool()
+        rows = await pool.fetch(
+            "SELECT name, content, source FROM yara_rules WHERE project_id = $1 AND enabled ORDER BY name",
+            project_id,
+        )
 
-            if disk_rules:
-                # Validate each file as a unit (its rules may reference each other); only rules that compile are stored
-                compiler = yara_x.Compiler()
-                _, failed = compile_rule_groups(compiler, file_groups)
-                for _path, rule_name, error in failed:
-                    logger.warning("Skipping yara rule that does not compile", rule=rule_name, error=error)
-                    disk_rules.pop(rule_name, None)
-                logger.info(f"Validated {len(disk_rules)} disk rules", skipped=len(failed))
-
-                # Insert rules into database if they don't exist
-                if not self.asyncpg_pool:
-                    logger.warning("No asyncpg pool available, cannot insert disk rules into database")
-                    return
-
-                async with self.asyncpg_pool.acquire() as conn:
-                    for rule_name, rule_text in disk_rules.items():
-                        try:
-                            # Try to insert the rule if it doesn't exist
-                            await conn.execute(
-                                """
-                                INSERT INTO yara_rules
-                                    (name, content, source, enabled, alert_enabled, created_at, updated_at)
-                                VALUES
-                                    ($1, $2, $3, true, true, $4, $5)
-                                ON CONFLICT (name) DO NOTHING
-                                """,
-                                rule_name,
-                                rule_text.strip(),
-                                disk_sources[rule_name],
-                                datetime.now(UTC),
-                                datetime.now(UTC),
-                            )
-                        except Exception as e:
-                            logger.warn("Error inserting disk rule", rule=rule_name)
-                            logger.debug(f"Error inserting disk rule: {type(e).__name__}", rule=rule_name)
-                            continue
-
-                logger.info(f"Processed {len(disk_rules)} disk rules")
-
-        except Exception:
-            logger.exception(message="Error processing disk rules")
-            raise
-
-    async def get_rule_content(self, rule_name: str) -> str | None:
-        """
-        Retrieve the content of a Yara rule by name.
-
-        Args:
-            rule_name: Name of the rule to retrieve
-
-        Returns:
-            The rule content if found, None otherwise
-        """
-        if not self.asyncpg_pool:
-            logger.warning("No asyncpg pool available, cannot retrieve rule content")
-            return None
-
-        try:
-            async with self.asyncpg_pool.acquire() as conn:
-                result = await conn.fetchrow(
-                    """
-                    SELECT content
-                    FROM yara_rules
-                    WHERE name = $1
-                    """,
-                    rule_name,
-                )
-                return result["content"] if result else None
-        except Exception as e:
-            logger.exception(f"Error retrieving rule: {type(e).__name__}", rule=rule_name)
-            return None
-
-    async def load_db_rules(self):
-        """Load all enabled rules from database and compile them, recording the rule set version they are."""
-        if not self.asyncpg_pool:
-            logger.warning("No asyncpg pool available, cannot load rules from database")
-            return
-        await self._load_db_rules(await self.ruleset_version())
-
-    async def _load_db_rules(self, version: int):
-        """Compile the enabled rules, use them, and record each rule's compile status and `version` as loaded.
-
-        `version` must be read before the rules: a change made while they load then counts as not loaded yet, and the
-        next version check loads the rules again. If reading or building the rules fails, the rules in use are kept;
-        after any failure the version is not recorded, so the next check loads them again."""
-        if not self.asyncpg_pool:
-            raise RuntimeError("No asyncpg pool available to load the yara rules")
-
-        compiler = yara_x.Compiler()
-
-        async with self.asyncpg_pool.acquire() as conn:
-            rules = await conn.fetch("""
-                SELECT name, content, source
-                FROM yara_rules
-                WHERE enabled = true
-                ORDER BY name
-            """)
-
-        logger.info(f"Loading {len(rules)} yara rules from the database")
-
-        # Compile each source (a rule file, or rules added through the API) as its own namespace, so rules can use
-        # the helper rules they were written with; one bad rule only skips itself
+        # Compile each source (a rule file, or rules added by hand) as its own namespace, so rules can use the helper
+        # rules they were written with; one bad rule only skips itself
         groups: dict[str, list[tuple[str, str]]] = {}
-        for rule in rules:
+        for rule in rows:
             groups.setdefault(rule["source"] or "database", []).append((rule["name"], rule["content"]))
-
-        added, failed = compile_rule_groups(compiler, groups)
+        compiled, added, failed = await asyncio.to_thread(_compile, groups)
         for _source, rule_name, error in failed:
             # yara-x's message can quote the rule: it goes to the database (compile_error) and the debug log only
             logger.warning("Yara rule does not compile; skipping it", rule=rule_name)
             logger.debug("Yara rule compile error", rule=rule_name, error=error)
-        valid_rules = len(added)
 
-        # Build before replacing anything: if it fails, the rules in use stay
-        compiled = compiler.build() if valid_rules > 0 else None
-        if compiled is None:
-            logger.warning("No valid rules to compile")
-        self._compiled_rules = compiled
-        # Other threads rebuild their scanners when they see the rules change (_get_scanner)
-        self._clear_scanner()
+        content = {rule["name"]: rule["content"] for rule in rows}
+        loaded = ProjectRules(project_id, version, compiled, {name: content[name] for _source, name in added})
+        with self._cache_lock:
+            current = self._cache.get(project_id)
+            # Another thread may have compiled a newer version meanwhile: keep the newest
+            if current is None or current.version <= version:
+                self._cache[project_id] = loaded
+                self._cache.move_to_end(project_id)
+            while len(self._cache) > MAX_CACHED_PROJECTS:
+                self._cache.popitem(last=False)
         logger.info(
-            f"{valid_rules} valid yara rules compiled from the database",
+            f"{len(added)} valid yara rules compiled for a project",
             skipped=len(failed),
             ruleset_version=version,
         )
 
-        async with self.asyncpg_pool.acquire() as conn:
-            await conn.execute(
-                _RECORD_COMPILE_STATUS,
-                [rule_name for _source, rule_name, _error in failed],
-                [error for _source, _rule_name, error in failed],
-            )
-        self.loaded_version = version
+        try:
+            async with pool.acquire() as conn, conn.transaction():
+                await conn.execute(
+                    _RECORD_COMPILE_STATUS,
+                    project_id,
+                    [rule_name for _source, rule_name, _error in failed],
+                    [error for _source, _rule_name, error in failed],
+                )
+                await conn.execute(_RECORD_CHECKED_VERSION, project_id, version)
+        except Exception as e:
+            # The rules are in use all the same; the watcher's next check records the status
+            logger.warning("Recording the yara rules' compile status failed", error=type(e).__name__)
+        return loaded
 
-    def match(self, target) -> list[yara_x.Rule]:
-        """
-        Performs Yara matching on the given target.
-        Target can be either a file path string or raw data.
-        """
-        scanner = self._get_scanner()
+    def _get_scanner(self, project_rules: ProjectRules) -> yara_x.Scanner | None:
+        """This thread's scanner for PROJECT_RULES.
+
+        Scanners are per thread (a yara_x.Scanner is not thread safe) and per project, and are made again when the
+        project's rules were compiled again (on any thread) since."""
+        if project_rules.rules is None:
+            return None
+        scanners: dict[UUID, tuple[yara_x.Rules, yara_x.Scanner]] = getattr(self._thread_local, "scanners", None) or {}
+        self._thread_local.scanners = scanners
+        cached = scanners.get(project_rules.project_id)
+        if cached is not None and cached[0] is project_rules.rules:
+            return cached[1]
+        scanner = yara_x.Scanner(project_rules.rules)
+        scanner.set_timeout(60)
+        scanner.max_matches_per_pattern(YARA_MAX_MATCHES_PER_PATTERN)
+        scanners[project_rules.project_id] = (project_rules.rules, scanner)
+        # Only the projects still cached keep a scanner
+        with self._cache_lock:
+            for stale in set(scanners) - set(self._cache) - {project_rules.project_id}:
+                del scanners[stale]
+        return scanner
+
+    def match(self, project_rules: ProjectRules, target) -> list[yara_x.Rule]:
+        """Match PROJECT_RULES against TARGET: a file path, or the data itself."""
+        scanner = self._get_scanner(project_rules)
         if not scanner:
             logger.debug("No Yara rules compiled")
             return []
         try:
-            # Check if target is a string that could be a file path
             if isinstance(target, str) and os.path.isfile(target):
                 return list(scanner.scan_file(target).matching_rules)
-            else:
-                # Treat as raw data
-                if isinstance(target, str):
-                    target = target.encode()
-                return list(scanner.scan(target).matching_rules)
+            if isinstance(target, str):
+                target = target.encode()
+            return list(scanner.scan(target).matching_rules)
         except Exception as e:
             logger.exception(f"Error during Yara scanning: {type(e).__name__}")
             return []

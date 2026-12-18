@@ -93,6 +93,8 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("DEFAULT_EXPIRATION_DAYS", "processing", "default_expiration_days", INT, minimum=1),
     Setting("CHAT_RETENTION_DAYS", "processing", "chat_retention_days", INT, minimum=0),
     Setting("MOUNTED_CONTAINER_PATH", "processing", "mounted_container_path", TEXT),
+    Setting("ENABLE_MOUNTED_CONTAINERS", "processing", "mounted_containers", BOOL),
+    Setting("ENABLE_CONTAINER_UPLOAD_API", "processing", "container_upload_api", BOOL),
     Setting("ENABLE_PII_DETECTION", "processing", "enable_pii_detection", BOOL),
     Setting("PII_DETECTION_THRESHOLD", "processing", "pii_detection_threshold", NUMBER, maximum=1),
     Setting("TIKA_USE_OCR", "processing", "ocr", BOOL, false_value=""),

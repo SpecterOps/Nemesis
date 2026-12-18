@@ -65,6 +65,8 @@ _PROJECT_DATA = (
     _raw("findings_triage_history", ProjectFrom.FINDING),
     # The MCP server's writes (queued, uploads awaiting their bytes, done): after the triage entries that point at them
     _raw("mcp_actions"),
+    # The project's YARA rules (they may name what the project looks for)
+    _raw("yara_rules"),
     _raw("enrichments", ProjectFrom.FILE),
     _raw("plaintext_content", ProjectFrom.FILE),
     _raw("files_feedback", ProjectFrom.FILE),
@@ -99,12 +101,14 @@ _SHELL = (
     "auth.project_tools",
     "auth.project_alert_destinations",
     "auth.project_alert_settings",
+    # The version of its YARA rule set and whether it had the seed rules
+    "yara_rulesets",
 )
 
 _GLOBAL = (
     "file_tags",
-    "yara_rules",
-    "yara_ruleset",
+    # The rules each new project starts with (the mounted rule files)
+    "yara_seed_rules",
     # The agents themselves, what each spent, the global pause and the LiteLLM keys made for them: no project's data
     "agent_definitions",
     "agent_spend",

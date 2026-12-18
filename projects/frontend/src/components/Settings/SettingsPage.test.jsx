@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'vitest';
 
 import { holdsAll, holdsAny } from '@/utils/permissions';
-import { SECTIONS } from './SettingsPage';
+import { SECTIONS, sectionShown } from './SettingsPage';
 
 /**
  * The ids of the sections shown to a user with SYSTEM permissions, PROJECT ones in the active project, and
@@ -18,8 +18,8 @@ const shown = (system, project = [], { llm = true, managesMembers = false } = {}
     id: 'u', username: 'u', display_name: '', roles: [], permissions: system, has_password: true, sso: false,
     projects: [/** @type {any} any: only `permissions` is read */ ({ id: 'id-alpha', name: 'alpha', permissions: managesMembers ? ['project:ManageMembers'] : [] })],
   });
-  const checks = { can: holdsAll(project), canAny: holdsAny(project), canInSomeProject: holdsAll(project), canSystem: holdsAll(system) };
-  return SECTIONS.filter((s) => s.show(user, checks, { llm, monitoring: false })).map((s) => s.id);
+  const checks = { can: holdsAll(project), canAny: holdsAny(project), canInSomeProject: holdsAll([...project, ...(managesMembers ? ['project:ManageMembers'] : [])]), canSystem: holdsAll(system) };
+  return SECTIONS.filter((s) => sectionShown(s, user, checks, { llm, monitoring: false, containerUploads: true })).map((s) => s.id);
 };
 
 describe('the Settings sections', () => {
@@ -30,7 +30,7 @@ describe('the Settings sections', () => {
   it('shows the access and system sections to those who hold their permissions', () => {
     const admin = [
       'users:Manage', 'groups:Manage', 'roles:Manage', 'projects:ManageGlobalAccess', 'projects:Create',
-      'tools:ManageGlobal', 'settings:Manage', 'yara:Manage', 'system:Read', 'system:Operate', 'system:Reset',
+      'tools:ManageGlobal', 'settings:Manage', 'system:Read', 'system:Operate', 'system:Reset',
       'tokens:Manage', 'connectors:Manage',
     ];
     assert.deepEqual(shown(admin), [

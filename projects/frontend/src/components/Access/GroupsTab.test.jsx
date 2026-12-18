@@ -15,18 +15,21 @@ vi.mock('@/utils/api', async (importOriginal) => ({ ...(await importOriginal()),
 const auth = vi.hoisted(() => ({ config: /** @type {{ sso: boolean, sso_name?: string } | null} */ ({ sso: true, sso_name: 'Entra' }) }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ config: auth.config }) }));
 const reloadProjects = vi.hoisted(() => vi.fn(async () => {}));
+const me = vi.hoisted(() => ({ system: ['groups:Manage', 'users:Manage', 'tools:ManageGlobal'] }));
 vi.mock('@/contexts/UserContext', () => ({
   useUser: () => ({
     reloadProjects,
-    canSystem: (/** @type {string[]} */ ...names) => names.every((n) => ['groups:Manage', 'users:Manage', 'tools:ManageGlobal'].includes(n)),
+    canSystem: (/** @type {string[]} */ ...names) => names.every((n) => me.system.includes(n)),
     projects: [],
   }),
 }));
 
 const GROUPS = [
-  { id: 'g1', name: 'Red team', description: 'Operators', oidc_group: null, members: 1, created_at: '2026-01-01T00:00:00Z' },
-  { id: 'g2', name: 'Research', description: '', oidc_group: 'nemesis-research', members: 2, created_at: '2026-01-01T00:00:00Z' },
+  { id: 'g1', name: 'Red team', description: 'Operators', oidc_group: null, members: 1, created_at: '2026-01-01T00:00:00Z', permissions: [], manageable: true },
+  { id: 'g2', name: 'Research', description: '', oidc_group: 'nemesis-research', members: 2, created_at: '2026-01-01T00:00:00Z', permissions: [], manageable: true },
 ];
+// A group whose system roles give more than the user holds: its members, SSO group and existence aren't theirs
+const ADMINS = { id: 'g3', name: 'Admins', description: '', oidc_group: null, members: 1, created_at: '2026-01-01T00:00:00Z', permissions: ['system:Reset'], manageable: false };
 const LEE = { id: 'u1', username: 'lee', display_name: 'Lee', kind: 'user', roles: ['Operator'], disabled: false, email: 'lee@example.com' };
 const KIM = { id: 'u2', username: 'kim', display_name: '', kind: 'user', roles: ['Operator'], disabled: false };
 
@@ -45,6 +48,7 @@ const serve = (gets) => {
 
 beforeEach(() => {
   auth.config = { sso: true, sso_name: 'Entra' };
+  me.system = ['groups:Manage', 'users:Manage', 'tools:ManageGlobal'];
   vi.mocked(apiJson).mockReset();
   reloadProjects.mockClear();
   vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -204,6 +208,31 @@ describe('GroupsTab', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Add group' }));
     await userEvent.hover(within(screen.getByRole('dialog')).getByRole('button', { name: 'About the SSO group' }));
     await screen.findByText(/Ties this group to a group in Entra/);
+  });
+
+  it('adds members from /people for a holder of groups:Manage without users:Manage', async () => {
+    me.system = ['groups:Manage'];
+    serve({ '/api/groups': GROUPS, '/api/groups/g1/members': [LEE], '/api/people': [LEE, KIM] });
+    renderGroups('/settings/groups/g1');
+    await userEvent.click(await screen.findByRole('button', { name: 'Add members' }));
+    const picker = within(screen.getByRole('dialog'));
+    picker.getByRole('checkbox', { name: 'kim (kim)' });
+    assert.equal(vi.mocked(apiJson).mock.calls.some(([path]) => path === '/api/users'), false);
+  });
+
+  it("offers no member changes, SSO group or deletion for a group whose system roles exceed the user's", async () => {
+    serve({ '/api/groups': [...GROUPS, ADMINS], '/api/groups/g3/members': [LEE], '/api/users': [LEE, KIM] });
+    renderGroups('/settings/groups/g3');
+    await screen.findByText('lee');
+    assert.equal(screen.queryByRole('button', { name: 'Add members' }), null);
+    assert.equal(screen.queryByRole('button', { name: 'Remove lee' }), null);
+    assert.equal(screen.queryByRole('region', { name: 'Delete group' }), null);
+    assert.equal(screen.queryByRole('button', { name: 'Delete group' }), null);
+    // Its name and description can still be changed; the SSO group not
+    await userEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    screen.getByLabelText('Name');
+    assert.equal(screen.queryByLabelText('SSO group (optional)'), null);
+    assert.equal(vi.mocked(apiJson).mock.calls.some(([path]) => path === '/api/users'), false);
   });
 
   it('says so for a group that does not exist', async () => {

@@ -29,12 +29,13 @@ import { Link, Navigate, Route, BrowserRouter as Router, Routes, useLocation, us
 // Providers
 import { AuthProvider, useAuth, useCurrentUser } from '@/contexts/AuthContext';
 import { importWithReload } from '@/utils/chunkReload';
-import { hasAnyAccess, pageAllowed, refusalText } from '@/utils/pageAccess';
+import { hasAnyAccess, pageAllowed, pageRequirements } from '@/utils/pageAccess';
 import { TriageModeProvider } from '@/contexts/TriageModeContext';
 import { UserProvider, useUser } from '@/contexts/UserContext';
 import { ThemeProvider } from './components/ThemeProvider';
 
 // Components
+import AccessDenied from '@/components/shared/AccessDenied';
 import ProjectGate from '@/components/shared/ProjectGate';
 import ExpungeProblemsBanner from '@/components/shared/ExpungeProblemsBanner';
 import ProjectLifecycleBanner from '@/components/shared/ProjectLifecycleBanner';
@@ -284,7 +285,7 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
     };
   }, [canReadFindings, projectId]);
 
-  const activeContainers = useActiveContainers();
+  const activeContainers = useActiveContainers(features.containerUploads);
 
   const toggleCollapse = () => {
     const newState = !storedCollapsed;
@@ -298,7 +299,7 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
   /** @type {NavEntry[]} */
   const navigationItems = [
     { id: 'files', label: 'Files', icon: FileText, path: '/files' },
-    // The upload form, and the container uploads beside it
+    // The upload form, and the container uploads beside it (when the deployment has them)
     { id: 'upload', label: 'File Upload', icon: Upload, path: '/upload', busy: activeContainers, busyLabel: activeContainersLabel(activeContainers) },
     { id: 'findings', label: `Findings - ${findingsCount} Untriaged`, icon: Siren, path: '/findings', count: findingsCount },
     { id: 'search', label: 'Document Search', icon: Search, path: '/search' },
@@ -322,7 +323,7 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
   return (
     // Scrolls as a whole on short windows so the lower items stay reachable
     <aside
-      className={`${isCollapsed ? 'w-14' : 'w-48'} sidebar-scrollbar bg-white dark:bg-dark-secondary border-r dark:border-gray-700 h-full min-h-0 flex flex-col overflow-y-auto overflow-x-hidden overscroll-contain transition-all duration-300 ease-in-out z-[60] relative`}
+      className={`${isCollapsed ? 'w-14' : 'w-48'} bg-white dark:bg-dark-secondary border-r dark:border-gray-700 h-full min-h-0 flex flex-col overflow-y-auto overflow-x-hidden overscroll-contain transition-all duration-300 ease-in-out z-[60] relative`}
     >
       {/* Logo Section */}
       <div className={`${isCollapsed ? 'px-2 py-4 flex-col gap-2' : 'p-4 justify-between'} shrink-0 border-b dark:border-gray-700 flex items-center`}>
@@ -390,21 +391,13 @@ const LlmOnly = ({ children }) => {
   return features.llm ? children : <Navigate to="/" replace />;
 };
 
-/** @param {{ children: import('react').ReactNode }} props */
-const Refusal = ({ children }) => (
-  <div className="max-w-2xl mx-auto">
-    <p role="alert" className="m-2 rounded-md bg-amber-50 dark:bg-amber-900/30 p-3 text-sm text-amber-800 dark:text-amber-200">
-      {children}
-    </p>
-  </div>
-);
-
-// A page reached by its URL without the permission its menu entry needs: say so instead of failing to load
+// A page reached by its URL without the permission its menu entry needs: say so, and which permission it needs,
+// instead of failing to load
 /** @param {{ path: string, what: string, children: import('react').ReactNode }} props */
 const Needs = ({ path, what, children }) => {
   const checks = useUser();
   if (pageAllowed(path, checks)) return children;
-  return <Refusal>{refusalText(what, !projectFree(path) && !!checks.projectId)}</Refusal>;
+  return <AccessDenied what={what} requirements={pageRequirements(path)} />;
 };
 
 const NotFound = () => (
@@ -422,8 +415,7 @@ const FileViewerRoute = () => {
 
 // Pages that don't show project data: usable without an active project (a manager creates the first project in
 // Settings, and anyone can change their account)
-// The YARA rules are the deployment's, so they need no project either
-const PROJECT_FREE = ['/settings', '/help', '/operations', '/account', '/access', '/cli-login', '/yara-rules'];
+const PROJECT_FREE = ['/settings', '/help', '/operations', '/account', '/access', '/cli-login'];
 /** @param {string} path */
 const projectFree = (path) => PROJECT_FREE.some((p) => path === p || path.startsWith(`${p}/`));
 

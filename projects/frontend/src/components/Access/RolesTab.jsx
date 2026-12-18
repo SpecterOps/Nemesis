@@ -28,12 +28,23 @@ const SEEDED_HELP = 'Seeded roles come with Nemesis: they can be neither changed
 const KIND_LABELS = { project: 'Project', system: 'System' };
 const ROLE_KINDS = /** @type {const} */ (['project', 'system']);
 
+/**
+ * Whether the user may change or delete ROLE, holding MANAGE (roles:Manage): not a seeded one, and a system role only
+ * when they hold every one of its permissions (CANSYSTEM), as the server requires.
+ * @param {Role} role
+ * @param {boolean} manage
+ * @param {(...names: string[]) => boolean} canSystem
+ */
+export const mayEditRole = (role, manage, canSystem) =>
+  manage && role.editable && (role.kind !== 'system' || canSystem(...role.permissions));
+
 /** Who holds a role: its grants (not revoked), of either kind. @param {Role} role */
 const usage = (role) => `${role.grants} ${role.grants === 1 ? 'grant' : 'grants'}`;
 
 /**
- * A role's dialog: a new role (ROLE null), or one to edit (MANAGE, and not Admin) or only read. Saving sends the
- * description and permissions; a role that isn't seeded can be deleted from here.
+ * A role's dialog: a new role (ROLE null), or one to edit (mayEditRole) or only read. Saving sends the description
+ * and permissions; a role that isn't seeded can be deleted from here. A system role is given only system permissions
+ * the user holds.
  * @param {{ role: Role | null, kind: Role['kind'], catalog: PermissionInfo[], workspaces: WorkspaceInfo[], manage: boolean,
  *   onSaved: () => Promise<void>, onClose: () => void }} props
  */
@@ -43,7 +54,8 @@ const RoleDialog = ({ role, kind, catalog, workspaces, manage, onSaved, onClose 
   const [permissions, setPermissions] = useState(role?.permissions ?? []);
   const action = useAction();
   const confirm = useConfirm();
-  const editable = role === null ? manage : manage && role.editable;
+  const { canSystem } = useUser();
+  const editable = role === null ? manage : mayEditRole(role, manage, canSystem);
   const changed = role === null || description !== role.description || !samePermissions(permissions, role.permissions);
 
   /** @param {import('react').FormEvent} e */
@@ -112,6 +124,7 @@ const RoleDialog = ({ role, kind, catalog, workspaces, manage, onSaved, onClose 
           <PermissionEditor
             kind={kind} catalog={catalog} workspaces={workspaces} selected={permissions} onChange={setPermissions}
             disabled={!editable} idPrefix={role ? `role-${role.id}` : 'new-role'}
+            offered={kind === 'system' ? (name) => canSystem(name) : undefined}
           />
         </fieldset>
         {/* Always in view, with what went wrong beside the buttons: the permissions are longer than the window */}
@@ -320,8 +333,8 @@ const RolesTab = () => {
                             ) : usage(role)}
                           </td>
                           <td className={`${cellClass} text-right`}>
-                            <Button size="sm" onClick={() => setOpened(role.id)} aria-label={`${manage && role.editable ? 'Edit' : 'View'} ${role.name}`}>
-                              {manage && role.editable ? 'Edit' : 'View'}
+                            <Button size="sm" onClick={() => setOpened(role.id)} aria-label={`${mayEditRole(role, manage, canSystem) ? 'Edit' : 'View'} ${role.name}`}>
+                              {mayEditRole(role, manage, canSystem) ? 'Edit' : 'View'}
                             </Button>
                           </td>
                         </tr>

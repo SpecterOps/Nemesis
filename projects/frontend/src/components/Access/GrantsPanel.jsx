@@ -5,9 +5,12 @@ import ErrorNotice from '@/components/shared/ErrorNotice';
 import Tooltip from '@/components/shared/Tooltip';
 import { useUser } from '@/contexts/UserContext';
 import { apiJson } from '@/utils/api';
+import { projectPermissions } from '@/utils/permissions';
 import { formatDay } from '@/utils/projectLifecycle';
 
-import { GLOBAL_PROJECT_ACCESS_PATH, GRANT_STATUS_LABELS, grantableSystemRoles, subjectLabel } from './access';
+import {
+  GLOBAL_PROJECT_ACCESS_PATH, GRANT_STATUS_LABELS, grantableSystemRoles, mayChangeOwnAccess, subjectLabel,
+} from './access';
 import GrantDialog, { grantsPath } from './GrantDialog';
 import {
   Badge, Button, cellClass, headClass, linkClass, NoMatches, scrollTableClass, SearchBox, stickyHeadClass, useAction,
@@ -46,7 +49,7 @@ export const grantDates = (grant) =>
  */
 const GrantsPanel = ({ project, projectEnd = null, kind = 'project', manage, onChanged }) => {
   const system = kind === 'system';
-  const { canSystem } = useUser();
+  const { canSystem, projects, userId } = useUser();
   const [showRevoked, setShowRevoked] = useState(false);
   // In a project: also list who reaches it through access given in every project
   const [showGlobal, setShowGlobal] = useState(false);
@@ -64,6 +67,20 @@ const GrantsPanel = ({ project, projectEnd = null, kind = 'project', manage, onC
   const allRoles = /** @type {Role[]} */ (roles.rows);
   // A system role only when the user holds all its permissions: the server refuses the others
   const offered = system ? grantableSystemRoles(allRoles, canSystem) : allRoles.filter((r) => r.kind === 'project');
+  // The server refuses a grant to the user's own account where they can't change their own access: their system roles
+  // (someone else changes them), and in a project whose data they have no tool permission for. (Through a group
+  // they are in, the server refuses too: /api/auth/me doesn't say which groups those are.)
+  const ownBlocked = system || (project !== null && !mayChangeOwnAccess(projectPermissions(projects, project.id)));
+  /** @param {Grant} g */
+  const isOwn = (g) => g.subject.kind === 'user' && g.subject.id === userId;
+  // A system-role grant is changed or revoked only by someone holding every permission of its role
+  /** @param {Grant} g */
+  const withinCaller = (g) => {
+    if (!system) return true;
+    const role = allRoles.find((r) => r.id === g.role.id);
+    return role !== undefined && canSystem(...role.permissions);
+  };
+  const pickable = ownBlocked ? people.rows.filter((p) => p.id !== userId) : people.rows;
   const [editing, setEditing] = useState(/** @type {Grant | 'new' | null} */ (null));
   const [limit, setLimit] = useState(GRANTS_PAGE);
   const action = useAction();
@@ -109,7 +126,7 @@ const GrantsPanel = ({ project, projectEnd = null, kind = 'project', manage, onC
           kind={kind}
           grant={editing === 'new' ? null : editing}
           roles={offered}
-          people={people.rows}
+          people={pickable}
           groups={groups.rows}
           onClose={() => setEditing(null)}
           onSaved={reload}
@@ -147,7 +164,9 @@ const GrantsPanel = ({ project, projectEnd = null, kind = 'project', manage, onC
       {project !== null && fromGlobal > 0 && !showGlobal && (
         <p className="text-xs text-gray-500 dark:text-gray-400">
           {`${fromGlobal} more ${fromGlobal === 1 ? 'grant allows' : 'grants allow'} project access through `}
-          <a href={GLOBAL_PROJECT_ACCESS_PATH} className={linkClass}>global project access</a> permissions.
+          {canSystem('projects:ManageGlobalAccess')
+            ? <a href={GLOBAL_PROJECT_ACCESS_PATH} className={linkClass}>global project access</a>
+            : 'global project access'} permissions.
         </p>
       )}
       {rows.length > 0 && (
@@ -177,7 +196,10 @@ const GrantsPanel = ({ project, projectEnd = null, kind = 'project', manage, onC
             <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
               {rows.map((g) => {
                 // A global access grant in a project's list is managed with the global access grants
-                const actionable = manage && g.status !== 'revoked' && (project === null || !g.is_global);
+                const actionable = manage && g.status !== 'revoked' && (project === null || !g.is_global) && withinCaller(g)
+                  && !(system && isOwn(g));
+                // The user's own grant where they can't change their own access: revoking it still works
+                const editable = actionable && !(ownBlocked && isOwn(g));
                 return (
                   <tr key={g.id} className={g.status === 'revoked' || g.status === 'ended' ? 'opacity-60' : ''}>
                     <td className={cellClass}>
@@ -191,7 +213,9 @@ const GrantsPanel = ({ project, projectEnd = null, kind = 'project', manage, onC
                     <td className={`${cellClass} text-right whitespace-nowrap space-x-2`}>
                       {actionable && (
                         <>
-                          <Button size="sm" disabled={action.busy} onClick={() => setEditing(g)} aria-label={`Edit the grant of ${subjectLabel(g.subject)}`}>Edit</Button>
+                          {editable && (
+                            <Button size="sm" disabled={action.busy} onClick={() => setEditing(g)} aria-label={`Edit the grant of ${subjectLabel(g.subject)}`}>Edit</Button>
+                          )}
                           <Button size="sm" kind="subtleDanger" disabled={action.busy} onClick={() => void revoke(g)} aria-label={`Revoke the grant of ${subjectLabel(g.subject)}`}>Revoke</Button>
                         </>
                       )}

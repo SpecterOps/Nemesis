@@ -1,4 +1,5 @@
 import '@/utils/monacoSetup';
+import { EDITOR_SCROLLBAR, editorTheme } from '@/utils/editorTheme';
 import { useTheme } from '@/components/ThemeProvider';
 import Editor from "@monaco-editor/react";
 import ErrorNotice from '@/components/shared/ErrorNotice';
@@ -600,7 +601,7 @@ const EditableMonacoViewer = ({ content, language, readOnly = true, onChange, ed
                 height="100%"
                 language={language}
                 value={value}
-                theme={isDark ? "vs-dark" : "light"}
+                theme={editorTheme(isDark)}
                 onChange={handleEditorChange}
                 options={{
                     readOnly: readOnly,
@@ -610,6 +611,7 @@ const EditableMonacoViewer = ({ content, language, readOnly = true, onChange, ed
                     lineNumbers: 'on',
                     folding: true,
                     fontSize: 14,
+                    scrollbar: EDITOR_SCROLLBAR,
                 }}
                 onMount={(editor, monaco) => {
                     if (editorRef) {

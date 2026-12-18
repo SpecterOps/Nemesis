@@ -233,6 +233,7 @@ CONTAINER_ONLY: dict[str, str] = {
     "DAPR_LOG_LEVEL": "the Dapr sidecar's",
     "OMP_THREAD_LIMIT": "Tesseract (OCR) threads",
     "TIKA_USE_OCR": "selects the Tika config file",
+    "MAGICK_TEMPORARY_PATH": "ImageMagick's temporary files (OCR preprocessing)",
     **dict.fromkeys(
         (
             "POSTGRES_USER",

@@ -4,9 +4,10 @@ import { useState } from 'react';
 import ErrorNotice from '@/components/shared/ErrorNotice';
 import Dialog from '@/components/ui/dialog';
 import { useAuth } from '@/contexts/AuthContext';
+import { useUser } from '@/contexts/UserContext';
 import { apiJson } from '@/utils/api';
 
-import { SYSTEM_ACCESS_PATH } from './access';
+import { grantableSystemRoles, SYSTEM_ACCESS_PATH } from './access';
 import {
   Button, cellClass, CopyButton, formatDate, headClass, inputClass, labelClass, linkClass, NoMatches, Panel, SearchBox, useAction, useConfirm,
   useRows, useSearch,
@@ -44,16 +45,37 @@ const GeneratedPassword = ({ given, onClose }) => (
 );
 
 /**
+ * An account as GET /api/users lists it, with what the user may do with it (the server decides: `manageable`, its
+ * system permissions within the user's, scheduled grants included; `token_creatable`, a service account no agent acts
+ * as, whose access is within the user's).
+ * @typedef {{ id: string, username: string, kind: 'user' | 'service', display_name: string, email: string | null,
+ *   disabled: boolean, has_password?: boolean, sso?: boolean, sso_pending?: boolean, locked?: boolean,
+ *   password_must_change?: boolean, last_login_at?: string | null, permissions?: string[], manageable?: boolean,
+ *   agent_account?: boolean, token_creatable?: boolean }} Account
+ */
+
+/**
  * A service account's tokens. A token can be limited to the projects the account reaches (those the signed-in user
- * reaches too, as GET /users/{id}/projects lists them).
- * @param {{ account: { id: string } }} props
+ * reaches too, as GET /users/{id}/projects lists them). Created only where the server allows it (`token_creatable`),
+ * revoked by someone holding every system permission the account holds now.
+ * @param {{ account: Account }} props
  */
 const ServiceAccountTokens = ({ account }) => {
-  const projects = useRows(`/api/users/${encodeURIComponent(account.id)}/projects`, "Couldn't load the account's projects");
+  const { canSystem } = useUser();
+  const canCreate = account.token_creatable === true;
+  const projects = useRows(
+    canCreate ? `/api/users/${encodeURIComponent(account.id)}/projects` : null, "Couldn't load the account's projects",
+  );
+  const createNote = account.agent_account
+    ? 'An agent acts as this account: it takes no API tokens. Create a separate service account for the tool that needs one.'
+    : 'The account has more access than yours: you can\'t create its tokens.';
   return (
     <>
       {projects.error && <ErrorNotice message={projects.error.message} details={projects.error.details} />}
-      <TokenList path={`/api/users/${account.id}/tokens`} projects={projects.loading ? null : projects.rows} />
+      <TokenList
+        path={`/api/users/${account.id}/tokens`} projects={projects.loading ? null : projects.rows}
+        canCreate={canCreate} canRevoke={canSystem(...(account.permissions ?? []))} createNote={createNote}
+      />
     </>
   );
 };
@@ -62,21 +84,23 @@ const EMPTY = { username: '', kind: 'user', signin: 'password', display_name: ''
 
 const UsersTab = () => {
   const { user: me, config } = useAuth();
+  const { canSystem } = useUser();
   const users = useRows('/api/users', "Couldn't load the accounts");
-  const search = useSearch(/** @type {any[]} */ (users.rows), (u) => [
+  const search = useSearch(/** @type {Account[]} */ (users.rows), (u) => [
     u.username, u.display_name, u.email, u.kind === 'service' && 'service account',
     u.disabled && 'disabled', u.locked && 'locked',
   ]);
   const roles = useRows('/api/roles', "Couldn't load the roles");
-  // A new account can start with a system role; after that, roles are given and taken in Global access grants › System
-  const systemRoles = /** @type {import('./access').Role[]} */ (roles.rows).filter((r) => r.kind === 'system');
+  // A new account can start with a system role the user could give (they hold all its permissions); after that, roles
+  // are given and taken in Global access grants › System
+  const systemRoles = grantableSystemRoles(/** @type {import('./access').Role[]} */ (roles.rows), canSystem);
   const [form, setForm] = useState(EMPTY);
   const [adding, setAdding] = useState(false);
   const ssoName = config?.sso_name || 'Single sign-on';
   // A person who will use single sign-on: the account has no password and waits for their first sign-in
   const viaSso = Boolean(config?.sso) && form.kind === 'user' && form.signin === 'sso';
   const [tokensFor, setTokensFor] = useState(/** @type {string | null} */ (null));
-  const tokenAccount = users.rows.find((u) => u.id === tokensFor);
+  const tokenAccount = /** @type {Account[]} */ (users.rows).find((u) => u.id === tokensFor);
   const action = useAction();
   const confirm = useConfirm();
   const [given, setGiven] = useState(/** @type {{ username: string, password: string, created: boolean } | null} */ (null));
@@ -271,6 +295,8 @@ const UsersTab = () => {
             <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
               {search.shown.map((u) => {
                 const self = u.id === me?.id;
+                // Changed only by someone holding every system permission it has or is scheduled to have
+                const manageable = u.manageable === true;
                 return (
                   <tr key={u.id} className={u.disabled ? 'opacity-60' : ''}>
                     <td className={cellClass}>
@@ -288,8 +314,8 @@ const UsersTab = () => {
                       {u.kind === 'service' && (
                         <Button size="sm" onClick={() => setTokensFor(tokensFor === u.id ? null : u.id)} aria-expanded={tokensFor === u.id}>Tokens</Button>
                       )}
-                      {u.kind === 'user' && !self && <Button size="sm" disabled={action.busy} onClick={() => void resetPassword(u)}>Reset password</Button>}
-                      {config?.sso && u.kind === 'user' && !self && !u.sso && !u.sso_pending && (
+                      {u.kind === 'user' && !self && manageable && <Button size="sm" disabled={action.busy} onClick={() => void resetPassword(u)}>Reset password</Button>}
+                      {config?.sso && u.kind === 'user' && !self && manageable && !u.sso && !u.sso_pending && (
                         <Button
                           size="sm" disabled={action.busy || !u.email} onClick={() => void moveToSso(u)}
                           title={u.email ? undefined : 'The account needs an email address first'}
@@ -297,7 +323,7 @@ const UsersTab = () => {
                           Use {ssoName}
                         </Button>
                       )}
-                      {!self && (
+                      {!self && manageable && (
                         <>
                           <Button size="sm" disabled={action.busy} onClick={() => void update(u, { disabled: !u.disabled })}>
                             {u.disabled ? 'Enable' : 'Disable'}

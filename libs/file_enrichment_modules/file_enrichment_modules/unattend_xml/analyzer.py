@@ -13,6 +13,7 @@ from common.models import EnrichmentResult, FileObject, Finding, FindingCategory
 from common.state_helpers import get_file_enriched_async
 from common.storage import StorageMinio
 from file_enrichment_modules.module_loader import EnrichmentModule
+from file_enrichment_modules.xml_limits import xml_file_too_large
 
 logger = get_logger(__name__)
 
@@ -125,16 +126,20 @@ rule Detect_Windows_Unattend_XML {
     def _parse_unattend_xml(self, xml_content: str) -> list[dict]:
         """Parse the unattend.xml content and extract credentials."""
         credentials = []
+        seen: set[tuple[str, str, str, str]] = set()
         ns = NS
 
         def add(source: str, username: str, password: str | None, domain: str = "") -> None:
             if not password:
                 return
+            key = (source, username, password, domain)
+            if key in seen:
+                return
+            seen.add(key)
             entry = {"username": username, "password": password, "source": source}
             if domain:
                 entry["domain"] = domain
-            if entry not in credentials:
-                credentials.append(entry)
+            credentials.append(entry)
 
         try:
             root = SafeET.fromstring(xml_content)
@@ -285,6 +290,8 @@ rule Detect_Windows_Unattend_XML {
         """
         try:
             file_enriched = await get_file_enriched_async(object_id, self.asyncpg_pool)
+            if xml_file_too_large(file_enriched, self.name):
+                return None
 
             # Use provided file_path if available, otherwise download
             if file_path:

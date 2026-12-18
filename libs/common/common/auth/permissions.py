@@ -25,7 +25,6 @@ class Permission(StrEnum):
     PROJECTS_VIEW_ALL = "projects:ViewAll"
     TOOLS_MANAGE_GLOBAL = "tools:ManageGlobal"  # switch tools on and off for the deployment
     SETTINGS_MANAGE = "settings:Manage"  # deployment settings: alerts, agent prompts, symbol stores, connectors
-    YARA_MANAGE = "yara:Manage"  # detection rules
     SYSTEM_READ = "system:Read"  # health, queues, workflows, storage figures
     # The operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix, Hasura's console): they see every project's data
     SYSTEM_OPERATE = "system:Operate"
@@ -63,6 +62,8 @@ class Permission(StrEnum):
     ASSISTANTS_RUN_ANALYSIS = "assistants:RunAnalysis"  # the AI agents run on a file
     ASSISTANTS_RUN_TRIAGE = "assistants:RunTriage"
     MCP_APPROVE_ACTIONS = "mcp:ApproveActions"  # approve or reject other callers' queued MCP writes in the project
+    YARA_VIEW = "yara:View"  # the project's YARA rules, their text and whether they compile
+    YARA_MANAGE = "yara:Manage"  # add, change, enable and disable the project's YARA rules
 
 
 SYSTEM_PERMISSIONS: frozenset[Permission] = frozenset(
@@ -75,7 +76,6 @@ SYSTEM_PERMISSIONS: frozenset[Permission] = frozenset(
         Permission.PROJECTS_VIEW_ALL,
         Permission.TOOLS_MANAGE_GLOBAL,
         Permission.SETTINGS_MANAGE,
-        Permission.YARA_MANAGE,
         Permission.SYSTEM_READ,
         Permission.SYSTEM_OPERATE,
         Permission.SYSTEM_RESET,
@@ -105,7 +105,6 @@ DESCRIPTIONS: dict[Permission, str] = {
     "its data.",
     Permission.TOOLS_MANAGE_GLOBAL: "Switch tools on or off for the whole deployment.",
     Permission.SETTINGS_MANAGE: "Change deployment settings: alerts, agent prompts, symbol stores and connectors.",
-    Permission.YARA_MANAGE: "Add, change and delete YARA detection rules.",
     Permission.SYSTEM_READ: "See the deployment's health, queues, workflows and storage.",
     Permission.SYSTEM_OPERATE: "Open the operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix, Hasura), which show "
     "every project's data.",
@@ -140,6 +139,8 @@ DESCRIPTIONS: dict[Permission, str] = {
     Permission.ASSISTANTS_RUN_ANALYSIS: "Run the AI agents on a file.",
     Permission.ASSISTANTS_RUN_TRIAGE: "Have the AI agents triage findings.",
     Permission.MCP_APPROVE_ACTIONS: "Approve or reject changes other callers queued through MCP in the project.",
+    Permission.YARA_VIEW: "See the project's YARA rules and whether they compile.",
+    Permission.YARA_MANAGE: "Add, change, enable and disable the project's YARA rules.",
 }
 
 # Everything else is an action of a tool (common.workspaces lists which)

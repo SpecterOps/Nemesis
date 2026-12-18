@@ -10,6 +10,9 @@ from uuid import UUID
 
 from common.auth.principal import ExternalIdentity, Principal
 from common.auth.tokens import TokenKind, new_token, token_hash, token_kind
+from common.logger import get_logger
+
+logger = get_logger(__name__)
 
 # The user behind a token, with the system roles they hold now and the permissions those give (their system-role
 # grants in force and their groups', auth.user_permissions), and whether they must choose a new password first. A
@@ -235,12 +238,14 @@ _IDENTITY_SQL = f"""
     WHERE u.oidc_issuer = %s AND u.oidc_subject = %s AND NOT u.disabled
 """  # noqa: S608  # constant column list
 
-# Leaves the groups that follow a provider group the token doesn't list, and joins those that follow one it does.
-# Neither writes a row while the memberships are already in line, so most calls change nothing.
+# Leaves the groups that follow a provider group the token doesn't list (returning their names), and joins those
+# that follow one it does. Neither writes a row while the memberships are already in line, so most calls change
+# nothing.
 _LEAVE_OIDC_GROUPS_SQL = """
     DELETE FROM auth.group_members m USING auth.groups g
     WHERE m.group_id = g.id AND m.user_id = %(user)s AND g.oidc_group IS NOT NULL
       AND NOT (g.oidc_group = ANY(%(groups)s::text[]))
+    RETURNING g.name
 """
 _JOIN_OIDC_GROUPS_SQL = """
     INSERT INTO auth.group_members (group_id, user_id)
@@ -249,31 +254,39 @@ _JOIN_OIDC_GROUPS_SQL = """
 """
 
 
-def sync_oidc_groups(cur: Any, user_id: UUID, groups: list[str]) -> None:
+def sync_oidc_groups(cur: Any, user_id: UUID, groups: list[str]) -> list[str]:
     """Make USER_ID a member of exactly the groups that follow one of the identity provider's GROUPS (groups that
-    follow none are left alone). Run at each single sign-on, and for a provider access token that lists the groups:
-    a group's grants, system roles included, follow the provider's groups so."""
+    follow none are left alone), and return the names of the groups they were taken out of, sorted. Run at each
+    single sign-on and for each provider access token: a group's grants, system roles included, follow the
+    provider's groups so. A token without the groups claim lists no groups: providers leave the claim out for a
+    user in none, so a user removed from their last group must leave the groups that follow them too."""
     params = {"user": user_id, "groups": groups}
     cur.execute(_LEAVE_OIDC_GROUPS_SQL, params)
+    left = sorted(row[0] for row in cur.fetchall())
     cur.execute(_JOIN_OIDC_GROUPS_SQL, params)
+    return left
 
 
 def resolve_identity(conn: Any, identity: ExternalIdentity) -> Principal | None:
     """The principal for a token the identity provider issued: the Nemesis user linked to that identity (by having
-    signed in through the provider), or None. Their roles and projects are read now. When the token lists the
-    user's groups, their membership of the groups that follow the provider's is brought in line with them first, as
-    at sign-in, so the provider decides on every request; a token without the groups claim leaves the memberships
-    as the last sign-in set them."""
+    signed in through the provider), or None. Their roles and projects are read now. Their membership of the groups
+    that follow the provider's is brought in line with the token's groups first, as at sign-in, so the provider
+    decides on every request: a token without the groups claim lists none (sync_oidc_groups)."""
     with conn.cursor() as cur:
-        if identity.groups is not None:
-            cur.execute(
-                "SELECT id FROM auth.users WHERE oidc_issuer = %s AND oidc_subject = %s AND NOT disabled",
-                (identity.issuer, identity.subject),
+        cur.execute(
+            "SELECT id FROM auth.users WHERE oidc_issuer = %s AND oidc_subject = %s AND NOT disabled",
+            (identity.issuer, identity.subject),
+        )
+        found = cur.fetchone()
+        if found is None:
+            return None
+        left = sync_oidc_groups(cur, found[0], list(identity.groups))
+        if left:
+            logger.info(
+                "An identity provider access token took the user out of groups that follow the provider",
+                user_id=str(found[0]),
+                groups=left,
             )
-            found = cur.fetchone()
-            if found is None:
-                return None
-            sync_oidc_groups(cur, found[0], list(identity.groups))
         cur.execute(_IDENTITY_SQL, (identity.issuer, identity.subject))
         row = cur.fetchone()
     if row is None:

@@ -10,14 +10,25 @@ import io
 import re
 import xml.dom.minidom
 import zipfile
+import zlib
+from collections.abc import Iterator
+from contextvars import ContextVar
+from types import SimpleNamespace
 from typing import Any
 
+import defusedxml.ElementTree
 import defusedxml.minidom
 import msoffcrypto
+import msoffcrypto.format.ooxml
 import olefile
+import oletools.ftguess
+import oletools.olevba
+import oletools.ooxml
 from common.logger import get_logger
+from common.office_limits import MAX_ENCRYPTION_INFO_BYTES
 from file_enrichment_modules.office_doc.office2john import extract_file_encryption_hash
 from file_enrichment_modules.office_doc.ole_guard import (
+    MAX_OLE_MEMBER_SIZE,
     MAX_XML_MEMBER_SIZE,
     OLE_MAGIC,
     is_ole_file,
@@ -25,19 +36,88 @@ from file_enrichment_modules.office_doc.ole_guard import (
     ole_header_problem,
     ole_member_problem,
 )
-from oletools.olevba import VBA_Parser
+from oletools import ppt_parser
 
 logger = get_logger(__name__)
+
+# msoffcrypto parses XML from the file (the agile encryption descriptor, [Content_Types].xml) with the standard
+# library's minidom: give it defusedxml's, which refuses entities and external references
+msoffcrypto.format.ooxml.parseString = defusedxml.minidom.parseString  # ty: ignore[invalid-assignment]
+
+# oletools parses XML it finds inside a document (a Word 2003 XML, Flat OPC or OpenXML part stored in a legacy
+# PowerPoint file, for one) with the standard library: give its modules defusedxml's ElementTree as well
+for _oletools_module in (oletools.ftguess, oletools.olevba, oletools.ooxml):
+    _oletools_module.ET = defusedxml.ElementTree
+
+# Stored with is_encrypted None: the descriptor is too large to parse, so the document may or may not be encrypted
+ENCRYPTION_INDETERMINATE_REASON = f"EncryptionInfo stream is over {MAX_ENCRYPTION_INFO_BYTES} bytes: not parsed"
+
+MAX_EMBEDDED_OFFICE_BYTES = 128 * 1024 * 1024
+MAX_EMBEDDED_OFFICE_DEPTH = 8
+
+
+class EmbeddedOfficeBudget:
+    def __init__(self) -> None:
+        self.remaining = MAX_EMBEDDED_OFFICE_BYTES
+
+
+_metadata_budget: ContextVar[EmbeddedOfficeBudget | None] = ContextVar("office_metadata_budget", default=None)
+
+
+def _decompress_activemime(data: bytes) -> bytes:
+    """Bound oletools' ActiveMime inflation in Word 2003 XML and MHTML."""
+    budget = _metadata_budget.get()
+    if budget is not None:
+        # Charge input too: oletools retries candidate offsets when a zlib header is invalid.
+        budget.remaining -= len(data)
+    limit = min(MAX_OLE_MEMBER_SIZE, budget.remaining) if budget is not None else MAX_OLE_MEMBER_SIZE
+    if limit <= 0:
+        raise oletools.olevba.OlevbaBaseException("Embedded Office budget exhausted")
+    decoder = zlib.decompressobj()
+    content = decoder.decompress(data, limit + 1)
+    if budget is not None:
+        budget.remaining -= len(content)
+    if len(content) > limit:
+        raise oletools.olevba.OlevbaBaseException("ActiveMime storage exceeds the size limit")
+    if not decoder.eof:
+        raise zlib.error("Incomplete ActiveMime stream")
+    return content
+
+
+class OfficeMetadataZip(zipfile.ZipFile):
+    """Keep oletools' file type detection from inflating a whole XML ZIP member."""
+
+    def read(self, name: str | zipfile.ZipInfo, pwd: bytes | None = None) -> bytes:
+        info = self.getinfo(name) if isinstance(name, str) else name
+        budget = _metadata_budget.get()
+        limit = min(MAX_XML_MEMBER_SIZE, budget.remaining) if budget else MAX_XML_MEMBER_SIZE
+        if info.file_size <= limit:
+            with self.open(info, pwd=pwd) as member:
+                data = member.read(limit + 1)
+            if budget:
+                budget.remaining -= len(data)
+            if len(data) <= limit:
+                return data
+        logger.warning("Skipping oversized Office ZIP metadata")
+        # ftguess treats RuntimeError from reading metadata as an unrecognized ZIP format.
+        raise RuntimeError("Office ZIP metadata exceeds the size limit")
+
+
+# Patch the dependency's module reference, leaving zipfile and other callers untouched.
+oletools.ftguess.zipfile = SimpleNamespace(  # ty: ignore[invalid-assignment]
+    ZipFile=OfficeMetadataZip, is_zipfile=zipfile.is_zipfile, BadZipfile=zipfile.BadZipFile
+)
+oletools.olevba.zlib = SimpleNamespace(decompress=_decompress_activemime, error=zlib.error)  # ty: ignore[invalid-assignment]
 
 # One office2john hash: $oldoffice$<type>*<hex>*... or $office$*<version>*<numbers/hex>*...
 OFFICE_HASH_RE = re.compile(r"\$(?:oldoffice\$[0-9]|office\$\*[0-9]{4})(?:\*[0-9A-Fa-f]+)+")
 
 
-def check_encryption(file_path: str) -> tuple[bool, str | None]:
+def check_encryption(file_path: str) -> tuple[bool | None, str | None]:
     """Check if an Office file is encrypted and return its hash if one can be extracted.
 
-    msoffcrypto decides whether the file is encrypted. office2john cannot produce a hash for every scheme
-    (SHA-256/SHA-384 agile encryption, XOR obfuscation), so an encrypted file can come back with no hash.
+    An oversized descriptor makes the encryption status indeterminate (None). office2john cannot produce a hash
+    for some schemes (SHA-256/SHA-384 agile encryption, XOR obfuscation).
     """
 
     is_encrypted = False
@@ -46,6 +126,14 @@ def check_encryption(file_path: str) -> tuple[bool, str | None]:
     # msoffcrypto does not read their members, and skip OLE files with a malformed header.
     if not is_ole_file(file_path) or ole_file_problem(file_path):
         return False, None
+
+    try:
+        with olefile.OleFileIO(file_path) as ole:
+            if ole.exists("EncryptionInfo") and ole.get_size("EncryptionInfo") > MAX_ENCRYPTION_INFO_BYTES:
+                logger.warning("Office encryption check is indeterminate: oversized EncryptionInfo")
+                return None, None
+    except Exception:
+        logger.debug("olefile could not read the file", exc_info=True)
 
     with open(file_path, "rb") as f:
         try:
@@ -93,6 +181,127 @@ def check_rms_protected(file_path):
     return False
 
 
+def _ole_zip_members(zf: zipfile.ZipFile, budget: EmbeddedOfficeBudget) -> Iterator[tuple[str, bytes]]:
+    for info in zf.infolist():
+        if info.is_dir():
+            continue
+        try:
+            with zf.open(info) as member:
+                if member.read(len(OLE_MAGIC)) != OLE_MAGIC:
+                    continue
+                if info.file_size > budget.remaining:
+                    logger.warning("Skipping embedded Office file over the document budget")
+                    continue
+                if problem := ole_member_problem(info):
+                    logger.warning("Skipping zip member", reason=problem)
+                    continue
+                limit = min(MAX_OLE_MEMBER_SIZE, budget.remaining)
+                data = OLE_MAGIC + member.read(limit + 1 - len(OLE_MAGIC))
+            budget.remaining -= len(data)
+            if len(data) > info.file_size or budget.remaining < 0:
+                continue
+            if problem := ole_header_problem(io.BytesIO(data)):
+                logger.warning("Skipping zip member", reason=problem)
+                continue
+            yield info.filename, data
+        except Exception as e:
+            logger.warning("Error reading an embedded Office ZIP member", error=type(e).__name__)
+
+
+class VBA_Parser(oletools.olevba.VBA_Parser):
+    """Use oletools' VBA analysis with bounded readers for recursively embedded documents."""
+
+    def __init__(
+        self,
+        filename,
+        data=None,
+        container=None,
+        *,
+        budget: EmbeddedOfficeBudget | None = None,
+        depth: int = 0,
+        **kwargs,
+    ) -> None:
+        self.budget = budget if budget is not None else EmbeddedOfficeBudget()
+        self.depth = depth
+        token = _metadata_budget.set(self.budget)
+        try:
+            super().__init__(filename, data=data, container=container, **kwargs)
+        finally:
+            _metadata_budget.reset(token)
+
+    def append_subfile(self, filename, data, container=None) -> None:
+        if self.depth >= MAX_EMBEDDED_OFFICE_DEPTH:
+            logger.warning("Skipping embedded Office file over the depth limit")
+            return
+        if data.startswith(OLE_MAGIC):
+            if ole_header_problem(io.BytesIO(data)):
+                return
+        elif len(data) > MAX_XML_MEMBER_SIZE and not zipfile.is_zipfile(io.BytesIO(data)):
+            logger.warning("Skipping oversized embedded Office XML")
+            return
+        try:
+            self.ole_subfiles.append(
+                VBA_Parser(
+                    filename,
+                    data=data,
+                    container=container,
+                    budget=self.budget,
+                    depth=self.depth + 1,
+                    relaxed=self.relaxed,
+                    encoding=self.encoding,
+                    disable_pcode=self.disable_pcode,
+                )
+            )
+        except Exception as e:
+            logger.warning("Skipping unreadable embedded Office file", error=type(e).__name__)
+
+    def open_openxml(self, _file) -> None:
+        if self.depth < MAX_EMBEDDED_OFFICE_DEPTH:
+            with zipfile.ZipFile(_file) as zf:
+                for name, data in _ole_zip_members(zf, self.budget):
+                    self.append_subfile(name, data)
+        self.type = oletools.olevba.TYPE_OpenXML
+
+    def open_ppt(self) -> None:
+        ole = self.ole_file
+        if ole is None:
+            return
+        try:
+            ppt = ppt_parser.PptParser(ole, fast_fail=True)
+            with ole.openstream(ppt_parser.MAIN_STREAM_NAME) as stream:
+                for storage in ppt.search_vba_storage():
+                    limit = min(MAX_OLE_MEMBER_SIZE, self.budget.remaining)
+                    if self.depth >= MAX_EMBEDDED_OFFICE_DEPTH or limit <= 0:
+                        break
+                    if not 0 < storage.data_size <= limit or (
+                        storage.is_compressed and storage.uncompressed_size > limit
+                    ):
+                        logger.warning("Skipping oversized PowerPoint storage")
+                        continue
+                    stream.seek(storage.data_offset)
+                    data = stream.read(storage.data_size)
+                    if storage.is_compressed:
+                        try:
+                            decompressor = zlib.decompressobj()
+                            data = decompressor.decompress(data, limit + 1)
+                        except zlib.error:
+                            self.budget.remaining -= len(data)
+                            continue
+                        # No end-of-stream check: PowerPoint writes storages whose zlib stream is not finished
+                        if len(data) > limit:
+                            self.budget.remaining -= len(data)
+                            logger.warning("Skipping oversized compressed PowerPoint storage")
+                            continue
+                    self.budget.remaining -= len(data)
+                    self.append_subfile(None, data, container="PptParser")
+            ole.close()
+            self.ole_file = None
+            self.type = oletools.olevba.TYPE_PPT
+        except (ppt_parser.PptUnexpectedData, ValueError):
+            # Ordinary OLE documents have no PowerPoint storage.
+            return
+
+
 def _collect_macros(vba_parser: VBA_Parser) -> list[dict[str, Any]]:
     macros = []
     try:
@@ -119,23 +328,11 @@ def _extract_zip_macros(file_path: str) -> list[dict[str, Any]]:
     suspiciously well, or have a malformed OLE header instead of reading them whole.
     """
     macros = []
+    budget = EmbeddedOfficeBudget()
     with zipfile.ZipFile(file_path) as zf:
-        for info in zf.infolist():
-            if info.is_dir():
-                continue
+        for name, data in _ole_zip_members(zf, budget):
             try:
-                with zf.open(info) as fh:
-                    if fh.read(len(OLE_MAGIC)) != OLE_MAGIC:
-                        continue
-                if problem := ole_member_problem(info):
-                    logger.warning("Skipping zip member", reason=problem)
-                    continue
-                with zf.open(info) as fh:
-                    data = fh.read()
-                if problem := ole_header_problem(io.BytesIO(data)):
-                    logger.warning("Skipping zip member", reason=problem)
-                    continue
-                macros.extend(_collect_macros(VBA_Parser(info.filename, data=data, container=file_path)))
+                macros.extend(_collect_macros(VBA_Parser(name, data=data, container=file_path, budget=budget)))
             except Exception as e:
                 logger.warning("Error extracting a zip member's macros", error=type(e).__name__)
     return macros
@@ -144,11 +341,13 @@ def _extract_zip_macros(file_path: str) -> list[dict[str, Any]]:
 def extract_macros(file_path: str) -> list[dict[str, Any]]:
     """Extract macro code from Office documents."""
     try:
-        if zipfile.is_zipfile(file_path):
+        # OLE first: an OLE file that embeds a zip (a .ppt with drawing parts) also passes for a zip archive
+        if is_ole_file(file_path):
+            if problem := ole_file_problem(file_path):
+                logger.warning("Skipping macro extraction", reason=problem)
+                return []
+        elif zipfile.is_zipfile(file_path):
             return _extract_zip_macros(file_path)
-        if is_ole_file(file_path) and (problem := ole_file_problem(file_path)):
-            logger.warning("Skipping macro extraction", reason=problem)
-            return []
         return _collect_macros(VBA_Parser(file_path))
     except Exception as e:
         logger.warning("Error extracting macros", error=type(e).__name__)
@@ -203,6 +402,7 @@ def parse_office_ole_file(file_path: str) -> dict[str, Any]:
     """
     parsed_data = {
         "is_encrypted": False,
+        "encryption_status_reason": None,
         "encryption_hash": None,
         "is_rms_protected": False,
         "title": None,
@@ -229,9 +429,11 @@ def parse_office_ole_file(file_path: str) -> dict[str, Any]:
 
         # Check encryption first
         is_encrypted, enc_hash = check_encryption(file_path)
+        parsed_data["is_encrypted"] = is_encrypted
+        if is_encrypted is None:
+            parsed_data["encryption_status_reason"] = ENCRYPTION_INDETERMINATE_REASON
 
         if is_encrypted:
-            parsed_data["is_encrypted"] = True
             parsed_data["encryption_hash"] = enc_hash
             return parsed_data
 
@@ -348,6 +550,7 @@ def parse_office_new_file(file_path: str) -> dict[str, Any]:
     """
     parsed_data = {
         "is_encrypted": False,
+        "encryption_status_reason": None,
         "encryption_hash": None,
         "is_rms_protected": False,
         "title": None,
@@ -366,8 +569,10 @@ def parse_office_new_file(file_path: str) -> dict[str, Any]:
     try:
         # Check encryption first
         is_encrypted, enc_hash = check_encryption(file_path)
+        parsed_data["is_encrypted"] = is_encrypted
+        if is_encrypted is None:
+            parsed_data["encryption_status_reason"] = ENCRYPTION_INDETERMINATE_REASON
         if is_encrypted:
-            parsed_data["is_encrypted"] = True
             parsed_data["encryption_hash"] = enc_hash
             return parsed_data
 

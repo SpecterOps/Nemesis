@@ -193,33 +193,39 @@ class NemesisClient:
         )
         return data["files_enriched"]
 
-    def add_yara_rule(self, name: str, content: str) -> None:
+    def add_yara_rule(self, project_id: str, name: str, content: str) -> None:
+        """Add a rule to the project's YARA rules."""
         self.graphql(
-            """mutation($name: String!, $content: String!) {
-                 insert_yara_rules_one(object: {name: $name, content: $content, source: "smoke-test",
-                                                enabled: true, alert_enabled: true}) { name }
+            """mutation($project: uuid!, $name: String!, $content: String!) {
+                 insert_yara_rules_one(object: {project_id: $project, name: $name, content: $content,
+                                                source: "smoke-test", enabled: true}) { name }
                }""",
-            {"name": name, "content": content},
+            {"project": project_id, "name": name, "content": content},
         )
 
-    def yara_rule_compile_error(self, name: str) -> str | None:
-        """The error file enrichment recorded for the rule when it last compiled the rules (None: it compiles)."""
+    def yara_rule_compile_error(self, project_id: str, name: str) -> str | None:
+        """The error file enrichment recorded for the project's rule when it last compiled the project's rules (None:
+        it compiles)."""
         data = self.graphql(
-            "query($name: String!) { yara_rules_by_pk(name: $name) { compile_error } }",
-            {"name": name},
+            """query($project: uuid!, $name: String!) {
+                 yara_rules_by_pk(project_id: $project, name: $name) { compile_error }
+               }""",
+            {"project": project_id, "name": name},
         )
         rule = data["yara_rules_by_pk"]
         if rule is None:
             raise SmokeError(f"no yara rule named {name}")
         return rule["compile_error"]
 
-    def disable_yara_rule(self, name: str) -> None:
+    def disable_yara_rule(self, project_id: str, name: str) -> None:
         # The UI's Hasura role can insert and update rules but not delete them, so the rule is disabled instead.
         self.graphql(
-            """mutation($name: String!) {
-                 update_yara_rules_by_pk(pk_columns: {name: $name}, _set: {enabled: false}) { name }
+            """mutation($project: uuid!, $name: String!) {
+                 update_yara_rules_by_pk(pk_columns: {project_id: $project, name: $name}, _set: {enabled: false}) {
+                   name
+                 }
                }""",
-            {"name": name},
+            {"project": project_id, "name": name},
         )
 
     # Waiting ----------------------------------------------------------------------------------------------------------

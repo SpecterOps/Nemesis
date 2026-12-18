@@ -138,6 +138,9 @@ services:
       # Low storage warning in the UI (env.example)
       - DISK_SPACE_ALERTS_ENABLED=${DISK_SPACE_ALERTS_ENABLED:?DISK_SPACE_ALERTS_ENABLED must be set}
       - DISK_SPACE_ALERT_THRESHOLD_PERCENT=${DISK_SPACE_ALERT_THRESHOLD_PERCENT:?DISK_SPACE_ALERT_THRESHOLD_PERCENT must be set}
+      # The two ways to submit a container: the mounted folder, and the API's POST /containers
+      - ENABLE_MOUNTED_CONTAINERS=${ENABLE_MOUNTED_CONTAINERS:?ENABLE_MOUNTED_CONTAINERS must be set}
+      - ENABLE_CONTAINER_UPLOAD_API=${ENABLE_CONTAINER_UPLOAD_API:?ENABLE_CONTAINER_UPLOAD_API must be set}
       - SEAWEEDFS_METRICS_URL=${SEAWEEDFS_METRICS_URL:?SEAWEEDFS_METRICS_URL must be set}
     volumes:
       - ${MOUNTED_CONTAINER_PATH:?MOUNTED_CONTAINER_PATH must be set}:/mounted-containers
@@ -918,6 +921,8 @@ services:
   document-conversion:
     image: ghcr.io/specterops/nemesis/document-conversion:${NEMESIS_IMAGE_TAG:?NEMESIS_IMAGE_TAG must be set}
     networks: [internal]
+    tmpfs:
+      - /tika-scratch:mode=1777,size=512m
     volumes:
       - ./infra/tika/tika-config${TIKA_USE_OCR:+-tesseract}.json:/tika-config.json:ro
       # OCR languages other than English (ocr-languages copies them in when OCR is on and TIKA_OCR_LANGUAGES names one)
@@ -942,6 +947,8 @@ services:
       - DAPR_HTTP_PORT=3501
       - NEMESIS_MONITORING=${NEMESIS_MONITORING:-disabled}
       - TIKA_CONFIG=/tika-config.json
+      - TIKA_SCRATCH_DIR=/tika-scratch
+      - MAGICK_TEMPORARY_PATH=/tika-scratch
       # OCR languages (env.example's TIKA_OCR_LANGUAGES): English is built in, the others come from ocr-languages
       - TIKA_OCR_LANGUAGES=${TIKA_OCR_LANGUAGES:?TIKA_OCR_LANGUAGES must be set}
       - MAX_PARALLEL_WORKFLOWS=${DOCUMENTCONVERSION_MAX_PARALLEL_WORKFLOWS:?DOCUMENTCONVERSION_MAX_PARALLEL_WORKFLOWS must be set}
@@ -1163,6 +1170,7 @@ services:
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set}
       S3_SECRET_KEY: ${S3_SECRET_KEY:?S3_SECRET_KEY must be set}
       S3_BUCKET: ${S3_BUCKET:?S3_BUCKET must be set}
+      SEAWEEDFS_BUCKET_RETRY_INTERVAL: "0.5"
     volumes:
       - seaweedfs_data:/data
       - ./infra/seaweedfs/entrypoint.sh:/entrypoint.sh:ro
@@ -1176,6 +1184,8 @@ services:
     healthcheck:
       # Healthy once S3 answers and the entrypoint has created the bucket
       test: ["CMD-SHELL", "test -f /tmp/bucket-ready && wget -q --spider http://127.0.0.1:8333/status"]
+      start_period: 30s
+      start_interval: 1s
       interval: 30s
       timeout: 20s
       retries: 3

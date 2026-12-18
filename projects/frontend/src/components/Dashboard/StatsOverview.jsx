@@ -1,8 +1,6 @@
 import { apiFetch, apiJson, httpError } from '@/utils/api';
 import { reportFailure } from '@/utils/failure';
 import ErrorNotice from '@/components/shared/ErrorNotice';
-import Tooltip from '@/components/shared/Tooltip';
-import { endText, formatDay, phaseHint, phaseLabel } from '@/utils/projectLifecycle';
 import {
   Activity,
   AlertCircle,
@@ -30,7 +28,7 @@ import {
   XAxis,
   YAxis
 } from 'recharts';
-import { ActiveProjectSelect } from '@/components/shared/ProjectSelect';
+import { ActiveProjectCard } from '@/components/shared/ProjectSelect';
 import { useAuth } from '@/contexts/AuthContext';
 import { useUser } from '@/contexts/UserContext';
 
@@ -246,11 +244,11 @@ const StatsOverview = () => {
   const { canSystem } = useAuth();
   const canReadQueues = canSystem('system:Read');
   // Each tool is its own: someone may see a project's files but not its findings, or the reverse
-  const { can, canInSomeProject, activeProject } = useUser();
+  const { can, activeProject } = useUser();
   const canListFiles = can('files:List');
   const canListFindings = can('findings:List');
-  // The rules are the deployment's (as on their page)
-  const canSeeYaraRules = canSystem('yara:Manage') || canInSomeProject('files:View');
+  // The project's YARA rules (as on their page)
+  const canSeeYaraRules = can('yara:View');
   const showsStats = canListFiles || canListFindings;
   const showsAnything = showsStats || canReadQueues;
   const [stats, setStats] = useState(/** @type {DashboardStats | null} */ (null));
@@ -642,33 +640,15 @@ const StatsOverview = () => {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap justify-between items-center gap-3">
-        <div className="flex flex-wrap items-center gap-x-6 gap-y-2 mt-2 ml-2">
-          <h1 className="text-2xl font-bold text-gray-800 dark:text-white">Nemesis Dashboard</h1>
-          <div className="flex items-center gap-2">
-            <label htmlFor="active-project" className="text-sm font-medium text-gray-700 dark:text-gray-300">Active Project:</label>
-            <ActiveProjectSelect
-              className="min-w-[12rem] px-3 py-1.5 text-sm border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
-          </div>
-          {activeProject && (
-            <div
-              data-testid="project-summary"
-              className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-gray-600 dark:text-gray-400"
-            >
-              <Tooltip content={<span className="block p-2">{phaseHint(activeProject.phase)}</span>}>
-                <span className="cursor-default">{phaseLabel(activeProject.phase)}</span>
-              </Tooltip>
-              <span>{endText(activeProject)}</span>
-              {activeProject.access_ends_at && <span>Your access ends {formatDay(activeProject.access_ends_at)}</span>}
-            </div>
-          )}
-        </div>
-        {showsStats && <div className="text-sm text-gray-500 dark:text-gray-400 flex items-center space-x-1">
-          <Clock className="w-4 h-4" />
-          <span>{lastUpdated ? `Last updated: ${lastUpdated.toLocaleTimeString()}` : 'Updating...'}</span>
-        </div>}
-      </div>
+      <ActiveProjectCard
+        heading="Dashboard"
+        aside={showsStats && (
+          <span className="flex items-center gap-1 text-sm text-gray-500 dark:text-gray-400">
+            <Clock className="h-4 w-4" aria-hidden="true" />
+            {lastUpdated ? `Updated ${lastUpdated.toLocaleTimeString()}` : 'Updating...'}
+          </span>
+        )}
+      />
 
       {!showsAnything && (
         <div className="rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-dark-secondary p-4 text-sm text-gray-600 dark:text-gray-400">

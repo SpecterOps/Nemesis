@@ -7,6 +7,7 @@ import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useUser } from '@/contexts/UserContext';
 import { apiJson } from '@/utils/api';
 import { reportFailure } from '@/utils/failure';
+import { operationsLink } from '@/utils/operations';
 
 import { agentState, failuresShort, pauseBanner, spendShort, triggerSummary } from '../agentSettings.js';
 
@@ -129,7 +130,8 @@ const AgentTable = ({ views }) => {
 };
 
 // The AI agents: their definitions and status (listed for those who can run them in the active project or manage the
-// settings), edited with settings:Manage, the global pause, and what the LLM has cost (system:Read)
+// settings), edited with settings:Manage, the global pause, the chatbot's prompt (settings:Manage), and what the LLM
+// has cost (system:Read), with links to the LLM tools (system:Operate)
 const AgentsSection = () => {
   const navigate = useNavigate();
   const { canAny, canSystem } = useUser();
@@ -137,6 +139,8 @@ const AgentsSection = () => {
   const canRun = canAny('assistants:RunAnalysis', 'assistants:RunTriage');
   const canListAgents = canManage || canRun;
   const canReadSystem = canSystem('system:Read');
+  // The LiteLLM and Phoenix links open tools behind the operations proxy
+  const canOperate = canSystem('system:Operate');
 
   const [views, setViews] = useState(/** @type {DefinitionView[]} */ ([]));
   const [loading, setLoading] = useState(canListAgents);
@@ -294,29 +298,33 @@ const AgentsSection = () => {
                 </div>
               </div>
 
-              {/* Detailed tracking links */}
-              <div className="mt-4 pt-4 border-t border-gray-200 dark:border-gray-700">
-                <div className="text-sm text-gray-600 dark:text-gray-400 text-center">
-                  For detailed tracking, visit{' '}
-                  <a
-                    href="/llm/"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 underline"
-                  >
-                    LiteLLM Dashboard
-                  </a>
-                  {' '}or{' '}
-                  <a
-                    href="/phoenix/"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 underline"
-                  >
-                    Phoenix Tracing
-                  </a>
+              {/* Detailed tracking: the LLM tools are behind the operations proxy (system:Operate) */}
+              {canOperate && (
+                <div className="mt-4 pt-4 border-t border-gray-200 dark:border-gray-700">
+                  <div className="text-sm text-gray-600 dark:text-gray-400 text-center">
+                    For detailed tracking, visit{' '}
+                    {/* eslint-disable-next-line react/jsx-no-target-blank -- same-origin link: the referrer is wanted (operationsLink) */}
+                    <a
+                      href={operationsLink('/llm/sso/key/generate')}
+                      target="_blank"
+                      rel="noopener"
+                      className="text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 underline"
+                    >
+                      LiteLLM Dashboard
+                    </a>
+                    {' '}or{' '}
+                    {/* eslint-disable-next-line react/jsx-no-target-blank -- same-origin link: the referrer is wanted (operationsLink) */}
+                    <a
+                      href={operationsLink('/phoenix/')}
+                      target="_blank"
+                      rel="noopener"
+                      className="text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 underline"
+                    >
+                      Phoenix Tracing
+                    </a>
+                  </div>
                 </div>
-              </div>
+              )}
             </>
           ) : spendError ? (
             <ErrorNotice message={spendError.message} details={spendError.details} />

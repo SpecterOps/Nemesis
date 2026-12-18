@@ -1,11 +1,13 @@
 import { apiFetch } from '@/utils/api';
 import '@/utils/monacoSetup';
+import { EDITOR_SCROLLBAR, editorTheme } from '@/utils/editorTheme';
 import ErrorNotice from '@/components/shared/ErrorNotice';
 import Tooltip from '@/components/shared/Tooltip';
 import { reportFailure } from '@/utils/failure';
 import { useTheme } from '@/components/ThemeProvider';
 import { Card, CardContent } from "@/components/ui/card";
 import { useUser } from '@/contexts/UserContext';
+import { useFeatures } from '@/hooks/useFeatures';
 import Editor from "@monaco-editor/react";
 import { ChevronDown, Plus, Tag, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -44,6 +46,10 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
   const { username, can } = useUser();
   // Tags and feedback are changed with files:Tag; without it the tags are only shown
   const canTag = can('files:Tag');
+  // The originating container links to the container uploads, which the deployment may not have and which take
+  // files:Upload and files:List
+  const [{ containerUploads }] = useFeatures();
+  const canOpenContainer = containerUploads && can('files:Upload', 'files:List');
   const editorRef = useRef(/** @type {import('monaco-editor').editor.IStandaloneCodeEditor | null} */ (null));
   const [feedback, setFeedback] = useState({
     missing_parser: false,
@@ -518,12 +524,16 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
                   <tr>
                     <td className="py-0.5 pr-4 text-gray-500 dark:text-gray-400 whitespace-nowrap w-40">Originating Container</td>
                     <td className="py-0.5 font-mono text-sm">
-                      <button
-                        onClick={() => void navigate(`/upload/containers?container_id=${fileData.originating_container_id}`)}
-                        className="text-blue-600 dark:text-blue-400 hover:underline"
-                      >
-                        {fileData.originating_container_id}
-                      </button>
+                      {canOpenContainer ? (
+                        <button
+                          onClick={() => void navigate(`/upload/containers?container_id=${fileData.originating_container_id}`)}
+                          className="text-blue-600 dark:text-blue-400 hover:underline"
+                        >
+                          {fileData.originating_container_id}
+                        </button>
+                      ) : (
+                        fileData.originating_container_id
+                      )}
                     </td>
                   </tr>
                 )}
@@ -698,7 +708,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
                         language="markdown"
                         value={editorValue}
                         onMount={handleEditorDidMount}
-                        theme={isDark ? "vs-dark" : "light"}
+                        theme={editorTheme(isDark)}
                         options={{
                           minimap: { enabled: false },
                           scrollBeyondLastLine: false,
@@ -709,6 +719,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
                           overviewRulerBorder: false,
                           padding: { top: 4, bottom: 4 },
                           scrollbar: {
+                            ...EDITOR_SCROLLBAR,
                             vertical: 'auto',
                             horizontal: 'hidden'
                           },

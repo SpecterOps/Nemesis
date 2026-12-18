@@ -567,12 +567,52 @@ def _assignable_role(cur: Any, principal: Principal, role_name: str) -> UUID:
     return role_id
 
 
+def _beyond(held: Iterable[tuple[UUID, str]], principal: Principal) -> bool:
+    """Whether HELD (project, permission) pairs include one PRINCIPAL doesn't hold there now."""
+    return any(permission not in principal.project_permissions.get(project_id, ()) for project_id, permission in held)
+
+
 def has_access_beyond(conn: Any, user_id: UUID, principal: Principal) -> bool:
     """Whether USER_ID holds a project or tool permission in some project that PRINCIPAL doesn't hold there now."""
     with conn.cursor() as cur:
         cur.execute("SELECT project_id, permission FROM auth.project_access WHERE user_id = %s", (user_id,))
         held = cur.fetchall()
-    return any(permission not in principal.project_permissions.get(project_id, ()) for project_id, permission in held)
+    return _beyond(held, principal)
+
+
+def accounts_for(conn: Any, principal: Principal, users: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """USERS (rows of _get_user) with what PRINCIPAL may do with each, so that the web interface offers only that:
+    - `manageable`: change, reset, disable or delete it (_manageable);
+    - `agent_account`: an agent's service account, which takes no API token (refuse_agent_account);
+    - `token_creatable`: create an API token for it (routes.create_service_token: a service account no agent acts as,
+      whose system permissions now and project access are within the caller's)."""
+    service_ids = [user["id"] for user in users if user["kind"] == "service"]
+    held: dict[UUID, list[tuple[UUID, str]]] = {user_id: [] for user_id in service_ids}
+    with conn.cursor() as cur:
+        cur.execute(AGENT_ACCOUNT_NAMES, {"agent_account": BUILTIN_AGENT_ACCOUNT})
+        agents = {row[0] for row in cur.fetchall()}
+        if service_ids:
+            cur.execute(
+                "SELECT user_id, project_id, permission FROM auth.project_access WHERE user_id = ANY(%s)",
+                (service_ids,),
+            )
+            for user_id, project_id, permission in cur.fetchall():
+                held[user_id].append((project_id, permission))
+    result = []
+    for user in users:
+        agent = user["username"].lower() in agents
+        result.append(
+            {
+                **user,
+                "manageable": not user["permissions_reached"] - principal.permissions,
+                "agent_account": agent,
+                "token_creatable": user["kind"] == "service"
+                and not agent
+                and set(user["permissions"]) <= principal.permissions
+                and not _beyond(held.get(user["id"], ()), principal),
+            }
+        )
+    return result
 
 
 def account_projects(conn: Any, user_id: UUID, principal: Principal) -> list[dict[str, Any]]:

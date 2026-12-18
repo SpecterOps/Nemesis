@@ -73,6 +73,9 @@ class ActionResponse(BaseModel):
     # DEFAULT_EXPIRATION_DAYS after the decision; null while it still has it
     content_expired_at: datetime | None = None
     can_decide: bool  # whether this caller may approve or reject it now
+    # whether this caller may approve it now: can_decide, and this server runs its tool (MCP_ENABLE_WRITE_TOOLS);
+    # an action they may decide but not approve can only be rejected
+    can_approve: bool
 
 
 class ActionListResponse(BaseModel):
@@ -141,6 +144,7 @@ def _response(action: actions.Action, principal: Principal) -> ActionResponse:
         expires_at=action.expires_at,
         content_expired_at=action.content_expired_at,
         can_decide=actions.may_decide(principal, action),
+        can_approve=actions.may_approve(principal, action),
     )
 
 

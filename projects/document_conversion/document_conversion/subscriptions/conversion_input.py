@@ -9,6 +9,7 @@ from common.helpers import can_convert_to_pdf
 from common.logger import get_logger
 from common.models import CloudEvent, FileEnriched
 from common.object_keys import NoObjectKeyError
+from common.office_limits import MAX_ENCRYPTION_INFO_BYTES
 from common.project_gate import is_closed_project_error
 from common.storage import StorageS3
 from minio.error import S3Error
@@ -55,16 +56,33 @@ def is_pdf_encrypted(pdf_path):
         return None
 
 
-def check_office_encryption(file_path: str):
-    """Check if an Office file is encrypted."""
-    import msoffcrypto
+def check_office_encryption(file_path: str) -> bool | None:
+    """Check if an Office file is encrypted.
 
-    with open(file_path, "rb") as f:
-        try:
-            office_file = msoffcrypto.OfficeFile(f)
-            return office_file.is_encrypted()
-        except Exception:
+    Only an OLE container can be: an encrypted OpenXML document is an OLE wrapper around the encrypted package. A zip
+    is never handed to msoffcrypto, which would decompress its [Content_Types].xml whole to tell what it is.
+    An oversized EncryptionInfo descriptor leaves the protection status indeterminate.
+    """
+    import defusedxml.minidom
+    import msoffcrypto
+    import msoffcrypto.format.ooxml
+    import olefile
+
+    # msoffcrypto parses XML from the file with the standard library's minidom: give it defusedxml's, which refuses
+    # entities and external references
+    msoffcrypto.format.ooxml.parseString = defusedxml.minidom.parseString  # ty: ignore[invalid-assignment]
+
+    try:
+        if not olefile.isOleFile(file_path):
             return False
+        with olefile.OleFileIO(file_path) as ole:
+            if ole.exists("EncryptionInfo") and ole.get_size("EncryptionInfo") > MAX_ENCRYPTION_INFO_BYTES:
+                logger.warning("Office encryption check is indeterminate: oversized EncryptionInfo")
+                return None
+        with open(file_path, "rb") as f:
+            return msoffcrypto.OfficeFile(f).is_encrypted()
+    except Exception:
+        return False
 
 
 def check_rms_protected(file_path: str) -> bool:
@@ -85,10 +103,10 @@ def check_rms_protected(file_path: str) -> bool:
         return False
 
 
-async def is_encrypted_file(file_data: FileEnriched) -> bool:
+async def is_encrypted_file(file_data: FileEnriched) -> bool | None:
     """Whether the file is encrypted or RMS protected: from the magic type, else by opening PDFs and Office files.
 
-    Raises S3Error (NoSuchKey) if the object is gone. The magic type only decides whether the file is worth opening.
+    None indicates an oversized Office descriptor. Raises S3Error (NoSuchKey) if the object is gone.
     """
     # The magic type is only a hint: "Security: 1" comes from the document's editable summary properties, so a
     # plain document can claim it (audit #82). Protection is decided by opening the file.
@@ -101,11 +119,12 @@ async def is_encrypted_file(file_data: FileEnriched) -> bool:
         return await asyncio.to_thread(_is_protected, temp_file.name, file_data.magic_type)
 
 
-def _is_protected(path: str, magic_type: str) -> bool:
+def _is_protected(path: str, magic_type: str) -> bool | None:
     """Open the downloaded PDF or Office file and check for encryption or RMS protection. Blocking."""
     if "pdf document" in magic_type.lower():
         return bool(is_pdf_encrypted(path))
-    return bool(check_office_encryption(path) or check_rms_protected(path))
+    encrypted = check_office_encryption(path)
+    return True if encrypted is True or check_rms_protected(path) else encrypted
 
 
 async def conversion_input_subscription_handler(event: CloudEvent[FileEnriched]):
@@ -127,8 +146,8 @@ async def conversion_input_subscription_handler(event: CloudEvent[FileEnriched])
 
         # An encrypted or protected document has no text to extract or PDF to render, but its raw bytes still get
         # strings (and so Titus): nothing a document claims about itself turns every step off (audit #82)
-        strings_only = await is_encrypted_file(file_enriched)
-        if strings_only:
+        protected = await is_encrypted_file(file_enriched)
+        if protected is True:
             if file_enriched.is_container:
                 logger.warning(
                     "Skipping document_conversion_workflow - protected container",
@@ -139,9 +158,14 @@ async def conversion_input_subscription_handler(event: CloudEvent[FileEnriched])
                 "File is encrypted or protected: only extracting strings",
                 object_id=file_enriched.object_id,
             )
+        elif protected is None:
+            logger.warning(
+                "Office protection could not be determined: only extracting strings",
+                object_id=file_enriched.object_id,
+            )
 
         # Start workflow with semaphore control for backpressure
-        await start_workflow_with_concurrency_control(file_enriched, strings_only=strings_only)
+        await start_workflow_with_concurrency_control(file_enriched, strings_only=protected is not False)
 
     except S3Error as e:
         # Handle MinIO-specific errors

@@ -4,7 +4,7 @@ import { apiFetch, apiJson, isAssistantsOff, readError } from '@/utils/api';
 import { reportFailure } from '@/utils/failure';
 import { useAssistantsOff } from './useAssistantsOff';
 import ErrorNotice from '@/components/shared/ErrorNotice';
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
@@ -69,8 +69,9 @@ const SystemReportPage = () => {
   // AI assessments and PDFs are generated with reports:Generate
   const { can } = useUser();
   const canGenerate = can('reports:Generate');
-  // Known beforehand where the project's tools are readable; the request says so otherwise
-  const assistantsOff = useAssistantsOff(features.llm && canGenerate);
+  // The assessment is offered only while the assistants are known to be on (the project's tools are readable)
+  const { on: assistantsOn, offReason: assistantsOff } = useAssistantsOff(features.llm && canGenerate);
+  const assistantsOffId = useId();
   const [llmReport, setLlmReport] = useState(/** @type {LlmSynthesis | null} */ (null));
   const [llmLoading, setLlmLoading] = useState(false);
   const [llmError, setLlmError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
@@ -194,13 +195,14 @@ const SystemReportPage = () => {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {/* The risk assessment needs the LLM services (--llm) */}
-          {features.llm && canGenerate && (
+          {/* The risk assessment needs the LLM services (--llm) and the AI assistants on in the project: while they are
+              known to be off it is shown disabled, saying why */}
+          {features.llm && canGenerate && (assistantsOn || assistantsOff) && (
             <button
               onClick={() => void handleGenerateAIReport()}
-              disabled={llmLoading || assistantsOff !== null}
+              disabled={llmLoading || !assistantsOn}
               title={assistantsOff ?? undefined}
-              aria-describedby={assistantsOff ? 'assistants-off' : undefined}
+              aria-describedby={assistantsOff ? assistantsOffId : undefined}
               className="px-4 py-2 bg-purple-600 hover:bg-purple-700 disabled:bg-gray-400 text-white rounded-lg flex items-center space-x-2 transition-colors"
             >
               {llmLoading ? (
@@ -345,7 +347,7 @@ const SystemReportPage = () => {
 
       {/* AI Risk Assessment Section */}
       {assistantsOff && (
-        <p id="assistants-off" className="text-sm text-gray-600 dark:text-gray-400">{assistantsOff}</p>
+        <p id={assistantsOffId} className="text-sm text-gray-600 dark:text-gray-400">{assistantsOff}</p>
       )}
       {llmError && (
         <ErrorNotice message={llmError.message} details={llmError.details} />

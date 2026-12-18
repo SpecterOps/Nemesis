@@ -210,10 +210,10 @@ def test_condition_only_yara_rule_alerts_once(nemesis, project_id):
     token = b"NSMK" + os.urandom(8)
     marker = gen.build_yara_marker(token)
     rule_name = f"nemesis_smoke_{uuid.uuid4().hex[:12]}"
-    nemesis.add_yara_rule(rule_name, gen.condition_only_yara_rule(rule_name, marker))
+    nemesis.add_yara_rule(project_id, rule_name, gen.condition_only_yara_rule(rule_name, marker))
     try:
-        # Every file-enrichment worker picks up the new rule within YARA_RULESET_CHECK_SECONDS of the save, each on
-        # its own: upload the marker until a scan matches (a worker that has not reloaded yet finds nothing)
+        # A scan compiles the project's rules again when they changed, so the next upload should match; retried until
+        # the deadline all the same
         deadline = time.monotonic() + YARA_RULE_TIMEOUT
         attempts = 0
         while True:
@@ -229,25 +229,26 @@ def test_condition_only_yara_rule_alerts_once(nemesis, project_id):
             f"all findings={[(f['finding_name'], f['raw_data'].get('match', {}).get('rule_name')) for f in nemesis.findings(object_id)]}"
         )
         assert matches[0]["raw_data"]["match"]["rule_string_matches"] == []
-        assert nemesis.yara_rule_compile_error(rule_name) is None
+        assert nemesis.yara_rule_compile_error(project_id, rule_name) is None
     finally:
-        nemesis.disable_yara_rule(rule_name)
+        nemesis.disable_yara_rule(project_id, rule_name)
 
 
-def test_yara_rule_that_does_not_compile_records_its_error(nemesis):
+def test_yara_rule_that_does_not_compile_records_its_error(nemesis, project_id):
     rule_name = f"nemesis_smoke_broken_{uuid.uuid4().hex[:12]}"
     # An undefined identifier: the rule parses but does not compile
-    nemesis.add_yara_rule(rule_name, f"rule {rule_name} {{ condition: no_such_identifier_{rule_name} }}\n")
+    nemesis.add_yara_rule(project_id, rule_name, f"rule {rule_name} {{ condition: no_such_identifier_{rule_name} }}\n")
     try:
+        # The watcher compiles the project's changed rules within YARA_RULESET_CHECK_SECONDS, without any upload
         error = wait_for(
-            lambda: nemesis.yara_rule_compile_error(rule_name),
+            lambda: nemesis.yara_rule_compile_error(project_id, rule_name),
             YARA_RULE_TIMEOUT,
             f"the compile error of {rule_name}",
             interval=2,
         )
         assert "no_such_identifier" in error, error
     finally:
-        nemesis.disable_yara_rule(rule_name)
+        nemesis.disable_yara_rule(project_id, rule_name)
     # Disabling the rule clears its error
     wait_for(
         lambda: nemesis.yara_rule_compile_error(rule_name) is None,

@@ -11,6 +11,7 @@ import { findingHref } from '@/components/McpActions/actionModel.js';
 import ErrorNotice, { noticeActionClass } from '@/components/shared/ErrorNotice';
 import { LoadingState } from '@/components/shared/LoadingSpinner';
 import ProjectName from '@/components/shared/ProjectName';
+import { useUser } from '@/contexts/UserContext';
 import { apiJson } from '@/utils/api';
 import { reportFailure } from '@/utils/failure';
 
@@ -34,6 +35,10 @@ const linkClass = 'text-blue-600 dark:text-blue-400 hover:underline';
 
 /** @param {{ batchId: string }} props */
 const BatchView = ({ batchId }) => {
+  const { can } = useUser();
+  // The Files and Findings pages a failed run's item links to open with these
+  const canListFiles = can('files:List');
+  const canListFindings = can('findings:List');
   const [batch, setBatch] = useState(/** @type {AgentBatchDetail | null} */ (null));
   const [loadError, setLoadError] = useState(/** @type {Failure | null} */ (null));
   const [actionError, setActionError] = useState(/** @type {Failure | null} */ (null));
@@ -107,7 +112,7 @@ const BatchView = ({ batchId }) => {
         title={`${batch.agent_name} batch`}
         description={<span className="font-mono text-xs break-all">{batch.id}</span>}
         actions={
-          isBatchLive(batch.status) ? (
+          isBatchLive(batch.status) && batch.can_cancel ? (
             <Button size="sm" kind="danger" icon={Ban} disabled={busy} onClick={() => void cancel()}>Cancel batch</Button>
           ) : null
         }
@@ -153,9 +158,12 @@ const BatchView = ({ batchId }) => {
               {batch.failures.map((failure) => (
                 <li key={failure.run_id} className="p-2 text-sm">
                   <div className="flex flex-wrap items-center gap-x-3">
+                    {/* The server lists only the failed runs the caller may see, so each run's page opens for them */}
                     <Link to={runPagePath(failure.run_id)} className={linkClass}>run {failure.run_id.slice(0, 8)}</Link>
-                    {failure.object_id && <Link to={`/files/${failure.object_id}`} className={linkClass}>file</Link>}
-                    {failure.finding_id !== null && <Link to={findingHref(failure.finding_id)} className={linkClass}>finding #{failure.finding_id}</Link>}
+                    {failure.object_id && canListFiles && <Link to={`/files/${failure.object_id}`} className={linkClass}>file</Link>}
+                    {failure.finding_id !== null && (canListFindings
+                      ? <Link to={findingHref(failure.finding_id)} className={linkClass}>finding #{failure.finding_id}</Link>
+                      : <span>finding #{failure.finding_id}</span>)}
                     <span className="text-gray-500 dark:text-gray-400">{failure.status.replace(/_/g, ' ')}</span>
                   </div>
                   {(failure.error_kind || failure.error) && (

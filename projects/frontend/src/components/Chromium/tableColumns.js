@@ -4,11 +4,11 @@ import { csvEscape } from './useHasuraTable';
 
 /** @typedef {import('./HasuraTablePage').PageColumn} PageColumn */
 
-/** The file a row was extracted from, linking to it */
+/** The file a row was extracted from, linking to it for who may open its page (it reads the file with files:List) */
 /** @type {PageColumn} */
 export const OBJECT_ID_COLUMN = {
   field: 'originating_object_id', label: 'Object ID', type: 'uuid', width: 120, mono: true,
-  link: (id) => `/files/${id}`,
+  link: (id) => `/files/${id}`, linkNeeds: ['files:List'],
 };
 
 /** Where the browser profile came from */

@@ -11,6 +11,7 @@ import { holdsAll, holdsAny, projectPermissions } from '@/utils/permissions';
 /**
  * @typedef {object} UserContextValue
  * @property {string} username
+ * @property {string} userId the account's id
  * @property {string} projectId the active project's id ('' for none)
  * @property {string} projectName the active project's name, to show ('' for none)
  * @property {string} storedProjectId the chosen project's id, even when out of reach (see projectPrompt)
@@ -27,7 +28,7 @@ import { holdsAll, holdsAny, projectPermissions } from '@/utils/permissions';
  *   the active project (false without one)
  * @property {(...names: string[]) => boolean} canAny whether the user holds at least one of them there
  * @property {(...names: string[]) => boolean} canInSomeProject whether the user holds every one named in at least one
- *   of their projects (for what isn't kept per project, such as the YARA rules)
+ *   of their projects (for what isn't kept per project)
  * @property {(...names: string[]) => boolean} canSystem whether the user's system roles hold every permission named
  */
 
@@ -123,6 +124,7 @@ export const UserProvider = ({ children }) => {
     const lost = remembered?.id === storedProjectId ? remembered : null;
     return {
       username,
+      userId,
       projectId,
       projectName: activeProject?.name ?? '',
       // The chosen project, even when out of reach (see projectPrompt)

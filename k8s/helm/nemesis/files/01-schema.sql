@@ -683,53 +683,70 @@ SET work_mem = '256MB';
 -----------------------
 -- Yara
 -----------------------
-CREATE TABLE IF NOT EXISTS yara_rules (
+-- YARA is a tool of each project (common.workspaces.YARA): a project's rules run on its files only, while the tool
+-- is on for the deployment and in the project, and are read with yara:View and changed with yara:Manage there.
+
+-- The rules a new project starts with: the rule files mounted in file enrichment (YARA_RULES_FOLDER_PATH), each rule
+-- that compiles. File enrichment replaces them at every start; a project gets a copy when it is created (or, created
+-- before there were any, at file enrichment's next start), and changes to the copies stay in their project.
+CREATE TABLE IF NOT EXISTS yara_seed_rules (
     name VARCHAR(255) NOT NULL PRIMARY KEY,
+    content TEXT NOT NULL,
+    source VARCHAR(255)
+);
+
+-- A project's rules. Project data: they may name what the project looks for.
+CREATE TABLE IF NOT EXISTS yara_rules (
+    project_id UUID NOT NULL REFERENCES projects(id),
+    name VARCHAR(255) NOT NULL,
     content TEXT NOT NULL,
     source VARCHAR(255),
     enabled BOOLEAN NOT NULL DEFAULT true,
-    alert_enabled BOOLEAN NOT NULL DEFAULT true,
-    -- Why the rule did not compile when file enrichment last loaded the rules (yara-x's message, which may quote the
-    -- rule); NULL when it compiled, is disabled or has not been loaded yet. Written by file enrichment only.
+    -- Why the rule did not compile when file enrichment last loaded the project's rules (yara-x's message, which may
+    -- quote the rule); NULL when it compiled, is disabled or has not been loaded yet. Written by file enrichment only.
     compile_error TEXT,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (project_id, name)
 );
 
--- The version of the rule set: one row, counted up by the triggers below whenever a change to yara_rules changes what
--- file enrichment compiles. Each file enrichment worker checks it every YARA_RULESET_CHECK_SECONDS and reloads the
--- rules when it differs from the version it last loaded.
-CREATE TABLE IF NOT EXISTS yara_ruleset (
-    id BOOLEAN PRIMARY KEY DEFAULT true CHECK (id),
-    version BIGINT NOT NULL DEFAULT 0
+-- Each project's rule set: its version, counted up by the triggers below whenever a change to its rules changes what
+-- file enrichment compiles. A worker compiles a project's rules again when the version differs from the one it
+-- compiled, and checks every YARA_RULESET_CHECK_SECONDS for versions whose compile status is not recorded yet
+-- (checked_version), so that it shows soon after a save. seeded: the project has had its copy of yara_seed_rules.
+CREATE TABLE IF NOT EXISTS yara_rulesets (
+    project_id UUID NOT NULL PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    version BIGINT NOT NULL DEFAULT 0,
+    checked_version BIGINT,
+    seeded BOOLEAN NOT NULL DEFAULT false
 );
-INSERT INTO yara_ruleset (id, version) VALUES (true, 0) ON CONFLICT (id) DO NOTHING;
 
--- Counts the version up when a statement inserted or deleted rules, or changed a rule's name, content, source or
--- enabled flag. Not for alert_enabled (read when a rule matches, not compiled), compile_error (written by the workers
--- after a load: counting it would make them reload forever) or updated_at, nor for statements that changed no rows
--- (INSERT ... ON CONFLICT DO NOTHING of rules that exist, an UPDATE that sets the same values).
+-- Counts up the version of each project whose rules a statement inserted or deleted, or whose rules' name, content,
+-- source or enabled flag it changed. Not for compile_error (written by the workers after a load: counting it would
+-- make them load again forever) or updated_at, nor for statements that changed no rows (INSERT ... ON CONFLICT DO
+-- NOTHING of rules that exist, an UPDATE that sets the same values).
 CREATE OR REPLACE FUNCTION bump_yara_ruleset_version()
 RETURNS TRIGGER AS $$
 BEGIN
     IF TG_OP = 'INSERT' THEN
-        IF NOT EXISTS (SELECT 1 FROM new_rules) THEN
-            RETURN NULL;
-        END IF;
+        INSERT INTO yara_rulesets (project_id, version)
+        SELECT DISTINCT project_id, 1 FROM new_rules
+        ON CONFLICT (project_id) DO UPDATE SET version = yara_rulesets.version + 1;
     ELSIF TG_OP = 'DELETE' THEN
-        IF NOT EXISTS (SELECT 1 FROM old_rules) THEN
-            RETURN NULL;
-        END IF;
-    ELSIF NOT EXISTS (
-        (SELECT name, content, source, enabled FROM new_rules
-         EXCEPT ALL SELECT name, content, source, enabled FROM old_rules)
-        UNION ALL
-        (SELECT name, content, source, enabled FROM old_rules
-         EXCEPT ALL SELECT name, content, source, enabled FROM new_rules)
-    ) THEN
-        RETURN NULL;
+        UPDATE yara_rulesets SET version = version + 1
+        WHERE project_id IN (SELECT project_id FROM old_rules);
+    ELSE
+        UPDATE yara_rulesets SET version = version + 1
+        WHERE project_id IN (
+            SELECT changed.project_id FROM (
+                (SELECT project_id, name, content, source, enabled FROM new_rules
+                 EXCEPT ALL SELECT project_id, name, content, source, enabled FROM old_rules)
+                UNION ALL
+                (SELECT project_id, name, content, source, enabled FROM old_rules
+                 EXCEPT ALL SELECT project_id, name, content, source, enabled FROM new_rules)
+            ) changed
+        );
     END IF;
-    UPDATE yara_ruleset SET version = version + 1;
     RETURN NULL;
 END;
 $$ LANGUAGE plpgsql;
@@ -743,6 +760,50 @@ CREATE OR REPLACE TRIGGER yara_rules_ruleset_update
 CREATE OR REPLACE TRIGGER yara_rules_ruleset_delete
     AFTER DELETE ON yara_rules REFERENCING OLD TABLE AS old_rules
     FOR EACH STATEMENT EXECUTE FUNCTION bump_yara_ruleset_version();
+
+-- Copies yara_seed_rules into the projects that have not had them: project P, or (P NULL) every such project that
+-- still holds its data. Nothing while there are no seed rules, so a project created before file enrichment first
+-- stored them gets them later. A rule the project already has by that name is kept. Returns how many projects.
+CREATE OR REPLACE FUNCTION seed_yara_rules(p uuid DEFAULT NULL) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+DECLARE
+    seeded_count integer;
+BEGIN
+    -- Every project has its rule set (the projects created before this function existed, such as the default one)
+    INSERT INTO yara_rulesets (project_id)
+    SELECT pr.id FROM projects pr WHERE p IS NULL OR pr.id = p
+    ON CONFLICT (project_id) DO NOTHING;
+    IF NOT EXISTS (SELECT 1 FROM yara_seed_rules) THEN
+        RETURN 0;
+    END IF;
+    WITH todo AS (
+        UPDATE yara_rulesets rs SET seeded = true
+        FROM projects pr
+        WHERE pr.id = rs.project_id AND pr.state = 'active' AND NOT rs.seeded AND (p IS NULL OR rs.project_id = p)
+        RETURNING rs.project_id
+    ), copied AS (
+        INSERT INTO yara_rules (project_id, name, content, source)
+        SELECT t.project_id, s.name, s.content, s.source FROM todo t CROSS JOIN yara_seed_rules s
+        ON CONFLICT (project_id, name) DO NOTHING
+    )
+    SELECT count(*) INTO seeded_count FROM todo;
+    RETURN seeded_count;
+END
+$$;
+
+-- A new project starts with its rule set and a copy of the seed rules
+CREATE OR REPLACE FUNCTION start_project_yara_ruleset() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+BEGIN
+    INSERT INTO yara_rulesets (project_id) VALUES (NEW.id) ON CONFLICT (project_id) DO NOTHING;
+    PERFORM seed_yara_rules(NEW.id);
+    RETURN NULL;
+END
+$$;
+CREATE OR REPLACE TRIGGER start_project_yara_ruleset AFTER INSERT ON projects
+    FOR EACH ROW EXECUTE FUNCTION start_project_yara_ruleset();
+-- The projects created before the trigger above (the default project, made earlier in this file)
+INSERT INTO yara_rulesets (project_id) SELECT id FROM projects ON CONFLICT (project_id) DO NOTHING;
 
 
 -----------------------
@@ -948,8 +1009,8 @@ CREATE OR REPLACE TRIGGER update_files_enriched_updated_at
 CREATE OR REPLACE TRIGGER update_yara_rules_updated_at
     BEFORE UPDATE ON yara_rules
     FOR EACH ROW
-    WHEN ((OLD.name, OLD.content, OLD.source, OLD.enabled, OLD.alert_enabled)
-          IS DISTINCT FROM (NEW.name, NEW.content, NEW.source, NEW.enabled, NEW.alert_enabled))
+    WHEN ((OLD.name, OLD.content, OLD.source, OLD.enabled)
+          IS DISTINCT FROM (NEW.name, NEW.content, NEW.source, NEW.enabled))
     EXECUTE FUNCTION update_updated_at_column();
 
 CREATE OR REPLACE TRIGGER update_agent_definitions_updated_at
@@ -2178,7 +2239,8 @@ BEGIN
         ('chromium.chrome_keys'::regclass, 'credentials:ViewChromium', true),
         ('dpapi.masterkeys'::regclass, 'credentials:ViewDpapi', true),
         ('dpapi.domain_backup_keys'::regclass, 'credentials:ViewDpapi', true),
-        ('dpapi.system_credentials'::regclass, 'credentials:ViewDpapi', true)
+        ('dpapi.system_credentials'::regclass, 'credentials:ViewDpapi', true),
+        ('yara_rules'::regclass, 'yara:View', false)
     ) AS rules
     LOOP
         EXECUTE format('ALTER TABLE %s ENABLE ROW LEVEL SECURITY', t);
@@ -2211,8 +2273,6 @@ GRANT SELECT ON projects, project_lifecycle TO nemesis_api;
 -- Finding an object by the ID of something derived from it (web-api checks a download against the caller's projects)
 CREATE INDEX IF NOT EXISTS idx_transforms_transform_object_id ON transforms (transform_object_id);
 
--- Shared configuration, the same for every project: readable, and changed only through its own routes
-GRANT SELECT ON yara_rules, yara_ruleset TO nemesis_api;
 -- The list of tag names, shared by every project (no project column, no row-level security): readable, and a name
 -- can be added (the MCP server's tag_file adds the names it tags a file with, as the web interface does)
 GRANT SELECT, INSERT ON file_tags TO nemesis_api;
@@ -2311,7 +2371,7 @@ BEGIN
     FOREACH t IN ARRAY ARRAY[
         'files', 'files_enriched', 'enrichments', 'transforms', 'findings', 'findings_triage_history',
         'files_feedback', 'files_view_history', 'plaintext_content', 'workflows', 'container_processing',
-        'file_listings', 'file_linkings', 'project_keys', 'mcp_actions',
+        'file_listings', 'file_linkings', 'project_keys', 'mcp_actions', 'yara_rules',
         'chromium.history', 'chromium.downloads', 'chromium.state_keys', 'chromium.chrome_keys',
         'chromium.logins', 'chromium.cookies',
         'dpapi.masterkeys', 'dpapi.domain_backup_keys', 'dpapi.system_credentials'

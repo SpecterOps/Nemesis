@@ -1,8 +1,10 @@
 // The approval page: the writes MCP clients asked for in the active project (docs/mcp.md, "Write tools and approval").
 // Listed in the menu, and reachable, only for a holder of mcp:ApproveActions there (App.jsx, PAGE_ACCESS). The Approve
 // and Reject controls follow the same permission, and show only where the server also says the action can be decided
-// now (`can_decide`: still waiting, and its tool allowed). The requests go through apiJson, which names the active
-// project and reports a project the user no longer reaches.
+// now (`can_decide`: still waiting, and its tool allowed); Approve is enabled only where it can also be approved
+// (`can_approve`: the server runs its tool, which it doesn't while write tools are off), else disabled with the
+// reason. The requests go through apiJson, which names the active project and reports a project the user no longer
+// reaches.
 import { ClipboardCheck, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -14,7 +16,7 @@ import { useUser } from '@/contexts/UserContext';
 import { reportFailure } from '@/utils/failure';
 
 import ActionRow from './ActionRow';
-import { decisionProblem, findingId, KNOWN_TOOLS, oneLine, STATUS_FILTERS, statusFilter } from './actionModel.js';
+import { APPROVE_WAITS, decisionProblem, findingId, KNOWN_TOOLS, oneLine, STATUS_FILTERS, statusFilter } from './actionModel.js';
 import DecisionDialog from './DecisionDialog';
 import { announceDecision, decide, decideMany, getAction, listActions, PAGE_SIZE } from './mcpActionsApi.js';
 
@@ -149,6 +151,8 @@ const McpActionsPage = () => {
   const actions = useMemo(() => page?.actions ?? [], [page]);
   const decidable = actions.filter(mayDecide);
   const allSelected = decidable.length > 0 && decidable.every((a) => selected.has(a.id));
+  // Of the selected ones, those that can be approved too (the others can only be rejected)
+  const approvable = decidable.filter((a) => selected.has(a.id) && a.can_approve);
 
   /** @param {number} id @param {boolean} on */
   const select = (id, on) =>
@@ -210,9 +214,8 @@ const McpActionsPage = () => {
         <Button size="sm" icon={RefreshCw} onClick={reload} disabled={loading}>Refresh</Button>
       </header>
       <p className="text-sm text-gray-600 dark:text-gray-400">
-        Writes that AI clients asked for through the MCP server. Some wait here until a person approves or rejects them.
-        The text below was written by a model that may have read planted instructions: read it as a claim, not as
-        fact.
+        Review changes AI assistants requested in Nemesis. Approve or reject pending requests, and verify
+        AI-generated descriptions before approving.
       </p>
 
       <form
@@ -298,7 +301,13 @@ const McpActionsPage = () => {
               {selected.size > 0 && (
                 <span className="flex items-center gap-2 ml-auto">
                   <span className="text-gray-600 dark:text-gray-400">{selected.size} selected</span>
-                  <Button size="sm" kind="primary" disabled={busy} onClick={() => ask(decidable.filter((a) => selected.has(a.id)), true)}>
+                  <Button
+                    size="sm"
+                    kind="primary"
+                    disabled={busy || approvable.length === 0}
+                    title={approvable.length === 0 ? APPROVE_WAITS : undefined}
+                    onClick={() => ask(approvable, true)}
+                  >
                     Approve selected
                   </Button>
                   <Button size="sm" kind="danger" disabled={busy} onClick={() => ask(decidable.filter((a) => selected.has(a.id)), false)}>

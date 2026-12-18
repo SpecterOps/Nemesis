@@ -8,8 +8,10 @@ import { useUser } from '@/contexts/UserContext';
 
 const DpapiSubmitCredential = () => {
   // DPAPI credentials are scoped to a project: the active one, like file uploads
-  const { projectId: activeProjectId } = useUser();
+  const { projectId: activeProjectId, projectsLoaded } = useUser();
   const projectId = useActiveProjectOpen() ? activeProjectId : '';
+  // With no project that takes data (none, or the active one has ended) no form: only the project and why
+  const noProject = projectsLoaded && !projectId;
   const [credentialType, setCredentialType] = useState('password');
   const [credentialValue, setCredentialValue] = useState('');
   const [userSid, setUserSid] = useState('');
@@ -262,240 +264,244 @@ const DpapiSubmitCredential = () => {
         </div>
 
         {/* Form */}
-        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-6">
-          {/* Credential Type Dropdown */}
-          <div>
-            <label htmlFor="credential-type" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-              Credential Type
-            </label>
-            <div className="relative">
-              <select
-                id="credential-type"
-                value={credentialType}
-                onChange={(e) => {
-                  setCredentialType(e.target.value);
-                  setCredentialValue('');
-                  setUserSid('');
-                  setGuid('');
-                  setDomainController('');
-                  setMasterKeyData('');
-                  setSource('');
-                  setBrowser('chrome');
-                  setUsername('UNKNOWN');
-                  setMessage({ type: '', text: '', details: null });
-                  setShowDetails(false);
-                }}
-                className="block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-dark-secondary rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:text-gray-100 appearance-none pr-10"
-              >
-                {credentialTypes.map((type) => (
-                  <option key={type.value} value={type.value}>
-                    {type.label}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown className="absolute right-3 top-2.5 h-5 w-5 text-gray-400 pointer-events-none" />
-            </div>
-          </div>
-
-          {/* Credential Type Description */}
-          {selectedType?.description && (
-            <p className="text-sm text-gray-600 dark:text-gray-400 -mt-1 mb-4">
-              {selectedType.description}
-            </p>
-          )}
-
-          {/* Project Input - every credential is stored for, and only decrypts data in, one project */}
-          <div>
-            <label htmlFor="dpapi-project" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-              Project
-            </label>
-            <ActiveProjectField id="dpapi-project" />
-            <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-              The credential only decrypts master keys and data from this project.
-            </p>
-          </div>
-
-          {/* User SID Input - Only for password, ntlm_hash, cred_key */}
-          {requiresUserSid && (
+        {noProject ? (
+          <ActiveProjectField id="dpapi-project" />
+        ) : (
+          <form onSubmit={(e) => void handleSubmit(e)} className="space-y-6">
+            {/* Credential Type Dropdown */}
             <div>
-              <label htmlFor="user-sid" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                User SID
+              <label htmlFor="credential-type" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                Credential Type
               </label>
-              <input
-                type="text"
-                id="user-sid"
-                value={userSid}
-                onChange={(e) => setUserSid(e.target.value)}
-                placeholder="S-1-5-21-2193901138-2161926575-8610939201-1000"
-                className="block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-dark-secondary rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500"
-                required
-              />
+              <div className="relative">
+                <select
+                  id="credential-type"
+                  value={credentialType}
+                  onChange={(e) => {
+                    setCredentialType(e.target.value);
+                    setCredentialValue('');
+                    setUserSid('');
+                    setGuid('');
+                    setDomainController('');
+                    setMasterKeyData('');
+                    setSource('');
+                    setBrowser('chrome');
+                    setUsername('UNKNOWN');
+                    setMessage({ type: '', text: '', details: null });
+                    setShowDetails(false);
+                  }}
+                  className="block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-dark-secondary rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:text-gray-100 appearance-none pr-10"
+                >
+                  {credentialTypes.map((type) => (
+                    <option key={type.value} value={type.value}>
+                      {type.label}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="absolute right-3 top-2.5 h-5 w-5 text-gray-400 pointer-events-none" />
+              </div>
             </div>
-          )}
 
-          {/* GUID Input - For domain_backup_key */}
-          {requiresGuid && (
+            {/* Credential Type Description */}
+            {selectedType?.description && (
+              <p className="text-sm text-gray-600 dark:text-gray-400 -mt-1 mb-4">
+                {selectedType.description}
+              </p>
+            )}
+
+            {/* Project Input - every credential is stored for, and only decrypts data in, one project */}
             <div>
-              <label htmlFor="guid" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                Backup Key GUID
+              <label htmlFor="dpapi-project" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                Project
               </label>
-              <input
-                type="text"
-                id="guid"
-                value={guid}
-                onChange={(e) => setGuid(e.target.value)}
-                placeholder="6d2bd107-a942-4c0d-bf2a-8b3d1264cf73"
-                className="block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-dark-secondary rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500"
-                required
-              />
+              <ActiveProjectField id="dpapi-project" />
+              <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                The credential only decrypts master keys and data from this project.
+              </p>
             </div>
-          )}
 
-          {/* Domain Controller Input - Optional for domain_backup_key */}
-          {supportsDomainController && (
-            <div>
-              <label htmlFor="domain-controller" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                Domain Controller (Optional)
-              </label>
-              <input
-                type="text"
-                id="domain-controller"
-                value={domainController}
-                onChange={(e) => setDomainController(e.target.value)}
-                placeholder="dc.domain.com"
-                className="block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-dark-secondary rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500"
-              />
-            </div>
-          )}
-
-          {/* Source, Browser, and Username - For chromium_app_bound_key */}
-          {requiresSource && (
-            <div className="grid grid-cols-3 gap-4">
-              {/* Source Input */}
-              <div className="col-span-1">
-                <label htmlFor="source" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                  Source <span className="text-red-500">*</span>
+            {/* User SID Input - Only for password, ntlm_hash, cred_key */}
+            {requiresUserSid && (
+              <div>
+                <label htmlFor="user-sid" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                  User SID
                 </label>
                 <input
                   type="text"
-                  id="source"
-                  value={source}
-                  onChange={(e) => setSource(e.target.value)}
-                  placeholder="HOSTNAME01"
-                  title="Auto-prefixed with host://"
+                  id="user-sid"
+                  value={userSid}
+                  onChange={(e) => setUserSid(e.target.value)}
+                  placeholder="S-1-5-21-2193901138-2161926575-8610939201-1000"
                   className="block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-dark-secondary rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500"
                   required
                 />
               </div>
+            )}
 
-              {/* Browser Input */}
-              <div className="col-span-1">
-                <label htmlFor="browser" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                  Browser <span className="text-red-500">*</span>
-                </label>
-                <div className="relative">
-                  <select
-                    id="browser"
-                    value={browser}
-                    onChange={(e) => setBrowser(e.target.value)}
-                    className="block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-dark-secondary rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:text-gray-100 appearance-none pr-10"
-                    required
-                  >
-                    <option value="chrome">Chrome</option>
-                    <option value="edge">Edge</option>
-                    <option value="brave">Brave</option>
-                    <option value="opera">Opera</option>
-                  </select>
-                  <div className="absolute inset-y-0 right-0 flex items-center pr-2 pointer-events-none">
-                    <ChevronDown className="h-5 w-5 text-gray-400" />
-                  </div>
-                </div>
-              </div>
-
-              {/* Username Input */}
-              <div className="col-span-1">
-                <label htmlFor="username" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                  Username
+            {/* GUID Input - For domain_backup_key */}
+            {requiresGuid && (
+              <div>
+                <label htmlFor="guid" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                  Backup Key GUID
                 </label>
                 <input
                   type="text"
-                  id="username"
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  placeholder="UNKNOWN"
+                  id="guid"
+                  value={guid}
+                  onChange={(e) => setGuid(e.target.value)}
+                  placeholder="6d2bd107-a942-4c0d-bf2a-8b3d1264cf73"
+                  className="block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-dark-secondary rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500"
+                  required
+                />
+              </div>
+            )}
+
+            {/* Domain Controller Input - Optional for domain_backup_key */}
+            {supportsDomainController && (
+              <div>
+                <label htmlFor="domain-controller" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                  Domain Controller (Optional)
+                </label>
+                <input
+                  type="text"
+                  id="domain-controller"
+                  value={domainController}
+                  onChange={(e) => setDomainController(e.target.value)}
+                  placeholder="dc.domain.com"
                   className="block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-dark-secondary rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500"
                 />
               </div>
-            </div>
-          )}
+            )}
 
-          {/* Master Key Data - For master_key_guid_pair */}
-          {isStructuredValue && (
-            <div>
-              <label htmlFor="master-key-data" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                Master Key Data
-              </label>
-              <textarea
-                id="master-key-data"
-                value={masterKeyData}
-                onChange={(e) => setMasterKeyData(e.target.value)}
-                placeholder={`{6d2bd107-a942-4c0d-bf2a-8b3d1264cf73}:0826EC6BC801252E40190...
-{12345678-1234-1234-1234-123456789012}:ABCDEF1234567890ABCDE...`}
-                rows={6}
-                className="block w-full px-1 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-dark-secondary rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500 resize-vertical font-mono"
-                required
-              />
-              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                Format: One entry per line in the format &quot;{"{guid}"}:{"{sha1}"}&quot;
-              </p>
-            </div>
-          )}
+            {/* Source, Browser, and Username - For chromium_app_bound_key */}
+            {requiresSource && (
+              <div className="grid grid-cols-3 gap-4">
+                {/* Source Input */}
+                <div className="col-span-1">
+                  <label htmlFor="source" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                    Source <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    id="source"
+                    value={source}
+                    onChange={(e) => setSource(e.target.value)}
+                    placeholder="HOSTNAME01"
+                    title="Auto-prefixed with host://"
+                    className="block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-dark-secondary rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500"
+                    required
+                  />
+                </div>
 
-          {/* Credential Value Input - For other types */}
-          {!isStructuredValue && (
-            <div>
-              <label htmlFor="credential-value" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                Credential Value
-              </label>
-              <textarea
-                id="credential-value"
-                value={credentialValue}
-                onChange={(e) => setCredentialValue(e.target.value)}
-                placeholder={selectedType?.placeholder}
-                rows={4}
-                className="block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-dark-secondary rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500 resize-vertical"
-              />
-            </div>
-          )}
+                {/* Browser Input */}
+                <div className="col-span-1">
+                  <label htmlFor="browser" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                    Browser <span className="text-red-500">*</span>
+                  </label>
+                  <div className="relative">
+                    <select
+                      id="browser"
+                      value={browser}
+                      onChange={(e) => setBrowser(e.target.value)}
+                      className="block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-dark-secondary rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:text-gray-100 appearance-none pr-10"
+                      required
+                    >
+                      <option value="chrome">Chrome</option>
+                      <option value="edge">Edge</option>
+                      <option value="brave">Brave</option>
+                      <option value="opera">Opera</option>
+                    </select>
+                    <div className="absolute inset-y-0 right-0 flex items-center pr-2 pointer-events-none">
+                      <ChevronDown className="h-5 w-5 text-gray-400" />
+                    </div>
+                  </div>
+                </div>
 
-          {/* Submit Button */}
-          <div className="flex justify-end">
-            <button
-              type="submit"
-              disabled={
-                isSubmitting ||
-                !projectId ||
-                (isStructuredValue ? !masterKeyData.trim() : !credentialValue.trim()) ||
-                (requiresUserSid && !userSid.trim()) ||
-                (requiresGuid && !guid.trim()) ||
-                (requiresSource && !source.trim())
-              }
-              className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-            >
-              {isSubmitting ? (
-                <>
-                  <div className="animate-spin -ml-1 mr-2 h-4 w-4 border-2 border-white border-t-transparent rounded-full"></div>
-                  Submitting...
-                </>
-              ) : (
-                <>
-                  <Send className="-ml-1 mr-2 h-4 w-4" />
-                  Submit Credential
-                </>
-              )}
-            </button>
-          </div>
-        </form>
+                {/* Username Input */}
+                <div className="col-span-1">
+                  <label htmlFor="username" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                    Username
+                  </label>
+                  <input
+                    type="text"
+                    id="username"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder="UNKNOWN"
+                    className="block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-dark-secondary rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500"
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Master Key Data - For master_key_guid_pair */}
+            {isStructuredValue && (
+              <div>
+                <label htmlFor="master-key-data" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                  Master Key Data
+                </label>
+                <textarea
+                  id="master-key-data"
+                  value={masterKeyData}
+                  onChange={(e) => setMasterKeyData(e.target.value)}
+                  placeholder={`{6d2bd107-a942-4c0d-bf2a-8b3d1264cf73}:0826EC6BC801252E40190...
+  {12345678-1234-1234-1234-123456789012}:ABCDEF1234567890ABCDE...`}
+                  rows={6}
+                  className="block w-full px-1 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-dark-secondary rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500 resize-vertical font-mono"
+                  required
+                />
+                <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                  Format: One entry per line in the format &quot;{"{guid}"}:{"{sha1}"}&quot;
+                </p>
+              </div>
+            )}
+
+            {/* Credential Value Input - For other types */}
+            {!isStructuredValue && (
+              <div>
+                <label htmlFor="credential-value" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                  Credential Value
+                </label>
+                <textarea
+                  id="credential-value"
+                  value={credentialValue}
+                  onChange={(e) => setCredentialValue(e.target.value)}
+                  placeholder={selectedType?.placeholder}
+                  rows={4}
+                  className="block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-dark-secondary rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500 resize-vertical"
+                />
+              </div>
+            )}
+
+            {/* Submit Button */}
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={
+                  isSubmitting ||
+                  !projectId ||
+                  (isStructuredValue ? !masterKeyData.trim() : !credentialValue.trim()) ||
+                  (requiresUserSid && !userSid.trim()) ||
+                  (requiresGuid && !guid.trim()) ||
+                  (requiresSource && !source.trim())
+                }
+                className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+              >
+                {isSubmitting ? (
+                  <>
+                    <div className="animate-spin -ml-1 mr-2 h-4 w-4 border-2 border-white border-t-transparent rounded-full"></div>
+                    Submitting...
+                  </>
+                ) : (
+                  <>
+                    <Send className="-ml-1 mr-2 h-4 w-4" />
+                    Submit Credential
+                  </>
+                )}
+              </button>
+            </div>
+          </form>
+        )}
 
         {/* Success/Error Messages */}
         {message.type === 'error' && message.text && (

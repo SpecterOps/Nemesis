@@ -576,6 +576,7 @@ class TestPdfMetadataFixes:
             "</rdf:RDF></x:xmpmeta>"
         )
         assert parsing._xmp_declares_pdf_a(xmp) is False
+        assert parsing._xmp_declares_pdf_a(xmp.replace("&p;", "3")) is False
         assert parsing.parse_xmp_to_structured_data(xmp)["namespace_count"] == 0
 
     def test_embedded_file_description(self, tmp_path):
@@ -667,3 +668,43 @@ class TestPdf2JohnXmpValues:
 
     def test_unparseable_xmp(self, parser):
         assert parser.get_xmp_values(b"9 0 obj stream\n<not xml\nendstream endobj") == ""
+
+    def test_oversized_raw_xmp_does_not_reach_the_parser(self, parser, monkeypatch):
+        from file_enrichment_modules.pdf import pdf2john
+
+        monkeypatch.setattr(pdf2john, "MAX_XML_FILE_BYTES", 64)
+        with patch.object(pdf2john.minidom, "parseString") as parse:
+            assert parser.get_xmp_values(b"stream" + b" " * 65 + b"endstream") == ""
+        parse.assert_not_called()
+
+
+class TestXmpSizeLimit:
+    @pytest.mark.parametrize("excess", [0, 1, 1024 * 1024])
+    def test_xmp_stream_read_is_bounded(self, monkeypatch, tmp_path, excess):
+        limit = 128 * 1024
+        xmp = "<x>" + "a" * (limit + excess - 7) + "</x>"
+        path = tmp_path / "metadata.pdf"
+        with parsing.fitz.open() as doc:
+            doc.new_page()
+            doc.set_xml_metadata(xmp)
+            doc.update_stream(doc.xref_xml_metadata(), xmp.encode(), compress=True)
+            doc.save(path)
+        assert path.stat().st_size < limit
+        monkeypatch.setattr(parsing, "MAX_XML_FILE_BYTES", limit)
+
+        reads = []
+        read = parsing.fitz.mupdf.FzStream.fz_read
+
+        def track_read(stream, buffer, size):
+            count = read(stream, buffer, size)
+            reads.append(count)
+            return count
+
+        monkeypatch.setattr(parsing.fitz.mupdf.FzStream, "fz_read", track_read)
+        result = parsing.parse_pdf_file(str(path))
+        assert sum(reads) == min(len(xmp), limit + 1)
+        if excess:
+            assert result["xmp_summary"] is None
+            assert result["is_pdf_a"] is False
+        else:
+            assert result["xmp_summary"]["xmp_size_bytes"] == limit

@@ -160,6 +160,9 @@ class Settings(
     default_raw_retention_days: int = Field(90, ge=1, le=365)
     mounted_container_path: str = "/mounted-containers"  # large containers dropped here are processed
     cleanup_containers_after_processing: bool = True
+    # The two ways to submit a container: the mounted folder (off: no container monitor) and POST /containers (off: 404)
+    enable_mounted_containers: bool = True
+    enable_container_upload_api: bool = True
 
     @field_validator("mounted_container_path")
     @classmethod

@@ -9,6 +9,8 @@ import CssWorker from 'monaco-editor/esm/vs/language/css/css.worker?worker';
 import HtmlWorker from 'monaco-editor/esm/vs/language/html/html.worker?worker';
 import TypeScriptWorker from 'monaco-editor/esm/vs/language/typescript/ts.worker?worker';
 
+import { EDITOR_THEMES, SCROLLBAR_COLORS } from './editorTheme';
+
 self.MonacoEnvironment = {
   /**
    * @param {string} _moduleId
@@ -36,3 +38,7 @@ self.MonacoEnvironment = {
 };
 
 loader.config({ monaco });
+
+// The themes every editor uses (editorTheme.js): Monaco's own, with the page's scrollbar colours
+monaco.editor.defineTheme(EDITOR_THEMES.light, { base: 'vs', inherit: true, rules: [], colors: SCROLLBAR_COLORS.light });
+monaco.editor.defineTheme(EDITOR_THEMES.dark, { base: 'vs-dark', inherit: true, rules: [], colors: SCROLLBAR_COLORS.dark });

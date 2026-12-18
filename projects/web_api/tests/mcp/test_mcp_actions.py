@@ -447,8 +447,8 @@ def test_an_agents_action_runs_whatever_the_outside_switch_says(monkeypatch):
     uploaded to with it off; an outside client's only with it on; a tool this server doesn't know, never."""
     monkeypatch.setattr(actions, "_TOOLS", {"tag_file": object()})
     monkeypatch.setattr(actions, "_ENABLED", set())
-    assert actions._runs_now("tag_file", "summarizer")
-    assert not actions._runs_now("tag_file", None)
-    assert not actions._runs_now("no_such_tool", "summarizer")
+    assert actions.runs_here("tag_file", "summarizer")
+    assert not actions.runs_here("tag_file", None)
+    assert not actions.runs_here("no_such_tool", "summarizer")
     monkeypatch.setattr(actions, "_ENABLED", {"tag_file"})
-    assert actions._runs_now("tag_file", None)
+    assert actions.runs_here("tag_file", None)

@@ -13,8 +13,13 @@ import AgentBatchesPage from './AgentBatchesPage';
 
 vi.mock('@/utils/api', async (importOriginal) => ({ ...(await importOriginal()), apiJson: vi.fn() }));
 const PROJECT_ID = '7d1c1e0e-0000-4000-8000-000000000001';
+// What the user holds in the active project
+let permissions = new Set(['files:List', 'findings:List']);
 vi.mock('@/contexts/UserContext', () => ({
-  useUser: () => ({ projects: [{ id: PROJECT_ID, name: 'red-team' }] }),
+  useUser: () => ({
+    projects: [{ id: PROJECT_ID, name: 'red-team' }],
+    can: (/** @type {string[]} */ ...names) => names.every((name) => permissions.has(name)),
+  }),
 }));
 vi.mock('./batchModel.js', async (importOriginal) => ({ ...(await importOriginal()), POLL_MS: 20 }));
 
@@ -27,7 +32,7 @@ const batch = (overrides = {}) => ({
   id: BATCH_ID, agent_name: 'text-summarizer', started_by: 'alice', principal_user_id: 'u1', token_project_ids: null,
   project_id: PROJECT_ID, selection: { source: 'host1', rerun: false }, total: 10, status: 'running', stopped_reason: null,
   runs: { ...COUNTS, queued: 4, running: 1, succeeded: 4, failed: 1 }, created_at: '2026-12-08T10:00:00Z', failures: [],
-  ...overrides,
+  can_cancel: true, ...overrides,
 });
 const FAILURE = { run_id: RUN_ID, status: 'failed', error_kind: 'model', error: '<b>bad</b> output', object_id: 'obj-1', finding_id: null, finished_at: '2026-12-08T10:05:00Z' };
 
@@ -45,6 +50,7 @@ const renderAt = (url) => render(
 );
 
 beforeEach(() => {
+  permissions = new Set(['files:List', 'findings:List']);
   vi.mocked(apiJson).mockReset();
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
@@ -108,9 +114,30 @@ describe('the batch page', () => {
     renderAt(`/agent-batches/${BATCH_ID}`);
     const section = await screen.findByRole('region', { name: 'Failed runs' });
     assert.equal(within(section).getByRole('link', { name: 'run aaaaaaaa' }).getAttribute('href'), `/agent-runs/${RUN_ID}`);
+    assert.equal(within(section).getByRole('link', { name: 'file' }).getAttribute('href'), '/files/obj-1');
     // Markup in an error is text
     within(section).getByText('model error: <b>bad</b> output');
     assert.equal(section.querySelector('b'), null);
+  });
+
+  it('links a failure to its file or finding only for those who may open the lists', async () => {
+    const onFinding = { ...FAILURE, run_id: 'bbbbbbbb-2222-3333-4444-555555555555', object_id: null, finding_id: 42 };
+    vi.mocked(apiJson).mockResolvedValue(batch({ status: 'completed', runs: { ...COUNTS, failed: 2 }, failures: [FAILURE, onFinding] }));
+    permissions = new Set();
+    renderAt(`/agent-batches/${BATCH_ID}`);
+    const section = await screen.findByRole('region', { name: 'Failed runs' });
+    assert.equal(within(section).queryByRole('link', { name: 'file' }), null);
+    assert.equal(within(section).queryByRole('link', { name: /finding/ }), null);
+    within(section).getByText('finding #42');
+    // the runs stay linked: only runs the caller may see are listed
+    assert.equal(within(section).getAllByRole('link').length, 2);
+  });
+
+  it('offers no cancel to someone who may not cancel the batch', async () => {
+    vi.mocked(apiJson).mockResolvedValue(batch({ can_cancel: false }));
+    renderAt(`/agent-batches/${BATCH_ID}`);
+    await screen.findByText('text-summarizer batch');
+    assert.equal(screen.queryByRole('button', { name: 'Cancel batch' }), null);
   });
 
   it('notes that resuming the agent continues a stopped batch', async () => {

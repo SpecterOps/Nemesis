@@ -142,6 +142,92 @@ def test_may_cancel_needs_the_agents_run_permission_in_the_runs_project(permissi
     assert control.may_cancel(caller, project, permission) is allowed
 
 
+def _run_row(status: str = "queued", project_id: UUID | None = ALPHA, recorded: str | None = RUN.value) -> dict:
+    return {"status": status, "project_id": project_id, "definition_snapshot": {"run_permission": recorded}}
+
+
+def test_run_actions_offer_what_the_cancel_and_rerun_routes_allow():
+    summarizer = SEEDS["text-summarizer"]  # assistants:RunAnalysis, writes a transform
+    able = principal(RUN, ADD_TRANSFORM)
+    assert control.run_actions(_run_row(), summarizer, able) == {
+        "can_cancel": True,
+        "can_rerun": True,
+        "rerun_waits": None,
+    }
+    assert control.run_actions(_run_row("running"), summarizer, able)["can_cancel"] is True
+    # Ended: nothing to cancel, still re-runnable
+    assert control.run_actions(_run_row("failed"), summarizer, able) == {
+        "can_cancel": False,
+        "can_rerun": True,
+        "rerun_waits": None,
+    }
+    # Without what its writes need: cancelled, not re-run
+    assert control.run_actions(_run_row(), summarizer, principal(RUN)) == {
+        "can_cancel": True,
+        "can_rerun": False,
+        "rerun_waits": None,
+    }
+    # Seen with the other run permission: neither
+    assert control.run_actions(_run_row(), summarizer, principal(TRIAGE, ADD_TRANSFORM)) == {
+        "can_cancel": False,
+        "can_rerun": False,
+        "rerun_waits": None,
+    }
+    # The permissions held in another project than the run's
+    assert control.run_actions(_run_row(project_id=BETA), summarizer, able) == {
+        "can_cancel": False,
+        "can_rerun": False,
+        "rerun_waits": None,
+    }
+    assert control.run_actions(_run_row(project_id=None), summarizer, able) == {
+        "can_cancel": False,
+        "can_rerun": False,
+        "rerun_waits": None,
+    }
+
+
+@pytest.mark.parametrize("trigger_type", ["test", "chat"])
+def test_run_actions_offer_no_rerun_for_a_test_run_or_chat_turn(trigger_type):
+    """The rerun route refuses both (409): the page must not offer it, though a queued one can still be cancelled."""
+    summarizer = SEEDS["text-summarizer"]
+    row = {**_run_row(), "trigger_type": trigger_type}
+    assert control.run_actions(row, summarizer, principal(RUN, ADD_TRANSFORM)) == {
+        "can_cancel": True,
+        "can_rerun": False,
+        "rerun_waits": None,
+    }
+
+
+def test_run_actions_follow_the_agents_state_and_its_current_definition():
+    summarizer = SEEDS["text-summarizer"]
+    able = principal(RUN, ADD_TRANSFORM)
+    disabled = summarizer.model_copy(update={"enabled": False})
+    paused = summarizer.model_copy(update={"paused_reason": "budget spent"})
+    # Disabled or paused: not re-run, and why, for who may start it
+    assert control.run_actions(_run_row(), disabled, able) == {
+        "can_cancel": True,
+        "can_rerun": False,
+        "rerun_waits": f"{summarizer.display_name} is disabled",
+    }
+    assert control.run_actions(_run_row(), paused, able)["can_rerun"] is False
+    assert (
+        control.run_actions(_run_row(), paused, able)["rerun_waits"]
+        == f"{summarizer.display_name} is paused: budget spent"
+    )
+    # Who may not start it hears nothing of its state
+    assert control.run_actions(_run_row(), paused, principal(RUN))["rerun_waits"] is None
+    # The definition now needs another permission than the run recorded: the definition's counts
+    triage_now = summarizer.model_copy(update={"run_permission": TRIAGE.value})
+    assert control.run_actions(_run_row(), triage_now, able) == {
+        "can_cancel": False,
+        "can_rerun": False,
+        "rerun_waits": None,
+    }
+    # The agent gone (or no longer valid): cancelled with the recorded permission, never re-run
+    assert control.run_actions(_run_row(), None, able) == {"can_cancel": True, "can_rerun": False, "rerun_waits": None}
+    assert control.run_actions(_run_row(recorded="agents:Run"), None, able)["can_cancel"] is False
+
+
 # --- the project a run about no file or finding works in --------------------------------------------------------------
 
 

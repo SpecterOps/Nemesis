@@ -57,10 +57,7 @@ TABLES: dict[str, tuple[str, dict[str, Permission | tuple[Permission, ...] | Non
     "dpapi.system_credentials": ("project", {"select": P.CREDENTIALS_VIEW_DPAPI}),
     "dpapi.domain_backup_keys": ("project", {"select": P.CREDENTIALS_VIEW_DPAPI}),
     "public.file_tags": ("global", {"select": P.FILES_LIST, "insert": P.FILES_TAG}),
-    "public.yara_rules": (
-        "global",
-        {"select": (P.FILES_VIEW, P.YARA_MANAGE), "insert": P.YARA_MANAGE, "update": P.YARA_MANAGE},
-    ),
+    "public.yara_rules": ("project", {"select": P.YARA_VIEW, "insert": P.YARA_MANAGE, "update": P.YARA_MANAGE}),
     "public.projects": ("projects", {"select": None}),
     "public.symbol_stores": (
         "global",
@@ -205,7 +202,8 @@ def test_writes_cannot_name_another_user_or_move_a_row(name):
 
 
 def test_yara_compile_errors_are_read_only():
-    """File enrichment writes yara_rules.compile_error after it loads the rules; users read it, and can't set it."""
+    """File enrichment writes yara_rules.compile_error after it loads a project's rules; users read it, and can't
+    set it."""
     table = METADATA["public.yara_rules"]
     assert "compile_error" in table_columns("yara_rules")
     for entry in permissions_of(table, "select"):

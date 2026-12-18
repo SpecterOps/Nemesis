@@ -871,8 +871,10 @@ async def test_cancel_needs_sight_of_the_run_and_the_agents_run_permission(world
         text_run = await start(client, "by-text", text="hello")
     with as_caller(who(world.alice, "alice")) as client:
         assert client.post(f"/agent-runs/{in_b}/cancel").status_code == 404
+        assert client.get(f"/agent-runs/{in_a}").json()["can_cancel"] is True
         cancelled = client.post(f"/agent-runs/{in_a}/cancel")
         again = client.post(f"/agent-runs/{in_a}/cancel")
+        assert client.get(f"/agent-runs/{in_a}").json()["can_cancel"] is False  # it has ended
     assert cancelled.status_code == 200 and cancelled.json() == {
         "run_id": str(in_a),
         "status": "cancelled",
@@ -890,6 +892,7 @@ async def test_cancel_needs_sight_of_the_run_and_the_agents_run_permission(world
     # The agent now needs another permission than the run recorded: seen (by its record), not cancelled
     await world.conn.execute("UPDATE agent_definitions SET run_permission = %s WHERE name = 'by-text'", (TRIAGE.value,))
     with as_caller(who(world.alice, "alice", RUN, Permission.FILES_VIEW)) as client:
+        assert client.get(f"/agent-runs/{text_run}").json()["can_cancel"] is False
         refused = client.post(f"/agent-runs/{text_run}/cancel")
     assert refused.status_code == 403 and "Missing permission: assistants:RunTriage" in refused.json()["detail"]
     status = await world.conn.execute("SELECT status FROM agent_runs WHERE id = %s", (text_run,))
@@ -925,8 +928,11 @@ async def test_rerun_needs_sight_and_is_refused_up_front_like_a_start(world):
         assert client.post(f"/agent-runs/{in_b}/rerun").status_code == 404
     with as_caller(who(world.bob, "bob", active_project_id=PROJECT_B)) as client:
         assert client.post(f"/agent-runs/{in_a}/rerun").status_code == 404  # working in B
+    with as_caller(who(world.alice, "alice")) as client:
+        assert client.get(f"/agent-runs/{in_a}").json()["can_rerun"] is True
     lacking = who(world.alice, "alice", *(set(OPERATOR) - {Permission.FINDINGS_CREATE}))
     with as_caller(lacking) as client:
+        assert client.get(f"/agent-runs/{in_a}").json()["can_rerun"] is False
         refused = client.post(f"/agent-runs/{in_a}/rerun")
     assert refused.status_code == 403 and "findings:Create" in refused.json()["detail"]
     # findings:Create held in B is no use for a run in A
@@ -939,8 +945,12 @@ async def test_rerun_needs_sight_and_is_refused_up_front_like_a_start(world):
         },
     )
     with as_caller(elsewhere) as client:
+        assert client.get(f"/agent-runs/{in_a}").json()["can_rerun"] is False
         assert client.post(f"/agent-runs/{in_a}/rerun").status_code == 403
     await world.conn.execute("UPDATE agent_definitions SET enabled = FALSE WHERE name = 'credential-analyzer'")
     with as_caller(who(world.alice, "alice")) as client:
+        detail = client.get(f"/agent-runs/{in_a}").json()
+        assert detail["can_rerun"] is False  # while it is disabled, saying so
+        assert detail["rerun_waits"].endswith("is disabled")
         assert client.post(f"/agent-runs/{in_a}/rerun").status_code == 409
     assert await run_count(world.conn) == 2
