@@ -1,4 +1,4 @@
-"""task_io: reading a file's text (a storage failure is not "no text") and storing an agent's markdown transforms."""
+"""task_io: reading a file's text (a storage failure is not "no text")."""
 
 import asyncio
 import uuid
@@ -109,64 +109,3 @@ def test_a_database_failure_raises_and_is_transient(monkeypatch):
     with pytest.raises(task_io.TextUnavailable) as caught:
         read(_storage())
     assert limits.classify(caught.value).kind == limits.TRANSIENT
-
-
-def test_store_markdown_transform_without_a_module_name_adds_a_transform(fake_db):
-    object_id, transform_id = uuid.uuid4(), uuid.uuid4()
-    fake_db.row = (PROJECT_ID,)  # the file's project
-    storage = _storage(upload_id=transform_id)
-
-    result = asyncio.run(
-        task_io.store_markdown_transform(storage, "dsn", object_id, "text_summary", "# héllo", {"a": 1})
-    )
-
-    assert result == transform_id
-    storage.upload.assert_awaited_once_with("# héllo".encode(), project_id=PROJECT_ID)
-    (query, params) = fake_db.executed[-1]
-    assert "INSERT INTO transforms" in query
-    assert params[:3] == (object_id, "text_summary", transform_id)
-
-
-def test_store_markdown_transform_with_a_module_name_replaces_the_earlier_one(monkeypatch):
-    object_id, transform_id, old = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
-    replaced = MagicMock(return_value=[old])
-    deleted = AsyncMock()
-    monkeypatch.setattr(task_io, "_replace", replaced)
-    monkeypatch.setattr(task_io, "file_project_id", AsyncMock(return_value=PROJECT_ID))
-    monkeypatch.setattr(task_io, "delete_unused_transform_files_psycopg", deleted)
-    storage = _storage(upload_id=transform_id)
-
-    asyncio.run(
-        task_io.store_markdown_transform(storage, "dsn", object_id, "t", "x", {"m": 1}, module_name="agents:a:t")
-    )
-
-    (conninfo, oid, module_name, transform), _ = replaced.call_args
-    assert (conninfo, oid, module_name) == ("dsn", object_id, "agents:a:t")
-    assert (transform.type, transform.object_id, transform.metadata) == ("t", transform_id, {"m": 1})
-    assert deleted.await_args.args[1:] == (storage, [old], PROJECT_ID)
-    storage.upload.assert_awaited_once_with(b"x", project_id=PROJECT_ID)
-
-
-def test_store_markdown_transform_for_a_file_that_is_gone_stores_nothing(fake_db):
-    fake_db.row = None  # no such enriched file: no project to store under
-    storage = _storage()
-    with pytest.raises(LookupError):
-        asyncio.run(task_io.store_markdown_transform(storage, "dsn", uuid.uuid4(), "t", "x", {}))
-    storage.upload.assert_not_awaited()
-
-
-def test_store_markdown_transform_propagates_upload_failure(fake_db):
-    fake_db.row = (PROJECT_ID,)
-    storage = _storage()
-    storage.upload.side_effect = RuntimeError("s3 down")
-    with pytest.raises(RuntimeError, match="s3 down"):
-        asyncio.run(task_io.store_markdown_transform(storage, "dsn", uuid.uuid4(), "t", "x", {}))
-    assert not any("INSERT INTO transforms" in query for query, _ in fake_db.executed)
-
-
-@pytest.mark.parametrize(
-    ("args", "name"),
-    [(("text-summarizer", "text_summary"), "agents:text-summarizer:text_summary"), (("t", "x", "de"), "agents:t:x:de")],
-)
-def test_transform_module_name(args, name):
-    assert task_io.transform_module_name(*args) == name

@@ -141,11 +141,11 @@ def test_a_caller_without_findings_create_does_not_see_it_and_cannot_call_it(flo
     assert flow.store.rows == {} and flow.stored == []
 
 
-def test_absent_with_write_tools_off():
+def test_for_agent_runs_only_with_write_tools_off():
     _app, server = build_app(write_tools=False)
-    assert "create_finding" not in server.tools and "create_finding" in server.skipped_write_tools
+    assert "create_finding" in server.tools and "create_finding" in server.agent_only_tools
     _app, server = build_app(write_tools=True)
-    assert "create_finding" in server.tools
+    assert "create_finding" in server.tools and "create_finding" not in server.agent_only_tools
 
 
 # --- the flow -------------------------------------------------------------------------------------------------------

@@ -15,12 +15,18 @@ Writes go through two decision points, in this order:
   (refuse it). A policy can hold back a write the caller may make; it never allows one the caller may not.
 
 A caller sees a write tool when it may call it and its policy is not `deny` (visible_tools).
+
+Agent runs (a Caller with agent_run_id, caller.py) are narrowed further by their agent's definition, as
+common.agent_policy reads it (the same code the agents service checks definitions with): a tool outside the agent's
+allowlist is neither listed nor callable, whatever the run's principal holds (allowlisted, may_use), and a write's
+policy is the definition's for that tool after the untrusted-read rule, never more than the run's principal may do.
 """
 
 from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 
+from common.agent_policy import WritePolicy
 from common.auth.permissions import Permission
 from common.auth.principal import Principal
 from web_api.mcp.caller import Caller
@@ -42,7 +48,8 @@ class Policy(StrEnum):
 @dataclass(frozen=True)
 class ToolPolicy:
     """What calling a tool takes: every permission in PERMISSIONS (none: any signed-in caller). WITH_WRITES: the tool
-    exists only while write tools are enabled (MCP_ENABLE_WRITE_TOOLS), like the write tools themselves (get_action)."""
+    goes with the write tools (get_action): like them, it is open to outside clients only while write tools are enabled
+    (MCP_ENABLE_WRITE_TOOLS), and to agent runs always (server.NemesisMcp.open_to)."""
 
     kind: ToolKind
     permissions: frozenset[Permission]
@@ -88,6 +95,9 @@ TOOLS: dict[str, ToolPolicy] = {
     "run_enrichment": _write(Permission.FILES_RUN_ENRICHMENT),  # as POST /enrichments/{enrichment_name}
     "submit_dpapi_credential": _write(Permission.CREDENTIALS_SUBMIT_DPAPI),  # as POST /dpapi/credentials
     "start_decompile": _write(Permission.FILES_RUN_ENRICHMENT),  # as POST /decompile
+    # Registered while the LLM services are configured (NEMESIS_LLM). The agents service also checks the target
+    # agent's own run_permission (and what its writes need) in the run's project, as for POST /agents/{name}/runs
+    "run_agent": _write(Permission.ASSISTANTS_RUN_ANALYSIS),
 }
 
 # What an outside client's write does under MCP_EXTERNAL_WRITE_POLICY=default, per tool. The rule for a new write
@@ -117,6 +127,27 @@ def may_call(principal: Principal | None, name: str) -> bool:
     refused is resolve's answer, asked after this one.)"""
     policy = TOOLS.get(name)
     return principal is not None and policy is not None and policy.allows(principal)
+
+
+def _is_agent(caller: Caller) -> bool:
+    """Whether CALLER is (or claims to be) an agent: what the agent's definition allows applies to it."""
+    return caller.is_agent_run or caller.agent_name is not None or caller.agent_policy is not None
+
+
+def allowlisted(caller: Caller | None, name: str) -> bool:
+    """Whether CALLER's agent definition lets it use the tool NAME: always for an outside client; for an agent run,
+    only a tool in its allowlist (Caller.agent_policy), and nothing for one without a policy or a run."""
+    if caller is None:
+        return False
+    if not _is_agent(caller):
+        return True
+    return caller.is_agent_run and caller.agent_policy is not None and caller.agent_policy.allows(name)
+
+
+def may_use(caller: Caller | None, name: str) -> bool:
+    """Whether CALLER may call the tool NAME: its principal may (may_call) and, for an agent run, the tool is in the
+    agent's allowlist. A call that fails this is refused as an unknown tool would be (server.py)."""
+    return caller is not None and may_call(caller.principal, name) and allowlisted(caller, name)
 
 
 def _external_write_policy() -> str:
@@ -153,17 +184,21 @@ def resolve(caller: Caller | None, tool: str, *, floor: Policy | None = None) ->
     - Outside clients (a user or service account with its own token): MCP_EXTERNAL_WRITE_POLICY. `default` takes the
       tool's EXTERNAL_DEFAULTS entry made stricter by FLOOR, `approve` queues every write, `auto` runs every write at
       once.
-    - Agent runs: DENY. No agent calls this server yet; their policy will come from the agent's definition (its
-      allowlist, and `approve` at most after reading file content unless the definition says otherwise), resolved
-      here behind the same function.
+    - Agent runs: the effective write policy of the agent's definition for TOOL (Caller.agent_policy:
+      common.agent_policy, so `approve` instead of `auto` after reading file content, except for the additive writes,
+      unless the definition sets allow_auto_after_untrusted_read), made stricter by FLOOR: a tag_file call that
+      removes tags waits for a person even for an agent with tag_file `auto`. A tool outside the allowlist, or a run
+      without a policy, is DENY. MCP_EXTERNAL_WRITE_POLICY does not apply to agents.
     """
     if caller is None:
         return Policy.DENY
     entry = TOOLS.get(tool)
     if entry is None or entry.kind is not ToolKind.WRITE or not entry.allows(caller.principal):
         return Policy.DENY
-    if caller.is_agent_run or caller.agent_name is not None:
-        return Policy.DENY
+    if _is_agent(caller):
+        if not allowlisted(caller, tool) or caller.agent_policy is None:
+            return Policy.DENY
+        return stricter(_from_agent(caller.agent_policy.write_policy_for(tool)), floor)
     default = EXTERNAL_DEFAULTS.get(tool)
     if default is None:
         return Policy.DENY
@@ -177,10 +212,15 @@ def resolve(caller: Caller | None, tool: str, *, floor: Policy | None = None) ->
     return Policy.DENY
 
 
+def _from_agent(policy: WritePolicy) -> Policy:
+    """An agent definition's write policy as this module's (the same three values)."""
+    return Policy(policy.value)
+
+
 def visible(caller: Caller | None, name: str) -> bool:
-    """Whether CALLER sees the tool NAME in its tool list: it may call it and, for a write tool, its policy for it is
-    not DENY."""
-    if caller is None or not may_call(caller.principal, name):
+    """Whether CALLER sees the tool NAME in its tool list: it may call it (may_use: for an agent run, it is in the
+    allowlist too) and, for a write tool, its policy for it is not DENY."""
+    if caller is None or not may_use(caller, name):
         return False
     return TOOLS[name].kind is not ToolKind.WRITE or resolve(caller, name) is not Policy.DENY
 

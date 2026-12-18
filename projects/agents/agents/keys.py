@@ -2,9 +2,9 @@
 
 - **per_agent:** with a key that may manage keys (LITELLM_ADMIN_KEY, the local LiteLLM's master key), each agent has
   its own LiteLLM key carrying the agent's budget (`max_budget` per `budget_duration`), so LiteLLM refuses an agent
-  that spent its budget. The key is kept in the Dapr state store, one entry per agent, like today's single token
-  (litellm_startup.py); it is created when missing or no longer known to LiteLLM, and updated when the budget
-  changes. Spend is read per key from LiteLLM.
+  that spent its budget. The key is kept in the table agent_litellm_keys (PostgresKeyStore), one row per agent, like
+  the single token (litellm_startup.py); it is created when missing or no longer known to LiteLLM, and updated when
+  the budget changes. Spend is read per key from LiteLLM.
 - **single:** one key for every agent (LITELLM_API_KEY, or the token the runtime provisions as today). LiteLLM can't
   tell the agents apart, so the runtime enforces each agent's budget from its spend ledger (`agent_spend`): the
   worker pauses a spent agent and its claim skips it (worker.Worker(enforce_budget=True)).
@@ -14,7 +14,8 @@ AGENT_LITELLM_KEY_MODE picks one; `auto` (the default) is per_agent when LITELLM
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Protocol
@@ -25,12 +26,11 @@ from agents.definitions import AgentDefinition, duration_seconds, effective_budg
 from agents.errors import TransientError
 from agents.litellm_startup import litellm_auth_headers
 from agents.settings import LlmSettings, RuntimeSettings
-from dapr.aio.clients import DaprClient
 from psycopg import AsyncConnection
 
 logger = structlog.get_logger(module=__name__)
 
-STATE_KEY_PREFIX = "litellm_agent_key:"  # + the agent's name: its key in the Dapr state store
+STATE_KEY_PREFIX = "litellm_agent_key:"  # + the agent's name: its row in agent_litellm_keys
 KEY_ALIAS_PREFIX = "nemesis-agent-"  # + the agent's name: the key's alias in LiteLLM
 HTTP_TIMEOUT = 10.0
 
@@ -50,27 +50,40 @@ def key_mode(runtime: RuntimeSettings, llm: LlmSettings) -> KeyMode:
 
 
 class KeyStore(Protocol):
-    """Where per-agent keys are kept between starts (the Dapr state store in the service)."""
+    """Where the LiteLLM keys are kept between starts (the table agent_litellm_keys in the service)."""
 
     async def get(self, key: str) -> str | None: ...
 
     async def save(self, key: str, value: str) -> None: ...
 
 
-class DaprKeyStore:
-    """The Dapr state store STORE_NAME (DAPR_STATE_STORE), as litellm_startup keeps today's single token."""
+class PostgresKeyStore:
+    """The table agent_litellm_keys, as nemesis_agents (infra/postgres/01-schema.sql): its own table, which no other
+    role but the owner reads. CONNINFO gives the connection string when first needed (database.agents_connection_str,
+    read from the Dapr secret store)."""
 
-    def __init__(self, store_name: str):
-        self.store_name = store_name
+    def __init__(self, conninfo: Callable[[], str]):
+        self.conninfo = conninfo
+
+    @asynccontextmanager
+    async def _connect(self) -> AsyncGenerator[AsyncConnection]:
+        conninfo = await asyncio.to_thread(self.conninfo)  # the first call reads the Dapr secret store (blocking)
+        async with await AsyncConnection.connect(conninfo, autocommit=True) as conn:
+            yield conn
 
     async def get(self, key: str) -> str | None:
-        async with DaprClient() as client:
-            result = await client.get_state(self.store_name, key)
-        return result.data.decode("utf-8") if result.data else None
+        async with self._connect() as conn:
+            cur = await conn.execute("SELECT value FROM agent_litellm_keys WHERE name = %s", (key,))
+            row = await cur.fetchone()
+        return row[0] if row else None
 
     async def save(self, key: str, value: str) -> None:
-        async with DaprClient() as client:
-            await client.save_state(self.store_name, key, value)
+        async with self._connect() as conn:
+            await conn.execute(
+                "INSERT INTO agent_litellm_keys (name, value) VALUES (%s, %s) "
+                "ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value, updated_at = CURRENT_TIMESTAMP",
+                (key, value),
+            )
 
 
 class LiteLLMKeyError(RuntimeError):
@@ -123,6 +136,7 @@ class AgentKeys:
         self.single_key = runtime.litellm_api_key or single_key
         self._provision = provision
         self._provision_lock = asyncio.Lock()
+        self._agent_locks: dict[str, asyncio.Lock] = {}  # per-agent mode: one provisioning at a time per agent
         self._http = http or (lambda: httpx.AsyncClient(timeout=HTTP_TIMEOUT))
         if mode is KeyMode.PER_AGENT and (not llm.litellm_admin_key or store is None):
             raise ValueError("Per-agent LiteLLM keys need LITELLM_ADMIN_KEY and a key store")
@@ -157,19 +171,51 @@ class AgentKeys:
             return self.single_key
         assert self.store is not None
         budget = effective_budget(defn, self.runtime)
-        stored = StoredKey.loads(await self.store.get(STATE_KEY_PREFIX + defn.name) or "")
-        if stored is not None and await self._known(stored.key):
-            if (stored.max_budget, stored.budget_duration) != (budget.max_budget, budget.budget_duration):
-                await self._update(stored.key, budget.max_budget, budget.budget_duration)
-                stored = StoredKey(stored.key, budget.max_budget, budget.budget_duration)
-                await self.store.save(STATE_KEY_PREFIX + defn.name, stored.dumps())
-            return stored.key
-        key = await self._generate(defn.name, budget.max_budget, budget.budget_duration)
-        await self.store.save(
-            STATE_KEY_PREFIX + defn.name, StoredKey(key, budget.max_budget, budget.budget_duration).dumps()
-        )
-        logger.info("Created a LiteLLM key for an agent", agent=defn.name, max_budget=budget.max_budget)
-        return key
+        # Fast path, lock-free: a stored key LiteLLM knows, at the current budget
+        stored = await self._stored(defn.name)
+        if stored is not None and (stored.max_budget, stored.budget_duration) == (
+            budget.max_budget,
+            budget.budget_duration,
+        ):
+            if await self._known(stored.key):
+                return stored.key
+        # Creating or updating: one at a time per agent, or two runs starting together both generate, and LiteLLM
+        # refuses the second (a duplicate alias)
+        async with self._agent_locks.setdefault(defn.name, asyncio.Lock()):
+            stored = await self._stored(defn.name)  # a run ahead of us may have saved it
+            key = await self._reuse(defn, stored)
+            if key is not None:
+                return key
+            try:
+                key = await self._generate(defn.name, budget.max_budget, budget.budget_duration)
+            except LiteLLMKeyError:
+                # Another agents process may have generated the key first (LiteLLM refuses a duplicate alias): use
+                # the one it saved, if LiteLLM knows it
+                key = await self._reuse(defn, await self._stored(defn.name))
+                if key is None:
+                    raise
+                return key
+            await self.store.save(
+                STATE_KEY_PREFIX + defn.name, StoredKey(key, budget.max_budget, budget.budget_duration).dumps()
+            )
+            logger.info("Created a LiteLLM key for an agent", agent=defn.name, max_budget=budget.max_budget)
+            return key
+
+    async def _stored(self, agent: str) -> StoredKey | None:
+        assert self.store is not None
+        return StoredKey.loads(await self.store.get(STATE_KEY_PREFIX + agent) or "")
+
+    async def _reuse(self, defn: AgentDefinition, stored: StoredKey | None) -> str | None:
+        """STORED's key when LiteLLM knows it, brought to DEFN's current budget; None when there is none to use."""
+        assert self.store is not None
+        if stored is None or not await self._known(stored.key):
+            return None
+        budget = effective_budget(defn, self.runtime)
+        if (stored.max_budget, stored.budget_duration) != (budget.max_budget, budget.budget_duration):
+            await self._update(stored.key, budget.max_budget, budget.budget_duration)
+            stored = StoredKey(stored.key, budget.max_budget, budget.budget_duration)
+            await self.store.save(STATE_KEY_PREFIX + defn.name, stored.dumps())
+        return stored.key
 
     async def _known(self, key: str) -> bool:
         response = await self._call("GET", "/key/info", params={"key": key})

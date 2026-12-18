@@ -1,6 +1,6 @@
 """The Nemesis MCP server, served by web_api at /mcp (public URL /api/mcp; docs/mcp.md).
 
-    nemesis_mcp = NemesisMcp(nemesis_url=..., resolve=authenticator.resolve)
+    nemesis_mcp = NemesisMcp(nemesis_url=..., resolve=mcp_authenticator.resolve)
     app.router.routes.append(nemesis_mcp.route())
     async with nemesis_mcp.run():      # in the app's lifespan, once per NemesisMcp
         ...
@@ -11,13 +11,16 @@
   permissions.
 - Every request is authenticated by McpAuth (caller.py) before the SDK sees it.
 - Every tool is registered through NemesisMcp.add_tool, which takes its permissions from policy.TOOLS, turns off
-  output schemas, and refuses a call the caller may not make. The tools/list middleware leaves out the tools a
+  output schemas, and refuses a call the caller may not make (policy.may_use: the permission, and for an agent run
+  its definition's allowlist; resources and prompts follow the same allowlist). The tools/list middleware leaves out the tools a
   caller may not call, and refuses calls to them (the SDK marks its middleware API provisional, hence the exact
   `mcp` pin and the tests).
 - Write tools are registered through NemesisMcp.add_write_tool only, from an actions.WriteTool: every call goes
   through the action flow (actions.submit: validation as the caller, the policy, the action record, then run, queue
-  or refuse). Each has its own annotations, and its description ends with WRITE_NOTE. They, and get_action, exist
-  only while MCP_ENABLE_WRITE_TOOLS is on. A write tool whose policy for the caller is `deny` is not listed.
+  or refuse). Each has its own annotations, and its description ends with WRITE_NOTE. They, and get_action, are
+  always registered; MCP_ENABLE_WRITE_TOOLS governs outside clients only: while it is off they are hidden from an
+  outside client's tools/list and refused as unknown (NemesisMcp.open_to), while agent runs get the ones their
+  definition allows. A write tool whose policy for the caller is `deny` is not listed.
 - Every tool call is logged once, by the wrapper add_tool puts around the tool (log_call): who (user id, credential
   kind, project id), which tool, the arguments by name and size (never their values as text), the outcome, row
   count, response size and duration, never the result text; for a write also the policy it met and its action id.
@@ -41,6 +44,7 @@ from urllib.parse import urlsplit
 
 from common.auth.deps import caller
 from common.auth.principal import Principal
+from common.auth.tokens import TokenKind
 from common.logger import get_logger
 from pydantic import ValidationError
 from starlette.requests import Request
@@ -48,7 +52,16 @@ from starlette.routing import Route
 from web_api.mcp import actions
 from web_api.mcp.caller import Caller, McpAuth, current_caller
 from web_api.mcp.formatting import track_call
-from web_api.mcp.policy import EXTERNAL_DEFAULTS, ToolKind, ToolPolicy, may_call, policy_for, visible_tools
+from web_api.mcp.policy import (
+    EXTERNAL_DEFAULTS,
+    ToolKind,
+    ToolPolicy,
+    allowlisted,
+    may_call,
+    may_use,
+    policy_for,
+    visible_tools,
+)
 
 from mcp.server.context import CallNext, HandlerResult, ServerRequestContext
 from mcp.server.mcpserver import Context, MCPServer
@@ -120,6 +133,18 @@ def _caller() -> Caller | None:
         return current_caller()
     except LookupError:
         return None
+
+
+def _calling() -> Caller | None:
+    """Who is calling a tool: the request's Caller (McpAuth binds it); without one, the bound principal as an outside
+    client, except a delegated token's (only an agent run's Caller, which names its policy, may use one)."""
+    found = _caller()
+    if found is not None:
+        return found
+    principal = _principal()
+    if principal is None or principal.credential is TokenKind.DELEGATED:
+        return None
+    return Caller(principal=principal)
 
 
 def _unknown_tool(name: str) -> CallToolResult:
@@ -214,6 +239,8 @@ def _one_shape(schema: dict[str, Any]) -> str:
         return what
     if kind == "boolean":
         return "true or false"
+    if kind == "object":
+        return "a JSON object"
     if kind == "string":
         if schema.get("format") == "date-time":
             return "an ISO 8601 date and time (e.g. 2026-01-31T12:00:00Z)"
@@ -350,11 +377,12 @@ class NemesisMcp:
         self.resources: dict[str, str] = {}
         # prompt name -> the tools a caller must be able to call to get it (prompts.py); listed and served per caller
         self.prompts: dict[str, tuple[str, ...]] = {}
-        # MCP_ENABLE_WRITE_TOOLS, read once here: while off, no write tool (and no get_action) is registered
+        # MCP_ENABLE_WRITE_TOOLS, read once here: while off, the write tools (and get_action) are registered for agent
+        # runs only (agent_only_tools): outside clients neither see nor call them
         self.enable_write_tools = enable_write_tools
         # tool name -> argument names never logged as they are (a write tool's secret arguments)
         self.secret_arguments: dict[str, frozenset[str]] = {}
-        self.skipped_write_tools: list[str] = []
+        self.agent_only_tools: list[str] = []
         self.security = transport_security(nemesis_url)
         self.mcp: MCPServer = MCPServer(SERVER_NAME, instructions=INSTRUCTIONS, middleware=[self._gate])
         # Called only to create mcp.session_manager; the Starlette app it returns is not used (route() serves it)
@@ -381,9 +409,9 @@ class NemesisMcp:
         - No output schema (structured_output=False): tools return compact text, and a schema would only add to
           every definition and result.
         - Annotations: read tools get readOnlyHint (and idempotent, closed-world); a write tool must pass its own.
-        - A write tool is skipped (not registered, one warning at startup) unless write tools are enabled
-          (MCP_ENABLE_WRITE_TOOLS), so a deployment with the switch off simply has none; so is a read tool that
-          exists only with them (ToolPolicy.with_writes: get_action).
+        - A write tool, and a read tool that goes with them (ToolPolicy.with_writes: get_action), is for agent runs
+          only (agent_only_tools: outside clients don't see or call it) unless write tools are enabled for outside
+          clients (MCP_ENABLE_WRITE_TOOLS). Agent runs follow their definitions either way.
         - Every call is logged once (log_call), whatever the tool.
         - FN must be async (blocking work goes to asyncio.to_thread). The call is refused, as for an unknown tool,
           when the caller may not use it; the tools/list middleware already refuses it, this holds without it.
@@ -411,15 +439,16 @@ class NemesisMcp:
             raise ValueError(f"Write tool {tool_name!r} needs its own annotations, with readOnlyHint false")
 
         if (policy.kind is ToolKind.WRITE or policy.with_writes) and not self.enable_write_tools:
-            self.skipped_write_tools.append(tool_name)
-            logger.warning("MCP tool not registered: it exists only with MCP_ENABLE_WRITE_TOOLS on", tool=tool_name)
-            return
+            self.agent_only_tools.append(tool_name)
+            logger.info(
+                "MCP tool for agent runs only: outside clients get it with MCP_ENABLE_WRITE_TOOLS on", tool=tool_name
+            )
         secrets = _write.secret_arguments if _write is not None else frozenset()
 
         @functools.wraps(fn)
         async def guarded(*args: Any, **kwargs: Any) -> str:
             started = time.perf_counter()
-            if not may_call(_principal(), tool_name):
+            if not self.offers(_calling(), tool_name):
                 log_call(tool_name, kwargs, "refused", started, None, None)
                 raise ToolError(f"Unknown tool: {tool_name}")
             outcome, text = "error", None
@@ -456,8 +485,7 @@ class NemesisMcp:
         come from write_annotations (destructive, idempotent and open-world all stated).
 
         Refused: a tool without a write entry in policy.TOOLS or without an external default in
-        policy.EXTERNAL_DEFAULTS. Known to actions.py either way (so its stored secrets are masked and cleared);
-        registered here only while write tools are enabled."""
+        policy.EXTERNAL_DEFAULTS. Always registered (for outside clients only while write tools are enabled)."""
         try:
             entry = policy_for(tool.name)
         except KeyError:
@@ -501,7 +529,9 @@ class NemesisMcp:
             name = params.get("name")
             if not isinstance(name, str):
                 return await call_next(ctx)
-            if not may_call(_principal(), name):
+            # A tool the caller may not use (no permission, or outside an agent run's allowlist) is answered as one
+            # that doesn't exist
+            if not self.offers(_calling(), name):
                 return _unknown_tool(name)
             arguments = params.get("arguments") or {}
             expected = self.arguments.get(name)
@@ -518,13 +548,13 @@ class NemesisMcp:
             return await self._gate_prompts(ctx, call_next)
         if ctx.method == "resources/read":
             uri = str((ctx.params or {}).get("uri", ""))
-            if uri not in self.visible_resources(_principal()):
+            if uri not in self.visible_resources(_principal(), _caller()):
                 # The same answer for a resource that doesn't exist and one the caller may not read
                 raise MCPError(code=INVALID_PARAMS, message="Unknown resource")
             return await call_next(ctx)
         if ctx.method == "resources/list":
             result = await call_next(ctx)
-            shown = self.visible_resources(_principal())
+            shown = self.visible_resources(_principal(), _caller())
             if isinstance(result, dict):
                 result["resources"] = [r for r in result.get("resources", []) if r.get("uri") in shown]
             elif isinstance(result, ListResourcesResult):
@@ -535,7 +565,8 @@ class NemesisMcp:
         if ctx.method != "tools/list":
             return await call_next(ctx)
         result = await call_next(ctx)
-        visible = visible_tools(_caller(), self.tools)
+        who = _caller()
+        visible = {name for name in visible_tools(who, self.tools) if self.open_to(who, name)}
         if isinstance(result, dict):
             result["tools"] = [_without_titles(tool) for tool in result.get("tools", []) if tool.get("name") in visible]
         elif isinstance(result, ListToolsResult):
@@ -551,7 +582,12 @@ class NemesisMcp:
         """prompts/list shows only the prompts the caller may get, prompts/get refuses the others (prompts.visible)."""
         from web_api.mcp.prompts import visible  # noqa: PLC0415
 
-        shown = {name for name, needs in self.prompts.items() if visible(_principal(), needs)}
+        who = _caller()
+        shown = {
+            name
+            for name, needs in self.prompts.items()
+            if visible(_principal(), needs) and all(allowlisted(who, tool) for tool in needs)
+        }
         if ctx.method == "prompts/get":
             if (ctx.params or {}).get("name") not in shown:
                 # The same answer for a prompt that doesn't exist and one the caller may not get
@@ -566,13 +602,28 @@ class NemesisMcp:
             return ListPromptsResult(prompts=[])
         return result
 
-    def visible_resources(self, principal: Principal | None) -> set[str]:
+    def open_to(self, who: Caller | None, name: str) -> bool:
+        """Whether the tool NAME is open to WHO as far as MCP_ENABLE_WRITE_TOOLS goes: always for an agent run (its
+        definition decides) and for a tool that is not for agent runs only; for an outside client, a write tool (or
+        get_action) only while write tools are enabled. Not whether WHO may use it (may_use)."""
+        if name not in self.agent_only_tools:
+            return True
+        return who is not None and who.is_agent_run
+
+    def offers(self, who: Caller | None, name: str) -> bool:
+        """Whether WHO may call the tool NAME here: may_use (its permission; for an agent run, its allowlist), and the
+        tool is open to it (open_to)."""
+        return may_use(who, name) and self.open_to(who, name)
+
+    def visible_resources(self, principal: Principal | None, who: Caller | None = None) -> set[str]:
         """The resource URIs PRINCIPAL may list and read: the reference topics, for a caller who may call
-        get_reference (the resources serve the same text), and of those the ones it may read (the topic's own
-        check, reference.TOPICS)."""
+        get_reference (the resources serve the same text; for an agent run WHO, get_reference must be in its
+        allowlist too), and of those the ones it may read (the topic's own check, reference.TOPICS)."""
         from web_api.mcp.reference import TOPICS  # noqa: PLC0415
 
         if principal is None or not may_call(principal, "get_reference"):
+            return set()
+        if who is not None and not allowlisted(who, "get_reference"):
             return set()
         return {uri for uri, topic in self.resources.items() if TOPICS[topic].available(principal)}
 
@@ -588,12 +639,18 @@ class NemesisMcp:
 
 
 def create_mcp(
-    nemesis_url: str, resolve: Callable[[Request], Principal], *, enable_write_tools: bool | None = None
+    nemesis_url: str,
+    resolve: Callable[[Request], Principal],
+    *,
+    enable_write_tools: bool | None = None,
 ) -> NemesisMcp:
-    """A new server with every tool registered (get_action and the write tools only while MCP_ENABLE_WRITE_TOOLS is
-    on, or ENABLE_WRITE_TOOLS when given: tests)."""
-    from web_api.mcp import prompts, resources
+    """A new server with every tool registered (get_action and the write tools for outside clients only while
+    MCP_ENABLE_WRITE_TOOLS is on, or ENABLE_WRITE_TOOLS when given: tests; for agent runs always). run_agent (and the
+    `agents` reference topic) only while the LLM services are configured (NEMESIS_LLM, read by
+    reference.llm_configured, the topic's own test), whatever the agents service's health."""
+    from web_api.mcp import prompts, reference, resources
     from web_api.mcp.tools import (
+        agents,  # run_agent
         annotate,  # triage_finding, tag_file
         content,
         create_finding,
@@ -624,6 +681,8 @@ def create_mcp(
     enrichment.register(server)  # run_enrichment
     dpapi.register(server)  # submit_dpapi_credential
     decompile.register(server)  # start_decompile
+    if reference.llm_configured():
+        agents.register(server)  # run_agent
     resources.register(server)
     prompts.register(server)
     return server

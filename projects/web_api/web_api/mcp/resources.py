@@ -1,4 +1,5 @@
-"""The reference topics as MCP resources: `nemesis://<topic>` for every topic in reference.TOPICS.
+"""The reference topics as MCP resources: `nemesis://<topic>` for every topic in reference.TOPICS this deployment has
+(the agents topic only while the LLM services are configured).
 
 Generated from the same registry as the get_reference tool, so the two never differ. The resource list and each read
 are filtered per caller by NemesisMcp (server.py) with the topic's own check (`Topic.available`), and the read renders
@@ -33,8 +34,8 @@ def _reader(topic: str):
 
 
 def register(server: NemesisMcp) -> None:
-    """Publish every reference topic as a resource of SERVER."""
-    for name, topic in reference.TOPICS.items():
+    """Publish every reference topic this deployment has (reference.configured_topics) as a resource of SERVER."""
+    for name, topic in reference.configured_topics().items():
         uri = topic_uri(name)
         server.mcp.add_resource(
             FunctionResource(uri=uri, name=name, description=topic.summary, mime_type="text/plain", fn=_reader(name))

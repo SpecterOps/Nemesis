@@ -8,9 +8,13 @@ Each pass:
 3. the claim fills this worker's free slots, in one statement (after an advisory lock that makes concurrent claims
    from several replicas take turns, so the concurrency counts they read are current). It matches queued runs whose
    `next_attempt_at` has passed and that have attempts left, of enabled, unpaused agents under their
-   `max_concurrent_runs` (and, in single-key mode, their budget), within AGENTS_MAX_CONCURRENT_RUNS across every
+   `max_concurrent_runs` (and, in single-key mode, their budget) and whose approval queue is below
+   MCP_MAX_PENDING_ACTIONS (agents.waiting_action_counts(): an agent at the cap keeps its runs queued, not failed, and
+   gets them claimed once decisions or expiry bring the queue under it), within AGENTS_MAX_CONCURRENT_RUNS across every
    replica, by priority then age, FOR UPDATE SKIP LOCKED; and sets them running, spends an attempt, and takes the
-   lease. Nothing is claimed while the global pause is on: the AGENTS_PAUSED setting, or the switch every replica
+   lease. A test run (an editor's draft, trigger_type `test`) is not held by the stored definition of its name
+   (enabled, paused, max_concurrent_runs): only by the global pause, the global cap and, in single-key mode, the
+   ledger spend under its name against the draft's budget, nor by the approval queue (below). Nothing is claimed while the global pause is on: the AGENTS_PAUSED setting, or the switch every replica
    shares (agent_global_pause, read in the claim's own statement).
 
 Each claimed run is an asyncio task calling the injected `execute(run)` (the runner, step 3b), which returns a
@@ -33,7 +37,7 @@ from uuid import UUID
 
 import psycopg
 import structlog
-from agents import limits, runs, wakeup
+from agents import limits, metrics, runs, wakeup
 from agents.definitions import AgentDefinition
 from agents.settings import RuntimeSettings
 from psycopg import AsyncConnection
@@ -54,16 +58,25 @@ _BUDGET_INTERVAL: LiteralString = """make_interval(secs =>
     * CASE right(COALESCE(d.budget ->> 'budget_duration', %(default_duration)s), 1)
         WHEN 's' THEN 1 WHEN 'm' THEN 60 WHEN 'h' THEN 3600 ELSE 86400 END)"""
 
+# The same for a test run `q`'s draft (its snapshot's budget)
+_TEST_BUDGET_INTERVAL: LiteralString = _BUDGET_INTERVAL.replace("d.budget", "q.definition_snapshot -> 'budget'")
+
 _CLAIM: LiteralString = (
     """
     WITH running AS (
         SELECT agent_name, count(*) AS n FROM agent_runs WHERE status = 'running' GROUP BY agent_name
+    ),
+    -- Agents whose approval queue is at web-api's cap (MCP_MAX_PENDING_ACTIONS): their queued runs wait. One grouped
+    -- count through a SECURITY DEFINER function (nemesis_agents reads no column of mcp_actions but two)
+    held AS MATERIALIZED (
+        SELECT agent_name FROM agents.waiting_action_counts() WHERE waiting >= %(pending_cap)s
     ),
     eligible AS (
         SELECT d.name,
                COALESCE((d.limits ->> 'max_concurrent_runs')::int, %(default_concurrency)s) - COALESCE(r.n, 0) AS free
         FROM agent_definitions d LEFT JOIN running r ON r.agent_name = d.name
         WHERE d.enabled AND d.paused_reason IS NULL
+          AND d.name NOT IN (SELECT agent_name FROM held)
           AND NOT EXISTS (SELECT 1 FROM agent_global_pause g WHERE g.paused)
           AND (NOT %(enforce_budget)s OR COALESCE((
                 SELECT sum(s.cost) FROM agent_spend s
@@ -77,7 +90,21 @@ _CLAIM: LiteralString = (
                row_number() OVER (PARTITION BY q.agent_name ORDER BY q.priority, q.created_at, q.id) AS rn
         FROM agent_runs q JOIN eligible e ON e.name = q.agent_name
         WHERE q.status = 'queued' AND q.next_attempt_at <= CURRENT_TIMESTAMP AND q.attempt < q.max_attempts
-          AND e.free > 0
+          AND e.free > 0 AND q.trigger_type <> 'test'
+        UNION ALL
+        -- A test run (an editor's draft, which may have no stored definition): not held by the stored definition of
+        -- its name (disabled, paused, its concurrency); by the global pause, the global cap and its budget
+        SELECT q.id, q.priority, q.created_at, 1, 1
+        FROM agent_runs q
+        WHERE q.trigger_type = 'test' AND q.status = 'queued' AND q.next_attempt_at <= CURRENT_TIMESTAMP
+          AND q.attempt < q.max_attempts
+          AND NOT EXISTS (SELECT 1 FROM agent_global_pause g WHERE g.paused)
+          AND (NOT %(enforce_budget)s OR COALESCE((
+                SELECT sum(s.cost) FROM agent_spend s
+                WHERE s.agent_name = q.agent_name AND s.created_at > CURRENT_TIMESTAMP - """
+    + _TEST_BUDGET_INTERVAL
+    + """
+              ), 0) < COALESCE((q.definition_snapshot -> 'budget' ->> 'max_budget')::numeric, %(default_budget)s))
     ),
     picked AS (
         SELECT id, priority, created_at FROM ranked WHERE rn <= free
@@ -355,6 +382,9 @@ class Worker:
             await cur.execute(_RECOVER)
             found = await cur.fetchall()
         rows = [(row["id"], row["agent_name"], row["status"]) for row in found]
+        for row in found:
+            if row["status"] == runs.FAILED:
+                metrics.record_finished(row["agent_name"], runs.FAILED, row["trigger_type"], limits.INTERNAL)
         for run_id, agent, status in rows:
             logger.warning("Recovered an agent run whose worker went away", run_id=run_id, agent=agent, status=status)
         if self.on_final is not None:
@@ -386,6 +416,7 @@ class Worker:
             "enforce_budget": self.enforce_budget,
             "default_budget": self.settings.agent_max_budget,
             "default_duration": self.settings.agent_budget_duration,
+            "pending_cap": self.settings.mcp_max_pending_actions,
             "slots": free,
             "global_cap": self.settings.agents_max_concurrent_runs,
             "worker": self.id,
@@ -478,8 +509,10 @@ class Worker:
             if outcome.status == runs.BUDGET_EXCEEDED:
                 if await limits.pause(conn, run.agent_name, "Budget spent: LiteLLM refused a request"):
                     logger.warning("Agent paused: LiteLLM refused it for budget", agent=run.agent_name)
-            elif outcome.status == runs.FAILED and await limits.trip_breaker_if_failing(
-                conn, run.agent_name, self.settings.agent_breaker_threshold
+            elif (
+                outcome.status == runs.FAILED
+                and run.trigger_type != runs.TEST  # a draft failing says nothing of the stored agent
+                and await limits.trip_breaker_if_failing(conn, run.agent_name, self.settings.agent_breaker_threshold)
             ):
                 logger.warning("Agent paused by its breaker", agent=run.agent_name)
             return True

@@ -7,7 +7,7 @@ from auth_helpers import make_principal
 from common.auth.permissions import Permission
 from mcp.types import ToolAnnotations
 from mcp_helpers import NEMESIS_URL, build_app, resolver
-from web_api.mcp import policy
+from web_api.mcp import policy, reference
 from web_api.mcp.actions import Performed, Prepared, WriteTool
 from web_api.mcp.policy import ToolKind, ToolPolicy, may_call, visible_tools
 from web_api.mcp.server import WRITE_NOTE, NemesisMcp, transport_security, write_annotations
@@ -84,21 +84,38 @@ def _with_writes_only() -> set[str]:
     return {name for name, entry in policy.TOOLS.items() if entry.kind is ToolKind.WRITE or entry.with_writes}
 
 
-def test_the_server_registers_exactly_the_phase_1_tools_from_the_table():
-    """A tool can't be silently dropped or added: the registered set, the table and this list all agree. With write
-    tools off (the default) that is the 11 read tools; get_action and every write tool are skipped."""
+# Registered only while the LLM services are configured (reference.llm_configured)
+LLM_TOOLS = {"run_agent"}
+
+
+def test_the_server_registers_exactly_the_phase_1_tools_from_the_table(monkeypatch):
+    """A tool can't be silently dropped or added: the registered set, the table and this list all agree. Every tool of
+    the table is registered but run_agent (without the LLM services); with write tools off (the default) get_action
+    and every write tool are for agent runs only, leaving outside clients the 11 read tools."""
+    monkeypatch.setattr(reference, "llm_configured", lambda: False)
     _app, server = build_app()
-    assert set(server.tools) == PHASE_1_TOOLS == set(policy.TOOLS) - _with_writes_only()
-    assert server.tools == {name: policy.TOOLS[name] for name in PHASE_1_TOOLS}
-    assert len(server.tools) == 11
-    assert set(server.skipped_write_tools) == _with_writes_only() and "get_action" in server.skipped_write_tools
+    assert set(server.tools) == set(policy.TOOLS) - LLM_TOOLS
+    assert server.tools == {k: v for k, v in policy.TOOLS.items() if k not in LLM_TOOLS}
+    assert set(server.tools) - set(server.agent_only_tools) == PHASE_1_TOOLS == set(policy.TOOLS) - _with_writes_only()
+    assert len(PHASE_1_TOOLS) == 11
+    assert set(server.agent_only_tools) == _with_writes_only() - LLM_TOOLS and "get_action" in server.agent_only_tools
 
 
-def test_with_write_tools_on_the_server_adds_get_action_and_the_write_tools_of_the_table():
+def test_with_write_tools_on_the_server_adds_get_action_and_the_write_tools_of_the_table(monkeypatch):
+    monkeypatch.setattr(reference, "llm_configured", lambda: False)
     _app, server = build_app(write_tools=True)
-    assert set(server.tools) == PHASE_1_TOOLS | _with_writes_only() == set(policy.TOOLS)
+    assert set(server.tools) == PHASE_1_TOOLS | (_with_writes_only() - LLM_TOOLS) == set(policy.TOOLS) - LLM_TOOLS
     assert {"get_action", "triage_finding", "tag_file"} <= set(server.tools)
-    assert server.skipped_write_tools == []
+    assert server.agent_only_tools == []
+
+
+@pytest.mark.parametrize("write_tools", [False, True])
+def test_with_the_llm_configured_run_agent_is_registered_too(monkeypatch, write_tools):
+    """Configured, not healthy: registered whatever the agents service's state (nothing is called to decide it)."""
+    monkeypatch.setattr(reference, "llm_configured", lambda: True)
+    _app, server = build_app(write_tools=write_tools)
+    assert set(server.tools) == set(policy.TOOLS)
+    assert ("run_agent" in server.agent_only_tools) is not write_tools
 
 
 # --- the registration helper --------------------------------------------------------------------------------

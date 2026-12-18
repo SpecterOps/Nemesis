@@ -12,7 +12,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path as PathLib
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from urllib.parse import urlencode, urlparse
 from uuid import UUID
 
@@ -87,12 +87,12 @@ from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Path, Que
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 from web_api import image_preview
 from web_api.auth import devseed, sso
 from web_api.auth import service as auth_service
-from web_api.auth.deps import authenticator
+from web_api.auth.deps import authenticator, mcp_authenticator
 from web_api.auth.operations import router as operations_router
 from web_api.auth.routes import check_sso_at_startup, sso_config
 from web_api.auth.routes import router as auth_router
@@ -111,7 +111,6 @@ from web_api.large_containers import (
 from web_api.mcp.expiry import periodic_expiry
 from web_api.mcp.routes import router as mcp_actions_router
 from web_api.mcp.server import create_mcp
-from web_api.models.requests import ChatbotRequest
 from web_api.models.responses import (
     ContainerStatusResponse,
     ContainerSubmissionResponse,
@@ -163,7 +162,7 @@ async def lifespan(app: FastAPI):
 
     # The MCP endpoint serves requests while its session manager runs (once per server: see web_api/mcp/server.py);
     # with write tools on, overdue MCP actions are ended on a timer (web_api/mcp/expiry.py)
-    async with nemesis_mcp.run(), periodic_expiry(enabled=nemesis_mcp.enable_write_tools):
+    async with nemesis_mcp.run(), periodic_expiry(enabled=True):
         yield
 
     # Shutdown
@@ -444,8 +443,9 @@ app.include_router(connectors_router, dependencies=[Depends(require_llm)])
 app.include_router(mcp_actions_router)
 
 # The MCP server at /mcp (public URL /api/mcp). A plain route that authenticates every request itself, since the
-# app-level dependencies don't run for it (web_api/mcp/caller.py; tests/mcp/test_mcp_route.py).
-nemesis_mcp = create_mcp(get_settings().nemesis_url, authenticator.resolve)
+# app-level dependencies don't run for it (web_api/mcp/caller.py; tests/mcp/test_mcp_route.py). Its authenticator
+# also takes an agent run's delegated token (audience web-api), which the REST API's refuses.
+nemesis_mcp = create_mcp(get_settings().nemesis_url, mcp_authenticator.resolve)
 app.router.routes.append(nemesis_mcp.route())
 
 
@@ -2550,6 +2550,40 @@ async def start_agent_run(
     )
 
 
+# The agent editor: an administrator's (settings:Manage). A test run also needs, in the run's project, what a start of
+# the draft needs; the agents service checks that, as for a start
+@app.post(
+    "/agents/test-runs",
+    dependencies=_AGENTS_MANAGE,
+    tags=["agents"],
+    summary="Test-run a draft agent definition",
+    description='Body `{"definition": {...}, "input": {...}, "project": optional project id, "wait_seconds": optional, '
+    "at most 60}`. Runs the draft (saved or not; it is not saved) once, as the caller, as the agent would run except "
+    "that no write runs without approval (the draft's `auto` writes become `approve`; `deny` stays): an agent run with trigger_type `test` under the "
+    "draft's name. 422 lists every problem of a draft that couldn't be saved (`problems`), or a bad input; 403 when the "
+    "caller lacks, in the run's project, the draft's run_permission or a permission its writes need, or the AI "
+    "assistants are off there; 409 while every agent is paused. Needs settings:Manage.",
+    status_code=201,
+)
+async def start_agent_test_run(body: dict = Body(..., description="The draft definition, the run's input")):
+    return await _agents_forward("POST", "/agents/test-runs", json_body=body, timeout=AGENT_START_TIMEOUT)
+
+
+@app.post(
+    "/agents/file-trigger-preview",
+    dependencies=_AGENTS_MANAGE,
+    tags=["agents"],
+    summary="Preview a file trigger",
+    description='Body `{"trigger": {"mime_types": [...], "extensions": [...], "tags": [...], "has_findings": '
+    'null}, "agent": optional name}`. How many files the trigger would have matched in the last 24 hours and 7 days '
+    "(files that arrived then and finished their enrichment), in the projects the request reaches where the caller "
+    "holds files:View (the active project when one is selected, else every project of theirs). 422 for a trigger without a mime_types, extensions or tags filter. Needs settings:Manage.",
+)
+@any_project
+async def preview_agent_file_trigger(body: dict = Body(..., description="The file trigger")):
+    return await _agents_forward("POST", "/agents/file-trigger-preview", json_body=body)
+
+
 @app.get(
     "/agent-runs",
     dependencies=_AGENTS_RUN,
@@ -2594,7 +2628,7 @@ async def list_agent_runs(
     summary="Get an agent run",
     description="One run in full (input, output, attempts, usage, error, tool calls), with what the caller may do "
     "with it now: can_cancel (it is queued or running and they hold its agent's run_permission in its project) and "
-    "can_rerun (a re-run would start: the agent's run_permission and the permissions its writes need, and the agent "
+    "can_rerun (a re-run would start: not a test run or chat turn, the agent's run_permission and the permissions its writes need, and the agent "
     "is neither disabled nor paused); 404 when the caller may not see it. Needs assistants:RunAnalysis or "
     "assistants:RunTriage.",
 )
@@ -2714,69 +2748,151 @@ def _chat_connections(principal: Principal) -> list[dict[str, str]]:
     return connections_for(principal)
 
 
+# --- the chat (plan §10, docs/chatbot.md "Chat API"): the caller's own chats, each in one project ----------------
+# Forwarded to the agents service as the caller (a delegated token limited as this request is), which checks
+# assistants:Chat in the chat's project and answers 404 for any chat not the caller's own.
+
+CHAT_DEPENDENCIES = [Depends(require(Permission.ASSISTANTS_CHAT)), Depends(require_llm)]
+# A turn streams for up to the chatbot's timeout; the agents service sends a comment every 15 s while it works
+CHAT_STREAM_TIMEOUT = httpx.Timeout(30.0, read=90.0)
+CHAT_SUMMARY_TIMEOUT = 120.0  # a chat from a summary waits for one model request
+
+
+class ChatContext(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["file", "finding"]
+    id: UUID | int
+
+
+class NewChatRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    context: ChatContext | None = Field(None, description="The page the chat is opened from: its kind and id only")
+    from_session: UUID | None = Field(None, description="Start from a summary of this chat of yours")
+
+
+class ChatMessageRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message: str = Field(..., min_length=1, max_length=32_000)
+
+
 @app.post(
-    "/chatbot/stream",
-    dependencies=[Depends(require(Permission.ASSISTANTS_CHAT)), Depends(require_llm)],
+    "/chat/sessions",
+    status_code=201,
+    dependencies=CHAT_DEPENDENCIES,
     tags=["chatbot"],
-    summary="Stream chatbot responses",
-    description="Stream interactive chatbot responses for querying Nemesis data",
+    summary="Start a chat",
+    description="A new chat in the project you work in, opened from a file's or finding's page (context: kind and id) "
+    "or from a summary of another of your chats (from_session: one model request). A chat started from a summary of "
+    "one whose connector tools were withheld starts with them withheld.",
 )
-async def chatbot_stream(
-    request: ChatbotRequest = Body(..., description="Chatbot request with message and conversation history"),
+async def create_chat_session(request: NewChatRequest = Body(...)):
+    return await _agents_forward(
+        "POST", "/chat/sessions", json_body=request.model_dump(mode="json"), timeout=CHAT_SUMMARY_TIMEOUT
+    )
+
+
+@app.get(
+    "/chat/sessions",
+    dependencies=CHAT_DEPENDENCIES,
+    tags=["chatbot"],
+    summary="List your chats",
+    description="Your chats in the project you work in, the most recently used first.",
+)
+async def list_chat_sessions(limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0)):
+    return await _agents_forward("GET", f"/chat/sessions?limit={limit}&offset={offset}")
+
+
+@app.get(
+    "/chat/sessions/{session_id}",
+    dependencies=CHAT_DEPENDENCIES,
+    tags=["chatbot"],
+    summary="Get one of your chats",
+    description="One of your chats with its turns, token and cost totals, size limit (max_context_tokens), "
+    "whether its connector tools are withheld, and turn_running (a message of it is still being answered). Each turn "
+    "has its reply (all the text) and, in order, its steps (the tool calls and the working notes written before them) "
+    "and its answer (the text after the last tool call). A chat "
+    "opened from a file or finding has context {kind, id, label}, the label being its name. Another user's chat is "
+    "not found.",
+)
+async def get_chat_session(session_id: UUID = Path(..., description="The chat's ID")):
+    return await _agents_forward("GET", f"/chat/sessions/{session_id}")
+
+
+@app.delete(
+    "/chat/sessions/{session_id}",
+    dependencies=CHAT_DEPENDENCIES,
+    tags=["chatbot"],
+    summary="Delete one of your chats",
+    description="Deletes the chat, its turns and their agent runs. 409 while a turn of it is running.",
+)
+async def delete_chat_session(session_id: UUID = Path(..., description="The chat's ID")):
+    return await _agents_forward("DELETE", f"/chat/sessions/{session_id}")
+
+
+@app.post(
+    "/chat/sessions/{session_id}/messages",
+    dependencies=CHAT_DEPENDENCIES,
+    tags=["chatbot"],
+    summary="Send a message in one of your chats",
+    description="Answers as server-sent events: start, text, tool_start, tool_end, usage (after each model request), "
+    "connectors_withheld, then done or error (docs/chatbot.md). Refused before any stream with {detail, code}: 404 "
+    "not_found, 409 context_full, turn_in_progress, unavailable or budget_exceeded, 429 busy.",
+    response_class=StreamingResponse,
+)
+async def send_chat_message(
+    session_id: UUID = Path(..., description="The chat's ID"), request: ChatMessageRequest = Body(...)
 ):
-    """
-    Stream chatbot responses via Dapr to agents service.
-    Uses HTTP streaming to provide real-time token-by-token responses.
-    """
-    # The chatbot's tools read as the caller (the delegated token carries this request's project limit), so each
-    # answer is built only from data the caller may read, per project and tool
+    # Minted before the response starts: the stream below runs after this handler has returned
+    headers = await asyncio.to_thread(_agents_headers)
+    # The caller's own connections (renewing tokens that ran out), never taken from the request; the agents service
+    # uses them only where the chat's project has its connectors on and the chat has not withheld them
+    body = {"message": request.message, "connections": await asyncio.to_thread(_chat_connections, caller())}
+    url = f"{AGENTS_APP_URL}/chat/sessions/{session_id}/messages"
+    client = httpx.AsyncClient(timeout=CHAT_STREAM_TIMEOUT)
     try:
-        url = f"{AGENTS_URL}/chatbot/stream"
-        # Minted before the response starts: the generator below runs after this handler has returned
-        agents_headers = await asyncio.to_thread(_agents_headers)
-        # The caller's own connections to other systems (renewing tokens that ran out): never taken from the request
-        body = {**request.model_dump(), "connections": await asyncio.to_thread(_chat_connections, caller())}
-        # The Nemesis data tools answer from the active project only (all of the user's data without one)
-        active = caller().active_project_id
-        body["project_id"] = str(active) if active is not None else None
+        response = await client.send(client.build_request("POST", url, json=body, headers=headers), stream=True)
+    except httpx.TimeoutException as e:
+        await client.aclose()
+        raise ServiceError(504, "The AI service took too long to answer. Try again shortly.", repr(e)) from e
+    except UPSTREAM_ERRORS as e:
+        await client.aclose()
+        logger.exception("Could not reach the agents service for a chat message")
+        raise ServiceError(503, AGENTS_SERVICE_UNREACHABLE, repr(e)) from e
+    if response.status_code >= 400 or not response.headers.get("content-type", "").startswith("text/event-stream"):
+        # Refused before the turn started (its JSON {detail, code} passes through), or Dapr's own error
+        text = (await response.aread()).decode(errors="replace")
+        await response.aclose()
+        await client.aclose()
+        if "ERR_DIRECT_INVOKE" in text:
+            raise ServiceError(503, AGENTS_SERVICE_UNREACHABLE, text[:2000])
+        try:
+            content = json.loads(text)
+        except json.JSONDecodeError as e:
+            raise ServiceError(502, "The AI service gave an unreadable answer.", text[:2000]) from e
+        return JSONResponse(content, status_code=response.status_code if response.status_code >= 400 else 502)
 
-        logger.debug("Proxying chatbot request to agents service", message_length=len(request.message))
+    async def relay():
+        try:
+            async for chunk in response.aiter_bytes():
+                if chunk:
+                    yield chunk
+        except httpx.HTTPError as e:
+            # The turn goes on in the agents service and is stored: the chat shows it when reloaded
+            logger.warning("Chat stream from the agents service broke off", error=type(e).__name__)
+            data = json.dumps(
+                {"code": "stream_lost", "message": "The answer's stream was interrupted: reload the chat"}
+            )
+            yield f"event: error\ndata: {data}\n\n".encode()
+        finally:
+            await response.aclose()
+            await client.aclose()
 
-        async def stream_proxy():
-            """Generator function that streams chunks from agents service."""
-            try:
-                async with httpx.AsyncClient() as client:
-                    async with client.stream(
-                        "POST",
-                        url,
-                        json=body,
-                        headers=agents_headers,
-                        timeout=120.0,
-                    ) as response:
-                        response.raise_for_status()
-                        async for chunk in response.aiter_bytes():
-                            if chunk:
-                                yield chunk
-            except httpx.HTTPStatusError as e:
-                logger.exception("HTTP error from agents service", status_code=e.response.status_code)
-                error_msg = f"\n\n[Error: Agents service returned {e.response.status_code}]"
-                yield error_msg.encode()
-            except httpx.TimeoutException:
-                logger.exception("Timeout streaming from agents service")
-                yield b"\n\n[Error: Request timeout]"
-            except Exception as e:
-                logger.exception("Error in stream proxy")
-                error_msg = f"\n\n[Error: {str(e)}]"
-                yield error_msg.encode()
-
-        return StreamingResponse(
-            stream_proxy(),
-            media_type="text/plain",
-        )
-
-    except Exception as e:
-        logger.exception(message="Error initiating chatbot stream")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+    return StreamingResponse(
+        relay(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+    )
 
 
 @app.get(

@@ -73,12 +73,18 @@ class Failure:
 
 
 def _causes(error: BaseException) -> Iterator[BaseException]:
+    """ERROR and what it was raised from, and the members of any exception group among them (the MCP client's task
+    groups raise a transport error inside one)."""
     seen: set[int] = set()
-    current: BaseException | None = error
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        yield current
-        current = current.__cause__ or current.__context__
+    pending: list[BaseException] = [error]
+    while pending:
+        current: BaseException | None = pending.pop(0)
+        while current is not None and id(current) not in seen:
+            seen.add(id(current))
+            yield current
+            if isinstance(current, BaseExceptionGroup):
+                pending.extend(current.exceptions)
+            current = current.__cause__ or current.__context__
 
 
 def _body_text(body: object) -> str:
@@ -262,12 +268,15 @@ async def resume(conn: AsyncConnection, agent: str) -> bool:
 
 
 # The agent's last THRESHOLD runs that ended since its definition last changed (an edit or a resume: updated_at),
-# not counting cancelled ones, all failed
+# not counting cancelled ones, test runs (an editor's draft, not the stored agent) or chat turns (a person's question
+# that failed says little about the agent, and one person's failing turns must not pause the chat for everyone), all
+# failed
 _FAILING: LiteralString = """
     SELECT count(*) FILTER (WHERE status = 'failed'), count(*)
     FROM (
         SELECT r.status FROM agent_runs r JOIN agent_definitions d ON d.name = r.agent_name
         WHERE r.agent_name = %(agent)s AND r.finished_at IS NOT NULL AND r.finished_at >= d.updated_at
+          AND r.trigger_type NOT IN ('test', 'chat')
           AND r.status IN ('succeeded', 'failed', 'skipped', 'budget_exceeded')
         ORDER BY r.finished_at DESC
         LIMIT %(threshold)s
@@ -325,15 +334,26 @@ async def hourly_allowance(
     conn: AsyncConnection, defn: AgentDefinition, settings: RuntimeSettings, trigger_type: str
 ) -> int | None:
     """How many more runs of DEFN the dispatcher may create for TRIGGER_TYPE in this hour under max_runs_per_hour
-    (0: none). None: no cap (manual and batch runs; the cap is for trigger storms). Counts the agent's trigger-made
-    runs created in the last hour, whatever their outcome."""
-    if trigger_type in ("manual", "batch"):
+    (0: none). None: no cap (manual, batch and test runs; the cap is for trigger storms). Counts the agent's
+    trigger-made runs (finding and file) created in the last hour, whatever their outcome."""
+    if trigger_type in ("manual", "batch", "test", "chat"):
         return None
     cap = effective_limits(defn, settings).max_runs_per_hour
     cur = await conn.execute(
-        "SELECT count(*) FROM agent_runs WHERE agent_name = %s AND trigger_type NOT IN ('manual', 'batch') "
+        "SELECT count(*) FROM agent_runs WHERE agent_name = %s "
+        "AND trigger_type NOT IN ('manual', 'batch', 'test', 'chat') "
         "AND created_at > CURRENT_TIMESTAMP - interval '1 hour'",
         (defn.name,),
     )
     row = await cur.fetchone()
     return max(0, cap - (row[0] if row else 0))
+
+
+_WAITING_COUNTS: LiteralString = "SELECT agent_name, waiting FROM agents.waiting_action_counts()"
+
+
+async def approval_queue_holds(conn: AsyncConnection, settings: RuntimeSettings) -> dict[str, int]:
+    """The agents whose approval queue is at web-api's cap (MCP_MAX_PENDING_ACTIONS), with how many writes each has
+    waiting. The worker's claim keeps their queued runs queued (worker.py); one grouped query."""
+    cur = await conn.execute(_WAITING_COUNTS)
+    return {name: int(n) for name, n in await cur.fetchall() if n >= settings.mcp_max_pending_actions}

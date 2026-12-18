@@ -21,7 +21,14 @@ pytestmark = pytest.mark.skipif(
     not (OWNER_URL and API_URL), reason="set NEMESIS_TEST_POSTGRES_URL and NEMESIS_TEST_POSTGRES_API_URL to run"
 )
 
-AGENT_TABLES = ("agent_definitions", "agent_runs", "agent_batches", "agent_spend", "agent_global_pause")
+AGENT_TABLES = (
+    "agent_definitions",
+    "agent_runs",
+    "agent_batches",
+    "agent_spend",
+    "agent_global_pause",
+    "agent_litellm_keys",
+)
 
 
 @pytest.fixture
@@ -124,15 +131,15 @@ def test_the_tables_have_every_planned_column(db):
         "name", "display_name", "description", "service_account", "run_permission", "builtin", "enabled",
         "paused_reason", "system_prompt", "prompt_template", "model", "temperature", "max_output_tokens", "input_kind",
         "input_builder", "toolsets", "write_policy", "allow_auto_after_untrusted_read", "output_schema",
-        "output_handler", "transform_type", "transform_title", "chunking", "triggers", "limits", "budget", "created_at",
-        "updated_at", "updated_by",
+        "output_handler", "transform_type", "transform_title", "chunking", "triggers", "limits", "budget",
+        "file_trigger_since", "created_at", "updated_at", "updated_by",
     }  # fmt: skip
     assert columns["agent_runs"] == {
         "id", "agent_name", "definition_snapshot", "trigger_type", "trigger_key", "parent_run_id", "depth", "batch_id",
         "started_by", "principal_user_id", "token_project_ids", "project_id", "object_id", "finding_id", "input",
         "output",
         "status", "attempt", "max_attempts", "priority", "next_attempt_at", "locked_by", "locked_until", "error_kind",
-        "error", "usage", "tool_calls", "created_at", "started_at", "finished_at",
+        "error", "usage", "tool_calls", "triage_failure_id", "created_at", "started_at", "finished_at",
     }  # fmt: skip
     assert columns["agent_batches"] == {
         "id", "agent_name", "started_by", "principal_user_id", "token_project_ids", "project_id", "selection", "total",
@@ -140,6 +147,7 @@ def test_the_tables_have_every_planned_column(db):
     }  # fmt: skip
     assert columns["agent_spend"] == {"id", "agent_name", "run_id", "cost", "created_at"}
     assert columns["agent_global_pause"] == {"id", "paused", "reason", "updated_by", "updated_at"}
+    assert columns["agent_litellm_keys"] == {"name", "value", "updated_at"}
     assert "content_expired_at" in columns["mcp_actions"]
 
 
@@ -366,13 +374,15 @@ def test_the_global_pause_switch_is_one_row(db):
     refused(db, CheckViolation, "INSERT INTO agent_global_pause (id, paused) VALUES (2, true)")
 
 
-def test_the_agent_tables_have_row_level_security_and_no_policy(db):
+def test_the_agent_tables_have_row_level_security_and_only_the_agents_service_policy(db):
+    """No policy for nemesis_api or nemesis_alerting (they see no row); the agents service's role has its own."""
     rows = db.execute(
-        "SELECT c.relname, c.relrowsecurity, (SELECT count(*) FROM pg_policy p WHERE p.polrelid = c.oid) "
+        "SELECT c.relname, c.relrowsecurity, "
+        "(SELECT array_agg(p.polname || ':' || p.polroles::regrole[]::text) FROM pg_policy p WHERE p.polrelid = c.oid) "
         "FROM pg_class c WHERE c.relname = ANY(%s) AND c.relnamespace = 'public'::regnamespace",
         (list(AGENT_TABLES),),
     ).fetchall()
-    assert sorted(rows) == sorted((t, True, 0) for t in AGENT_TABLES)
+    assert sorted(rows) == sorted((t, True, ["agents_service:{nemesis_agents}"]) for t in AGENT_TABLES)
 
 
 # --- the project role Agent: given to the agents' account in every project, once --------------------------------------

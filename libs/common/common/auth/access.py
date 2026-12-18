@@ -82,3 +82,11 @@ async def switched_on_psycopg(conn: Any, tool: str, project_id: UUID) -> bool:
     cur = await conn.execute(_SWITCH_ON_PSYCOPG, {"tool": tool, "project_id": project_id})
     row = await cur.fetchone()
     return bool(row and row[0])
+
+
+def switched_on_sync(conn: Any, tool: str, project_id: UUID) -> bool:
+    """switched_on on a blocking psycopg connection (web-api's MCP route, checking an agent run's project)."""
+    with conn.cursor() as cur:
+        cur.execute(_SWITCH_ON_PSYCOPG, {"tool": tool, "project_id": project_id})
+        row = cur.fetchone()
+    return bool(row and row[0])

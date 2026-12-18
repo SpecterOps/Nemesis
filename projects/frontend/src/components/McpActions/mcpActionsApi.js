@@ -1,7 +1,7 @@
 // The approval queue's REST routes (/api/mcp-actions), through the app's API helper (session token, active project).
 import { apiJson } from '@/utils/api';
 
-import { parseAction, parseActionPage, parseBulkOutcomes } from './actionModel.js';
+import { parseAction, parseActionPage, parseBulkOutcomes, parseRun } from './actionModel.js';
 
 export const PAGE_SIZE = 50;
 
@@ -37,6 +37,16 @@ export async function listActions(filters, before, { limit = PAGE_SIZE, signal }
  */
 export async function getAction(id, { signal } = {}) {
   return parseAction(await apiJson(`/api/mcp-actions/${id}`, { signal }));
+}
+
+/**
+ * The agent run that queued an action (GET /api/agent-runs/{id}); rejects with apiJson's Error (404 when there is none
+ * or the user may not see it, 403 when they may not look at runs).
+ * @param {string} runId
+ * @param {{ signal?: AbortSignal }} [options]
+ */
+export async function getRun(runId, { signal } = {}) {
+  return parseRun(await apiJson(`/api/agent-runs/${encodeURIComponent(runId)}`, { signal }));
 }
 
 /**

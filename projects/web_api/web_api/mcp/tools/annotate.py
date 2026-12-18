@@ -46,8 +46,11 @@ BIGINT_MAX = 9_223_372_036_854_775_807
 # --- triage_finding ------------------------------------------------------------------------------------------------
 
 MAX_TRIAGE_FINDINGS = 100
-TriageValue = Literal["true_positive", "false_positive", "needs_review"]
-TRIAGE_VALUES: tuple[str, ...] = ("true_positive", "false_positive", "needs_review")
+# The values a person may record (findings_triage_history's CHECK; the findings page's triage, through GraphQL, takes
+# any of them), but `error`, which nothing writes. `not_triaged` says it was looked at and not decided: the built-in
+# triage agent records it for a finding without a summary, and searches count it as untriaged
+TriageValue = Literal["true_positive", "false_positive", "needs_review", "not_triaged"]
+TRIAGE_VALUES: tuple[str, ...] = ("true_positive", "false_positive", "needs_review", "not_triaged")
 
 # The findings named, with each one's project, as the caller sees them
 _FINDINGS_SQL = """
@@ -293,9 +296,9 @@ def register(server: NemesisMcp) -> None:
     server.add_write_tool(
         TRIAGE,
         description=(
-            "Triage up to 100 findings of one project as true_positive, false_positive or needs_review, with an "
-            "explanation analysts will read. Recorded as automated triage under your username. false_positive "
-            "hides a finding from analysts' default view."
+            "Triage up to 100 findings of one project as true_positive, false_positive or needs_review (or "
+            "not_triaged: looked at, not decided), with an explanation analysts will read. Recorded as automated "
+            "triage under your username. false_positive hides a finding from analysts' default view."
         ),
         annotations=write_annotations(destructive=False, idempotent=False),
     )

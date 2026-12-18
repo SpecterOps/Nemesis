@@ -16,6 +16,7 @@ ALL=(--set llm.enabled=true --set monitoring.enabled=true)
 
 render "$TMP/all.yaml" "${ALL[@]}"
 render "$TMP/minimal.yaml" --set monitoring.enabled=false
+render "$TMP/llm-nomon.yaml" --set llm.enabled=true --set monitoring.enabled=false
 render "$TMP/off.yaml" "${ALL[@]}" --set networkPolicies.enabled=false
 render "$TMP/no-egress.yaml" "${ALL[@]}" --set networkPolicies.egress.restrict=false
 render "$TMP/no-proxy.yaml" "${ALL[@]}" --set egressProxy.enabled=false
@@ -138,15 +139,18 @@ check(
 expected = [
     # Traefik -> every routed service
     ("frontend", TRAEFIK, 3000), ("web-api", TRAEFIK, 8000), ("hasura", TRAEFIK, 8080),
-    # Hasura asks web-api who each GraphQL caller is
-    ("web-api", "hasura", 8000),
+    # Hasura asks web-api who each GraphQL caller is; agent runs call its MCP server
+    ("web-api", "hasura", 8000), ("web-api", "agents", 8000),
     ("rabbitmq", TRAEFIK, 15672), ("grafana", TRAEFIK, 3000), ("litellm", TRAEFIK, 4000),
     ("phoenix", TRAEFIK, 6006),
     # data stores
     ("pgbouncer", "web-api", 5432), ("pgbouncer", "file-enrichment", 5432), ("pgbouncer", "hasura", 5432),
     ("pgbouncer", "titus-scanner", 5432), ("pgbouncer", "agents", 5432), ("pgbouncer", "housekeeping", 5432),
     ("postgres", "pgbouncer", 5432), ("postgres", "litellm", 5432), ("postgres", "phoenix", 5432),
-    ("postgres", "postgres-exporter", 5432), ("postgres", "agents", 5432),
+    ("postgres", "postgres-exporter", 5432),
+    # agents (and its sidecar): to web-api's MCP server, LiteLLM, Phoenix (traces), the object store, RabbitMQ (pub/sub)
+    ("web-api", "agents", 8000), ("litellm", "agents", 4000), ("phoenix", "agents", 6006),
+    ("seaweedfs", "agents", 8333), ("rabbitmq", "agents", 5672),
     ("rabbitmq", "file-enrichment", 5672), ("rabbitmq", "web-api", 5672), ("rabbitmq", "dotnet-service", 5672),
     ("rabbitmq", "titus-scanner", 5672), ("rabbitmq", "document-conversion", 5672), ("rabbitmq", "alerting", 5672),
     ("rabbitmq", KEDA, 5672), ("rabbitmq", "web-api", 15672), ("rabbitmq", "prometheus", 15692),
@@ -169,6 +173,8 @@ expected = [
     ("agents", "housekeeping", 50002),
     # observability
     ("file-enrichment", "prometheus", 9090), ("gotenberg", "prometheus", 9464), ("file-enrichment", "prometheus", 8001),
+    # agent run metrics
+    ("agents", "prometheus", 8000),
     ("otel-collector", "file-enrichment", 4317), ("otel-collector", "gotenberg", 4317), ("tempo", "otel-collector", 4317),
     ("loki", "alloy", 3100), ("loki", "grafana", 3100), ("prometheus", "grafana", 9090), ("tempo", "grafana", 3200),
     ("tempo", "prometheus", 3200), ("alloy", "prometheus", 12345),  # Alloy serves the node's host metrics
@@ -188,6 +194,11 @@ forbidden = [
     ("web-api", "gotenberg", 50002), ("agents", "file-enrichment", 50002), ("web-api", "alerting", 50002),
     ("housekeeping", "file-enrichment", 50002), ("alerting", "housekeeping", 50002),
     ("file-enrichment", "web-api", 8001), ("litellm", "file-enrichment", 4000), ("postgres", TRAEFIK, 5432),
+    # only Hasura and the agents runtime reach web-api's port directly
+    ("web-api", "file-enrichment", 8000), ("web-api", "alerting", 8000), ("web-api", "agents", 4000),
+    # agents reaches Postgres only through pgbouncer, as nemesis_agents (its database, Phoenix's and LiteLLM's); nothing
+    # but its sidecar's callers reaches it
+    ("postgres", "agents", 5432), ("agents", "file-enrichment", 8000), ("agents", "web-api", 8000),
 ]
 for target, src, port in forbidden:
     check(f"denies {src} -> {target}:{port}", not allowed(edges, target, src, port))
@@ -198,6 +209,21 @@ check(
 check("only seaweedfs itself reaches every seaweedfs port", {s for t, s, p in edges if t == "seaweedfs" and p is None} == {"seaweedfs"})
 dapr_pods = {labels["app.kubernetes.io/name"] for _, labels, ann, _ in pods if ann.get("dapr.io/enabled") == "true"}
 check("every Dapr pod has a sidecar policy", {t for t, _, p in edges if p == 50002} == dapr_pods)
+
+# agent run metrics: the pod is annotated for the nemesis-apps scrape job, and only Prometheus may reach /metrics
+agents_ann = next(ann for _, labels, ann, _ in pods if labels.get("app.kubernetes.io/name") == "agents")
+check(
+    "agents is annotated for Prometheus (port 8000, /metrics)",
+    agents_ann.get("prometheus.io/scrape") == "true" and agents_ann.get("prometheus.io/port") == "8000"
+    and agents_ann.get("prometheus.io/path") == "/metrics",
+)
+dash_maps = {d["metadata"]["name"] for d in kind(objs, "ConfigMap")}
+grafana = next(d for d in kind(objs, "Deployment") if d["metadata"]["name"] == "grafana")
+grafana_volumes = {v["name"] for v in grafana["spec"]["template"]["spec"]["volumes"]}
+check("the agents dashboard is a ConfigMap mounted into grafana", "grafana-dashboard-agents" in dash_maps and "dashboard-agents" in grafana_volumes)
+check("only prometheus reaches agents' app port", {s for t, s, p in edges if t == "agents" and p == 8000} == {"prometheus"})
+nomon_edges = ingress_edges(docs("llm-nomon.yaml"))
+check("without monitoring nothing opens agents' app port", not any(t == "agents" and p == 8000 for t, _, p in nomon_edges))
 
 # egress (restrict-egress-<app>; the internal DNS resolver's policies are checked in test_internal_dns_render.sh)
 def restrict_egress(objs):

@@ -16,7 +16,7 @@ each service asserts it is empty, so a new route can't ship without stating who 
 
 import hmac
 import os
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Collection, Generator
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
@@ -165,6 +165,10 @@ class Authenticator:
 
     `external` verifies a bearer token that is not one of Nemesis's own (an access token from the identity
     provider) and says whose it is, or returns None. Without it, only Nemesis's own tokens are accepted.
+
+    `kinds` limits the kinds of Nemesis token accepted (None: every kind). A token of another kind is refused (401)
+    before the database is asked: a service that only takes delegated tokens (agents) needs to read no other kind's
+    table.
     """
 
     def __init__(
@@ -172,10 +176,12 @@ class Authenticator:
         connection: Callable[[], AbstractContextManager[Any]],
         audience: str | None = None,
         external: Callable[[str], ExternalIdentity | None] | None = None,
+        kinds: Collection[TokenKind] | None = None,
     ):
         self._connection = connection
         self._audience = audience
         self._external = external
+        self._kinds = frozenset(kinds) if kinds is not None else None
 
     def __call__(self, request: Request) -> None:
         request.state.principal = None
@@ -208,7 +214,10 @@ class Authenticator:
         token = bearer_token(request)
         if token is None:
             raise _UNAUTHENTICATED
-        if token_kind(token) is None:
+        kind = token_kind(token)
+        if kind is not None and self._kinds is not None and kind not in self._kinds:
+            raise _UNAUTHENTICATED
+        if kind is None:
             # Not a Nemesis token. Verified before a database connection is taken: it can involve fetching the
             # provider's signing keys.
             identity = self._external(token) if self._external is not None else None

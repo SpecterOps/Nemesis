@@ -78,7 +78,7 @@ from common.queues import MCP_ACTION_DECIDED_TOPIC, MCP_PUBSUB
 from psycopg.types.json import Jsonb
 from web_api import db as web_db
 from web_api import settings as web_settings
-from web_api.mcp.caller import Caller, current_caller
+from web_api.mcp.caller import Caller, agent_policy_now, current_caller
 from web_api.mcp.formatting import note_action
 from web_api.mcp.policy import TOOLS, Policy, resolve
 
@@ -126,16 +126,24 @@ _USERNAME_MAX_CHARS = 97
 NAMESPACE_MAX_CHARS = 4 + _USERNAME_MAX_CHARS
 
 
-def namespace(username: str) -> str:
-    """The namespace an outside caller's work is written under (findings.origin_name, the start of a transform's
-    module_name): `mcp:<username>`, with the username percent-encoded so it never holds `:` (no username can forge
-    another caller's namespace or a module's) and a long one cut and hashed. Agent runs, when they exist, will use
-    `agent:<agent_name>`."""
-    encoded = _USERNAME_UNSAFE.sub(lambda m: "".join(f"%{b:02X}" for b in m.group().encode("utf-8")), username)
+def _encoded(name: str) -> str:
+    encoded = _USERNAME_UNSAFE.sub(lambda m: "".join(f"%{b:02X}" for b in m.group().encode("utf-8")), name)
     if len(encoded) > _USERNAME_MAX_CHARS:
-        digest = hashlib.sha256(username.encode("utf-8")).hexdigest()[:16]
+        digest = hashlib.sha256(name.encode("utf-8")).hexdigest()[:16]
         encoded = f"{encoded[:80]}~{digest}"
-    return f"mcp:{encoded}"
+    return encoded
+
+
+def namespace(username: str, agent_name: str | None = None) -> str:
+    """The namespace a caller's work is written under (findings.origin_name, the start of a transform's module_name;
+    mcp_rewrite.md §6): `agent:<agent_name>` for an agent run (AGENT_NAME, from its run's row), so an agent's output is
+    its own whoever started the run (the agents service's dispatcher skips findings of `agent:<its name>`), and
+    `mcp:<username>` for an outside caller. The name is percent-encoded so it never holds `:` (no username can forge
+    another caller's namespace or a module's; an agent's name is a slug, kept as it is) and a long one cut and
+    hashed."""
+    if agent_name is not None:
+        return f"agent:{_encoded(agent_name)}"
+    return f"mcp:{_encoded(username)}"
 
 
 # --- what a write tool is ------------------------------------------------------------------------------------------
@@ -176,7 +184,8 @@ class Execution:
     """Who `perform` acts for. PRINCIPAL is the original caller, as of now (rebuilt at approval), narrowed to the
     action's project (PROJECT_ID); it is also bound as the request's caller while `perform` runs, so
     web_api.db.user_db() and mcp.db.read_connection() connect as it. `perform` must not read current_caller(): at approval there is none, and
-    the approver is never the one acting."""
+    the approver is never the one acting. APPROVED: it runs because a person approved it, later than it was asked for,
+    so nobody waits on its answer (run_agent then starts its run without waiting for the output)."""
 
     action_id: int
     principal: Principal
@@ -184,6 +193,7 @@ class Execution:
     client_label: str | None = None
     agent_name: str | None = None
     agent_run_id: UUID | None = None
+    approved: bool = False
 
 
 @dataclass(frozen=True)
@@ -217,14 +227,16 @@ class WriteTool:
     secret_arguments: frozenset[str] = frozenset()
 
 
-# Every write tool built (whether MCP_ENABLE_WRITE_TOOLS is on or not, so stored secrets are always masked and
-# cleared), and the names of those registered on the MCP server (only these can be approved).
+# Every write tool built and registered (for agent runs always, so stored secrets are always masked and cleared), and
+# the names of those outside clients may use (MCP_ENABLE_WRITE_TOOLS on): an outside client's action of another tool
+# can't be approved or uploaded to; an agent run's always can.
 _TOOLS: dict[str, WriteTool] = {}
 _ENABLED: set[str] = set()
 
 
 def register(tool: WriteTool, *, enabled: bool) -> None:
-    """Make TOOL known here (server.py, when the tool is added). ENABLED: it is registered on the MCP server."""
+    """Make TOOL known here (server.py, when the tool is added). ENABLED: outside clients may use it
+    (MCP_ENABLE_WRITE_TOOLS); agent runs always may."""
     _TOOLS[tool.name] = tool
     if enabled:
         _ENABLED.add(tool.name)
@@ -359,13 +371,13 @@ class QueueFull(Exception):
         self.waiting = waiting
 
 
-# Writes one outside caller has waiting, against the cap: those waiting for a decision (not yet claimed, not yet
-# overdue) and those waiting for an upload's bytes (not yet overdue). One count serves both paths.
-_PENDING_COUNT = """
-    SELECT count(*) FROM mcp_actions
-    WHERE user_id = %s AND agent_name IS NULL AND expires_at > now()
-      AND ((status = 'pending' AND policy = 'approve' AND decided_at IS NULL) OR status = 'awaiting_upload')
-"""
+# Writes one caller has waiting, against the cap: those waiting for a decision (not yet claimed, not yet overdue) and
+# those waiting for an upload's bytes (not yet overdue). One count serves both paths. An outside caller's are counted
+# per user, an agent run's per agent (whoever its runs act as; mcp_rewrite.md §4.6)
+_WAITING = """expires_at > now()
+      AND ((status = 'pending' AND policy = 'approve' AND decided_at IS NULL) OR status = 'awaiting_upload')"""
+_PENDING_COUNT = f"SELECT count(*) FROM mcp_actions WHERE user_id = %s AND agent_name IS NULL AND {_WAITING}"  # noqa: S608
+_AGENT_PENDING_COUNT = f"SELECT count(*) FROM mcp_actions WHERE agent_name = %s AND {_WAITING}"  # noqa: S608
 
 # Inserted only when the project is one of the caller's (the tool looked its objects up as the caller; this holds
 # even if a tool got that wrong)
@@ -418,11 +430,16 @@ async def check_project(principal: Principal, tool: str, project_id: UUID) -> No
         raise ToolError(problem)
 
 
-def _check_cap(cur: Any, principal: Principal, cap: int) -> None:
-    """Count PRINCIPAL's waiting writes under the lock every waiting write of that caller takes until its transaction
-    ends, so concurrent calls can't pass the cap: QueueFull when CAP are already waiting."""
-    cur.execute("SELECT pg_advisory_xact_lock(%s, hashtext(%s))", (_PENDING_LOCK_KEY, str(principal.user_id)))
-    cur.execute(_PENDING_COUNT, (principal.user_id,))
+def _check_cap(cur: Any, caller: Caller, cap: int) -> None:
+    """Count CALLER's waiting writes (its user's, or for an agent run its agent's) under the lock every waiting write
+    of that caller takes until its transaction ends, so concurrent calls can't pass the cap: QueueFull when CAP are
+    already waiting."""
+    if caller.agent_name is not None:
+        key, query, value = f"agent:{caller.agent_name}", _AGENT_PENDING_COUNT, caller.agent_name
+    else:
+        key, query, value = str(caller.principal.user_id), _PENDING_COUNT, caller.principal.user_id
+    cur.execute("SELECT pg_advisory_xact_lock(%s, hashtext(%s))", (_PENDING_LOCK_KEY, key))
+    cur.execute(query, (value,))
     row = cur.fetchone()
     waiting = int(row[0]) if row else 0
     if waiting >= cap:
@@ -444,7 +461,7 @@ def _record(caller: Caller, tool: str, prepared: Prepared, policy: Policy, ttl_h
         set_caller(conn, principal)
         with conn.cursor() as cur:
             if policy is Policy.APPROVE:
-                _check_cap(cur, principal, cap)
+                _check_cap(cur, caller, cap)
             cur.execute(
                 _INSERT,
                 {
@@ -605,7 +622,7 @@ def _record_upload(caller: Caller, tool: str, prepared: Prepared, ttl_seconds: i
     with _owner_pool().connection() as conn:
         set_caller(conn, principal)
         with conn.cursor() as cur:
-            _check_cap(cur, principal, cap)
+            _check_cap(cur, caller, cap)
             cur.execute(
                 _INSERT_UPLOAD,
                 {
@@ -705,16 +722,23 @@ async def receive_upload(
     tool = _spec(claimed.tool_name)
     problem: str | None = None
     run_as: Principal | None = None
-    if tool is None or claimed.tool_name not in _ENABLED:
+    if tool is None or not runs_here(claimed.tool_name, claimed.agent_name):
         problem = "This server does not run this tool now (write tools are off)."
     else:
         run_as, problem = await asyncio.to_thread(_original_caller, claimed)
         if run_as is not None:
+            # An agent's upload goes by its definition's policy as it is now (the run's token is not part of the PUT)
+            policy_now = (
+                await asyncio.to_thread(agent_policy_now, claimed.agent_name)
+                if claimed.agent_name is not None
+                else None
+            )
             now = Caller(
                 principal=run_as,
                 client_label=claimed.client_label,
                 agent_name=claimed.agent_name,
                 agent_run_id=claimed.agent_run_id,
+                agent_policy=policy_now,
             )
             # No floor to add: an upload call never has one stricter than auto (_check_prepared)
             if resolve(now, claimed.tool_name) is not Policy.AUTO:
@@ -955,6 +979,29 @@ def own_action(caller: Caller, action_id: int) -> Action | None:
     return Action.of(row) if row is not None else None
 
 
+# The actions an agent run made (get_action on a run_agent action): those of the run RUN_ID that act as the caller's user,
+# in a project the caller can reach now. Only asked once the caller has been shown the run (the agents service's rule)
+_OF_RUN = f"""
+    SELECT {_COLUMNS} FROM mcp_actions
+    WHERE agent_run_id = %(run_id)s AND user_id = %(user_id)s AND project_id = ANY (auth.current_projects())
+    ORDER BY id
+    LIMIT %(limit)s
+"""  # noqa: S608  # constant column list
+
+RUN_ACTIONS_SHOWN = 50
+
+
+def run_actions(principal: Principal, run_id: UUID, limit: int = RUN_ACTIONS_SHOWN) -> list[Action]:
+    """The actions the agent run RUN_ID made that PRINCIPAL may be shown: acting as PRINCIPAL's user, in a project they
+    reach now (blocking), oldest first, at most LIMIT."""
+    with _owner_pool().connection() as conn:
+        set_caller(conn, principal)
+        with conn.cursor() as cur:
+            cur.execute(_OF_RUN, {"run_id": run_id, "user_id": principal.user_id, "limit": limit})
+            rows = cur.fetchall()
+    return [Action.of(r) for r in rows]
+
+
 # What a REST caller sees: actions in their projects (as auth.current_projects() gives them for this request: the
 # credential's limit and the active project), their own, or anyone's in a project where they hold mcp:ApproveActions
 _VISIBLE = (
@@ -1063,15 +1110,16 @@ def may_decide(principal: Principal, action: Action) -> bool:
     )
 
 
-def runs_here(tool_name: str) -> bool:
-    """Whether this server runs the write tool TOOL_NAME now (it is registered on the MCP server: MCP_ENABLE_WRITE_TOOLS
-    is on). An action of a tool that doesn't can only be rejected."""
-    return _spec(tool_name) is not None and tool_name in _ENABLED
+def runs_here(tool_name: str, agent_name: str | None) -> bool:
+    """Whether this server runs the write tool TOOL_NAME for an action now: always an agent run's (AGENT_NAME set: its
+    definition decides), an outside client's only while write tools are on for outside clients
+    (MCP_ENABLE_WRITE_TOOLS). An action of a tool that doesn't run can only be rejected."""
+    return tool_name in _TOOLS and (agent_name is not None or tool_name in _ENABLED)
 
 
 def may_approve(principal: Principal, action: Action) -> bool:
     """Whether PRINCIPAL may approve ACTION now: they may decide it (may_decide) and this server runs its tool."""
-    return may_decide(principal, action) and runs_here(action.tool_name)
+    return may_decide(principal, action) and runs_here(action.tool_name, action.agent_name)
 
 
 _CLAIM = f"""
@@ -1156,7 +1204,7 @@ async def decide(action_id: int, approver: Principal, *, approve: bool, note: st
     if action.user_id != approver.user_id and not approver.has_in(action.project_id, Permission.MCP_APPROVE_ACTIONS):
         raise DecisionError(403, f"Missing permission in the action's project: {Permission.MCP_APPROVE_ACTIONS.value}")
     tool = _spec(action.tool_name)
-    if approve and (tool is None or not runs_here(action.tool_name)):
+    if approve and (tool is None or not runs_here(action.tool_name, action.agent_name)):
         raise DecisionError(
             409, "This server does not run this tool now (write tools are off): it can only be rejected"
         )
@@ -1192,5 +1240,6 @@ async def decide(action_id: int, approver: Principal, *, approve: bool, note: st
         client_label=claimed.client_label,
         agent_name=claimed.agent_name,
         agent_run_id=claimed.agent_run_id,
+        approved=True,
     )
     return await _execute(tool, execution, dict(claimed.arguments))

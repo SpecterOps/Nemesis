@@ -10,6 +10,8 @@ from uuid import UUID, uuid4
 import httpx
 from agents.definitions import AgentDefinition
 from agents.helpers import CostMeter, create_rate_limit_client
+from agents.hooks import ToolResult
+from agents.toolsets import call_record
 from agents.worker import ClaimedRun
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
@@ -134,3 +136,78 @@ def litellm_model(handler, *, meter: CostMeter | None = None) -> tuple[OpenAICha
     )
     provider = OpenAIProvider(base_url="http://litellm.test/", api_key="sk-test", http_client=client)
     return OpenAIChatModel("default", provider=provider), seen
+
+
+class FakeWrites:
+    """A stand-in for toolsets.HandlerTools (what an output handler writes with), answering as web-api does for an
+    `auto` write: each call is kept in CALLS as (tool, arguments) and recorded in the attempt's tool_calls as the real
+    one records it (`"by": "handler"`, status and action_id). PENDING: answer `pending_approval` instead. FAIL: raise
+    it from every call (only from calls of FAIL_ON when given). An add_transform with upload=true answers `awaiting_upload`, and its bytes are kept in
+    UPLOADS. Install it with `install(monkeypatch)` (the runner then uses it for every handler with tools)."""
+
+    def __init__(self, *, pending: bool = False, fail: BaseException | None = None, fail_on: str | None = None):
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.uploads: list[bytes] = []
+        self.checked = 0
+        self.pending = pending
+        self.fail = fail
+        self.fail_on = fail_on
+        self.refusal = None
+        self.records: list[dict[str, Any]] = []
+        self.runs: list[ClaimedRun] = []
+        self._action = 100
+
+    def install(self, monkeypatch: Any) -> "FakeWrites":
+        from agents import runner  # noqa: PLC0415
+        from common.agent_policy import handler_tools  # noqa: PLC0415
+
+        fake = self
+
+        async def handler_tools_for(_self, run, attempt, _timeout):
+            if not handler_tools(run.definition.output_handler):
+                return None
+            fake.records = attempt.tool_calls
+            fake.runs.append(run)
+            return fake
+
+        monkeypatch.setattr(runner.Runner, "_handler_tools", handler_tools_for)
+        return self
+
+    async def check(self) -> None:
+        self.checked += 1
+
+    def of(self, tool: str) -> list[dict[str, Any]]:
+        """The arguments of each call of TOOL, in order."""
+        return [arguments for name, arguments in self.calls if name == tool]
+
+    async def call(self, tool: str, arguments: dict[str, Any]) -> ToolResult:
+        self.calls.append((tool, arguments))
+        record = {**call_record(tool, arguments), "by": "handler"}
+        self.records.append(record)
+        if self.fail is not None and self.fail_on in (None, tool):
+            record["error"] = str(self.fail)
+            raise self.fail
+        self._action += 1
+        record["action_id"] = self._action
+        if tool == "add_transform" and arguments.get("upload"):
+            record["status"] = "awaiting_upload"
+            url = f"https://nemesis.test/api/transform-uploads/{'t' * 43}"
+            return ToolResult("awaiting_upload", self._action, {"status": "awaiting_upload", "upload_url": url})
+        if self.pending:
+            record["status"] = "pending_approval"
+            return ToolResult("pending_approval", self._action, {"status": "pending_approval"})
+        record["status"] = "executed"
+        data: dict[str, Any] = {
+            "add_transform": {"transform_id": self._action, "object_id": arguments.get("object_id")},
+            "create_finding": {"finding_id": self._action, "created": True},
+            "triage_finding": {
+                "triaged": 1,
+                "value": arguments.get("value"),
+                "finding_ids": arguments.get("finding_ids"),
+            },
+        }.get(tool, {})
+        return ToolResult("executed", self._action, data)
+
+    async def upload(self, answer: ToolResult, data: bytes) -> ToolResult:
+        self.uploads.append(data)
+        return ToolResult("executed", answer.action_id, {"transform_id": answer.action_id})

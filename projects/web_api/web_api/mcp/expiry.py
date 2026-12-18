@@ -5,10 +5,10 @@ interrupted by a restart) and removes their secrets; the approval routes and get
 This runs it on a timer as well, so an overdue action is marked expired, its secrets cleared and its
 `mcp_action_decided` event published even when nobody uses the queue.
 
-    async with periodic_expiry(enabled=nemesis_mcp.enable_write_tools):   # in web_api's lifespan
+    async with periodic_expiry(enabled=True):   # in web_api's lifespan
         ...
 
-- Only while write tools are enabled (MCP_ENABLE_WRITE_TOOLS): without them nothing is queued.
+- Always: agent runs queue writes whatever MCP_ENABLE_WRITE_TOOLS says (it governs outside clients only).
 - Every web-api process runs it, with no lock: expire_due claims each overdue row with FOR UPDATE SKIP LOCKED and ends
   it in the same transaction, so two processes (or replicas) running at once each end a row once, and its event is
   published once, by the one that ended it.
@@ -68,7 +68,7 @@ async def _loop() -> None:
 
 @asynccontextmanager
 async def periodic_expiry(*, enabled: bool) -> AsyncGenerator[asyncio.Task[None] | None]:
-    """Run the expiry timer while inside, when ENABLED (write tools on). Yields its task (None when not enabled)."""
+    """Run the expiry timer while inside, when ENABLED (web_api: always). Yields its task (None when not enabled)."""
     if not enabled:
         yield None
         return

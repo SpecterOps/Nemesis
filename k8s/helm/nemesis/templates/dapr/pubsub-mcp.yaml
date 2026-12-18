@@ -33,6 +33,14 @@ spec:
       value: "3"
     - name: prefetchCount
       value: {{ .Values.dapr.pubsub.mcp.prefetchCount | quote }}
+    {{- if .Values.llm.enabled }}
+    # Topic scopes (app=topics; an app not named, web-api, is not limited; "app=" may use none): agents subscribes to
+    # mcp_action_decided only and publishes nothing here (Compose: infra/dapr/components/pubsub/mcp.yaml)
+    - name: subscriptionScopes
+      value: "{{ .Values.llm.agents.dapr.appId }}=mcp_action_decided"
+    - name: publishingScopes
+      value: "{{ .Values.llm.agents.dapr.appId }}="
+    {{- end }}
 auth:
   secretStore: nemesis-secret-store
 # web-api publishes mcp_action_decided (an MCP write reached its end); agents subscribes (it wakes its dispatcher)

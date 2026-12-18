@@ -233,13 +233,14 @@ PgBouncer sits between all services (including Dapr sidecars) and PostgreSQL, mu
 - **Max client connections:** 500 (configurable in `values.yaml`)
 - **Default pool size:** 20 real PostgreSQL connections
 
-All services connect to `pgbouncer:5432` instead of `postgres:5432`. The `postgres` service remains unchanged and is only accessed by PgBouncer directly.
+All services connect to `pgbouncer:5432` instead of `postgres:5432`; LiteLLM, Phoenix (their own databases) and the monitoring exporter reach `postgres` directly. With `llm.enabled`, PgBouncer also routes the `phoenix` and `litellm` databases, for the agents service, which logs in there as `nemesis_agents` and may only call one function in each ([Database access](agents.md#database-access)).
 
 ### Network Policies and Service Accounts
 
 `templates/security/networkpolicies.yaml` denies all ingress in the namespace and then allows only the
 connections Nemesis makes: Traefik (kube-system) to the routed services, each app to the data stores it uses
-(PgBouncer, RabbitMQ, SeaweedFS S3, Hasura), Dapr sidecar to sidecar on the internal gRPC port 50002 for
+(PgBouncer, RabbitMQ, SeaweedFS S3, Hasura), the agents service to web-api's port (its MCP server), LiteLLM and
+Phoenix, Dapr sidecar to sidecar on the internal gRPC port 50002 for
 service invocation, KEDA to RabbitMQ, and Prometheus/Alloy/Grafana/OpenTelemetry inside the monitoring stack.
 The Dapr sidecar API ports (3500, 50001) are reachable from no other pod, and SeaweedFS's master, volume and filer
 servers listen on loopback only. Each app has its own S3 keys in its environment, allowed only what it does on the

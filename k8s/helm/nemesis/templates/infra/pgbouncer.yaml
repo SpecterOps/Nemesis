@@ -13,6 +13,11 @@ data:
   pgbouncer.ini: |
     [databases]
     {{ .Values.postgres.database }} = host=postgres port={{ .Values.postgres.port }} auth_user={{ .Values.credentials.postgres.user }}
+    {{- if .Values.llm.enabled }}
+    ; The agents service reaches Phoenix's and LiteLLM's databases here too, as nemesis_agents (one function in each)
+    phoenix = host=postgres port={{ .Values.postgres.port }} auth_user={{ .Values.credentials.postgres.user }}
+    litellm = host=postgres port={{ .Values.postgres.port }} auth_user={{ .Values.credentials.postgres.user }}
+    {{- end }}
 
     [pgbouncer]
     listen_addr = 0.0.0.0
@@ -68,6 +73,7 @@ spec:
         checksum/config: {{ printf "%s-%s-%s-%s" .Values.postgres.database .Values.credentials.postgres.user (include "nemesis.postgresPassword" .) (toYaml .Values.pgbouncer) | sha256sum }}
         checksum/api: {{ include "nemesis.apiDbPassword" . | sha256sum }}
         checksum/alerting: {{ include "nemesis.alertingDbPassword" . | sha256sum }}
+        checksum/agents: {{ include "nemesis.agentsDbPassword" . | sha256sum }}
     spec:
       {{- include "nemesis.podDns" $ | nindent 6 }}
       automountServiceAccountToken: false

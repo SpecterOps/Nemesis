@@ -1,0 +1,131 @@
+name: Database Tests
+
+# Each project's tests, with the ones that need a real PostgreSQL running instead of skipping: row-level security and
+# the MCP server's tools (web_api), the agents service's tables and policies, housekeeping's deletes, alerting's schema
+# and the shared library's stores. The database is a throwaway service container loaded with
+# infra/postgres/01-schema.sql; its passwords are literals that exist only for this job.
+#
+# Those tests skip themselves when their NEMESIS_*_POSTGRES_* variable is not set. NEMESIS_TEST_POSTGRES_REQUIRED=1
+# with the plugin tools/pytest_postgres_required.py turns such a skip into a failure, and fails a project that has
+# no database test at all, so this job cannot go green by running nothing. Locally, see AGENTS.md (Testing).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'projects/web_api/**'
+      - 'projects/agents/**'
+      - 'projects/housekeeping/**'
+      - 'projects/alerting/**'
+      - 'libs/**'
+      - 'infra/postgres/**'
+      - 'tools/pytest_postgres_required.py'
+      - '.github/workflows/database-tests.yml'
+  pull_request:
+    paths:
+      - 'projects/web_api/**'
+      - 'projects/agents/**'
+      - 'projects/housekeeping/**'
+      - 'projects/alerting/**'
+      - 'libs/**'
+      - 'infra/postgres/**'
+      - 'tools/pytest_postgres_required.py'
+      - '.github/workflows/database-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.project }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # impacket, pytsk3 and unicodecsv are built from source; the same packages the web_api image installs
+          - project: web_api
+            directory: projects/web_api
+            system-packages: true
+          - project: agents
+            directory: projects/agents
+          - project: housekeeping
+            directory: projects/housekeeping
+          - project: alerting
+            directory: projects/alerting
+          - project: common
+            directory: libs/common
+    services:
+      postgres:
+        # The image compose.yaml runs, pinned to the same digest (keep the two in step: Dependabot updates compose.yaml)
+        image: postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+        env:
+          POSTGRES_USER: nemesis
+          POSTGRES_PASSWORD: owner-test-pw
+          # The schema's grants name this database
+          POSTGRES_DB: enrichment
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nemesis -d enrichment"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      PGHOST: localhost
+      PGPORT: '5432'
+      PGUSER: nemesis
+      PGPASSWORD: owner-test-pw
+      PGDATABASE: enrichment
+      # Every suite reads the variables it knows and ignores the rest: the database owner's, and nemesis_api's
+      NEMESIS_TEST_POSTGRES_URL: postgresql://nemesis:owner-test-pw@localhost:5432/enrichment
+      NEMESIS_TEST_POSTGRES_API_URL: postgresql://nemesis_api:api-test-pw@localhost:5432/enrichment
+      NEMESIS_TEST_POSTGRES_DSN: postgresql://nemesis:owner-test-pw@localhost:5432/enrichment
+      NEMESIS_AGENTS_TEST_POSTGRES_DSN: postgresql://nemesis:owner-test-pw@localhost:5432/enrichment
+      NEMESIS_ALERTING_TEST_POSTGRES_DSN: postgresql://nemesis:owner-test-pw@localhost:5432/enrichment
+      NEMESIS_HOUSEKEEPING_TEST_POSTGRES_DSN: postgresql://nemesis:owner-test-pw@localhost:5432/enrichment
+      # A skipped database test is a failure (tools/pytest_postgres_required.py)
+      NEMESIS_TEST_POSTGRES_REQUIRED: '1'
+    defaults:
+      run:
+        working-directory: ${{ matrix.directory }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+
+      - name: Install system packages
+        if: matrix.system-packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libpq-dev libtsk-dev build-essential gcc g++ make \
+            autoconf automake libtool pkg-config python3-dev
+
+      # psql loads the schema below
+      - name: Install the PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+
+      # The dev dependency group (installed by default) holds pytest: it is not a runtime dependency of the image
+      - name: Install Python and dependencies
+        run: |
+          uv python install 3.13
+          uv sync --frozen --group dev
+
+      # The roles' passwords are set by init scripts the service container cannot run; set them here instead
+      - name: Load the database schema
+        working-directory: .
+        run: |
+          psql -q -v ON_ERROR_STOP=1 -f infra/postgres/01-schema.sql
+          psql -q -v ON_ERROR_STOP=1 -c "ALTER ROLE nemesis_api WITH PASSWORD 'api-test-pw'; ALTER ROLE nemesis_alerting WITH PASSWORD 'alert-test-pw'; ALTER ROLE nemesis_agents WITH PASSWORD 'agents-test-pw';"
+
+      # -rs lists every skip and its reason; the plugin fails a skipped database test
+      - name: Tests
+        env:
+          PYTHONPATH: ${{ github.workspace }}/tools
+        run: uv run pytest tests -q -rs -p no:cacheprovider -p pytest_postgres_required

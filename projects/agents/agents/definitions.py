@@ -1,18 +1,22 @@
 """Agent definitions: an agent is a row of `agent_definitions` (plan §4.1), not a class.
 
 - `AgentDefinition` is every column, with typed sub-models, and the checks a definition must pass to be saved
-  (unknown hooks, servers or tools, a write tool without a policy, a bad output schema, a trigger without a service
-  account, a placeholder its input kind doesn't fill, a UI-defined agent naming a built-in agent's hook).
-- `effective_write_policy` applies the untrusted-read rule (plan §9), as web-api will for the agent's tool calls.
+  (unknown hooks, servers or tools, a write tool without a policy, its output handler's write tools among them, a bad
+  output schema, a trigger without a service account, a placeholder its input kind doesn't fill, a UI-defined agent
+  naming a built-in agent's hook).
+- `effective_write_policy` applies the untrusted-read rule (plan §9) with common.agent_policy, the function web-api's
+  MCP server applies to the agent's tool calls, so the editor shows what web-api enforces.
 - `effective_limits` and `effective_budget` fill what a definition leaves out from the settings (RuntimeSettings).
-- The storage functions read and write the table with the database owner's connection, as the rest of the service
-  does. They expect an autocommit connection; each write runs in its own transaction (a savepoint inside the
+- The storage functions read and write the table with nemesis_agents' connection (agents/database.py), as the rest
+  of the service does. They expect an autocommit connection; each write runs in its own transaction (a savepoint inside the
   caller's).
 - Built-in definitions are seeded from `builtin/*.yaml` (`load_seed_files`, `seed_builtins`): a built-in row nobody
   has edited takes the current seed on start, an edited one is kept, and `reset_to_default` restores the seed.
 
 This table is a contract with web-api, which reads name, enabled, toolsets, write_policy, input_builder,
-allow_auto_after_untrusted_read, input_kind and run_permission.
+allow_auto_after_untrusted_read, output_handler, input_kind and run_permission (the MCP server reads the allowlist,
+the output handler's tools and the write policy of an agent run's definition at every request,
+web_api/mcp/caller.py, and applies common.agent_policy to them).
 """
 
 import re
@@ -25,9 +29,10 @@ from uuid import UUID
 
 import yaml
 from agents import hooks
-from agents.mcp_catalog import CONTENT_TOOLS, MCP_SERVERS, UNTRUSTED_AUTO_TOOLS
-from agents.settings import BUDGET_DURATION_PATTERN, RuntimeSettings
-from common.auth.agent_accounts import ACTIVE_TOKEN, AGENT_ACCOUNT_NAMES, AGENT_ACCOUNTS_LOCK, BUILTIN_AGENT_ACCOUNT
+from agents.settings import BUDGET_DURATION_PATTERN, MAX_CONTEXT_TOKENS, MIN_CONTEXT_TOKENS, RuntimeSettings
+from common import agent_policy
+from common.agent_policy import MCP_SERVERS, NEMESIS_SERVER, WritePolicy
+from common.auth.agent_accounts import ACTIVE_TOKEN, AGENT_ACCOUNTS_LOCK
 from common.auth.permissions import Permission, tool_of
 from jsonschema import SchemaError
 from jsonschema.validators import Draft202012Validator
@@ -42,6 +47,11 @@ BUILTIN_DIR = Path(__file__).parent / "builtin"
 _SEED_LOCK: LiteralString = "SELECT pg_advisory_xact_lock(hashtext('nemesis_agent_definitions_seed'))"
 
 NAME_PATTERN = r"^[a-z0-9][a-z0-9_-]*$"
+
+# The chatbot's definition (builtin/chatbot.yaml): its runs are chat turns, started only by a chat (agents/chat.py),
+# never by a trigger, a start request, a batch or a test run. It is read-only (D5.1): its toolsets name read tools
+# only, and it writes nothing (chatbot_problems)
+CHATBOT = "chatbot"
 TRANSFORM_TYPE_PATTERN = r"^[a-z0-9][a-z0-9_]*$"
 
 
@@ -75,12 +85,6 @@ def placeholders(template: str) -> set[str]:
     return set(_PLACEHOLDER.findall(template))
 
 
-class WritePolicy(StrEnum):
-    AUTO = "auto"
-    APPROVE = "approve"
-    DENY = "deny"
-
-
 class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -110,16 +114,30 @@ class FindingTrigger(_Strict):
     untriaged_only: bool = True
 
 
+_FilterValue = Annotated[str, Field(min_length=1, max_length=255)]
+_FilterValues = Annotated[list[_FilterValue], Field(max_length=100)]
+
+
 class FileTrigger(_Strict):
+    """Runs on files whose enrichment finished (the dispatcher). A list matches any of its values, the lists given
+    must all match; at least one of mime_types, extensions and tags is required (file_trigger_problems)."""
+
     type: Literal["file"] = "file"
-    mime_types: list[str] = Field(default_factory=list)  # empty: any
-    extensions: list[str] = Field(default_factory=list)
-    tags: list[str] = Field(default_factory=list)
-    has_findings: bool | None = None  # None: either
+    mime_types: _FilterValues = Field(default_factory=list)  # any case; empty: any
+    extensions: _FilterValues = Field(default_factory=list)  # with or without the dot, any case
+    tags: _FilterValues = Field(default_factory=list)  # a file with any of them
+    has_findings: bool | None = None  # None: either (findings the agent made itself don't count)
 
 
 class ActionDecidedTrigger(_Strict):
+    """Follow-up runs when a person decides one of the agent's queued writes: designed, not built (docs/agents.md, "Not
+    built yet"). The type stays so the design does, but no definition with it can be saved."""
+
     type: Literal["action_decided"] = "action_decided"
+
+
+NOT_BUILT_TRIGGERS = frozenset({"action_decided"})
+NOT_BUILT_DOCS = "docs/agents.md#not-built-yet"
 
 
 Trigger = Annotated[
@@ -143,6 +161,9 @@ class Limits(_Strict):
     timeout_seconds: _Positive | None = None
     max_concurrent_runs: _Positive | None = None
     max_runs_per_hour: _Positive | None = None
+    # The chatbot only (D5.6): a chat takes no more messages once its last model request was this large (input tokens).
+    # Left out: the model's input limit as LiteLLM reports it, else 200,000 (agents/chat.py)
+    max_context_tokens: Annotated[int, Field(ge=MIN_CONTEXT_TOKENS, le=MAX_CONTEXT_TOKENS)] | None = None
 
 
 class Budget(_Strict):
@@ -203,14 +224,17 @@ class AgentDefinition(_Strict):
     output_schema: dict[str, Any] | None = None
     output_handler: str = "none"
     # What the `transform` handler records the output as (the transform's type and its tab's title); left out: the
-    # agent's name with underscores, and its display name
-    transform_type: Annotated[str, Field(max_length=255, pattern=TRANSFORM_TYPE_PATTERN)] | None = None
-    transform_title: Annotated[str, Field(min_length=1, max_length=255)] | None = None
+    # agent's name with underscores, and its display name. Within add_transform's limits (64 and 100 characters)
+    transform_type: Annotated[str, Field(max_length=64, pattern=TRANSFORM_TYPE_PATTERN)] | None = None
+    transform_title: Annotated[str, Field(min_length=1, max_length=100)] | None = None
     chunking: Chunking = Field(default_factory=Chunking)
     triggers: list[Trigger] = Field(default_factory=list)
     limits: Limits = Field(default_factory=Limits)
     budget: Budget = Field(default_factory=Budget)
-    # Kept by the database, never taken from an editor
+    # Kept by the database, never taken from an editor. file_trigger_since: when the `file` trigger was added, its
+    # filters last changed or the agent was last enabled (the schema's trigger keeps it): files that arrived before
+    # take no runs of it
+    file_trigger_since: datetime | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
     updated_by: str | None = None
@@ -237,7 +261,13 @@ class AgentDefinition(_Strict):
         return not self.toolsets
 
     def allowed_tools(self) -> set[tuple[str, str]]:
+        """The (server, tool) pairs of its toolsets: what its model is offered."""
         return {(entry.server, tool) for entry in self.toolsets for tool in entry.tools}
+
+    def handler_tools(self) -> set[tuple[str, str]]:
+        """The (server, tool) pairs its output handler writes with (common.agent_policy.HANDLER_TOOLS): web-api allows
+        them for its runs' tokens, under its write_policy; its model is never offered them."""
+        return {(NEMESIS_SERVER, tool) for tool in agent_policy.handler_tools(self.output_handler)}
 
 
 def parse_definition(data: dict[str, Any]) -> AgentDefinition:
@@ -298,8 +328,18 @@ def definition_problems(defn: AgentDefinition) -> list[str]:
                 write_tools.add(tool)
     for tool in sorted(write_tools - set(defn.write_policy)):
         problems.append(f"write tool {tool!r} has no write_policy (auto, approve or deny)")
-    for tool in sorted(set(defn.write_policy) - write_tools):
-        problems.append(f"write_policy names {tool!r}, which is not a write tool in the allowlist")
+    # The output handler writes through MCP tools of its own: each needs a policy too
+    handler_writes = {tool for _, tool in defn.handler_tools()}
+    for tool in sorted(handler_writes - write_tools - set(defn.write_policy)):
+        problems.append(
+            f"the {defn.output_handler} output_handler writes with {tool!r}, which has no write_policy (auto, approve "
+            "or deny)"
+        )
+    for tool in sorted(set(defn.write_policy) - write_tools - handler_writes):
+        problems.append(
+            f"write_policy names {tool!r}, which is not a write tool in the allowlist or one its output_handler "
+            "writes with"
+        )
 
     if defn.output_schema is not None:
         problems.extend(_schema_problems(defn.output_schema))
@@ -314,6 +354,18 @@ def definition_problems(defn: AgentDefinition) -> list[str]:
     needing = sorted(SERVICE_ACCOUNT_TRIGGERS & set(trigger_types))
     if needing and not defn.service_account:
         problems.append(f"a {' or '.join(needing)} trigger needs a service_account to act as")
+    for trigger_type in sorted(NOT_BUILT_TRIGGERS & set(trigger_types)):
+        problems.append(f"the {trigger_type} trigger is not built yet (see {NOT_BUILT_DOCS})")
+    for trigger in defn.triggers:
+        if isinstance(trigger, FileTrigger):
+            problems.extend(file_trigger_problems(trigger))
+            if defn.input_kind is not InputKind.OBJECT_ID:
+                problems.append("a file trigger starts runs on files: input_kind must be 'object_id'")
+
+    if defn.name == CHATBOT:
+        problems.extend(chatbot_problems(defn))
+    elif defn.limits.max_context_tokens is not None:
+        problems.append(f"limits.max_context_tokens is for the {CHATBOT} only")
 
     unknown = placeholders(defn.prompt_template) - PLACEHOLDERS[defn.input_kind]
     if unknown:
@@ -323,6 +375,48 @@ def definition_problems(defn: AgentDefinition) -> list[str]:
             f"{defn.input_kind.value!r} doesn't fill (it fills {allowed})"
         )
     return problems
+
+
+def chatbot_problems(defn: AgentDefinition) -> list[str]:
+    """Why DEFN, the chatbot's definition, can't be saved: it is read-only (D5.1), so its toolsets may name read tools
+    only (run_agent and every other write tool are refused, whatever the editor sends) and it has no write policy, no
+    output handler, input builder, output schema or chunking (a chat turn's answer is free text, shown to the user and
+    stored with the chat), and no trigger or service account (it runs only from a chat, as the person chatting)."""
+    problems: list[str] = []
+    writes = sorted(tool for server, tool in defn.allowed_tools() if agent_policy.tool_kind(server, tool) == "W")
+    if writes:
+        problems.append(f"the {CHATBOT} is read-only: its toolsets may not name the write tools {', '.join(writes)}")
+    if defn.write_policy:
+        problems.append(f"the {CHATBOT} is read-only: it has no write_policy")
+    if defn.output_handler != "none" or defn.input_builder != "none":
+        problems.append(f"the {CHATBOT} takes no input_builder or output_handler (both 'none')")
+    if defn.output_schema is not None:
+        problems.append(f"the {CHATBOT} answers in free text: no output_schema")
+    if defn.chunking.mode != "none":
+        problems.append(f"the {CHATBOT} does not chunk its input")
+    if defn.triggers:
+        problems.append(f"the {CHATBOT} runs only from a chat: no triggers")
+    if defn.service_account is not None:
+        problems.append(f"the {CHATBOT} acts as the person chatting: no service_account")
+    if defn.input_kind is not InputKind.TEXT:
+        problems.append(f"the {CHATBOT}'s input_kind is 'text' (each turn is the user's message)")
+    if defn.prompt_template.strip():
+        problems.append(f"the {CHATBOT} has no prompt_template (each turn is the user's message)")
+    return problems
+
+
+FILE_TRIGGER_NEEDS_A_FILTER = (
+    "a file trigger needs at least one filter: mime_types, extensions or tags (has_findings alone matches too many "
+    "files)"
+)
+
+
+def file_trigger_problems(trigger: FileTrigger) -> list[str]:
+    """Why TRIGGER can't be saved: it must name at least one filter of mime_types, extensions or tags (has_findings
+    alone would match nearly every file)."""
+    if not (trigger.mime_types or trigger.extensions or trigger.tags):
+        return [FILE_TRIGGER_NEEDS_A_FILTER]
+    return []
 
 
 def _schema_problems(schema: dict[str, Any]) -> list[str]:
@@ -341,24 +435,41 @@ def _schema_problems(schema: dict[str, Any]) -> list[str]:
 
 def receives_untrusted_content(defn: AgentDefinition) -> bool:
     """Whether the agent receives file-derived content (D12): a content-returning tool in its allowlist, or an input
-    builder (every builder but `none` hands it text from files or findings)."""
-    return defn.input_builder != "none" or any(tool in CONTENT_TOOLS for _, tool in defn.allowed_tools())
+    builder (every builder but `none` hands it text from files or findings). common.agent_policy's rule, which
+    web-api applies too."""
+    return agent_policy.receives_untrusted_content(input_builder=defn.input_builder, tools=defn.allowed_tools())
 
 
 def effective_write_policy(defn: AgentDefinition) -> dict[str, WritePolicy]:
-    """The policy each write tool in the allowlist gets (plan §9). For an agent that receives file-derived content,
-    `auto` on any write but tag_file and add_transform becomes `approve`, unless allow_auto_after_untrusted_read is
-    set. A write tool with no policy is `deny` (validation refuses that, so it is only for safety)."""
-    untrusted = receives_untrusted_content(defn) and not defn.allow_auto_after_untrusted_read
-    result: dict[str, WritePolicy] = {}
-    for server, tool in sorted(defn.allowed_tools()):
-        if MCP_SERVERS.get(server, {}).get(tool) != "W":
-            continue
-        policy = defn.write_policy.get(tool, WritePolicy.DENY)
-        if untrusted and policy is WritePolicy.AUTO and tool not in UNTRUSTED_AUTO_TOOLS:
-            policy = WritePolicy.APPROVE
-        result[tool] = policy
-    return result
+    """The policy each write tool in the allowlist or of its output handler gets (plan §9). For an agent that receives
+    file-derived content, `auto` on any write but tag_file and add_transform becomes `approve`, unless
+    allow_auto_after_untrusted_read is set. A write tool with no policy is `deny` (validation refuses that, so it is
+    only for safety). The same function web-api's MCP server applies to the agent's calls (common.agent_policy)."""
+    return agent_policy.effective_write_policy(
+        tools=defn.allowed_tools() | defn.handler_tools(),
+        write_policy=defn.write_policy,
+        input_builder=defn.input_builder,
+        allow_auto_after_untrusted_read=defn.allow_auto_after_untrusted_read,
+    )
+
+
+def for_test_run(defn: AgentDefinition) -> AgentDefinition:
+    """DEFN (an editor's draft, checked) as a test run's snapshot: as the agent would run, except that no write runs
+    without a person's approval. Each write tool of its allowlist and of its output handler keeps DEFN's policy, `auto`
+    becoming `approve` (`deny`, or none, stays `deny`: not offered, refused); the untrusted-read override off (moot:
+    nothing is `auto`), and no pause. web-api applies the same rule to a test run's calls
+    (common.agent_policy.policy_of_test_run) from this snapshot, never from a stored definition of the same name."""
+    held = agent_policy.held_write_policy(
+        tools=defn.allowed_tools() | defn.handler_tools(), write_policy=defn.write_policy
+    )
+    return parse_definition(
+        {
+            **defn.model_dump(),
+            "write_policy": {tool: policy.value for tool, policy in held.items()},
+            "allow_auto_after_untrusted_read": False,
+            "paused_reason": None,
+        }
+    )
 
 
 def effective_limits(defn: AgentDefinition, settings: RuntimeSettings) -> EffectiveLimits:
@@ -469,7 +580,9 @@ _EDITABLE = [c for c in _COLUMNS if c not in _KEPT_ON_WRITE]
 _SET_PARAMS = sql.SQL(", ").join(sql.SQL("{} = {}").format(sql.Identifier(c), sql.Placeholder(c)) for c in _EDITABLE)
 _SET_EXCLUDED = sql.SQL(", ").join(sql.SQL("{0} = EXCLUDED.{0}").format(sql.Identifier(c)) for c in _EDITABLE)
 
-_SELECT = sql.SQL("SELECT {}, created_at, updated_at, updated_by FROM agent_definitions").format(_COLS)
+_SELECT = sql.SQL("SELECT {}, file_trigger_since, created_at, updated_at, updated_by FROM agent_definitions").format(
+    _COLS
+)
 _INSERT = sql.SQL("INSERT INTO agent_definitions ({}, updated_by) VALUES ({}, %(updated_by)s)").format(_COLS, _PARAMS)
 _UPDATE = sql.SQL(
     "UPDATE agent_definitions SET {}, updated_at = CURRENT_TIMESTAMP, updated_by = %(updated_by)s "
@@ -514,11 +627,9 @@ _ACTIVE_TOKENS: LiteralString = (
     "SELECT count(*) FROM auth.api_tokens t JOIN auth.users u ON u.id = t.user_id "  # noqa: S608  (literal parts)
     "WHERE lower(u.username) = lower(%s) AND " + ACTIVE_TOKEN
 )
-_REVOKE_AGENT_ACCOUNT_TOKENS: LiteralString = (
-    "UPDATE auth.api_tokens t SET revoked_at = now() FROM auth.users u "  # noqa: S608  (literal parts)
-    "WHERE u.id = t.user_id AND " + ACTIVE_TOKEN + " AND lower(u.username) IN (" + AGENT_ACCOUNT_NAMES + ") "
-    "RETURNING u.username, t.id"
-)
+# The schema's function (nemesis_agents may update no API token itself): the same accounts as AGENT_ACCOUNT_NAMES,
+# service accounts only
+_REVOKE_AGENT_ACCOUNT_TOKENS: LiteralString = "SELECT username, token_id FROM agents.revoke_agent_account_tokens()"
 
 
 async def _refuse_account_with_tokens(cur: Any, service_account: str | None) -> None:
@@ -537,11 +648,12 @@ async def _refuse_account_with_tokens(cur: Any, service_account: str | None) -> 
 
 
 async def revoke_agent_account_tokens(conn: AsyncConnection) -> list[tuple[str, UUID]]:
-    """Revoke the active API tokens of every agent's service account (every account a definition names, and
-    triage-agent), as a revocation in the web interface does (revoked_at). Returns (username, token id) for each."""
+    """Revoke the active API tokens of every agent's service account (every service account a definition names, and
+    triage-agent), as a revocation in the web interface does (revoked_at), through the schema's
+    agents.revoke_agent_account_tokens(). Returns (username, token id) for each."""
     async with conn.transaction():
         await conn.execute(AGENT_ACCOUNTS_LOCK)
-        cur = await conn.execute(_REVOKE_AGENT_ACCOUNT_TOKENS, {"agent_account": BUILTIN_AGENT_ACCOUNT})
+        cur = await conn.execute(_REVOKE_AGENT_ACCOUNT_TOKENS)
         return [(row[0], row[1]) for row in await cur.fetchall()]
 
 

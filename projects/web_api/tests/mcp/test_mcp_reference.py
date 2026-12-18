@@ -40,8 +40,19 @@ def render(principal, topic, name=None, **kw):
     return asyncio.run(reference.render_topic(context(principal, **kw), topic, name))
 
 
-def test_the_registry_has_the_phase_1_topics():
-    assert list(TOPICS) == ["guide", "enrichment_modules", "decompilers", "extracted_data_kinds"]
+def test_the_registry_has_the_phase_1_topics_and_the_agents_topic():
+    assert list(TOPICS) == ["guide", "enrichment_modules", "decompilers", "extracted_data_kinds", "agents"]
+
+
+@pytest.mark.parametrize("llm", [False, True])
+def test_the_agents_topic_exists_only_while_the_llm_services_are_configured(monkeypatch, llm):
+    monkeypatch.setattr(reference, "llm_configured", lambda: llm)
+    assert ("agents" in reference.configured_topics()) is llm
+    assert ("agents" in reference.topic_names()) is llm
+    assert ("agents (" in reference.tool_description()) is llm
+    if not llm:
+        with pytest.raises(ToolError, match="Unknown topic 'agents'"):
+            render(READER, "agents")
 
 
 def test_decompilers_lists_name_display_name_installed_and_formats():
@@ -100,7 +111,8 @@ def test_the_real_decompiler_source_reads_the_route_answer(monkeypatch):
     ]
 
 
-def test_the_description_lists_every_topic_and_stays_short():
+def test_the_description_lists_every_topic_and_stays_short(monkeypatch):
+    monkeypatch.setattr(reference, "llm_configured", lambda: True)
     text = reference.tool_description()
     for name in TOPICS:
         assert name in text
@@ -320,3 +332,111 @@ def test_the_tool_description_comes_from_the_registry(client, tokens):
     assert "outputSchema" not in tool
     assert set(tool["inputSchema"]["properties"]) == {"topic", "name"}
     assert tool["inputSchema"]["required"] == ["topic"]
+
+
+# --- agents -----------------------------------------------------------------------------------------------------
+
+RUNNER = make_principal(Permission.FILES_LIST, Permission.ASSISTANTS_RUN_ANALYSIS)
+PROJECT = "00000000-0000-4000-8000-0000000000aa"
+AGENTS = {
+    "agents": [
+        {
+            "name": "translator",
+            "display_name": "Translator",
+            "description": "Translates a file's text.",
+            "input_kind": "object_id",
+            "input": {
+                "required": {"object_id": "a file's object_id"},
+                "optional": {"target_language": "the language to translate into"},
+            },
+            "run_permission": "assistants:RunAnalysis",
+            "enabled": True,
+            "paused": False,
+            "runnable_in": [PROJECT],
+            "may_run_here": True,
+            "refusal": None,
+        },
+        {
+            "name": "finding-validator",
+            "display_name": "Finding validator",
+            "description": "",
+            "input_kind": "finding_id",
+            "input": {"required": {"finding_id": "a finding's finding_id"}, "optional": {}},
+            "run_permission": "assistants:RunTriage",
+            "enabled": True,
+            "paused": True,
+            "runnable_in": [],
+            "may_run_here": False,
+            "refusal": "Running Finding validator needs assistants:RunTriage in the project.",
+        },
+    ],
+    "working_project_id": PROJECT,
+}
+
+
+def agents_context(principal, found=AGENTS):
+    seen = []
+
+    async def fetch(who):
+        seen.append(who)
+        return found
+
+    return replace_ctx(context(principal), fetch), seen
+
+
+def replace_ctx(ctx, fetch):
+    from dataclasses import replace  # noqa: PLC0415
+
+    return replace(ctx, agents=fetch)
+
+
+@pytest.fixture
+def with_llm(monkeypatch):
+    monkeypatch.setattr(reference, "llm_configured", lambda: True)
+
+
+def test_the_agents_topic_lists_each_agent_its_input_permission_status_and_where_the_caller_may_run_it(with_llm):
+    ctx, seen = agents_context(RUNNER)
+    text = asyncio.run(reference.render_topic(ctx, "agents"))
+    assert seen == [RUNNER]  # read as the caller
+    assert f"working project: {PROJECT}" in text
+    translator = text.split("## translator")[1].split("## ")[0]
+    assert "display name: Translator" in translator and "description: Translates a file's text." in translator
+    assert "input (required): object_id: a file's object_id" in translator
+    assert "input (optional): target_language: the language to translate into" in translator
+    assert "run_permission: assistants:RunAnalysis" in translator and "status: enabled" in translator
+    assert "you may run it in the working project: yes" in translator
+    assert f"projects you may run it in: {PROJECT}" in translator
+    validator = text.split("## finding-validator")[1]
+    assert "status: paused" in validator and "no (Running Finding validator needs assistants:RunTriage" in validator
+    assert "projects you may run it in: none" in validator
+    one = asyncio.run(reference.render_topic(ctx, "agents", "translator"))
+    assert "## translator" in one and "## finding-validator" not in one
+    with pytest.raises(ToolError, match="Unknown agent 'nope'"):
+        asyncio.run(reference.render_topic(ctx, "agents", "nope"))
+
+
+def test_the_agents_topic_without_a_working_project_says_how_to_choose_one(with_llm):
+    ctx, _ = agents_context(RUNNER, {"agents": [], "working_project_id": None})
+    text = asyncio.run(reference.render_topic(ctx, "agents"))
+    assert "working project: none chosen" in text and "No agent is enabled." in text
+
+
+def test_the_agents_topic_needs_an_assistants_run_permission(with_llm):
+    ctx, seen = agents_context(READER)
+    with pytest.raises(
+        ToolError, match="not available to you: it needs assistants:RunAnalysis or assistants:RunTriage"
+    ):
+        asyncio.run(reference.render_topic(ctx, "agents"))
+    assert seen == []
+
+
+def test_the_agents_topic_says_so_when_the_agents_service_is_down(with_llm, monkeypatch):
+    from web_api.mcp.tools import agents  # noqa: PLC0415
+
+    async def down(*_a, **_kw):
+        raise ToolError(agents.UNREACHABLE)
+
+    monkeypatch.setattr(agents, "call_agents", down)
+    with pytest.raises(ToolError, match="agents service is not reachable"):
+        asyncio.run(reference.render_topic(reference.default_context(RUNNER), "agents"))

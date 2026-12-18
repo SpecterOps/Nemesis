@@ -186,6 +186,18 @@ def test_run_actions_offer_what_the_cancel_and_rerun_routes_allow():
     }
 
 
+@pytest.mark.parametrize("trigger_type", ["test", "chat"])
+def test_run_actions_offer_no_rerun_for_a_test_run_or_chat_turn(trigger_type):
+    """The rerun route refuses both (409): the page must not offer it, though a queued one can still be cancelled."""
+    summarizer = SEEDS["text-summarizer"]
+    row = {**_run_row(), "trigger_type": trigger_type}
+    assert control.run_actions(row, summarizer, principal(RUN, ADD_TRANSFORM)) == {
+        "can_cancel": True,
+        "can_rerun": False,
+        "rerun_waits": None,
+    }
+
+
 def test_run_actions_follow_the_agents_state_and_its_current_definition():
     summarizer = SEEDS["text-summarizer"]
     able = principal(RUN, ADD_TRANSFORM)

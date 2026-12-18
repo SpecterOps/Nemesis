@@ -1,7 +1,8 @@
 """LiteLLM keys per agent and in single-key mode (agents/keys.py), with LiteLLM's API mocked (httpx.MockTransport)
-and an in-memory key store in place of Dapr. Single-key budgets from the ledger are tested against Postgres in
-test_worker_postgres.py and below."""
+and an in-memory key store in place of the table (PostgresKeyStore: test_owner_free_databases_postgres.py). Single-key
+budgets from the ledger are tested against Postgres in test_worker_postgres.py and below."""
 
+import asyncio
 import json
 
 import httpx
@@ -33,6 +34,7 @@ class FakeLiteLLM:
         self.keys: dict[str, dict] = {}
         self.calls: list[tuple[str, str, dict]] = []
         self.fail_with: int | None = None
+        self.generate_status: int | None = None  # /key/generate alone refuses
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         assert request.headers["x-litellm-api-key"] == f"Bearer {ADMIN}"
@@ -41,6 +43,8 @@ class FakeLiteLLM:
         if self.fail_with:
             return httpx.Response(self.fail_with, json={"error": "no"})
         if request.url.path == "/key/generate":
+            if self.generate_status:
+                return httpx.Response(self.generate_status, json={"error": "alias exists"})
             key = f"sk-agent-{len(self.keys) + 1}"
             self.keys[key] = {**body, "spend": 0.0}
             return httpx.Response(200, json={"key": key, "key_alias": body["key_alias"]})
@@ -157,6 +161,62 @@ async def test_a_key_litellm_no_longer_knows_is_replaced(litellm):
     assert await per_agent(litellm, store).key_for(defn("alpha")) == "sk-agent-1"
     store.data["litellm_agent_key:alpha"] = "not json"
     assert await per_agent(litellm, store).key_for(defn("alpha")) == "sk-agent-2"
+
+
+class SlowStore(MemoryStore):
+    """A store whose reads yield to the event loop, as the database's do, so concurrent callers interleave."""
+
+    async def get(self, key):
+        await asyncio.sleep(0)
+        return await super().get(key)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_runs_of_one_agent_generate_one_key(litellm):
+    store = SlowStore()
+    agent_keys = per_agent(litellm, store)
+    got = await asyncio.gather(*(agent_keys.key_for(defn("alpha")) for _ in range(5)))
+    assert got == ["sk-agent-1"] * 5
+    assert len([c for c in litellm.calls if c[1] == "/key/generate"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_concurrent_runs_of_different_agents_each_get_their_own_key(litellm):
+    agent_keys = per_agent(litellm, SlowStore())
+    got = await asyncio.gather(agent_keys.key_for(defn("alpha")), agent_keys.key_for(defn("beta")))
+    assert sorted(got) == ["sk-agent-1", "sk-agent-2"]
+    assert agent_keys._agent_locks["alpha"] is not agent_keys._agent_locks["beta"]
+
+
+class OtherProcessStore(MemoryStore):
+    """Empty for the first EMPTY_READS reads, then holding a key another process saved meanwhile."""
+
+    def __init__(self, other: str | None, empty_reads: int = 2):
+        super().__init__()
+        self.other, self.empty_reads = other, empty_reads
+
+    async def get(self, key):
+        if self.empty_reads > 0:
+            self.empty_reads -= 1
+            return None
+        return self.data.get(key) or (StoredKey(self.other, 10, "30d").dumps() if self.other else None)
+
+
+@pytest.mark.asyncio
+async def test_a_refused_generate_uses_the_key_another_process_saved(litellm):
+    litellm.keys["sk-other"] = {"spend": 0.0}
+    litellm.generate_status = 400  # the alias exists: another process generated it first
+    assert await per_agent(litellm, OtherProcessStore("sk-other")).key_for(defn()) == "sk-other"
+
+
+@pytest.mark.asyncio
+async def test_a_refused_generate_with_no_key_saved_is_an_error(litellm):
+    litellm.generate_status = 400
+    with pytest.raises(LiteLLMKeyError, match="400"):
+        await per_agent(litellm, OtherProcessStore(None)).key_for(defn())
+    litellm.keys.clear()  # a saved key LiteLLM does not know is no way out either
+    with pytest.raises(LiteLLMKeyError, match="400"):
+        await per_agent(litellm, OtherProcessStore("sk-other")).key_for(defn())
 
 
 @pytest.mark.asyncio

@@ -30,5 +30,11 @@ spec:
       value: "3"
     - name: prefetchCount
       value: "25"
+    # Topic scopes (app=topics; an app not named, web-api here, is not limited, "app=" may use none): agents subscribes
+    # to mcp_action_decided only and publishes nothing here
+    - name: subscriptionScopes
+      value: "agents=mcp_action_decided"
+    - name: publishingScopes
+      value: "agents="
 auth:
   secretStore: nemesis-secret-store

@@ -148,10 +148,11 @@ check("gotenberg keeps the routes Nemesis uses (chromium, libreoffice)",
 web_ann = find(default, "Deployment", "web-api")["spec"]["template"]["metadata"]["annotations"]
 check("other sidecars still mount the secrets file", web_ann.get("dapr.io/volume-mounts") == "dapr-secrets:/dapr/secrets")
 
-for component in ("nemesis-secret-store", "statestore"):
+# agents' sidecar loads no state store (no workflows; its connection string is the owner's login)
+for component, without in (("nemesis-secret-store", {"gotenberg"}), ("statestore", {"gotenberg", "agents"})):
     scopes = set(find(default, "Component", component).get("scopes") or [])
-    check(f"{component} is scoped and excludes gotenberg", scopes and "gotenberg" not in scopes)
-    check(f"{component} keeps every other Dapr app", scopes == dapr_apps - {"gotenberg"})
+    check(f"{component} is scoped and excludes {sorted(without)}", scopes and not without & scopes)
+    check(f"{component} keeps every other Dapr app", scopes == dapr_apps - without)
 
 # --- The operations tools behind the operations sign-in (web-api decides; forwardAuth) ---
 
@@ -384,7 +385,7 @@ for d in quoted:
             urls += [e["value"] for e in c.get("env", []) if "://" in str(e.get("value", "")) and "@" in str(e.get("value", ""))]
 pg_urls = [u for u in urls if u.startswith("postgresql://")]
 amqp_urls = [u for u in urls if u.startswith("amqp://")]
-check("found postgres URLs with credentials", len(pg_urls) >= 6)
+check(f"found postgres URLs with credentials ({len(pg_urls)})", len(pg_urls) >= 5)  # agents holds none since its Phoenix URL went
 check("found amqp URLs with credentials", len(amqp_urls) >= 2)
 check("every postgres URL decodes to the password", all(url_password(u) == PG_PW for u in pg_urls))
 check("every amqp URL decodes to the password", all(url_password(u) == RMQ_PW for u in amqp_urls))

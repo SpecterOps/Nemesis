@@ -11,7 +11,7 @@ import codecs
 import io
 import re
 import zipfile
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from typing import Annotated, Any
 from uuid import UUID
@@ -23,8 +23,8 @@ from common.logger import get_logger
 from common.settings import SettingsError, load_settings
 from common.storage import StorageS3
 from pydantic import Field
-from web_api.mcp import zipread
-from web_api.mcp.db import Order, SortKey, clamp_limit, fetch_page, group_counts, read_connection
+from web_api.mcp import linescan, zipread
+from web_api.mcp.db import MAX_GROUPS, Order, SortKey, clamp_limit, fetch_page, group_counts, read_connection
 from web_api.mcp.filters import (
     CONTENT,
     DEFAULT_LIMIT,
@@ -45,7 +45,14 @@ from web_api.mcp.filters import (
     choose_one,
     refuse_cursor_with_group_by,
 )
-from web_api.mcp.formatting import output_budget, render, render_groups, render_rows
+from web_api.mcp.formatting import (
+    MIN_OUTPUT_CHAR_BUDGET,
+    data_room,
+    output_budget,
+    render,
+    render_groups,
+    render_rows,
+)
 from web_api.mcp.server import NemesisMcp
 from web_api.settings import McpSettings
 
@@ -74,6 +81,7 @@ ORDER = Order(
     {"timestamp": SortKey("fe.timestamp", "timestamp")},
     "timestamp",
     SortKey("(pc.object_id::text || ':' || lpad(pc.chunk_number::text, 10, '0'))", "text"),
+    bound_sort=True,  # the tiebreak spans two tables: fe.timestamp alone must bound the files index scan after a cursor
 )
 FROM = "FROM plaintext_content pc JOIN files_enriched fe ON fe.object_id = pc.object_id"
 MATCH = "pc.content_vector @@ websearch_to_tsquery('simple', {})"
@@ -101,7 +109,20 @@ _QUERY_TERM = re.compile(r'-?"[^"]*"?|\S+')
 # words), and at - it indexes the parts as well as the whole, so a match may be located at a part.
 # Each LATERAL ends in OFFSET 0 so Postgres computes the headline once per row instead of once per use.
 _DETAIL_SQL = f"""
-    WITH terms AS (
+    WITH winners AS (
+        SELECT * FROM unnest(%(object_ids)s::uuid[], %(chunk_numbers)s::int[]) AS w(object_id, chunk_number)
+    ),
+    -- Characters before each winner's chunk: one pass over a file's chunks up to its last winner, not one pass per
+    -- winner (length() reads every chunk's whole text: a hit late in a 200 MB file cost 0.3 s, 25 of them 8 s)
+    before AS (
+        SELECT c.object_id, c.chunk_number,
+               COALESCE(sum(length(c.content)) OVER (PARTITION BY c.object_id ORDER BY c.chunk_number
+                                                     ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS chars
+        FROM plaintext_content c
+        WHERE c.object_id = ANY(%(object_ids)s::uuid[])
+          AND c.chunk_number <= (SELECT max(m.chunk_number) FROM winners m WHERE m.object_id = c.object_id)
+    ),
+    terms AS (
         SELECT websearch_to_tsquery('simple', %(query)s) AS tsq,
                (SELECT '(?<![[:alnum:]])(?:' || string_agg(regexp_replace(l, %(special)s, %(escaped)s, 'g'), '|')
                        || ')(?![[:alnum:]])'
@@ -109,8 +130,7 @@ _DETAIL_SQL = f"""
                ) AS pattern
     )
     SELECT w.object_id, w.chunk_number, h.snippet,
-           (SELECT COALESCE(sum(length(p2.content)), 0)::bigint FROM plaintext_content p2
-             WHERE p2.object_id = pc.object_id AND p2.chunk_number < pc.chunk_number)
+           b.chars::bigint
            + COALESCE(
                CASE WHEN f.mark > 0 AND f.at > 0
                      AND NOT (substr(tx.text, f.at - 1, 1) ~ '[[:alnum:]]' AND left(f.plain, 1) ~ '[[:alnum:]]')
@@ -120,9 +140,10 @@ _DETAIL_SQL = f"""
                NULLIF(regexp_instr(tx.text, terms.pattern, 1, 1, 0, 'i'), 0) - 1,
                0),
            orig.object_id, orig.path
-    FROM unnest(%(object_ids)s::uuid[], %(chunk_numbers)s::int[]) AS w(object_id, chunk_number)
+    FROM winners w
     CROSS JOIN terms
     JOIN plaintext_content pc ON pc.object_id = w.object_id AND pc.chunk_number = w.chunk_number
+    JOIN before b ON b.object_id = w.object_id AND b.chunk_number = w.chunk_number
     CROSS JOIN LATERAL (SELECT translate(pc.content, '<>', '  ') AS text OFFSET 0) tx
     CROSS JOIN LATERAL (SELECT ts_headline('simple', tx.text, terms.tsq, '{HEADLINE_OPTIONS}') AS snippet OFFSET 0) h
     CROSS JOIN LATERAL (
@@ -139,8 +160,21 @@ SEARCH_DESCRIPTION = (
     "Full-text search inside file text, extracted documents included: one row per matching chunk with a snippet "
     "(matches in «»), the snippet's match offset (pass it to read_file) and the original document for extracted "
     'text. Whole words, not stems; "phrase", OR and -word work. Newest files first. group_by: source, project_id, '
-    "extension."
+    "extension. Or, in one file (object_id): pattern, an RE2 regex (no backreferences or lookaround) matched per "
+    "line, returns matching lines with line numbers and offsets; continue with offset=next_offset. "
+    "group_by=['match'] counts distinct matches."
 )
+# A word search on one file: that object's own text, or its extracted text (as read_file follows it). The second
+# branch is `= ANY (ARRAY(subquery))`, evaluated once, not `IN (subquery)`: Postgres turns that into a hashed subplan
+# that can't be an index condition, so the planner walked every file (1.9 s at 200,000 files); with the array both
+# branches are conditions on the primary key (milliseconds).
+ONE_OBJECT = (
+    "(pc.object_id = {} OR pc.object_id = ANY (ARRAY(SELECT t.transform_object_id FROM transforms t "
+    "WHERE t.object_id = {} AND t.type = 'extracted_text')))"
+)
+# What a pattern search refuses: these parameters apply to a word search across files
+_NOT_WITH_PATTERN = ("project_id", "source", "agent_id", "path", "start_time", "end_time", "created_after", "cursor")
+_ONLY_WITH_PATTERN = "ignore_case, context_lines and offset apply only with pattern."
 
 
 def match_words(query: str) -> str:
@@ -148,8 +182,17 @@ def match_words(query: str) -> str:
     return " ".join(t for t in _QUERY_TERM.findall(query) if not t.startswith("-") and t.lower() != "or")
 
 
+def _object_id(object_id: str | None) -> UUID | None:
+    if object_id is None or not object_id.strip():
+        return None
+    try:
+        return UUID(object_id.strip())
+    except ValueError:
+        raise ToolError("object_id must be a UUID, as returned by search_files or get_file.") from None
+
+
 async def search_content(
-    query: Annotated[str, Field(description="Words to find.", max_length=500)],
+    query: Annotated[str | None, Field(description="Words to find.", max_length=500)] = None,
     project_id: ProjectId = None,
     source: Source = None,
     agent_id: AgentId = None,
@@ -160,10 +203,49 @@ async def search_content(
     group_by: GroupBy = None,
     limit: Limit = DEFAULT_LIMIT,
     cursor: Cursor = None,
+    object_id: Annotated[str | None, Field(description="Only this file (object_id or transform_object_id).")] = None,
+    pattern: Annotated[
+        str | None,
+        Field(description="RE2 regex matched per line, instead of query; needs object_id.", max_length=500),
+    ] = None,
+    ignore_case: Annotated[bool, Field(description="pattern: ignore case.")] = False,
+    context_lines: Annotated[
+        int, Field(description="pattern: lines shown before and after each matching line.", ge=0, le=5)
+    ] = 0,
+    offset: Annotated[int | None, Field(description="pattern: character to start at (next_offset).", ge=0)] = None,
 ) -> str:
     query = (query or "").strip()
+    oid = _object_id(object_id)
+    if pattern is not None and pattern != "":
+        if query:
+            raise ToolError("Give query (words) or pattern (a regular expression), not both.")
+        return await _search_pattern(
+            oid,
+            pattern,
+            given={
+                "project_id": project_id,
+                "source": source,
+                "agent_id": agent_id,
+                "path": path,
+                "start_time": start_time,
+                "end_time": end_time,
+                "created_after": created_after,
+                "cursor": cursor,
+            },
+            group_by=group_by,
+            ignore_case=ignore_case,
+            context_lines=context_lines,
+            offset=offset or 0,
+            limit=limit,
+        )
     if not query:
-        raise ToolError("query is empty: give the words to search for.")
+        raise ToolError(
+            "Give query (the words to find) or, with object_id, pattern (a regular expression matched per line)."
+        )
+    if ignore_case or context_lines or offset is not None:
+        raise ToolError(f"{_ONLY_WITH_PATTERN} Word searches ignore case already.")
+    if group_by and "match" in group_by:
+        raise ToolError("group_by match counts a pattern's matches: give pattern and object_id with it.")
     f = Filters(
         project_id=project_id,
         source=source,
@@ -174,9 +256,14 @@ async def search_content(
         created_after=created_after,
     )
     where = apply_filters(Where(), f, CONTENT)
+    if oid is not None:
+        where.add(ONE_OBJECT, oid, oid)
     where.add(MATCH, query)
     refuse_cursor_with_group_by(choose(group_by, GROUP_COLUMNS, "group_by", max_count=3), cursor)
     page_size = clamp_limit(limit)
+    scope: dict[str, Any] = {"tool": "search_content", "query": query, **f.given()}
+    if oid is not None:
+        scope["object_id"] = str(oid)
 
     def work() -> str:
         with read_connection() as conn, conn.cursor() as cur:
@@ -185,7 +272,7 @@ async def search_content(
                 return render_groups(
                     group_by, rows, truncated=truncated, notes=["Counts are matching text chunks, not files."]
                 )
-            keyset = ORDER.keyset(None, True, cursor, scope={"tool": "search_content", "query": query, **f.given()})
+            keyset = ORDER.keyset(None, True, cursor, scope=scope)
             select = "SELECT pc.object_id, pc.chunk_number, fe.path, fe.source, fe.project_id " + FROM
             page = fetch_page(cur, select, where, keyset, page_size)
             details: dict[tuple[str, int], tuple[Any, ...]] = {}
@@ -237,6 +324,191 @@ async def search_content(
             )
 
     return await asyncio.to_thread(work)
+
+
+# --- search_content: a pattern in one file --------------------------------------------------------------------------
+#
+# The file's indexed text (plaintext_content, read as the caller, looked up exactly as read_file looks it up) is
+# streamed a few chunks at a time and scanned line by line (linescan). With an offset, reading starts at the chunk
+# before the one holding it (for the line's start and the context before it), and the line number there is counted
+# in the database from the chunks before, which are not read.
+
+CHUNKS_PER_READ = 4  # chunks fetched per query while scanning (each at most 100,000 bytes)
+_PATTERN_RESERVE = 900  # a pattern result's header lines and notes
+_NEWLINES_BEFORE = (
+    "SELECT COALESCE(sum(length(content) - length(replace(content, E'\\n', ''))), 0)::bigint "
+    "FROM plaintext_content WHERE object_id = %(id)s AND chunk_number < %(chunk)s"
+)
+_LINES_NOTE = (
+    "Lines: <line>:<offsets>:<text> for a matching line (matches in «», offsets in characters, as read_file takes "
+    "them), <line>-<text> for context (-- between groups). A long line is cut around its first match (…)."
+)
+
+
+def _no_indexed_text() -> ToolError:
+    return ToolError(
+        "This object has no indexed text, so it can't be searched: query and pattern search only the text Nemesis "
+        f"indexed. read_file reads an unindexed text's first {MAX_STORAGE_TEXT_BYTES} bytes, or a binary's bytes "
+        "(format='strings')."
+    )
+
+
+def _first_chunk(sizes: list[tuple[int, int]], offset: int) -> tuple[int, int]:
+    """(index of the first chunk to read, the character it starts at): the chunk before the one holding OFFSET."""
+    start = 0
+    for i, (_, size) in enumerate(sizes):
+        if start + size > offset:
+            if i == 0:
+                return 0, 0
+            return i - 1, start - sizes[i - 1][1]
+        start += size
+    return 0, 0
+
+
+def _stop_note(result: linescan.ScanResult, count: bool) -> str | None:
+    """What stopped a scan early and how to go on (None: it reached the end of the text)."""
+    if result.reason is None:
+        return None
+    go_on = f"call again with offset={result.next_offset} (same object_id and pattern)"
+    if count:
+        go_on += " and add its counts to these"
+    why = {
+        "limit": "More matching lines follow",
+        "output": "Output limit reached",
+        "chars": f"Stopped after {linescan.MAX_SCAN_CHARS:,} characters, the most one call scans",
+        "time": f"Stopped at the {linescan.MAX_SCAN_SECONDS:g}-second limit of one call",
+        "distinct": f"Stopped at {linescan.MAX_DISTINCT:,} distinct values",
+    }[result.reason]
+    partial = "; the counts cover only the text scanned" if count else ""
+    return f"{why}{partial}: {go_on}."
+
+
+async def _search_pattern(
+    oid: UUID | None,
+    pattern: str,
+    *,
+    given: dict[str, Any],
+    group_by: list[str] | None,
+    ignore_case: bool,
+    context_lines: int,
+    offset: int,
+    limit: int,
+) -> str:
+    """search_content with a pattern: the matching lines of one object's indexed text, or (group_by match) counts of
+    the distinct matches."""
+    if oid is None:
+        raise ToolError(
+            "pattern searches one file: give its object_id (find it with search_files, or with a word search)."
+        )
+    refused = [name for name in _NOT_WITH_PATTERN if given.get(name) not in (None, "")]
+    if refused:
+        raise ToolError(
+            f"{', '.join(refused)} {'does' if len(refused) == 1 else 'do'} not apply with pattern, which searches the "
+            "one file object_id names. Leave them out, or find files with a word query first."
+        )
+    count = bool(group_by)
+    if group_by and list(group_by) != ["match"]:
+        raise ToolError("With pattern, group_by takes only ['match'] (counts of the distinct matches).")
+    if count and context_lines:
+        raise ToolError("context_lines does not apply with group_by.")
+    if not 0 <= context_lines <= linescan.MAX_CONTEXT_LINES:
+        raise ToolError(f"context_lines must be a whole number from 0 to {linescan.MAX_CONTEXT_LINES}.")
+    compiled = linescan.compile_pattern(pattern, ignore_case)
+    page_size = clamp_limit(limit)
+    budget = output_budget()
+    room = max(data_room("x" * _PATTERN_RESERVE, budget), 200)
+
+    def work() -> tuple[_Found, int, linescan.ScanResult]:
+        with read_connection() as conn, conn.cursor() as cur:
+            try:
+                found = _resolve(cur, oid)
+            except _NotText:
+                raise _no_indexed_text() from None
+            if not found.in_database or found.total is None:
+                raise _no_indexed_text()
+            total = found.total
+            past_end(offset, total, "text")
+            cur.execute(
+                "SELECT chunk_number, length(content) FROM plaintext_content WHERE object_id = %(id)s "
+                "ORDER BY chunk_number",
+                {"id": found.source},
+            )
+            sizes = [(int(n), int(s)) for n, s in cur.fetchall()]
+            first, first_char = _first_chunk(sizes, offset)
+            first_line = 1
+            if first:
+                cur.execute(_NEWLINES_BEFORE, {"id": found.source, "chunk": sizes[first][0]})
+                row = cur.fetchone()
+                first_line += int(row[0]) if row and row[0] else 0
+
+            def chunks() -> Iterator[str]:
+                numbers = [n for n, _ in sizes[first:]]
+                for i in range(0, len(numbers), CHUNKS_PER_READ):
+                    cur.execute(
+                        "SELECT content FROM plaintext_content WHERE object_id = %(id)s "
+                        "AND chunk_number = ANY(%(chunks)s) ORDER BY chunk_number",
+                        {"id": found.source, "chunks": numbers[i : i + CHUNKS_PER_READ]},
+                    )
+                    for (text,) in cur.fetchall():
+                        yield text or ""
+
+            scan = linescan.Scan(
+                compiled,
+                start=offset,
+                total=total,
+                count=count,
+                limit=page_size,
+                context_lines=context_lines,
+                room=room,
+                max_chars=linescan.MAX_SCAN_CHARS,
+                max_seconds=linescan.MAX_SCAN_SECONDS,
+            )
+            return found, total, scan.run(chunks(), first_char, first_line)
+
+    found, total, result = await asyncio.to_thread(work)
+    meta: dict[str, Any] = {
+        "object_id": oid,
+        "text_source": found.note,
+        "total_length": total,
+        "scanned_from": offset,
+        "scanned_to": result.scanned_to,
+        "lines_scanned": result.lines_scanned,
+        "matching_lines": result.matching_lines,
+        "matches": result.matches,
+        "next_offset": result.next_offset,
+    }
+    notes: list[str] = []
+    if result.split_lines:
+        notes.append(
+            f"A line over {linescan.MAX_LINE_CHARS:,} characters was matched in pieces; a match across two pieces is "
+            "missed."
+        )
+    stop = _stop_note(result, count)
+    hint = f"search_content(object_id=…, pattern=…, offset={result.next_offset})"
+    if count:
+        what = "its first capture group" if compiled.groups else "the whole match"
+        notes.insert(0, f"Each distinct match ({what}) and how often it occurs, most frequent first.")
+        if stop:
+            notes.append(stop)
+        rows = sorted(result.counts.items(), key=lambda item: (-item[1], item[0]))
+        if len(rows) > MAX_GROUPS:
+            notes.append(f"Only the {MAX_GROUPS} most frequent are listed.")
+        head = render(meta, None, notes=notes)
+        body = render_rows(
+            ["match", "count"],
+            rows[:MAX_GROUPS],
+            total_count=len(rows),
+            budget=max(budget - len(head) - 1, MIN_OUTPUT_CHAR_BUDGET),
+            cut_advice="the most frequent are listed first.",
+        )
+        return f"{head}\n{body}"
+    if result.text:
+        notes.insert(0, _LINES_NOTE)
+    else:
+        notes.append("No line matches" + (" in the text scanned." if stop else "."))
+    if stop:
+        notes.append(stop)
+    return render(meta, result.text or None, notes=notes, budget=budget, hint=hint)
 
 
 # --- read_file ---------------------------------------------------------------------------------------------------

@@ -11,10 +11,18 @@ import { apiFetch, readError } from '@/utils/api';
  */
 
 /**
+ * The chatbot's context limit in effect (only on its view): `tokens` from `source` ('definition': its own limit;
+ * 'gateway': the model's input limit; 'setting': CHAT_DEFAULT_CONTEXT_TOKENS), the gateway's limit (null: it reports
+ * none) and the setting.
+ * @typedef {{ tokens: number, source: 'definition' | 'gateway' | 'setting', model_input_tokens: number | null,
+ *   default_tokens: number }} ContextLimit
+ */
+
+/**
  * @typedef {object} DefinitionView
  * @property {AgentDefinition} definition
  * @property {{ write_policy: Record<string, string>, write_permissions: string[], limits?: unknown, budget?: unknown,
- *   receives_untrusted_content?: boolean } | null} effective null for a stored definition that no longer passes
+ *   receives_untrusted_content?: boolean, context_limit?: ContextLimit } | null} effective null for a stored definition that no longer passes
  * @property {{ enabled: boolean | null, paused_reason: string | null, global_pause: string | null, runnable: boolean,
  *   dispatch: { can_dispatch: boolean, reason: string | null, created: number, checked_at: string } | null }} status
  * @property {{ spent: number | string | null, max_budget: number | string | null, budget_duration: string | null,
@@ -184,4 +192,55 @@ export function spendText(spend) {
   const budget = dollars(spend.max_budget);
   if (!budget) return `${spent} spent, no budget`;
   return `${spent} of ${budget}${spend.budget_duration ? ` per ${spend.budget_duration}` : ''}`;
+}
+
+/**
+ * What an agent's triggers start it on, in a few words for a table cell: "finding", "file: .txt, text/plain",
+ * "manual"; "none" when it has no trigger.
+ * @param {Record<string, unknown>} definition
+ */
+export function triggerSummary(definition) {
+  const triggers = Array.isArray(definition.triggers) ? definition.triggers : [];
+  const parts = triggers.flatMap((trigger) => {
+    if (typeof trigger !== 'object' || trigger === null) return [];
+    const type = String(trigger.type);
+    if (type !== 'file') return [type];
+    const filters = ['extensions', 'mime_types', 'tags']
+      .flatMap((key) => (Array.isArray(trigger[key]) ? trigger[key].filter((v) => typeof v === 'string') : []));
+    const shown = filters.slice(0, 3).join(', ');
+    return [filters.length > 0 ? `file: ${shown}${filters.length > 3 ? ', ...' : ''}` : 'file'];
+  });
+  return parts.length > 0 ? parts.join(' · ') : 'none';
+}
+
+/**
+ * The state of an agent as one word and why: a stored definition that no longer passes is "broken", else "disabled"
+ * when it is switched off, "paused" (with the reason) when something paused it, else "enabled".
+ * @param {DefinitionView} view
+ * @returns {{ state: 'broken' | 'disabled' | 'paused' | 'enabled', reason: string | null }}
+ */
+export function agentState(view) {
+  if (view.problems) return { state: 'broken', reason: view.problems[0] ?? null };
+  const reason = view.status.paused_reason ?? view.definition.paused_reason ?? null;
+  if (view.status.enabled === false) return { state: 'disabled', reason: null };
+  if (reason) return { state: 'paused', reason };
+  return { state: 'enabled', reason: null };
+}
+
+/**
+ * Failures of the recent runs for a table cell: "3 of 10", "none" when no run ended, "-" when unknown.
+ * @param {NonNullable<DefinitionView['runs']>['recent'] | undefined} recent
+ */
+export function failuresShort(recent) {
+  if (!recent) return '-';
+  return recent.ended === 0 ? 'none' : `${recent.failed} of ${recent.ended}`;
+}
+
+/**
+ * Spend against budget for a table cell ("$0.50 of $10.00"), without the period.
+ * @param {DefinitionView['spend']} spend
+ */
+export function spendShort(spend) {
+  if (!spend) return '-';
+  return spendText({ ...spend, budget_duration: null });
 }

@@ -32,8 +32,12 @@ def test_the_mcp_route_is_the_authenticating_wrapper():
     route = mcp_route()
     assert isinstance(route.app, McpAuth)
     assert route.app is main.nemesis_mcp.endpoint
-    # The real Authenticator, the one every REST route uses (the same external-token verifier included)
-    assert route.app._resolve == web_auth.authenticator.resolve
+    # The MCP route's own Authenticator: the REST routes' (the same connection and external-token verifier), plus
+    # the delegated tokens of agent runs (audience web-api), which the REST routes' refuses (it has no audience)
+    assert route.app._resolve == web_auth.mcp_authenticator.resolve
+    assert web_auth.mcp_authenticator._audience == "web-api"
+    assert web_auth.mcp_authenticator._external is web_auth.authenticator._external
+    assert web_auth.authenticator._audience is None
 
 
 def test_the_endpoint_accepts_the_configured_nemesis_url():
@@ -55,7 +59,7 @@ def test_anonymous_callers_get_401_from_the_real_app(test_client, path, method):
 def live(monkeypatch, mock_storage):
     """The real app with a fresh MCP server behind its /mcp route (its session manager runs once per server), the
     real Authenticator answering from Tokens instead of the database."""
-    server = create_mcp(get_settings().nemesis_url, web_auth.authenticator.resolve)
+    server = create_mcp(get_settings().nemesis_url, web_auth.mcp_authenticator.resolve)
     monkeypatch.setattr(mcp_route(), "app", server.endpoint)
     monkeypatch.setattr(web_auth, "get_db_pool", MagicMock())
     tokens = Tokens().install(monkeypatch)

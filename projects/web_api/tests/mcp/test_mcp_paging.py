@@ -94,6 +94,29 @@ def test_the_cursor_continues_strictly_after_the_last_row_descending():
     assert params["p1"] == T1 and params["p2"] == U2
 
 
+def test_a_bounded_sort_also_bounds_the_sort_column_alone_after_a_cursor():
+    """For an order whose tiebreak spans two tables: `col <= v` is an index condition where the row comparison is not."""
+    for descending, op in ((True, "<="), (False, ">=")):
+        order = Order(
+            {"timestamp": SortKey("fe.timestamp", "timestamp")},
+            "timestamp",
+            SortKey("(pc.object_id::text || ':' || lpad(pc.chunk_number::text, 10, '0'))", "text"),
+            bound_sort=True,
+        )
+        first = order.keyset(None, descending, None, scope=SCOPE)
+        page, _ = run([(U1, "/a", T2, "x:1"), (U2, "/b", T1, "x:2")], first, limit=1)
+        _, executed = run([], order.keyset(None, descending, page.next_cursor, scope=SCOPE))
+        sql, params = executed[0]
+        assert f"(fe.timestamp {op} %(p0)s)" in sql
+        assert "(fe.timestamp, (pc.object_id::text" in sql and params["p0"] == T2 and params["p1"] == T2
+        assert params["p2"] == "x:1"
+
+
+def test_an_order_without_the_bound_adds_only_the_row_comparison():
+    _, executed = run([], keyset(cursor=run([(U1, "a", T2, U1), (U2, "b", T1, U2)], keyset(), limit=1)[0].next_cursor))
+    assert "fe.timestamp <=" not in executed[0][0] and "fe.timestamp >=" not in executed[0][0]
+
+
 def test_the_cursor_continues_strictly_after_the_last_row_ascending():
     ks = keyset("size", descending=False)
     page, _ = run([(U1, "a", 5, U1), (U2, "b", 9, U2), (U3, "c", 9, U3)], ks)

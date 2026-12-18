@@ -4,9 +4,9 @@ import asyncio
 
 import aiohttp
 import structlog
+from agents.database import agents_connection_str
 from agents.settings import LlmSettings
 from common.settings import cached_settings
-from dapr.aio.clients import DaprClient
 
 # Set up logging
 logger = structlog.get_logger(module=__name__)
@@ -18,11 +18,10 @@ MAX_BUDGET = _settings.max_budget
 BUDGET_DURATION = _settings.budget_duration
 LITELLM_API_URL = _settings.litellm_api_url
 LITELLM_ADMIN_KEY = _settings.litellm_admin_key
-DAPR_STATE_STORE = _settings.dapr_state_store
 MAX_RETRIES = 2
 RETRY_DELAY = 5
 
-# Token key for Dapr state store
+# The token's row in agent_litellm_keys (keys.PostgresKeyStore)
 TOKEN_KEY = "litellm_token"
 
 # LiteLLM reads keys only from this header (general_settings.litellm_key_header_name in its config), because
@@ -66,39 +65,38 @@ async def wait_for_litellm() -> bool:
     return False
 
 
-async def get_token_from_dapr() -> str | None:
-    """Retrieve token from Dapr state store"""
+def _token_store():
+    """The table the token is kept in between starts (agent_litellm_keys, as nemesis_agents)."""
+    from agents.keys import PostgresKeyStore  # keys imports this module (litellm_auth_headers)
+
+    return PostgresKeyStore(agents_connection_str)
+
+
+async def get_stored_token() -> str | None:
+    """The token kept from an earlier start, if any"""
     try:
-        logger.info(f"Checking Dapr state store for existing token (key: {TOKEN_KEY})...")
-
-        async with DaprClient() as client:
-            result = await client.get_state(DAPR_STATE_STORE, TOKEN_KEY)
-
-        if result.data:
-            token = result.data.decode("utf-8")
-            if token:
-                logger.info("Found existing token in Dapr state store")
-                return token
-
-        logger.info("No existing token found in Dapr state store")
+        logger.info("Checking for a stored token", key=TOKEN_KEY)
+        token = await _token_store().get(TOKEN_KEY)
+        if token:
+            logger.info("Found a stored token")
+            return token
+        logger.info("No stored token")
     except Exception as e:
-        logger.exception(f"Unexpected error retrieving token from Dapr: {type(e).__name__}")
+        logger.exception(f"Unexpected error reading the stored token: {type(e).__name__}")
 
     return None
 
 
-async def save_token_to_dapr(token: str) -> bool:
-    """Save token to Dapr state store"""
+async def save_token(token: str) -> bool:
+    """Keep the token for the next start"""
     try:
-        logger.info(f"Saving token to Dapr state store (key: {TOKEN_KEY})...")
-
-        async with DaprClient() as client:
-            await client.save_state(DAPR_STATE_STORE, TOKEN_KEY, token)
-        logger.info("Successfully saved token to Dapr state store")
+        logger.info("Storing the token", key=TOKEN_KEY)
+        await _token_store().save(TOKEN_KEY, token)
+        logger.info("Stored the token")
         return True
 
     except Exception as e:
-        logger.exception(f"Unexpected error saving token to Dapr: {type(e).__name__}")
+        logger.exception(f"Unexpected error storing the token: {type(e).__name__}")
 
     return False
 
@@ -193,13 +191,13 @@ async def litellm_startup() -> str:
     if not await wait_for_litellm():
         raise RuntimeError("LiteLLM API not available")
 
-    # Try to get existing token from Dapr state store
-    existing_token = await get_token_from_dapr()
+    # Try the token kept from an earlier start
+    existing_token = await get_stored_token()
 
     if existing_token:
         # Validate the existing token
         if await validate_token(existing_token):
-            logger.info("Using existing token from Dapr state store")
+            logger.info("Using the stored token")
             logger.info(f"User: {LLM_EMAIL}")
             logger.info(f"Budget: ${MAX_BUDGET}")
             logger.info("LiteLLM token available")
@@ -217,9 +215,9 @@ async def litellm_startup() -> str:
     if not await validate_token(new_token):
         raise RuntimeError("New token validation failed")
 
-    # Save token to Dapr state store
-    if not await save_token_to_dapr(new_token):
-        logger.warning("Failed to save token to Dapr state store")
+    # Keep it for the next start
+    if not await save_token(new_token):
+        logger.warning("Failed to store the token")
         # Continue anyway - token still works
 
     logger.info("Budget-limited token provisioned successfully!")

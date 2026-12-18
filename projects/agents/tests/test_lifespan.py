@@ -3,7 +3,6 @@
 from unittest.mock import AsyncMock, MagicMock
 
 import agents.main as agents_main
-import agents.tasks.chatbot as chatbot
 import pytest
 from fastapi.testclient import TestClient
 
@@ -23,14 +22,8 @@ def started(monkeypatch):
     monkeypatch.setattr(agents_main, "build_runtime", built)
     monkeypatch.setattr(agents_main, "get_litellm_token", AsyncMock(return_value=None))
     monkeypatch.setattr(agents_main, "get_storage", MagicMock(return_value="storage"))
-    monkeypatch.setattr(agents_main, "get_postgres_connection_str", lambda: "postgresql://agents-test")
-    monkeypatch.setattr(agents_main.PromptManager, "initialize", MagicMock())
+    monkeypatch.setattr(agents_main, "agents_connection_str", lambda: "postgresql://agents-test")
     monkeypatch.setattr(agents_main.ModelManager, "setup_tracing", MagicMock())
-    monkeypatch.setattr(
-        chatbot,
-        "get_chatbot_agent",
-        MagicMock(return_value=MagicMock(start_mcp_server=AsyncMock(), stop_mcp_server=AsyncMock())),
-    )
     monkeypatch.setattr(agents_main, "runtime", None)
     return rt, built
 

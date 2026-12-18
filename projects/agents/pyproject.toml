@@ -26,6 +26,7 @@ dependencies = [
     "opentelemetry-instrumentation-fastapi>=0.59b0",
     "opentelemetry-sdk>=1.36.0,<2.0.0",
     "opentelemetry-semantic-conventions>=0.59b0",
+    "prometheus-client>=0.22.0,<1.0.0",
     "protobuf>=6.33.5,<7.0.0",
     "psycopg>=3.2.9,<4.0.0",
     "pyasn1>=0.6.3",

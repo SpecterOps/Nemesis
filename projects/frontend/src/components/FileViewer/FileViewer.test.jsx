@@ -262,6 +262,23 @@ describe('the LLM action buttons', () => {
   });
 });
 
+describe('Ask the chatbot', () => {
+  it('is offered with assistants:Chat, and not without it (it needs no run permission)', async () => {
+    serve(fileRecord(), new TextEncoder().encode('hello world'));
+    serveAgents({ list: [] });
+    me.held = LEAD.filter((p) => p !== 'assistants:RunAnalysis');
+    const { unmount } = renderFile();
+    await screen.findAllByTestId('editor');
+    screen.getByRole('button', { name: 'Ask the chatbot' });
+    unmount();
+
+    me.held = LEAD.filter((p) => p !== 'assistants:Chat');
+    renderFile();
+    await screen.findAllByTestId('editor');
+    assert.equal(screen.queryByRole('button', { name: 'Ask the chatbot' }), null);
+  });
+});
+
 describe('a job followed through the file\'s runs', () => {
   it('polls while the run is queued or running, and stops once it ends', async () => {
     serve(fileRecord(), new TextEncoder().encode('hello world'));

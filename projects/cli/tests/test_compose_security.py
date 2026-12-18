@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from nemesis_cli.ctl import daprpki, envfile
+from nemesis_cli.ctl import daprpki, envfile, registry
 
 REPO = Path(__file__).resolve().parents[3]
 COMPOSE = REPO / "compose.yaml"
@@ -31,7 +31,9 @@ ALLOWED_SECRETS = {
     "document-conversion": PG,
     "housekeeping": PG | {"RABBITMQ_USER", "RABBITMQ_PASSWORD"},
     "alerting": set(),  # it logs in to the database as nemesis_alerting, with its own password
-    "agents": PG | {"LITELLM_ADMIN_KEY"},
+    # It logs in to the database, Phoenix's and LiteLLM's included, as nemesis_agents (NEMESIS_AGENTS_DB_PASSWORD):
+    # never the owner's login
+    "agents": (PG - {"POSTGRES_USER", "POSTGRES_PASSWORD"}) | {"NEMESIS_AGENTS_DB_PASSWORD"},
     "titus-scanner": set(),
     "dotnet-service": set(),
     "decompiler-service": PG,
@@ -117,8 +119,7 @@ def test_sidecar_secrets_api_is_scoped(name):
         assert store["defaultAccess"] == "deny", f
         assert set(store.get("allowedSecrets") or []) == ALLOWED_SECRETS[app_id], f
     # The store reads the sidecar's environment: a secret the app may read but the sidecar lacks comes back empty
-    # (agents is allowed LITELLM_ADMIN_KEY but reads it from its own environment)
-    missing = ALLOWED_SECRETS[app_id] - set(_env(svc)) - {"LITELLM_ADMIN_KEY"}
+    missing = ALLOWED_SECRETS[app_id] - set(_env(svc))
     assert not missing, missing
 
 
@@ -331,22 +332,18 @@ def test_only_the_apps_that_check_it_get_an_app_token():
     assert holders == {name for app in APP_TOKENS.values() for name in (app, f"{app}-dapr")}
 
 
-STATE_STORE_ONLY = {"agents"}  # the Dapr state store without workflows
-
-
 def test_no_app_may_operate_on_another_apps_workflows():
     policy = yaml.safe_load((REPO / "infra/dapr/components/workflow_access.yaml").read_text())
     assert policy["kind"] == "WorkflowAccessPolicy"
     # Rules allow; none here, so only an app's own calls (always allowed) reach its workflows
     assert not policy["spec"].get("rules")
     mount = "./infra/dapr/components/workflow_access.yaml:/dapr/components/workflow_access.yaml:ro"
-    # Every sidecar that runs workflows (has the workflow state store) loads the policy, and the policy names it.
-    # agents has the state store for its LiteLLM keys but runs no workflows
+    # Every sidecar that runs workflows (has the workflow state store) loads the policy, and the policy names it
     hosts = {
         _flag(svc["command"], "--app-id")
         for svc in _sidecars().values()
         if any("workflowstate.yaml" in v for v in svc.get("volumes", []))
-    } - STATE_STORE_ONLY
+    }
     loaders = {_flag(svc["command"], "--app-id") for svc in _sidecars().values() if mount in svc.get("volumes", [])}
     assert hosts == loaders == set(policy["scopes"])
 
@@ -369,7 +366,8 @@ SECRETS = (
     "DAPR_API_TOKEN", *APP_TOKENS, "HASURA_ADMIN_SECRET", "LITELLM_ADMIN_PASSWORD", "LITELLM_SALT_KEY",
     "EGRESS_PROXY_LLM_PASSWORD", "EGRESS_PROXY_ALERTING_PASSWORD", "EGRESS_PROXY_TITUS_PASSWORD",
     "EGRESS_PROXY_SYMBOLS_PASSWORD", "EGRESS_PROXY_SSO_PASSWORD",
-    "EGRESS_PROXY_CONNECTORS_PASSWORD", "NEMESIS_API_DB_PASSWORD", "NEMESIS_SECRETS_KEY", "RABBITMQ_UI_TOKEN_KEY",
+    "EGRESS_PROXY_CONNECTORS_PASSWORD", "NEMESIS_API_DB_PASSWORD", "NEMESIS_ALERTING_DB_PASSWORD",
+    "NEMESIS_AGENTS_DB_PASSWORD", "NEMESIS_SECRETS_KEY", "RABBITMQ_UI_TOKEN_KEY",
 )  # fmt: skip
 
 
@@ -393,15 +391,98 @@ def test_every_required_setting_has_a_value_in_env_example():
     assert required["PROJECT_ALERT_PROVIDERS"] is False  # may be empty
 
 
-def test_the_chatbot_reads_as_its_caller_through_nemesis_api_not_a_role_of_its_own():
-    """Its data tools run as nemesis_api, named for the asking user (row-level security): no database role reads
-    every project for it."""
+def test_the_chatbot_has_no_database_role_and_no_nemesis_api_password():
+    """It reads through web-api's MCP server as the asking user: no database role reads every project for it, and
+    the agents service holds no password of nemesis_api."""
     for schema in (REPO / "infra/postgres/01-schema.sql", REPO / "k8s/helm/nemesis/files/01-schema.sql"):
         assert "chatbot_readonly" not in schema.read_text()
     assert not (REPO / "infra/postgres/03-chatbot-password.sh").exists()
     services = _services()
-    assert _env(services["agents"])["NEMESIS_API_DB_PASSWORD"].startswith("${NEMESIS_API_DB_PASSWORD:?")
+    assert "NEMESIS_API_DB_PASSWORD" not in _env(services["agents"])
     assert "CHATBOT_DB_PASSWORD" not in _env(services["postgres"])
+
+
+def test_the_agents_service_logs_in_as_its_own_role():
+    """agents reads the password of nemesis_agents through its sidecar (the store reads the sidecar's environment),
+    and Postgres's init script sets it. The app's own environment has no POSTGRES_* login."""
+    services = _services()
+    required = "${NEMESIS_AGENTS_DB_PASSWORD:?"
+    assert _env(services["agents-dapr"])["NEMESIS_AGENTS_DB_PASSWORD"].startswith(required)
+    assert _env(services["postgres"])["NEMESIS_AGENTS_DB_PASSWORD"].startswith(required)
+    app = _env(services["agents"])
+    assert not {"NEMESIS_AGENTS_DB_PASSWORD", "POSTGRES_PASSWORD", "POSTGRES_USER"} & set(app)
+    assert (
+        "NEMESIS_AGENTS_DB_PASSWORD" in registry.SECRETS
+        and "NEMESIS_AGENTS_DB_PASSWORD" not in registry.OPTIONAL_SECRETS
+    )
+    script = (REPO / "infra/postgres/04-api-password.sh").read_text()
+    assert 'set_role_password nemesis_agents "$NEMESIS_AGENTS_DB_PASSWORD"' in script
+    assert (REPO / "k8s/helm/nemesis/files/04-api-password.sh").read_text() == script
+
+
+OWNER_LOGIN = ("${POSTGRES_USER", "${POSTGRES_PASSWORD", "POSTGRES_STATESTORE_URL", "HASURA_ADMIN_SECRET")
+
+
+@pytest.mark.parametrize("name", ["agents", "agents-dapr"])
+def test_the_owners_login_never_reaches_agents_or_its_sidecar(name):
+    """Neither the agents container nor its sidecar (whose environment is the app's secret store) gets the owner's
+    Postgres login, or a URL built from it (Phoenix's database, the Dapr state store): agents logs in as
+    nemesis_agents everywhere, Phoenix's and LiteLLM's databases included (one function each)."""
+    env = _env(_services()[name])
+    assert not {"POSTGRES_USER", "POSTGRES_PASSWORD", "PHOENIX_SQL_DATABASE_URL", "POSTGRES_STATESTORE_URL"} & set(env)
+    assert not [k for k, v in env.items() if any(marker in v for marker in OWNER_LOGIN)]
+
+
+def test_agents_secret_scope_excludes_the_owners_password():
+    for monitoring in ("disabled", "enabled"):
+        config = yaml.safe_load((REPO / f"infra/dapr/configuration/agents_monitoring_{monitoring}.yaml").read_text())
+        store = next(s for s in config["spec"]["secrets"]["scopes"] if s["storeName"] == "nemesis-secret-store")
+        assert store["defaultAccess"] == "deny"
+        assert not {"POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_STATESTORE_URL"} & set(store["allowedSecrets"])
+
+
+def test_agents_sidecar_loads_no_state_store():
+    """agents runs no workflows and keeps its LiteLLM keys in its own table: no component that logs in as the owner."""
+    volumes = _services()["agents-dapr"]["volumes"]
+    assert not [v for v in volumes if "workflowstate.yaml" in v or "workflow_access.yaml" in v]
+
+
+# What agents may do on each pub/sub component it loads: (subscribe, publish), as the components' topic scopes say
+AGENTS_TOPICS = {
+    "agents": ({"finding_alert", "workflow_completed"}, set()),
+    "mcp": ({"mcp_action_decided"}, set()),
+    "alerting": (set(), {"finding_triage_cancelled"}),
+}
+
+
+def _metadata(component: dict) -> dict[str, str]:
+    return {m["name"]: str(m["value"]) for m in component["spec"]["metadata"] if "value" in m}
+
+
+def _topic_scope(component: dict, name: str, app: str) -> set[str] | None:
+    """The topics APP may use under the scope NAME (subscriptionScopes, publishingScopes); None: not limited."""
+    for entry in _metadata(component).get(name, "").replace(" ", "").split(";"):
+        key, _, topics = entry.partition("=")
+        if key == app:
+            return {t for t in topics.split(",") if t}
+    return None
+
+
+@pytest.mark.parametrize("component", sorted(AGENTS_TOPICS))
+def test_agents_pubsub_topics_are_scoped(component):
+    """agents' sidecar loads these three pub/sub components, and each limits agents to the topics it uses (Dapr topic
+    scopes: "agents=" allows none). No other app is named, so none is limited. The agents service's own test
+    (test_pubsub_scopes.py) checks these against its subscriptions and what it publishes."""
+    volumes = _services()["agents-dapr"]["volumes"]
+    assert {Path(v.split(":")[0]).stem for v in volumes if "/pubsub/" in v} == set(AGENTS_TOPICS)
+    spec = yaml.safe_load((REPO / f"infra/dapr/components/pubsub/{component}.yaml").read_text())
+    subscribe, publish = AGENTS_TOPICS[component]
+    assert _topic_scope(spec, "subscriptionScopes", "agents") == subscribe
+    assert _topic_scope(spec, "publishingScopes", "agents") == publish
+    meta = _metadata(spec)
+    for name in ("subscriptionScopes", "publishingScopes"):
+        assert {e.partition("=")[0] for e in meta[name].split(";")} == {"agents"}
+    assert not {"allowedTopics", "protectedTopics"} & set(meta)
 
 
 def test_rabbitmq_ui_requires_the_operations_sign_in_then_its_own_login():

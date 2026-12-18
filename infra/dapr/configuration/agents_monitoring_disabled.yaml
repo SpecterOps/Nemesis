@@ -12,19 +12,19 @@ spec:
     configuration:
       format: "{appid}:50050"
   # The secrets API (what the app reads through its sidecar) is limited to these; components still
-  # resolve their own secretKeyRefs. Every other secret is refused.
+  # resolve their own secretKeyRefs. Every other secret is refused. The app logs in to the database (and to Phoenix's
+  # and LiteLLM's on the same server) as nemesis_agents: NEMESIS_AGENTS_DB_PASSWORD, at the POSTGRES_HOST/PORT/DB/
+  # PARAMETERS. Never the owner's login (POSTGRES_USER, POSTGRES_PASSWORD), which its sidecar doesn't hold either.
   secrets:
     scopes:
       - storeName: nemesis-secret-store
         defaultAccess: deny
         allowedSecrets:
-          - POSTGRES_USER
-          - POSTGRES_PASSWORD
+          - NEMESIS_AGENTS_DB_PASSWORD
           - POSTGRES_HOST
           - POSTGRES_PORT
           - POSTGRES_DB
           - POSTGRES_PARAMETERS
-          - LITELLM_ADMIN_KEY
   # Service invocation of agents is refused unless the caller's certificate (Sentry, mTLS) names one of these
   # app IDs (k8s/helm/nemesis/templates/_helpers.tpl nemesis.daprInvokeCallers lists the same). Workflow and
   # actor calls are not affected. A caller listed with operations may call only those routes (other services fetch

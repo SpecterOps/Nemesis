@@ -19,7 +19,7 @@ from common.auth.principal import Principal
 from common.auth.tokens import TokenKind
 from fastapi import Request
 from fastapi.testclient import TestClient
-from pg_support import DSN, add_account, connect, definition, needs_postgres, reset, settings
+from pg_support import DSN, add_account, connect, definition, needs_postgres, owner, reset, settings
 
 pytestmark = [needs_postgres, pytest.mark.asyncio]
 
@@ -32,7 +32,7 @@ TRIGGERED = {
 
 
 async def add_token(conn, user_id: UUID, *, revoked: bool = False, expired: bool = False) -> UUID:
-    cur = await conn.execute(
+    cur = await owner(conn).execute(
         "INSERT INTO auth.api_tokens (token_sha256, user_id, name, revoked_at, expires_at) "
         "VALUES (%s, %s, 'tool', %s, %s) RETURNING id",
         (
@@ -46,7 +46,7 @@ async def add_token(conn, user_id: UUID, *, revoked: bool = False, expired: bool
 
 
 async def active_tokens(conn, user_id: UUID) -> int:
-    cur = await conn.execute(
+    cur = await owner(conn).execute(
         "SELECT count(*) FROM auth.api_tokens WHERE user_id = %s AND revoked_at IS NULL", (user_id,)
     )
     return (await cur.fetchone())[0]
@@ -62,9 +62,9 @@ async def conn():
     async with connect() as c:
         await reset(c)
         triage = await triage_agent(c)
-        await c.execute("DELETE FROM auth.api_tokens WHERE user_id = %s", (triage,))
+        await owner(c).execute("DELETE FROM auth.api_tokens WHERE user_id = %s", (triage,))
         yield c
-        await c.execute("DELETE FROM auth.api_tokens WHERE user_id = %s", (triage,))
+        await owner(c).execute("DELETE FROM auth.api_tokens WHERE user_id = %s", (triage,))
 
 
 # --- saving a definition ---
@@ -132,7 +132,7 @@ async def test_the_definition_routes_answer_409(conn, monkeypatch):
     await definitions.create(conn, definition("notes"), username="a")
     cfg = settings()
     monkeypatch.setattr(agents_main, "_connect", connect)
-    monkeypatch.setattr(agents_main, "get_postgres_connection_str", lambda: DSN)
+    monkeypatch.setattr(agents_main, "agents_connection_str", lambda: DSN)
     monkeypatch.setattr(
         agents_main, "runtime", SimpleNamespace(settings=cfg, seeds=[], dispatcher=Dispatcher(connect, cfg), keys=None)
     )
@@ -173,7 +173,7 @@ async def test_revocation_takes_every_named_account_and_triage_agent_and_nothing
     assert await active_tokens(conn, named) == 1  # the expired one stays as it was: it can't be used anyway
     assert await active_tokens(conn, triage) == 0
     assert await active_tokens(conn, other) == 1
-    cur = await conn.execute(
+    cur = await owner(conn).execute(
         "SELECT id FROM auth.api_tokens WHERE id = ANY(%s) AND revoked_at IS NULL", ([already, expired, other_token],)
     )
     assert {row[0] for row in await cur.fetchall()} == {expired, other_token}

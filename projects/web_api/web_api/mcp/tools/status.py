@@ -19,7 +19,7 @@ from web_api.mcp import actions
 from web_api.mcp.caller import current_caller
 from web_api.mcp.formatting import cell, render
 from web_api.mcp.server import NemesisMcp
-from web_api.mcp.tools import decompile, enrichment
+from web_api.mcp.tools import agents, decompile, enrichment
 
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -29,6 +29,13 @@ from mcp.server.mcpserver.exceptions import ToolError
 DOWNSTREAM: dict[str, Callable[[Mapping[str, Any]], Awaitable[Mapping[str, Any]]]] = {
     "run_enrichment": enrichment.workflow_state,  # the workflow's state, from the workflows table
     "start_decompile": decompile.downstream,  # the status of the run's decompiler:<name> transform
+    "run_agent": agents.run_state,  # the agent run: status, attempts, usage, output or error, the actions it made
+}
+
+# Parts of a tool's stored result that its downstream section shows as they are now: left out of `result` when the
+# section has them, so a run's output is not shown twice (run_agent stores the output it waited for)
+SHOWN_DOWNSTREAM: dict[str, tuple[str, ...]] = {
+    "run_agent": ("status", "done", "error_kind", "error", "usage", "output")
 }
 
 
@@ -63,13 +70,19 @@ async def get_action(
         data["decided_by"] = action.decided_by
     if action.decision_note is not None:
         data["decision_note"] = action.decision_note
-    if action.result is not None:
-        data["result"] = action.result
-    if action.error is not None:
-        data["error"] = action.error
+    downstream: Mapping[str, Any] | None = None
     resolver = DOWNSTREAM.get(action.tool_name)
     if action.downstream_ref is not None and resolver is not None:
-        data["downstream"] = await resolver(action.downstream_ref)
+        downstream = await resolver(action.downstream_ref)
+    if action.result is not None:
+        result = action.result
+        if downstream is not None and "status" in downstream and isinstance(result, dict):
+            result = {k: v for k, v in result.items() if k not in SHOWN_DOWNSTREAM.get(action.tool_name, ())}
+        data["result"] = result
+    if action.error is not None:
+        data["error"] = action.error
+    if downstream is not None:
+        data["downstream"] = downstream
     meta = {
         "action_id": action.id,
         "tool": action.tool_name,
@@ -98,6 +111,7 @@ def register(server: NemesisMcp) -> None:
         description=(
             "What became of one of your writes: a write tool that answered status pending_approval gave an "
             "action_id. Shows its status (pending, awaiting_upload, running, executed, failed, rejected, expired, "
-            "denied), the decision and note, and the result or error."
+            "denied), the decision and note, and the result or error; for run_agent, the run (status, usage, output "
+            "or error) and the writes it made."
         ),
     )

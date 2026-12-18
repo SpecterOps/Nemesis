@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 from nemesis_cli import xdg
-from nemesis_cli.ctl.config import ConfigError
+from nemesis_cli.ctl.config import ConfigError, load_config, settings_environment
 from nemesis_cli.ctl.settings import ENV_VARS, environment_layers, load_effective_config
 from nemesis_cli.main import cli
 
@@ -362,3 +362,41 @@ def test_storage_from_the_environment_is_validated(monkeypatch):
         environment_layers({"STORAGE_BACKEND": "minio"})
     ((label, values),) = environment_layers({"S3_REGION": "eu-west-1"})
     assert (label, values) == ("$S3_REGION", {"storage": {"region": "eu-west-1"}})
+
+
+# Retired settings: an old nemesis.toml still carries them; they are ignored with a warning
+def test_a_retired_key_is_ignored_with_a_warning(checkout):
+    path = toml(checkout / "nemesis.toml", "[llm]\nmcp_max_results = 100\nmax_budget = 5\n")
+    cfg = load_config(path)
+    assert cfg.service == {"LLM_MAX_BUDGET": 5}
+    expected = (
+        f"Warning: {path}: [llm] mcp_max_results (MCP_MAX_RESULTS) is no longer read and is ignored: "
+        "the chatbot's old query tools were removed; delete this line."
+    )
+    assert cfg.warnings == [expected]
+    assert "MCP_MAX_RESULTS" not in settings_environment(cfg, {})
+
+
+def test_a_retired_key_with_a_wrong_type_is_ignored(checkout):
+    cfg = load_config(toml(checkout / "nemesis.toml", '[llm]\nmcp_max_results = "lots"\n'))
+    assert cfg.service == {}
+    assert len(cfg.warnings) == 1
+
+
+def test_an_unknown_key_is_still_refused(checkout):
+    path = toml(checkout / "nemesis.toml", "[llm]\nmcp_max_results = 100\nmcp_max_rows = 1\n")
+    with pytest.raises(ConfigError, match=r"unknown key\(s\) in \[llm\]: mcp_max_rows"):
+        load_config(path)
+
+
+def test_the_retired_variable_is_not_read_from_the_environment():
+    assert "MCP_MAX_RESULTS" not in ENV_VARS
+    assert environment_layers({"MCP_MAX_RESULTS": "5"}) == []
+
+
+def test_start_warns_about_a_retired_key_and_does_not_pass_it_on(checkout):
+    toml(checkout / "nemesis.toml", "[llm]\nmcp_max_results = 100\n")
+    result = invoke("config", "show", "--project-dir", str(checkout))
+    assert result.exit_code == 0, result.output
+    assert "mcp_max_results (MCP_MAX_RESULTS) is no longer read" in result.output
+    assert "llm.mcp_max_results" not in result.output

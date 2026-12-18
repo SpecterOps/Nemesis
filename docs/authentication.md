@@ -49,7 +49,7 @@ Every role is an explicit list of permissions; nothing is given by rule.
 | `projects:Create` | Create projects |
 | `projects:ViewAll` | See every project's description, dates, phase, members, tools and access history, read-only, without access to its data |
 | `tools:ManageGlobal` | Switch a tool on or off for the whole deployment |
-| `settings:Manage` | The deployment's alert destinations, agent prompts (and the list of agents), symbol stores, and setting up [connectors](#connectors) |
+| `settings:Manage` | The deployment's alert destinations, the agents (their definitions, the chatbot's included), symbol stores, and setting up [connectors](#connectors) |
 | `system:Read` | Queues, workflows, storage and service status, AI spend |
 | `system:Operate` | Open the [operations tools](#the-operations-tools); run bulk enrichments over every project |
 | `system:Reset` | Delete all data |
@@ -296,7 +296,7 @@ What the built-in agents do on their own (triggered runs, such as automatic tria
 
 - Creating an API token for such an account, under **Settings > Accounts** or through the API (`POST /api/users/{id}/tokens`, or `POST /api/tokens` by the account itself), is refused with 409. To give an external tool access, create a separate service account with grants of its own. The Agent role can be granted to that account too: the rule is about the accounts agents act as, not the role.
 - Saving an agent definition that names an account with active (unrevoked, unexpired) tokens is refused with 409: revoke its tokens first, or name another account.
-- Every start of the agents service revokes the active tokens of these accounts (as **Revoke** under **Settings > Accounts** does) and logs each revocation with the token's id, never the token. Tokens created before this rule, or while an account was not yet named, stop working then.
+- Every start of the agents service revokes the active tokens of these accounts (as **Revoke** under **Settings > Accounts** does) and logs each revocation with the token's id, never the token. Tokens created before this rule, or while an account was not yet named, stop working then. Only service accounts' tokens are revoked: a person's account named as a `service_account` keeps its tokens (no run acts as a person's account: its agent starts nothing). The agents service's database role can't change a token itself; it calls one database function that does only this ([database access](agents.md#database-access)).
 
 - **Its access.** The first start gives `triage-agent` a global access grant of the project role **Agent** (see [the roles a deployment starts with](#the-roles-a-deployment-starts-with)), so the agents can work in every project. That happens once: from then on Nemesis never changes the account's grants, and whatever an administrator sets stays across restarts. The grant gives nothing in a project while the AI assistants are switched off there (they start off in every new project): triggered runs start only where the account holds `assistants:RunTriage`.
 - **Confining the agents to some projects.** Revoke the global access grant (**Settings > Global access**) and grant `triage-agent` the Agent role in the projects the agents may work in. Triggered runs then start only in those projects. This applies to every built-in agent, since they share the account.
@@ -371,4 +371,4 @@ The tools still have their own logins where they have one (Hasura's admin secret
 - **Bulk enrichment runs** (`system:Operate`) and **deleting all data** (`system:Reset`).
 - **Password resets**: a holder of `users:Manage` can reset the password of an account whose system roles are within theirs and sign in with the generated one, and so act as someone who has grants in projects they don't reach (after choosing a new password for it). The reset ends the account's sessions, CLI sign-ins and API tokens, so the person notices.
 - **Connector tool results**, which come from another system.
-- **Global settings**: agent prompts, the deployment's alert destinations and symbol stores apply to all projects and are guarded by their permissions only.
+- **Global settings**: the agents' definitions, the deployment's alert destinations and symbol stores apply to all projects and are guarded by their permissions only.

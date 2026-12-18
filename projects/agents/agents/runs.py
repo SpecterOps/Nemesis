@@ -8,8 +8,8 @@
 - `list_runs` and `get_run` require the recorded run permission and read access to the run's file or finding
   in its project (within the caller's token limit and active project).
 
-Connections are the database owner's, in autocommit mode: each function runs its own transaction (a savepoint
-inside the caller's). Call create_run outside a transaction, so the worker it wakes can see the row.
+Connections are nemesis_agents' (agents/database.py), in autocommit mode: each function runs its own transaction (a
+savepoint inside the caller's). Call create_run outside a transaction, so the worker it wakes can see the row.
 """
 
 from collections.abc import Sequence
@@ -18,9 +18,10 @@ from decimal import Decimal
 from typing import Any, LiteralString
 from uuid import UUID
 
-from agents import wakeup
+from agents import metrics, wakeup
 from agents.definitions import AgentDefinition, DefinitionNotFound, effective_limits, load
 from agents.settings import RuntimeSettings
+from common.agent_policy import TEST_TRIGGER
 from common.auth.principal import Principal
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
@@ -45,6 +46,19 @@ _PRIORITY = {"manual": PRIORITY_PERSON, "batch": PRIORITY_BATCH}
 
 class DepthExceeded(ValueError):
     """A run this deep can't launch another (AGENT_MAX_DEPTH)."""
+
+
+class NotRerunnable(ValueError):
+    """A test run is not re-run: it ran an editor's draft, which a re-run (with the stored definition) is not (409)."""
+
+
+# A chat turn (agents/chat.py): created already running by the request that streams it, one attempt, never queued.
+# Seen only by its principal, the person chatting (VISIBLE_RUN): a chat is theirs alone
+CHAT = "chat"
+
+# An editor's draft run once with no write running without approval (`auto` made `approve`, `deny` kept) (common.agent_policy.TEST_TRIGGER, main.py's
+# /agents/test-runs): it counts toward no trigger's dedupe, no hourly allowance and no breaker
+TEST = TEST_TRIGGER
 
 
 @dataclass(frozen=True)
@@ -89,10 +103,12 @@ async def create_run(
     parent_run_id: UUID | None = None,
     depth: int = 0,
     batch_id: UUID | None = None,
+    max_attempts: int | None = None,
 ) -> CreatedRun:
     """Queue a run of DEFN acting as PRINCIPAL_USER_ID within TOKEN_PROJECT_IDS (STARTED_BY: `trigger` or the
-    starter's username), in project PROJECT_ID. It keeps DEFN as it is now and the attempt limit DEFN's limits give. A TRIGGER_KEY already
-    used for this agent creates nothing and returns that run (created False). Wakes this process's worker."""
+    starter's username), in project PROJECT_ID. It keeps DEFN as it is now and the attempt limit DEFN's limits give
+    (or MAX_ATTEMPTS: a test run's 1). A TRIGGER_KEY already used for this agent creates nothing and returns that run
+    (created False). Wakes this process's worker."""
     if depth > settings.agent_max_depth:
         raise DepthExceeded(
             f"A run at depth {depth - 1} can't launch another (AGENT_MAX_DEPTH {settings.agent_max_depth})"
@@ -112,7 +128,7 @@ async def create_run(
         "object_id": object_id,
         "finding_id": finding_id,
         "input": Jsonb(input),
-        "max_attempts": effective_limits(defn, settings).max_attempts,
+        "max_attempts": max_attempts if max_attempts is not None else effective_limits(defn, settings).max_attempts,
         "priority": default_priority(trigger_type) if priority is None else priority,
     }
     async with conn.transaction():
@@ -149,29 +165,46 @@ async def _record_spend(conn: AsyncConnection, agent_name: str, run_id: UUID, us
         )
 
 
-_FINISH: LiteralString = """
+# An attempt's tool calls, added after the earlier attempts' (a retry keeps them), each object marked with the attempt
+# that made it (the row's `attempt`: the claim counts it before the attempt runs)
+_ADD_TOOL_CALLS: LiteralString = """agent_runs.tool_calls || COALESCE((
+        SELECT jsonb_agg(
+            CASE WHEN jsonb_typeof(e) = 'object' THEN e || jsonb_build_object('attempt', agent_runs.attempt) ELSE e END
+            ORDER BY i)
+        FROM jsonb_array_elements(%(tool_calls)s::jsonb) WITH ORDINALITY AS t(e, i)), '[]'::jsonb)"""
+
+_FINISH: LiteralString = (
+    """
     UPDATE agent_runs SET
-        status = %(status)s, output = %(output)s, usage = %(usage)s, tool_calls = %(tool_calls)s,
+        status = %(status)s, output = %(output)s, usage = %(usage)s, tool_calls = """
+    + _ADD_TOOL_CALLS
+    + """,
         error_kind = %(error_kind)s, error = %(error)s, finished_at = CURRENT_TIMESTAMP,
         locked_by = NULL, locked_until = NULL
     WHERE id = %(id)s AND status = 'running' AND locked_by = %(worker)s
     RETURNING id
 """
+)
 
-_REQUEUE: LiteralString = """
+_REQUEUE: LiteralString = (
+    """
     UPDATE agent_runs SET
-        status = 'queued', usage = %(usage)s, tool_calls = %(tool_calls)s, error_kind = %(error_kind)s,
+        status = 'queued', usage = %(usage)s, tool_calls = """
+    + _ADD_TOOL_CALLS
+    + """, error_kind = %(error_kind)s,
         error = %(error)s, locked_by = NULL, locked_until = NULL,
         next_attempt_at = CURRENT_TIMESTAMP + make_interval(secs => %(delay)s)
     WHERE id = %(id)s AND status = 'running' AND locked_by = %(worker)s AND attempt < max_attempts
     RETURNING id
 """
+)
 
 
-async def _agent_of(conn: AsyncConnection, run_id: UUID) -> str | None:
-    cur = await conn.execute("SELECT agent_name FROM agent_runs WHERE id = %s", (run_id,))
+async def _agent_of(conn: AsyncConnection, run_id: UUID) -> tuple[str, str] | None:
+    """The run's agent and trigger type (the metrics' labels)."""
+    cur = await conn.execute("SELECT agent_name, trigger_type FROM agent_runs WHERE id = %s", (run_id,))
     row = await cur.fetchone()
-    return row[0] if row else None
+    return (row[0], row[1]) if row else None
 
 
 async def finish_run(
@@ -187,7 +220,8 @@ async def finish_run(
     error: str | None = None,
 ) -> bool:
     """End the run RUN_ID as STATUS (succeeded, failed, budget_exceeded or skipped), if WORKER_ID still holds it.
-    Returns whether it wrote: a worker that lost its lease (or whose run was cancelled) writes nothing. The cost in
+    Returns whether it wrote: a worker that lost its lease (or whose run was cancelled) writes nothing. TOOL_CALLS
+    (this attempt's) are added after the earlier attempts' calls, each object marked with its `attempt`. The cost in
     USAGE goes to the spend ledger either way: it was spent."""
     if status not in FINAL_STATUSES:
         raise ValueError(f"Not a final status: {status!r}")
@@ -206,9 +240,11 @@ async def finish_run(
     async with conn.transaction():
         cur = await conn.execute(_FINISH, params)
         wrote = await cur.fetchone() is not None
-        agent = await _agent_of(conn, run_id)
-        if agent is not None:
-            await _record_spend(conn, agent, run_id, usage)
+        found = await _agent_of(conn, run_id)
+        if found is not None:
+            await _record_spend(conn, found[0], run_id, usage)
+    if wrote and found is not None:
+        metrics.record_finished(found[0], status, found[1], error_kind)
     return wrote
 
 
@@ -237,9 +273,9 @@ async def requeue_for_retry(
     async with conn.transaction():
         cur = await conn.execute(_REQUEUE, params)
         wrote = await cur.fetchone() is not None
-        agent = await _agent_of(conn, run_id)
-        if agent is not None:
-            await _record_spend(conn, agent, run_id, usage)
+        found = await _agent_of(conn, run_id)
+        if found is not None:
+            await _record_spend(conn, found[0], run_id, usage)
     return wrote
 
 
@@ -259,7 +295,8 @@ async def still_mine(conn: AsyncConnection, run_id: UUID, worker_id: str) -> boo
 
 def held_pairs(principal: Principal) -> dict[str, Any]:
     """What PRINCIPAL holds, as two arrays of the same length (project, permission) for a query: every permission of
-    every project the request may reach (within its token's limit and its active project)."""
+    every project the request may reach (within its token's limit and its active project); and who PRINCIPAL is
+    (`viewer`: a chat turn's run is seen by its principal only)."""
     projects: list[UUID] = []
     permissions: list[str] = []
     for project_id, held in principal.project_permissions.items():
@@ -267,12 +304,14 @@ def held_pairs(principal: Principal) -> dict[str, Any]:
             for permission in sorted(held):
                 projects.append(project_id)
                 permissions.append(permission)
-    return {"held_projects": projects, "held_permissions": permissions}
+    return {"held_projects": projects, "held_permissions": permissions, "viewer": principal.user_id}
 
 
-# Resolve both the recorded run permission and access to its inputs from the caller's current project permissions.
+# Resolve both the recorded run permission and access to its inputs from the caller's current project permissions. A
+# chat turn's run is its principal's alone, as the chat is (its tool calls show what they asked about)
 VISIBLE_RUN: LiteralString = """
-    EXISTS (SELECT 1 FROM unnest(%(held_projects)s::uuid[], %(held_permissions)s::text[]) AS held(project_id, permission)
+    (r.trigger_type <> 'chat' OR r.principal_user_id = %(viewer)s::uuid)
+    AND EXISTS (SELECT 1 FROM unnest(%(held_projects)s::uuid[], %(held_permissions)s::text[]) AS held(project_id, permission)
             WHERE held.project_id = r.project_id
             GROUP BY held.project_id
             HAVING bool_or(held.permission = r.definition_snapshot ->> 'run_permission')
@@ -280,7 +319,7 @@ VISIBLE_RUN: LiteralString = """
                AND (r.finding_id IS NULL OR bool_or(held.permission = 'findings:View')))
 """
 
-_NOBODY: dict[str, Any] = {"held_projects": [], "held_permissions": []}
+_NOBODY: dict[str, Any] = {"held_projects": [], "held_permissions": [], "viewer": None}
 
 
 _RUN_COLUMNS: LiteralString = """
@@ -348,6 +387,31 @@ async def get_run(conn: AsyncConnection, principal: Principal, run_id: UUID) -> 
         return await cur.fetchone()
 
 
+_PARENT: LiteralString = "SELECT id, status, principal_user_id, project_id, depth FROM agent_runs WHERE id = %s"
+
+
+async def parent_of(conn: AsyncConnection, run_id: UUID) -> dict[str, Any] | None:
+    """The run RUN_ID as a parent is checked (control.parent_refusal): its status, principal, project and depth.
+    Not filtered by who may see it: RUN_ID comes from the caller's own delegated token, never from a request."""
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(_PARENT, (run_id,))
+        return await cur.fetchone()
+
+
+_APPROVED_RUN_AGENT: LiteralString = "SELECT agents.approved_run_agent_action(%s, %s, %s, %s, %s)"
+
+
+async def approved_run_agent_action(
+    conn: AsyncConnection, action_id: int, *, parent_run_id: UUID, requester: UUID, project_id: UUID, agent: str
+) -> bool:
+    """Whether web-api's MCP action ACTION_ID is a run_agent write a person approved and web-api is running now, asked
+    for by REQUESTER through the agent run PARENT_RUN_ID, in PROJECT_ID, for AGENT (the schema's function: this role
+    reads nothing else of mcp_actions)."""
+    cur = await conn.execute(_APPROVED_RUN_AGENT, (action_id, parent_run_id, requester, project_id, agent))
+    row = await cur.fetchone()
+    return bool(row and row[0])
+
+
 _CANCEL: LiteralString = (
     """
     UPDATE agent_runs r SET status = 'cancelled', finished_at = CURRENT_TIMESTAMP
@@ -356,7 +420,7 @@ _CANCEL: LiteralString = (
       AND (NOT %(scoped)s OR """  # noqa: S608  # LiteralString parts; values are parameters
     + VISIBLE_RUN
     + """)
-    RETURNING old.status
+    RETURNING old.status, r.agent_name, r.trigger_type
 """
 )
 
@@ -370,7 +434,10 @@ async def cancel_run(conn: AsyncConnection, run_id: UUID, principal: Principal |
     async with conn.transaction():
         cur = await conn.execute(_CANCEL, params)
         row = await cur.fetchone()
-    return row[0] if row else None
+    if row is None:
+        return None
+    metrics.record_finished(row[1], CANCELLED, row[2])
+    return row[0]
 
 
 async def rerun(
@@ -378,10 +445,14 @@ async def rerun(
 ) -> CreatedRun | None:
     """Start RUN_ID again as a new manual run with the same input, file, finding and project, acting as PRINCIPAL
     (the person re-running it) with the agent's current definition. None when PRINCIPAL may not see the run;
-    DefinitionNotFound when its agent is gone."""
+    DefinitionNotFound when its agent is gone; NotRerunnable for a test run."""
     original = await get_run(conn, principal, run_id)
     if original is None:
         return None
+    if original["trigger_type"] == TEST:
+        raise NotRerunnable("A test run is not re-run: start a new test run from the agent's editor")
+    if original["trigger_type"] == CHAT:
+        raise NotRerunnable("A chat turn is not re-run: send the message again in its chat")
     defn = await load(conn, original["agent_name"])
     if defn is None:
         raise DefinitionNotFound(original["agent_name"])

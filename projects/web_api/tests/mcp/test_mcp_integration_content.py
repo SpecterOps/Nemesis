@@ -8,6 +8,7 @@ Skipped unless NEMESIS_TEST_POSTGRES_URL and NEMESIS_TEST_POSTGRES_API_URL are s
 built from an older schema (whose content_vector does not turn < and > into spaces) fails the first test here.
 """
 
+import re
 import uuid
 from datetime import timedelta
 
@@ -32,6 +33,13 @@ PHRASE = FILLER * 200 + "phrasebbb alone. " + FILLER * 5 + "phraseaaa phrasebbb 
 ORTEXT = FILLER * 120 + "only oronlyword shows up. " + FILLER * 20
 ANGLES = "if a<b and c>d then " * 400 + "<x>anglewordx</x> after"
 META = FILLER * 50 + "regex a.b* value, (parenword) and back\\slash then done " + FILLER
+# One word in each of four chunks of different lengths (multi-byte characters in two): one page holds a hit per chunk
+SPREAD = [
+    "spreadneedle first. " + FILLER * 3,
+    "naïve ✓ " * 50 + "x spreadneedle second " + FILLER * 20,
+    FILLER * 400 + "then spreadneedle third",
+    "🙂 " * 30 + FILLER * 2 + " spreadneedle fourth ✓",
+]
 TRAP = "subtrapword trapwords x trapword end"  # trapword inside longer words before the word itself
 
 
@@ -53,6 +61,13 @@ FALLBACK_USER = "«quoted» then a_user_b here"  # its own « » keep the snippe
 UNICODE = "naïve café ✓ 🙂 Ünïcödé € 𝄞 " * 300 + "Ünïcödéword ends. ✓"
 GUILLEMETS = "«quoted» " * 50 + FILLER * 20 + "guillemetword «here» and " + FILLER
 CHUNK = 20_000  # read_file's default length (8,000) is less than a chunk
+# For pattern searches: about 100,000 characters in five chunks, Windows line ends, multi-byte characters on every
+# line, and a planted line every 400
+LOGTEXT = "".join(
+    f"2026-03-0{1 + i % 9} 10:{i % 60:02d} host=web{i % 3} acct=ü{i % 5} "
+    f"{'patternneedle=XYZ' + str(i) if i % 400 == 5 else 'fine'} ✓\r\n"
+    for i in range(2000)
+)
 
 
 def chunked(text: str) -> list[str]:
@@ -70,12 +85,14 @@ FILES = {
     "meta": [META],
     "unicode": chunked(UNICODE),
     "guillemets": [GUILLEMETS],
+    "spread": SPREAD,
     "trap": [TRAP],
     "json_user": [JSON_USER],
     "ddl_user": [DDL_USER],
     "tail": [TAIL],
     "head": [HEAD],
     "fallback_user": [FALLBACK_USER],
+    "log": chunked(LOGTEXT),
 }
 
 
@@ -190,6 +207,16 @@ def test_the_offset_of_a_match_in_a_second_chunk_counts_the_first(pg):
     assert row["chunk_number"] == 1
     assert row["offset"] == len(SECOND[0]) + SECOND[1].index("secondneedle")
     assert read_at(pg, row).startswith("secondneedle again")
+
+
+def test_the_offsets_of_several_hits_of_one_file_in_one_page_each_count_the_chunks_before_them(pg):
+    rows = sorted(search(pg, "spreadneedle"), key=lambda r: r["chunk_number"])  # a file's chunks come last first
+    assert [r["chunk_number"] for r in rows] == [0, 1, 2, 3], rows
+    before = 0
+    for number, row in enumerate(rows):
+        assert row["offset"] == before + SPREAD[number].index("spreadneedle"), (number, row)
+        assert read_at(pg, row).startswith("spreadneedle")
+        before += len(SPREAD[number])
 
 
 def test_the_offset_of_a_multi_word_query_is_its_first_shown_word(pg):
@@ -308,3 +335,63 @@ def test_each_caller_finds_only_their_own_projects_copy(pg):
     # The other project's copy, by its ID: not found
     out = pg.call("a", "read_file", object_id=pg.world.b.oid("content_tomcat"), offset=0)
     assert out.error and "File not found" in out.text
+
+
+# --- a pattern in one file -------------------------------------------------------------------------------------------
+
+NEEDLES = [m.start() for m in re.finditer(r"patternneedle=XYZ\d+", LOGTEXT)]
+
+
+def in_log(pg, who="a", owner="a", **arguments):
+    project = pg.world.a if owner == "a" else pg.world.b
+    return pg.call(who, "search_content", object_id=project.oid("content_log"), **arguments)
+
+
+def hits(out) -> list[tuple[int, int]]:
+    """(line number, first offset) of each matching line in a pattern result."""
+    return [(int(m.group(1)), int(m.group(2))) for m in re.finditer(r"^(\d+):(\d+)[,:]", out.data, re.M)]
+
+
+def test_a_pattern_finds_lines_across_chunks_at_offsets_read_file_takes(pg):
+    assert len(chunked(LOGTEXT)) == 5
+    out = in_log(pg, pattern=r"patternneedle=XYZ\d+ ✓$", limit=200)  # $ before the \r\n
+    assert not out.error, out.text
+    assert [h[1] for h in hits(out)] == NEEDLES
+    assert [h[0] for h in hits(out)] == [LOGTEXT.count("\n", 0, o) + 1 for o in NEEDLES]
+    assert out.meta["total_length"] == str(len(LOGTEXT)) and out.meta["lines_scanned"] == "2000"
+    for offset in NEEDLES:
+        read = pg.ok("a", "read_file", object_id=pg.world.a.oid("content_log"), offset=offset, length=17)
+        assert read.data == "patternneedle=XYZ"
+
+
+def test_a_pattern_pages_with_next_offset_from_the_middle_of_the_file(pg):
+    first = in_log(pg, pattern="patternneedle", limit=2)
+    assert [h[1] for h in hits(first)] == NEEDLES[:2] and int(first.meta["next_offset"]) == NEEDLES[2]
+    rest = in_log(pg, pattern="patternneedle", limit=200, offset=int(first.meta["next_offset"]))
+    assert [h[1] for h in hits(rest)] == NEEDLES[2:]
+    assert [h[0] for h in hits(rest)] == [LOGTEXT.count("\n", 0, o) + 1 for o in NEEDLES[2:]]
+    assert "next_offset" not in rest.meta
+
+
+def test_a_pattern_counts_distinct_matches_with_ignore_case(pg):
+    out = in_log(pg, pattern=r"HOST=(WEB\d)", ignore_case=True, group_by=["match"])
+    assert not out.error, out.text
+    assert out.rows == [
+        {"match": "web0", "count": 667},
+        {"match": "web1", "count": 667},
+        {"match": "web2", "count": 666},
+    ]
+    assert in_log(pg, pattern=r"HOST=(WEB\d)", group_by=["match"]).meta["matches"] == "0"
+
+
+def test_a_word_query_limited_to_one_file(pg):
+    out = in_log(pg, query="patternneedle", limit=200)
+    assert {r["object_id"] for r in out.rows} == {pg.world.a.oid("content_log")}
+
+
+def test_a_pattern_in_another_projects_file_is_not_found_like_read_file(pg):
+    for who in ("a", "out"):
+        out = in_log(pg, who=who, owner="b", pattern="patternneedle")
+        read = pg.call(who, "read_file", object_id=pg.world.b.oid("content_log"))
+        assert out.error and read.error and out.text == read.text and "File not found" in out.text
+    assert not in_log(pg, who="b", owner="b", pattern="patternneedle").error

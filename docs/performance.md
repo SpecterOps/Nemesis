@@ -97,7 +97,7 @@ So each of these is evaluated on every row the user can see. Results are correct
 | Hash | 64 to 82 ms | under 1 ms |
 | Path contains | 109 to 121 ms | 3 to 50 ms |
 
-It has not been measured on a production deployment. A strict expected-failure test, `test_search_content_query_can_use_the_text_index_as_nemesis_api` in `projects/web_api/tests/mcp/test_mcp_integration_tools.py`, records the limitation and will start failing (as a reminder to remove the marker) once the index is used.
+It has not been measured on a production deployment. A larger test (200,000 files, 1.2 million chunks, 440 MB of text, as `nemesis_api`) is in [the MCP page](mcp.md#search_content): `search_content` is fast for words that are common, and takes 0.3 to 1.3 s for rare or absent ones, because it then tests every visible chunk. Even as the owner the planner does not use `idx_plaintext_content_vector` for the real query (it walks the files newest first, as the `ORDER BY` suggests and cannot tell a rare word from a common one), so marking the operators leakproof is not enough by itself: the query would also need a plan that starts from the match for rare words. A strict expected-failure test, `test_search_content_query_can_use_the_text_index_as_nemesis_api` in `projects/web_api/tests/mcp/test_mcp_integration_tools.py`, records the limitation and will start failing (as a reminder to remove the marker) once the index is used.
 
 Remedies tried in a test database, none adopted:
 

@@ -19,10 +19,15 @@ class FakeConnection:
     def __init__(self, states: dict, runs_left: int):
         self.states = states
         self.runs_left = runs_left
+        self.cancelled: list[dict] = []  # the rows the runs' UPDATE ... RETURNING answers
         self.executed: list[tuple[str, tuple]] = []
 
     async def execute(self, query: str, *args):
         self.executed.append((" ".join(query.split()), args))
+
+    async def fetch(self, query: str, *args):
+        self.executed.append((" ".join(query.split()), args))
+        return self.cancelled
 
     async def fetchval(self, query: str, *args):
         if "FROM projects" in query:
@@ -65,6 +70,15 @@ def test_the_sidecar_can_expunge_a_claimed_projects_runs(wired):
     assert runs[0].startswith("UPDATE agent_runs SET status = 'cancelled'") and runs[1] == (PROJECT_ID,)
     assert "status IN ('queued', 'running')" in runs[0]
     assert batches[0].startswith("UPDATE agent_batches SET status = 'cancelled'") and batches[1] == (PROJECT_ID,)
+
+
+def test_each_run_it_cancels_is_counted(wired):
+    from prometheus_client import REGISTRY
+
+    wired.cancelled = [{"agent_name": "expunge-agent", "trigger_type": "file"}] * 2
+    expunge_project()
+    labels = {"agent": "expunge-agent", "outcome": "cancelled", "trigger_type": "file", "failure_class": "none"}
+    assert REGISTRY.get_sample_value("nemesis_agent_runs_finished_total", labels) == 2
 
 
 def test_only_the_named_projects_runs_are_cancelled(wired):
