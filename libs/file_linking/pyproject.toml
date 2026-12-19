@@ -9,7 +9,7 @@ authors = [{ name = "SpecterOps" }]
 dependencies = [
     "asyncpg>=0.30.0,<0.31.0",
     "common",
-    "dapr==1.19.0",
+    "dapr==1.19.1",
     "psycopg[binary]>=3.0.0,<4.0.0",
     "pyyaml>=6.0.3,<7.0.0",
     "structlog>=20.0.0,<30.0.0",

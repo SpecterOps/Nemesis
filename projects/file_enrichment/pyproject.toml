@@ -10,7 +10,7 @@ dependencies = [
     "asyncpg>=0.30.0,<0.31.0",
     "chromium",  # Only what the service code imports itself; the enrichment modules' parsers come with file_enrichment_modules
     "common",
-    "dapr[fastapi,workflow]==1.19.0",
+    "dapr[fastapi,workflow]==1.19.1",
     "fastapi>=0.136.1,<0.137.0",
     "file_enrichment_modules",
     "file_linking",

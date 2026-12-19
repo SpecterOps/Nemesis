@@ -330,7 +330,7 @@ requires-dist = [
     { name = "botocore", specifier = ">=1.44.6,<2" },
     { name = "certifi", specifier = ">=2026.10.23" },
     { name = "cryptography", specifier = ">=46" },
-    { name = "dapr", extras = ["grpc", "workflow"], specifier = "==1.19.0" },
+    { name = "dapr", extras = ["grpc", "workflow"], specifier = "==1.19.1" },
     { name = "fastapi", specifier = ">=0.136.1,<0.137.0" },
     { name = "grpcio", specifier = ">=1.85.3" },
     { name = "minio", specifier = ">=7.2.14,<8.0.0" },
@@ -419,7 +419,7 @@ wheels = [
 
 [[package]]
 name = "dapr"
-version = "1.19.0"
+version = "1.19.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -430,7 +430,7 @@ dependencies = [
     { name = "typing-extensions" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d3/c0/b525aa3a4dc8c5031bf80d913b076aab4b5ed808bbd10c1683f20b00c0f5/dapr-1.19.0-py3-none-any.whl", hash = "sha256:255664d362aa6e3fe7ce238d33a61508a16fcb24b4e53cacdf21436d41718241", size = 624708, upload-time = "2026-10-22T16:32:22.49Z" },
+    { url = "https://files.pythonhosted.org/packages/a9/98/b64882c6aca2ad136849f69a03beec61694886c94050d1f15a6cb04da828/dapr-1.19.1-py3-none-any.whl", hash = "sha256:2e788b63c05d7b06d5a3d74a66fcdba0ea28500160276900724d1325330d7fc4", size = 625451, upload-time = "2026-12-14T21:47:34.626Z" },
 ]
 
 [package.optional-dependencies]
@@ -1080,7 +1080,7 @@ requires-dist = [
     { name = "asyncpg", specifier = ">=0.29.0,<=0.30.0" },
     { name = "common", editable = "../../libs/common" },
     { name = "cryptography", specifier = ">=46.0.7" },
-    { name = "dapr", specifier = "==1.19.0" },
+    { name = "dapr", specifier = "==1.19.1" },
     { name = "dpapick3", specifier = ">=0.7.1,<0.8.0" },
     { name = "impacket", specifier = ">=0.13.0,<0.14.0" },
     { name = "pyasn1", specifier = ">=0.6.3" },
@@ -2194,7 +2194,7 @@ requires-dist = [
     { name = "asyncpg", specifier = ">=0.30.0,<0.31.0" },
     { name = "common", editable = "../../libs/common" },
     { name = "cryptography", specifier = ">=46" },
-    { name = "dapr", extras = ["fastapi"], specifier = "==1.19.0" },
+    { name = "dapr", extras = ["fastapi"], specifier = "==1.19.1" },
     { name = "fastapi", extras = ["all"], specifier = ">=0.136.1,<0.137.0" },
     { name = "google-re2", specifier = ">=1.1.20261208" },
     { name = "httpx", specifier = ">=0.28.1,<0.29.0" },

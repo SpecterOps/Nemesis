@@ -10,7 +10,7 @@ dependencies = [
     "apprise>=1.9.2,<2.0.0",
     "asyncpg>=0.30.0,<0.31.0",
     "common",
-    "dapr[fastapi]==1.19.0",
+    "dapr[fastapi]==1.19.1",
     "fastapi>=0.136.1,<0.137.0",
     "pydantic>=2.10.4,<3.0.0",
     "requests>=2.32.5,<3.0.0",

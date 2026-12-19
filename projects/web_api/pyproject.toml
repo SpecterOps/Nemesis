@@ -12,7 +12,7 @@ dependencies = [
     "asyncpg>=0.30.0,<0.31.0",
     "common",
     "cryptography>=46",
-    "dapr[fastapi]==1.19.0",
+    "dapr[fastapi]==1.19.1",
     "fastapi[all]>=0.136.1,<0.137.0",
     "google-re2>=1.1.20261208",
     "httpx>=0.28.1,<0.29.0",

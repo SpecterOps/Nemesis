@@ -10,7 +10,7 @@ dependencies = [
     "asyncpg>=0.30.0,<0.31.0",
     "colorlog>=6.9.0,<7.0.0",
     "common",
-    "dapr[fastapi]==1.19.0",
+    "dapr[fastapi]==1.19.1",
     "fastapi>=0.136.1,<0.137.0",
     "fastmcp-slim>=3.4",
     "httpx>=0.28.1",

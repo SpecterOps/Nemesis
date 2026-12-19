@@ -123,7 +123,7 @@ services:
     environment: { MAX_PARALLEL_WORKFLOWS: "5" }
     depends_on: { rabbitmq: { condition: service_healthy } }
   file-enrichment-dapr:
-    image: daprio/daprd:1.19.2
+    image: daprio/daprd:1.19.3
     command: ["./daprd", "--app-id", "file-enrichment"]
     depends_on: { file-enrichment: { condition: service_started } }
     network_mode: "service:file-enrichment"

@@ -9,7 +9,7 @@ dependencies = [
     "asyncpg>=0.29.0,<=0.30.0",
     "common",
     "cryptography>=46.0.7",
-    "dapr==1.19.0",
+    "dapr==1.19.1",
     "dpapick3>=0.7.1,<0.8.0",
     "impacket>=0.13.0,<0.14.0",
     "pyasn1>=0.6.3",

@@ -9,7 +9,7 @@ authors = [{ name = "SpecterOps" }]
 dependencies = [
     "asyncpg>=0.30.0,<0.31.0",
     "common",
-    "dapr==1.19.0",
+    "dapr==1.19.1",
     "file_linking",
     "impacket>=0.13.0,<0.14.0",
     "nemesis_dpapi",

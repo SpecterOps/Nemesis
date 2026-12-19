@@ -8,7 +8,7 @@ requires-python = ">=3.13,<3.14"
 dependencies = [
     "asyncpg>=0.30.0,<0.31.0",
     "common",
-    "dapr[fastapi,workflow]==1.19.0",
+    "dapr[fastapi,workflow]==1.19.1",
     "defusedxml>=0.7.1",
     "fastapi>=0.136.1,<0.137.0",
     "httpx>=0.28.1,<0.29.0",
